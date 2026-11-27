@@ -112,6 +112,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     # The deploy step's repair build itself failed: build it again, fix again, BOSS, a person.
     "deploy_repair": (RETRY, FIX_APP, WAIT_FOR_BOSS, FIX_BOSS, ASK_PERSON),
     "build": (RETRY, FIX_APP, WAIT_FOR_BOSS, FIX_BOSS, ASK_PERSON),
+    "preview": (RETRY, FIX_APP, WAIT_FOR_BOSS, FIX_BOSS, ASK_PERSON),
     # A build (or a deploy's repair build) PARKED FOR A WAIVER: its reviewers left findings
     # open. The agent fixes them in a repair build; only if that does not hold is a person
     # asked to waive. Nothing else answers it: a retry rebuilds the same findings, and a BOSS
@@ -646,6 +647,27 @@ def build_evidence(connection: Connection, build_run_id: str, why: str) -> dict[
     return {"failure": failure, "build": build, "events": events, "own_projects": []}
 
 
+def preview_evidence(connection: Connection, project_id: str, preview_id: str,
+                     why: str) -> Optional[dict[str, Any]]:
+    row = connection.execute(text(
+        "SELECT p.run_id, p.failure_kind, p.error FROM app_previews p JOIN code_task_runs b "
+        "ON b.id=p.run_id AND b.project_id=p.project_id "
+        "WHERE p.id=:id AND p.project_id=:project AND p.status='failed'"),
+        {"id": preview_id, "project": project_id}).mappings().first()
+    if not row:
+        return None
+    reason = _scrub(why, 2000)
+    evidence = build_evidence(connection, row["run_id"], reason)
+    # App stderr can discuss BOSS itself. Only a failure from the launcher's
+    # clone or exposure operation can send this preview into platform repair.
+    prefix = {"clone_failed": "git clone failed:", "expose_failed": "expose:"}.get(row["failure_kind"])
+    evidence["preview_host_failure"] = bool(prefix and str(row["error"] or "").startswith(prefix))
+    evidence["failure"] = {"build_run_id": row["run_id"], "preview_id": preview_id,
+                           "headline": reason, "why": reason, "phase": "preview",
+                           "status": "failed", "reason_code": row["failure_kind"]}
+    return evidence
+
+
 def open_findings(connection: Connection, build_run_id: str, error: str) -> dict[str, Any]:
     """What a build parked for a waiver still has open: its failing gates (from its error, as
     governed_code_task_service words them) and its reviewers' own findings, verbatim and
@@ -1036,6 +1058,11 @@ def coded_decision(kind: str, evidence: Mapping[str, Any], *, signature: str,
                               "is not a 5xx or a timeout, and BOSS will not retry it. Allow the "
                               "repository, or point the build at one egress will clone?",
                   "after": "BOSS stops. It will not start this build again for the same refusal."}
+    elif kind == "preview" and failure.get("reason_code") in (
+            "boot_crash", "command_missing", "no_page_at_root", "no_health_route"):
+        choice = {"action": FIX_APP, "cause": "the built app failed its preview startup check",
+                  "note": str(failure.get("why") or "")[:1500],
+                  "reasoning": "repair the app on its existing branch and verify its preview"}
     elif kind in ("build", "deploy_repair") and not last:
         choice = {"action": RETRY, "backoff_seconds": 0, "cause": "the build failed",
                   "reasoning": "one fresh attempt of the same lineage before asking anyone"}
@@ -1270,6 +1297,8 @@ def decide(connection: Connection, settings: Any, *, project_id: str, run_id: st
     "why": <reason>} when nothing could be delegated — the agent then decides from the evidence
     it was handed, and the entry records why. None (a direct caller): the read tools, as before."""
     allowed = KINDS[kind]
+    if kind == "preview" and not evidence.get("preview_host_failure"):
+        allowed = (RETRY, FIX_APP, ASK_PERSON)
     signature, pattern = cause_signature(kind, evidence.get("failure") or {})
     evidence = {**evidence, "pattern": pattern}
     last = last_decision(state)

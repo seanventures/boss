@@ -4027,7 +4027,13 @@ def _perform_capability(
         return {"capability": key, "tool": None, "status": "skipped", "skipped": "no_deploy_ask",
                 "reason": NO_DEPLOY_ASK_WORDS, "note": NO_DEPLOY_ASK_WORDS,
                 "summary": NO_DEPLOY_ASK_WORDS}
+    preview_recovery = {}
     if key == "preview":
+        before = _latest_step_output(connection, project_id, str(context.get("run_id") or ""),
+                                     str(step.get("id") or ""))
+        preview_recovery = step_recovery.state_of(before)
+        if preview_recovery and before.get("preview_repair_build_id"):
+            inputs["run_id"] = before["preview_repair_build_id"]
         build_id = inputs.get("run_id") or _nearest_build_run_id(connection, context, step)
         documents = _document_review_preview(connection, project_id, build_id)
         if documents:
@@ -4689,6 +4695,8 @@ def _perform_capability(
 
     # STARTED IS NOT FINISHED. See `_settle_started_work`.
     settled = _settle_started_work(capability, key, result)
+    if preview_recovery:
+        settled[step_recovery.STATE_KEY] = preview_recovery
     _record_launch(connection, context, step, key, settled)
     return settled
 
@@ -5068,6 +5076,9 @@ def _deploy_fix_awaiting(failure: dict[str, Any], fix: dict[str, Any],
             deploy_repair.FIXES_KEY: [*fixes, fix], "note": note,
             "deploy_failure": {k: v for k, v in failure.items()
                                if k not in ("manifest_text", "log_tail", "steps")}}
+
+
+THEN_PREVIEW = "preview_repaired_build"
 
 
 # ── THE RECOVERY AGENT (step_recovery): a failed step's own agent decides what happens next ──
@@ -5459,7 +5470,7 @@ def _recover_awaited(
                 "note": f"{agent.get('name') or 'BOSS'}: {waiting['note']}",
                 step_recovery.STATE_KEY: state})
             return {"done": {**done, "outcome": "fixing_the_app", "now": fix["build_run_id"]}}
-    elif action in (step_recovery.FIX_APP, step_recovery.RETRY) and kind != "deploy":
+    elif action == step_recovery.FIX_APP or (action == step_recovery.RETRY and kind not in ("deploy", "preview")):
         build_run_id = str(failure.get("build_run_id") or "")
         new_id, why_not = _start_recovery_build(
             connection, ctx, project_id=project_id, run_id=run_id, step_id=step_id,
@@ -5470,13 +5481,17 @@ def _recover_awaited(
             follow = {"kind": "code_task", "id": new_id,
                       **({"then": handle.get("then"), "attempt": handle.get("attempt")}
                          if handle.get("then") == deploy_repair.THEN_REDEPLOY else {})}
+            if kind == "preview" or handle.get("then") == THEN_PREVIEW:
+                follow["then"] = THEN_PREVIEW
             _park_for_recovery(connection, project_id, step["id"], follow, {
+                **({"preview_repair_build_id": new_id} if follow.get("then") == THEN_PREVIEW else {}),
                 "code_task_run_id": new_id, "note": entry["sentence"],
                 step_recovery.STATE_KEY: state})
             return {"done": {**done, "outcome": "building_again", "now": new_id}}
     elif action in (step_recovery.RETRY, step_recovery.CLEAN_AND_RETRY):
         _park_for_recovery(connection, project_id, step["id"],
-                           step_recovery.run_again_handle(entry, kind=kind),
+                           {**step_recovery.run_again_handle(entry, kind=kind),
+                            **({"build_run_id": failure["build_run_id"]} if kind == "preview" else {})},
                            {"note": entry["sentence"], step_recovery.STATE_KEY: state})
         return {"done": {**done, "outcome": "will_run_again"}}
     elif action in step_recovery.BOSS_SIDE_ACTIONS:
@@ -5529,6 +5544,8 @@ def _build_recovery_kind(connection: Connection, run_id: str, step: Any,
                          handle: dict[str, Any]) -> Optional[str]:
     """Whose build this is: a deploy step's repair build (`deploy_repair`), a build step's own
     build (`build`), or None — any other step that waits on a build is not recovered here."""
+    if handle.get("then") == THEN_PREVIEW:
+        return "build"
     if handle.get("then") == deploy_repair.THEN_REDEPLOY:
         return "deploy_repair"
     spec_step = workflows._step_map(workflows._run_spec(connection, run_id)).get(
@@ -5699,6 +5716,14 @@ def _resume_recovery(connection: Connection, ctx: Any, *, project_id: str, run_i
             f"{agent}: retiring this app's earlier release and deploying again" if retiring else
             f"{agent}: trying again")
     kind = str(handle.get("step_kind") or "deploy")
+    if kind == "preview":
+        workflows.requeue_waiting_step(
+            connection, project_id=project_id, step_run_id=step["id"],
+            output={"preview_repair_build_id": handle.get("build_run_id"),
+                    step_recovery.STATE_KEY: state, "note": note},
+            event=step_recovery.RESUMED_EVENT, data={"step_id": step_id, "why": why_resumed
+                                                     if updated else "backoff_over"})
+        return {"run_id": run_id, "step_id": step_id, "outcome": "running_again"}
     if kind == "deploy":
         workflows.requeue_waiting_step(
             connection, project_id=project_id, step_run_id=step["id"],
@@ -5745,7 +5770,7 @@ def _resume_recovery(connection: Connection, ctx: Any, *, project_id: str, run_i
     _park_for_recovery(connection, project_id, step["id"],
                        {"kind": "code_task", "id": new_id,
                         **({"then": deploy_repair.THEN_REDEPLOY} if kind == "deploy_repair"
-                           else {})},
+                           else {"then": THEN_PREVIEW} if output.get("preview_repair_build_id") else {})},
                        {"code_task_run_id": new_id, "note": note,
                         step_recovery.STATE_KEY: state})
     emit_event(connection, project_id, step_recovery.RESUMED_EVENT, "boss", "workflow_run",
@@ -6903,6 +6928,13 @@ def resume_awaited(
                              "outcome": "failed", "awaited": kind, "awaited_status": status,
                              "because": not_passed})
                 continue
+        if kind == "code_task" and status in ok_states and handle.get("then") == THEN_PREVIEW:
+            workflows.requeue_waiting_step(
+                connection, project_id=project_id, step_run_id=step["id"],
+                output={"preview_repair_build_id": awaited_id, "note": "Starting the repaired preview"},
+                event=step_recovery.RESUMED_EVENT, data={"build_run_id": awaited_id})
+            done.append({"run_id": run_id, "step_id": step["step_id"], "outcome": "retrying_preview"})
+            continue
         if kind == "code_task" and status in ok_states \
                 and handle.get("then") == deploy_repair.THEN_REDEPLOY:
             # THE APP WAS FIXED FOR ITS DEPLOY: the step deploys again, from the repair build.
@@ -7031,6 +7063,16 @@ def resume_awaited(
                         output=output, handle=handle, kind="deploy", failure=failure,
                         evidence=step_recovery.deploy_evidence(connection, settings_, failure)
                     ) if ctx is not None else None
+                    if recovered and recovered.get("done"):
+                        done.append(recovered["done"])
+                        continue
+            elif kind == "preview" and status == "failed" and ctx is not None:
+                evidence = step_recovery.preview_evidence(connection, project_id, awaited_id, str(why or ""))
+                if evidence:
+                    recovered = _recover_awaited(
+                        connection, ctx, project_id=project_id, run_id=run_id, step=step,
+                        output=output, handle=handle, kind="preview", failure=evidence["failure"],
+                        evidence=evidence)
                     if recovered and recovered.get("done"):
                         done.append(recovered["done"])
                         continue
