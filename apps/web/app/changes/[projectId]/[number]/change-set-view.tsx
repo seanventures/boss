@@ -47,6 +47,7 @@ import { DockPane, ReviewLayoutProvider, useReviewLayout } from "./review-dock";
 import { TicketSyncBadge } from "../../../projects/linked-ticket";
 import { blockingOpen, blockingRows, checkSource, packetOf, packetTally, type ReviewPacket } from "../../../../lib/validation-review";
 import { originalCommit } from "../../../../lib/line-notes";
+import { checksFailingOf, failingGateLabels } from "../../../checks-failing";
 import { ReviewPacketView, packetHold } from "../../../validation/review-packet";
 import { useValidation, useValidationPins } from "../../../validation/line-notes";
 import { CheckRows } from "../../../validation/checks-rows";
@@ -140,15 +141,19 @@ function ChangeSetPage({ projectId, number, repo, startTab, startCommit, startLo
   // THE REVIEW PACKET (validation-review SPEC §1.4): the merge decision's typed packet, read once
   // the change names its decision. An invalid packet holds Merge in the header.
   const decisionId = cs?.merge?.decision_id || cs?.decision?.id || "";
-  const [packet, setPacket] = useState<ReviewPacket | null>(null);
+  const [mergeDecision, setMergeDecision] = useState<{
+    id: string; head: string | null; recommendation?: Record<string, unknown>;
+  } | null>(null);
   useEffect(() => {
-    if (!decisionId) { setPacket(null); return undefined; }
+    if (!decisionId) return undefined;
     let alive = true;
-    idGet<unknown>(`/v1/decisions/${encodeURIComponent(decisionId)}?project_id=${encodeURIComponent(projectId)}`)
-      .then((d) => { if (alive) setPacket(packetOf((d as { recommendation?: Record<string, unknown> } | null)?.recommendation)); })
-      .catch(() => { if (alive) setPacket(null); });
+    idGet<{ recommendation?: Record<string, unknown> }>(`/v1/decisions/${encodeURIComponent(decisionId)}?project_id=${encodeURIComponent(projectId)}`)
+      .then((d) => { if (alive) setMergeDecision({ id: decisionId, head: headSha, recommendation: d?.recommendation }); })
+      .catch(() => { if (alive) setMergeDecision(null); });
     return () => { alive = false; };
   }, [decisionId, projectId, headSha]);
+  const recommendation = mergeDecision?.id === decisionId && mergeDecision.head === headSha ? mergeDecision.recommendation : undefined;
+  const packet = useMemo(() => packetOf(recommendation), [recommendation]);
   // A packet whose checks ran on an older commit than the head holds Merge too (stale).
   const hold = packetHold(packet, false, cs?.head_sha ?? null);
   const csHeld: ChangeSet | null = cs && hold && cs.merge ? { ...cs, merge: { ...cs.merge, held: hold } } : cs;
@@ -314,7 +319,7 @@ function ChangeSetPage({ projectId, number, repo, startTab, startCommit, startLo
                   <button type="button" className="lr-btn gr-sheet-btn" data-kind="ghost" aria-expanded={dock.layout.agent === "overlay"}
                           onClick={() => dock.dispatch(dock.layout.agent === "overlay" ? { type: "close", pane: "agent" } : { type: "open", pane: "agent" })}
                           data-testid="gr-agent-toggle"><Robot size={14} aria-hidden />Agent</button>) : null}
-                <Decide cs={csHeld ?? cs} projectId={projectId} number={String(cs.number)} at={at} reread={read} packet={packet} compact />
+                <Decide cs={csHeld ?? cs} projectId={projectId} number={String(cs.number)} at={at} reread={read} packet={packet} recommendation={recommendation} compact />
               </span>
             </div>
             <SourceLine cs={cs} />
@@ -427,10 +432,10 @@ function MergeHeldWhy({ sentence }: { sentence: string | null }) {
 
 /** Merge and Request changes. `compact`: the header's buttons; the Checks tab shows the
  *  decision's card (DecisionCard). */
-export function Decide({ cs, projectId, number, reread, at, packet = null, compact = false }: {
+export function Decide({ cs, projectId, number, reread, at, packet = null, recommendation, compact = false }: {
   cs: ChangeSet; projectId: string; number: string; reread: () => Promise<ChangeSet>; at?: ChangeAt;
   /** The merge decision's review packet: a BLOCKED one makes Merge the reasoned "Merge anyway". */
-  packet?: ReviewPacket | null; compact?: boolean;
+  packet?: ReviewPacket | null; recommendation?: Record<string, unknown>; compact?: boolean;
 }) {
   const where: ChangeAt = at ?? { projectId, number };
   const guarded = useGuardedCall();
@@ -453,7 +458,10 @@ export function Decide({ cs, projectId, number, reread, at, packet = null, compa
   };
   // A BLOCKED PACKET (open P0/P1): Merge opens the reasoned "Merge anyway" form, the same as the
   // merge card; the engine refuses a plain merge of it. Invalid / re-checking stay disabled (held).
-  const blocked = packet?.verdict.state === "blocked" && !cs.merge?.held;
+  const checks = checksFailingOf(recommendation);
+  const blocked = !cs.merge?.held && (packet?.verdict.state === "blocked" || !!checks);
+  const checkSummary = checks && recommendation
+    ? failingGateLabels(recommendation) || "Old tests could not be verified" : "";
   const rows = blocked ? blockingRows(packet) : [];
   const [anyway, setAnyway] = useState(false);
   const [why, setWhy] = useState("");
@@ -492,7 +500,7 @@ export function Decide({ cs, projectId, number, reread, at, packet = null, compa
     <span className="gr-anchor">
       <button type="button" className="cs-primary" data-testid="change-set-merge" disabled={!!busy || !!cs.merge.held} aria-busy={!!busy || undefined}
               aria-expanded={blocked ? anyway : undefined} data-blocked={blocked || undefined}
-              title={cs.merge.held?.reason || (blocked ? `Blocked: ${rows.length || "open"} P0/P1 open · merging needs your reason` : "A person merges · BOSS runs the governed merge")}
+              title={cs.merge.held?.reason || (checkSummary ? `${checkSummary}. Merging needs your reason.` : blocked ? `Blocked: ${rows.length || "open"} P0/P1 open · merging needs your reason` : "A person merges · BOSS runs the governed merge")}
               data-held={cs.merge.held?.state || undefined}
               onClick={() => (blocked ? setAnyway((v) => !v) : void merge())}>
         {busy ? <CircleNotch size={15} className="cs-spin" aria-hidden /> : <GitMerge size={15} weight="bold" aria-hidden />}
@@ -501,7 +509,7 @@ export function Decide({ cs, projectId, number, reread, at, packet = null, compa
       <MergeHeldWhy sentence={mergeHeldSentence(cs.merge.held?.reason)} />
       {blocked && anyway ? (
         <BoxPop className="lr-composer gr-pop" fit={false} onEscape={() => setAnyway(false)} data-testid="change-set-merge-anyway">
-          <p className="cs-small"><b>Blocked</b> · merging goes past these, and your reason is recorded with the merge.</p>
+          <p className="cs-small"><b>Blocked</b> · {checkSummary ? `${checkSummary}. ` : ""}Your reason is recorded with the merge.</p>
           {rows.length ? <ul className="cs-small cs-blocked-rows" data-testid="change-set-blocked-rows">{rows.map((r) => <li key={r}><code>{r}</code></li>)}</ul> : null}
           <textarea className="lr-input" rows={3} value={why} onChange={(e) => setWhy(e.target.value)} aria-label="Why merge with these open"
                     placeholder="Why merge with these open? Recorded with the merge." data-testid="change-set-merge-reason" />
