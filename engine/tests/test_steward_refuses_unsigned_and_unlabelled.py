@@ -48,6 +48,29 @@ def test_colima_trim_uses_selected_profile_and_measures_reclaimed_bytes(env, mon
     assert calls == [["colima", "--profile", "example", "ssh", "--", "sudo", "fstrim", "-a"]]
 
 
+@pytest.mark.parametrize("fails", ["no colima on PATH", "colima answers not running"])
+def test_a_trim_the_steward_cannot_run_says_what_to_fix_and_never_succeeds(env, monkeypatch, fails):
+    """QA disk recovery (2026-11-27): the monitor reached the Docker socket but its restricted
+    host process could not run `colima`, and the trim failed on a bare stderr line. It now names
+    the fix (the VM's user, COLIMA_HOME, PATH; `colima status` must work) and says nothing was
+    trimmed; the job is never reported as done."""
+    env.is_mac = True
+    env.docker = ["docker", "--context", "colima-example"]
+    monkeypatch.setattr(steward, "docker_raw", lambda _: (8_000_000_000, 20_000_000_000))
+    monkeypatch.setattr(steward, "docker_df", lambda *_: dict(images=1, cache=0, volumes=0, containers=0))
+
+    def runner(command, **kwargs):
+        if fails == "no colima on PATH":
+            raise FileNotFoundError(2, "No such file or directory", "colima")
+        return subprocess.CompletedProcess(command, 1, "", 'level=fatal msg="colima is not running"')
+
+    with pytest.raises(steward.Refused) as said:
+        steward.verb_docker_trim(env, {}, dry_run=False, runner=runner)
+    words = str(said.value)
+    assert "colima --profile example status" in words and "COLIMA_HOME" in words
+    assert "Nothing was trimmed" in words
+
+
 def test_colima_missing_disk_never_falls_back_to_desktop(env, monkeypatch, tmp_path):
     env.is_mac = True
     env.docker = ["docker", "--context", "colima-example"]
@@ -753,3 +776,43 @@ def test_compose_service_snapshot_excludes_oneoff_containers_and_distinguishes_u
         ("api", "unhealthy"), ("db", "exited"), ("web", "running")]
     assert steward.compose_service_states(env, lambda *a, **kw: subprocess.CompletedProcess([], 1, "", "")) is None
     assert steward.compose_service_states(env, lambda *a, **kw: subprocess.CompletedProcess([], 0, "", "")) == []
+
+
+def test_a_recorded_rollback_tag_from_before_the_label_still_expires(env, monkeypatch):
+    """DISK-05 (enterprise validation): an upgrade made before boss.rollback_install_id existed
+    left prev-<tag> images with no rollback label, so the label filter never saw them and they
+    were never eligible. A tag the receipt records, with no rollback label and no other install's
+    id, expires like a labelled one; a recorded tag another install labelled, and an unlabelled
+    tag the receipt does not name, are never touched."""
+    prev = "prev-" + env.image_tag
+    bare, foreign, unrecorded = (f"boss-community-{s}:{prev}" for s in ("api", "web", "egress"))
+    labels = {bare: "|", foreign: "|other-install", unrecorded: "|"}
+    (env.install_dir / ".boss-rollback").write_text(
+        f"BOSS_IMAGE_TAG={env.image_tag}\nBOSS_PREV_IMAGES=boss-community-api boss-community-web\n")
+    monkeypatch.setattr(steward, "rollback_expired", lambda *_: True)
+    monkeypatch.setattr(steward, "docker_df", lambda *_: {})
+    present = set(labels)
+    inspected: list[str] = []
+
+    def run(argv, **_):
+        cmd = argv[len(env.docker):]
+        if cmd[0] == "ps":
+            output = ""
+        elif cmd[0] == "images" and "--filter" in cmd:
+            output = ""                      # nothing carries the rollback label
+        elif cmd[0] == "images":
+            output = "\n".join(sorted(present))
+        elif cmd[:2] == ["image", "inspect"]:
+            inspected.append(cmd[-1])
+            output = labels[cmd[-1]]
+        elif cmd[0] == "rmi":
+            present.discard(cmd[1])
+            output = ""
+        else:
+            raise AssertionError(cmd)
+        return subprocess.CompletedProcess(argv, 0, output, "")
+
+    assert steward.verb_remove_images(env, {}, dry_run=True, runner=run)[0] == [bare]
+    assert unrecorded not in inspected
+    assert steward.verb_remove_images(env, {}, dry_run=False, runner=run)[0] == [bare]
+    assert present == {foreign, unrecorded}

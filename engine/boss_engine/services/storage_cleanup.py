@@ -478,7 +478,7 @@ def _poll(c: Any, engine: Any, inc: dict, plan: list, step: dict, *, actor: str)
     items = [str(i) for i in (result.get("items") or [])]
     size = int(result.get("bytes") or 0)
     if job["status"] in ("failed", "expired") or not result.get("ok"):
-        step.update({"state": "failed", "reason": str(result.get("error") or job["status"])[:200],
+        step.update({"state": "failed", "reason": str(result.get("error") or job["status"])[:500],
                      "ended_at": _iso(_now())})
         _finish_action(c, step.get("action_id"), status="failed", result=result)
         _receipt_done(c, step.get("receipt_id"), False, result)

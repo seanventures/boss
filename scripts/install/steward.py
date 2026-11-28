@@ -822,6 +822,23 @@ def rollback_expired(env: Env, runner: Callable, now: Optional[_dt.datetime] = N
     return bool((res.stdout or "").strip())
 
 
+def _owns_recorded_rollback(env: Env, runner: Callable, ref: str) -> bool:
+    """A tag this install's .boss-rollback records is this install's to expire: it carries the
+    rollback label naming this install, or (an upgrade made before that label existed, DISK-05)
+    no rollback label at all and no other install's id. Read from the image at the moment it is
+    asked; an image another install labelled is never this install's, whatever the record says."""
+    res = runner([*env.docker, "image", "inspect", "--format",
+                  f'{{{{index .Config.Labels "{ROLLBACK_LABEL}"}}}}|{{{{index .Config.Labels "{LABEL}"}}}}',
+                  ref])
+    if res.returncode:
+        return False
+    rollback, _, install = (res.stdout or "").strip().partition("|")
+    rollback, install = rollback.strip(), install.strip()
+    if rollback:
+        return rollback == env.install_id
+    return install in ("", env.install_id)
+
+
 def _mark_rollback_expired(env: Env) -> None:
     with contextlib.suppress(OSError):
         with open(env.install_dir / ".boss-rollback", "a", encoding="utf-8") as fh:
@@ -871,6 +888,15 @@ def verb_remove_images(env: Env, args: dict, *, dry_run: bool, runner: Callable)
                 if ref not in items:
                     items.append(ref)
                     size += _parse_size(row.get("Size") or "0")
+        # A RECORDED TAG FROM BEFORE THE ROLLBACK LABEL (enterprise validation DISK-05): the
+        # receipt names it, the label filter cannot see it, so it never expired. Each recorded,
+        # unused tag the filter missed is read itself (_owns_recorded_rollback); nothing the
+        # receipt does not name is ever looked at here.
+        for ref in sorted(recorded - rollback_items - in_use):
+            if _owns_recorded_rollback(env, runner, ref):
+                rollback_items.add(ref)
+                if ref not in items:
+                    items.append(ref)
     if dry_run:
         return items, size
     if not items:
@@ -880,8 +906,10 @@ def verb_remove_images(env: Env, args: dict, *, dry_run: bool, runner: Callable)
     for ref in items:
         if ref in recorded and (_rollback_record(env) != record or not rollback_expired(env, runner)):
             continue
-        label = ROLLBACK_LABEL if ref in rollback_items else LABEL
-        if _inspect_label(env, runner, "image", ref, label) != env.install_id:
+        if ref in rollback_items:
+            if not _owns_recorded_rollback(env, runner, ref):
+                continue
+        elif _inspect_label(env, runner, "image", ref, LABEL) != env.install_id:
             continue
         res = runner([*env.docker, "rmi", ref], timeout=300)
         if res.returncode == 0:
@@ -1078,9 +1106,21 @@ def verb_docker_trim(env: Env, args: dict, *, dry_run: bool, runner: Callable) -
                if profile else
                [*env.docker, "run", "--rm", "--privileged", "--pid=host", TRIM_IMAGE,
                 "nsenter", "-t", "1", "-m", "-u", "-n", "-i", "fstrim", "/var/lib/docker"])
-    res = runner(command, timeout=900)
+    # THE VM, NOT DOCKER, IS TRIMMED (QA disk recovery, 2026-11-27): a steward that reaches the
+    # Docker socket can still be unable to run `colima` (another user, another COLIMA_HOME, no
+    # PATH in its service). That failure names what to fix, never a bare stderr line.
+    reach = (f"The steward reached Docker but could not run `colima --profile {profile}` on this "
+             "Mac. Run the steward as the user that owns the VM, with the same COLIMA_HOME and "
+             f"`colima` on its PATH (`colima --profile {profile} status` must work there), then "
+             "trim again. Nothing was trimmed.") if profile else ""
+    try:
+        res = runner(command, timeout=900)
+    except FileNotFoundError as exc:
+        raise Refused(reach or f"the trim command is missing: {exc}. Nothing was trimmed.") from exc
     if res.returncode != 0:
-        raise Refused(f"fstrim inside the Docker VM failed: {(res.stderr or '').strip()[:160]}")
+        said = (res.stderr or res.stdout or "").strip()[:160]
+        raise Refused(f"{reach} ({said})" if reach else
+                      f"fstrim inside the Docker VM failed: {said}. Nothing was trimmed.")
     time.sleep(2)
     after, _ = docker_raw(env)
     return items, max(0.0, alloc - (after or alloc))
