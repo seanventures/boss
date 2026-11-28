@@ -108,6 +108,11 @@ def check_url(name: str, value: str, *, allow_http: bool = False) -> None:
         raise SettingError(f"{name} ({what}) must start with {' or '.join(s + '://' for s in schemes)}")
     if not parts.hostname:
         raise SettingError(f"{name} ({what}) has no host name")
+    # THE HOST IS A HOST NAME OR AN ADDRESS, nothing else: `mirror%40TOKEN` or `mirror;TOKEN`
+    # is a token riding in the host part (review of #387).
+    host = parts.hostname.strip("[]")
+    if not (_HOST_RE.match(host) or _is_ip(host)):
+        raise SettingError(f"{name} ({what}) has an invalid host name")
     if _is_loopback(parts.hostname):
         raise SettingError(
             f"{name} ({what}) points at this machine's loopback address, which no BOSS container can "
@@ -283,7 +288,9 @@ def problems(env: Mapping[str, str]) -> list[str]:
     gosumdb = _clean(env.get("BOSS_GOSUMDB"))
     if gosumdb:
         words = gosumdb.split()
-        if words[0].lower() == "off" or len(words) > 2 or not re.match(r"^[A-Za-z0-9.+/-]+$", words[0]):
+        if (words[0].lower() == "off" or len(words) > 2
+                or not re.match(r"^[A-Za-z0-9.+/-]+$", words[0])
+                or not _HOST_RE.match(words[0].split("+")[0].lower())):
             out.append("BOSS_GOSUMDB must name a checksum database (`sum.golang.org`, optionally "
                        "followed by its https mirror URL); it cannot turn checking off")
         elif len(words) == 2:

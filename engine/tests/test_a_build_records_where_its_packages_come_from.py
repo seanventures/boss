@@ -92,6 +92,10 @@ SECRET = "s3cr3tTOKENvalue"
     ("BOSS_GOPROXY", f"https://go.example,{SECRET}"),                      # a non-literal word
     ("BOSS_UPSTREAM_PROXY", f"http://u:{SECRET}@proxy.example:3128"),
     ("BOSS_GOSUMDB", f"sum.golang.org https://u:{SECRET}@sum.example"),
+    ("BOSS_PIP_INDEX_URL", f"https://mirror.example%40{SECRET}/x"),       # token in the host
+    ("BOSS_NPM_REGISTRY", f"https://mirror.example;{SECRET}"),              # token after a ';'
+    ("BOSS_GOPROXY", f"https://go.example|https://go2.example%40{SECRET}"),
+    ("BOSS_GOSUMDB", f"sum.golang.org%40{SECRET}"),                        # the name word
 ])
 def test_a_refused_setting_is_recorded_as_refused_never_as_its_value(tmp_path, name, value):
     """Review of #387: an origin was taken from a value check_url never saw, so a token in a
@@ -108,5 +112,8 @@ def test_goproxy_is_validated_entry_by_entry_on_both_separators():
     assert en.problems({"BOSS_GOPROXY": "https://go.example,notaurl"})
     assert not en.problems({"BOSS_GOPROXY": "https://go.example|https://go2.example,direct"})
     assert not en.problems({"BOSS_GOPROXY": "off"})
+    assert en.problems({"BOSS_PIP_INDEX_URL": "https://mirror.example;tok"})
+    assert not en.problems({"BOSS_PIP_INDEX_URL": "https://10.0.0.5:8443/simple"})
+    assert not en.problems({"BOSS_GOSUMDB": "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh"})
     assert en.registry_endpoints({"BOSS_GOPROXY": "https://go.example|https://go2.example:8443,direct"}) \
         == [("go.example", 443), ("go2.example", 8443)]
