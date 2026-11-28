@@ -185,7 +185,8 @@ def test_a_development_install_enrols_its_self_installer(tmp_path, seeded):
     assert key.read_text().strip() == "boss_sak_testkey"
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
     assert "boss_sak_testkey" not in out.stdout + out.stderr, "the key is never printed"
-    unit = (tmp_path / "units" / "boss-self-fix-watch.service").read_text()
+    unit_path, = (tmp_path / "units").glob("boss-self-fix-watch-*.service")
+    unit = unit_path.read_text()
     assert "watch" in unit and str(seeded.resolve()) in unit and "boss_sak" not in unit
     assert "exec -T -u boss api python -m boss_engine.identity.cli self-installer-key" in \
         (tmp_path / "docker-calls").read_text()

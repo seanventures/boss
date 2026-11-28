@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import plistlib
 import json
 import os
 import re
@@ -1263,9 +1264,26 @@ def _ctl(argv: list[str]) -> tuple[int, str]:
     return done.returncode, (done.stdout + done.stderr).strip()[-400:]
 
 
+def service_label(host: Host) -> str:
+    darwin = _platform().startswith("darwin")
+    legacy = _service_dir() / (f"{SERVICE_LABEL}.plist" if darwin else SYSTEMD_UNIT)
+    if legacy.is_file():
+        if darwin:
+            args = plistlib.loads(legacy.read_bytes()).get("ProgramArguments", [])
+        else:
+            line = next((s for s in legacy.read_text().splitlines() if s.startswith("ExecStart=")), "")
+            args = shlex.split(line.removeprefix("ExecStart="))
+        if any(a == "--dir" and b == str(host.dir) for a, b in zip(args, args[1:])):
+            return SERVICE_LABEL if darwin else SYSTEMD_UNIT.removesuffix(".service")
+    suffix = hashlib.sha256(os.fsencode(host.dir)).hexdigest()[:12]
+    base = SERVICE_LABEL if darwin else SYSTEMD_UNIT.removesuffix(".service")
+    return f"{base}-{suffix}"
+
+
 def service_files(host: Host) -> tuple[Path, str]:
     """(the unit file, its text): runs this installer's `watch` for this install, logs beside
     the install, restarts when it stops. Nothing in it is a secret: the key stays in its file."""
+    label = service_label(host)
     script = Path(__file__).resolve()
     python = sys.executable or "/usr/bin/python3"
     log = host.dir / ".boss" / "self-fix-watch.log"
@@ -1281,10 +1299,11 @@ def service_files(host: Host) -> tuple[Path, str]:
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>{SERVICE_LABEL}</string>
+  <key>Label</key><string>{label}</string>
   <key>ProgramArguments</key>
   <array>{items}
   </array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>
@@ -1293,7 +1312,7 @@ def service_files(host: Host) -> tuple[Path, str]:
 </dict>
 </plist>
 """
-        return _service_dir() / f"{SERVICE_LABEL}.plist", body
+        return _service_dir() / f"{label}.plist", body
     command = " ".join(shlex.quote(a) for a in args)
     body = f"""[Unit]
 Description=BOSS self-installer: installs the BOSS self-fixes a person approved
@@ -1310,12 +1329,13 @@ StandardError=append:{log}
 [Install]
 WantedBy=default.target
 """
-    return _service_dir() / SYSTEMD_UNIT, body
+    return _service_dir() / f"{label}.service", body
 
 
 def cmd_service(host: Host, action: str) -> int:
     """install / remove / status of the watcher's user service (opt-in, spec §6.5)."""
     path, body = service_files(host)
+    label = path.stem
     darwin = _platform().startswith("darwin")
     uid = str(os.getuid()) if hasattr(os, "getuid") else "0"
     if action == "status":
@@ -1323,17 +1343,17 @@ def cmd_service(host: Host, action: str) -> int:
             host.out("The self-installer is not set up as a service (run `boss self-fix watch "
                      "--install-service`).")
             return 1
-        code, said = (_ctl(["launchctl", "print", f"gui/{uid}/{SERVICE_LABEL}"]) if darwin
-                      else _ctl(["systemctl", "--user", "is-active", SYSTEMD_UNIT]))
+        code, said = (_ctl(["launchctl", "print", f"gui/{uid}/{label}"]) if darwin
+                      else _ctl(["systemctl", "--user", "is-active", path.name]))
         host.out(f"The self-installer service is {'running' if code == 0 else 'not running'} "
                  f"({path}).")
         return 0 if code == 0 else 1
     if action == "remove":
         opt_out(host)
         if darwin:
-            _ctl(["launchctl", "bootout", f"gui/{uid}/{SERVICE_LABEL}"])
+            _ctl(["launchctl", "bootout", f"gui/{uid}/{label}"])
         else:
-            _ctl(["systemctl", "--user", "disable", "--now", SYSTEMD_UNIT])
+            _ctl(["systemctl", "--user", "disable", "--now", path.name])
         path.unlink(missing_ok=True)
         if not darwin:
             _ctl(["systemctl", "--user", "daemon-reload"])
@@ -1343,16 +1363,21 @@ def cmd_service(host: Host, action: str) -> int:
     host.key()  # refused before anything is written when this host was never enrolled
     path.parent.mkdir(parents=True, exist_ok=True)
     (host.dir / ".boss").mkdir(exist_ok=True)
+    changed = path.is_file() and path.read_text(encoding="utf-8") != body
+    if path.is_file() and not changed and cmd_service(host, "status") == 0:
+        return 0
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(body, encoding="utf-8")
     os.chmod(tmp, 0o644)
     tmp.replace(path)
     if darwin:
-        _ctl(["launchctl", "bootout", f"gui/{uid}/{SERVICE_LABEL}"])
+        _ctl(["launchctl", "bootout", f"gui/{uid}/{label}"])
         code, said = _ctl(["launchctl", "bootstrap", f"gui/{uid}", str(path)])
     else:
         _ctl(["systemctl", "--user", "daemon-reload"])
-        code, said = _ctl(["systemctl", "--user", "enable", "--now", SYSTEMD_UNIT])
+        code, said = _ctl(["systemctl", "--user", "enable", "--now", path.name])
+        if changed and code == 0:
+            code, said = _ctl(["systemctl", "--user", "restart", path.name])
     if code != 0:
         host.out(f"Wrote {path}, but the service did not start: {said}")
         return 1
