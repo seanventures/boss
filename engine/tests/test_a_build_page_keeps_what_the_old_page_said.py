@@ -316,3 +316,37 @@ def test_the_outputs_header_counts_failed_checks_as_the_checks_row_does():
     assert fv._gate_failed({"ok": False}) and not fv._gate_failed({"ok": False, "skipped": True})
     assert not fv._gate_failed({"ok": False, "followup": True})
     assert not fv._gate_failed({"ok": False, "waived_by": "ceo"})
+
+
+def test_the_outputs_header_is_never_ready_while_the_merge_card_says_a_check_failed():
+    """ENT-FEAT-05: the merge card said written_tests_pass failed (the change's record across
+    its builds) while this build's own gates passed, so its Outputs header said "Ready to
+    merge". The header reads the card's record, else the run's own."""
+    import contextlib
+
+    passed = {"gates_passed": GATES_PASSED + GATES_FAILED, "gates_failed": [], "evidence": {}}
+    green = {**STATE, "tests": [{**STATE["tests"][0], "ok": True, "exit_code": 0}],
+             "tests_passed": True, "test_exit_code": 0}
+    fctx = {k: v for k, v in FCTX.items() if k != "advisory_failing_gates"}
+    assert _outputs(_run(state=green, finalize_ctx=fctx), gate_row=passed)["merge_ready"]["ready"] is True
+    record = {"gates": [{"gate": "written_tests_pass", "label": "Tests pass"}]}
+
+    own = _outputs(_run(state=green, finalize_ctx={**fctx, "checks_failing": record}), gate_row=passed)
+    assert own["merge_ready"]["ready"] is False
+    assert own["merge_ready"]["word"].startswith("Not ready ·") and "failing" in own["merge_ready"]["word"]
+
+    class _Card(_Conn):
+        def begin_nested(self):
+            return contextlib.nullcontext()
+
+        def execute(self, statement, params=None):
+            if "recommendation->'checks_failing'" in str(statement):
+                return _Result(scalar=record)
+            return super().execute(statement, params)
+
+    facts = fv.Facts()
+    facts.gates["crun_lead"] = passed
+    st = {"state": "pr_open", "word": "PR open", "verb": "Working", "station": "pr", "k": 6,
+          "n": 8, "rounds": 1, "tip": None, "preview": None}
+    card = fv._outputs(_Card(), _run(state=green, finalize_ctx=fctx), facts, st, [], [], None, NOW)
+    assert card["merge_ready"]["ready"] is False, card["merge_ready"]

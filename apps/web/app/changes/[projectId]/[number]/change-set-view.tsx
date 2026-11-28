@@ -154,6 +154,10 @@ function ChangeSetPage({ projectId, number, repo, startTab, startCommit, startLo
   }, [decisionId, projectId, headSha]);
   const recommendation = mergeDecision?.id === decisionId && mergeDecision.head === headSha ? mergeDecision.recommendation : undefined;
   const packet = useMemo(() => packetOf(recommendation), [recommendation]);
+  // THE SAME FAILED-CHECK RECORD AS THE HEADER AND THE MERGE CARD (ENT-FEAT-05): the Overview's
+  // packet never says Ready while the header asks for a reason to merge past a failed check.
+  const packetFailing = recommendation && checksFailingOf(recommendation)
+    ? failingGateLabels(recommendation) || "Old tests could not be verified" : "";
   // A packet whose checks ran on an older commit than the head holds Merge too (stale).
   const hold = packetHold(packet, false, cs?.head_sha ?? null);
   const csHeld: ChangeSet | null = cs && hold && cs.merge ? { ...cs, merge: { ...cs.merge, held: hold } } : cs;
@@ -353,7 +357,7 @@ function ChangeSetPage({ projectId, number, repo, startTab, startCommit, startLo
               ) : tab === "overview" ? (
                 <>
                 {shown ? <div style={{ marginBottom: 16 }}><ReviewPacketView packet={shown} projectId={projectId} fallbackTitle={cs.title}
-                                                                    eyebrow="Review packet" testid="change-packet" compact /></div> : null}
+                                                                    eyebrow="Review packet" testid="change-packet" compact failing={packetFailing} /></div> : null}
                 <OverviewTab cs={cs} at={at} files={wholeFiles} commitHref={(sha) => changeUrl(asked, "commits", sha)} onChanged={reread}
                              onJump={onJump} onJumpLoc={onJumpLoc} onFiles={() => { setRange(WHOLE_CHANGE); setTab("files"); }} />
                 </>

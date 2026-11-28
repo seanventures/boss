@@ -2697,6 +2697,24 @@ def _gate_failed(g: Mapping[str, Any]) -> bool:
             and not g.get("waived_by"))
 
 
+def _card_checks_failing(connection: Any, run: Mapping[str, Any],
+                         fctx: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The failed checks the merge card leads with (checks_failing.for_work): the decision's
+    record, else the run's own. None when nothing is failing. Never raises."""
+    from .checks_failing import for_work
+
+    raw: Any = None
+    if run.get("decision_id"):
+        try:
+            with connection.begin_nested():
+                raw = connection.execute(text(
+                    "SELECT recommendation->'checks_failing' FROM decisions WHERE id = :d"),
+                    {"d": run["decision_id"]}).scalar()
+        except Exception:  # noqa: BLE001 — the run's own record still answers
+            raw = None
+    return for_work(raw if raw else fctx.get("checks_failing"))
+
+
 def _outputs(connection: Any, run: Mapping[str, Any], facts: Facts, st: BuildState,
              stations: list[Station], comments: list[dict[str, Any]],
              decision: Optional[Mapping[str, Any]], now: datetime) -> dict[str, Any]:
@@ -2860,7 +2878,11 @@ def _outputs(connection: Any, run: Mapping[str, Any], facts: Facts, st: BuildSta
         # quality-bar follow-up are not failures. The header said "Not ready · 3 checks failed"
         # beside "All 9 passed · 2 skipped · 1 follow-up" (park-bench-map change #2, 2026-11-19).
         n_failed = sum(1 for g in (checks or {}).get("gates") or [] if _gate_failed(g))
-        failed_checks = bool(n_failed)
+        # ...AND THE MERGE CARD'S RECORD (ENT-FEAT-05): the card leads with the change's failed
+        # checks across its builds (acceptance_gate.merge_card_checks), so a later build whose
+        # own gates passed said "Ready to merge" beside a card saying written_tests_pass failed.
+        card_failing = _card_checks_failing(connection, run, fctx) if not n_failed else None
+        failed_checks = bool(n_failed) or bool(card_failing)
         tests_ok = not commands or all(c["ok"] for c in commands)
         # MERGED ONLY WHEN IT WAS. A deployed build is not a merged one: the OUTPUTS header said
         # "Merged" while PR #223 was open, because the build had been deployed from its branch.
@@ -2880,6 +2902,9 @@ def _outputs(connection: Any, run: Mapping[str, Any], facts: Facts, st: BuildSta
             # THE REASON, NOT A BARE "Not ready" (lead's ask a).
             ready = {"ready": False,
                      "word": f"Not ready · {_plural(n_failed, 'check failed', 'checks failed')}"}
+        elif card_failing:
+            ready = {"ready": False, "word": f"Not ready · {card_failing.get('words') or 'checks'} "
+                                             "failing"}
         elif not tests_ok:
             ready = {"ready": False, "word": "Not ready · tests failed"}
         elif st["state"] != "pr_open":
