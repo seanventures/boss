@@ -379,14 +379,17 @@ export function OnboardingView({ projectId, ob, onRefresh }: { projectId: string
           <div data-testid="px-ob-checklist">
             {!rows.length ? <p className="px-faint" style={{ margin: 0 }}>Helm checks repo access, the build, the tests, the workflow, where it deploys and the secrets it needs — and asks only for what it can&apos;t do.</p> : null}
             {rows.map((c) => {
-              const you = c.owner === "you" && c.state !== "done";
+              // A SKIPPED ROW NEVER WAITS ON YOU (SETUP-04): the staging host is a later step, so it
+              // keeps its offer (Use for staging / Add a server) without the "needs you" mark.
+              const you = c.owner === "you" && c.state !== "done" && c.state !== "skipped";
+              const offer = c.owner === "you" && c.state === "skipped" && c.action;
               return (
                 <div key={c.key} className="px-ck-i" data-s={you ? "you" : c.state} data-testid={`px-ob-item-${c.key}`} title={c.detail}>
                   {/* SKIPPED IS NOT UNDONE: a muted clock and when it happens ("on first build"),
                       never an empty box beside the ticks. */}
                   <span className="px-ck-b" aria-hidden>{c.state === "done" ? <Check size={11} weight="bold" /> : c.state === "skipped" ? <Clock size={11} weight="bold" /> : you ? "!" : c.state === "failed" ? "✕" : ""}</span>
                   <span className="px-ck-t">{c.label}<small>{c.state === "skipped" ? <><b className="px-ck-when">{skipWord(c.key)}</b>{c.sub || c.detail ? ` · ${c.sub || c.detail}` : ""}</> : c.sub || c.detail}</small><span className="px-sr">{you ? "needs you" : c.state === "skipped" ? skipWord(c.key) : STATE_WORD[c.state]}. {c.detail}</span></span>
-                  {you && c.action ? <ItemAction projectId={projectId} action={c.action} testid={`px-ob-act-${c.key}`} onDone={onRefresh} />
+                  {(you || offer) && c.action ? <ItemAction projectId={projectId} action={c.action} testid={`px-ob-act-${c.key}`} onDone={onRefresh} />
                     : <span title={`${crewOf(c.agent).name} ${c.state === "now" ? "is on it" : "did this"}`}><Face agent={crewOf(c.agent)} size={20} state={c.state === "now" ? "working" : "idle"} /></span>}
                 </div>
               );
