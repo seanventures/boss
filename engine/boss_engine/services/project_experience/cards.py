@@ -50,7 +50,7 @@ def live_work(connection: Connection, project_ids: Iterable[str]) -> dict[str, d
     QUEUED IS NOT RUNNING (OBS-02): a build no worker holds yet (run_liveness.
     waiting_for_worker_sql) and a run still queued count in `queued`, never in `count`.
     {project_id: {"count": n, "queued": n, "agents": [face, …]}}"""
-    from ..run_liveness import waiting_for_worker_sql
+    from ..run_liveness import waiting_for_worker_sql, workflow_waits_for_worker_sql
     from .common import LIVE_RUN
 
     ids = list(dict.fromkeys(str(p) for p in project_ids))
@@ -60,7 +60,8 @@ def live_work(connection: Connection, project_ids: Iterable[str]) -> dict[str, d
     rows = connection.execute(text(
         "WITH lw AS ("
         " SELECT r.project_id, r.id AS run_id, NULL::text AS build_id, "
-        " (r.status = 'queued') AS waiting FROM workflow_runs r "
+        f" (r.status = 'queued' OR {workflow_waits_for_worker_sql('r.id')}) AS waiting "
+        " FROM workflow_runs r "
         " JOIN workflow_definitions d ON d.id = r.workflow_definition_id "
         " WHERE r.project_id = ANY(:ids) AND d.namespace = 'product' "
         " AND COALESCE(r.mode, 'normal') <> 'test' AND r.status = ANY(:live) "

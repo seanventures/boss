@@ -642,16 +642,16 @@ STALLABLE = frozenset({"running", "queued", "blocked", "waiting", "waiting_perso
 
 def runs_waiting_for_a_worker(connection: Any, project_id: str) -> set[str]:
     """Workflow runs whose live builds all wait for a worker (run_liveness.
-    waiting_for_worker_sql): queued, not running (enterprise validation OBS-02)."""
-    from .run_liveness import waiting_for_worker_sql
+    workflow_waits_for_worker_sql, the rule the project card reads too): queued, not running
+    (enterprise validation OBS-02)."""
+    from .run_liveness import workflow_waits_for_worker_sql
 
     try:
         with connection.begin_nested():
             return {str(r[0]) for r in connection.execute(text(
-                "SELECT c.finalize_ctx->>'workflow_run_id' FROM code_task_runs c "
-                "WHERE c.project_id = :p AND c.status IN ('running', 'queued', 'repairing') "
-                "AND c.finalize_ctx ? 'workflow_run_id' GROUP BY 1 "
-                f"HAVING bool_and({waiting_for_worker_sql('c')})"), {"p": project_id}).all()}
+                "SELECT r.id FROM workflow_runs r WHERE r.project_id = :p AND r.status IN "
+                "('running', 'waiting', 'validating') AND "
+                f"{workflow_waits_for_worker_sql('r.id')}"), {"p": project_id}).all()}
     except Exception:  # noqa: BLE001 — a mission row never fails over this read
         return set()
 

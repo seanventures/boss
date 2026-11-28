@@ -114,11 +114,34 @@ def test_the_mcp_tools(engine, project, three):
     assert status["running_code_tasks"] == 2 and status["queued_code_tasks"] == 2
 
 
-def test_a_mission_whose_builds_all_wait_is_queued(engine, project):
-    waiting_run, moving_run = f"wfr_q_{uuid.uuid4().hex[:8]}", f"wfr_q_{uuid.uuid4().hex[:8]}"
+def _workflow_run(engine, pid, *, status="running"):
+    did, vid, rid = (f"{k}_q_{uuid.uuid4().hex[:8]}" for k in ("wfd", "wfv", "wfr"))
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO workflow_definitions (id, project_id, workflow_key, name, "
+                        "created_by, namespace) VALUES (:i, :p, :k, 'Ship it', 'test', 'product')"),
+                   {"i": did, "p": pid, "k": did.replace("_", "-")})
+        db.execute(text("INSERT INTO workflow_versions (id, project_id, workflow_definition_id, "
+                        "version, spec, content_hash, created_by) VALUES (:i, :p, :d, 1, "
+                        "'{\"steps\": []}'::jsonb, :h, 'test')"),
+                   {"i": vid, "p": pid, "d": did, "h": uuid.uuid4().hex})
+        db.execute(text("INSERT INTO workflow_runs (id, project_id, workflow_definition_id, "
+                        "workflow_version_id, actor, status, input) VALUES (:i, :p, :d, :v, 'ceo', "
+                        ":s, '{}'::jsonb)"), {"i": rid, "p": pid, "d": did, "v": vid, "s": status})
+    return rid
+
+
+def test_a_workflow_run_whose_builds_all_wait_is_queued(engine, project):
+    """Review of #387: a RUNNING workflow run whose only build waits for a worker counted as
+    Running on the project card (its build is not counted apart when its run is live). The card
+    and the Live board read one rule (run_liveness.workflow_waits_for_worker_sql)."""
+    waiting_run, moving_run, bare_run = (_workflow_run(engine, project) for _ in range(3))
     _build(engine, project, phase="queued", job="queued", title="Follow-up", wfr=waiting_run)
     _build(engine, project, phase="implement", job="running", title="Feature", wfr=moving_run)
+    _build(engine, project, phase="queued", job="queued", title="Second", wfr=moving_run)
     with engine.connect() as db:
         queued = agents_live_board.runs_waiting_for_a_worker(db, project)
+        live = cards.live_work(db, [project])[project]
     assert queued == {waiting_run}
+    # moving_run and bare_run (no build yet: other steps) run; waiting_run is queued.
+    assert live["count"] == 2 and live["queued"] == 1
     assert "queued" in agents_live_board.NOT_RUNNING and "running" not in agents_live_board.NOT_RUNNING
