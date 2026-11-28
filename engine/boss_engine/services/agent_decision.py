@@ -553,13 +553,18 @@ ANSWERED_CAP = 4000
 
 
 def answered_text(value: Any) -> str:
-    """A model's answer as it may be kept on a record: secrets redacted, at most ANSWERED_CAP."""
+    """A model's answer as it may be kept on a record: secrets redacted by value pattern and by
+    shape (the same net as everything a build or a model is shown, deploy_repair._scrub), at
+    most ANSWERED_CAP."""
+    from .agent_baseline import redact_for_agent
     from .redaction import redact_secrets
 
     said = str(value or "").strip()
     if not said:
         return ""
     said = redact_secrets(said)
+    shaped = redact_for_agent(said)
+    said = shaped if isinstance(shaped, str) else said
     return said if len(said) <= ANSWERED_CAP else said[:ANSWERED_CAP] + " …[cut]"
 
 

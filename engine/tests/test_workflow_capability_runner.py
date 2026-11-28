@@ -2246,8 +2246,10 @@ def test_a_step_whose_work_finished_while_the_run_was_stopped_ends_when_the_work
 
 def test_failed_preview_repairs_the_app_then_waits_for_the_repaired_preview(eng, project, monkeypatch):
     """Completing the repair build alone cannot complete the preview step."""
-    old, new = "crun_preview_old", "crun_preview_fixed"
-    first, second = "prev_boot_failure", "prev_after_repair"
+    # Unique per run: these rows are committed, so a fixed id fails a rerun on the same database.
+    tag = uuid.uuid4().hex[:8]
+    old, new = f"crun_preview_old_{tag}", f"crun_preview_fixed_{tag}"
+    first, second = f"prev_boot_failure_{tag}", f"prev_after_repair_{tag}"
     tool = RecordingTool("start_preview", {"preview": {"id": first, "status": "starting"}})
     monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([tool]))
     brief = []
@@ -2298,8 +2300,10 @@ def test_failed_preview_repairs_the_app_then_waits_for_the_repaired_preview(eng,
 
 @pytest.mark.parametrize("action", ["retry", "fix_boss"])
 def test_preview_recovery_reuses_the_same_build_after_backoff_or_self_fix(eng, project, monkeypatch, action):
-    old = f"crun_preview_resume_{action}"
-    preview = f"prev_platform_failure_{action}"
+    tag = uuid.uuid4().hex[:8]   # committed rows: a fixed id fails a rerun on the same database
+    old = f"crun_preview_resume_{action}_{tag}"
+    preview = f"prev_platform_failure_{action}_{tag}"
+    relaunched = f"prev_relaunched_{tag}"
     tool = RecordingTool("start_preview", {"preview": {"id": preview, "status": "starting"}})
     monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([tool]))
     decision = {"n": 1, "action": action, "sentence": "Retry preview", "signature": "preview:test",
@@ -2330,7 +2334,7 @@ def test_preview_recovery_reuses_the_same_build_after_backoff_or_self_fix(eng, p
                          {"r": run["id"]}).mappings().one()
         runner._resume_recovery(c, ctx, project_id=project, run_id=run["id"], step=step,
                                 output=out, handle=out["await"])
-        tool._returns = {"preview": {"id": "prev_relaunched", "status": "starting"}}
+        tool._returns = {"preview": {"id": relaunched, "status": "starting"}}
         runner.tick(c, ctx, project_id=project)
         assert tool.calls[-1]["args"]["run_id"] == old
-        assert _steps(c, run["id"])["p"]["output"]["await"]["id"] == "prev_relaunched"
+        assert _steps(c, run["id"])["p"]["output"]["await"]["id"] == relaunched

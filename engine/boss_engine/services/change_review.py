@@ -305,7 +305,6 @@ class LocalSource:
     def summary(self) -> dict[str, Any]:
         from .local_repo_host import LocalGitAdapter
 
-        row = self.row
         moved_from = self._follow_live_head()
         row = self.row
         owner, _, name = row["repository"].partition("/")
@@ -371,10 +370,19 @@ class LocalSource:
 
         try:
             with self.c.begin_nested():
-                if not _refresh_open_head(self.c, self.settings, row, live):
-                    return None
+                won = _refresh_open_head(self.c, self.settings, row, live)
         except Exception:  # noqa: BLE001 — the page still shows; the reconciler retries
             return None
+        if not won:
+            # ANOTHER WRITER RE-ANCHORED IT FIRST (the reconciler, a push): the row as it is
+            # now, never the head this request read before the race.
+            fresh = self.c.execute(text("SELECT * FROM local_change_sets WHERE id = :i"),
+                                   {"i": row["id"]}).mappings().first()
+            if fresh is None:
+                return None
+            self.row = dict(fresh)
+            now = self.row.get("head_sha")
+            return (old or "") if now and now != old else None
         self.row = {**row, "head_sha": live}
         return old or ""
 
