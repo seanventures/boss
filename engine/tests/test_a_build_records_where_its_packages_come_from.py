@@ -12,6 +12,9 @@ Breaks if the evidence drops a package manager, leaks more than an origin, or st
 from __future__ import annotations
 
 import base64
+import json
+
+import pytest
 
 from boss_engine.services import enterprise_network as en
 
@@ -74,3 +77,36 @@ def test_the_build_records_it_and_never_fails_over_it():
             raise RuntimeError("db down")
 
     cts._record_package_sources(Boom(), "crun_x")   # never raises
+
+
+SECRET = "s3cr3tTOKENvalue"
+
+
+@pytest.mark.parametrize("name,value", [
+    ("BOSS_PIP_INDEX_URL", f"u:{SECRET}@mirror.example/simple"),          # user info, no scheme
+    ("BOSS_PIP_INDEX_URL", SECRET),                                        # a bare token
+    ("BOSS_NPM_REGISTRY", f"https://u:{SECRET}@npm.example/"),             # user info in a URL
+    ("BOSS_NPM_REGISTRY", f"https://npm.example/?token={SECRET}"),         # token in the query
+    ("BOSS_GOPROXY", f"u:{SECRET}@mirror.example/simple,direct"),          # a Go entry
+    ("BOSS_GOPROXY", f"https://go.example|https://u:{SECRET}@go2.example"),  # pipe-separated
+    ("BOSS_GOPROXY", f"https://go.example,{SECRET}"),                      # a non-literal word
+    ("BOSS_UPSTREAM_PROXY", f"http://u:{SECRET}@proxy.example:3128"),
+    ("BOSS_GOSUMDB", f"sum.golang.org https://u:{SECRET}@sum.example"),
+])
+def test_a_refused_setting_is_recorded_as_refused_never_as_its_value(tmp_path, name, value):
+    """Review of #387: an origin was taken from a value check_url never saw, so a token in a
+    malformed setting reached the run record. Only a value check_url takes gets an origin."""
+    found = en.package_sources({name: value}, ca_path=str(tmp_path / "none.pem"), trust_env={})
+    assert SECRET not in json.dumps(found)
+    assert en.REFUSED_ORIGIN in json.dumps(found)
+    assert SECRET not in "\n".join(en.package_sources_words(found))
+
+
+def test_goproxy_is_validated_entry_by_entry_on_both_separators():
+    """`|` is a GOPROXY separator too: a URL after it must pass check_url like any other."""
+    assert en.problems({"BOSS_GOPROXY": "https://go.example|https://u:tok@go2.example"})
+    assert en.problems({"BOSS_GOPROXY": "https://go.example,notaurl"})
+    assert not en.problems({"BOSS_GOPROXY": "https://go.example|https://go2.example,direct"})
+    assert not en.problems({"BOSS_GOPROXY": "off"})
+    assert en.registry_endpoints({"BOSS_GOPROXY": "https://go.example|https://go2.example:8443,direct"}) \
+        == [("go.example", 443), ("go2.example", 8443)]
