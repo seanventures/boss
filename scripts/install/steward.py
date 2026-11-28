@@ -822,11 +822,24 @@ def rollback_expired(env: Env, runner: Callable, now: Optional[_dt.datetime] = N
     return bool((res.stdout or "").strip())
 
 
+def _only_boss_project(env: Env, runner: Callable) -> bool:
+    """This install's Compose project is the only BOSS one on this Docker daemon: no container
+    from a boss-community image belongs to another project. Unreadable is not "only"."""
+    res = runner([*env.docker, "ps", "-a", "--format",
+                  '{{.Image}}|{{.Label "com.docker.compose.project"}}'])
+    if res.returncode:
+        return False
+    projects = {line.partition("|")[2].strip() for line in (res.stdout or "").splitlines()
+                if line.strip().startswith("boss-community-")}
+    return projects <= {env.compose_project}
+
+
 def _owns_recorded_rollback(env: Env, runner: Callable, ref: str) -> bool:
     """A tag this install's .boss-rollback records is this install's to expire: it carries the
-    rollback label naming this install, or (an upgrade made before that label existed, DISK-05)
-    no rollback label at all and no other install's id. Read from the image at the moment it is
-    asked; an image another install labelled is never this install's, whatever the record says."""
+    rollback label naming this install; or (an upgrade made before that label existed, DISK-05)
+    no rollback label but this install's id; or no label at all while this install is the only
+    BOSS Compose project on the daemon (two installs on one daemon share prev-<tag> names, so an
+    unlabelled tag could be the other's way back). Read from the image when it is asked."""
     res = runner([*env.docker, "image", "inspect", "--format",
                   f'{{{{index .Config.Labels "{ROLLBACK_LABEL}"}}}}|{{{{index .Config.Labels "{LABEL}"}}}}',
                   ref])
@@ -836,7 +849,9 @@ def _owns_recorded_rollback(env: Env, runner: Callable, ref: str) -> bool:
     rollback, install = rollback.strip(), install.strip()
     if rollback:
         return rollback == env.install_id
-    return install in ("", env.install_id)
+    if install:
+        return install == env.install_id
+    return _only_boss_project(env, runner)
 
 
 def _mark_rollback_expired(env: Env) -> None:
@@ -1088,6 +1103,15 @@ def verb_cap_logs(env: Env, args: dict, *, dry_run: bool, runner: Callable) -> t
     return done, freed
 
 
+def _colima_reachable(env: Env, runner: Callable, profile: str) -> bool:
+    """`colima --profile <p> status` answers from this process: the steward can run the VM's
+    command, so a failed trim is fstrim's failure, not the steward's reach."""
+    try:
+        return runner(["colima", "--profile", profile, "status"], timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def verb_docker_trim(env: Env, args: dict, *, dry_run: bool, runner: Callable) -> tuple[list[str], float]:
     """Discard unused VM blocks for the selected Colima or Docker Desktop runtime."""
     if not env.is_mac:
@@ -1119,8 +1143,10 @@ def verb_docker_trim(env: Env, args: dict, *, dry_run: bool, runner: Callable) -
         raise Refused(reach or f"the trim command is missing: {exc}. Nothing was trimmed.") from exc
     if res.returncode != 0:
         said = (res.stderr or res.stdout or "").strip()[:160]
-        raise Refused(f"{reach} ({said})" if reach else
-                      f"fstrim inside the Docker VM failed: {said}. Nothing was trimmed.")
+        if profile and not _colima_reachable(env, runner, profile):
+            raise Refused(f"{reach} ({said})")
+        raise Refused(f"fstrim inside the Docker VM ran and failed: {said}. Nothing was trimmed; "
+                      "the VM's disk is as it was. Check the VM's own log, then trim again.")
     time.sleep(2)
     after, _ = docker_raw(env)
     return items, max(0.0, alloc - (after or alloc))

@@ -71,6 +71,26 @@ def test_a_trim_the_steward_cannot_run_says_what_to_fix_and_never_succeeds(env, 
     assert "Nothing was trimmed" in words
 
 
+def test_a_trim_colima_ran_but_fstrim_failed_says_so(env, monkeypatch):
+    """Review of #387: when `colima status` answers, a failed trim is fstrim's failure, not the
+    steward's reach, and says that."""
+    env.is_mac = True
+    env.docker = ["docker", "--context", "colima-example"]
+    monkeypatch.setattr(steward, "docker_raw", lambda _: (8_000_000_000, 20_000_000_000))
+    monkeypatch.setattr(steward, "docker_df", lambda *_: dict(images=1, cache=0, volumes=0, containers=0))
+
+    def runner(command, **kwargs):
+        if command[-1] == "status":
+            return subprocess.CompletedProcess(command, 0, "colima is running", "")
+        return subprocess.CompletedProcess(command, 1, "", "fstrim: /: FITRIM ioctl failed")
+
+    with pytest.raises(steward.Refused) as said:
+        steward.verb_docker_trim(env, {}, dry_run=False, runner=runner)
+    words = str(said.value)
+    assert "fstrim inside the Docker VM ran and failed" in words and "FITRIM" in words
+    assert "could not run" not in words and "Nothing was trimmed" in words
+
+
 def test_colima_missing_disk_never_falls_back_to_desktop(env, monkeypatch, tmp_path):
     env.is_mac = True
     env.docker = ["docker", "--context", "colima-example"]
@@ -778,26 +798,32 @@ def test_compose_service_snapshot_excludes_oneoff_containers_and_distinguishes_u
     assert steward.compose_service_states(env, lambda *a, **kw: subprocess.CompletedProcess([], 0, "", "")) == []
 
 
-def test_a_recorded_rollback_tag_from_before_the_label_still_expires(env, monkeypatch):
+@pytest.mark.parametrize("other_install_on_daemon", [False, True])
+def test_a_recorded_rollback_tag_from_before_the_label_still_expires(env, monkeypatch,
+                                                                     other_install_on_daemon):
     """DISK-05 (enterprise validation): an upgrade made before boss.rollback_install_id existed
     left prev-<tag> images with no rollback label, so the label filter never saw them and they
-    were never eligible. A tag the receipt records, with no rollback label and no other install's
-    id, expires like a labelled one; a recorded tag another install labelled, and an unlabelled
-    tag the receipt does not name, are never touched."""
+    were never eligible. A tag the receipt records expires like a labelled one when it carries
+    this install's id, or no label at all while this is the only BOSS Compose project on the
+    daemon (two installs on one daemon share prev-<tag> names). A tag another install labelled,
+    and an unlabelled tag the receipt does not name, are never touched."""
     prev = "prev-" + env.image_tag
-    bare, foreign, unrecorded = (f"boss-community-{s}:{prev}" for s in ("api", "web", "egress"))
-    labels = {bare: "|", foreign: "|other-install", unrecorded: "|"}
+    bare, ours, foreign, unrecorded = (f"boss-community-{s}:{prev}" for s in ("api", "worker", "web", "egress"))
+    labels = {bare: "|", ours: f"|{env.install_id}", foreign: "|other-install", unrecorded: "|"}
     (env.install_dir / ".boss-rollback").write_text(
-        f"BOSS_IMAGE_TAG={env.image_tag}\nBOSS_PREV_IMAGES=boss-community-api boss-community-web\n")
+        f"BOSS_IMAGE_TAG={env.image_tag}\n"
+        "BOSS_PREV_IMAGES=boss-community-api boss-community-worker boss-community-web\n")
     monkeypatch.setattr(steward, "rollback_expired", lambda *_: True)
     monkeypatch.setattr(steward, "docker_df", lambda *_: {})
     present = set(labels)
     inspected: list[str] = []
+    others = "boss-community-api:x|second-install\n" if other_install_on_daemon else ""
 
     def run(argv, **_):
         cmd = argv[len(env.docker):]
         if cmd[0] == "ps":
-            output = ""
+            output = (f"boss-community-api:{env.image_tag}|{env.compose_project}\n" + others
+                      if "com.docker.compose.project" in cmd[-1] else "")
         elif cmd[0] == "images" and "--filter" in cmd:
             output = ""                      # nothing carries the rollback label
         elif cmd[0] == "images":
@@ -812,7 +838,9 @@ def test_a_recorded_rollback_tag_from_before_the_label_still_expires(env, monkey
             raise AssertionError(cmd)
         return subprocess.CompletedProcess(argv, 0, output, "")
 
-    assert steward.verb_remove_images(env, {}, dry_run=True, runner=run)[0] == [bare]
+    expected = [ours] if other_install_on_daemon else sorted([bare, ours])
+    assert sorted(steward.verb_remove_images(env, {}, dry_run=True, runner=run)[0]) == expected
     assert unrecorded not in inspected
-    assert steward.verb_remove_images(env, {}, dry_run=False, runner=run)[0] == [bare]
-    assert present == {foreign, unrecorded}
+    assert sorted(steward.verb_remove_images(env, {}, dry_run=False, runner=run)[0]) == expected
+    assert foreign in present and unrecorded in present
+    assert (bare in present) is other_install_on_daemon
