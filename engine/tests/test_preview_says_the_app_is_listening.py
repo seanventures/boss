@@ -163,6 +163,8 @@ def test_a_logged_port_that_serves_is_returned_only_after_the_assigned_port_stay
         log.write_text(f"listening on http://0.0.0.0:{port}\n")
         silent = ps._free_port()
         assert ps._discover_working_port(str(log), silent, timeout=5, assigned_first=True) == port
+        # Cold compilation can leave less time than the wrong-port grace period.
+        assert ps._discover_working_port(str(log), silent, timeout=0.2, assigned_first=True) == port
         # The preview keeps following the logged port, as before (it shows what the app serves).
         assert ps._discover_working_port(str(log), silent, timeout=5) == port
         # A log naming another URL never outruns $PORT when $PORT serves.
