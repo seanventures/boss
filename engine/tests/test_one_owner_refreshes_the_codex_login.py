@@ -73,26 +73,27 @@ def _iso(seconds_ago: float) -> str:
 
 def _session(monkeypatch, ident=None):
     """What a run's Codex session gets (subscription_shield, BOSSAPP-1480): (env, proxy, the
-    session's login doc or None). The control plane's login is read, never copied."""
+    session's proxy token or None). The control plane's login is read, never copied."""
     from boss_engine.services import model_proxy, subscription_shield
 
     monkeypatch.setattr(sandbox_identity, "current", lambda: ident)
     proxy = model_proxy.ModelProxy()
     env = subscription_shield.codex({"CODEX_HOME": os.environ["CODEX_HOME"]}, proxy=proxy)
     path = Path(env["CODEX_HOME"]) / "auth.json"
-    return env, proxy, (json.loads(path.read_text()) if path.exists() else None)
+    assert not path.exists()
+    return env, proxy, env.get("BOSS_CODEX_PROXY_TOKEN")
 
 
-def _held(proxy, doc) -> str:
+def _held(proxy, token) -> str:
     from boss_engine.services import model_proxy
 
-    return model_proxy.held_for(doc["tokens"]["access_token"], proxy)
+    return model_proxy.held_for(token, proxy)
 
 
 # P1 (criterion 2, UNVERIFIED and defensive; see codex_login's docstring): codex may refresh its
 # own ChatGPT login on last_refresh age alone (around 8 days old), not only on the access token's
-# expiry. A session's login is written fresh for each session, so it never looks due on age.
-def test_p1_a_session_login_never_looks_due_on_age_to_a_codex_that_refreshes_on_it(
+# expiry. The control plane refreshes the source before issuing a run token.
+def test_a_session_uses_the_login_refreshed_by_the_control_plane(
         tmp_path, monkeypatch):
     src = _login(tmp_path, monkeypatch, expires_in=5 * 3600,
                  last_refresh=_iso(codex_login.REFRESH_AGE_INTERVAL_SECONDS -
@@ -109,12 +110,6 @@ def test_p1_a_session_login_never_looks_due_on_age_to_a_codex_that_refreshes_on_
     _env, proxy, doc = _session(monkeypatch, _Ident(run_home))
     assert _held(proxy, doc) == "ACCESS_2"
 
-    def _fake_codex_refreshes() -> bool:
-        age = time.time() - __import__("datetime").datetime.fromisoformat(
-            doc["last_refresh"].replace("Z", "+00:00")).timestamp()
-        return age > codex_login.REFRESH_AGE_INTERVAL_SECONDS
-
-    assert _fake_codex_refreshes() is False
     proxy.stop()
 
 
@@ -173,10 +168,8 @@ def test_p1_a_run_starts_on_a_refreshed_login_in_the_chatgpt_shape(tmp_path, mon
     assert not (run_home / ".codex" / "auth.json").exists()   # and copies nothing
 
     _env, proxy, doc = _session(monkeypatch, _Ident(run_home))
-    assert doc["auth_mode"] == "chatgpt"
     assert _held(proxy, doc) == "ACCESS_2"
     # the run never holds the real refresh token (only the control plane does)
-    assert doc["tokens"]["refresh_token"] == sandbox_identity.RUN_REFRESH_TOKEN
     assert _tokens(src)["access_token"] == "ACCESS_2"
     assert _tokens(src)["refresh_token"] == "REFRESH_2"
     proxy.stop()
@@ -194,25 +187,24 @@ def test_a_run_can_never_rotate_the_operators_codex_login(tmp_path, monkeypatch)
     _env, proxy, doc = _session(monkeypatch, _Ident(run_home))
     text = json.dumps(doc)
     assert "REAL_REFRESH" not in text and "ACCESS_1" not in text
-    assert doc["tokens"]["refresh_token"] == sandbox_identity.RUN_REFRESH_TOKEN
-    assert doc["tokens"]["account_id"] == real["tokens"]["account_id"]
-    assert doc["auth_mode"] == real["auth_mode"]
+    import tomllib
+    config = tomllib.loads((Path(_env["CODEX_HOME"]) / "config.toml").read_text())
+    provider = config["model_providers"][config["model_provider"]]
+    assert provider["http_headers"]["ChatGPT-Account-ID"] == real["tokens"]["account_id"]
     assert json.loads(src.read_text())["tokens"]["refresh_token"] == "REAL_REFRESH"
     proxy.stop()
 
 
-def test_the_session_login_is_readable_by_the_runs_own_uid(tmp_path, monkeypatch):
-    """The run's codex runs as the run's uid with no groups; BOSS writes the login as itself. A
-    0600 file left codex unable to read its login (boss-1, 2026-10-30). It holds only a run
-    token, so it is world-readable inside the run's own directory."""
+def test_the_provider_config_is_readable_by_the_runs_own_uid(tmp_path, monkeypatch):
+    """The CLI runs under its own UID and needs read access to the provider configuration."""
     import stat
 
     _login(tmp_path, monkeypatch, expires_in=5 * 3600)
     run_home = tmp_path / "run-home"
     run_home.mkdir()
     env, proxy, _doc = _session(monkeypatch, _Ident(run_home))
-    login = Path(env["CODEX_HOME"]) / "auth.json"
-    assert stat.S_IMODE(login.stat().st_mode) & stat.S_IROTH
+    config = Path(env["CODEX_HOME"]) / "config.toml"
+    assert stat.S_IMODE(config.stat().st_mode) & stat.S_IROTH
     assert Path(env["CODEX_HOME"]).parent == run_home.parent / ".boss-sessions"
     proxy.stop()
 

@@ -71,7 +71,8 @@ def _session_login(monkeypatch, home: Path):
     monkeypatch.setattr(model_proxy, "_PROXY", proxy)
     env = subscription_shield.codex({"CODEX_HOME": str(home)}, proxy=proxy)
     path = Path(env["CODEX_HOME"]) / "auth.json"
-    return proxy, (json.loads(path.read_text()) if path.exists() else None)
+    assert not path.exists()
+    return proxy, env.get("BOSS_CODEX_PROXY_TOKEN")
 
 
 def test_a_run_is_seeded_after_the_operator_signs_in_again(tmp_path, monkeypatch):
@@ -82,10 +83,9 @@ def test_a_run_is_seeded_after_the_operator_signs_in_again(tmp_path, monkeypatch
     from boss_engine.services import model_proxy
 
     assert seeded is not None, "the run got a login"
-    token = seeded["tokens"]["access_token"]
+    token = seeded
     assert model_proxy.held_for(token, proxy) == "AT", "standing for the current login"
-    assert seeded["tokens"]["refresh_token"] == sandbox_identity.RUN_REFRESH_TOKEN, \
-        "and never the real refresh token"
+
 
 
 def test_a_login_flagged_dead_after_it_was_issued_is_still_not_handed_out(tmp_path, monkeypatch):

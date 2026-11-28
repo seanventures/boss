@@ -13,10 +13,9 @@ Now every engine's session is built the same way, whatever the engine:
     and the proxy's base URL, through the route each CLI itself honours:
 
       claude_code  CLAUDE_CODE_OAUTH_TOKEN=<run token>, ANTHROPIC_BASE_URL=<proxy>
-      codex        a session CODEX_HOME whose auth.json is a ChatGPT-mode login carrying the run
-                   token (no refresh token, an unsigned id_token with only the plan and account
-                   id), and a model provider with `requires_openai_auth = true` at the proxy —
-                   Codex ignores OPENAI_BASE_URL in ChatGPT mode (measured, codex-cli 0.154)
+      codex        a custom Responses provider pointed at the proxy, with a run-scoped
+                   bearer and a session CODEX_HOME containing only the provider configuration
+                   and permitted state links
       grok         a session GROK_HOME with no login in it, GROK_CLI_CHAT_PROXY_BASE_URL=<proxy>
                    and GROK_AUTH_PROVIDER_COMMAND printing the run token (Grok Build's
                    documented external-auth contract)
@@ -57,6 +56,7 @@ _METERED_ANTHROPIC = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 RUN_REFRESH_TOKEN = "rt_boss_run_copy_cannot_refresh"
 #: The model provider a shielded Codex session uses: the ChatGPT backend, through the proxy.
 CODEX_PROVIDER = "boss_chatgpt"
+CODEX_PROXY_TOKEN_ENV = "BOSS_CODEX_PROXY_TOKEN"
 #: The id_token claims a run's Codex login keeps: which plan, which account. Never an email.
 _CODEX_CLAIMS = ("chatgpt_account_id", "chatgpt_plan_type")
 _OPENAI_AUTH = "https://api.openai.com/auth"
@@ -374,16 +374,17 @@ def codex(env: dict, *, settings: Any = None, default_home: str = "~/.codex",
           proxy: Optional[model_proxy.ModelProxy] = None,
           seat: Optional[CodexSeat] = None) -> dict:
     """`env` with the Codex login it would use moved behind the proxy: a session CODEX_HOME
-    holding a run-token login and a provider at the proxy. An API-key route is left to
+    holding the provider configuration, with a run token supplied through the environment. An API-key route is left to
     model_proxy.shield_env (a key kept in the login FILE is moved to OPENAI_API_KEY for it), and
     a home with no login is left as it is (the CLI then says it is not signed in).
 
     `seat` marks the login as a POOL SEAT's (subscription_pools: CODEX_HOME is the seat's own
-    home). The session can never refresh (its login carries RUN_REFRESH_TOKEN), so BOSS
+    home). Only the control plane holds the refresh token, so BOSS
     refreshes the seat's real login in the seat's home — before the session starts and, when
     due, on a request — and the proxy attaches that seat's current token, never the single
     login's. A transient refresh failure (no network, 5xx, 429) is retried; only a refusal takes
     the seat out of rotation (needs_reauth), in words that name the seat."""
+    env.pop(CODEX_PROXY_TOKEN_ENV, None)
     if any((env.get(n) or "").strip() for n in ("OPENAI_API_KEY", "CODEX_API_KEY")):
         return env
     source_home = os.path.expanduser(env.get("CODEX_HOME") or default_home)
@@ -430,15 +431,23 @@ def codex(env: dict, *, settings: Any = None, default_home: str = "~/.codex",
                     source=_codex_source(login_path, refresh=refresh))
     config["model_provider"] = CODEX_PROVIDER
     providers = dict(config.get("model_providers") or {})
-    providers[CODEX_PROVIDER] = {"name": "ChatGPT via BOSS", "base_url": issued.base_url,
-                                 "wire_api": "responses", "requires_openai_auth": True}
+    provider = {"name": "ChatGPT via BOSS", "base_url": issued.base_url,
+                "wire_api": "responses", "env_key": CODEX_PROXY_TOKEN_ENV}
+    account = tokens.get("account_id")
+    if not account:
+        claims = _jwt_claims(tokens.get("id_token")).get(_OPENAI_AUTH) or {}
+        account = claims.get("chatgpt_account_id") if isinstance(claims, dict) else None
+    if isinstance(account, str) and account:
+        provider["http_headers"] = {"ChatGPT-Account-ID": account}
+    providers[CODEX_PROVIDER] = provider
     config["model_providers"] = providers
+    env[CODEX_PROXY_TOKEN_ENV] = issued.token
     from .harness_delivery import toml_dumps
 
-    env["CODEX_HOME"] = _session_home("codex-session-", state_home, sandbox, files={
-        "config.toml": toml_dumps(config),
-        "auth.json": json.dumps(codex_run_login(real, issued.token,
-                                                ttl=model_proxy.session_ttl(settings)))})
+    # The CLI authenticates to our custom provider with the run token. An auth.json here
+    # also starts the CLI's independent account refresh before it contacts the proxy.
+    env["CODEX_HOME"] = _session_home("codex-session-", state_home, sandbox,
+                                      files={"config.toml": toml_dumps(config)})
     return env
 
 
