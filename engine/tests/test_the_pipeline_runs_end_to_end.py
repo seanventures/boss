@@ -560,6 +560,9 @@ def test_a_pushed_code_change_is_reviewed_without_a_commit_on_its_branch(pipelin
     assert seed == change["head_sha"]
     error = pipeline.run(run_id, repo)
     result = pipeline.result(run_id)
+    # No writing stage ran: what a review's agent writes is what reaches the branch (a repair
+    # hand-off, the pull request step), so the review writes nothing at all.
+    assert not result["writes"], [w["stage"] for w in result["writes"]]
     assert local_repo.branch_sha(bare, change["branch"]) == seed, (
         "BOSS committed onto the person's branch", error, result["events"])
     with pipeline.engine.begin() as c:
