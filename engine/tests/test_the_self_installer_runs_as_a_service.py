@@ -93,3 +93,111 @@ def test_a_second_install_has_its_own_watcher_and_cannot_remove_the_first(tmp_pa
     assert len(list(legacy.parent.iterdir())) == 2
     done, _, _ = _run(tmp_path, platform, "--remove-service", install_name="second")
     assert done.returncode == 0 and list(legacy.parent.iterdir()) == [legacy]
+
+
+# One install, one watcher: a unit an earlier release wrote under the global name for THIS
+# install is retired on install and removed on remove. The stand-in service manager below keeps
+# a "running" set so the tests can say what is left running, not just which files remain.
+_STATEFUL_CTL = """#!/bin/sh
+run="{running}"; mkdir -p "$run"; echo "$@" >> "{log}"
+case "$1 $2" in
+  "launchctl bootstrap") touch "$run/$(basename "$4" .plist)" ;;
+  "launchctl bootout") rm -f "$run/${{3##*/}}" ;;
+  "launchctl print") [ -e "$run/${{3##*/}}" ] || exit 1 ;;
+esac
+case "$1 $2 $3" in
+  "systemctl --user enable") touch "$run/$(basename "$5" .service)" ;;
+  "systemctl --user disable") rm -f "$run/$(basename "$5" .service)" ;;
+  "systemctl --user is-active") [ -e "$run/$(basename "$4" .service)" ] || exit 1 ;;
+esac
+exit 0
+"""
+
+
+def _stateful(tmp_path: Path, platform: str, *args: str):
+    install = tmp_path / "install"
+    (install / ".boss").mkdir(parents=True, exist_ok=True)
+    (install / ".boss" / "self-installer.key").write_text("boss_sak_test_key\n")
+    ctl = tmp_path / "ctl-stateful.sh"
+    ctl.write_text(_STATEFUL_CTL.format(running=tmp_path / "running", log=tmp_path / "ctl.log"))
+    ctl.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "BOSS_SELF_INSTALLER_KEY"}
+    env.update({"BOSS_SELF_FIX_PLATFORM": platform,
+                "BOSS_SELF_FIX_SERVICE_DIR": str(tmp_path / "units"),
+                "BOSS_SELF_FIX_SERVICE_CTL": str(ctl)})
+    done = subprocess.run([sys.executable, str(SCRIPT), "--dir", str(install), "--api",
+                           "http://127.0.0.1:8000", "watch", *args], capture_output=True,
+                          text=True, env=env, timeout=60)
+    return done, install
+
+
+def _legacy_path(tmp_path: Path, platform: str) -> Path:
+    return tmp_path / "units" / ("org.boss.self-fix-watch.plist" if platform == "darwin"
+                                 else "boss-self-fix-watch.service")
+
+
+def _write_running_legacy(tmp_path: Path, platform: str, install: Path) -> Path:
+    """What an earlier release left: the global-name unit for this install, started."""
+    legacy = _legacy_path(tmp_path, platform)
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    if platform == "darwin":
+        legacy.write_bytes(plistlib.dumps({
+            "Label": "org.boss.self-fix-watch", "KeepAlive": True,
+            "ProgramArguments": [sys.executable, str(SCRIPT), "--dir", str(install), "watch"]}))
+    else:
+        legacy.write_text(f"[Service]\nExecStart={sys.executable} {SCRIPT} --dir {install} watch\n"
+                          "Restart=always\n")
+    (tmp_path / "running").mkdir(exist_ok=True)
+    (tmp_path / "running" / legacy.stem).touch()
+    return legacy
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_remove_stops_both_the_legacy_and_the_hashed_watcher_of_this_install(tmp_path, platform):
+    done, install = _stateful(tmp_path, platform, "--install-service")
+    assert done.returncode == 0, done.stdout + done.stderr
+    _write_running_legacy(tmp_path, platform, install)
+    assert len(list((tmp_path / "running").iterdir())) == 2
+    done, _ = _stateful(tmp_path, platform, "--remove-service")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert list((tmp_path / "running").iterdir()) == [], "nothing of this install keeps running"
+    assert list((tmp_path / "units").iterdir()) == []
+    assert (install / ".boss" / "self-installer.off").exists(), "the opt-out is recorded"
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_install_moves_a_legacy_watcher_of_this_install_to_its_own_name(tmp_path, platform):
+    install = tmp_path / "install"
+    legacy = _write_running_legacy(tmp_path, platform, install)
+    done, _ = _stateful(tmp_path, platform, "--install-service")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not legacy.exists()
+    unit, = (tmp_path / "units").iterdir()
+    assert unit.stem.startswith(legacy.stem + "-")
+    assert [p.name for p in (tmp_path / "running").iterdir()] == [unit.stem], "exactly one watcher"
+    status, _ = _stateful(tmp_path, platform, "--service-status")
+    assert status.returncode == 0 and str(unit) in status.stdout
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_status_still_sees_a_legacy_watcher_of_this_install(tmp_path, platform):
+    install = tmp_path / "install"
+    legacy = _write_running_legacy(tmp_path, platform, install)
+    status, _ = _stateful(tmp_path, platform, "--service-status")
+    assert status.returncode == 0 and str(legacy) in status.stdout
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+@pytest.mark.parametrize("action", ["--install-service", "--service-status", "--remove-service"])
+def test_an_unreadable_legacy_unit_is_left_alone_and_said_so(tmp_path, platform, action):
+    legacy = _legacy_path(tmp_path, platform)
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"<plist><dict><key>broken" if platform == "darwin"
+                       else b'ExecStart=/x "unbalanced --dir\n')
+    done, _ = _stateful(tmp_path, platform, action)
+    assert "Traceback" not in done.stderr, done.stderr
+    assert "could not be read" in done.stdout
+    assert legacy.exists(), "a unit that is not provably this install's is never removed"
+    if action == "--install-service":
+        assert done.returncode == 0
+        assert len(list(legacy.parent.iterdir())) == 2

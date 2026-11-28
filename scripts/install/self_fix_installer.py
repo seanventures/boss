@@ -1158,7 +1158,7 @@ def cmd_enable(host: Host, *, auto: bool = False) -> int:
     key an Owner revoked is a person's choice it keeps."""
     unit, _ = service_files(host)
     if auto and ((host.dir / OPT_OUT).exists() or (host.dir / KEY_FILE).exists()
-                 or unit.exists()):
+                 or unit.exists() or legacy_unit(host)[1] == "ours"):
         return ENABLE_SKIPPED
     state = _key_state(host)
     if state == "unreachable":
@@ -1265,19 +1265,33 @@ def _ctl(argv: list[str]) -> tuple[int, str]:
 
 
 def service_label(host: Host) -> str:
+    """This install's own unit name: the base name plus a hash of the install directory, so two
+    installs on one account never share (or remove) each other's watcher."""
+    base = SERVICE_LABEL if _platform().startswith("darwin") else SYSTEMD_UNIT.removesuffix(".service")
+    return f"{base}-{hashlib.sha256(os.fsencode(host.dir)).hexdigest()[:12]}"
+
+
+def legacy_unit(host: Host) -> tuple[Optional[Path], str]:
+    """The unit an earlier release wrote under the one global name, and whose it is: ("ours" when
+    its --dir is this install, "other" when it runs another install's watcher, "unreadable" when
+    it cannot be parsed, which is never treated as ours) — or (None, "") when there is none."""
     darwin = _platform().startswith("darwin")
     legacy = _service_dir() / (f"{SERVICE_LABEL}.plist" if darwin else SYSTEMD_UNIT)
-    if legacy.is_file():
+    if not legacy.is_file():
+        return None, ""
+    try:
         if darwin:
             args = plistlib.loads(legacy.read_bytes()).get("ProgramArguments", [])
         else:
-            line = next((s for s in legacy.read_text().splitlines() if s.startswith("ExecStart=")), "")
+            line = next((s for s in legacy.read_text(encoding="utf-8").splitlines()
+                         if s.startswith("ExecStart=")), "")
             args = shlex.split(line.removeprefix("ExecStart="))
-        if any(a == "--dir" and b == str(host.dir) for a, b in zip(args, args[1:])):
-            return SERVICE_LABEL if darwin else SYSTEMD_UNIT.removesuffix(".service")
-    suffix = hashlib.sha256(os.fsencode(host.dir)).hexdigest()[:12]
-    base = SERVICE_LABEL if darwin else SYSTEMD_UNIT.removesuffix(".service")
-    return f"{base}-{suffix}"
+        if not isinstance(args, list):
+            raise ValueError("ProgramArguments is not a list")
+    except Exception:  # noqa: BLE001 - any unreadable unit is simply not this install's
+        return legacy, "unreadable"
+    ours = any(a == "--dir" and b == str(host.dir) for a, b in zip(args, args[1:]))
+    return legacy, "ours" if ours else "other"
 
 
 def service_files(host: Host) -> tuple[Path, str]:
@@ -1332,29 +1346,51 @@ WantedBy=default.target
     return _service_dir() / f"{label}.service", body
 
 
+def _stop_unit(path: Path) -> None:
+    """Stop one watcher unit and delete its file (launchd agent or systemd --user unit)."""
+    uid = str(os.getuid()) if hasattr(os, "getuid") else "0"
+    if _platform().startswith("darwin"):
+        _ctl(["launchctl", "bootout", f"gui/{uid}/{path.stem}"])
+    else:
+        _ctl(["systemctl", "--user", "disable", "--now", path.name])
+    path.unlink(missing_ok=True)
+
+
+def _legacy_for(host: Host) -> Optional[Path]:
+    """The global-name unit when it runs THIS install's watcher; says so when one cannot be read."""
+    legacy, whose = legacy_unit(host)
+    if whose == "unreadable":
+        host.out(f"Left {legacy} alone: it could not be read, so it is not treated as this "
+                 "install's watcher.")
+    return legacy if whose == "ours" else None
+
+
 def cmd_service(host: Host, action: str) -> int:
-    """install / remove / status of the watcher's user service (opt-in, spec §6.5)."""
+    """install / remove / status of the watcher's user service (opt-in, spec §6.5). Each install
+    has its own unit (service_label); a unit an earlier release wrote under the global name for
+    this same install is retired on install and removed on remove, so one install never ends up
+    with two watchers polling it."""
     path, body = service_files(host)
     label = path.stem
     darwin = _platform().startswith("darwin")
     uid = str(os.getuid()) if hasattr(os, "getuid") else "0"
+    legacy = _legacy_for(host)
     if action == "status":
-        if not path.exists():
+        shown = path if path.exists() else legacy
+        if shown is None:
             host.out("The self-installer is not set up as a service (run `boss self-fix watch "
                      "--install-service`).")
             return 1
-        code, said = (_ctl(["launchctl", "print", f"gui/{uid}/{label}"]) if darwin
-                      else _ctl(["systemctl", "--user", "is-active", path.name]))
+        code, said = (_ctl(["launchctl", "print", f"gui/{uid}/{shown.stem}"]) if darwin
+                      else _ctl(["systemctl", "--user", "is-active", shown.name]))
         host.out(f"The self-installer service is {'running' if code == 0 else 'not running'} "
-                 f"({path}).")
+                 f"({shown}).")
         return 0 if code == 0 else 1
     if action == "remove":
         opt_out(host)
-        if darwin:
-            _ctl(["launchctl", "bootout", f"gui/{uid}/{label}"])
-        else:
-            _ctl(["systemctl", "--user", "disable", "--now", path.name])
-        path.unlink(missing_ok=True)
+        for unit in (path, legacy):
+            if unit is not None:
+                _stop_unit(unit)
         if not darwin:
             _ctl(["systemctl", "--user", "daemon-reload"])
         host.out("The self-installer service is removed; approved fixes now wait for "
@@ -1364,8 +1400,12 @@ def cmd_service(host: Host, action: str) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     (host.dir / ".boss").mkdir(exist_ok=True)
     changed = path.is_file() and path.read_text(encoding="utf-8") != body
-    if path.is_file() and not changed and cmd_service(host, "status") == 0:
+    if legacy is None and path.is_file() and not changed and cmd_service(host, "status") == 0:
         return 0
+    if legacy is not None:
+        # Retire the global-name unit first, so the two never run side by side.
+        _stop_unit(legacy)
+        host.out(f"Moved this install's watcher from {legacy.name} to {path.name}.")
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(body, encoding="utf-8")
     os.chmod(tmp, 0o644)
