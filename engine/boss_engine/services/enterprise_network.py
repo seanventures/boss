@@ -393,6 +393,84 @@ def upstream_proxy(env: Mapping[str, str]) -> Optional[tuple[str, int]]:
     return parts.hostname.lower(), parts.port or (443 if parts.scheme == "https" else 80)  # type: ignore[union-attr]
 
 
+def _origin(url: str) -> str:
+    """scheme://host[:port] of a URL, nothing after it (a path can name a private repository)."""
+    parts = urlsplit(url)
+    if not parts.scheme or not parts.hostname:
+        return url.split("/", 1)[0][:100]
+    return f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
+
+
+def ca_evidence(path: str = CA_CONTAINER_PATH,
+                trust_env: Optional[Mapping[str, str]] = None) -> dict:
+    """Which extra CA this container trusts: the certificates' SHA-256 fingerprints (public), and
+    which trust variables point at the file. Never the certificates themselves."""
+    import hashlib
+
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(CA_MAX_BYTES + 1)
+    except OSError:
+        return {"configured": False}
+    prints = []
+    for block in _PEM_CERT.findall(data):
+        try:
+            der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        prints.append("sha256:" + hashlib.sha256(der).hexdigest()[:16])
+    env = os.environ if trust_env is None else trust_env
+    return {"configured": True, "path": path, "certificates": len(prints), "sha256": prints[:8],
+            "trusted_by": [k for k in CA_ENV_KEYS if env.get(k) == path]}
+
+
+def package_sources(env: Mapping[str, str], *, ca_path: str = CA_CONTAINER_PATH,
+                    trust_env: Optional[Mapping[str, str]] = None) -> dict:
+    """THE EVIDENCE of where a build's package managers fetch from (enterprise validation
+    BUILD-03): for npm, pip, Go and Maven the index origin each is pointed at and whether it is
+    the operator's mirror or the public default, the outbound proxy, and the CA they trust. Hosts
+    and fingerprints only: no path, no credential (check_url refuses one in these settings)."""
+    def one(name: str, default: str) -> dict:
+        value = _clean(env.get(name))
+        return {"origin": _origin(value) if value else default,
+                "from": name if value else "public default"}
+
+    go_proxy = _clean(env.get("BOSS_GOPROXY"))
+    proxy = upstream_proxy(env) if _clean(env.get("BOSS_UPSTREAM_PROXY")) else None
+    return {
+        "npm": one("BOSS_NPM_REGISTRY", "https://registry.npmjs.org"),
+        "pip": one("BOSS_PIP_INDEX_URL", "https://pypi.org"),
+        "go": {"origin": ",".join(_origin(u) if "://" in u else u for u in _split(go_proxy))
+               if go_proxy else "https://proxy.golang.org",
+               "from": "BOSS_GOPROXY" if go_proxy else "public default",
+               "sumdb": _clean(env.get("BOSS_GOSUMDB")).split(" ")[0].split("+")[0]
+               or "sum.golang.org"},
+        "maven": one("BOSS_MAVEN_MIRROR", "https://repo.maven.apache.org"),
+        "proxy": f"{proxy[0]}:{proxy[1]}" if proxy else None,
+        "ca": ca_evidence(ca_path, trust_env),
+    }
+
+
+def package_sources_words(found: Mapping[str, object]) -> list[str]:
+    """The evidence in lines a person reads in a build's diagnostics."""
+    lines = []
+    for key, label in (("npm", "npm/pnpm/yarn"), ("pip", "pip"), ("go", "Go modules"),
+                       ("maven", "Maven")):
+        item = found.get(key) or {}
+        if isinstance(item, dict):
+            extra = f", checksums {item['sumdb']}" if item.get("sumdb") else ""
+            lines.append(f"{label}: {item.get('origin')} ({item.get('from')}){extra}")
+    lines.append(f"outbound proxy: {found.get('proxy') or 'none'}")
+    ca = found.get("ca") or {}
+    if isinstance(ca, dict) and ca.get("configured"):
+        lines.append(f"extra CA: {ca.get('certificates')} certificate(s) "
+                     f"{' '.join(ca.get('sha256') or [])}; trusted through "
+                     f"{', '.join(ca.get('trusted_by') or []) or 'no trust variable (check with-extra-ca)'}")
+    else:
+        lines.append("extra CA: none (the image's public roots only)")
+    return lines
+
+
 def bypasses_proxy(host: str, env: Mapping[str, str]) -> bool:
     """True when `host` is reached directly: BOSS's own services or BOSS_UPSTREAM_NO_PROXY."""
     host = host.lower().rstrip(".")

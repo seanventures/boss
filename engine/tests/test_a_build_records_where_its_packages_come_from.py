@@ -1,0 +1,76 @@
+"""A build records where its package managers fetch from (enterprise validation BUILD-03).
+
+Python and Go installs through a corporate mirror and CA could not be verified from BOSS: no
+build record said which index or proxy each package manager was given, or which CA they trusted.
+Each attempt now records it (finalize_ctx.package_sources) and the build's diagnostics print it:
+npm, pip, Go and Maven with the origin and whether it is the operator's mirror or the public
+default, the outbound proxy, and the extra CA's fingerprints and trust variables. Hosts and
+fingerprints only: never a path, a credential or a certificate body.
+
+Breaks if the evidence drops a package manager, leaks more than an origin, or stops a build.
+"""
+from __future__ import annotations
+
+import base64
+
+from boss_engine.services import enterprise_network as en
+
+MIRROR = {"BOSS_NPM_REGISTRY": "https://npm.mirror.example/repository/npm-group/",
+          "BOSS_PIP_INDEX_URL": "https://pypi.mirror.example/repository/pypi/simple",
+          "BOSS_GOPROXY": "https://go.mirror.example/repository/go,direct",
+          "BOSS_GOSUMDB": "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ky7cMfyrJ6Gi8CUTJ",
+          "BOSS_UPSTREAM_PROXY": "http://proxy.example:3128"}
+
+
+def _ca(tmp_path, n=2):
+    pem = "".join("-----BEGIN CERTIFICATE-----\n"
+                  + base64.b64encode(f"cert-{i}".encode()).decode() + "\n-----END CERTIFICATE-----\n"
+                  for i in range(n))
+    path = tmp_path / "extra-ca.pem"
+    path.write_text(pem)
+    return str(path)
+
+
+def test_each_package_manager_names_its_mirror_proxy_and_ca(tmp_path):
+    ca = _ca(tmp_path)
+    found = en.package_sources(MIRROR, ca_path=ca,
+                               trust_env={"SSL_CERT_FILE": ca, "PIP_CERT": ca,
+                                          "NODE_EXTRA_CA_CERTS": ca})
+    assert found["npm"] == {"origin": "https://npm.mirror.example", "from": "BOSS_NPM_REGISTRY"}
+    assert found["pip"] == {"origin": "https://pypi.mirror.example", "from": "BOSS_PIP_INDEX_URL"}
+    assert found["go"]["origin"] == "https://go.mirror.example,direct"
+    assert found["go"]["sumdb"] == "sum.golang.org"
+    assert found["maven"]["from"] == "public default"
+    assert found["proxy"] == "proxy.example:3128"
+    assert found["ca"]["certificates"] == 2 and all(p.startswith("sha256:") for p in found["ca"]["sha256"])
+    assert found["ca"]["trusted_by"] == ["SSL_CERT_FILE", "PIP_CERT", "NODE_EXTRA_CA_CERTS"]
+    words = "\n".join(en.package_sources_words(found))
+    assert "pip: https://pypi.mirror.example (BOSS_PIP_INDEX_URL)" in words
+    assert "Go modules: https://go.mirror.example,direct (BOSS_GOPROXY), checksums sum.golang.org" in words
+    assert "extra CA: 2 certificate(s)" in words and "PIP_CERT" in words
+    # Origins only: no repository path, no certificate body.
+    assert "repository" not in str(found) and "BEGIN CERTIFICATE" not in str(found)
+
+
+def test_no_mirror_says_public_defaults_and_no_ca(tmp_path):
+    found = en.package_sources({}, ca_path=str(tmp_path / "absent.pem"), trust_env={})
+    assert {k: found[k]["from"] for k in ("npm", "pip", "go", "maven")} == {
+        k: "public default" for k in ("npm", "pip", "go", "maven")}
+    assert found["proxy"] is None and found["ca"] == {"configured": False}
+    assert "extra CA: none" in "\n".join(en.package_sources_words(found))
+
+
+def test_the_build_records_it_and_never_fails_over_it():
+    from boss_engine.services import code_task_service as cts
+
+    src = open(cts.__file__).read()
+    once = src[src.index("def _run_code_task_once"):src.index("def _run_code_task(")]
+    assert "_record_package_sources(engine, run_id)" in once
+    calls = []
+
+    class Boom:
+        def begin(self):
+            calls.append("begin")
+            raise RuntimeError("db down")
+
+    cts._record_package_sources(Boom(), "crun_x")   # never raises

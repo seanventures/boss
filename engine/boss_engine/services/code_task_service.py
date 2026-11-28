@@ -3622,6 +3622,25 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
         on_join=_joined)
 
 
+def _record_package_sources(engine, run_id: str) -> None:
+    """BUILD-03 (enterprise validation): where this attempt's npm, pip, Go and Maven fetch from,
+    the proxy and the CA they trust, on the run (finalize_ctx.package_sources) for its
+    diagnostics. Hosts and fingerprints only. Never stops a build."""
+    try:
+        import os
+
+        from .enterprise_network import package_sources
+
+        found = package_sources(os.environ)
+        with _transaction(engine) as c:
+            c.execute(sql(
+                "UPDATE code_task_runs SET finalize_ctx = COALESCE(finalize_ctx, '{}'::jsonb) || "
+                "jsonb_build_object('package_sources', CAST(:f AS jsonb)) WHERE id = :id"),
+                {"f": json.dumps(found), "id": run_id})
+    except Exception:  # noqa: BLE001 — evidence, never a reason a build fails
+        logger.debug("package_sources_not_recorded run_id=%s", run_id, exc_info=True)
+
+
 def _run_code_task_once(engine, settings: Settings, jobs, run_id: str,
                         *, fencing_token: Optional[str] = None) -> dict:
     """Everything the attempt starts is owned by the run and runs as the run's own sandbox uid
@@ -3641,6 +3660,7 @@ def _run_code_task_once(engine, settings: Settings, jobs, run_id: str,
                 owned_process.owner_scope("code_run", run_id, fresh=True), _sandbox_bind(run_id), \
                 _link_env(engine, run_id, _run_project(engine, run_id)), \
                 _transient_retry.reporting(_transient_retry_recorder(engine, run_id)):
+            _record_package_sources(engine, run_id)
             return _run_code_task(engine, settings, jobs, run_id, fencing_token=fencing_token)
     except GitHubNotConnected as exc:
         # ONLY "no credential anywhere" -- a token-issue 5xx, a missing private key or a missing
