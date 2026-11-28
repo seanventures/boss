@@ -329,7 +329,8 @@ class Verify(Middleware):
             state.messages.append({"role": "user", "content": self.verify.reask(verdict.why)})
             run.steps.append(Step(state.step, turn, [], ControllerState.CONTINUE))
             return Jump("model")
-        return Jump("end", status="failed", stopped="refused", error=verdict.why)
+        # The refused answer stays the run's text, so its caller can keep what the model said.
+        return Jump("end", status="failed", stopped="refused", error=verdict.why, text=text)
 
 
 class Recovery(Middleware):
