@@ -62,9 +62,9 @@ base URL it honours (measured against the binaries, not taken from docs alone):
 
   * Claude Code 2.1: CLAUDE_CODE_OAUTH_TOKEN=<run token> + ANTHROPIC_BASE_URL. The CLI sends
     `Authorization: Bearer <token>` with its oauth beta header to `<base>/v1/messages` only.
-  * Codex 0.154: a ChatGPT-mode login whose access token is the run token, and a model provider
-    with `requires_openai_auth = true` and the proxy's base URL (OPENAI_BASE_URL is ignored in
-    ChatGPT mode). Codex sends `/responses` and `/models` there over HTTP, with its account id.
+  * Codex 0.154: no login file at all; a custom Responses model provider at the proxy's base URL
+    whose `env_key` names the variable holding the run token, with the account id as a header.
+    Codex sends `/responses` and `/models` there over HTTP.
   * Grok Build 1.0: GROK_CLI_CHAT_PROXY_BASE_URL + GROK_AUTH_PROVIDER_COMMAND printing the run
     token (the CLI's documented external-auth contract).
 
@@ -125,8 +125,8 @@ CLAUDE_SUBSCRIPTION = ProviderAdapter(
     header="authorization", header_format="Bearer {}",
     key_env=("CLAUDE_CODE_OAUTH_TOKEN",), base_env=(("ANTHROPIC_BASE_URL", ""),),
     upstream_env=("ANTHROPIC_BASE_URL",))
-#: The Codex ChatGPT login: ChatGPT's Codex backend. Codex reads its token from auth.json, not
-#: the environment (subscription_shield writes a run-token login), so there is no key_env.
+#: The Codex ChatGPT login: ChatGPT's Codex backend. The session's provider reads the run token
+#: from subscription_shield.CODEX_PROXY_TOKEN_ENV (its own env_key), so there is no key_env here.
 CODEX_SUBSCRIPTION = ProviderAdapter(
     name="codex_subscription", upstream="https://chatgpt.com/backend-api/codex",
     paths=(("POST", r"/responses"), ("POST", r"/responses/compact"), ("GET", r"/models")),
@@ -555,7 +555,7 @@ def _current_scope_add(proxy: ModelProxy, token: str) -> None:
 
 
 def on_session_end(cleanup: Callable[[], None]) -> bool:
-    """Run `cleanup` when the current session scope ends (a session's run-token login home is
+    """Run `cleanup` when the current session scope ends (a session's CLI home is
     removed with its token). False when no scope is open: the caller cleans up itself."""
     scope = _SCOPE.get()
     if scope is None:

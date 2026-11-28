@@ -139,15 +139,15 @@ REFUSALS = ("protected_path", "no_reproduction", "tests", "tests_weakened", "sco
 #: Step kinds a self-fix answers (review_findings never: those are the app's). `platform_gap` is
 #: no step: a gap an agent diagnosed and filed (tools: file_platform_gap), started by a person's
 #: press (request_self_fix); its signature starts `platform_gap:`.
-SELF_FIX_KINDS = ("deploy", "deploy_repair", "build", "platform_gap")
+SELF_FIX_KINDS = ("deploy", "deploy_repair", "build", "preview", "platform_gap")
 PLATFORM_GAP = "platform_gap"
 
 
 def kind_of_signature(signature: str) -> str:
     """The self-fix kind a recommendation's cause signature names."""
     head = str(signature or "").split(":", 1)[0]
-    if head == "deploy":
-        return "deploy"
+    if head in ("deploy", "preview"):
+        return head
     return PLATFORM_GAP if head == PLATFORM_GAP else "build"
 CONFIDENCE = ("low", "medium", "high")
 
@@ -1192,6 +1192,7 @@ def propose(connection: Connection, settings: Any, *, project_id: str, run_id: s
         "host_state": {k: v for k, v in (evidence.get("host_state") or {}).items()
                        if k in ("port", "port_holders", "own_projects", "keep_project",
                                 "target_dir")},
+        **({"preview_id": failure["preview_id"]} if failure.get("preview_id") else {}),
         "deployment_id": failure.get("deployment_id"),
         "build_run_id": failure.get("build_run_id"),
         "injection": injection_markers(evidence),

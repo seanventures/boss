@@ -187,3 +187,36 @@ def test_the_parked_step_says_boss_is_fixing_itself_at_every_stage(harness, monk
 def test_mender_is_the_author(harness):
     sfx = harness.propose()["self_fix"]
     assert sfx["created_by"] in (sf.MENDER_AGENT_ID, sf.ACTOR_AGENT)
+
+
+def test_preview_host_failure_claims_a_real_repair_and_parks_its_workflow(harness, monkeypatch):
+    from uuid import uuid4
+    from boss_engine.services import workflow_capability_runner as runner
+    from ._self_fix_support import Worker
+    from .test_workflow_capability_runner import (
+        RecordingRegistry, RecordingTool, _finish_code_task, _publish, _start,
+    )
+
+    build, preview = "crun_" + uuid4().hex, "prev_" + uuid4().hex
+    tool = RecordingTool("start_preview", {"preview": {"id": preview, "status": "starting"}})
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([tool]))
+    with harness.eng.begin() as c:
+        _finish_code_task(c, harness.project, build, "completed")
+        _, version = _publish(c, harness.project, "self_fix_preview", [{"id": "p", "kind": "capability",
+            "binding": {"capability": "preview", "inputs": {"run_id": build}}, "next": []}], "p")
+        run = _start(c, harness.project, version["id"])
+        ctx = Worker(harness.eng, harness.settings)
+        runner.tick(c, ctx, project_id=harness.project)
+        c.execute(text("INSERT INTO app_previews(id,project_id,run_id,status,failure_kind,error) "
+                       "VALUES(:i,:p,:r,'failed','clone_failed',:err)"),
+                  {"i": preview, "p": harness.project, "r": build,
+                   "err": "git clone failed: the planner read the repository root instead of the app directory"})
+        runner.tick(c, ctx, project_id=harness.project)
+        step = _steps(c, run["id"])["p"]
+        assert step["status"] == "waiting" and step["output"]["await"]["kind"] == sf.AWAIT_KIND, step
+        sfx_id = step["output"]["await"]["id"]
+        row = c.execute(text("SELECT step_kind,evidence FROM self_fixes WHERE id=:i"),
+                        {"i": sfx_id}).mappings().one()
+        assert row["step_kind"] == "preview" and row["evidence"]["preview_id"] == preview
+        assert c.execute(text("SELECT count(*) FROM jobs WHERE kind='self_fix.build' "
+                              "AND payload->>'self_fix_id'=:i"), {"i": sfx_id}).scalar_one() == 1

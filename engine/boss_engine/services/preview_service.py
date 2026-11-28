@@ -2623,6 +2623,12 @@ def _discover_working_port(log_path: str, port_hint: int, timeout: float = 20.0,
                     return port
             return None
         time.sleep(0.8)
+    if assigned_first:
+        # A slow start can consume the wrong-port grace period. At the deadline,
+        # check the assigned port first and verify any logged alternative still serves.
+        for port in candidates():
+            if _serving(port, health_path, service=service):
+                return port
     return None
 
 

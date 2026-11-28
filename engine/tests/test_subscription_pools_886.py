@@ -291,11 +291,15 @@ def test_codex_seat_login_is_refreshed_by_boss_and_attached_by_the_proxy(
         env = agent._env()
         session_home = env["CODEX_HOME"]
         assert session_home != agent.cli_home() and session_home != str(base)
-        login = json.loads(open(os.path.join(session_home, "auth.json")).read())
-        run_token = login["tokens"]["access_token"]
+        import tomllib
+        assert not os.path.exists(os.path.join(session_home, "auth.json"))
+        with open(os.path.join(session_home, "config.toml"), "rb") as f:
+            config = tomllib.load(f)
+        run_token = env["BOSS_CODEX_PROXY_TOKEN"]
         assert run_token.startswith(mp.TOKEN_PREFIX)
-        assert login["tokens"]["account_id"] == "acct-seat"
-        assert not any(t in json.dumps(env) + json.dumps(login)
+        provider = config["model_providers"][config["model_provider"]]
+        assert provider["http_headers"]["ChatGPT-Account-ID"] == "acct-seat"
+        assert not any(t in json.dumps(env) + json.dumps(config)
                        for t in (SEAT_ACCESS, SEAT_ACCESS_2, DEFAULT_ACCESS, "rt_seat"))
         assert [b["refresh_token"] for b in posted] == ["rt_seat"], \
             "the SEAT's login was refreshed with the seat's own refresh token"
@@ -438,8 +442,7 @@ def test_a_transient_seat_refresh_failure_is_retried_never_a_sign_in(
     agent._preflight(read_only=False)
     with mp.session_scope():
         env = agent._env()                               # tried again: refreshed
-        token = json.loads(open(os.path.join(env["CODEX_HOME"], "auth.json")).read())[
-            "tokens"]["access_token"]
+        token = env["BOSS_CODEX_PROXY_TOKEN"]
         assert _through_proxy(proxy, "/codex_subscription/responses", token) == 200
     assert not answers
     assert stub.calls[-1]["headers"]["authorization"] == f"Bearer {SEAT_ACCESS_2}"
@@ -486,8 +489,7 @@ def test_a_seat_refresh_saves_only_to_the_seat_the_session_was_issued_for(
     issued_for = agent._pool.member_id
     with mp.session_scope():
         env = agent._env()
-        token = json.loads(open(os.path.join(env["CODEX_HOME"], "auth.json")).read())[
-            "tokens"]["access_token"]
+        token = env["BOSS_CODEX_PROXY_TOKEN"]
         assert not stub.calls and json.loads(store.held[sp._store_key(sp.secret_name_for(
             "codex", issued_for))])["tokens"]["access_token"] == SEAT_ACCESS, \
             "not refreshed yet: the refresh happens on the request below"

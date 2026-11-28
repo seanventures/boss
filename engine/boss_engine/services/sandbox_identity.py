@@ -658,11 +658,6 @@ def _claude_cli_login_present() -> bool:
     return cli_login_present() and not runs_on_long_lived_token()
 
 
-#: What a session's Codex login carries in place of the real refresh token
-#: (subscription_shield.codex_run_login): nothing that can rotate the operator's login.
-RUN_REFRESH_TOKEN = "rt_boss_run_copy_cannot_refresh"
-
-
 def runs_on_long_lived_token() -> bool:
     """Does a `claude` child resolve to the subscription's long-lived token (kind subscription)
     rather than the CLI's own login? The same resolution the child runs. Never raises: a store

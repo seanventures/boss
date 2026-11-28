@@ -30,9 +30,9 @@ class _Ident(sandbox_identity.SandboxIdentity):
         return self._home
 
 
-def _doc(access: str) -> str:
+def _doc(access: str, refresh: str = "R1") -> str:
     return json.dumps({"auth_mode": "chatgpt", "last_refresh": "2099-01-01T00:00:00Z",
-                       "tokens": {"access_token": access, "refresh_token": "R1",
+                       "tokens": {"access_token": access, "refresh_token": refresh,
                                   "account_id": "acct-1"}})
 
 
@@ -52,10 +52,11 @@ def run(tmp_path, monkeypatch):
     proxy.stop()
 
 
-def _session_login(run_home: Path) -> tuple[dict, dict]:
+def _session_env() -> dict:
     env = GenericCliCodeAgent(Settings(), BUILTIN_CLI_HARNESSES["codex"])._env()
-    path = Path(env.get("CODEX_HOME") or "/nonexistent") / "auth.json"
-    return env, (json.loads(path.read_text()) if path.exists() else {})
+    if "CODEX_HOME" in env:
+        assert not (Path(env["CODEX_HOME"]) / "auth.json").exists()
+    return env
 
 
 def test_the_default_codex_home_login_is_used_when_codex_home_is_unset(tmp_path, monkeypatch,
@@ -65,10 +66,10 @@ def test_the_default_codex_home_login_is_used_when_codex_home_is_unset(tmp_path,
     (service_home / ".codex").mkdir(parents=True)
     (service_home / ".codex" / "auth.json").write_text(_doc("FROM_DEFAULT_HOME"))
     monkeypatch.setenv("HOME", str(service_home))
-    env, login = _session_login(run_home)
+    env = _session_env()
     assert Path(env["CODEX_HOME"]).parent == run_home.parent / ".boss-sessions"
-    assert model_proxy.held_for(login["tokens"]["access_token"], proxy) == "FROM_DEFAULT_HOME"
-    assert "FROM_DEFAULT_HOME" not in json.dumps(login)
+    assert model_proxy.held_for(env["BOSS_CODEX_PROXY_TOKEN"], proxy) == "FROM_DEFAULT_HOME"
+    assert "FROM_DEFAULT_HOME" not in json.dumps(env)
 
 
 def test_codex_home_still_wins_when_it_is_set(tmp_path, monkeypatch, run):
@@ -78,15 +79,15 @@ def test_codex_home_still_wins_when_it_is_set(tmp_path, monkeypatch, run):
     custom.mkdir()
     (custom / "auth.json").write_text(_doc("FROM_CODEX_HOME"))
     monkeypatch.setenv("CODEX_HOME", str(custom))
-    _env, login = _session_login(run_home)
-    assert model_proxy.held_for(login["tokens"]["access_token"], proxy) == "FROM_CODEX_HOME"
+    env = _session_env()
+    assert model_proxy.held_for(env["BOSS_CODEX_PROXY_TOKEN"], proxy) == "FROM_CODEX_HOME"
 
 
 def test_no_codex_login_anywhere_places_none(tmp_path, monkeypatch, run):
     run_home, _proxy = run
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
-    _env, login = _session_login(run_home)
-    assert login == {}
+    env = _session_env()
+    assert "BOSS_CODEX_PROXY_TOKEN" not in env
     sandbox_identity._seed_cli_logins(_Ident(run_home))
     assert not (run_home / ".codex" / "auth.json").exists()
 
@@ -95,9 +96,13 @@ def test_the_run_never_gets_the_real_refresh_token_or_access_token(tmp_path, mon
     run_home, _proxy = run
     service_home = tmp_path / "boss"
     (service_home / ".codex").mkdir(parents=True)
-    (service_home / ".codex" / "auth.json").write_text(_doc("A1"))
+    (service_home / ".codex" / "auth.json").write_text(_doc("REAL_ACCESS_MARK",
+                                                            "REAL_REFRESH_MARK"))
     monkeypatch.setenv("HOME", str(service_home))
-    _env, login = _session_login(run_home)
-    assert login["auth_mode"] == "chatgpt"
-    assert login["tokens"]["access_token"].startswith(model_proxy.TOKEN_PREFIX)
-    assert login["tokens"]["refresh_token"] == sandbox_identity.RUN_REFRESH_TOKEN
+    env = _session_env()
+    assert env["BOSS_CODEX_PROXY_TOKEN"].startswith(model_proxy.TOKEN_PREFIX)
+    # Anywhere in the run's environment or its session home — not just an exact env value.
+    seen = [json.dumps(env)] + [p.read_text(errors="replace")
+                                for p in Path(env["CODEX_HOME"]).rglob("*") if p.is_file()]
+    for text in seen:
+        assert "REAL_REFRESH_MARK" not in text and "REAL_ACCESS_MARK" not in text
