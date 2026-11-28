@@ -44,7 +44,27 @@ def test_review_checkpoints_never_modify_the_submitted_branch():
     for stage in ("checkpoint:write_tests", "checkpoint:cancelled"):
         assert push_hold_reason(False, None, submitted_review=True, where=stage)
         assert push_hold_reason(False, None, where=stage) is None
-    assert push_hold_reason(False, "template", submitted_review=True, where="pull_request") == "template"
+
+
+def test_a_review_of_a_pushed_change_commits_nothing_anywhere():
+    """ENT-REC-01/02: only checkpoints were held, so the preview declaration, stage commits and
+    the repair hand-off still wrote onto the person's branch. Every write site is held."""
+    import re
+    from pathlib import Path
+
+    from boss_engine.services import governed_code_task_service as gov
+    from boss_engine.services.change_recheck import SUBMITTED_HOLD, is_submitted_review, push_hold_reason
+
+    source = Path(gov.__file__).read_text()
+    labels = set(re.findall(r'_push_held\(\s*f?"([\w:]+)', source))
+    assert {"declare_preview_app", "stage_commit", "repair_handoff", "pull_request"} <= labels, labels
+    for where in labels | {"checkpoint:implement", "partial_pr", "prd_record", "original_file"}:
+        assert push_hold_reason(False, None, submitted_review=True, where=where) == SUBMITTED_HOLD
+        assert push_hold_reason(False, "template", submitted_review=True, where=where) == SUBMITTED_HOLD
+    assert is_submitted_review({"local_review_of_push": True})
+    assert not is_submitted_review({"local_change_branch": "feature/x"})
+    # Judged like a re-check: no writing stage, no repair round, nothing on the branch.
+    assert "_change_recheck.is_recheck(fctx) or _change_recheck.is_submitted_review(fctx)" in source
 
 
 def test_pushed_document_acceptance_requires_both_receipts():

@@ -105,6 +105,32 @@ def _decision(engine, pid, url, head):
              "branch_name": "x", "title": "Add an SLA timer"}, {}, "review")
 
 
+def test_the_change_page_follows_a_branch_that_moved_without_a_push(client, world, engine,
+                                                                    repo_root):
+    """ENT-REC-01/02: the change showed its recorded head (d1aed227a) beside the files and diff
+    of the live branch (b31fbd68d), because a commit written straight into the bare repository
+    runs no hook. The page re-anchors the change on the live ref and says it moved."""
+    pid, _b, bare, branch, _pr, _r = _project_with_change(engine, world)
+    recorded = local_repo.branch_sha(bare, branch)
+    moved = local_repo.commit_files(bare, branch, {"notes.txt": "written without a push\n"},
+                                    "a commit that is not a push")
+    live = local_repo.branch_sha(bare, branch)
+    assert live != recorded, moved
+    with _viewer(world):
+        view = client.get(f"/v1/projects/{pid}/local-changes/1")
+    assert view.status_code == 200, view.text
+    body = view.json()
+    assert body["head_sha"] == live
+    assert body["head_moved"] == {"from": recorded, "to": live}
+    assert "notes.txt" in {f.get("filename") or f.get("path") for f in body["files"]}
+    with engine.begin() as db:
+        assert db.execute(text("SELECT head_sha FROM local_change_sets WHERE project_id = :p "
+                               "AND number = 1"), {"p": pid}).scalar() == live
+    with _viewer(world):
+        again = client.get(f"/v1/projects/{pid}/local-changes/1").json()
+    assert again["head_sha"] == live and "head_moved" not in again
+
+
 # ── the file view ─────────────────────────────────────────────────────────────────────────────
 
 def test_the_code_tab_reads_the_tree_and_whole_files_at_head_and_base(client, world, engine,

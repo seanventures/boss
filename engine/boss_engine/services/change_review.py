@@ -306,6 +306,8 @@ class LocalSource:
         from .local_repo_host import LocalGitAdapter
 
         row = self.row
+        moved_from = self._follow_live_head()
+        row = self.row
         owner, _, name = row["repository"].partition("/")
         adapter = LocalGitAdapter(self.settings, owner=owner, repo=name, project_id=self.project_id,
                                   git_dir=self.git_dir, engine=self.engine)
@@ -319,7 +321,8 @@ class LocalSource:
             "pending_push": bool(row["pending_push"]), "github_pr_url": row["github_pr_url"],
             "created_at": _iso(row["created_at"]), "updated_at": _iso(row["updated_at"]),
             "body": row["body"], "author": row.get("author"), "stale": False,
-            "review_consent": _review_consent(row)}
+            "review_consent": _review_consent(row),
+            **({"head_moved": {"from": moved_from, "to": row["head_sha"]}} if moved_from else {})}
         try:
             view["files"] = adapter.pull_request_files(row["number"])
             view["diff"] = adapter.get_pull_request_diff(row["number"])[:400_000]
@@ -349,6 +352,31 @@ class LocalSource:
         view["decision"], view["merge"] = _merge_offer(
             self.c, self.project_id, self.url, row.get("head_sha") or "", row["state"] == "open")
         return view
+
+    def _follow_live_head(self) -> Optional[str]:
+        """THE RECORDED HEAD FOLLOWS THE LIVE REF (ENT-REC-01/02). The page's files, diff and
+        commits are read from the branch while its head came from the row, so a branch that
+        moved without a push through BOSS's remote (a commit written straight into the bare
+        repository) showed one head and another head's files. An open change whose branch moved
+        is re-anchored here, as the list's reconciler does, and its earlier decisions are
+        invalidated; the view says it moved. Returns the head it moved from, or None."""
+        row = self.row
+        if row.get("state") != "open":
+            return None
+        live = local_repo.branch_sha(self.git_dir, row["branch"])
+        old = row.get("head_sha")
+        if not live or live == old:
+            return None
+        from .local_git_hooks import _refresh_open_head
+
+        try:
+            with self.c.begin_nested():
+                if not _refresh_open_head(self.c, self.settings, row, live):
+                    return None
+        except Exception:  # noqa: BLE001 — the page still shows; the reconciler retries
+            return None
+        self.row = {**row, "head_sha": live}
+        return old or ""
 
     def _range(self, base: Optional[str], head: Optional[str]) -> tuple[str, str]:
         if not base and not head:

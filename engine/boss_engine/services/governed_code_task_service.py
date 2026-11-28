@@ -5840,7 +5840,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     # code written — every writing stage gets a NoWriteAgent, no design, no repair round.
     from . import change_recheck as _change_recheck
 
-    _recheck = _change_recheck.is_recheck(fctx)
+    # A REVIEW OF A BRANCH A PERSON PUSHED is judged the same way (ENT-REC-01/02): its gates run
+    # on the person's head and BOSS writes nothing onto their branch; what fails is a Fix card
+    # whose follow-up a person starts.
+    _recheck = _change_recheck.is_recheck(fctx) or _change_recheck.is_submitted_review(fctx)
     # VAG Phase 0: publish the run's identity so every run_role call below records an
     # llm_calls row with the right attribution (stage is set before each step).
     set_llm_context(db_engine=engine, project_id=project_id, run_id=run_id)
