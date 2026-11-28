@@ -1120,20 +1120,89 @@ def find_run_declaration(workdir: Path, changed: Optional[list[str]] = None
 _INSTALLS = re.compile(r"\b(npm\s+(install|ci|i)\b|pnpm\s+(install|i)\b|yarn(\s+install)?\s*(&&|$))")
 
 
+_BUILDS_NEXT = re.compile(r"\bnext\s+build\b|\b(?:npm|pnpm|yarn)\s+(?:run\s+)?build\b")
+_RUNS_START_SCRIPT = re.compile(r"\b(?:npm|pnpm|yarn)\s+(?:run\s+)?start\b")
+_NEXT_START = re.compile(r"\bnext\s+start\b")
+_VENV_BIN = re.compile(r"(?:^|[\s;&|(\"'])(?:\./)?(\.?venv)/bin/")
+_MAKES_VENV = re.compile(r"-m\s+venv\b|\bvirtualenv\b|\buv\s+venv\b")
+_LEADING_CD = re.compile(r"\s*cd\s+(?:\./)?([\w.\-/]+?)/?\s*&&\s*(.+)$", re.S)
+
+
+def _manifest(directory: Path) -> dict:
+    try:
+        payload = json.loads((directory / "package.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def start_recipe(directory: Path, command: str) -> str:
+    """THE ONE START RECIPE: `command` with what it needs to start from a FRESH tree in front.
+
+    The app-start proof runs in a copy of the build's workspace, where the agent's `.venv`,
+    `node_modules` and `.next` already exist; a preview runs from a clone of the branch, where
+    none of them does (they are ignored by git). So a command the proof passed failed every
+    preview: CSV Quality Desk declared `.venv/bin/python app.py` ("No such file or directory"),
+    and Recipe Box ran `next start` with no production build ("Could not find a production
+    build in the '.next' directory") — ENT-CONC-01. Every runner that starts an app from a
+    command it did not compose itself (a declaration, a Procfile) goes through here, the proof
+    and the preview alike, so both start the same way:
+
+      * a Node app's dependencies, with NPM_INSTALL_CMD, unless the command installs them;
+      * a Next.js production start (`next start`, directly or through the start script) its
+        build, when the command does not build and `.next/BUILD_ID` is not there;
+      * a Python virtualenv the command names (`.venv/bin/python`) and the app's requirements
+        in it, when the command does not make one and its interpreter is missing.
+
+    Each step is skipped when what it makes is already there, so the proof's prepared tree
+    starts exactly as quickly as before.
+    """
+    lead = _LEADING_CD.match(command)
+    if lead and (directory / lead.group(1)).is_dir():
+        rest = start_recipe(directory / lead.group(1), lead.group(2).strip())
+        return f"cd {shlex.quote(lead.group(1))} && {rest}"
+    steps: list[str] = []
+    if (directory / "package.json").is_file():
+        manifest = _manifest(directory)
+        scripts = manifest.get("scripts") if isinstance(manifest.get("scripts"), dict) else {}
+        deps = {**(manifest.get("dependencies") or {}), **(manifest.get("devDependencies") or {})}
+        if not _INSTALLS.search(command):
+            steps.append(NPM_INSTALL_CMD)
+        starts_next = bool(_NEXT_START.search(command)) or (
+            bool(_RUNS_START_SCRIPT.search(command))
+            and bool(_NEXT_START.search(str(scripts.get("start") or ""))))
+        if "next" in deps and starts_next and not _BUILDS_NEXT.search(command):
+            build = "npm run build" if scripts.get("build") else "npx next build"
+            steps.append(f"{{ [ -f .next/BUILD_ID ] || {build}; }}")
+    venv = _VENV_BIN.search(command)
+    if venv and not _MAKES_VENV.search(command):
+        name = venv.group(1)
+        if (directory / "requirements.txt").is_file():
+            install = (f" && {name}/bin/python -m pip install --quiet --disable-pip-version-check "
+                       "-r requirements.txt")
+        elif (directory / "pyproject.toml").is_file():
+            install = (f" && {name}/bin/python -m pip install --quiet --disable-pip-version-check "
+                       ".")
+        else:
+            install = ""
+        steps.append(f"{{ [ -x {name}/bin/python ] || {{ python3 -m venv {name}{install}; }}; }}")
+    return " && ".join([*steps, command])
+
+
 def run_declared_command(rel_dir: str, command: str,
                          workdir: Optional[Path] = None) -> list[str]:
     """The argv for a declared command, run from the directory that declared it.
 
-    PREPARED THE SAME WAY AS EVERY OTHER RUN. A declared command is proven by the build in the
-    agent's workspace, where `node_modules` already exists, and then run by a preview from a
-    fresh clone, where it does not. docs-freshness-board declared `npm run build && node
-    server/dist/index.js`, passed its proof, and every preview of it died on "tsc: not found"
-    (2026-10-03). A Node app's dependencies are installed first — with NPM_INSTALL_CMD, the one
-    install BOSS runs everywhere — unless the declaration installs them itself.
+    PREPARED THE SAME WAY AS EVERY OTHER RUN (start_recipe). A declared command is proven by
+    the build in the agent's workspace, where `node_modules` already exists, and then run by a
+    preview from a fresh clone, where it does not. docs-freshness-board declared `npm run build
+    && node server/dist/index.js`, passed its proof, and every preview of it died on "tsc: not
+    found" (2026-10-03); CSV Quality Desk and Recipe Box the same way on a missing venv and a
+    missing Next.js build (ENT-CONC-01).
     """
     base = workdir if rel_dir in ("", ".") or workdir is None else workdir / rel_dir
-    if workdir is not None and (base / "package.json").is_file() and not _INSTALLS.search(command):
-        command = f"{NPM_INSTALL_CMD} && {command}"
+    if workdir is not None:
+        command = start_recipe(base, command)
     if rel_dir in ("", "."):
         return ["sh", "-lc", command]
     return ["sh", "-lc", f"cd {shlex.quote(rel_dir)} && {command}"]
@@ -1902,7 +1971,7 @@ def _detect_command_in(workdir: Path, changed: Optional[list[str]] = None) -> Op
     """Detect the declared preview command for ONE app directory."""
     configured = _declared_command_in(workdir)
     if configured:
-        return ["sh", "-lc", configured]
+        return ["sh", "-lc", start_recipe(workdir, configured)]
     package = workdir / "package.json"
     if package.is_file():
         try:
@@ -1990,7 +2059,7 @@ def _detect_command_in(workdir: Path, changed: Optional[list[str]] = None) -> Op
         for line in procfile.read_text(errors="ignore").splitlines():
             kind, sep, command = line.partition(":")
             if sep and kind.strip().lower() == "web" and command.strip():
-                return ["sh", "-lc", command.strip()]
+                return ["sh", "-lc", start_recipe(workdir, command.strip())]
     makefile = workdir / "Makefile"
     if makefile.is_file():
         content = makefile.read_text(errors="ignore")
