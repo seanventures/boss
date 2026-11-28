@@ -180,13 +180,19 @@ def test_a_run_can_never_rotate_the_operators_codex_login(tmp_path, monkeypatch)
     plane kept the old one, and its next use revoked the whole login (boss-1, 10-29 and 10-30).
     A session's login holds a run token and a refresh token that cannot rotate anything; the
     account and auth mode codex needs are the real ones; no real token is in it at all."""
-    src = _login(tmp_path, monkeypatch, expires_in=5 * 3600, refresh="REAL_REFRESH")
+    src = _login(tmp_path, monkeypatch, expires_in=5 * 3600, refresh="REAL_REFRESH",
+                 access="REAL_ACCESS")
     real = json.loads(src.read_text())
     run_home = tmp_path / "run-home"
     run_home.mkdir()
     _env, proxy, doc = _session(monkeypatch, _Ident(run_home))
-    text = json.dumps(doc)
-    assert "REAL_REFRESH" not in text and "ACCESS_1" not in text
+    # Everything the run is handed: its environment and every file in its session home.
+    seen = [json.dumps(_env)] + [p.read_text(errors="replace")
+                                 for p in Path(_env["CODEX_HOME"]).rglob("*") if p.is_file()]
+    assert len(seen) > 1, "the session home holds the provider config"
+    for text in seen:
+        assert "REAL_REFRESH" not in text and "REAL_ACCESS" not in text
+    assert _held(proxy, doc) == "REAL_ACCESS", "the proxy, not the run, holds the real token"
     import tomllib
     config = tomllib.loads((Path(_env["CODEX_HOME"]) / "config.toml").read_text())
     provider = config["model_providers"][config["model_provider"]]

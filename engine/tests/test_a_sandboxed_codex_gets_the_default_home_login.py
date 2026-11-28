@@ -30,9 +30,9 @@ class _Ident(sandbox_identity.SandboxIdentity):
         return self._home
 
 
-def _doc(access: str) -> str:
+def _doc(access: str, refresh: str = "R1") -> str:
     return json.dumps({"auth_mode": "chatgpt", "last_refresh": "2099-01-01T00:00:00Z",
-                       "tokens": {"access_token": access, "refresh_token": "R1",
+                       "tokens": {"access_token": access, "refresh_token": refresh,
                                   "account_id": "acct-1"}})
 
 
@@ -96,8 +96,13 @@ def test_the_run_never_gets_the_real_refresh_token_or_access_token(tmp_path, mon
     run_home, _proxy = run
     service_home = tmp_path / "boss"
     (service_home / ".codex").mkdir(parents=True)
-    (service_home / ".codex" / "auth.json").write_text(_doc("A1"))
+    (service_home / ".codex" / "auth.json").write_text(_doc("REAL_ACCESS_MARK",
+                                                            "REAL_REFRESH_MARK"))
     monkeypatch.setenv("HOME", str(service_home))
     env = _session_env()
     assert env["BOSS_CODEX_PROXY_TOKEN"].startswith(model_proxy.TOKEN_PREFIX)
-    assert "R1" not in env.values() and "A1" not in env.values()
+    # Anywhere in the run's environment or its session home — not just an exact env value.
+    seen = [json.dumps(env)] + [p.read_text(errors="replace")
+                                for p in Path(env["CODEX_HOME"]).rglob("*") if p.is_file()]
+    for text in seen:
+        assert "REAL_REFRESH_MARK" not in text and "REAL_ACCESS_MARK" not in text
