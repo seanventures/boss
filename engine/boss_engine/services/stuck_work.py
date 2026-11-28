@@ -70,6 +70,9 @@ AGENT = "Shepherd"
 ACTOR = "agent:shepherd"
 
 LIVE_STATUSES = ("running", "queued", "repairing")
+#: Moves that end or replace a build's job; never taken while its attempt is executing.
+REPLACES_THE_JOB = frozenset({"restart_job", "restart_step", "retry_on_this_version",
+                              "stop_crash_loop"})
 ENDED_STATUSES = ("failed", "blocked")
 WAITING_ON_PERSON = "waiting_on_person"
 #: A build that finished while GitHub was down (BOSSAPP-922), said the same on every surface.
@@ -632,6 +635,7 @@ def evidence(connection: Any, run_id: str, *, now: Optional[datetime] = None) ->
         "SELECT status, count(*) AS n FROM jobs WHERE kind = 'code.task' AND payload->>'run_id' = :r "
         "GROUP BY status ORDER BY status"), {"r": run_id}).mappings().all()
     return {
+        "executing": executing_now(connection, run_id),
         "run": {"id": run_id, "project_id": run.get("project_id"), "title": _short_title(run.get("title")),
                 "status": run.get("status"), "phase": run.get("phase"),
                 "error": _clip(run.get("error"), 400),
@@ -670,6 +674,20 @@ def evidence(connection: Any, run_id: str, *, now: Optional[datetime] = None) ->
     }
 
 
+def executing_now(connection: Any, run_id: str) -> bool:
+    """The run's attempt is executing right now: in this BOSS's own process (run_liveness), or in
+    a boss-runner that reports its turn alive. A worker restart drops only the worker's request;
+    the attempt goes on here and the next worker's redelivery joins it (REC-34)."""
+    from . import run_liveness
+
+    if run_liveness.executing_here(run_id):
+        return True
+    try:
+        return bool(run_liveness.runner_alive(connection, run_id))
+    except Exception:  # noqa: BLE001 — no registry answer is not proof of life
+        return False
+
+
 def _older_boss(job: Mapping[str, Any], ctx: Mapping[str, Any]) -> bool:
     """Every lost attempt of this job happened while an OLDER BOSS ran: its last sign of life and
     its last recorded crash both predate this process. Then those attempts say nothing about the
@@ -697,6 +715,15 @@ def triage(ev: Mapping[str, Any]) -> dict[str, Any]:
         return {"cause_code": cause_code, "cause": cause, "proof": proof, "moves": moves,
                 "pick": pick, "next": nxt, "who": who, "why_not": WHY_NOT.get(cause_code, "")}
 
+    if ev.get("executing") and run.get("status") in LIVE_STATUSES:
+        # NO REMEDY REPLACES A LIVE EXECUTION (REC-34, run_liveness): after a worker restart the
+        # build went on in the API, and two "restart the step" fixes cancelled its job twice.
+        return t("executing", "It is running inside BOSS now",
+                 "BOSS is executing this attempt at this moment (an agent or its tests are inside "
+                 "a long step); a worker restart or a quiet step does not stop it.",
+                 ["wait"], "wait",
+                 "Nothing: BOSS leaves it running and looks again once that execution ends.",
+                 "boss")
     if pw.get("blocker_type") == "always_on_review":
         return t("review", f"Waiting for your review before {pw.get('builder') or 'its builder'} starts",
                  "An always-on squad decided it; this project reviews always-on builds before they "
@@ -955,6 +982,9 @@ def _act(connection: Any, settings: Any, run_id: str, move: str,
     run = _load(connection, run_id) or {}
     project = run.get("project_id")
     job = ev.get("job") or {}
+    if move in REPLACES_THE_JOB and executing_now(connection, run_id):
+        # Checked again at the moment of acting, whatever chose the move (a model's turn too).
+        return False, "It is executing in BOSS right now, so its job was left as it is."
     if move == "restart_job":
         if run.get("status") not in LIVE_STATUSES:
             return False, "It is no longer running, so no job was restarted."

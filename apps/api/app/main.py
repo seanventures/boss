@@ -8972,6 +8972,16 @@ def code_task_redelivered_endpoint(run_id: str, payload: open_bodies.CodeTaskRed
                 ),
                 {"run_id": run_id, "attempt": attempt},
             )
+            # WHO PICKED IT UP, AND WHEN (REC-34): after a worker restart the run's records must
+            # show the restarted worker taking the same job back, and whether the attempt was
+            # still executing here (its redelivery then joins it, never starts it twice).
+            from boss_engine.services import run_liveness
+
+            emit_event(connection, run_project, "code_task.picked_up", "boss",
+                       "code_task_run", run_id,
+                       {"worker_id": worker_id, "job_id": job_id, "attempt": attempt,
+                        "redelivered": True,
+                        "still_executing": run_liveness.executing_here(run_id)})
     return {"run_id": run_id, "attempt": attempt, "recorded": True}
 
 
