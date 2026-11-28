@@ -67,6 +67,7 @@ def test_the_shepherd_reads_an_executing_build_as_running_and_waits(engine, monk
         quiet = stuck_work.triage(stuck_work.evidence(db, rid))
     assert quiet["pick"] == "restart_step"          # without the fact, the quiet rule acts
     monkeypatch.setattr(run_liveness, "executing_here", lambda r: str(r) == rid)
+    monkeypatch.setattr(stuck_work, "_turn_horizon_minutes", lambda: 600)   # inside one turn
     with engine.begin() as db:
         ev = stuck_work.evidence(db, rid)
         tri = stuck_work.triage(ev)
@@ -136,7 +137,8 @@ def test_a_live_execution_silent_past_one_turn_asks_a_person(engine, monkeypatch
     monkeypatch.setattr(run_liveness, "executing_here", lambda r: str(r) == rid)
     with engine.begin() as db:
         ev = stuck_work.evidence(db, rid)
-    assert stuck_work.triage(ev)["pick"] == "wait"            # 40 min quiet < the horizon
+    inside = {**ev, "run": {**ev["run"], "minutes_without_progress": 5}}
+    assert stuck_work.triage(inside)["pick"] == "wait"        # inside one turn: it waits
     wedged = {**ev, "run": {**ev["run"], "minutes_without_progress": ev["executing_horizon_minutes"]}}
     tri = stuck_work.triage(wedged)
     assert tri["cause_code"] == "executing_wedged" and tri["moves"] == ["ask_person"]
