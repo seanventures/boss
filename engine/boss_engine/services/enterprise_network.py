@@ -454,7 +454,7 @@ def package_sources(env: Mapping[str, str], *, ca_path: str = CA_CONTAINER_PATH,
 def package_sources_words(found: Mapping[str, object]) -> list[str]:
     """The evidence in lines a person reads in a build's diagnostics."""
     lines = []
-    for key, label in (("npm", "npm/pnpm/yarn"), ("pip", "pip"), ("go", "Go modules"),
+    for key, label in (("npm", "npm, pnpm, yarn"), ("pip", "pip"), ("go", "Go modules"),
                        ("maven", "Maven")):
         item = found.get(key) or {}
         if isinstance(item, dict):

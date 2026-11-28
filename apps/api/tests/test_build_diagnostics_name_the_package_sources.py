@@ -26,6 +26,9 @@ def test_the_bundle_lists_each_package_managers_source(engine, tmp_path):
             {"id": rid, "f": json.dumps({"package_sources": found})})
     with engine.connect() as db:
         bundle = improve_boss.share_bundle(db, "boss-dogfood", "build", rid)["bundle"]
+    # The share scrub masks hosts in the bundle; which setting each manager used survives, and
+    # the full origins stay on the run (finalize_ctx.package_sources).
     assert "package sources:" in bundle
-    assert "pip: https://pypi.mirror.example (BOSS_PIP_INDEX_URL)" in bundle
-    assert "npm/pnpm/yarn: https://registry.npmjs.org (public default)" in bundle
+    assert "pip: " in bundle and "(BOSS_PIP_INDEX_URL)" in bundle
+    assert "npm, pnpm, yarn: " in bundle and "(public default)" in bundle
+    assert "extra CA: none" in bundle

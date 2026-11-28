@@ -30,7 +30,8 @@ from boss_engine.tools.builtin import build_default_registry
 def project(engine):
     pid = f"q-{uuid.uuid4().hex[:8]}"
     with engine.begin() as db:
-        db.execute(text("INSERT INTO projects (id, name) VALUES (:p, 'Queue Truth')"), {"p": pid})
+        db.execute(text("INSERT INTO projects (id, slug, name, workspace_id) SELECT :p, :p, 'Queue Truth', "
+                        "workspace_id FROM projects WHERE id = 'boss-dogfood'"), {"p": pid})
     return pid
 
 
