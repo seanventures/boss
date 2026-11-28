@@ -1095,9 +1095,9 @@ def build(connection: Any, settings: Any, project_id: str, *, tz: Optional[str] 
                    now=now)
 
     counts = {**board["counts"], "expired_answerable": int(cc["counts"].get("expired_answerable") or 0)}
-    moving = sum(1 for m in board["missions"]
-                 if m["state"] not in ("done", "stopped", "stalled", "waiting_you",
-                                       "waiting_person"))
+    from .agents_live_board import NOT_RUNNING
+
+    moving = sum(1 for m in board["missions"] if m["state"] not in NOT_RUNNING)
     waiting_you_runs = sum(1 for m in board["missions"] if m["state"] == "waiting_you")
     runs_24h = int(today.get("runs_finished") or 0) + int(today.get("runs_failed") or 0) + moving
     old_total = _quiet(connection, "old questions", old_questions, connection, project_id, now,

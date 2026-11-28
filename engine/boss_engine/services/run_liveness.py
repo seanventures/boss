@@ -178,6 +178,30 @@ def live_job_sql(alias: str = "c") -> str:
             "AND j.status IN ('queued','running','leased'))")
 
 
+def waiting_for_worker_sql(alias: str = "c") -> str:
+    """SQL (alias = code_task_runs): THE ONE "queued, not running" (enterprise validation OBS-02).
+    True for a build that is queued, or in flight but not started (phase queued) while no worker
+    holds its job: it has a queued job and none leased or running. Every surface that labels or
+    counts running work reads this, so a build waiting for the heavy slot or a worker is never
+    "Running" on one screen and "Queued" on another. A build that has started (any later phase)
+    keeps its own state: its job handed back for a moment is a pause, not a queue."""
+    from .jobs import run_job_match_sql
+
+    match = run_job_match_sql("code_task_runs", f"{alias}.id")
+    return (f"({alias}.status = 'queued' OR ({alias}.status IN ('running', 'repairing') AND "
+            f"COALESCE({alias}.phase, '') IN ('queued', '') AND "
+            f"EXISTS (SELECT 1 FROM jobs j WHERE {match} AND j.status IN ('queued', "
+            "'failed_retryable')) AND "
+            f"NOT EXISTS (SELECT 1 FROM jobs j WHERE {match} AND j.status IN ('leased', "
+            "'running'))))")
+
+
+def executing_sql(alias: str = "c") -> str:
+    """SQL (alias = code_task_runs): the build is working (running or repairing) and not waiting
+    for a worker (waiting_for_worker_sql). The Running count of every surface."""
+    return f"({alias}.status IN ('running', 'repairing') AND NOT {waiting_for_worker_sql(alias)})"
+
+
 def stalled_since(*, status: Optional[str], phase: Optional[str], last_activity: Any,
                   live_job: bool, now: Any, horizon_seconds: float,
                   executing: bool = False) -> Any:

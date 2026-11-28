@@ -136,6 +136,8 @@ export function nowParts(m: Mission, stepSeconds: number | null): { text: string
       const who = m.waitingOnRole ? nameOf(m.waitingOnRole).role : "a person";
       return parts({ text: `Waiting on ${who}` }, step);
     }
+    // QUEUED IS NOT WORKING (OBS-02): its build waits for a worker; never "Working".
+    case "queued": return parts({ text: "Queued, waiting for a worker", tip: "No worker has picked its build up yet." }, step);
     case "waiting": return parts({ text: m.waitingOn ? `Waiting, ${m.waitingOn}` : "Waiting" }, step, time);
     case "stopped": {
       const sentence = missionErrorSentence(m.error);

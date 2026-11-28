@@ -137,7 +137,7 @@ export type AttentionSummary = {
 // ── Missions (Live work rows) ───────────────────────────────────────────────────────────────
 
 /** `stalled`: live, but no step has moved for over 7 days (the server decides; never "running"). */
-export type MissionState = "running" | "waiting_you" | "waiting_person" | "waiting" | "stopped" | "blocked" | "stalled" | "done";
+export type MissionState = "running" | "queued" | "waiting_you" | "waiting_person" | "waiting" | "stopped" | "blocked" | "stalled" | "done";
 
 export type MissionHop =
   | { kind: "hop"; actId: string; roleKey: string | null; person?: string; state: AvatarState;

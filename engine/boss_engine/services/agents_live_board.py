@@ -24,8 +24,8 @@ from typing import Any, Literal, Mapping, Optional, TypedDict
 
 from sqlalchemy import text
 
-MissionState = Literal["running", "waiting_you", "waiting_person", "waiting", "stopped",
-                       "blocked", "stalled", "done"]
+MissionState = Literal["running", "queued", "waiting_you", "waiting_person", "waiting",
+                       "stopped", "blocked", "stalled", "done"]
 AttentionKind = Literal["approval", "failed_step", "readiness", "gate_override", "budget_refused",
                         "build_failed", "system_health"]
 
@@ -625,8 +625,11 @@ def _next_steps(spec_steps: Mapping[str, Mapping[str, Any]], started: set[str],
     return out
 
 
-_SORT = {"stopped": 0, "waiting_you": 1, "blocked": 2, "running": 3, "waiting_person": 3,
-         "waiting": 3, "stalled": 4, "done": 5}
+_SORT = {"stopped": 0, "waiting_you": 1, "blocked": 2, "running": 3, "queued": 3,
+         "waiting_person": 3, "waiting": 3, "stalled": 4, "done": 5}
+#: Mission states that are not "running" in any count: done, stopped, stalled, parked on a
+#: person, or queued (its build waits for a worker, OBS-02). Every count reads this one set.
+NOT_RUNNING = frozenset({"done", "stopped", "stalled", "waiting_you", "waiting_person", "queued"})
 
 #: A live run with no progress for this long is STALLED, not running: on an existing install eight runs
 #: "running" for a month made the page say "8 running" while nothing moved. The rule is here,
@@ -634,7 +637,23 @@ _SORT = {"stopped": 0, "waiting_you": 1, "blocked": 2, "running": 3, "waiting_pe
 STALLED_AFTER = timedelta(days=7)
 #: The states a stall can turn into "stalled". A gate waiting on YOU is your wait, never a
 #: stall; a stopped run already says it stopped.
-STALLABLE = frozenset({"running", "blocked", "waiting", "waiting_person"})
+STALLABLE = frozenset({"running", "queued", "blocked", "waiting", "waiting_person"})
+
+
+def runs_waiting_for_a_worker(connection: Any, project_id: str) -> set[str]:
+    """Workflow runs whose live builds all wait for a worker (run_liveness.
+    waiting_for_worker_sql): queued, not running (enterprise validation OBS-02)."""
+    from .run_liveness import waiting_for_worker_sql
+
+    try:
+        with connection.begin_nested():
+            return {str(r[0]) for r in connection.execute(text(
+                "SELECT c.finalize_ctx->>'workflow_run_id' FROM code_task_runs c "
+                "WHERE c.project_id = :p AND c.status IN ('running', 'queued', 'repairing') "
+                "AND c.finalize_ctx ? 'workflow_run_id' GROUP BY 1 "
+                f"HAVING bool_and({waiting_for_worker_sql('c')})"), {"p": project_id}).all()}
+    except Exception:  # noqa: BLE001 — a mission row never fails over this read
+        return set()
 
 
 def last_progress(run: Mapping[str, Any], steps: list[Mapping[str, Any]]) -> Optional[datetime]:
@@ -657,6 +676,7 @@ def missions(connection: Any, project_id: str, read: Mapping[str, Any],
     for step in read["steps"]:
         by_run.setdefault(str(step.get("workflow_run_id")), []).append(step)
     attention_ids = {str(a.get("id")) for a in attention}
+    queued_runs = runs_waiting_for_a_worker(connection, project_id) if read["runs"] else set()
     rows: list[Mission] = []
     for run in read["runs"]:
         status = str(run.get("status") or "")
@@ -714,6 +734,8 @@ def missions(connection: Any, project_id: str, read: Mapping[str, Any],
                 state = "waiting"
                 waiting_on = workflows.waiting_on_label({
                     "approval": approval, "decision_id": None, "output": output})
+        if state == "running" and str(run["id"]) in queued_runs:
+            state, waiting_on = "queued", "a worker"
         moved = last_progress(run, by_run.get(str(run["id"]), []))
         if state in STALLABLE and moved is not None and now - moved > STALLED_AFTER:
             state = "stalled"
@@ -1089,10 +1111,8 @@ def compose(connection: Any, settings: Any, project_id: str, *,
             # RUNNING IS WHAT MOVES: a run with no progress for a week is `stalled`, and a run
             # parked on a person (`waiting_you` / `waiting_person`) is counted apart, never
             # "running" (an existing install said "8 running" for a month of nothing).
-            "running": sum(
-                1 for m in rows
-                if m["state"] not in ("done", "stopped", "stalled", "waiting_you", "waiting_person")
-            ),
+            "running": sum(1 for m in rows if m["state"] not in NOT_RUNNING),
+            "queued": sum(1 for m in rows if m["state"] == "queued"),
             "stalled": sum(1 for m in rows if m["state"] == "stalled"),
             # What NEEDS YOU lists as stopped work, counted by the one rule (attention_counts).
             "stopped": command_center.attention_counts(attention)["stopped"],
