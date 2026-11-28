@@ -687,6 +687,7 @@ class CodeTaskStepBody(OpenRequestBody):
     run_id: SkipValidation[str | None] = None
     actor: SkipValidation[str | None] = None
     fencing_token: SkipValidation[str | None] = Field(default=None, json_schema_extra={"writeOnly": True})
+    job_id: SkipValidation[str | None] = None
 
 class InvestigationDbBody(OpenRequestBody):
     sql: SkipValidation[str | None] = None

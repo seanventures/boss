@@ -26,6 +26,10 @@ from .jobs import JOB_PRIORITY_INTERACTIVE
 
 _log = logging.getLogger(__name__)
 
+#: How long an approved plan's resume waits when an attempt of the run is still live (it parked
+#: and is ending): long enough for it to finish, short enough that nobody notices.
+RESUME_BEHIND_LIVE_ATTEMPT_S = 30
+
 
 class DecisionNotFoundError(Exception):
     pass
@@ -1345,38 +1349,41 @@ class DecisionService:
             # THE APPROVAL'S RESUME IS THE RUN'S ONLY EXECUTION (BOSSAPP-1364): a job from
             # before the run parked (a redelivery left live, its lease lapsing) is superseded
             # here, so it can neither claim the run nor fence the resume.
-            # Never while an attempt of it executes (run_liveness.end_build_jobs, REC-34): the
-            # live attempt goes on and reads the approval; no second job is made.
+            # Never while an attempt of it executes (run_liveness.end_build_jobs, REC-34). The
+            # plan gate does not poll: an attempt still tearing down after it parked would leave
+            # the approved run "running" with no job. So the resume job is made either way; while
+            # an attempt is live it waits a moment, and a redelivery that joins the parked
+            # attempt runs the resume itself (code_task_service.run_code_task).
             from .run_liveness import StillExecuting, end_build_jobs
 
+            delay = 0
             try:
                 end_build_jobs(connection, str(run_id),
                                reason="superseded by the approved plan's resume",
                                detail={"reason": "superseded", "by": "the approved plan's resume"})
-                resumable = True
             except StillExecuting:
-                resumable = False
-            if resumable:
-                self.jobs.create_job(
-                    connection,
-                    project_id=row["project_id"],
-                    task_id=row["task_id"],
-                    kind="code.task",
-                    # A person clicked approve and is watching. This used to be a bare 46, the
-                    # REQUESTED band — behind other batch work, for a run whose operator is
-                    # sitting in front of it. Same inversion as I6, one layer further in.
-                    priority=JOB_PRIORITY_INTERACTIVE,
-                    payload={"run_id": run_id},
-                )
-                emit_event(
-                    connection,
-                    row["project_id"],
-                    "code_task.resume_queued",
-                    actor,
-                    "code_task_run",
-                    str(run_id),
-                    {"decision_id": row["id"]},
-                )
+                delay = RESUME_BEHIND_LIVE_ATTEMPT_S
+            self.jobs.create_job(
+                connection,
+                project_id=row["project_id"],
+                task_id=row["task_id"],
+                kind="code.task",
+                # A person clicked approve and is watching. This used to be a bare 46, the
+                # REQUESTED band — behind other batch work, for a run whose operator is
+                # sitting in front of it. Same inversion as I6, one layer further in.
+                priority=JOB_PRIORITY_INTERACTIVE,
+                payload={"run_id": run_id},
+                run_after_seconds=delay,
+            )
+            emit_event(
+                connection,
+                row["project_id"],
+                "code_task.resume_queued",
+                actor,
+                "code_task_run",
+                str(run_id),
+                {"decision_id": row["id"], **({"behind_live_attempt": True} if delay else {})},
+            )
         elif action == "retry_when_secret_set":
             # RETRY ONCE SET (checks_failing.wait_for_person): the person set the secret the
             # app needs. The waiting build ends (its draft PR stays) and a new attempt runs the

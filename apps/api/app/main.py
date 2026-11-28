@@ -8516,7 +8516,8 @@ def run_code_task_step_endpoint(payload: open_bodies.CodeTaskStepBody):
         from .services.code_task_service import run_code_task
         try:
             return run_code_task(engine, settings, jobs, run_id,
-                                 fencing_token=payload.get("fencing_token"))
+                                 fencing_token=payload.get("fencing_token"),
+                                 job_id=str(payload.get("job_id") or "") or None)
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001
