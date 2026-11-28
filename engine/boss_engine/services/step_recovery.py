@@ -1356,6 +1356,12 @@ def decide(connection: Connection, settings: Any, *, project_id: str, run_id: st
                       "cost_usd_micros": 0, "by": {}}
         decision = result.get("decision")
         by = dict(result.get("by") or {})
+        if decision is not None and decision.get("action") not in allowed:
+            # The allowed set is the authority (an app-side preview failure never reaches
+            # FIX_BOSS), so whatever produced the answer, an action outside it is never acted on.
+            result = {**result, "refused": f"'{decision.get('action')}' is not allowed for this "
+                                           f"step (allowed: {', '.join(allowed)})"}
+            decision = None
         if decision is None:
             # NO MODEL DECIDED, SO NOTHING IS DONE. The coded triage used to act here — retry,
             # repair build, clean — on a pattern alone. Now the step goes to a person with what
