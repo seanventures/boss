@@ -104,3 +104,40 @@ def test_a_restarted_workers_redelivery_records_the_pickup(engine, client, monke
     assert ev["data"]["worker_id"] == "w-restarted" and ev["data"]["job_id"] == jid
     assert ev["data"]["attempt"] == 2 and ev["data"]["still_executing"] is True
     assert ev["created_at"] is not None
+
+
+def test_every_job_replacing_path_asks_the_one_guard(engine, monkeypatch):
+    """Review of #387: a manager's takeover (org_chain) cancelled and re-enqueued a live
+    execution's job with no check. Every path that replaces a build's job goes through
+    run_liveness.end_build_jobs, which refuses while the attempt executes."""
+    from boss_engine.services import org_chain
+
+    rid, _ = _quiet_build(engine)
+    monkeypatch.setattr(run_liveness, "executing_here", lambda r: str(r) == rid)
+    with engine.begin() as db:
+        with pytest.raises(run_liveness.StillExecuting):
+            run_liveness.end_build_jobs(db, rid, reason="test")
+        assert org_chain._resume(db, {"id": rid, "project_id": "boss-dogfood", "status": "running",
+                                      "task_id": None}, {"origin": "stuck"}) is False
+    assert _jobs(engine, rid) == ["running"]
+    monkeypatch.setattr(run_liveness, "executing_here", lambda r: False)
+    monkeypatch.setattr(run_liveness, "runner_alive", lambda *_: False)
+    with engine.begin() as db:
+        assert run_liveness.end_build_jobs(db, rid, reason="test") == 1
+    assert _jobs(engine, rid) == ["cancelled"]
+    src = "".join(open(p).read() for p in (stuck_work.__file__, org_chain.__file__))
+    assert "('queued', 'leased', 'running', 'failed_retryable')\"),\n            {\"r\": run" not in src
+
+
+def test_a_live_execution_silent_past_one_turn_asks_a_person(engine, monkeypatch):
+    """Review of #387: "running inside BOSS" waited for ever. Past one agent turn's horizon
+    with no progress it asks a person; BOSS still never ends a live execution itself."""
+    rid, _ = _quiet_build(engine)
+    monkeypatch.setattr(run_liveness, "executing_here", lambda r: str(r) == rid)
+    with engine.begin() as db:
+        ev = stuck_work.evidence(db, rid)
+    assert stuck_work.triage(ev)["pick"] == "wait"            # 40 min quiet < the horizon
+    wedged = {**ev, "run": {**ev["run"], "minutes_without_progress": ev["executing_horizon_minutes"]}}
+    tri = stuck_work.triage(wedged)
+    assert tri["cause_code"] == "executing_wedged" and tri["moves"] == ["ask_person"]
+    assert tri["who"] == "you"

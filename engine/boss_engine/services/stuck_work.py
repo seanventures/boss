@@ -58,6 +58,7 @@ WHY_NOT: dict[str, str] = {
     "failed": "The failure is in the work itself; trying again needs a person's go-ahead.",
     "quiet": "BOSS restarted the step and it still does not reach its agent.",
     "capped": "BOSS already tried its fixes and the work still does not move.",
+    "executing_wedged": "Ending a live execution could lose its work; that is a person's call.",
 }
 #: An event a build writes every time a step starts over. The same one seen this many times in
 #: its recent events, with no agent turn between, is a step that keeps restarting.
@@ -636,6 +637,7 @@ def evidence(connection: Any, run_id: str, *, now: Optional[datetime] = None) ->
         "GROUP BY status ORDER BY status"), {"r": run_id}).mappings().all()
     return {
         "executing": executing_now(connection, run_id),
+        "executing_horizon_minutes": _turn_horizon_minutes(),
         "run": {"id": run_id, "project_id": run.get("project_id"), "title": _short_title(run.get("title")),
                 "status": run.get("status"), "phase": run.get("phase"),
                 "error": _clip(run.get("error"), 400),
@@ -674,18 +676,23 @@ def evidence(connection: Any, run_id: str, *, now: Optional[datetime] = None) ->
     }
 
 
+def _turn_horizon_minutes() -> int:
+    """How long an executing attempt may go without a sign of progress before a person is asked:
+    one agent turn's horizon (run_liveness.stall_horizon_seconds)."""
+    from . import run_liveness
+    from ..config import get_settings
+
+    try:
+        return int(run_liveness.stall_horizon_seconds(get_settings()) // 60)
+    except Exception:  # noqa: BLE001 — the default horizon
+        return int(run_liveness.MIN_HORIZON_SECONDS // 60)
+
+
 def executing_now(connection: Any, run_id: str) -> bool:
-    """The run's attempt is executing right now: in this BOSS's own process (run_liveness), or in
-    a boss-runner that reports its turn alive. A worker restart drops only the worker's request;
-    the attempt goes on here and the next worker's redelivery joins it (REC-34)."""
+    """run_liveness.executing_now: the one answer every remedy reads."""
     from . import run_liveness
 
-    if run_liveness.executing_here(run_id):
-        return True
-    try:
-        return bool(run_liveness.runner_alive(connection, run_id))
-    except Exception:  # noqa: BLE001 — no registry answer is not proof of life
-        return False
+    return run_liveness.executing_now(connection, run_id)
 
 
 def _older_boss(job: Mapping[str, Any], ctx: Mapping[str, Any]) -> bool:
@@ -718,6 +725,18 @@ def triage(ev: Mapping[str, Any]) -> dict[str, Any]:
     if ev.get("executing") and run.get("status") in LIVE_STATUSES:
         # NO REMEDY REPLACES A LIVE EXECUTION (REC-34, run_liveness): after a worker restart the
         # build went on in the API, and two "restart the step" fixes cancelled its job twice.
+        # But a live execution silent past one agent turn's horizon is wedged, not working:
+        # a person is asked (BOSS never ends a live execution itself).
+        horizon = int(ev.get("executing_horizon_minutes") or 0)
+        quiet = int(run.get("minutes_without_progress") or 0)
+        if horizon and quiet >= horizon:
+            return t("executing_wedged",
+                     f"It is executing in BOSS but has shown no progress for {span_words(quiet)}",
+                     f"The attempt is still live in this BOSS, longer than one agent turn may take "
+                     f"({span_words(horizon)}) with no agent turn or state change.",
+                     ["ask_person"], "ask_person",
+                     "Open its log: if it is stuck, cancel it or press Retry. BOSS does not end a "
+                     "live execution on its own.", "you")
         return t("executing", "It is running inside BOSS now",
                  "BOSS is executing this attempt at this moment (an agent or its tests are inside "
                  "a long step); a worker restart or a quiet step does not stop it.",
@@ -1001,13 +1020,13 @@ def _act(connection: Any, settings: Any, run_id: str, move: str,
     if move == "restart_step":
         if run.get("status") not in LIVE_STATUSES:
             return False, "It is no longer running, so the step was not restarted."
-        ended = connection.execute(text(
-            "UPDATE jobs SET status = 'cancelled', lease_owner = NULL, lease_token_hash = NULL, "
-            "lease_expires_at = NULL, updated_at = now(), last_error = CAST(:e AS jsonb) "
-            "WHERE kind = 'code.task' AND payload->>'run_id' = :r AND status IN "
-            "('queued', 'leased', 'running', 'failed_retryable')"),
-            {"r": run_id, "e": json.dumps({"message": "replaced: the Shepherd restarted the step"})}
-        ).rowcount
+        from .run_liveness import StillExecuting, end_build_jobs
+
+        try:
+            ended = end_build_jobs(connection, run_id,
+                                   reason="replaced: the Shepherd restarted the step")
+        except StillExecuting:
+            return False, "It is executing in BOSS right now, so its job was left as it is."
         enqueue_job(connection, project, "code.task", {"run_id": run_id},
                     task_id=run.get("task_id"), priority=JOB_PRIORITY_INTERACTIVE)
         emit_event(connection, project, "code_task.step_restarted", ACTOR, "code_task_run",
@@ -1018,12 +1037,13 @@ def _act(connection: Any, settings: Any, run_id: str, move: str,
         if _as_dict(run.get("finalize_ctx")).get("retried_after_upgrade"):
             return False, "Already tried once on this version."
         # The old job's attempt count belongs to the old version: end it and start a fresh one.
-        connection.execute(text(
-            "UPDATE jobs SET status = 'cancelled', lease_owner = NULL, lease_token_hash = NULL, "
-            "lease_expires_at = NULL, updated_at = now(), last_error = CAST(:e AS jsonb) "
-            "WHERE kind = 'code.task' AND payload->>'run_id' = :r AND status IN "
-            "('queued', 'leased', 'running', 'failed_retryable')"),
-            {"r": run_id, "e": json.dumps({"message": "replaced: every attempt was lost on an older BOSS"})})
+        from .run_liveness import StillExecuting, end_build_jobs
+
+        try:
+            end_build_jobs(connection, run_id,
+                           reason="replaced: every attempt was lost on an older BOSS")
+        except StillExecuting:
+            return False, "It is executing in BOSS right now, so its job was left as it is."
         connection.execute(text(
             "UPDATE code_task_runs SET finalize_ctx = (COALESCE(finalize_ctx, '{}'::jsonb) - "
             "'redelivered_attempts' - 'last_crash') || jsonb_build_object('retried_after_upgrade', "

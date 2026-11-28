@@ -1345,35 +1345,38 @@ class DecisionService:
             # THE APPROVAL'S RESUME IS THE RUN'S ONLY EXECUTION (BOSSAPP-1364): a job from
             # before the run parked (a redelivery left live, its lease lapsing) is superseded
             # here, so it can neither claim the run nor fence the resume.
-            connection.execute(
-                text("UPDATE jobs SET status = 'cancelled', lease_owner = NULL, "
-                     "lease_token_hash = NULL, lease_expires_at = NULL, updated_at = now(), "
-                     "last_error = CAST(:why AS JSONB) WHERE kind = 'code.task' "
-                     "AND payload->>'run_id' = :id "
-                     "AND status IN ('queued', 'leased', 'running', 'failed_retryable')"),
-                {"id": run_id, "why": json.dumps(
-                    {"reason": "superseded", "by": "the approved plan's resume"})},
-            )
-            self.jobs.create_job(
-                connection,
-                project_id=row["project_id"],
-                task_id=row["task_id"],
-                kind="code.task",
-                # A person clicked approve and is watching. This used to be a bare 46, the
-                # REQUESTED band — behind other batch work, for a run whose operator is
-                # sitting in front of it. Same inversion as I6, one layer further in.
-                priority=JOB_PRIORITY_INTERACTIVE,
-                payload={"run_id": run_id},
-            )
-            emit_event(
-                connection,
-                row["project_id"],
-                "code_task.resume_queued",
-                actor,
-                "code_task_run",
-                str(run_id),
-                {"decision_id": row["id"]},
-            )
+            # Never while an attempt of it executes (run_liveness.end_build_jobs, REC-34): the
+            # live attempt goes on and reads the approval; no second job is made.
+            from .run_liveness import StillExecuting, end_build_jobs
+
+            try:
+                end_build_jobs(connection, str(run_id),
+                               reason="superseded by the approved plan's resume",
+                               detail={"reason": "superseded", "by": "the approved plan's resume"})
+                resumable = True
+            except StillExecuting:
+                resumable = False
+            if resumable:
+                self.jobs.create_job(
+                    connection,
+                    project_id=row["project_id"],
+                    task_id=row["task_id"],
+                    kind="code.task",
+                    # A person clicked approve and is watching. This used to be a bare 46, the
+                    # REQUESTED band — behind other batch work, for a run whose operator is
+                    # sitting in front of it. Same inversion as I6, one layer further in.
+                    priority=JOB_PRIORITY_INTERACTIVE,
+                    payload={"run_id": run_id},
+                )
+                emit_event(
+                    connection,
+                    row["project_id"],
+                    "code_task.resume_queued",
+                    actor,
+                    "code_task_run",
+                    str(run_id),
+                    {"decision_id": row["id"]},
+                )
         elif action == "retry_when_secret_set":
             # RETRY ONCE SET (checks_failing.wait_for_person): the person set the secret the
             # app needs. The waiting build ends (its draft PR stays) and a new attempt runs the

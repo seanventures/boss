@@ -568,13 +568,14 @@ def _resume(connection: Any, run: Mapping[str, Any], esc: Optional[Mapping[str, 
             return False
     elif run["status"] in ("running", "queued", "repairing"):
         # A stalled live build: its current job is ended and a fresh one starts the step again
-        # (stuck_work's restart_step), now under the manager.
-        connection.execute(text(
-            "UPDATE jobs SET status = 'cancelled', lease_owner = NULL, lease_token_hash = NULL, "
-            "lease_expires_at = NULL, updated_at = now(), last_error = CAST(:e AS jsonb) "
-            "WHERE kind = 'code.task' AND payload->>'run_id' = :r AND status IN "
-            "('queued', 'leased', 'running', 'failed_retryable')"),
-            {"r": run["id"], "e": json.dumps({"message": "replaced: its manager took it over"})})
+        # (stuck_work's restart_step), now under the manager. Never while its attempt executes
+        # (run_liveness.end_build_jobs, REC-34): the manager owns it, the live attempt goes on.
+        from .run_liveness import StillExecuting, end_build_jobs
+
+        try:
+            end_build_jobs(connection, run["id"], reason="replaced: its manager took it over")
+        except StillExecuting:
+            return False
     else:
         return False
     enqueue_job(connection, run["project_id"], "code.task", {"run_id": run["id"]},
