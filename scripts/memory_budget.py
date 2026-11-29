@@ -145,6 +145,9 @@ def main(argv: list[str] | None = None) -> int:
         from boss_engine.services import step_output
 
         engine, n = get_engine(), 0
+        with engine.begin() as c:      # output is written only to a running build
+            c.execute(sql_text("UPDATE code_task_runs SET status = 'running' WHERE id = :r"),
+                      {"r": live_run})
         out = step_output.writable(engine, project_id=PROJECT, run_id=live_run, step_id="build",
                                    run_kind="code_task")
         while time.monotonic() < stop:

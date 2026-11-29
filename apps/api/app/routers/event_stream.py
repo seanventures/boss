@@ -24,6 +24,7 @@ GET/POST /v1/workflow-runs/{run_id}/steps/{step_id}/output — a step's own outp
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
@@ -107,26 +108,54 @@ def read_step_output(run_id: str, step_id: str, after: int = Query(default=0, ge
 
 @router.post("/v1/workflow-runs/{run_id}/steps/{step_id}/output")
 @permit(P.WORKFLOW_RUN_CONTROL, scope=Scope.of("workflow_run", path="run_id"))
-def write_step_output(run_id: str, step_id: str,
+def write_step_output(run_id: str, step_id: str, request: Request,
                       payload: dict[str, Any] = Body(...)) -> dict:
-    """Append to a step's output stream: `{"chunk": "text" | {...}, "stream": "default",
-    "end": false}`. Redacted, clipped and capped like every write (services/step_output.py)."""
+    """Append to a step's output stream, as THAT STEP'S RUNNING ATTEMPT:
+    `{"attempt": <the step's current attempt>, "chunk": "text" | {...}, "stream": "default",
+    "end": false}`. Refused (409) unless the step is working and `attempt` is its current one,
+    the stream is one of step_output.STREAMS and not ended, and the step's output is under its
+    cap. Redacted, then clipped; the writer (this principal, and the attempt) is recorded."""
     from boss_engine.services import step_output
 
+    try:
+        attempt = int(payload.get("attempt"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422,
+                            detail="attempt: the step's current attempt is required") from None
+    stream = str(payload.get("stream") or "default")
+    chunk = payload.get("chunk")
     engine = get_engine()
-    with engine.begin() as connection:
-        project = _workflow_run_project(connection, run_id)
-        known = connection.execute(text(
-            "SELECT 1 FROM workflow_step_runs WHERE workflow_run_id = :r AND step_id = :s LIMIT 1"),
-            {"r": run_id, "s": step_id}).scalar()
-    if not known:
-        raise HTTPException(status_code=404, detail="no such step on this run")
-    out = step_output.writable(engine, project_id=project, run_id=run_id, step_id=step_id,
-                               stream=str(payload.get("stream") or "default"))
-    kept = out.write(payload.get("chunk")) if payload.get("chunk") is not None else False
-    if payload.get("end"):
-        out.close()
-    return {"kept": kept, "run_id": run_id, "step_id": step_id, "stream": out.stream}
+    kept = False
+    try:
+        with engine.begin() as connection:
+            project = _workflow_run_project(connection, run_id)
+            writer = f"{_principal_of(request)}:step:{step_id}#{attempt}"
+            if chunk is not None:
+                kind = "text" if isinstance(chunk, str) else "json"
+                raw = chunk if kind == "text" else json.dumps(chunk, default=str)
+                kept = step_output.append(
+                    connection, project_id=project, run_kind="workflow_run", run_id=run_id,
+                    step_id=step_id, stream=stream, kind=kind,
+                    chunk=step_output.redact_chunk(raw), writer=writer, attempt=attempt) is not None
+            if payload.get("end"):
+                step_output.append(connection, project_id=project, run_kind="workflow_run",
+                                   run_id=run_id, step_id=step_id, stream=stream, kind="end",
+                                   chunk="", writer=writer, attempt=attempt)
+    except step_output.StepOutputRefused as refused:
+        raise HTTPException(status_code=409, detail=str(refused)) from None
+    return {"kept": kept, "run_id": run_id, "step_id": step_id, "stream": stream}
+
+
+def _principal_of(request: Request) -> str:
+    """Who is writing: the verified identity's principal, else the legacy key's principal."""
+    from boss_engine.identity import lineage
+
+    ctx = getattr(request.state, "identity", None) or lineage.current_context()
+    if ctx is not None:
+        return str(ctx.principal.id)
+    from apps.api.app.main import current_api_principal
+
+    return str(current_api_principal.get() or "local")
 
 
 __all__ = ["read_step_output", "router", "viewer_for", "write_step_output"]
