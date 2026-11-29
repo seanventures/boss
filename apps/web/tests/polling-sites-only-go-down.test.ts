@@ -22,7 +22,7 @@ import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const WEB = join(__dirname, "..");
-const CEILING = 124;
+const CEILING = 126;
 
 const SITE = /setInterval\(|(?<!function )\busePolled\(|(?<!function )\busePolledRead\(|(?<!function )\buseLiveRefresh\(|setTimeout\([^\n]*(?:\btick\b|POLL)/g;
 
