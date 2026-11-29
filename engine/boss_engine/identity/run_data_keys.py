@@ -443,6 +443,9 @@ def _new_data_key_id() -> str:
 def _open_row(db: Any, row: Mapping[str, Any], keyring: Keyring) -> DataKey:
     master = _master(db, row["master_key_id"])
     provider = keyring.provider(master["provider"], master["key_ref"])
+    remember = getattr(provider, "allow_registered", None)
+    if remember is not None:       # the registry's ref → version record (AWS: an alias's old ARN)
+        remember(master["master_key_id"], master["key_ref"])
     aad = key_aad(row["scope_kind"], row["scope_id"], row["project_id"])
     try:
         dek = _unwrap(provider, kp.WrappedKey(master["provider"], row["master_key_id"], bytes(row["wrapped"])), aad)
@@ -530,15 +533,16 @@ def rotate(db: Any, *, to_provider: Optional[str] = None, to_key_ref: Optional[s
     from sqlalchemy import text
 
     keyring = keyring or default_keyring()
-    _lock_registry(db)
-    _promote_pending(db, actor_principal_id=actor_principal_id)
-    old = _active(db, lock="update")
-    if old is None:
+    # The provider calls (a mint, the canary) run BEFORE any lock: holding the active row FOR
+    # UPDATE across them would stop every new run for as long as the provider takes (up to its
+    # timeouts). The registry is then locked and re-checked: a rotation that raced this one wins.
+    planned = _active(db)
+    if planned is None:
         raise RunDataKeyError("no_active_master_key")
-    kind = to_provider or old["provider"]
+    kind = to_provider or planned["provider"]
     if kind not in kp.PROVIDERS:
         raise RunDataKeyError("unknown_provider")
-    same_ref = old["key_ref"] if old["provider"] == kind else None
+    same_ref = planned["key_ref"] if planned["provider"] == kind else None
     if mint:
         if kind == "file":
             target = keyring.provider("file", kp.create_file_key(keyring.keyring_dir()))
@@ -553,8 +557,15 @@ def rotate(db: Any, *, to_provider: Optional[str] = None, to_key_ref: Optional[s
     else:
         target = keyring.provider(kind, to_key_ref)
     new_id = _canary(target)
+    _lock_registry(db)
+    promoted = _promote_pending(db, actor_principal_id=actor_principal_id)
+    old = _active(db, lock="update")
+    if old is None:
+        raise RunDataKeyError("no_active_master_key")
     if new_id == old["master_key_id"]:
         raise RunDataKeyError("same_key")
+    if old["master_key_id"] not in (planned["master_key_id"], promoted):
+        raise RunDataKeyError("rotation_raced", transient=True)    # another rotation won; run it again
     db.execute(text("UPDATE run_data_master_keys SET status = 'retiring' WHERE master_key_id = :m"),
                {"m": old["master_key_id"]})
     _register(db, new_id, target.kind, target.key_ref(), "active", actor_principal_id=actor_principal_id,

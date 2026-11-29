@@ -312,8 +312,46 @@ def test_aws_names_the_key_arn_and_follows_a_retargeted_alias():
     assert fresh.wrap(os.urandom(32), AAD).master_key_id == f"aws-kms:{ARN_B}"
     assert len(fresh.unwrap(old, AAD)) == 32                            # the old ARN is still allowed
     narrow = kp.AwsKmsProvider("alias/boss", client=kms)
-    with pytest.raises(kp.KeyProviderDenied):                           # …only while it is configured
+    with pytest.raises(kp.KeyProviderDenied):                           # …or the registry records it
         narrow.unwrap(old, AAD)
+    narrow.allow_registered(f"aws-kms:{ARN_A}", "alias/other")          # a ref it is not configured with
+    with pytest.raises(kp.KeyProviderDenied):
+        narrow.unwrap(old, AAD)
+    narrow.allow_registered(f"aws-kms:{ARN_A}", "alias/boss")
+    assert len(narrow.unwrap(old, AAD)) == 32
+
+
+def test_aws_keeps_working_in_a_running_process_when_the_alias_moves(monkeypatch):
+    """(a) The process that wraps under the new ARN unwraps it at once; (b) another process that
+    resolved the alias before the move re-resolves it on the first unknown ARN."""
+    kms = FakeKms()
+    wrapper = kp.AwsKmsProvider("alias/boss", client=kms)
+    other = kp.AwsKmsProvider("alias/boss", client=kms)
+    assert len(other.unwrap(wrapper.wrap(os.urandom(32), AAD), AAD)) == 32       # resolved {A}
+    kms.aliases["alias/boss"] = ARN_B
+    moved = wrapper.wrap(os.urandom(32), AAD)
+    assert moved.master_key_id == f"aws-kms:{ARN_B}" and len(wrapper.unwrap(moved, AAD)) == 32
+    monkeypatch.setattr(kp.AwsKmsProvider, "REFRESH_S", -1.0)
+    assert len(other.unwrap(moved, AAD)) == 32
+
+
+def test_vault_needs_https_unless_loopback_or_opted_in_and_key_ids_match_whole():
+    for addr in ("http://vault.internal:8200", "ftp://vault:8200", "https://", "vault:8200"):
+        with pytest.raises(kp.KeyProviderMisconfigured):
+            kp.VaultTransitProvider(addr, lambda: TOKEN, transport=FakeTransit())
+    for addr in ("http://127.0.0.1:8200", "http://localhost:8200", "http://[::1]:8200"):
+        kp.VaultTransitProvider(addr, lambda: TOKEN, transport=FakeTransit())
+    kp.VaultTransitProvider("http://vault.internal:8200", lambda: TOKEN, transport=FakeTransit(), allow_http=True)
+    env = {"BOSS_RUN_DATA_VAULT_ADDR": "http://vault.internal:8200", "BOSS_RUN_DATA_VAULT_TOKEN": TOKEN}
+    with pytest.raises(kp.KeyProviderMisconfigured):
+        kp.build_provider("vault-transit", None, environ=env)
+    kp.build_provider("vault-transit", None, environ={**env, kp.VAULT_ALLOW_HTTP_ENV: "1"})
+    with pytest.raises(kp.KeyProviderMisconfigured):
+        kp.AzureKeyVaultProvider("https://kv.vault.azure.net/keys/boss\n")
+    with pytest.raises(kp.KeyProviderMisconfigured):
+        kp.GcpKmsProvider("projects/p/locations/l/keyRings/r/cryptoKeys/k\n")
+    with pytest.raises(kp.KeyProviderMisconfigured):
+        kp.build_provider("vault-transit", "transit/boss-run-data\n", environ={**env, kp.VAULT_ALLOW_HTTP_ENV: "1"})
 
 
 def test_the_file_keyring_refuses_loose_permissions_and_drops_deleted_keys(tmp_path, monkeypatch):
@@ -394,12 +432,14 @@ def world(db, tmp_path):  # noqa: F811
     rdk.forget()
     fake = FakeTransit()
     rest = FakeRest()
+    kms = FakeKms()
     env = {kp.KEYRING_DIR_ENV: str(tmp_path / "keys"), "BOSS_RUN_DATA_VAULT_ADDR": "https://vault.test:8200",
            "BOSS_RUN_DATA_VAULT_TOKEN": TOKEN,
            "BOSS_RUN_DATA_GCP_KMS_KEY": "projects/p/locations/l/keyRings/r/cryptoKeys/k"}
 
     def factory(kind, key_ref, *, environ=None):
-        return kp.build_provider(kind, key_ref, environ=environ, transport=rest if kind == "gcp-kms" else fake)
+        return kp.build_provider(kind, key_ref, environ=environ, transport=rest if kind == "gcp-kms" else fake,
+                                 aws_client=kms)
 
     keyring = rdk.Keyring(environ=env, factory=factory)
     yield db, keyring, fake, env
@@ -612,6 +652,74 @@ def test_a_versioned_provider_registers_the_version_it_wrapped_with_no_phantom_k
     assert active.endswith("/cryptoKeys/k/cryptoKeyVersions/3")
     _key(conn, gcp, scope="wfr_1")
     assert [k["status"] for k in rdk.status(conn, gcp)["master_keys"]] == ["active"]
+
+
+def test_rows_under_an_aliases_old_key_stay_readable_after_a_restart_and_are_rewrapped(world):
+    conn, keyring, _, env = world
+    env.update({kp.PROVIDER_ENV: "aws-kms", "BOSS_RUN_DATA_AWS_KMS_KEY_ID": "alias/boss"})
+    first = rdk.Keyring(environ=env, factory=keyring._factory)   # noqa: SLF001
+    assert rdk.ensure_active_master_key(conn, first) == f"aws-kms:{ARN_A}"
+    sealed = rdk.seal(_key(conn, first, scope="wfr_1"), b"old", table="t", column="c", row_id="r")
+    kms = first.provider("aws-kms", "alias/boss")._client          # noqa: SLF001
+    kms.aliases["alias/boss"] = ARN_B                              # retargeted in AWS
+    rdk.forget()
+    restarted = rdk.Keyring(environ=env, factory=keyring._factory)  # noqa: SLF001 — resolves to {B} only
+    key = _key(conn, restarted, scope="wfr_1")                      # the registry's alias → A record
+    assert rdk.open_sealed(key, sealed, table="t", column="c", row_id="r") == b"old"
+    assert _key(conn, restarted, scope="wfr_2").master_key_id == f"aws-kms:{ARN_B}"   # pending B
+    done = rdk.rewrap_all(_begin(conn), keyring=restarted)
+    assert (done.rewrapped, done.failed, done.stalled) == (1, 0, None)
+    assert rdk.status(conn, restarted)["active"] == f"aws-kms:{ARN_B}"
+    assert rdk.retire_drained(conn) == [f"aws-kms:{ARN_A}"]
+
+
+def test_a_rotation_holds_no_lock_while_it_asks_the_provider(s5_engine, tmp_path):  # noqa: F811
+    """The canary runs before the registry is locked: a new run creates its data key while a
+    rotation is waiting on the provider."""
+    import threading
+
+    env = {kp.KEYRING_DIR_ENV: str(tmp_path / "keys")}
+    plain = rdk.Keyring(environ=env)
+    started, release = threading.Event(), threading.Event()
+
+    def factory(kind, ref, environ=None):
+        inner = kp.build_provider(kind, ref, environ=environ)
+        return _Gated(inner, started, release) if threading.current_thread().name == "rotator" else inner
+
+    gated = rdk.Keyring(environ=env, factory=factory)
+    with s5_engine.begin() as c:
+        c.execute(text("DELETE FROM run_data_keys"))
+        c.execute(text("DELETE FROM run_data_master_keys"))
+    rdk.forget()
+    try:
+        with s5_engine.begin() as c:
+            rdk.ensure_active_master_key(c, plain)
+        errors: list[BaseException] = []
+
+        def rotator():
+            try:
+                with s5_engine.begin() as r:
+                    rdk.rotate(r, mint=True, keyring=gated)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        thread = threading.Thread(target=rotator, name="rotator")
+        thread.start()
+        assert started.wait(10)                                   # the rotation is in its canary
+        with s5_engine.connect() as w:
+            with w.begin():
+                w.execute(text("SET LOCAL lock_timeout = '300ms'"))
+                assert rdk.data_key(w, scope_kind="workflow_run", scope_id="wfr_during_" + os.urandom(4).hex(),
+                                    project_id=PROJECT, keyring=plain) is not None
+        release.set()
+        thread.join(10)
+        assert not errors
+    finally:
+        release.set()
+        rdk.forget()
+        with s5_engine.begin() as c:
+            c.execute(text("DELETE FROM run_data_keys"))
+            c.execute(text("DELETE FROM run_data_master_keys"))
 
 
 def test_the_status_always_warns_when_the_keyring_is_backed_up_with_the_database(world, monkeypatch):

@@ -411,8 +411,17 @@ There is one interface (`key_providers.MasterKeyProvider`) with the methods `cur
   - **Azure:** the `kid` must have the configured vault host, `https`, and the configured key
     name; only the version may differ.
   - **Vault:** a key ref is one `mount/name` pair of safe path segments, and the token goes only
-    to the configured address.
-  - **AWS:** the ARN must be one that the configured keys resolve to.
+    to the configured address. The address must be `https`. Plain `http` is accepted only for a
+    loopback host (`127.0.0.1`, `::1`, `localhost`), or with the explicit opt-in
+    `BOSS_RUN_DATA_VAULT_ALLOW_HTTP=1`, because the token and every data key would otherwise
+    cross the network unencrypted.
+  - **AWS:** the ARN must be allowed. An ARN is allowed when:
+    - a configured ref resolves to it now. BOSS asks again, at most every 10 s, when it meets an
+      unknown ARN, so an alias retargeted while BOSS runs keeps working without a restart;
+    - this process's own Encrypt under a configured ref returned it;
+    - the registry records it for a configured ref. Each `run_data_master_keys` row keeps the
+      ref and the ARN that BOSS observed it resolve to, so rows under an alias's old key stay
+      readable after a restart until they are re-wrapped.
   - **GCP:** the key must be configured; the token only ever goes to `cloudkms.googleapis.com`.
 - HTTP redirects are never followed, so a server cannot forward the bearer.
 
@@ -493,7 +502,10 @@ writer:
 - A writer of data keys (creating one, or re-wrapping one) holds the **active master row FOR
   SHARE**.
 - A registry change (rotate, promote) takes the advisory lock, then the **active row FOR
-  UPDATE**, then the others.
+  UPDATE**, then the others. A rotation makes its provider calls (the mint and the canary)
+  BEFORE it takes any lock, then locks and re-checks. If another rotation won in the meantime it
+  stops with `rotation_raced`. New runs are therefore never blocked for the length of a provider
+  call; `test_a_rotation_holds_no_lock_while_it_asks_the_provider` holds this.
 - Retire takes the advisory lock, then the **retiring rows FOR UPDATE**, and checks in a new
   statement.
 
@@ -682,3 +694,12 @@ starting with the enforcing grep test of §5.
 | 6 | Low: only the first org audited | Every org is audited. A registration made before any org exists is audited late, once |
 | 7 | Low: phantom unversioned rows on GCP and Azure; Azure `health()` checked nothing | Registration uses the id of the canary's wrap. Azure `health()` reads the key |
 | 8 | Low: file keyring modes, deleted keys, no negative canary, R20 | Loose modes are refused and the keyring reloads every 30 s. The canary has a negative AAD probe. R20 warns always, and there is a separate keyring volume with its own backup step |
+
+Re-review:
+
+| # | Finding | Change |
+| --- | --- | --- |
+| 1 | Medium: the AWS allowed-ARN set was resolved once per process. A retargeted alias then broke new runs until a restart, and after a restart it stalled the re-wrap of the old rows | An unknown ARN re-resolves the configured refs (at most every 10 s). The ARN from the process's own Encrypt is allowed. The registry's ref → ARN record keeps the old ARN readable after a restart. Tested for both cases |
+| 2 | Low: rotation held the active row FOR UPDATE across the provider calls | The mint and canary run before any lock, then the registry is locked and re-checked |
+| 3 | Low: the key-id patterns used `$` | `fullmatch` everywhere |
+| 4 | Low: Vault over plain `http` | Refused unless the host is loopback or `BOSS_RUN_DATA_VAULT_ALLOW_HTTP=1` is set |

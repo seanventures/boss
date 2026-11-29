@@ -399,6 +399,21 @@ class FileKeyProvider:
 
 # ---- HashiCorp Vault / OpenBao Transit ---------------------------------------------------------------
 
+def _loopback(host: str) -> bool:
+    import ipaddress
+
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+#: Opt-in for a plain-http Vault address that is not loopback (a lab, a sidecar on a private
+#: network). Off by default: the token and every data key would travel unencrypted.
+VAULT_ALLOW_HTTP_ENV = "BOSS_RUN_DATA_VAULT_ALLOW_HTTP"
+
 _TRANSIT_PART = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
@@ -406,7 +421,7 @@ def _transit_ref(ref: str) -> tuple[str, str]:
     """`mount/name`, each one safe path segment (no `..`, no extra `/`): a ref never becomes a
     path elsewhere on the Vault server."""
     mount, sep, name = ref.partition("/")
-    if not sep or not all(_TRANSIT_PART.match(p) and p not in (".", "..") for p in (mount, name)):
+    if not sep or not all(_TRANSIT_PART.fullmatch(p) and p not in (".", "..") for p in (mount, name)):
         raise KeyProviderMisconfigured("transit_key_ref_invalid", provider="vault-transit")
     return mount, name
 
@@ -423,9 +438,13 @@ class VaultTransitProvider:
 
     def __init__(self, addr: str, token: Callable[[], str], *, key_name: str = "boss-run-data",
                  mount: str = "transit", namespace: str = "", timeout: float = 10.0,
-                 transport: Optional[Transport] = None):
-        if not addr.startswith(("https://", "http://")):
+                 transport: Optional[Transport] = None, allow_http: bool = False):
+        parsed = urllib.parse.urlsplit(addr or "")
+        if parsed.scheme not in ("https", "http") or not parsed.hostname:
             raise KeyProviderMisconfigured("vault_addr_not_configured", provider=self.kind)
+        if parsed.scheme == "http" and not (allow_http or _loopback(parsed.hostname)):
+            # The token and every data key would cross the network in the clear.
+            raise KeyProviderMisconfigured("vault_addr_not_https", provider=self.kind)
         self._addr = addr.rstrip("/")
         self._token = token
         self._mount, self._name = _transit_ref(f"{mount.strip('/') or 'transit'}/{key_name}")
@@ -505,8 +524,15 @@ class AwsKmsProvider:
     the key ARN — from DescribeKey when registering, from Encrypt's KeyId when wrapping — so a
     retargeted alias shows up as a new key and is re-wrapped. AWS rotates a key's backing
     material in place and keeps decrypting, so that needs no re-wrap. The AAD reaches KMS only as
-    a digest in the encryption context. Decrypt names the ARN, which must be one the configured
-    keys resolve to (`allowed`)."""
+    a digest in the encryption context.
+
+    Decrypt names the ARN, which must be ALLOWED: one the configured refs resolve to now (asked
+    again, at most every REFRESH_S, when an ARN is missing — an alias retargeted while BOSS runs),
+    one this process's own Encrypt under a configured ref returned, or one the registry recorded
+    for a configured ref (`allow_registered`: run_data_master_keys keeps each ref → ARN BOSS
+    observed, so rows under an alias's OLD key stay readable after a restart, until re-wrapped)."""
+
+    REFRESH_S = 10.0
 
     kind = "aws-kms"
     binds_aad = True
@@ -520,6 +546,8 @@ class AwsKmsProvider:
         self._client = client
         self._allowed_refs = list(dict.fromkeys([key_id, *(allowed or [])]))
         self._allowed_arns: Optional[set[str]] = None
+        self._seen: set[str] = set()           # Encrypt responses and registry entries
+        self._resolved_at = 0.0
         self._lock = threading.Lock()
 
     def __repr__(self) -> str:
@@ -555,11 +583,29 @@ class AwsKmsProvider:
             raise KeyProviderDenied("aws:no_arn", provider=self.kind)
         return arn
 
-    def _allowed(self) -> set[str]:
+    def _resolve(self) -> None:
+        arns = {self._arn_of(ref) for ref in self._allowed_refs}
         with self._lock:
-            if self._allowed_arns is None:
-                self._allowed_arns = {self._arn_of(ref) for ref in self._allowed_refs}
-            return self._allowed_arns
+            self._allowed_arns = arns
+            self._resolved_at = time.monotonic()
+
+    def _is_allowed(self, arn: str) -> bool:
+        with self._lock:
+            if arn in self._seen or (self._allowed_arns is not None and arn in self._allowed_arns):
+                return True
+            stale = self._allowed_arns is None or time.monotonic() - self._resolved_at > self.REFRESH_S
+        if stale:
+            self._resolve()
+            with self._lock:
+                return arn in (self._allowed_arns or set())
+        return False
+
+    def allow_registered(self, master_key_id: str, key_ref: str) -> None:
+        """The registry recorded that configured ref `key_ref` resolved to this ARN (a master key
+        row: key_ref → master_key_id). Only a ref this provider is configured with counts."""
+        if key_ref in self._allowed_refs and master_key_id.startswith("aws-kms:arn:"):
+            with self._lock:
+                self._seen.add(master_key_id.split(":", 1)[1])
 
     def key_ref(self) -> str:
         return self._key
@@ -573,11 +619,13 @@ class AwsKmsProvider:
         arn = str(out.get("KeyId") or "")
         if not arn.startswith("arn:"):
             raise KeyProviderDenied("aws:no_arn", provider=self.kind)
+        with self._lock:
+            self._seen.add(arn)       # AWS said a configured ref is this key now
         return WrappedKey(self.kind, f"aws-kms:{arn}", bytes(out["CiphertextBlob"]))
 
     def unwrap(self, wrapped: WrappedKey, aad: bytes) -> bytes:
         arn = wrapped.master_key_id.split(":", 1)[1] if wrapped.master_key_id.startswith("aws-kms:") else ""
-        if arn not in self._allowed():
+        if not arn or not self._is_allowed(arn):
             raise KeyProviderDenied("key_not_allowed", provider=self.kind)
         out = self._run(lambda: self._kms().decrypt(KeyId=arn, CiphertextBlob=bytes(wrapped.blob),
                                                     EncryptionContext={"boss-aad-sha256": aad_digest(aad)}),
@@ -631,7 +679,7 @@ class GcpKmsProvider:
     def __init__(self, key_name: str, token: Optional[Callable[[], str]] = None, *,
                  timeout: float = 10.0, transport: Optional[Transport] = None):
         key_name = (key_name or "").strip("/")
-        if not _GCP_KEY.match(key_name):
+        if not _GCP_KEY.fullmatch(key_name):
             raise KeyProviderMisconfigured("gcp_kms_key_not_configured", provider=self.kind)
         self._name = key_name
         self._transport = transport or _urllib_transport
@@ -685,7 +733,7 @@ _AZURE_KEY = re.compile(r"^https://([a-z0-9-]+\.vault\.(?:azure\.net|azure\.cn|u
 
 
 def _azure_parts(url: str) -> tuple[str, str, Optional[str]]:
-    match = _AZURE_KEY.match(url or "")
+    match = _AZURE_KEY.fullmatch(url or "")
     if not match:
         raise KeyProviderMisconfigured("azure_key_not_configured", provider="azure-keyvault")
     return match.group(1), match.group(2), match.group(3)
@@ -817,7 +865,8 @@ def build_provider(kind: str, key_ref: Optional[str] = None, *,
             _secret_from("BOSS_RUN_DATA_VAULT_TOKEN_FILE", "BOSS_RUN_DATA_VAULT_TOKEN", env),
             key_name=name, mount=mount,
             namespace=env.get("BOSS_RUN_DATA_VAULT_NAMESPACE") or env.get("BOSS_VAULT_NAMESPACE") or "",
-            transport=transport)
+            transport=transport,
+            allow_http=(env.get(VAULT_ALLOW_HTTP_ENV) or "").strip().lower() in ("1", "true", "yes"))
     if kind == "aws-kms":
         configured = _refs(env.get("BOSS_RUN_DATA_AWS_KMS_KEY_ID"))
         ref = _allowed(kind, key_ref, configured, lambda a, b: a == b)
