@@ -75,6 +75,7 @@ _last_shepherd_autopilot_monotonic = 0.0
 _last_qa_benchmark_sweep_monotonic = 0.0
 _last_activity_retention_monotonic = 0.0
 _last_delivery_workflow_monotonic = 0.0
+_delivery_workflow_interval: float = DELIVERY_WORKFLOW_INTERVAL_SECONDS
 _last_metatron_watch_monotonic = 0.0
 _last_focused_agent_monotonic = 0.0
 _last_agent_process_monotonic = 0.0
@@ -662,9 +663,9 @@ def _advance_delivery_workflows(client: ControlPlaneClient, settings) -> None:
     Swallowed like every other sweep: a workflow that cannot advance must not take the worker
     down with it, and the endpoint already isolates one failing run from the rest.
     """
-    global _last_delivery_workflow_monotonic
+    global _last_delivery_workflow_monotonic, _delivery_workflow_interval
     now = time.monotonic()
-    if now - _last_delivery_workflow_monotonic < DELIVERY_WORKFLOW_INTERVAL_SECONDS:
+    if now - _last_delivery_workflow_monotonic < _delivery_workflow_interval:
         return
     # Same resolution as every other per-project tick in this file, so one worker
     # configuration drives them all consistently.
@@ -674,8 +675,13 @@ def _advance_delivery_workflows(client: ControlPlaneClient, settings) -> None:
         or "boss-dogfood"
     )
     try:
-        client.run_delivery_capabilities(str(project_id))
+        answer = client.run_delivery_capabilities(str(project_id))
         _last_delivery_workflow_monotonic = now
+        # THE API'S ADVANCER MOVES RUNS ON EVENTS (BOSSAPP-1508): this call is then only its
+        # safety sweep, at the cadence the API names. An API without it keeps the 20 s tick.
+        sweep = (answer or {}).get("sweep_seconds") if isinstance(answer, dict) else None
+        _delivery_workflow_interval = (float(sweep) if sweep
+                                       else DELIVERY_WORKFLOW_INTERVAL_SECONDS)
     except Exception:  # noqa: BLE001
         LOGGER.debug("delivery_workflow_tick_failed", exc_info=True)
 

@@ -1839,6 +1839,16 @@ async def lifespan(_: FastAPI):
         _server_key()
     except ServerKeyMissing as exc:
         print(f"[identity] NO SERVER KEY: {exc}", flush=True)
+    # THE WORKFLOW ADVANCER (BOSSAPP-1508): product workflow runs move the moment what they wait
+    # on settles (NOTIFY on boss_workflow_wake), not on the worker's tick. BOSS_WORKFLOW_ADVANCER=0
+    # turns it off; the worker's run-capabilities tick then runs steps as before.
+    try:
+        from boss_engine.services import workflow_advancer as _workflow_advancer
+
+        if _workflow_advancer.start_for_api(engine, begin=lambda: begin(engine)) is not None:
+            print("[lifespan] workflow advancer started (runs advance on events)")
+    except Exception as exc:  # noqa: BLE001 — the worker's tick still moves every run
+        print(f"[lifespan] workflow advancer not started: {type(exc).__name__}: {exc}")
     # IDENTITY (S1-3): an install with no Owner prints its one-hour claim link at boot, and a
     # fresh one whenever the last expires, until it is claimed. The token rides in the URL
     # fragment, so it never reaches an access log. Here, never on a GET (R5: every GET is
@@ -1865,6 +1875,12 @@ async def lifespan(_: FastAPI):
     finally:
         try:
             _claim_link_task.cancel()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from boss_engine.services import workflow_advancer as _workflow_advancer
+
+            _workflow_advancer.stop_for_api()
         except Exception:  # noqa: BLE001
             pass
         # A subscription sign-in still waiting for its person dies with the API.
@@ -29035,11 +29051,22 @@ def _advance_delivery_capabilities(ctx: Any, project_id: str, worker_id: str) ->
     # run is touched: a step that dies rolls back alone, its siblings stay done and are never
     # re-run. Gate timeouts are swept after, in their own transaction.
     # Guard: apps/api/tests/test_the_tick_stays_inside_its_transaction_limit.py.
+    # THE ADVANCER RUNS STEPS (BOSSAPP-1508): with it on in this process, this call is only the
+    # safety sweep — every live run gets a pass, and work due that no event moved is counted
+    # (`workflow.advance_missed`). Without it, the tick runs steps here as it always has.
+    from boss_engine.services import workflow_advancer
+
+    advancer = workflow_advancer.running()
+    if advancer is not None:
+        swept = advancer.sweep(projects)
     for pid in projects:
         try:
-            result = workflow_capability_runner.tick_per_step(
-                engine, ctx, project_id=pid, worker_id=worker_id,
-                begin=lambda: begin(engine))
+            result = (
+                {"project_id": pid, "performed": [], "count": 0, "advancer": swept}
+                if advancer is not None else
+                workflow_capability_runner.tick_per_step(
+                    engine, ctx, project_id=pid, worker_id=worker_id,
+                    begin=lambda: begin(engine)))
             with begin(engine) as connection:
                 # Same tick: a gate whose SLA has run out is as much "work that is ready" as a
                 # step waiting to execute, and running it on a separate schedule would mean two
@@ -29077,7 +29104,9 @@ def _advance_delivery_capabilities(ctx: Any, project_id: str, worker_id: str) ->
             cleared = withdraw_cleared(connection, actor="boss")
     except Exception:  # noqa: BLE001 — a question left open never stops the tick
         cleared = []
-    return {**advanced, "gate_timeouts": timeouts, **({"other_projects": others} if others else {}),
+    return {**advanced, "gate_timeouts": timeouts,
+            "advancer": advancer is not None,
+            "sweep_seconds": (workflow_advancer.SWEEP_SECONDS if advancer is not None else None), **({"other_projects": others} if others else {}),
             **({"change_sets": moved} if moved else {}),
             **({"cleared_decisions": cleared} if cleared else {})}
 

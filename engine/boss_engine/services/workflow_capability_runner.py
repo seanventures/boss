@@ -27,7 +27,7 @@ import re
 from datetime import timedelta
 from typing import Any, Callable, Optional
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
 
 from ..config import get_settings
@@ -9029,6 +9029,8 @@ def _resume_answered_gates(
             "workflow_step_run", row["id"],
             {"step_id": row["step_id"], "outcome": outcome},
         )
+        workflows.record_resumed(connection, {**dict(run), "project_id": project_id},
+                                 str(row["step_id"]), row.get("decision_id"))
         acted.append({"run_id": run["id"], "step_id": row["step_id"], "outcome": outcome})
     return acted
 
@@ -9313,11 +9315,358 @@ def _count_lost_transaction(open_tx: Callable[[], Any], *, project_id: str, work
         return None
 
 
+#: The step kinds this runner executes (`_advance_one_run`; the rest belong to other claimants).
+RUNNER_STEP_KINDS = ("capability", "deterministic", "external_agent")
+#: The most steps one advancer pass claims for one run (a 16-way fan-out claims all 16 at once).
+MAX_CLAIMS_PER_PASS = 32
+#: How many times a step's outcome waits out a lock timeout on its run before it gives up.
+HOLD_RUN_ATTEMPTS = 20
+
+
+def _hold_run(connection: Connection, run_id: str) -> None:
+    """Hold the run's row to the end of this transaction, before a step's outcome is recorded.
+
+    The tick claimed a step and recorded it in one transaction, with the run's row held from the
+    claim, so two steps of a run never settled at once. The advancer runs parallel branches in
+    transactions of their own: without this, two branches finishing together would each read the
+    other as still running and the join after them would never open. Already held (the tick):
+    free. A lock timeout (background work waits a bounded time) is waited out again, in a
+    savepoint, rather than failing a step whose work is done."""
+    for attempt in range(HOLD_RUN_ATTEMPTS):
+        point = connection.begin_nested()
+        try:
+            connection.execute(text("SELECT 1 FROM workflow_runs WHERE id = :r FOR UPDATE"),
+                               {"r": run_id})
+        except Exception as error:  # noqa: BLE001 — only a lock timeout is waited out
+            point.rollback()
+            if getattr(getattr(error, "orig", None), "sqlstate", None) != "55P03" or \
+                    attempt == HOLD_RUN_ATTEMPTS - 1:
+                raise
+        else:
+            point.commit()
+            return
+
+
+def step_lane(spec_step: dict[str, Any]) -> str:
+    """`slow` for a step that may think or work for minutes inside its call (a model, an agent,
+    a customer's step, an outside agent), `fast` for the rest. The advancer gives each lane its
+    own slots, so a long step never takes the room a no-op step needs."""
+    binding = (spec_step or {}).get("binding") or {}
+    if (spec_step or {}).get("kind") == "external_agent" or binding.get("agent_work") \
+            or binding.get("custom_step") or binding.get("typed_decision"):
+        return "slow"
+    if lease_for(spec_step) > LEASE_SECONDS:
+        return "slow"
+    cap = workflow_capabilities.CAPABILITIES.get(str(binding.get("capability") or ""))
+    if cap is not None and cap.needs_model and not cap.is_async:
+        return "slow"
+    return "fast"
+
+
+def _claim_ready_steps(connection: Connection, run: Any, spec_steps: dict[str, Any], *,
+                       project_id: str, worker_id: str, dispatch: Any) -> None:
+    """Claim every ready step of the run that `dispatch` has room for, each with the lease its
+    work needs, into `dispatch.claimed` as (step, spec step, lane). The claim is
+    `workflows.claim_step` for that one row (FOR UPDATE SKIP LOCKED): two advancers never claim
+    the same step, and a step being executed (its row held by its executor) is never reclaimed."""
+    run_id = run["id"]
+    rows = connection.execute(
+        text(
+            """
+            SELECT id, step_id FROM workflow_step_runs
+            WHERE workflow_run_id = :run_id AND step_kind IN :kinds AND run_after <= now()
+              AND (status = 'ready'
+                   OR (status IN ('leased', 'running') AND lease_expires_at < now()))
+            ORDER BY run_after, created_at, iteration, step_id
+            LIMIT :n
+            """
+        ).bindparams(bindparam("kinds", expanding=True)),
+        {"run_id": run_id, "kinds": list(RUNNER_STEP_KINDS), "n": MAX_CLAIMS_PER_PASS},
+    ).mappings().all()
+    for row in rows:
+        spec_step = spec_steps.get(row["step_id"]) or {}
+        lane = dispatch.reserve(spec_step)
+        if lane is None:
+            continue
+        claimed = workflows.claim_step(
+            connection, project_id=project_id, run_id=run_id, worker_id=worker_id,
+            lease_seconds=LEASE_SECONDS, step_run_id=row["id"])
+        if claimed is None:
+            dispatch.release(lane)
+            continue
+        lease = lease_for(spec_step)
+        if lease > LEASE_SECONDS:
+            claimed = {**claimed, **workflows.heartbeat_step(
+                connection, project_id=project_id, step_run_id=claimed["id"],
+                worker_id=worker_id, lease_seconds=lease)}
+        dispatch.claimed.append((claimed, spec_step, lane))
+
+
+def _run_claimed_step(connection: Connection, ctx: Any, run: Any, claimed: dict[str, Any],
+                      spec_step: dict[str, Any], spec_steps: dict[str, Any], *,
+                      project_id: str, worker_id: str, performed: list) -> None:
+    """Execute one claimed step and record its outcome: what `_advance_one_run` did after its
+    claim, also run by the advancer on a step it claimed in a pass of its own (BOSSAPP-1508).
+    Every outcome is recorded with the run's row held (`_hold_run`)."""
+    run_id = run["id"]
+    # A FAILED STEP MUST LEAVE THE CONNECTION USABLE, OR ITS FAILURE CANNOT BE RECORDED.
+    #
+    # `fail_step` below opens with SELECT ... FOR UPDATE. When a step's own work aborts
+    # the transaction — a constraint violation anywhere inside a skill invocation, an
+    # artifact insert, a receipt — that SELECT raises InFailedSqlTransaction and takes
+    # the real exception with it. The step is then left `running` with no error against
+    # it, the tick reports a message about a query that was fine, and the operator sees
+    # a run that has simply stopped. That is precisely how the video workflow sat at
+    # step one for half an hour saying nothing at all.
+    #
+    # Rolling back to the savepoint first restores a working connection, so the handlers
+    # below record the ORIGINAL failure instead of dying on the attempt.
+    step_point = connection.begin_nested()
+    step_agents.forget_resolved()
+    # WHO STARTED WHAT THIS STEP STARTS. A build or a panel is created by a tool in its
+    # own transaction, before this step's act is committed; this is how it records the
+    # step (and the run's person) as its origin, so its stages and seats are signed
+    # under this step rather than a root of their own. The step, not its run: a run id
+    # in a build's origin would mark the build as governed by this run.
+    try:
+        try:
+            with agent_acts.origin(step_run_id=claimed["id"],
+                                   actor=run.get("actor") or None):
+                output = execute_step(
+                    connection, ctx, project_id=project_id,
+                    actor=run.get("actor") or "workflow",
+                    step=spec_step,
+                    spec_steps=spec_steps,
+                    context={
+                        **_run_context(connection, run_id),
+                        # The item, when a for_each started this step run.
+                        **item_context(claimed),
+                        "step_attempt": int(claimed.get("attempt") or 1),
+                        # With the attempt, what a custom step is told (step_attempt).
+                        "step_iteration": int(claimed.get("iteration") or 0),
+                        "step_max_attempts": int(claimed.get("max_attempts") or 1),
+                        "worker_id": worker_id,
+                        # Set only on a step a gate released (_resume_answered_gates
+                        # keeps decision_id on the row); read by a custom step's MCP
+                        # effect.
+                        "approval_decision_id": claimed.get("decision_id"),
+                        # The stack target this step's gate was waived for, if any.
+                        STACK_GATE_TARGET: (claimed.get("binding_snapshot") or {}).get(
+                            STACK_GATE_TARGET),
+                    },
+                )
+        except BaseException as error:
+            if isinstance(error, Exception):
+                # A step whose transaction is gone raises TransactionLost here: its run's
+                # whole transaction rolls back (tick_per_step), never recorded on a dead one.
+                release_failed_savepoint(step_point, error, connection=connection)
+            else:
+                rollback_quietly(step_point)
+            raise
+        else:
+            step_point.commit()
+        # RECORDED UNDER THE RUN'S LOCK (BOSSAPP-1508): a sibling branch may finish at the same
+        # moment in a transaction of its own, and a join must see both or neither.
+        _hold_run(connection, run_id)
+        if str(output.get("status") or "") in _DID_NOT_SHIP:
+            # A FAILURE THAT IS RETURNED IS STILL A FAILURE.
+            #
+            # The runner failed a step only when execute_step RAISED. A capability that
+            # returned {"status": "failed", "error": ...} was recorded as succeeded —
+            # so every guard written as a `return` silently passed.
+            #
+            # Observed on five runs at once: the preview gate correctly refused
+            # ("the preview at http://127.0.0.1:39917 does not answer, so it cannot have
+            # been reviewed"), the step was marked succeeded, the console showed the
+            # work as deployed, and Infra showed nothing — because nothing had been
+            # deployed and nothing said so. That is the exact failure mode the gate was
+            # written to prevent, reintroduced one layer up.
+            # `problems` is where the deploy connector puts the ACTUAL cause, and it
+            # was going nowhere: the step rendered the dict's shape — literally
+            # "{status, problems}" — as its detail, so the one sentence that explains
+            # the failure ("no ssh_key bound to this target and no global ssh key
+            # configured") never reached the person who had to act on it.
+            problems = output.get("problems")
+            if isinstance(problems, (list, tuple)) and problems:
+                detail = "; ".join(
+                    str(p.get("detail") or p.get("message") or p.get("reason") or p)
+                    if isinstance(p, dict) else str(p)
+                    for p in problems)
+            else:
+                detail = ""
+            reason = str(output.get("error") or detail or output.get("note") or "")
+            if not reason.strip():
+                # "the capability reported failure without a reason" is what an operator
+                # actually saw on a deploy gate, and it is not an error message — it is
+                # the absence of one. It told them nothing, and it told the next engineer
+                # less, because the step's stored output was `{}` as well.
+                #
+                # A failure with nothing to say should be impossible: whatever the
+                # capability DID return is evidence, so it is reported rather than
+                # summarised away. Where it returned nothing at all, say that plainly and
+                # name the thing to look at next.
+                reason = _reason_of_last_resort(output, claimed)
+            workflows.fail_step(
+                connection, project_id=project_id, step_run_id=claimed["id"],
+                worker_id=worker_id, error=reason[:500],
+                # A SETTLED failure stops once, for Retry / Skip: an agent that said it
+                # could not do the work would say so again, at the price of a whole run.
+                retryable=not output.get(SETTLED_FAILURE),
+                # THE OUTPUT SURVIVES THE FAILURE. It was dropped, so a step that failed
+                # stored `{}` and the only record of what happened was the one sentence
+                # above — which in this case said nothing.
+                output=output,
+            )
+            performed.append({
+                "run_id": run_id, "step_id": claimed["step_id"],
+                "capability": output.get("capability"),
+                "outcome": "failed", "error": reason,
+            })
+        elif output.get("status") == "needs_decision":
+            # A finding that is meant to stop the line asks the operator, in place,
+            # rather than deadlettering the run and answering for them.
+            decision_id = _park_for_decision(
+                connection, project_id, {**dict(run), "id": run_id},
+                claimed, output,
+            )
+            performed.append({
+                "run_id": run_id, "step_id": claimed["step_id"],
+                "capability": output.get("capability"), "outcome": "needs_decision",
+                "decision_id": decision_id,
+            })
+        elif output.get("status") == "awaiting":
+            # Started, not finished. Park it against the id it is waiting on;
+            # `resume_awaited` finishes it when that work reaches a terminal state.
+            workflows.park_step_awaiting(
+                connection, project_id=project_id, step_run_id=claimed["id"],
+                worker_id=worker_id, output=output,
+            )
+            performed.append({
+                "run_id": run_id, "step_id": claimed["step_id"],
+                "capability": output.get("capability"), "outcome": "awaiting",
+                "await": output.get("await"),
+            })
+        else:
+            workflows.complete_step(
+                connection, project_id=project_id, step_run_id=claimed["id"],
+                worker_id=worker_id, output=output,
+                evidence=[{
+                    "kind": "capability",
+                    "capability": output.get("capability"),
+                    "tool": output.get("tool"),
+                }],
+            )
+            performed.append({
+                "run_id": run_id, "step_id": claimed["step_id"],
+                "capability": output.get("capability"), "outcome": "succeeded",
+            })
+    except TransactionLost:
+        raise                             # nothing can be recorded on it
+    except CapabilityExecutionError as error:
+        _hold_run(connection, run_id)
+        agent_acts.note_ran_as(claimed["id"], step_agents.last_resolved())
+        if step_recovery.authority_message(str(error)):
+            # Not a retry and not a repair. The step waits on the same run.
+            workflows.park_for_ended_authority(
+                connection, project_id=project_id, step_run_id=claimed["id"],
+                worker_id=worker_id, run_id=run_id)
+            performed.append({
+                "run_id": run_id, "step_id": claimed["step_id"],
+                "outcome": "parked", "error": step_recovery.AUTHORITY_ENDED,
+            })
+            wait = None
+        else:
+            wait = _as_wait(error)
+        if wait is not None:
+            # NOT YET, NOT FAILED. No `continue` here: it would skip the run's savepoint
+            # commit in the `else` below.
+            waited = workflows.wait_step(
+                connection, project_id=project_id, step_run_id=claimed["id"],
+                worker_id=worker_id, reason=str(wait),
+                wait_seconds=wait.wait_seconds, kind=wait.kind,
+            )
+            performed.append({
+                "run_id": run_id, "step_id": claimed["step_id"],
+                "outcome": "waiting" if waited["status"] == "ready" else "failed",
+                "waiting_for": wait.kind, "error": str(wait),
+            })
+        else:
+            error = _as_settled(error)
+            workflows.fail_step(
+                connection, project_id=project_id, step_run_id=claimed["id"],
+                worker_id=worker_id, error=str(error),
+                # A settled verdict fails once and says so. Retrying it spends ticks and
+                # minutes to arrive at the same sentence.
+                retryable=not isinstance(error, SettledCapabilityError),
+                # A step that said `retryable(after=N)` is not claimed again before N.
+                retry_delay_seconds=int(getattr(error, "retry_after_seconds", None) or 0),
+                # What the work returned before it was judged (a command's exit_code and
+                # log_tail, BOSSAPP-1139), when the error carries it. None keeps the old path.
+                output=(getattr(error, "output", None)
+                        if isinstance(getattr(error, "output", None), dict) else None),
+                exception=error,
+            )
+            if isinstance(error, StaleApprovalError):
+                # The approval covered other content, so it no longer releases this
+                # step: Retry opens a fresh gate showing what would be sent now.
+                connection.execute(
+                    text("UPDATE workflow_step_runs SET decision_id = NULL, "
+                         "updated_at = now() WHERE id = :i"),
+                    {"i": claimed["id"]},
+                )
+            performed.append({
+                "run_id": run_id, "step_id": claimed["step_id"],
+                "outcome": "failed", "error": str(error),
+            })
+    except Exception as error:  # noqa: BLE001
+        if transaction_lost(connection, error):
+            # The step's own work ended the session (or it was ended under it): there is no
+            # transaction left to fail the step in. Its run rolls back whole (BOSSAPP-1456).
+            raise TransactionLost(error) from error
+        _hold_run(connection, run_id)
+        # A CLAIMED STEP MUST NOT BE STRANDED BY A SURPRISE.
+        #
+        # Only CapabilityExecutionError released the lease. Anything else — a KeyError,
+        # a bad row, a library raising something new — escaped to the handler below,
+        # which logs and moves on while the step stays `leased` with nobody serving it.
+        # Five deploy steps sat exactly like that for fifteen hours, showing a running
+        # timer, and the log said `(non-fatal): 'deploy'` — a stringified KeyError,
+        # which names neither the type nor where it came from.
+        #
+        # Failing it retryably is strictly better: the lease is released, the reason is
+        # on the step where the operator is looking, and the runtime can try again.
+        log.exception(
+            "capability step %s of run %s raised %s",
+            claimed["step_id"], run_id, type(error).__name__,
+        )
+        agent_acts.note_ran_as(claimed["id"], step_agents.last_resolved())
+        workflows.fail_step(
+            connection, project_id=project_id, step_run_id=claimed["id"],
+            worker_id=worker_id,
+            error=f"{type(error).__name__}: {error}"[:500],
+            retryable=True,
+            exception=error,
+        )
+        performed.append({
+            "run_id": run_id, "step_id": claimed["step_id"],
+            "outcome": "failed", "error": f"{type(error).__name__}: {error}",
+        })
+    # The step just settled (succeeded, failed, parked, waiting on a person): signed now.
+    agent_acts.quietly(connection, "sign a step", agent_acts.sync_run, run_id,
+                       wait=False)
+
+
 def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: str,
-                     worker_id: str, performed: list, trace: Optional[dict] = None) -> None:
+                     worker_id: str, performed: list, trace: Optional[dict] = None,
+                     dispatch: Any = None) -> None:
     """One run's share of a tick: resume finished work, release waits, open gates, then claim
     and execute at most ONE step and record its outcome. Its work is a SAVEPOINT of
-    `connection`; `tick_per_step` gives each call a transaction of its own (AP-P0)."""
+    `connection`; `tick_per_step` gives each call a transaction of its own (AP-P0).
+
+    WITH `dispatch` (the advancer, BOSSAPP-1508) nothing is executed here: EVERY ready step of
+    the run is claimed (as many as `dispatch.reserve` has room for, parallel branches together)
+    and handed over in `dispatch.claimed`, to run once this transaction has committed — so a
+    step that thinks for minutes never holds the run, its siblings or any other run."""
     run_id = run["id"]
     # ONE RUN MUST NOT STOP THE REST, AND CATCHING THE EXCEPTION IS NOT ENOUGH.
     #
@@ -9460,6 +9809,11 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
         agent_acts.quietly(connection, "sign a run's work", agent_acts.sync_run, run_id,
                            wait=False)
 
+        if dispatch is not None:
+            phase = "claim the ready steps"
+            _claim_ready_steps(connection, run, spec_steps, project_id=project_id,
+                               worker_id=worker_id, dispatch=dispatch)
+            return
         phase = "claim a step to run"
         claimed = workflows.claim_step(
             connection, project_id=project_id, run_id=run_id,
@@ -9491,247 +9845,12 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
                 connection, project_id=project_id, step_run_id=claimed["id"],
                 worker_id=worker_id, lease_seconds=lease)}
         phase = f"execute {claimed['step_id']}"
-        # A FAILED STEP MUST LEAVE THE CONNECTION USABLE, OR ITS FAILURE CANNOT BE RECORDED.
-        #
-        # `fail_step` below opens with SELECT ... FOR UPDATE. When a step's own work aborts
-        # the transaction — a constraint violation anywhere inside a skill invocation, an
-        # artifact insert, a receipt — that SELECT raises InFailedSqlTransaction and takes
-        # the real exception with it. The step is then left `running` with no error against
-        # it, the tick reports a message about a query that was fine, and the operator sees
-        # a run that has simply stopped. That is precisely how the video workflow sat at
-        # step one for half an hour saying nothing at all.
-        #
-        # Rolling back to the savepoint first restores a working connection, so the handlers
-        # below record the ORIGINAL failure instead of dying on the attempt.
-        step_point = connection.begin_nested()
-        step_agents.forget_resolved()
-        # WHO STARTED WHAT THIS STEP STARTS. A build or a panel is created by a tool in its
-        # own transaction, before this step's act is committed; this is how it records the
-        # step (and the run's person) as its origin, so its stages and seats are signed
-        # under this step rather than a root of their own. The step, not its run: a run id
-        # in a build's origin would mark the build as governed by this run.
-        try:
-            try:
-                with agent_acts.origin(step_run_id=claimed["id"],
-                                       actor=run.get("actor") or None):
-                    output = execute_step(
-                        connection, ctx, project_id=project_id,
-                        actor=run.get("actor") or "workflow",
-                        step=spec_step,
-                        spec_steps=spec_steps,
-                        context={
-                            **_run_context(connection, run_id),
-                            # The item, when a for_each started this step run.
-                            **item_context(claimed),
-                            "step_attempt": int(claimed.get("attempt") or 1),
-                            # With the attempt, what a custom step is told (step_attempt).
-                            "step_iteration": int(claimed.get("iteration") or 0),
-                            "step_max_attempts": int(claimed.get("max_attempts") or 1),
-                            "worker_id": worker_id,
-                            # Set only on a step a gate released (_resume_answered_gates
-                            # keeps decision_id on the row); read by a custom step's MCP
-                            # effect.
-                            "approval_decision_id": claimed.get("decision_id"),
-                            # The stack target this step's gate was waived for, if any.
-                            STACK_GATE_TARGET: (claimed.get("binding_snapshot") or {}).get(
-                                STACK_GATE_TARGET),
-                        },
-                    )
-            except BaseException as error:
-                if isinstance(error, Exception):
-                    # A step whose transaction is gone raises TransactionLost here: its run's
-                    # whole transaction rolls back (tick_per_step), never recorded on a dead one.
-                    release_failed_savepoint(step_point, error, connection=connection)
-                else:
-                    rollback_quietly(step_point)
-                raise
-            else:
-                step_point.commit()
-            if str(output.get("status") or "") in _DID_NOT_SHIP:
-                # A FAILURE THAT IS RETURNED IS STILL A FAILURE.
-                #
-                # The runner failed a step only when execute_step RAISED. A capability that
-                # returned {"status": "failed", "error": ...} was recorded as succeeded —
-                # so every guard written as a `return` silently passed.
-                #
-                # Observed on five runs at once: the preview gate correctly refused
-                # ("the preview at http://127.0.0.1:39917 does not answer, so it cannot have
-                # been reviewed"), the step was marked succeeded, the console showed the
-                # work as deployed, and Infra showed nothing — because nothing had been
-                # deployed and nothing said so. That is the exact failure mode the gate was
-                # written to prevent, reintroduced one layer up.
-                # `problems` is where the deploy connector puts the ACTUAL cause, and it
-                # was going nowhere: the step rendered the dict's shape — literally
-                # "{status, problems}" — as its detail, so the one sentence that explains
-                # the failure ("no ssh_key bound to this target and no global ssh key
-                # configured") never reached the person who had to act on it.
-                problems = output.get("problems")
-                if isinstance(problems, (list, tuple)) and problems:
-                    detail = "; ".join(
-                        str(p.get("detail") or p.get("message") or p.get("reason") or p)
-                        if isinstance(p, dict) else str(p)
-                        for p in problems)
-                else:
-                    detail = ""
-                reason = str(output.get("error") or detail or output.get("note") or "")
-                if not reason.strip():
-                    # "the capability reported failure without a reason" is what an operator
-                    # actually saw on a deploy gate, and it is not an error message — it is
-                    # the absence of one. It told them nothing, and it told the next engineer
-                    # less, because the step's stored output was `{}` as well.
-                    #
-                    # A failure with nothing to say should be impossible: whatever the
-                    # capability DID return is evidence, so it is reported rather than
-                    # summarised away. Where it returned nothing at all, say that plainly and
-                    # name the thing to look at next.
-                    reason = _reason_of_last_resort(output, claimed)
-                workflows.fail_step(
-                    connection, project_id=project_id, step_run_id=claimed["id"],
-                    worker_id=worker_id, error=reason[:500],
-                    # A SETTLED failure stops once, for Retry / Skip: an agent that said it
-                    # could not do the work would say so again, at the price of a whole run.
-                    retryable=not output.get(SETTLED_FAILURE),
-                    # THE OUTPUT SURVIVES THE FAILURE. It was dropped, so a step that failed
-                    # stored `{}` and the only record of what happened was the one sentence
-                    # above — which in this case said nothing.
-                    output=output,
-                )
-                performed.append({
-                    "run_id": run_id, "step_id": claimed["step_id"],
-                    "capability": output.get("capability"),
-                    "outcome": "failed", "error": reason,
-                })
-            elif output.get("status") == "needs_decision":
-                # A finding that is meant to stop the line asks the operator, in place,
-                # rather than deadlettering the run and answering for them.
-                decision_id = _park_for_decision(
-                    connection, project_id, {**dict(run), "id": run_id},
-                    claimed, output,
-                )
-                performed.append({
-                    "run_id": run_id, "step_id": claimed["step_id"],
-                    "capability": output.get("capability"), "outcome": "needs_decision",
-                    "decision_id": decision_id,
-                })
-            elif output.get("status") == "awaiting":
-                # Started, not finished. Park it against the id it is waiting on;
-                # `resume_awaited` finishes it when that work reaches a terminal state.
-                workflows.park_step_awaiting(
-                    connection, project_id=project_id, step_run_id=claimed["id"],
-                    worker_id=worker_id, output=output,
-                )
-                performed.append({
-                    "run_id": run_id, "step_id": claimed["step_id"],
-                    "capability": output.get("capability"), "outcome": "awaiting",
-                    "await": output.get("await"),
-                })
-            else:
-                workflows.complete_step(
-                    connection, project_id=project_id, step_run_id=claimed["id"],
-                    worker_id=worker_id, output=output,
-                    evidence=[{
-                        "kind": "capability",
-                        "capability": output.get("capability"),
-                        "tool": output.get("tool"),
-                    }],
-                )
-                performed.append({
-                    "run_id": run_id, "step_id": claimed["step_id"],
-                    "capability": output.get("capability"), "outcome": "succeeded",
-                })
-        except TransactionLost:
-            raise                             # nothing can be recorded on it
-        except CapabilityExecutionError as error:
-            agent_acts.note_ran_as(claimed["id"], step_agents.last_resolved())
-            if step_recovery.authority_message(str(error)):
-                # Not a retry and not a repair. The step waits on the same run.
-                workflows.park_for_ended_authority(
-                    connection, project_id=project_id, step_run_id=claimed["id"],
-                    worker_id=worker_id, run_id=run_id)
-                performed.append({
-                    "run_id": run_id, "step_id": claimed["step_id"],
-                    "outcome": "parked", "error": step_recovery.AUTHORITY_ENDED,
-                })
-                wait = None
-            else:
-                wait = _as_wait(error)
-            if wait is not None:
-                # NOT YET, NOT FAILED. No `continue` here: it would skip the run's savepoint
-                # commit in the `else` below.
-                waited = workflows.wait_step(
-                    connection, project_id=project_id, step_run_id=claimed["id"],
-                    worker_id=worker_id, reason=str(wait),
-                    wait_seconds=wait.wait_seconds, kind=wait.kind,
-                )
-                performed.append({
-                    "run_id": run_id, "step_id": claimed["step_id"],
-                    "outcome": "waiting" if waited["status"] == "ready" else "failed",
-                    "waiting_for": wait.kind, "error": str(wait),
-                })
-            else:
-                error = _as_settled(error)
-                workflows.fail_step(
-                    connection, project_id=project_id, step_run_id=claimed["id"],
-                    worker_id=worker_id, error=str(error),
-                    # A settled verdict fails once and says so. Retrying it spends ticks and
-                    # minutes to arrive at the same sentence.
-                    retryable=not isinstance(error, SettledCapabilityError),
-                    # A step that said `retryable(after=N)` is not claimed again before N.
-                    retry_delay_seconds=int(getattr(error, "retry_after_seconds", None) or 0),
-                    # What the work returned before it was judged (a command's exit_code and
-                    # log_tail, BOSSAPP-1139), when the error carries it. None keeps the old path.
-                    output=(getattr(error, "output", None)
-                            if isinstance(getattr(error, "output", None), dict) else None),
-                    exception=error,
-                )
-                if isinstance(error, StaleApprovalError):
-                    # The approval covered other content, so it no longer releases this
-                    # step: Retry opens a fresh gate showing what would be sent now.
-                    connection.execute(
-                        text("UPDATE workflow_step_runs SET decision_id = NULL, "
-                             "updated_at = now() WHERE id = :i"),
-                        {"i": claimed["id"]},
-                    )
-                performed.append({
-                    "run_id": run_id, "step_id": claimed["step_id"],
-                    "outcome": "failed", "error": str(error),
-                })
-        except Exception as error:  # noqa: BLE001
-            if transaction_lost(connection, error):
-                # The step's own work ended the session (or it was ended under it): there is no
-                # transaction left to fail the step in. Its run rolls back whole (BOSSAPP-1456).
-                raise TransactionLost(error) from error
-            # A CLAIMED STEP MUST NOT BE STRANDED BY A SURPRISE.
-            #
-            # Only CapabilityExecutionError released the lease. Anything else — a KeyError,
-            # a bad row, a library raising something new — escaped to the handler below,
-            # which logs and moves on while the step stays `leased` with nobody serving it.
-            # Five deploy steps sat exactly like that for fifteen hours, showing a running
-            # timer, and the log said `(non-fatal): 'deploy'` — a stringified KeyError,
-            # which names neither the type nor where it came from.
-            #
-            # Failing it retryably is strictly better: the lease is released, the reason is
-            # on the step where the operator is looking, and the runtime can try again.
-            log.exception(
-                "capability step %s of run %s raised %s",
-                claimed["step_id"], run_id, type(error).__name__,
-            )
-            agent_acts.note_ran_as(claimed["id"], step_agents.last_resolved())
-            workflows.fail_step(
-                connection, project_id=project_id, step_run_id=claimed["id"],
-                worker_id=worker_id,
-                error=f"{type(error).__name__}: {error}"[:500],
-                retryable=True,
-                exception=error,
-            )
-            performed.append({
-                "run_id": run_id, "step_id": claimed["step_id"],
-                "outcome": "failed", "error": f"{type(error).__name__}: {error}",
-            })
-        # The step just settled (succeeded, failed, parked, waiting on a person): signed now.
-        agent_acts.quietly(connection, "sign a step", agent_acts.sync_run, run_id,
-                           wait=False)
+        _run_claimed_step(connection, ctx, run, claimed, spec_step, spec_steps,
+                          project_id=project_id, worker_id=worker_id,
+                          performed=performed)
     except Exception as error:                 # noqa: BLE001 - one run must not stop the rest
+        if dispatch is not None:
+            dispatch.void()            # its claims rolled back with the savepoint below
         # ROLL BACK TO THE SAVEPOINT FIRST. Until that happens the connection is unusable,
         # so even the logging below would fail if it touched the database.
         release_failed_savepoint(savepoint, error, connection=connection)
@@ -9915,5 +10034,7 @@ def sweep_gate_timeouts(
 
 
 #: What one tick is made of, for the guards that read its source (AP-P0 split the per-run body
-#: out of `tick` so `tick_per_step` can give it a transaction of its own).
-TICK_PARTS = (tick, _live_runs, _revivable_runs, _advance_one_run, tick_per_step)
+#: out of `tick` so `tick_per_step` can give it a transaction of its own; BOSSAPP-1508 split the
+#: execution of a claimed step out of it so the advancer can run it in a transaction of its own).
+TICK_PARTS = (tick, _live_runs, _revivable_runs, _advance_one_run, _run_claimed_step,
+              _claim_ready_steps, _hold_run, tick_per_step)
