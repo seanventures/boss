@@ -123,8 +123,8 @@ def test_a_sealed_row_reads_with_encryption_off_and_a_tampered_one_refuses(conn,
     blob[-1] ^= 1
     conn.execute(text("UPDATE code_task_runs SET finalize_files_enc = :b WHERE id = :i"),
                  {"b": bytes(blob), "i": run_id})
-    with pytest.raises(rdk.RunDataKeyError):                                # never "nothing saved"
-        build_files.files_of(_row(conn, run_id), conn)
+    got = build_files.files_of(_row(conn, run_id), conn)                    # never "nothing saved"
+    assert build_files.unavailable(got) == "open_failed" and "pending_diff" not in got
 
 
 def test_the_summary_is_capped_and_never_carries_content():
@@ -167,3 +167,87 @@ def test_a_decrypting_read_is_audited_once_per_window(conn):
 def test_transcripts_stay_plaintext_whatever_the_switch_says():
     assert run_content.transcripts_encrypted({}) is False
     assert run_content.transcripts_encrypted({run_content.TRANSCRIPTS_ENV: "on"}) is False
+
+
+# ---- review of #404 ----------------------------------------------------------------------------------
+
+def test_turning_encryption_off_never_lets_a_stale_sealed_copy_win(conn, monkeypatch):
+    monkeypatch.setenv(build_files.ENCRYPTION_ENV, "on")
+    run_id = _run(conn)
+    build_files.put(conn, run_id, {"pending_diff": [{"path": "a.py", "content": "OLD"}],
+                                   "saved_workspace": FILES["saved_workspace"]})
+    monkeypatch.delenv(build_files.ENCRYPTION_ENV)
+    plain = build_files.put(conn, run_id, {"pending_diff": [{"path": "a.py", "content": "NEW"}]})
+    row = _row(conn, run_id)
+    assert row["finalize_files_enc"] is None and row["finalize_files_meta"] == {"sealed": False}
+    got = build_files.files_of(row, conn)
+    assert got["pending_diff"][0]["content"] == "NEW" and got["saved_workspace"] == FILES["saved_workspace"]
+    assert plain == got                                       # what a whole-ctx rewrite must carry
+
+
+class _Down:
+    """A key service that does not answer."""
+
+    def __call__(self, *a, **k):
+        raise rdk.RunDataKeyError("unwrap_failed:unreachable:OSError", transient=True)
+
+
+def test_sealed_files_that_cannot_be_opened_are_unavailable_never_empty(conn, monkeypatch):
+    from boss_engine.services import code_task_service as cts
+    from boss_engine.services.governed_code_task_service import saved_workspace_files
+
+    monkeypatch.setenv(build_files.ENCRYPTION_ENV, "on")
+    run_id = _run(conn)
+    build_files.put(conn, run_id, FILES)
+    row = _row(conn, run_id)
+    rdk.forget()
+    monkeypatch.setattr(rdk, "data_key", _Down())
+    got = build_files.files_of(row, conn)
+    assert build_files.unavailable(got) and "pending_diff" not in got
+    monkeypatch.setattr(build_files, "_fetch_own", lambda rid: _Down()())
+    run = {"id": run_id, "finalize_ctx": {}, "finalize_files_meta": {"sealed": True}, "status": "failed"}
+    with pytest.raises(build_files.BuildFilesUnavailable):
+        saved_workspace_files(run)                            # a resume never seeds from nothing
+    assert cts.attempt_kept_work(run) is True                 # the work is there, just sealed
+    with pytest.raises(build_files.BuildFilesUnavailable):    # a write never overwrites it blind
+        build_files.put(conn, run_id, {"pending_diff": []})
+    assert _row(conn, run_id)["finalize_files_enc"] == row["finalize_files_enc"]
+
+
+def test_one_bad_row_never_stalls_the_migration_and_is_marked(conn, monkeypatch):
+    for i in range(3):
+        _run(conn, f"crun_mig{i}", {"root_run_id": f"crun_mig{i}", "pending_diff": FILES["pending_diff"]})
+    monkeypatch.setenv(build_files.ENCRYPTION_ENV, "on")
+    real = build_files._seal
+
+    def _seal(c, run_id, project, files):
+        if run_id == "crun_mig1":
+            raise rdk.RunDataKeyError("binding_mismatch", row_specific=True)
+        return real(c, run_id, project, files)
+
+    monkeypatch.setattr(build_files, "_seal", _seal)
+    assert build_files.migrate_batch(conn) == 2
+    assert [r["id"] for r in build_files.migration_errors(conn)] == ["crun_mig1"]
+    assert _row(conn, "crun_mig1")["finalize_ctx"]["pending_diff"] == FILES["pending_diff"]   # untouched
+    assert build_files.pending_migration(conn) == 0 and build_files.migrate_batch(conn) == 0  # skipped
+    from boss_engine.services.system_doctor import run_data_findings
+
+    (finding,) = run_data_findings(build_files.migration_errors(conn))
+    assert finding["kind"] == "run_data_unsealed" and "binding_mismatch" in finding["detail"]
+
+
+def test_an_unreachable_provider_pauses_the_migration_with_nothing_marked(conn, monkeypatch):
+    _run(conn, "crun_pause", {"root_run_id": "crun_pause", "pending_diff": FILES["pending_diff"]})
+    monkeypatch.setenv(build_files.ENCRYPTION_ENV, "on")
+    monkeypatch.setattr(build_files, "_seal", lambda *a: (_ for _ in ()).throw(
+        rdk.RunDataKeyError("wrap_failed:unreachable", transient=True)))
+    assert build_files.migrate_batch(conn) == 0
+    assert build_files.migration_errors(conn) == [] and build_files.pending_migration(conn) >= 1
+
+
+def test_a_read_that_cannot_be_audited_is_refused(conn):
+    with pytest.raises(rdk.RunDataKeyError) as refused:
+        run_content.record_read(conn, actor_principal_id="usr_x", scope_kind="code_task_run",
+                                scope_id="crun_x", project_id="no-such-project",
+                                table="code_task_runs", column="finalize_files_enc")
+    assert refused.value.code == "audit_unavailable"

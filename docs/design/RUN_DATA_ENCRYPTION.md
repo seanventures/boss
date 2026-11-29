@@ -381,6 +381,35 @@ merge at `governed_code_task_service.py:7139`, `|| jsonb_build_object('saved_wor
   - `benchmark_apps`
   - `apply`
 
+**Review of #404 (PR A), what changed in the build-files layout:**
+
+- **One copy of the files at a time.** Once a row is sealed, its sealed column is the current
+  copy, whatever the switch says. A write with encryption turned off opens the files and writes
+  them back as plaintext, and clears the sealed copy in the same UPDATE. So a stale sealed diff
+  can never win over a newer plaintext one.
+- **Unavailable, never empty.** A read of sealed files that cannot be opened returns
+  `{_content_unavailable: code}`, and every caller handles it:
+  - a resume that would seed from them fails the attempt as `infra` /
+    `build_files_unavailable`, saying why, instead of rebuilding from nothing;
+  - a gate override or waiver answers "cannot be opened right now";
+  - an inherited plan is planned afresh, with an event saying so;
+  - "kept work" stays true.
+- **A blocked build is never lost.** The gate-block diff is written in its own savepoint. A key
+  provider that does not answer cannot roll back the block, its failing gates or the budget
+  release: the build is blocked either way, and records `pending_diff_unsaved`.
+- **Migration, row by row.** Each row is sealed in its own savepoint, and the seal is opened
+  back before the plaintext is removed.
+  - A row that cannot be sealed is marked `finalize_files_error`, logged as a warning, shown by
+    the system doctor (`run_data_unsealed`), and retried with `run-data-keys rewrap
+    --retry-errors`.
+  - An unreachable provider pauses the batch with nothing marked.
+- **Still plaintext, sealed in a later PR:** the plan also lives in `code_task_runs.state.design`
+  and in `finalize_ctx.parent_design` (up to 12 KB, `code_task_service.py:1516`).
+- **Path cap:** `app_root.identity_paths` reads paths from the list summary. Once sealed, that
+  summary caps a build at 500 paths (§4.1), so a build with more files is matched by its first
+  500.
+- **Fail closed:** a decrypting read whose audit cannot be written (no org) is refused.
+
 ### 5.5 Trace payloads and conversations
 
 - **Trace payloads.** The hot→cold sweep `trace_payloads.py:287` selects `body::text` and

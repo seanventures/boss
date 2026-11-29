@@ -1027,9 +1027,13 @@ def saved_workspace_files(run: Optional[dict]) -> list[dict]:
     """The files a failed attempt left to continue from: its saved workspace, else the diff a
     gate-blocked run preserved for an override (`pending_diff`, the same tree). [] when none.
     Read through build_files.files_of: sealed at rest when run data encryption is on."""
-    from .build_files import files_of
+    from .build_files import BuildFilesUnavailable, files_of, unavailable
 
     kept = files_of(run)
+    if unavailable(kept):
+        # SEALED AND NOT OPENABLE RIGHT NOW (the key provider, design §12): never "nothing saved",
+        # which would rebuild from nothing. The caller says so, or waits.
+        raise BuildFilesUnavailable(unavailable(kept) or "unavailable", transient=True)
     saved = kept.get("saved_workspace") if isinstance(kept.get("saved_workspace"), dict) else {}
     for files in (saved.get("files"), kept.get("pending_diff")):
         if isinstance(files, list) and files:
@@ -6204,9 +6208,16 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 emit_event(c, project_id, "code_task.design_reused_own", "boss",
                            "code_task_run", run_id,
                            {"why": "re-entry after lease reclaim; skipping the design chain"})
-        from .build_files import files_of as _build_files_of
+        from .build_files import files_of as _build_files_of, unavailable as _files_unavailable
 
-        inherited = _build_files_of(run).get("inherited_design")
+        _kept_files = _build_files_of(run)
+        inherited = _kept_files.get("inherited_design")
+        if _files_unavailable(_kept_files):
+            # The inherited plan is sealed and cannot be opened now: plan afresh, and say so.
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.design_unavailable", "boss", "code_task_run", run_id,
+                           {"reason": _files_unavailable(_kept_files),
+                            "why": "the inherited plan is sealed and its key did not answer; planning again"})
         if resume_design is None and isinstance(inherited, dict) and (inherited.get("plan") or "").strip():
             resume_design = inherited
             with _transaction(engine) as c:
@@ -7924,7 +7935,21 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             def _load(rid: str) -> Optional[dict]:
                 with _transaction(engine) as c:
                     return load_code_task_run(c, rid)
-            _seed_files = layered_workspace_files(_load, _load(_seed_from))
+            from .build_files import BuildFilesUnavailable as _FilesUnavailable
+
+            try:
+                _seed_files = layered_workspace_files(_load, _load(_seed_from))
+            except _FilesUnavailable as _exc:
+                # The work to continue from is SEALED and its key did not answer: stop here, say
+                # so, and leave it for a retry — never continue from nothing (design §12).
+                _why = (f"The saved work this attempt continues from is sealed at rest and could not "
+                        f"be opened ({_exc.code}). Retry once the run data key service answers.")
+                with _transaction(engine) as c:
+                    _release(budget, c, project_id, reservation_id, "build files unavailable", run_id=run_id)
+                    emit_event(c, project_id, "code_task.build_files_unavailable", "boss",
+                               "code_task_run", run_id, {"reason": _exc.code, "from_run": _seed_from})
+                    return _fail(c, run_id, project_id, _why, failure_class="infra",
+                                 reason_code="build_files_unavailable")
             if use_microvm:
                 _seed_files = []  # each guest stage clones the branch; nothing to seed into
             _seeded = seed_workspace(root, _seed_files) if _seed_files else 0
@@ -8982,7 +9007,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             else:
                 from .build_files import files_of as _build_files_of
 
-                inherited = _build_files_of(run).get("inherited_design")
+                inherited = _build_files_of(run).get("inherited_design")   # unavailable: no plan, planned below
                 if isinstance(inherited, dict) and str(inherited.get("plan") or "").strip():
                     design = inherited
                 else:
@@ -13376,15 +13401,28 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     pending = []
                 with _transaction(engine) as c:
                     _release(budget, c, project_id, reservation_id, f"quality gate failed: {qg_id}", run_id=run_id)
-                    from .build_files import encryption_on as _sealing, hold_out as _hold_out
+                    from .build_files import BuildFilesUnavailable as _FilesUnavailable
                     from .build_files import put as _put_build_files
 
-                    # THE DIFF IS A BUILD FILE: with run data encryption on it is sealed (with any
-                    # legacy plaintext keys of this row) BEFORE the whole-ctx rewrite below, which
-                    # then carries none of the file keys; off, it rides in the ctx as before.
-                    if _sealing():
-                        _put_build_files(c, run_id, {"pending_diff": pending}, project_id=project_id)
-                    ctx = {**_hold_out(fctx)[0], **({} if _sealing() else {"pending_diff": pending}),
+                    # THE DIFF IS A BUILD FILE (build_files): written first, in its own savepoint, so
+                    # a key provider that does not answer can never roll back the block, its failing
+                    # gates or the budget release below — the build is blocked either way, and says
+                    # why the diff is missing. `put` returns the files when they are plaintext (off),
+                    # which the whole-ctx rewrite below then carries; sealed, it carries none.
+                    _plain_files: dict = {}
+                    _diff_note: dict = {}
+                    try:
+                        with c.begin_nested():
+                            _plain_files = _put_build_files(c, run_id, {"pending_diff": pending},
+                                                            project_id=project_id) or {}
+                    except _FilesUnavailable as _exc:
+                        _diff_note = {"pending_diff_unsaved": _exc.code}
+                        emit_event(c, project_id, "code_task.diff_not_saved", "boss", "code_task_run", run_id,
+                                   {"reason": _exc.code, "why": "the run data key did not answer; the build "
+                                    "is blocked without a preserved diff, so a waiver must re-run it"})
+                    ctx = {**{k: v for k, v in fctx.items() if k not in ("saved_workspace", "pending_diff",
+                                                                         "inherited_design")},
+                           **_plain_files, **_diff_note,
                            "failing_gates": failing,
                            "quality_gate_id": qg_id, "pr_summary": r2.get("summary", "")[:600],
                            **({"sandbox_task_id": guest_vm_ids[-1]} if guest_vm_ids else {}),

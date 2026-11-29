@@ -313,10 +313,14 @@ def _register_read_tools(reg: ToolRegistry) -> None:
         exposure=Exposure(tags=("builds", "runs"), core_for=("chat",)))
     def get_code_task(ctx, *, project_id, actor, args):
         run_id = args["run_id"]
+        from ..services.run_payload import run_columns
+
         with ctx.begin() as c:
+            # The run, not its files: a sealed build's files never reach an agent's context by this
+            # read (BOSSAPP-1522); the summary (paths, sizes) does, legacy or sealed alike.
             row = c.execute(
                 _text(
-                    "SELECT * FROM code_task_runs WHERE id=:id AND project_id=:p"
+                    "SELECT " + run_columns() + " FROM code_task_runs WHERE id=:id AND project_id=:p"
                 ),
                 {"id": run_id, "p": project_id},
             ).mappings().first()

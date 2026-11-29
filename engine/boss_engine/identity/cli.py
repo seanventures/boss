@@ -262,6 +262,12 @@ def run_data_keys_command(args: Any, *, db: Any, begin: Any) -> dict:
         if args.retry_errors:
             with begin() as side:
                 retried = rdk.retry_rewrap_errors(side, actor_principal_id=HOST_CLI_PRINCIPAL)
+                # …and the build files the background migration could not seal (build_files).
+                from sqlalchemy import text as _sql
+
+                retried += len(side.execute(_sql(
+                    "UPDATE code_task_runs SET finalize_files_error = NULL "
+                    "WHERE finalize_files_error IS NOT NULL RETURNING id")).scalars().all())
         done = rdk.rewrap_all(begin, batch=args.batch)
         return {"rewrapped": done.rewrapped, "failed": done.failed, "stalled": done.stalled,
                 "errors_retried": retried}

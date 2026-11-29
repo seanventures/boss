@@ -75,7 +75,9 @@ def record_read(db: Any, *, actor_principal_id: str, scope_kind: str, scope_id: 
                 table: str, column: str, count: int = 1, system: bool = False,
                 actor_kind: Optional[str] = None) -> bool:
     """Audit one decrypting read (coalesced). Returns whether an event was written now. Written in
-    the caller's transaction: a read whose audit cannot be written fails with it (D22)."""
+    the caller's transaction: a read whose audit cannot be written fails with it (D22). Raises
+    RunDataKeyError("audit_unavailable") when the project has no org to audit in: the caller
+    must then not show the content (fail closed)."""
     from . import audit
 
     key = (actor_principal_id, f"{scope_kind}:{scope_id}", table, column)
@@ -86,7 +88,10 @@ def record_read(db: Any, *, actor_principal_id: str, scope_kind: str, scope_id: 
             return False
     org = _org_of(db, project_id)
     if not org:
-        return False
+        # FAIL CLOSED: a read that cannot be audited is not a read.
+        from .run_data_keys import RunDataKeyError
+
+        raise RunDataKeyError("audit_unavailable")
     audit.record(audit.SecurityEvent(
         org_id=org, event_type="run_data.decrypted", outcome=audit.Outcome.SUCCESS,
         actor_principal_id=actor_principal_id, actor_kind=actor_kind or ("system" if system else None),
