@@ -59,7 +59,7 @@ class StreamingClient:
         yield {"event": "ready", "id": "", "data": {}}
         yield {"event": "message", "id": "c1:||1", "data": {
             "source": "output", "id": "1", "data": {"run_id": "wfr_1", "step_id": "build",
-                                                    "kind": "text", "chunk": f"pushing {SECRET}"}}}
+                                                    "stream": "stdout", "chunk": f"pushing {SECRET}"}}}
         self.moved.set()
         yield {"event": "message", "id": "c1:||1", "data": {
             "source": "step", "id": "step:x", "entity_id": "wfr_1",
