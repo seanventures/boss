@@ -43,59 +43,77 @@ merged id meets a revoked principal and is refused with the existing `chain_inac
 `agent_inactive` codes. It is never silently re-pointed, because re-pointing could carry authority
 across projects.
 
-## The merge (`identity/agent_merge.py reconcile`)
+## The merge is proposed; an Owner confirms it (`identity/agent_merge.py`)
 
-The merge is idempotent and resumable. It runs once per pass, at the end of `upgrade_from_roles`
-(boot, the claim, and consent's on-demand upgrade), and its locks are taken in `agent_id` order. For
-each org and `role_key`, it groups the default seats: born by the spec pack or the system, not by a
-person, and not a clone.
+The merge never happens by itself.
 
-**Canonical.** It picks the seat with run history (`identity_agent_last_run`), else the one with
-active person grants, else the oldest principal (`created_at`, then `id`). An existing canonical, one
-already named in the aliases table, always wins, so later passes are stable.
+- **Proposal.** Boot (after the Passport upgrade) and the identity maintenance tick, every 10
+  minutes, call `store_plan`. It writes the plan per role into `identity_agent_merge_plan`, with
+  status `ready`, `deferred` or `excluded`, the canonical, the copies, the resulting ceiling and
+  every difference.
+- **Confirmation.** Identity › Agents shows the plan and a "Merge N copies" button. Only an Owner,
+  in a human session, can run `apply`, through `POST /v1/identity/agent-merge`. `apply` computes
+  the plan again under `FOR UPDATE` on every principal it touches. It is audited as the Owner, and
+  the identity epoch (`authz.bump_epoch`) moves in the same transaction.
+- **Opt-out.** `BOSS_AGENT_MERGE=off` turns off both the plan and the merge, and stops new seats
+  from attaching.
 
-**Never merged.** These seats are genuinely different and keep their own identity:
+**Canonical.** The canonical is the seat with run history, else the one with a person's open grant,
+else the oldest. An existing alias target wins, so later merges stay stable.
 
-* a seat born by a person, or a clone;
-* a Passport with `ceiling_preset = 'custom'`;
-* a suspended or revoked principal;
-* any identity role binding;
-* an active grant whose `project_ids` reach past the seat's own project (rewriting it would widen);
-* live credentials (unexpired, unrevoked, as subject or in a chain). The merge waits for the next
-  pass, so an in-flight run is never cut.
+**Never merged.** These copies are genuinely different and keep their own identity:
 
-**Passport.** The merge never widens. The canonical's ceiling becomes the intersection of the
-merged ceilings:
+- a seat born by a person, or a clone;
+- a `custom` ceiling;
+- a role binding, group membership or live API key;
+- an active or suspended grant reaching past the identity's projects;
+- a suspended or revoked copy;
+- a seat an Owner has already split out.
 
-* `external_ceiling` takes the lowest level for each key;
-* `can_spawn` and `autonomous` are true only when all merged Passports have them;
-* `allowed_children` becomes the intersection;
-* `max_depth` becomes the minimum.
+A role whose copies sit on different preset labels, or on no preset, is `excluded` and listed for
+the operator.
 
-Every difference is written to `identity_agent_aliases.differences` and to an
-`agent.passport.merged` lineage event on the canonical, which says what narrowed. The detail page
-lists it so the operator can widen on purpose. `upgrade_from_roles` keeps growing a preset ceiling
-to its preset, as it always has.
+**Deferred.** A role is deferred if a live run credential stands on any of its identities, the
+canonical included. Authz reads the ceiling live, so a run in flight never sees its ceiling change.
 
-**Duplicates.** Each duplicate principal gets status `revoked` with the reason `merged into <id>`,
-and an `agent.passport.merged_into` lineage event. Nothing is deleted. Its run credentials, audit and
-lineage rows are untouched and read through its own name. The merge does not run the revoke cascade:
-nothing live stands on a merged seat.
+**Ceiling.** The ceiling is the role's current preset ∩ the union of the copies' ceilings, then grown
+to the preset exactly as `_grow_to_preset` grows every preset Passport. It is never wider than the
+preset. The next `upgrade_from_roles` therefore changes nothing, and the recorded differences
+(`removed` and `added` per copy and for the canonical) stay true.
 
-**References.** In active grants only, `agent_ids` and `allowed_children` are rewritten from alias to
-canonical, de-duplicated, when the grant is scoped to the seat's own project. Inactive grants are
-history and stay as they are. Passport `allowed_children` are rewritten the same way. Last-run rows
-fold into the canonical (max).
+**Spawn rules.** `can_spawn` and `autonomous` are true only when every copy has them,
+`allowed_children` is the intersection, `max_depth` is the minimum, and `external_ceiling` takes the
+lowest level of each key.
+
+**Duplicates.** Each merged principal is revoked as `merged into <id>`, with an
+`agent.passport.merged_into` lineage event. Nothing is deleted. The alias row keeps a `snapshot`:
+the copy's ceiling and rules, and the grants the merge rewrote.
+
+**References.** Active and suspended grants are rewritten to name the identity, so a person can still
+resume a suspended one. Closed grants are history and stay as they are. Passport `allowed_children`
+are rewritten, and last runs fold into the identity.
+
+**Unmerge.** An Owner can run `POST /v1/identity/agents/{id}/unmerge`. It deletes the alias,
+re-activates the seat's principal with its recorded ceiling and rules (or gives a never-principalled
+new seat its own Passport), and names the seat again in the grants the merge rewrote. It moves the
+epoch, writes `agent.passport.unmerged` on both identities, and records the seat in
+`identity_agent_unmerged` so it is never proposed again.
+
+**Project-less lookups.** A grant lookup that names no project never matches a project grant of an
+identity that works in several projects (`grants.covers`, `spans_projects`).
 
 ## At the source
 
 `_seed_agents` and `upgrade_from_roles` no longer mint a principal for a default seat whose role
-already has an identity in the org. They write the alias row. A person-made or cloned seat gets its
-own identity, named `<Role> (<project>)` so it is never mistaken for the default.
+already has an identity in the org. They write the alias row. If that identity is suspended, the new
+seat is suspended with it: an org-wide suspend is never sidestepped by a fresh active identity. A
+person-made or cloned seat gets its own identity, named `<Role> (<project>)` so it is never mistaken
+for the default.
 
 ## Display and speed
 
-`GET /v1/identity/agents` lists identities, not seats. Merged aliases are hidden, and each row says
+`GET /v1/identity/agents?group=role` pages roles: each role is one card with its identities counted,
+before or after a merge. Without `group`, `GET /v1/identity/agents` lists identities, not seats. Merged aliases are hidden, and each row says
 how many projects it works in. The list is one page (limit 50, max 200, cursor) built from a fixed
 set of batched statements: page, ceilings, grant counts, last run, totals, `by_role`, and projects.
 It takes `q`, `role`, `project` and `status`, where status is active, suspended, revoked or

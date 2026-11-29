@@ -256,6 +256,28 @@ export interface AgentsPage {
   counts: { all: number; active: number; suspended: number; revoked: number; never_used: number; unsponsored: number };
   by_role: { role_key: string; name: string; agents: number; projects: number; active: number }[];
   projects: Ref[];
+  /** `group=role`: one entry per role (its identities counted, one of them to draw). */
+  roles?: AgentRole[];
+  roles_total?: number;
+}
+
+export interface AgentRole {
+  role_key: string;
+  name: string;
+  agents: number;
+  active: number;
+  suspended: number;
+  projects: number;
+  agent: Passport | null;
+}
+
+/** GET /v1/identity/agent-merge: the merge boot proposed, per role, for an Owner to confirm. */
+export interface AgentMergePlan {
+  off: boolean;
+  ready_roles: number;
+  ready_copies: number;
+  roles: { role_key: string; name: string | null; status: "ready" | "deferred" | "excluded"; reason: string | null;
+    canonical: string | null; copies: number; kept: number; preset: string | null; removed: string[]; computed_at: string }[];
 }
 
 export type GrantKind = "standing" | "task" | "schedule";

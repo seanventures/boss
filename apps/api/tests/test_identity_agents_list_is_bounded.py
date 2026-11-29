@@ -23,6 +23,7 @@ from sqlalchemy import event, text
 
 from apps.api.app.main import app
 from apps.api.tests.identity_fixtures import IdentityWorld
+from boss_engine.identity.permissions_gen import PASSPORT_PRESETS as PRESETS
 
 ROLES = ("software_engineer", "backend_engineer", "cto", "design_critic", "docs_writer", "qa_engineer")
 
@@ -36,7 +37,7 @@ def world(engine) -> IdentityWorld:
 
 def seed_agents(world: IdentityWorld, *, projects: int, roles: tuple[str, ...] = ROLES,
                 credentials: int = 0, suspended_every: int = 0, born_by: str = "spec-pack",
-                sponsor=None) -> list[str]:
+                sponsor=None, preset: str = "builder") -> list[str]:
     """`projects` x `roles` agents (one role agent per project, the way roles are seeded), each with
     a Passport, a ceiling row, and `credentials` run credentials spread across them. Bulk SQL: the
     1,100-agent shape seeds in about a second."""
@@ -54,15 +55,15 @@ def seed_agents(world: IdentityWorld, *, projects: int, roles: tuple[str, ...] =
             "initcap(replace((CAST(:roles AS TEXT[]))[r], '_', ' ')) FROM a"),
             {"t": tag, "n": projects, "nr": len(roles), "o": world.org, "se": suspended_every, "roles": list(roles)})
         db.execute(text(
-            "INSERT INTO identity_agent_passports (agent_id, role_key, sponsor_principal_id) "
-            "SELECT 'agt_' || :t || lpad(p::text, 3, '0') || lpad(r::text, 2, '0'), (CAST(:roles AS TEXT[]))[r], :s "
+            "INSERT INTO identity_agent_passports (agent_id, role_key, sponsor_principal_id, ceiling_preset) "
+            "SELECT 'agt_' || :t || lpad(p::text, 3, '0') || lpad(r::text, 2, '0'), (CAST(:roles AS TEXT[]))[r], :s, :pr "
             "FROM generate_series(1, :n) p, generate_series(1, :nr) r"),
-            {"t": tag, "n": projects, "nr": len(roles), "s": owner.id, "roles": list(roles)})
+            {"t": tag, "n": projects, "nr": len(roles), "s": owner.id, "roles": list(roles), "pr": preset})
         db.execute(text(
             "INSERT INTO identity_agent_ceilings (agent_id, permission_key) "
-            "SELECT 'agt_' || :t || lpad(p::text, 3, '0') || lpad(r::text, 2, '0'), 'code_task:read' "
-            "FROM generate_series(1, :n) p, generate_series(1, :nr) r"),
-            {"t": tag, "n": projects, "nr": len(roles)})
+            "SELECT 'agt_' || :t || lpad(p::text, 3, '0') || lpad(r::text, 2, '0'), k "
+            "FROM generate_series(1, :n) p, generate_series(1, :nr) r, unnest(CAST(:k AS TEXT[])) k"),
+            {"t": tag, "n": projects, "nr": len(roles), "k": sorted(PRESETS[preset].permissions)})
         db.execute(text(
             "INSERT INTO roles (id, project_id, role_key, display_name, agent_id, born_by, born_from) "
             "SELECT 'role-' || :t || '-' || p || '-' || r, :t || '-p' || p, (CAST(:roles AS TEXT[]))[r], "
@@ -136,11 +137,18 @@ def test_the_statement_count_does_not_grow_with_the_agents(engine, world):
     with world.acting_as(world.ctx(owner)):
         client.get("/v1/identity/agents")                                 # warm the guard
         small = _statements(engine, lambda: client.get("/v1/identity/agents?limit=200"))
+        small_roles = _statements(engine, lambda: client.get("/v1/identity/agents?group=role"))
         seed_agents(world, projects=200, roles=ROLES[:5])                 # +1,000 agents
         large = _statements(engine, lambda: client.get("/v1/identity/agents?limit=200"))
+        large_roles = _statements(engine, lambda: client.get("/v1/identity/agents?group=role"))
         body = client.get("/v1/identity/agents?limit=200").json()
+        roles = client.get("/v1/identity/agents?group=role").json()
     assert body["total"] == 1010 and len(body["agents"]) == 200
     assert len(large) == len(small), (len(small), len(large), large)
+    # grouped by role (before any merge): five cards for 1,010 copies, still a fixed statement count
+    assert len(large_roles) == len(small_roles) and len(_list_sql(large_roles)) <= 9, _list_sql(large_roles)
+    assert roles["roles_total"] == 5 and [r["agents"] for r in roles["roles"]] == [202] * 5
+    assert all(r["agent"] and r["agent"]["role_key"] == r["role_key"] for r in roles["roles"])
     # one statement each: page, ceilings, grants, last runs, totals, by_role (+ projects list)
     assert len(_list_sql(large)) <= 8, _list_sql(large)
     assert not any("jsonb_array_elements_text" in s for s in large)
@@ -162,6 +170,15 @@ def test_1100_agents_answer_in_under_300ms_p95(engine, world):
             took.append((time.perf_counter() - t) * 1000)
             assert r.status_code == 200
         grouped = [client.get(f"/v1/identity/agents?role={roles[i]}&limit=50") for i in range(5)]
+        by_role_took = []
+        for _ in range(20):
+            t = time.perf_counter()
+            by_role = client.get("/v1/identity/agents?group=role")
+            by_role_took.append((time.perf_counter() - t) * 1000)
+    by_role_took.sort()
+    print(f"\n/v1/identity/agents?group=role, 1,102 unmerged copies of 38 roles: p50 {by_role_took[10]:.0f} ms, "
+          f"p95 {by_role_took[18]:.0f} ms")
+    assert by_role_took[18] < 300 and by_role.json()["roles_total"] == 38 and len(by_role.json()["roles"]) == 38
     took.sort()
     p95 = took[int(len(took) * 0.95) - 1]
     print(f"\n/v1/identity/agents with 1,102 agents, 25,000 credentials: p50 {took[len(took) // 2]:.0f} ms, "

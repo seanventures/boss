@@ -9451,6 +9451,28 @@ CREATE TABLE IF NOT EXISTS identity_agent_aliases (
   CHECK (agent_id <> canonical_agent_id)
 );
 CREATE INDEX IF NOT EXISTS identity_agent_aliases_canonical ON identity_agent_aliases (canonical_agent_id);
+-- What the seat's own Passport was when it merged (ceiling, rules, the grants rewritten to the
+-- identity), so an Owner's unmerge puts it back exactly (agent_merge.unmerge).
+ALTER TABLE identity_agent_aliases ADD COLUMN IF NOT EXISTS snapshot JSONB NOT NULL DEFAULT '{}'::jsonb;
+-- The merge is PROPOSED, never automatic: boot and the maintenance tick store the plan per role
+-- (ready | deferred | excluded, with the canonical, the copies, the resulting ceiling and every
+-- difference); an Owner confirms it on Identity › Agents (agent_merge.apply, audited).
+CREATE TABLE IF NOT EXISTS identity_agent_merge_plan (
+  org_id       TEXT NOT NULL,
+  role_key     TEXT NOT NULL,
+  status       TEXT NOT NULL CHECK (status IN ('ready','deferred','excluded')),
+  reason       TEXT,
+  plan         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  computed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, role_key)
+);
+-- Seats an Owner split back out (unmerge): never proposed for a merge again.
+CREATE TABLE IF NOT EXISTS identity_agent_unmerged (
+  agent_id     TEXT PRIMARY KEY,
+  org_id       TEXT NOT NULL,
+  unmerged_by  TEXT NOT NULL,
+  unmerged_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 -- SAML (amendment S1-5): the IdP's SSO endpoint (until now carried in client_id) and the
 -- AuthnContextClassRef set that counts as MFA under "trust IdP MFA" (NULL: BOSS's default list).

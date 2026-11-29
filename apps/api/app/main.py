@@ -1801,20 +1801,20 @@ async def lifespan(_: FastAPI):
                 if _owners:
                     _identity_passports.upgrade_from_roles(org_id=_org, db=_connection,
                                                            default_sponsor=_owners[0])
-                    # One agent identity per role per org (BOSSAPP-1538): the per-project copies
-                    # an earlier version minted merge into it, never widening (agent_merge).
+                    # One agent identity per role per org (BOSSAPP-1538): the merge of the per-project
+                    # copies an earlier version minted is PROPOSED here (stored for Identity › Agents);
+                    # an Owner confirms it there. Nothing merges at boot.
                     from boss_engine.identity import agent_merge as _agent_merge
 
                     try:
                         with _connection.begin_nested():
-                            _merged = _agent_merge.reconcile(_connection, _org)
-                    except Exception as _exc:  # noqa: BLE001 — the maintenance pass retries
-                        _merged = {"merged": {}, "deferred": []}
-                        print(f"[identity] agent identities not merged at boot: {type(_exc).__name__}")
-                    if _merged["merged"]:
-                        print(f"[identity] agent identities: {sum(len(v) for v in _merged['merged'].values())} "
-                              f"per-project copies merged into {len(_merged['merged'])} role identities"
-                              f"{', ' + str(len(_merged['deferred'])) + ' deferred (live runs)' if _merged['deferred'] else ''}")
+                            _plan = _agent_merge.store_plan(_connection, _org)
+                    except Exception as _exc:  # noqa: BLE001 — the maintenance pass computes it again
+                        _plan = {}
+                        print(f"[identity] agent identity merge plan not computed: {type(_exc).__name__}")
+                    if _plan.get("copies_ready"):
+                        print(f"[identity] agent identities: {_plan['copies_ready']} per-project copies of "
+                              f"{_plan.get('ready', 0)} roles can merge; an Owner confirms on Identity › Agents")
                     # Every project's Captain authority (always-on builds start without a
                     # person's grant; identity/captain_authority.py): existing projects backfilled.
                     from boss_engine.identity import captain_authority as _captain_authority

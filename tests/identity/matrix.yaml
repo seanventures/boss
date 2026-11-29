@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2466 operations.
+# 2469 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -1066,6 +1066,8 @@
 "POST /v1/identity/access-roles/{role_id}/revert": ["permit access_role:manage @ org", "OA"]
 "GET /v1/identity/access-roles/{role_id}/versions": ["permit access_role:read @ org", "OAPVU"]
 "GET /v1/identity/access-roles/{role_id}/versions/{number}": ["permit access_role:read @ org", "OAPVU"]
+"GET /v1/identity/agent-merge": ["permit agent_passport:read @ org", "OAPVU"]
+"POST /v1/identity/agent-merge": ["permit agent_passport:manage @ org", "OA"]
 "GET /v1/identity/agents": ["permit agent_passport:read @ org", "OAPVU"]
 "GET /v1/identity/agents/{agent_id}": ["permit agent_passport:read @ org", "OAPVU"]
 "PATCH /v1/identity/agents/{agent_id}": ["permit agent_passport:manage @ org", "OA"]
@@ -1077,6 +1079,7 @@
 "POST /v1/identity/agents/{agent_id}/resume": ["permit agent_passport:suspend @ org", "OA"]
 "POST /v1/identity/agents/{agent_id}/revoke": ["permit agent_passport:revoke @ org", "OA"]
 "POST /v1/identity/agents/{agent_id}/suspend": ["permit agent_passport:suspend @ org", "OA"]
+"POST /v1/identity/agents/{agent_id}/unmerge": ["permit agent_passport:manage @ org", "OA"]
 "GET /v1/identity/api-keys": ["permit api_key:read @ org", "OAU"]
 "POST /v1/identity/api-keys/{key_id}/revoke": ["permit api_key:revoke @ org", "OA"]
 "GET /v1/identity/audit": ["permit audit:read @ org", "OAU"]
