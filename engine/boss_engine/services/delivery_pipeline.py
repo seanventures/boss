@@ -552,8 +552,10 @@ def on_pull_request_merged(engine, settings: Settings, *, project_id: str, run_i
             try:
                 from .preview_service import lineage_impl_files
 
+                from .run_payload import run_columns
+
                 run_row = c.execute(
-                    sql("SELECT * FROM code_task_runs WHERE id = :i"), {"i": run_id}
+                    sql("SELECT " + run_columns() + " FROM code_task_runs WHERE id = :i"), {"i": run_id}
                 ).mappings().first()
                 if run_row:
                     found = lineage_impl_files(engine, dict(run_row))

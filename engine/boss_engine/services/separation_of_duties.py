@@ -1,0 +1,421 @@
+"""SEPARATION OF DUTIES (BOSSAPP-1527, threat model R8): the person who asked for a change never
+also approves it.
+
+Before this, requester ≠ approver held for one path only (a community merge authorization,
+github_merges.authorize). A person could start a deploy, a self-fix, a plan or a spend and then
+approve their own card. Now every card that changes PRODUCTION, CODE or MONEY is checked here, in
+the one place every approval passes through (decisions.transition), whatever the surface — the
+console, the chat agent, MCP `decide`, an approval delegate answering for its person.
+
+THE LIST is `GUARDED` (by card action), `GUARDED_GATES` (a workflow gate, by capability) and
+`GUARDED_KINDS` (cards with no action). Every other card BOSS raises is in `NOT_GUARDED` with the
+reason it is not a change of production, code or money (a credential only the person can type, a
+notice, an answer to a question). `test_separation_of_duties_covers_every_decision_kind` fails
+when a card kind is added to autonomy_gate's tables without being placed in one of the two.
+
+WHO ASKED (`requesters`) is read from the card's own ids at approval time, so it holds for every
+producer and for cards written before this rule: the card's `requested_by`, the deployment it
+gates (created_by), the workflow run it pauses (actor), the build it belongs to (who started it),
+the self-fix's build, the meeting a PRD came from. Only PEOPLE count (agent_identity.is_person): an
+agent or BOSS itself asking is not a conflict — agents never approve.
+
+TWO EXCEPTIONS, both recorded (`decision.separation_of_duties_waived`, with who, why and the
+card's verdict), neither ever available to a setting or an agent:
+
+  * SOLO DEVELOPMENT. A development install (production.resolve_install) whose org has exactly one
+    active person: there is nobody else to ask, and dev runs on its own (the standing rule). Never
+    on a production install, and never for a production card (a deploy whose target resolves to
+    production, a release) — those need a second person or a break-glass.
+  * BREAK-GLASS. An active, unexpired break-glass grant (services/break_glass.py: granted by
+    someone with member management, expires, opens a postmortem task) for this person carrying
+    `BREAK_GLASS_PERMISSION`.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Iterable, Mapping, Optional
+
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+
+from ..db import release_failed_savepoint
+
+PRODUCTION, CODE, MONEY = "production", "code", "money"
+
+#: The break-glass permission that lets a person approve their own request (audited, expiring).
+BREAK_GLASS_PERMISSION = "decision:approve_own_request"
+#: The event every exception writes.
+WAIVED_EVENT = "decision.separation_of_duties_waived"
+
+#: CARDS THAT CHANGE PRODUCTION, CODE OR MONEY, by `recommendation.action`.
+GUARDED: dict[str, str] = {
+    # code: a merge, a change set, a plan or spec that starts a build, a build started from a card
+    "review_pull_request": CODE,
+    "approve_change_set": CODE,
+    "github.community.merge_authorization": CODE,
+    "github.community.dispatch_plan": CODE,
+    "resume_code_task": CODE,            # the plan gate of a build
+    "review_plan_draft": CODE,
+    "review_architecture": CODE,
+    "execute_agent_tool": CODE,          # a PRD publish (the plan a build starts from) or a BOSS tool
+    "start_recheck_followup": CODE,
+    "start_delivery_workflow": CODE,
+    "fix_phase_spec_and_retry": CODE,
+    "change_sync_branch": CODE,
+    "apply_agent_prompt_diff": CODE,
+    "activate_authored_skill": CODE,
+    "review_tool_change": CODE,
+    # production: deploys, infra, environments, BOSS's own install, incidents, authority
+    "deploy_host": PRODUCTION,
+    "deploy_stack": PRODUCTION,
+    "config_deploy": PRODUCTION,
+    "review_deployment": PRODUCTION,
+    "review_rollback_or_retry": PRODUCTION,
+    "approve_changeset": PRODUCTION,
+    "reconcile_provider_changeset": PRODUCTION,
+    "infra_operation": PRODUCTION,
+    "update_deployment_environment_policy": PRODUCTION,
+    "plan_governed_changeset": PRODUCTION,
+    "review_infra_provisioning": PRODUCTION,
+    "promote_agent_deployment": PRODUCTION,
+    "incident_squad.mitigate": PRODUCTION,
+    "self_fix.install": PRODUCTION,
+    "self_improvement.begin_canary": PRODUCTION,
+    "self_improvement.rollout": PRODUCTION,
+    "storage_delete": PRODUCTION,
+    "grant_builder_authority": PRODUCTION,
+    "grant_tool_access": PRODUCTION,
+    "role.hire": PRODUCTION,
+    "role.autonomy_change": PRODUCTION,
+    "allow_repository_or_change_clone_target": PRODUCTION,
+    "reclassify_or_configure_approved_boundary_adapter": PRODUCTION,
+    "rules_forbidden": PRODUCTION,
+    # money: spend past a cap, budgets, reservations, settling exposure
+    "restore_model_capacity_or_raise_budget": MONEY,
+    "model_capacity_exhausted": MONEY,
+    "model_capacity_denied": MONEY,
+    "increase_budget_or_defer": MONEY,
+    "increase_allocation_or_defer": MONEY,
+    "raise_cap_or_wait_for_headroom": MONEY,
+    "budget_tier2_frozen": MONEY,
+    "budget_denied": MONEY,
+    "budget.override": MONEY,
+    "typed_decision_reconciliation": MONEY,
+    "architecture_reconciliation": MONEY,
+    "discovery_reconciliation": MONEY,
+    "conversation_reconciliation": MONEY,
+    "typed_decision_lease_expired": MONEY,
+    "reconcile_legacy_model_exposure": MONEY,
+    "reconcile_legacy_provider_exposure": MONEY,
+    "verify_provider_outcome_before_retry": MONEY,
+    "review_model_spend_and_host_effects_before_retry": MONEY,
+    "review_model_spend_and_receipts_before_retry": MONEY,
+    "create_budget_reservation": MONEY,
+    "reserve_budget_before_deployment": MONEY,
+    "reserve_provider_budget": MONEY,
+    "increase_budget_or_defer_work": MONEY,
+    "approve_budget_increase_or_accept_degraded_mode": MONEY,
+    "review_provider_spend_kill_switch": MONEY,
+    "approve_initiative_budget": MONEY,
+    "set_BOSS_INFRA_REAL_PROVISION_ALLOWED": MONEY,
+    "configure_or_enable_infra_provisioning": MONEY,
+}
+
+#: A workflow gate (a card carrying `capability`, no action), by capability.
+GUARDED_GATES: dict[str, str] = {
+    "deploy": PRODUCTION, "redeploy": PRODUCTION, "config_deploy": PRODUCTION,
+    "promote_config": PRODUCTION, "rollback_config": PRODUCTION,
+    "release_approval": PRODUCTION,
+    "merge": CODE, "fix_pr": CODE, "spec_review": CODE,
+}
+
+#: Cards that carry no action, by `recommendation.kind`.
+GUARDED_KINDS: dict[str, str] = {"sre_runbook": PRODUCTION}
+
+#: EVERY OTHER CARD, and why the requester may answer it.
+_CREDENTIAL = "a credential or sign-in only the person can enter"
+_NOTICE = "a notice; acknowledging it changes nothing"
+_ANSWER = "an answer to a question; it changes no production, code or money by itself"
+_AGENT = "an agent's own tool call or request; the agent asked, never a person"
+_REVIEW = "a review verdict recorded on a run; its effect is gated by a later card"
+NOT_GUARDED: dict[str, str] = {
+    "retry_when_secret_set": _CREDENTIAL, "configure_target_github_and_retry_phase": _CREDENTIAL,
+    "stuck_work_needs_person": _CREDENTIAL, "sign_in_to_subscription_again": _CREDENTIAL,
+    "provide_github_token": _CREDENTIAL, "provide_openai_api_key": _CREDENTIAL,
+    "review_entitlement_sources": _CREDENTIAL, "store_proposed_secret": _CREDENTIAL,
+    "configure_supported_channel": _CREDENTIAL, "configure_or_enable_": _CREDENTIAL,
+    "app_secret_live": _CREDENTIAL,
+    "waive_finding": _REVIEW, "failure_owner.retry": "a retry re-runs work already approved",
+    "review_always_on_build": "a stop the person set for themselves",
+    "review_stalled_meeting": _ANSWER, "decide": _ANSWER, "choose_option": _ANSWER,
+    "answer_form": _ANSWER, "execution_stage": _ANSWER, "ticket_pickup": _ANSWER,
+    "ticket_changed_mid_run": _ANSWER, "resume_workflow": _ANSWER,
+    "review_proposed_rules": _ANSWER, "review_proposed_trace": _ANSWER,
+    "resume_agent_run": _AGENT, "resume_interrupt": _AGENT, "gateway_tool_call": _AGENT,
+    "gateway_ask_person": _AGENT, "gateway_request_approval": _AGENT,
+    "apply_wiki_patch": "a wiki page; its history keeps every version",
+    "apply_confluence_publish": "a document page; it is edited where it was written",
+    "ambient_card": _AGENT, "ambient_route": _AGENT,
+    "budget_deferred": _NOTICE, "review_budget_policy": _NOTICE,
+    "budget_state_deferred_job": _NOTICE, "review_commitment": _NOTICE,
+    "review_cost_anomaly": _NOTICE, "review_deployment_health": _NOTICE,
+    "incident_needs_owner": "naming an owner for an incident",
+    "coordinate_with_surface_owner": "naming who to coordinate with",
+    "restore_metric_evaluator": _ANSWER, "investigate_regression": _ANSWER,
+    "use_settled_conclusion_or_reopen_with_new_evidence": _ANSWER,
+    "attach_required_evidence": _ANSWER, "resolve_assurance_case": _ANSWER,
+    "restore_verifier_preconditions": _ANSWER, "reopen_and_investigate": _ANSWER,
+    "storage_rule": "a retention rule; deleting under it is its own card",
+    "self_fix.remove": "taking a self-fix off puts back the release that was already approved",
+    "capacity_raise": "BOSS's own heavy-slot setting, decided by the system doctor",
+    "capacity_lower": "BOSS's own heavy-slot setting, decided by the system doctor",
+    "capacity_reset": "BOSS's own heavy-slot setting, decided by the system doctor",
+    "upsert_comms_channel_policy": "where messages go; no production, code or money",
+    "review_plane_sync_failure": _NOTICE, "review_plane_sync_uncertain": _NOTICE,
+    "confluence_publish_failed": _NOTICE, "github.community.triage_review": _REVIEW,
+    # workflow gates
+    "social_publish": "a post; it is a release to the public, asked of a person, not a change",
+    "notify": "a message", "github_comment": "a comment",
+    "ux_review": _REVIEW, "security_review": _REVIEW, "security_decide": _REVIEW,
+    "rules_review": _REVIEW, "regulatory_trace_review": _REVIEW,
+    "agent_work": "a step its author set to ask before an agent works it",
+    "gate_default": "a gate of a capability that changes nothing outside its run",
+    "meeting_item": _ANSWER,
+}
+
+RULE_WORDS = {
+    PRODUCTION: "Approved by someone other than the person who asked for it (it changes "
+                "production)",
+    CODE: "Approved by someone other than the person who asked for it (it changes code)",
+    MONEY: "Approved by someone other than the person who asked for it (it spends money)",
+}
+
+
+def _rec(decision: Mapping[str, Any]) -> dict[str, Any]:
+    rec = decision.get("recommendation")
+    if isinstance(rec, str):
+        try:
+            rec = json.loads(rec)
+        except ValueError:
+            rec = {}
+    return dict(rec) if isinstance(rec, Mapping) else {}
+
+
+def kind_of(decision: Mapping[str, Any]) -> Optional[tuple[str, str]]:
+    """(kind, category) when this card changes production, code or money; else None."""
+    rec = _rec(decision)
+    action = str(rec.get("action") or "")
+    if action:
+        return (action, GUARDED[action]) if action in GUARDED else None
+    kind = str(rec.get("kind") or "")
+    if kind in GUARDED_KINDS:
+        return kind, GUARDED_KINDS[kind]
+    capability = str(rec.get("capability") or "")
+    if capability in GUARDED_GATES:
+        return f"gate:{capability}", GUARDED_GATES[capability]
+    return None
+
+
+def card_rule(decision: Mapping[str, Any]) -> Optional[dict[str, str]]:
+    """What the card shows: the rule, in words, for a guarded card. No database read."""
+    found = kind_of(decision)
+    if found is None:
+        return None
+    return {"rule": RULE_WORDS[found[1]], "category": found[1], "kind": found[0]}
+
+
+# ---- who asked --------------------------------------------------------------------------------
+
+def _rows(connection: Connection, sql: str, params: Mapping[str, Any]) -> list[Any]:
+    point = connection.begin_nested()
+    try:
+        found = [r for r in connection.execute(text(sql), dict(params)).scalars().all() if r]
+    except Exception as error:  # noqa: BLE001 — a table an install lacks names nobody
+        release_failed_savepoint(point, error, connection=connection)
+        return []
+    point.commit()
+    return found
+
+
+_BUILD_REQUESTER = ("COALESCE(finalize_ctx->'origin'->>'actor', finalize_ctx->>'requested_by', "
+                    "finalize_ctx->>'actor')")
+
+
+def requesters(connection: Connection, decision: Mapping[str, Any]) -> list[str]:
+    """The PEOPLE who asked for what this card approves, from the card's own ids."""
+    from .agent_identity import is_person
+
+    rec = _rec(decision)
+    did = str(decision.get("id") or "")
+    project_id = str(decision.get("project_id") or "")
+    found: list[str] = [str(rec[k]) for k in ("requested_by", "requester", "started_by")
+                        if isinstance(rec.get(k), str) and rec.get(k)]
+    deployment = str(rec.get("deployment_id") or rec.get("stack_deployment_id") or "")
+    run = str(rec.get("deployment_run_id") or "")
+    found += _rows(connection, "SELECT created_by FROM stack_deployments WHERE decision_id = :d "
+                               "OR id = :i", {"d": did, "i": deployment})
+    found += _rows(connection, "SELECT created_by FROM deployment_runs WHERE decision_id = :d "
+                               "OR id = :i", {"d": did, "i": run})
+    found += _rows(connection, "SELECT actor FROM workflow_runs WHERE id = :w OR id IN "
+                               "(SELECT workflow_run_id FROM workflow_step_runs WHERE decision_id = :d)",
+                   {"d": did, "w": str(rec.get("workflow_run_id") or "")})
+    builds = [str(rec[k]) for k in ("run_id", "code_task_run_id", "build_run_id")
+              if isinstance(rec.get(k), str) and rec.get(k)]
+    if rec.get("self_fix_id"):
+        builds += _rows(connection, "SELECT run_id FROM self_fixes WHERE id = :i",
+                        {"i": str(rec["self_fix_id"])})
+    found += _rows(connection, f"SELECT {_BUILD_REQUESTER} FROM code_task_runs "
+                               "WHERE id = ANY(:ids) OR decision_id = :d",
+                   {"ids": builds, "d": did})
+    if rec.get("meeting_id"):
+        found += _rows(connection, "SELECT created_by FROM meetings WHERE id = :i",
+                       {"i": str(rec["meeting_id"])})
+    people: list[str] = []
+    for who in dict.fromkeys(str(x).strip() for x in found if str(x or "").strip()):
+        if is_person(who, connection, project_id or None):
+            people.append(who)
+    return people
+
+
+def _org_of(connection: Connection, project_id: str) -> Optional[str]:
+    rows = _rows(connection, "SELECT w.org_id FROM projects p JOIN workspaces w "
+                             "ON w.id = p.workspace_id WHERE p.id = :p", {"p": project_id})
+    return str(rows[0]) if rows else None
+
+
+def _same_person_keys(connection: Connection, org_id: Optional[str],
+                      ids: Iterable[str]) -> set[str]:
+    """Every spelling of these people: the id itself, and the principal a legacy member id was
+    taken over by (identity_legacy_mappings), so `ceo` and `usr_…` compare as one person."""
+    keys: set[str] = set()
+    for raw in ids:
+        who = str(raw or "").strip()
+        if not who:
+            continue
+        keys.add(who.lower())
+        if org_id and not who.startswith("usr_"):
+            keys |= {str(p).lower() for p in _rows(
+                connection, "SELECT principal_id FROM identity_legacy_mappings WHERE org_id = :o "
+                            "AND legacy_kind = 'member_id' AND legacy_ref = :r", {"o": org_id, "r": who})}
+    return keys
+
+
+# ---- the exceptions ---------------------------------------------------------------------------
+
+def active_people(connection: Connection, project_id: str, *, identity: bool = False) -> int:
+    """How many people can approve here, counted by whichever rules decide this approval: the
+    org's active people when identity decides it (identity/approvals._active_people, the same
+    count as the two-person waiver), else the project's active human members that are not a role
+    agent (agent_identity.is_person)."""
+    org = _org_of(connection, project_id) if identity else None
+    if org:
+        try:
+            from ..identity import approvals
+
+            return len(approvals._active_people(connection, org))
+        except Exception:  # noqa: BLE001 — no identity tables: the members decide
+            pass
+    rows = _rows(connection,
+                 "SELECT m.member_id FROM project_members m WHERE m.project_id = :p "
+                 "AND m.member_type = 'human' AND COALESCE(m.status, 'active') = 'active' "
+                 "AND NOT EXISTS (SELECT 1 FROM roles r WHERE r.project_id = m.project_id "
+                 "AND r.role_key = m.member_id)", {"p": project_id})
+    return len(rows)
+
+
+def _card_is_production(connection: Connection, decision: Mapping[str, Any]) -> tuple[bool, str]:
+    """Whether the card itself acts on production, by the ONE resolver (services/production.py)
+    on the card's own scope (autonomy_gate's rule for it), with the words why."""
+    from . import autonomy_gate, production
+
+    rule = autonomy_gate.rule_for(decision)
+    if rule is None or rule.cls == autonomy_gate.ASK_PROD_RELEASE:
+        return True, "a release to production by construction"
+    rec = _rec(decision)
+    if rule.scope:
+        scope = autonomy_gate._scope_of(rec, rule)
+        if rule.scope == "incident":
+            scope = {"environment": rec.get("environment") or rec.get("incident_environment")}
+        verdict = production.resolve(connection, scope,
+                                     project_id=str(decision.get("project_id") or "") or None)
+        return verdict.prod, verdict.words
+    return False, "not production"
+
+
+def _break_glass(connection: Connection, project_id: str, people: Iterable[str]) -> Optional[str]:
+    """An active, unexpired break-glass grant for one of these ids carrying the permission."""
+    from .break_glass import active_grant
+
+    for who in dict.fromkeys(p for p in people if p):
+        point = connection.begin_nested()
+        try:
+            grant = active_grant(connection, project_id, who, BREAK_GLASS_PERMISSION)
+        except Exception as error:  # noqa: BLE001 — no grant table: no break-glass
+            release_failed_savepoint(point, error, connection=connection)
+            continue
+        point.commit()
+        if grant:
+            return str(grant["id"])
+    return None
+
+
+def _name(connection: Connection, project_id: str, who: str) -> str:
+    """The requester by name: a principal's (people_names), else the project member's."""
+    from .people_names import principal_name
+
+    try:
+        named = principal_name(who, connection)
+    except Exception:  # noqa: BLE001 — a name is a nicety
+        named = None
+    if named and named != who:
+        return named
+    rows = _rows(connection, "SELECT display_name FROM project_members WHERE project_id = :p "
+                             "AND member_id = :m AND display_name <> ''", {"p": project_id, "m": who})
+    return str(rows[0]) if rows else who
+
+
+def refusal(connection: Connection, decision: Mapping[str, Any], approver_ids: Iterable[str],
+            *, actor: str, identity: bool = False) -> Optional[str]:
+    """WHY these approvers may not approve this card (the requester approving their own change),
+    or None. An exception that lets it through is recorded here, in the approval's transaction."""
+    found = kind_of(decision)
+    if found is None:
+        return None
+    kind, category = found
+    project_id = str(decision.get("project_id") or "")
+    asked = requesters(connection, decision)
+    if not asked:
+        return None
+    org = _org_of(connection, project_id)
+    approvers = [a for a in dict.fromkeys(str(x or "").strip() for x in approver_ids) if a]
+    mine = _same_person_keys(connection, org, approvers)
+    clash = [p for p in asked if _same_person_keys(connection, org, [p]) & mine]
+    if not clash:
+        return None
+    from . import production
+    from .core import emit_event
+
+    details = {"kind": kind, "category": category, "requester": clash[0], "approver": actor}
+    grant = _break_glass(connection, project_id, approvers)
+    if grant:
+        emit_event(connection, project_id, WAIVED_EVENT, actor, "decision", str(decision["id"]),
+                   {**details, "reason": "break_glass", "break_glass_grant_id": grant})
+        return None
+    install = production.resolve_install()
+    prod_card, card_words = _card_is_production(connection, decision) \
+        if category == PRODUCTION else (False, "not production")
+    people = active_people(connection, project_id, identity=identity)
+    if not install.prod and people <= 1 and not prod_card:
+        emit_event(connection, project_id, WAIVED_EVENT, actor, "decision", str(decision["id"]),
+                   {**details, "reason": "solo_development", "active_people": people,
+                    "install": install.words, "card": card_words})
+        return None
+    name = _name(connection, project_id, clash[0])
+    what = {PRODUCTION: "a production change", CODE: "a code change", MONEY: "spend"}[category]
+    why = ("this install is production" if install.prod else
+           f"the card acts on production ({card_words})" if prod_card else
+           f"{people} people can approve here")
+    return (f"Separation of duties: {name} asked for this, so someone else approves it — the "
+            f"person who requests {what} never also approves it. Ask another person who may "
+            f"approve it. (No single-person exception: {why}; an emergency uses a break-glass "
+            f"grant with the {BREAK_GLASS_PERMISSION} permission, which expires and is audited.)")

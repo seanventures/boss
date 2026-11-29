@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection
 
 from . import two_pass
 from .core import emit_event, json_hash, make_id, now_utc
+from . import run_code_pins
 from .workflow_custom_steps import (
     optional_inputs as custom_step_optional_inputs,
     validate_step as defined_step_problems,
@@ -81,8 +82,13 @@ WORKFLOW_KINDS = {
     # A bank's own HTTP-hosted agent, running under BOSS's contract (KG P6a, design §4.5 G6):
     # does work, like `deterministic` — never a CONTROL_KIND.
     "external_agent",
+    # A NAMED WAIT SOMETHING ELSE RESUMES WITH A PAYLOAD (BOSSAPP-1516, services/run_hooks.py):
+    # a person, a service account, a signed sender or a verified provider event, never the
+    # token alone. A control kind: it waits, it has no attempts of its own.
+    "hook",
 }
 CONTROL_KINDS = {
+    "hook",
     "condition",
     "parallel",
     "join",
@@ -1042,6 +1048,11 @@ def normalise_workflow_spec(
                                "list of them.")
                 else:
                     step[field] = [v.strip()[:400] for v in value][:5]
+        if kind == "hook":
+            from .run_hooks import step_spec_problems as hook_problems
+
+            for field, detail in hook_problems(step):
+                bad(field, detail)
         if "compensation" in step and not isinstance(step["compensation"], dict):
             bad("compensation", f"step '{step_id}' compensation must be an object.")
         # Step-level business concurrency limits (BOSSAPP-1521): `{limit: N, key?: "<expr>"}`.
@@ -3689,7 +3700,7 @@ def start_run(
                 workflow_mapping_id, parent_run_id, root_run_id, actor, status,
                 input, context, policy_snapshot, dedupe_key,
                 on_behalf_of, grant_id, authority_org_id, authority_run_id,
-                mode, pins, allow_live, rerun_of
+                mode, pins, allow_live, rerun_of, code_version
             ) VALUES (
                 :id, :project_id, :definition_id, :version_id, :mapping_id,
                 :parent_run_id, :root_run_id, :actor, 'validating',
@@ -3697,7 +3708,7 @@ def start_run(
                 CAST(:policy AS JSONB), :dedupe_key,
                 :on_behalf_of, :grant_id, :authority_org_id, :authority_run_id,
                 :mode, CAST(:pins AS JSONB), CAST(:allow_live AS JSONB),
-                CAST(:rerun_of AS JSONB)
+                CAST(:rerun_of AS JSONB), CAST(:code_version AS JSONB)
             )
             ON CONFLICT DO NOTHING
             """
@@ -3719,6 +3730,9 @@ def start_run(
             "pins": json.dumps(pins or {}),
             "allow_live": json.dumps(list(allow_live or [])),
             "rerun_of": json.dumps(rerun_of) if rerun_of else None,
+            # THE CODE IT STARTS ON (BOSSAPP-1518): the release and every handler's version.
+            # A step is claimed later only on the same handler version (run_code_pins).
+            "code_version": json.dumps(run_code_pins.code_version_for(spec)),
             **_consent.authority_columns(identity_acting),
         },
     )
@@ -3831,6 +3845,7 @@ def start_run(
             **({"pinned_steps": sorted(pins)} if pins else {}),
             **({"allow_live": list(allow_live)} if allow_live else {}),
             **({"rerun_of": rerun_of} if rerun_of else {}),
+            "code_version": run_code_pins.release_label(run_code_pins.running_code()),
         },
     )
     if queued_slot is None:
@@ -4018,7 +4033,7 @@ def _published_spec(raw: Any, roster: Optional[Iterable[str]] = None, *,
 
 #: Steps that route, wait or gate rather than make anything: a reviewer is never asked about
 #: their output, so the work a gate is about is the newest step BEFORE them.
-_CONTROL_STEP_KINDS = ("condition", "timer", "bounded_loop", "for_each", "decision")
+_CONTROL_STEP_KINDS = ("condition", "timer", "bounded_loop", "for_each", "decision", "hook")
 
 
 def _producing_step(connection: Connection, run_id: str) -> Optional[dict[str, Any]]:
@@ -4400,6 +4415,10 @@ def _serialize_step(row: Any) -> dict[str, Any]:
         "completed_at": _iso(row.get("completed_at")),
         "created_at": _iso(row["created_at"]),
         "updated_at": _iso(row["updated_at"]),
+        # The handler and version it was claimed with (BOSSAPP-1518), and what was not pinned.
+        "handler": row.get("handler"),
+        "handler_version": row.get("handler_version"),
+        "code_version": _json(row.get("code_version"), None),
     }
 
 
@@ -4441,6 +4460,9 @@ def _serialize_run(row: Any) -> dict[str, Any]:
         "waiting_reason": row.get("waiting_reason"),
         "waiting_detail": _json(row.get("waiting_detail"), {}),
         "concurrency_key": row.get("concurrency_key"),
+        # The BOSS code it started on, and the card when it is held for a change (BOSSAPP-1518).
+        "code_version": _json(row.get("code_version"), {}),
+        "code_hold": _json(row.get("code_hold"), None),
         "blocked_reason": row.get("blocked_reason"),
         "error": row.get("error"),
         "paused_at": _iso(row.get("paused_at")),
@@ -4948,7 +4970,7 @@ def _drain_control_steps(connection: Connection, run_id: str) -> None:
                 WHERE workflow_run_id=:run_id AND status='ready'
                   AND step_kind IN (
                     'condition', 'parallel', 'join', 'bounded_loop', 'for_each',
-                    'decision', 'timer', 'subworkflow'
+                    'decision', 'timer', 'subworkflow', 'hook'
                   )
                   AND run_after <= now()
                 ORDER BY created_at, iteration, step_id LIMIT 1
@@ -5461,6 +5483,9 @@ def _process_control_step(connection: Connection, run: Any, row: Any) -> None:
             {"decision_id": decision_id},
         )
         return
+    if kind == "hook":
+        _open_hook_step(connection, run, row, template, context)
+        return
     if kind == "subworkflow":
         binding = template["binding"]
         child = start_run(
@@ -5488,7 +5513,109 @@ def _process_control_step(connection: Connection, run: Any, row: Any) -> None:
                  "WHERE id=:id AND status IN ('running','waiting')"),
             {"id": run["id"]},
         )
+        # THE PARENT WAITS ON AN INTERNAL HOOK keyed by its child (BOSSAPP-1516, ONE_RUN_ENGINE
+        # §3.6): the child's ending resolves it in the child's own transaction
+        # (run_hooks.settle_child_run), so the parent's next step is ready the moment the child
+        # is over. The child's status, read by `advance_run`, stays the fallback. A child that
+        # ended inside start_run (nothing to do) is settled at once.
+        from . import run_hooks
+
+        if not child.get("duplicate"):
+            try:
+                with connection.begin_nested():
+                    run_hooks.create_hook(
+                        connection, run_id=run["id"], project_id=run["project_id"],
+                        step_run_id=row["id"], policy="internal", purpose="subworkflow",
+                        token=run_hooks.child_run_token(child["id"]), expires_in=None)
+            except run_hooks.HookSpecError:
+                pass   # an open hook for this child already exists: it answers
+            run_hooks.settle_child_run(connection, child["id"])
         return
+
+
+def _open_hook_step(connection: Connection, run: Any, row: Any, template: dict[str, Any],
+                    context: dict[str, Any]) -> None:
+    """A `hook` step is reached: open its hook and park the step until a caller its policy names
+    resumes it (services/run_hooks.py). `run_after` is the hook's expiry, so the advancer wakes
+    the run on time to apply `on_expiry`. A token template that does not resolve, or a token an
+    open hook already holds, fails the step with why — it never waits on a hook nobody can find."""
+    from . import run_hooks
+
+    policy = template.get("caller") or {}
+    token = None
+    if str(template.get("token") or "").strip():
+        rendered, missing = fill_template(str(template["token"]), context)
+        if missing or not rendered.strip():
+            _fail_waiting_control_step(
+                connection, run, row,
+                f"the hook's token needs {', '.join(missing) or 'a value'}, which this run "
+                "does not have")
+            return
+        token = rendered.strip()
+        kind_of = str((policy if isinstance(policy, dict) else {"policy": policy}).get("policy")
+                      or "").lower()
+        if kind_of == "github":
+            # The event's tokens are spelled one way (run_hooks.github_key); so is this one.
+            token = run_hooks.github_key(token)
+        elif "/" in token:
+            _fail_waiting_control_step(
+                connection, run, row,
+                f"the hook's token '{token[:80]}' contains '/', and a hook's token is part of "
+                "its URL; build it from values without '/'")
+            return
+    try:
+        made = run_hooks.create_hook(
+            connection, run_id=run["id"], project_id=run["project_id"], step_run_id=row["id"],
+            policy=policy, token=token, schema=template.get("payload_schema") or {},
+            expires_in=timedelta(seconds=int(template.get("expires_in_seconds")
+                                             or run_hooks.DEFAULT_EXPIRES_SECONDS)),
+            retain_for=timedelta(seconds=int(template.get("retain_seconds")
+                                             or run_hooks.DEFAULT_RETAIN_SECONDS)),
+            on_expiry=str(template.get("on_expiry") or "block"),
+            default_payload=template.get("default_payload"),
+            actor=str(run.get("actor") or "system"))
+    except run_hooks.HookSpecError as error:
+        _fail_waiting_control_step(connection, run, row, str(error))
+        return
+    shown = {"hook_id": made["id"], "policy": made["policy"]["policy"],
+             "expires_at": made["expires_at"].isoformat() if made["expires_at"] else None,
+             **({"path": made["path"]} if made.get("path") else {})}
+    if made["policy"]["policy"] == "hmac":
+        # WHERE THE SENDER'S KEY COMES FROM. The hook's own secret is never stored where a run
+        # can read it: whoever wires the sender asks for it once (rotate-secret).
+        shown["signing"] = (f"the project secret {made['policy']['secret']}"
+                            if made["policy"].get("secret") else
+                            f"its own secret: POST /v1/runs/{run['id']}/hooks/{made['id']}"
+                            "/rotate-secret shows it once")
+    connection.execute(
+        text(
+            """
+            UPDATE workflow_step_runs
+            SET status='waiting', run_after=:expires, started_at=COALESCE(started_at, now()),
+                output=CAST(:output AS JSONB), updated_at=now()
+            WHERE id=:id
+            """
+        ),
+        {"id": row["id"], "expires": made["expires_at"], "output": json.dumps({"hook": shown})},
+    )
+    connection.execute(
+        text("UPDATE workflow_runs SET status='waiting', updated_at=now() "
+             "WHERE id=:id AND status IN ('running','waiting')"),
+        {"id": run["id"]},
+    )
+    _emit_step_event(
+        connection, run, "workflow.step_waiting_hook",
+        _step_row(connection, run["id"], row["step_id"], int(row["iteration"])), shown)
+
+
+def _fail_waiting_control_step(connection: Connection, run: Any, row: Any, reason: str) -> None:
+    """A control step that cannot wait as asked: parked, then failed with the sentence, so the
+    run stops at it for a person (Try again, Skip) exactly as a failed awaited step does."""
+    connection.execute(
+        text("UPDATE workflow_step_runs SET status='waiting', updated_at=now() WHERE id=:id"),
+        {"id": row["id"]})
+    force_fail_waiting_step(connection, project_id=run["project_id"], step_run_id=row["id"],
+                            error=reason[:500])
 
 
 #: How a decision step's answer ends its wait: approved releases it, the rest refuse it.
@@ -5500,8 +5627,9 @@ _DECISION_REFUSES = frozenset({"rejected", "expired"})
 _CHILD_RELEASES = frozenset({"completed"})
 _CHILD_BLOCKS = frozenset(TERMINAL_RUN_STATES) - _CHILD_RELEASES
 
-#: What `_wait_outcome` can say about a waiting step.
-WAIT_RELEASE, WAIT_REFUSE, WAIT_BLOCK = "release", "refuse", "block"
+#: What `_wait_outcome` can say about a waiting step. WAIT_EXPIRE: a hook nobody resumed in
+#: time, whose `on_expiry` (block, escalate, default) `run_hooks.expire_step` applies.
+WAIT_RELEASE, WAIT_REFUSE, WAIT_BLOCK, WAIT_EXPIRE = "release", "refuse", "block", "expire"
 
 
 def _wait_outcome(
@@ -5511,6 +5639,7 @@ def _wait_outcome(
     decision_status: Optional[str],
     child_status: Optional[str],
     now: datetime,
+    hook_due: bool = False,
 ) -> Optional[str]:
     """THE one rule for when a waiting timer, gate or "Run another workflow" step is over, and
     how: `WAIT_RELEASE` (the step succeeds), `WAIT_REFUSE` (the gate's step fails and the run is
@@ -5523,6 +5652,10 @@ def _wait_outcome(
     """
     if step_kind == "timer":
         return WAIT_RELEASE if run_after is not None and run_after <= now else None
+    if step_kind == "hook":
+        # A RECEIVED hook released its step in the delivery's own transaction; only its expiry
+        # is this rule's (`hook_due`: open, past `expires_at`, not yet escalated).
+        return WAIT_EXPIRE if hook_due else None
     if step_kind == "decision":
         if decision_status in _DECISION_RELEASES:
             return WAIT_RELEASE
@@ -5588,7 +5721,11 @@ def _waiting_steps(connection: Connection, run_id: str) -> list[dict[str, Any]]:
             text(
                 """
                 SELECT s.*, d.status AS decision_status, c.status AS child_status,
-                       c.output AS child_output
+                       c.output AS child_output,
+                       (s.step_kind = 'hook' AND EXISTS (
+                          SELECT 1 FROM run_hooks h WHERE h.step_run_id = s.id
+                            AND h.status = 'open' AND h.escalated_at IS NULL
+                            AND h.expires_at <= clock_timestamp())) AS hook_due
                 FROM workflow_step_runs s
                 LEFT JOIN decisions d ON d.id = s.decision_id
                 LEFT JOIN workflow_runs c ON c.id = s.child_workflow_run_id
@@ -5608,6 +5745,7 @@ def _outcome_of(step: dict[str, Any], now: datetime) -> Optional[str]:
         decision_status=step.get("decision_status"),
         child_status=step.get("child_status"),
         now=now,
+        hook_due=bool(step.get("hook_due")),
     )
 
 
@@ -5665,6 +5803,12 @@ def advance_run(connection: Connection, project_id: str, run_id: str) -> dict[st
             # Still waiting. Loop steps resume only when their body completes.
             continue
         step_id, iteration = step["step_id"], int(step["iteration"])
+        if outcome == WAIT_EXPIRE:
+            from .run_hooks import expire_step
+
+            if expire_step(connection, run_id, step):
+                progressed = True
+            continue
         if outcome == WAIT_RELEASE and step["step_kind"] == "decision":
             # SEPARATION OF DUTIES, HELD BY THE ENGINE: an approval recorded by any road (the
             # inbox refuses it first; a policy, a script or a direct update does not) by the
@@ -5696,6 +5840,11 @@ def advance_run(connection: Connection, project_id: str, run_id: str) -> dict[st
                     "child_workflow_run_id": step["child_workflow_run_id"],
                     "output": _json(step["child_output"], {}),
                 }
+                # The fallback released it (a run from before hooks, or a parent whose row was
+                # held when its child ended): the child's internal hook is done with too.
+                from .run_hooks import close_for_step
+
+                close_for_step(connection, str(step["id"]))
             _succeed_internal(connection, run_id, step_id, iteration, output)
             _after_success(connection, run_id, step_id, iteration)
         elif outcome == WAIT_REFUSE:
@@ -5913,6 +6062,15 @@ def _first_stopped_step(connection: Connection, run_id: str) -> Any:
     ).mappings().first()
 
 
+def _settle_parent_hook(connection: Connection, run_id: str) -> None:
+    """A RUN ENDED: if it is a child, its parent's "Run another workflow" step moves now, in this
+    transaction, through the internal hook it waits on (run_hooks.settle_child_run). Called
+    beside every write that ends a run; a no-op for a run with no parent."""
+    from .run_hooks import settle_child_run
+
+    settle_child_run(connection, str(run_id))
+
+
 def _stop_run_at(connection: Connection, run_id: str, row: Any) -> None:
     """Stop the run at a failed step, saying so in a sentence an operator can act on.
 
@@ -5950,6 +6108,7 @@ def _stop_run_at(connection: Connection, run_id: str, row: Any) -> None:
         ),
         {"id": run_id, "status": status, "error": why[:500], "sentence": sentence[:1000]},
     )
+    _settle_parent_hook(connection, run_id)
     if run["status"] != status:
         emit_event(connection, run["project_id"], "workflow.run_stopped", run["actor"],
                    "workflow_run", run_id,
@@ -6199,6 +6358,7 @@ def _maybe_finish_run(connection: Connection, run_id: str) -> None:
         ),
         {"id": run_id, "final_status": final_status},
     )
+    _settle_parent_hook(connection, run_id)
     emit_event(
         connection,
         run["project_id"],
@@ -6391,7 +6551,7 @@ def claim_step(
                 WHERE workflow_run_id=:run_id
                   AND step_kind NOT IN (
                     'condition','parallel','join','bounded_loop','for_each','decision','timer',
-                    'subworkflow'
+                    'subworkflow','hook'
                   )
                   AND run_after <= now()
                   AND (
@@ -6415,6 +6575,12 @@ def claim_step(
             if why:
                 workflow_test_runs.refuse(connection, run, candidate, why)
                 return None
+        # THE CODE IT STARTED ON (BOSSAPP-1518). Check before admitting a concurrency slot so a
+        # held run never consumes a slot.
+        stamp = run_code_pins.check_claim(connection, run, candidate, template, spec)
+        if stamp is None:
+            _refresh_frontier(connection, run_id)
+            return None
         # Step-level concurrency limit (BOSSAPP-1521): queue excess executions without failing.
         step_conc = _wf_conc.step_concurrency_config(template)
         step_conc_key = None
@@ -6493,7 +6659,7 @@ def claim_step(
     expires_at = now_utc() + timedelta(seconds=lease_seconds)
     # THE ATTEMPT'S CLOCK STARTS NOW, when it is leased: `timeout_seconds` bounds this attempt,
     # not the step's whole life, and not the time it sat waiting for a backoff.
-    timeout = (spec_steps.get(str(row["step_id"])) or {}).get("timeout_seconds")
+    timeout = template.get("timeout_seconds")
     updated = connection.execute(
         text(
             """
@@ -6510,13 +6676,17 @@ def claim_step(
                 concurrency_key=COALESCE(:conc_key, concurrency_key),
                 attempt_timeout_at=CASE WHEN CAST(:timeout AS INTEGER) IS NULL THEN NULL
                     ELSE now() + make_interval(secs => CAST(:timeout AS INTEGER)) END,
-                started_at=COALESCE(started_at, clock_timestamp()), updated_at=now()
+                started_at=COALESCE(started_at, clock_timestamp()), updated_at=now(),
+                handler=:handler, handler_version=:handler_version,
+                code_version=CAST(:code_version AS JSONB)
             WHERE id=:id
             RETURNING *
             """
         ),
         {"id": row["id"], "worker_id": worker_id, "expires_at": expires_at,
-         "conc_key": step_conc_key, "timeout": int(timeout) if timeout else None},
+         "conc_key": step_conc_key, "timeout": int(timeout) if timeout else None,
+         "handler": stamp["handler"], "handler_version": stamp["handler_version"],
+         "code_version": json.dumps(stamp["code_version"])},
     ).mappings().one()
     connection.execute(
         text("UPDATE workflow_runs SET status='running', updated_at=now() "
@@ -6539,6 +6709,9 @@ def claim_step(
         "workflow.step_leased",
         updated,
         {"worker_id": worker_id, "lease_expires_at": expires_at.isoformat(),
+         # What this attempt runs on, covered or not (BOSSAPP-1518): a changed behaviour is
+         # traceable to the version that caused it.
+         "code": stamp["code_version"],
          **({"timeout_seconds": int(timeout),
              "attempt_timeout_at": _iso(updated["attempt_timeout_at"])} if timeout else {})},
     )
@@ -7978,11 +8151,17 @@ def resume_run(
     if work_holds.run_is_held(connection, run_id):
         raise WorkflowConflictError(
             "This run is on hold with its work tree; restore the tree to resume it.")
+    if _json(run.get("code_hold"), None):
+        # HELD FOR A BOSS CODE CHANGE (BOSSAPP-1518): a plain resume would only be held again at
+        # the next claim. A person says how it goes on: on the new behaviour, migrated, or not.
+        raise WorkflowConflictError(
+            "This run is held because BOSS changed the code it started on. Review the change "
+            "and resume it on the new behaviour, migrate it to the running code, or cancel it.")
     connection.execute(
         text(
             """
             UPDATE workflow_runs SET status='running', paused_at=NULL, updated_at=now()
-            WHERE id=:id AND status='paused'
+            WHERE id=:id AND status='paused' AND code_hold IS NULL
             """
         ),
         {"id": run_id},
@@ -8196,6 +8375,10 @@ def cancel_run(
     from . import workflow_concurrency as _wf_conc
 
     _wf_conc.release_workflow_slot(connection, project_id=project_id, run_id=run_id)
+    # ITS OPEN HOOKS GO WITH IT: a token for a cancelled run finds nothing to resume.
+    connection.execute(text("UPDATE run_hooks SET status='disposed', updated_at=now() "
+                            "WHERE run_id=:id AND status='open'"), {"id": run_id})
+    _settle_parent_hook(connection, run_id)
     emit_event(
         connection,
         project_id,
@@ -8648,6 +8831,7 @@ def complete_compensation(
             ),
             {"id": run["id"]},
         )
+        _settle_parent_hook(connection, run["id"])
         emit_event(
             connection,
             project_id,
@@ -8708,6 +8892,7 @@ def fail_compensation(
             ),
             {"id": row["workflow_run_id"], "error": f"compensation failed: {error}"},
         )
+        _settle_parent_hook(connection, row["workflow_run_id"])
         connection.execute(
             text(
                 """
@@ -8753,15 +8938,24 @@ def migrate_run(
     *,
     project_id: str,
     run_id: str,
-    target_version_id: str,
+    target_version_id: Optional[str],
     actor: str,
     reason: str,
+    platform: bool = False,
 ) -> dict[str, Any]:
+    """Move a paused run to another version of its definition — or, with `platform`, to the BOSS
+    code this process runs (BOSSAPP-1518): its recorded release and handler versions move to the
+    running ones, a held run's card is cleared, and the migration is recorded (and can be rolled
+    back) like any other. A platform migration keeps the definition version unless one is named."""
     run = _run_row(connection, run_id, lock=True)
     if run["project_id"] != project_id:
         raise WorkflowNotFoundError("Workflow run not found.")
     if run["status"] != "paused":
         raise WorkflowConflictError("Only paused workflow runs can migrate.")
+    if platform and not target_version_id:
+        return _migrate_to_running_code(connection, run, actor=actor, reason=reason)
+    if not target_version_id:
+        raise WorkflowValidationError("target_version_id is required (or platform: true).")
     active = connection.execute(
         text(
             """
@@ -8874,6 +9068,66 @@ def migrate_run(
     return get_run(connection, project_id, run_id)
 
 
+def _migrate_to_running_code(connection: Connection, run: Any, *, actor: str,
+                             reason: str) -> dict[str, Any]:
+    project_id, run_id = str(run["project_id"]), str(run["id"])
+    reason = _clean_text(reason, "reason")
+    active = connection.execute(
+        text("SELECT count(*) FROM workflow_step_runs "
+             "WHERE workflow_run_id=:run_id AND status IN ('leased','running')"),
+        {"run_id": run_id},
+    ).scalar_one()
+    if active:
+        raise WorkflowConflictError("A paused run with active leases cannot migrate.")
+    from . import workflow_run_actions
+
+    workflow_run_actions.require(connection, project_id, run_id, "migrate_to_running_code")
+    spec = _run_spec(connection, run_id)
+    card = _json(run.get("code_hold"), None)
+    old, new = run_code_pins.migrate_to_running_code(connection, run, spec)
+    if card and run.get("blocked_reason") == card.get("sentence"):
+        connection.execute(text("UPDATE workflow_runs SET blocked_reason=NULL WHERE id=:id"),
+                           {"id": run_id})
+    migration_id = make_id("wfmg")
+    connection.execute(
+        text(
+            """
+            INSERT INTO workflow_migrations (
+                id, project_id, workflow_run_id, from_version_id, to_version_id,
+                status, compatibility, rollback_snapshot, reason, created_by, created_at
+            ) VALUES (
+                :id, :project_id, :run_id, :version_id, :version_id,
+                'completed', CAST(:compatibility AS JSONB), CAST(:snapshot AS JSONB),
+                :reason, :actor, clock_timestamp()
+            )
+            """
+        ),
+        {
+            "id": migration_id, "project_id": project_id, "run_id": run_id,
+            "version_id": run["workflow_version_id"],
+            "compatibility": json.dumps({
+                "kind": "platform", "compatible": True,
+                "from": run_code_pins.release_label(old) if old else None,
+                "to": run_code_pins.release_label(new),
+                "from_handlers": (old or {}).get("handlers") or {},
+                "to_handlers": new.get("handlers") or {}}),
+            "snapshot": json.dumps({"workflow_version_id": run["workflow_version_id"],
+                                    "steps": [], "code_version": old,
+                                    "code_hold": card}),
+            "reason": reason, "actor": actor,
+        },
+    )
+    emit_event(
+        connection, project_id, "workflow.run_migrated", actor, "workflow_run", run_id,
+        {"migration_id": migration_id, "platform": True,
+         "from_version_id": run["workflow_version_id"],
+         "to_version_id": run["workflow_version_id"],
+         "from_code": run_code_pins.release_label(old) if old else None,
+         "to_code": run_code_pins.release_label(new), "reason": reason},
+    )
+    return get_run(connection, project_id, run_id)
+
+
 def rollback_migration(
     connection: Connection,
     *,
@@ -8903,6 +9157,18 @@ def rollback_migration(
         return get_run(connection, project_id, run_id)
     if migration["status"] != "completed" or run["workflow_version_id"] != migration["to_version_id"]:
         raise WorkflowConflictError("Migration is not the active completed migration.")
+    # BY ORDER, NOT ONLY BY VERSION (BOSSAPP-1518): a platform migration keeps the definition
+    # version, so `to_version_id` cannot tell an older migration from the newest. Only the newest
+    # completed migration is undone, and never past a newer platform migration.
+    platform = (_json(migration["compatibility"], {}) or {}).get("kind") == "platform"
+    newer = connection.execute(
+        text("SELECT compatibility FROM workflow_migrations WHERE workflow_run_id = :r "
+             "AND status = 'completed' AND id <> :id AND created_at > :at"),
+        {"r": run_id, "id": migration_id, "at": migration["created_at"]},
+    ).scalars().all()
+    if any(platform or (_json(c, {}) or {}).get("kind") == "platform" for c in newer):
+        raise WorkflowConflictError(
+            "A newer migration of this run is still in place; roll that one back first.")
     # Rolling back puts the run on its old version again. That version may have been retired
     # since (an agent it named was deleted — review of milestone/agents, round 3), and a run put
     # back on it would fail at the step naming the agent that is gone. Only a RETIRED version is
@@ -8918,6 +9184,28 @@ def rollback_migration(
             "it named was deleted. Keep the run on the version it migrated to, or stop it and "
             "start the workflow's current version.")
     snapshot = _json(migration["rollback_snapshot"], {})
+    if (_json(migration["compatibility"], {}) or {}).get("kind") == "platform":
+        # A PLATFORM MIGRATION (BOSSAPP-1518) moved only the run's code pins: they go back, and
+        # its next claim on the code it started on is checked (and held) again.
+        connection.execute(
+            text("UPDATE workflow_runs SET code_version=CAST(:c AS JSONB), updated_at=now() "
+                 "WHERE id=:id"),
+            {"id": run_id, "c": json.dumps(snapshot.get("code_version") or {})})
+        connection.execute(
+            text("UPDATE workflow_step_runs SET handler_version=NULL, updated_at=now() "
+                 "WHERE workflow_run_id=:id AND status NOT IN "
+                 "('succeeded','skipped','failed','deadlettered','cancelled')"),
+            {"id": run_id})
+        connection.execute(
+            text("UPDATE workflow_migrations SET status='rolled_back', rolled_back_by=:actor, "
+                 "rolled_back_at=now() WHERE id=:id"),
+            {"id": migration_id, "actor": actor})
+        if snapshot.get("code_hold"):
+            # The hold it answered comes back with it, with an open card.
+            run_code_pins.rehold(connection, run, snapshot["code_hold"])
+        emit_event(connection, project_id, "workflow.migration_rolled_back", actor,
+                   "workflow_run", run_id, {"migration_id": migration_id, "platform": True})
+        return get_run(connection, project_id, run_id)
     keep_ids = {item["id"] for item in snapshot.get("steps", [])}
     rows = connection.execute(
         text("SELECT id, status FROM workflow_step_runs WHERE workflow_run_id=:run_id"),

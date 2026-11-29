@@ -8,7 +8,7 @@
  * step-up, and never more than they hold themselves (§6.11).
  */
 import React, { useMemo, useState } from "react";
-import { ArrowRight, LockSimple, Pause, Play, Prohibit, ShieldCheck, UserCircle, Warning } from "@phosphor-icons/react";
+import { ArrowRight, ArrowsSplit, CaretDown, CaretRight, FolderSimple, LockSimple, Pause, Play, Prohibit, ShieldCheck, UserCircle, UserSwitch, Warning } from "@phosphor-icons/react";
 
 import { AgentAvatar } from "../../../agent-avatar";
 import { CanButton, useGuardedCall, useIdentity } from "../../../../components/identity/identity-provider";
@@ -73,6 +73,87 @@ function RevokeSheet({ agent, onClose, onDone }: { agent: Passport; onClose: () 
           }}>Revoke for good</button>
       </div>
     </Sheet>
+  );
+}
+
+/** What a merged copy could do that this identity cannot (agent_merge.plan's `removed`: what
+ *  the copy held beyond the role's preset), in words: "2 more abilities (Read tickets, Read docs)". */
+export function mergeDifference(d: Record<string, unknown>): string | null {
+  const raw = Array.isArray(d.removed) ? d.removed : Array.isArray(d.ceiling_dropped) ? d.ceiling_dropped : [];
+  const dropped = raw as string[];
+  if (!dropped.length) return null;
+  const names = dropped.slice(0, 2).map((k) => permissionName(k as Permission)).join(", ");
+  return `${dropped.length} more ${dropped.length === 1 ? "ability" : "abilities"} (${names}${dropped.length > 2 ? ", …" : ""})`;
+}
+
+/** One identity per role (BOSSAPP-1538): the projects it works in, which customised it, and the
+ *  per-project copies merged into it with what the merge narrowed. */
+function WorksIn({ agent }: { agent: Passport }) {
+  const [open, setOpen] = useState(false);
+  const [showMerged, setShowMerged] = useState(false);
+  const [splitting, setSplitting] = useState<string | null>(null);
+  const [splitError, setSplitError] = useState<string | null>(null);
+  const guarded = useGuardedCall();
+  const split = async (id: string) => {
+    setSplitting(id); setSplitError(null);
+    try {
+      await guarded("Split out: the copy acts as itself again.", () => idPost(`/v1/identity/agents/${encodeURIComponent(id)}/unmerge`, {}));
+      showToast("success", "Split out");
+      window.location.reload();
+    } catch (e) {
+      setSplitError(e instanceof IdentityError && e.code === "owner_only" ? "Only an Owner can split a copy out"
+        : e instanceof IdentityError && e.code === "run_in_flight" ? "A run is in flight on it. Split it out when the run ends."
+          : "It was not split out. Try again.");
+    } finally { setSplitting(null); }
+  };
+  const seats = agent.works_in ?? [];
+  const merged = agent.merged ?? [];
+  const narrowed = merged.filter((m) => mergeDifference(m.differences));
+  const shown = open ? seats : seats.slice(0, 6);
+  return (
+    <section className="idn-card" aria-labelledby="idn-works-h" data-testid="works-in-projects">
+      <div className="idn-card-h"><h3 id="idn-works-h">Works in</h3><span className="idn-sub">{seats.length} {seats.length === 1 ? "project" : "projects"}</span></div>
+      {seats.length ? (
+        <ul className="idn-lineage">
+          {shown.map((w) => (
+            <li key={w.seat} className="idn-mini-ev">
+              <FolderSimple size={13} className="idn-dim" aria-hidden />
+              <span><b data-copy="data">{w.project.name}</b>{w.name !== agent.name ? <span className="idn-dim"> as {w.name}</span> : null}</span>
+              {w.customised ? <span className="idn-chip" title="This project changed the agent's skills, MCP servers or settings">customised</span> : <span />}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="idn-dim idn-small" data-copy="prose">No project has this agent now.</p>}
+      {seats.length > 6 ? (
+        <button type="button" className="idn-btn sm ghost" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="works-in-toggle">
+          {open ? <CaretDown size={14} aria-hidden /> : <CaretRight size={14} aria-hidden />} {open ? "Show fewer" : `Show all ${seats.length}`}
+        </button>
+      ) : null}
+      {merged.length ? (
+        <div data-testid="merged-copies">
+          <p className="idn-fine-l" data-copy="prose">One agent per role: {merged.length} per-project {merged.length === 1 ? "copy was" : "copies were"} merged into this one.</p>
+          {narrowed.length ? <p className="idn-fine-l" data-copy="prose">Its limit is the role&apos;s preset: {narrowed.length} had {mergeDifference(narrowed[0].differences)}. Widen it above if needed.</p> : null}
+          <button type="button" className="idn-btn sm ghost" aria-expanded={showMerged} onClick={() => setShowMerged(!showMerged)} data-testid="merged-toggle">
+            {showMerged ? <CaretDown size={14} aria-hidden /> : <CaretRight size={14} aria-hidden />} {showMerged ? "Hide copies" : "Show copies"}
+          </button>
+          {showMerged ? (
+            <ul className="idn-lineage">
+              {merged.map((m) => (
+                <li key={m.agent_id} className="idn-mini-ev">
+                  <FolderSimple size={13} className="idn-dim" aria-hidden />
+                  <span data-copy="data">{m.name ?? m.agent_id}{m.project?.name ? ` · ${m.project.name}` : ""}</span>
+                  <CanButton permission="agent_passport:manage" className="idn-btn sm ghost" disabled={splitting === m.agent_id}
+                    onClick={() => split(m.agent_id)} tip="An Owner splits it back out, as it was" data-testid={`unmerge-${m.agent_id}`}>
+                    <ArrowsSplit size={14} aria-hidden /> Split out
+                  </CanButton>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {splitError ? <p className="idn-warn" role="alert">{splitError}</p> : null}
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -265,10 +346,11 @@ export function PassportScreen({ initial, grants, people = [] }: { initial: Pass
               <dt>Sponsor</dt>
               <dd className="idn-row">
                 {agent.sponsor ? <><Face name={agent.sponsor.name} tone={agent.sponsor.hue} size={22} /> {agent.sponsor.name}</> : <span className="idn-warn"><Warning size={13} aria-hidden /> No sponsor</span>}
+                {agent.sponsor?.owner ? <span className="idn-chip" title="An Owner: the default sponsor when the Passport was made">Owner</span> : null}
                 {!revoked ? (
                   <CanButton permission="agent_passport:manage" className={`idn-btn sm${agent.sponsor ? " ghost" : ""}`} onClick={() => setSponsoring(true)}
                     tip="The person accountable for this agent" data-testid="assign-sponsor">
-                    {agent.sponsor ? "Change" : "Assign"}
+                    <UserSwitch size={14} aria-hidden /> {agent.sponsor ? "Change" : "Assign"}
                   </CanButton>
                 ) : null}
               </dd>
@@ -281,6 +363,8 @@ export function PassportScreen({ initial, grants, people = [] }: { initial: Pass
           </section>
 
           <GithubLimit agent={agent} onSaved={setAgent} />
+
+          {agent.works_in ? <WorksIn agent={agent} /> : null}
 
           <section className="idn-card" aria-labelledby="idn-grants-h">
             <div className="idn-card-h"><h3 id="idn-grants-h">Grants naming {agent.name}</h3><span className="idn-sub">{agent.active_grants} active</span></div>

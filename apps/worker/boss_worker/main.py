@@ -757,6 +757,26 @@ def _prune_activity_log(client: ControlPlaneClient) -> None:
         LOGGER.debug("activity_retention_failed", exc_info=True)
 
 
+#: How often an idle worker asks for one batch of run data migration (BOSSAPP-1522). Each call
+#: is bounded (200 rows) and a no-op with encryption off; five minutes drains ~57k rows a day.
+RUN_DATA_MIGRATE_INTERVAL_SECONDS = 300
+_last_run_data_migrate_monotonic = 0.0
+
+
+def _migrate_run_data(client: ControlPlaneClient) -> None:
+    """Seal legacy run data and re-wrap data keys, one batch, on the idle path. Swallowed like
+    every sweep: a migration that can kill the worker is worse than one that waits a tick."""
+    global _last_run_data_migrate_monotonic
+    now = time.monotonic()
+    if now - _last_run_data_migrate_monotonic < RUN_DATA_MIGRATE_INTERVAL_SECONDS:
+        return
+    try:
+        client.migrate_run_data()
+        _last_run_data_migrate_monotonic = now
+    except Exception:  # noqa: BLE001
+        LOGGER.debug("run_data_migrate_failed", exc_info=True)
+
+
 #: Never more lease threads than this, whatever admission measures (admission.MAX_JOB_SLOTS).
 #: It was 4, so a workflow's sixteen parallel agent steps ran four at a time on any machine
 #: (BOSSAPP-1512). Heavy builds stay bounded by "Builds at once" and the heavy slot at lease;
@@ -1019,6 +1039,7 @@ def main() -> None:
                 _run_shepherd_autopilot(client, settings)
                 _sweep_qa_benchmark_evaluations(client)
                 _prune_activity_log(client)
+                _migrate_run_data(client)
                 # _advance_delivery_workflows, _watch_running_tasks and
                 # _sweep_deployment_health run on their own thread — see
                 # _run_background_sweeps. Leaving them here too would double every call.

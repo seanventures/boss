@@ -1,0 +1,282 @@
+{
+  "acceptance": {
+    "fingerprint": "4a743a8708c76e4e",
+    "version": 1
+  },
+  "aml_analysis": {
+    "fingerprint": "a71785f6c48fa163",
+    "version": 1
+  },
+  "aml_network_mapping": {
+    "fingerprint": "eb809530f19e29c8",
+    "version": 1
+  },
+  "architecture": {
+    "fingerprint": "202147b6aa07d4fc",
+    "version": 1
+  },
+  "build": {
+    "fingerprint": "df9ebfa201fd8bb2",
+    "version": 1
+  },
+  "clause_intake": {
+    "fingerprint": "d909ee8802c3b73a",
+    "version": 1
+  },
+  "compliance_assessment": {
+    "fingerprint": "292a36f0cb2efead",
+    "version": 1
+  },
+  "compliance_closure": {
+    "fingerprint": "0db124cabdcc061b",
+    "version": 1
+  },
+  "compliance_orchestration": {
+    "fingerprint": "892d8e4e5cbbb436",
+    "version": 1
+  },
+  "config_deploy": {
+    "fingerprint": "87a1d61ce1cfc98c",
+    "version": 1
+  },
+  "contract_test": {
+    "fingerprint": "8d7d1df0644b46a1",
+    "version": 1
+  },
+  "cost_check": {
+    "fingerprint": "85717b5feee43cc3",
+    "version": 1
+  },
+  "deploy": {
+    "fingerprint": "20f7d06a7fb43d9a",
+    "version": 1
+  },
+  "document": {
+    "fingerprint": "1817495e1b4e3b93",
+    "version": 1
+  },
+  "dq_context_enrichment": {
+    "fingerprint": "d79a1a4ea961d01e",
+    "version": 1
+  },
+  "dq_escalation": {
+    "fingerprint": "ea6512e0d4c9a1aa",
+    "version": 1
+  },
+  "dq_historical_pattern": {
+    "fingerprint": "89df326012d605b2",
+    "version": 1
+  },
+  "dq_incident_closure": {
+    "fingerprint": "b5429facbbdd24d3",
+    "version": 1
+  },
+  "dq_lane": {
+    "fingerprint": "a4a24e42180afa63",
+    "version": 1
+  },
+  "dq_monitor_intake": {
+    "fingerprint": "10459fd7d603eb6c",
+    "version": 1
+  },
+  "dq_monitoring": {
+    "fingerprint": "c636ec9a2daea75d",
+    "version": 1
+  },
+  "dq_orchestration": {
+    "fingerprint": "3a4e8dc582de2f0e",
+    "version": 1
+  },
+  "dq_rca": {
+    "fingerprint": "38a405e522942834",
+    "version": 1
+  },
+  "dq_remediation_fix": {
+    "fingerprint": "c025f239bd72cc86",
+    "version": 1
+  },
+  "dq_remediation_package": {
+    "fingerprint": "6ee249a5d9725b82",
+    "version": 1
+  },
+  "dq_rule_drafting": {
+    "fingerprint": "8c226544930ebf4c",
+    "version": 1
+  },
+  "extract_rulebook_rules": {
+    "fingerprint": "80c477e5a8bd3e6e",
+    "version": 1
+  },
+  "fix_pr": {
+    "fingerprint": "f7d4e613f889f5e5",
+    "version": 1
+  },
+  "github_comment": {
+    "fingerprint": "e3d4d8aa2634ba66",
+    "version": 1
+  },
+  "incident_report": {
+    "fingerprint": "c48dd186ac3fe8b9",
+    "version": 1
+  },
+  "investigate_incident": {
+    "fingerprint": "c440416404576858",
+    "version": 1
+  },
+  "lane_confirmation": {
+    "fingerprint": "117ce121455e5601",
+    "version": 1
+  },
+  "meeting": {
+    "fingerprint": "ab1ad381a183fd98",
+    "version": 1
+  },
+  "merge": {
+    "fingerprint": "fbff5fc13bb994d8",
+    "version": 1
+  },
+  "monitor": {
+    "fingerprint": "c486c9ea974efd7a",
+    "version": 1
+  },
+  "monitoring_pack": {
+    "fingerprint": "84e51f2c6b73a45c",
+    "version": 1
+  },
+  "more_tests": {
+    "fingerprint": "f4b96d1b9c18acae",
+    "version": 1
+  },
+  "notify": {
+    "fingerprint": "4b53d2ab7f88db24",
+    "version": 1
+  },
+  "plrr": {
+    "fingerprint": "f8a6b9ed2151487b",
+    "version": 1
+  },
+  "preview": {
+    "fingerprint": "2ed2b2107bfe8ebf",
+    "version": 1
+  },
+  "promote_config": {
+    "fingerprint": "d1a02aaf2132da9e",
+    "version": 1
+  },
+  "redeploy": {
+    "fingerprint": "d9ab3120f919a276",
+    "version": 1
+  },
+  "regulatory_trace_review": {
+    "fingerprint": "2c920f59c4035f48",
+    "version": 1
+  },
+  "release_approval": {
+    "fingerprint": "518b8931be210ff6",
+    "version": 1
+  },
+  "remediation_package": {
+    "fingerprint": "017dd486164ab839",
+    "version": 1
+  },
+  "report": {
+    "fingerprint": "0af0ab8b8fd7a15f",
+    "version": 1
+  },
+  "research": {
+    "fingerprint": "2c16610bb790eec4",
+    "version": 1
+  },
+  "retry_build": {
+    "fingerprint": "f1ba87c61c30413d",
+    "version": 1
+  },
+  "review": {
+    "fingerprint": "5a0953ef275a8e43",
+    "version": 1
+  },
+  "rollback_config": {
+    "fingerprint": "b184997a992082b9",
+    "version": 1
+  },
+  "rules_review": {
+    "fingerprint": "934f3c69749a3622",
+    "version": 1
+  },
+  "sar_narrative": {
+    "fingerprint": "9d690f42c43cad14",
+    "version": 1
+  },
+  "scan_business_rules": {
+    "fingerprint": "87ff3bbb9b53e275",
+    "version": 1
+  },
+  "security_decide": {
+    "fingerprint": "518b8931be210ff6",
+    "version": 1
+  },
+  "security_fix": {
+    "fingerprint": "29ea6e12310cb11e",
+    "version": 1
+  },
+  "security_panel": {
+    "fingerprint": "d3fe08b1d7f444fb",
+    "version": 1
+  },
+  "security_report": {
+    "fingerprint": "edd305f43765b281",
+    "version": 1
+  },
+  "security_rereview": {
+    "fingerprint": "191cf254f614f476",
+    "version": 1
+  },
+  "security_review": {
+    "fingerprint": "b647fc48c08d3a16",
+    "version": 1
+  },
+  "security_scan": {
+    "fingerprint": "6eaf8835e457dbdb",
+    "version": 1
+  },
+  "smoke_test": {
+    "fingerprint": "d21bf9485c847bc4",
+    "version": 1
+  },
+  "social_publish": {
+    "fingerprint": "b77c7f5027e89e7b",
+    "version": 1
+  },
+  "spec_review": {
+    "fingerprint": "518b8931be210ff6",
+    "version": 1
+  },
+  "teardown_preview": {
+    "fingerprint": "f1910dca7e9e305c",
+    "version": 1
+  },
+  "test": {
+    "fingerprint": "e0ef07b1c9584e24",
+    "version": 1
+  },
+  "trace_regulation": {
+    "fingerprint": "2f3d5767d55f4655",
+    "version": 1
+  },
+  "ux_review": {
+    "fingerprint": "518b8931be210ff6",
+    "version": 1
+  },
+  "verify_recovery": {
+    "fingerprint": "143b3e649397133e",
+    "version": 1
+  },
+  "video_edit": {
+    "fingerprint": "9267fe5852ddcb13",
+    "version": 1
+  },
+  "wait_for_ci": {
+    "fingerprint": "18a6cc1024be6b84",
+    "version": 1
+  }
+}

@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { onChanged } from "../app/changed";
 import { isConsoleLive, subscribeConsoleLive } from "./console-live";
 import { useAreaShown } from "./area-shown";
+import { LIVE_FALLBACK_MS, liveHub, type LiveRow, type LiveSource } from "./live-stream";
 import { parseAttention, type AttentionItem } from "./agents-live-board";
 
 // ── Stations (§4.3) ─────────────────────────────────────────────────────────────────────────
@@ -259,13 +260,31 @@ export type Polled<T> = {
 };
 
 /**
+ * LIVE INSTEAD OF A TIMER (BOSSAPP-1510). With `live`, the answer is read again when the console's
+ * live connection (lib/live-stream.ts) pushes a row it shows (coalesced), and on `ready`; a row
+ * `apply` can fold in is shown at once, before the read lands. The `everyMs` timer then runs ONLY
+ * while the stream is down, and never faster than LIVE_FALLBACK_MS.
+ */
+export type PolledLive<T> = {
+  sources: readonly LiveSource[];
+  runIds?: readonly string[];
+  match?: (row: LiveRow) => boolean;
+  /** The answer with this row folded in, or null when the row needs a read to show. */
+  apply?: (data: T, row: LiveRow) => T | null;
+};
+
+/** Rows arriving within this window are one read. */
+const LIVE_READ_DEBOUNCE_MS = 150;
+
+/**
  * GET `url` every `everyMs(data)` while the page is visible, the console is Live and `enabled`.
  * If-None-Match makes an unchanged answer a 304 and no re-render. A change made anywhere in
  * the console (`onChanged`) asks now. The Floor and the cockpit both poll through this.
  */
 export function usePolled<T>(url: string | null, parse: (w: unknown) => T,
                              everyMs: (data: T | null) => number,
-                             seed?: { initial?: T | null; etag?: string | null }): Polled<T> {
+                             seed?: { initial?: T | null; etag?: string | null },
+                             live?: PolledLive<T> | null): Polled<T> {
   // OPTIONAL SEED (command-center spec §6.3): the server-rendered answer shows before the first
   // poll, so `data` never flashes to null; with its ETag the first poll is a cheap 304 and waits
   // one cadence instead of re-reading what the server just sent.
@@ -298,6 +317,9 @@ export function usePolled<T>(url: string | null, parse: (w: unknown) => T,
   parser.current = parse;
   const cadence = useRef(everyMs);
   cadence.current = everyMs;
+  const liveOpts = useRef(live ?? null);
+  liveOpts.current = live ?? null;
+  const liveKey = live ? `${live.sources.join(",")}|${(live.runIds ?? []).join(",")}` : "";
   // An area off screen polls nothing (lib/area-shown.ts); coming back on screen asks at once.
   const shown = useAreaShown();
   const shownRef = useRef(shown);
@@ -317,13 +339,20 @@ export function usePolled<T>(url: string | null, parse: (w: unknown) => T,
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let inflight = false;
+    let owed = false;
     let gen = 0;
     const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+    const hub = liveKey ? liveHub() : null;
+    let streamUp = hub ? hub.connected() : false;
+    // Live and up: no timer at all. Live and down: the slow fallback.
+    const nextWait = (ms: number): number | null =>
+      (hub ? (streamUp ? null : Math.max(ms, LIVE_FALLBACK_MS)) : ms);
 
     const tick = async (mine: number) => {
       if (stopped || mine !== gen) return;
+      if (inflight) { owed = true; return; }
       let wait = cadence.current(latest.current);
-      if (!hidden() && isConsoleLive() && !inflight && (shownRef.current || latest.current === null)) {
+      if (!hidden() && isConsoleLive() && (shownRef.current || latest.current === null)) {
         inflight = true;
         try {
           const r = await fetch(url, {
@@ -352,8 +381,14 @@ export function usePolled<T>(url: string | null, parse: (w: unknown) => T,
           inflight = false;
           if (!stopped) setLoading(false);
         }
+        if (owed && !stopped) {
+          owed = false;
+          void tick(gen);
+          return;
+        }
       }
-      if (!stopped && mine === gen) timer = setTimeout(() => void tick(mine), wait);
+      const next = nextWait(wait);
+      if (!stopped && mine === gen && next !== null) timer = setTimeout(() => void tick(mine), next);
     };
     const restart = () => {
       if (stopped || hidden() || !isConsoleLive() || !shownRef.current) return;
@@ -362,20 +397,45 @@ export function usePolled<T>(url: string | null, parse: (w: unknown) => T,
       void tick(gen);
     };
     kick.current = restart;
+    let debounce: ReturnType<typeof setTimeout> | null = null;
+    const offLive = hub ? hub.subscribe({
+      ...(liveOpts.current as PolledLive<T>),
+      match: (row) => { const m = liveOpts.current?.match; return m ? m(row) : true; },
+      onRow: (row) => {
+        const apply = liveOpts.current?.apply;
+        if (apply && latest.current !== null) {
+          const folded = apply(latest.current, row);
+          if (folded !== null) { latest.current = folded; setData(folded); }
+        }
+        if (debounce === null) debounce = setTimeout(() => { debounce = null; restart(); }, LIVE_READ_DEBOUNCE_MS);
+      },
+      onReady: () => restart(),
+      onState: (up) => {
+        if (up === streamUp) return;
+        streamUp = up;
+        // Down: the fallback poll starts now. Up: the next answer schedules no timer.
+        if (!up) restart();
+        else if (timer) { clearTimeout(timer); timer = null; }
+      },
+    }) : () => {};
     const onVis = () => restart();
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
     const offChanged = onChanged(() => restart());
     const offPause = subscribeConsoleLive((on) => { if (on) restart(); });
-    if (initial !== null && etag.current) timer = setTimeout(() => void tick(gen), cadence.current(initial));
-    else void tick(gen);
+    const firstWait = initial !== null && etag.current ? nextWait(cadence.current(initial)) : 0;
+    if (firstWait) timer = setTimeout(() => void tick(gen), firstWait);
+    else if (firstWait === 0) void tick(gen);
     return () => {
       stopped = true;
       if (timer) clearTimeout(timer);
+      if (debounce) clearTimeout(debounce);
+      offLive();
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
       offChanged();
       offPause();
     };
-  }, [url]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- liveOpts is read through its ref
+  }, [url, liveKey]);
 
   const refresh = useCallback(() => kick.current(), []);
   return { data, error, errorStatus: error ? errorStatus : null, loading: loading && data === null && !error, refresh };

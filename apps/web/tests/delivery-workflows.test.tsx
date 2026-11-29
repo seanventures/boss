@@ -136,7 +136,11 @@ describe("a run says what it is waiting for", () => {
     // Anyone holding this page open when the only run was blocked saw a frozen list and no sign
     // of the project they had just started.
     expect(UI).not.toContain("if (!anyLive) return;");
-    expect(UI).toContain("anyLive ? 8000 : 15000");
+    // BOSSAPP-1510: it is TOLD rather than asking: the live stream's step and workflow rows read
+    // the runs again whether or not anything is running (subscribed whenever on screen), and the
+    // fallback poll (app/use-live.ts) asks while the stream is down.
+    expect(UI).toMatch(/useLiveRefetch\(loadRuns, \{\s*enabled: onScreen,/);
+    expect(UI).toMatch(/row\.source === "step" \|\| row\.event_type\.startsWith\("workflow\."\)/);
   });
 
   it("opens the run the operator was sent here to see", () => {

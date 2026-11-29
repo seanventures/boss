@@ -76,6 +76,8 @@ def build_traces_router(*, engine, require_reader: Callable[..., None]) -> APIRo
         with begin(engine) as connection:
             require_reader(connection, project_id)
             got = traces.span_detail(connection, project_id, span_id)
+            if got is not None:
+                _gate_sealed_payloads(connection, project_id, got)
         if got is None:
             raise HTTPException(status_code=404, detail="Span not found.")
         return got
@@ -103,3 +105,29 @@ def build_traces_router(*, engine, require_reader: Callable[..., None]) -> APIRo
 
 
 __all__ = ["build_traces_router"]
+
+
+def _gate_sealed_payloads(connection: Any, project_id: str, span: dict) -> None:
+    """A payload sealed at rest (BOSSAPP-1522) is shown only to a caller holding run_content:read,
+    and every opening is audited (run_data.decrypted, coalesced). Without it the span keeps its
+    metadata and says why the body is hidden. A plaintext (legacy) payload is unchanged."""
+    from boss_engine.identity import run_content
+
+    sealed = [d for d in ("input", "output") if isinstance(span.get(d), dict) and span[d].get("sealed")]
+    if not sealed:
+        return
+    from boss_engine.identity.run_data_keys import RunDataKeyError
+
+    allowed, actor = run_content.caller_may_read(connection, project_id)
+    note = "Sealed at rest. Opening it needs Read run content."
+    if allowed:
+        try:
+            run_content.record_read(connection, actor_principal_id=actor, scope_kind="agent_run",
+                                    scope_id=str(span.get("run_id") or ""), project_id=project_id,
+                                    table="trace_payloads", column="body", count=len(sealed))
+        except RunDataKeyError:   # FAIL CLOSED: a read that cannot be audited is not shown
+            allowed, note = False, "Sealed at rest; this read could not be audited, so it is not shown."
+    for direction in sealed:
+        if not allowed:
+            span[direction] = {**span[direction], "body": None, "note": note}
+

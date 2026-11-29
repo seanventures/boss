@@ -160,7 +160,7 @@ export function NamedDraft({
               <h2>Chat</h2>
               <p className="nd-nameplate">{draft.name}</p>
               {draft.messages.length === 0 ? <p>Write the first line.</p> : null}
-              <div data-testid="named-draft-transcript">{draft.messages.map((message, index) => <p key={`${draft.slug}-${index}`}>{message.text}</p>)}</div>
+              <div data-testid="named-draft-transcript">{draft.messages.map((message, index) => <div data-chat-turn="user" key={`${draft.slug}-${index}`}><span data-chat-label>You</span><p>{message.text}</p></div>)}</div>
               <div className="nd-open">
                 <input
                   data-testid="named-draft-message"

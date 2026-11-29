@@ -44,7 +44,7 @@ def _grant(resources: dict) -> DelegationGrant:
 
 def _covers(g: DelegationGrant, repos) -> bool:
     return grants.covers(g, agent_ids=[FORGE], permissions=frozenset(consent.CODE_TASK_PERMISSIONS),
-                         project_id=PROJECT, repos=list(repos), run_id="run_ct:crun_followup")
+                         project_id=PROJECT, repos=list(repos), run_id="run_ct:crun_followup", db=None)
 
 
 # ---- the build names its local repository ----------------------------------------------------------

@@ -202,6 +202,8 @@ def grant_mcp(connection: Connection, project_id: str, *, actor: str, role_key: 
     role = str(role_key or "").strip().lower()
     _require_role(connection, project_id, role)
     server = _resolve_server(connection, project_id, str(mcp_server_id or "").strip())
+    connection.execute(text("SELECT id FROM mcp_servers WHERE project_id=:p AND id=:s FOR UPDATE"),
+                       {"p": project_id, "s": server["id"]})
     allow = sorted({str(t).strip() for t in (tools or []) if str(t).strip()})
     row = connection.execute(
         text(
@@ -230,6 +232,8 @@ def revoke_mcp(connection: Connection, project_id: str, *, actor: str, role_key:
                mcp_server_id: str) -> dict[str, Any]:
     role = str(role_key or "").strip().lower()
     server = _resolve_server(connection, project_id, str(mcp_server_id or "").strip())
+    connection.execute(text("SELECT id FROM mcp_servers WHERE project_id=:p AND id=:s FOR UPDATE"),
+                       {"p": project_id, "s": server["id"]})
     removed = connection.execute(
         text("DELETE FROM role_mcp_servers WHERE project_id = :p AND role_key = :r "
              "AND mcp_server_id = :s RETURNING id"),

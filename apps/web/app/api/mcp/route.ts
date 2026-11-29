@@ -44,6 +44,7 @@ async function forward(path: string, init: { method: "GET" | WriteMethod; body?:
 export async function GET(req: Request) {
   const url = rawRequestUrl(req);
   const projectId = (url.searchParams.get("project_id") ?? "").trim();
+  if (url.searchParams.get("view") === "sync") return forward(`/v1/mcp/sync?workstation=true&project_id=${q(projectId)}`, { method: "GET" });
   if (url.searchParams.get("view") === "catalogue") {
     return forward(`/v1/mcp/catalogue?project_id=${q(projectId)}`, { method: "GET" });
   }
@@ -85,14 +86,16 @@ export async function GET(req: Request) {
   const check = ["none", "stale", "now"].includes(url.searchParams.get("check") ?? "")
     ? String(url.searchParams.get("check")) : "none";
   // A writing GET (it re-checks stale servers): its POST twin, through the write path.
-  return forward(loadPath(`/v1/mcp/servers?project_id=${q(projectId)}&check=${check}`), { method: "POST" });
+  const serverId = url.searchParams.get("server_id");
+  if (serverId && !ID.test(serverId)) return NextResponse.json({ error: "Invalid server ID" }, { status: 400 });
+  return forward(loadPath(`/v1/mcp/servers?project_id=${q(projectId)}&check=${check}${serverId ? "&server_id=" + q(serverId) : ""}`), { method: "POST" });
 }
 
 const ACTIONS = ["test", "register", "update", "review", "delete", "catalogue_add", "role_tools",
                  "policy", "grant", "revoke", "stdio_template_create", "gateway_create",
                  "gateway_token", "gateway_token_revoke", "gateway_revoke",
                  "oauth_start", "oauth_mine", "credential_policy",
-                 "credential_remove", "token_mine", "grant_revoke", "headers_policy"] as const;
+                 "sync_workstation", "enable_import_reads", "configure_import", "credential_remove", "token_mine", "grant_revoke", "headers_policy"] as const;
 
 export async function POST(req: Request) {
   let body: Record<string, unknown>;
@@ -110,6 +113,10 @@ export async function POST(req: Request) {
   if (!projectId || !actor) {
     return NextResponse.json({ error: "project_id and actor are required" }, { status: 400 });
   }
+  if (action === "enable_import_reads") return forward("/v1/mcp/sync/enable-reads", { method: "POST", body: {
+    project_id: projectId, actor, source: body.source, name: body.name, url: body.url, tools: body.tools, role: body.role, all_agents: body.all_agents } });
+  if (action === "configure_import") return forward("/v1/mcp/sync/configure", { method: "POST", body: { project_id: projectId, actor, source: body.source, name: body.name, target: body.target, url: body.url } });
+  if (action === "sync_workstation") return forward("/v1/mcp/sync/workstation", { method: "POST", body: { project_id: projectId, actor, agent_reads: body.agent_reads } });
   if (action === "test") {
     return forward("/v1/mcp/servers/test", { method: "POST", body: {
       project_id: projectId, actor, url: String(body.url ?? ""), auth: body.auth ?? null } });

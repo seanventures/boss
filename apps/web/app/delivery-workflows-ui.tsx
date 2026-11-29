@@ -6,7 +6,7 @@ import type { Permission } from "../lib/identity/permissions.gen";
 import { routeForStep, useRunRoutes } from "./why-this-model";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { localWith } from "../lib/local-time";
-import { ArrowLeft, CornersIn, CornersOut } from "@phosphor-icons/react";
+import { ArrowLeft, CornersIn, CornersOut, PauseCircle } from "@phosphor-icons/react";
 import { ShareRunButton } from "./improve/share-run";
 import { OPEN_GATE, needsYou as gateNeedsYou, personWait, stepClock, waitsForMerge as mergeWait } from "../lib/step-timing";
 
@@ -15,6 +15,8 @@ import { DecisionCard } from "./decision-inbox-ui";
 import { isAnswerableDecision, mapDecision, type DecisionFeedItem } from "../lib/decisions";
 import { appIdentity, identityKey, type AppRun } from "./app-identity";
 import { notifyChanged, onChanged } from "./changed";
+import { useLiveRefetch } from "./use-live";
+import { rowRun, type LiveRow } from "../lib/live-stream";
 import { Markdown } from "./markdown";
 import { AgentsOnThis } from "./agents-on-this";
 import { consoleHref, readComposeIntent } from "./url-intent";
@@ -287,13 +289,81 @@ type Run = {
    *  to the engine's; LIVE left out `paused` and `compensating`, so a paused run the server
    *  offers Stop on was filed under "Done" (review of 0fd6c45). */
   standing?: RunStanding;
+  /** HELD FOR A BOSS CODE CHANGE (engine run_code_pins, BOSSAPP-1518): BOSS was upgraded while
+   *  the run was in flight and a step's handler changed incompatibly, so nothing runs until a
+   *  person answers. The same answers are on its card in Needs you. */
+  code_hold?: CodeHold | null;
+  /** The BOSS release this run started on (it stays on that code). */
+  started_on?: string | null;
 };
+
+export type CodeHold = {
+  sentence?: string;
+  running?: string;
+  started_on?: string;
+  decision_id?: string;
+  changes?: { handler: string; from_version?: number | null; to_version?: number; steps?: string[] }[];
+};
+
+/** The hold on the run's page: what changed, from which release to which, and where to answer. */
+export function CodeHoldNotice({ hold }: { hold: CodeHold }) {
+  return (
+    <div className="dw-blocked dw-stopped" data-testid="dw-code-hold" role="status">
+      <p>
+        <PauseCircle size={14} aria-hidden /> {hold.sentence
+          ?? "Held: BOSS changed the code this run started on. Nothing has run on the new code."}
+      </p>
+      {hold.changes?.length ? (
+        <ul className="dw-code-hold-changes">
+          {hold.changes.map((c) => (
+            <li key={c.handler} data-testid={`dw-code-hold-${c.handler}`}>
+              {c.handler}: v{c.from_version ?? "?"} → v{c.to_version ?? "?"}
+              {c.steps?.length ? ` (${c.steps.join(", ")})` : ""}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {hold.started_on || hold.running ? (
+        <p className="detail">Started on {hold.started_on ?? "an earlier release"}; running {hold.running ?? "a newer release"}.</p>
+      ) : null}
+    </div>
+  );
+}
 
 export type RunStanding = "active" | "stopped" | "closed" | "compensating";
 
 /** Is anything about this run still moving, work in flight, or an undo in progress? */
 export function runIsLive(run: { standing?: RunStanding }): boolean {
   return run.standing === "active" || run.standing === "compensating";
+}
+
+/**
+ * A step's new state from the live stream (BOSSAPP-1510), folded into the runs on screen before
+ * they are read again: the step that started, waits or finished says so at once. A run or step
+ * not on screen, or a step repeated per iteration (a For each), waits for the read.
+ */
+export function applyStepRow<R extends { id: string; steps?: RunStep[] }>(runs: R[], row: LiveRow): R[] {
+  if (row.source !== "step") return runs;
+  const runId = rowRun(row);
+  const stepId = typeof row.data.step_id === "string" ? row.data.step_id : "";
+  const status = typeof row.data.status === "string" ? row.data.status : "";
+  if (!runId || !stepId || !status) return runs;
+  let changed = false;
+  const next = runs.map((r) => {
+    if (r.id !== runId || !r.steps) return r;
+    if (r.steps.filter((st) => st.step_id === stepId).length !== 1) return r;
+    return { ...r, steps: r.steps.map((st) => {
+      if (st.step_id !== stepId || st.status === status) return st;
+      changed = true;
+      const str = (v: unknown) => (typeof v === "string" ? v : null);
+      return { ...st, status,
+               attempt: typeof row.data.attempt === "number" ? row.data.attempt : st.attempt,
+               started_at: str(row.data.started_at) ?? st.started_at,
+               completed_at: str(row.data.completed_at) ?? st.completed_at,
+               error: str(row.data.last_error) ?? st.error };
+    }) };
+  });
+  return changed ? next : runs;
 }
 
 /** One thing the operator may do to a run, as the engine decided it
@@ -319,6 +389,7 @@ export type RunAction = {
 /** Every key the engine can send. A test holds this equal to the engine's own list. */
 export const RUN_ACTION_KEYS = [
   "recheck", "stop", "stop_and_rerun", "rerun", "remove", "build_on_research",
+  "accept_code_change", "migrate_to_running_code",
 ] as const;
 export const STEP_ACTION_KEYS = ["retry_step", "skip_step"] as const;
 export type RunActionKey = typeof RUN_ACTION_KEYS[number] | typeof STEP_ACTION_KEYS[number];
@@ -944,30 +1015,50 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
     })();
   }, [runs, projectId, actor, load, check]);
 
-  // KEEP ASKING, EVEN WHEN NOTHING IS RUNNING. A console cannot know that work has STARTED
-  // without asking: a project kicked off from the Command Center, the Factory form, or by
-  // approving a PRD creates its run somewhere else. Fast while something is in flight, slower
-  // when idle, idle still means "watch for work appearing".
-  const anyLive = runs.some(runIsLive);
-  // OFF SCREEN, NOTHING (lib/area-shown.ts): this list polled every 8-15 s from a hidden area
-  // for as long as the console was open. Back on screen it reads at once.
+  // WORK APPEARING AND MOVING, AS IT HAPPENS (BOSSAPP-1510). A run started anywhere (the Command
+  // Center, the Factory form, an approved PRD) and every step that starts, waits or finishes is
+  // pushed on the console's live stream: a step's new state is shown at once (`applyStepRow`),
+  // and the runs are read again, coalesced, for what the state alone does not say. This list
+  // polled every 8-15 s (2 s while a run was on its way); now it polls only while the stream is
+  // down, every LIVE_FALLBACK_MS. OFF SCREEN, NOTHING (lib/area-shown.ts); back on screen it
+  // reads at once.
   const onScreen = useOnScreen();
   const wasOnScreen = useRef(onScreen);
   useEffect(() => {
     if (!onScreen) { wasOnScreen.current = false; return; }
     if (!wasOnScreen.current) { wasOnScreen.current = true; void load(); }
-    const t = window.setInterval(() => { void load(); }, anyLive ? 8000 : 15000);
-    return () => window.clearInterval(t);
-  }, [anyLive, load, onScreen]);
-
-  // A RUN THAT IS ON ITS WAY. Arriving from Build, the run may not be in the list yet. Poll
-  // fast until it shows rather than presenting an empty list, which reads as "nothing happened".
+  }, [load, onScreen]);
+  // A READ NEVER UNDOES A PUSH. A step row that arrived while the runs were being read is newer
+  // than that read's answer: it is folded in again on top of it, so a slow read cannot put a
+  // step back to the state it just left.
+  const pushed = useRef<{ at: number; row: LiveRow }[]>([]);
+  const loadRuns = useCallback(async () => {
+    const asked = Date.now();
+    // The same read as `load`'s, tag filter included (#397): a live re-read never widens the list.
+    const live = await get<{ runs: Run[] }>(showTests ? "runs_with_tests" : "runs", projectId,
+      { ...(orgScope ? { scope: "org" } : {}), tag: runTags.join("\n") });
+    if ("error" in (live as object)) return;
+    pushed.current = pushed.current.filter((p) => p.at >= asked);
+    setRuns(pushed.current.reduce((list, p) => applyStepRow(list, p.row), (live as { runs: Run[] }).runs ?? []));
+  }, [projectId, showTests, orgScope, runTags]);
+  useLiveRefetch(loadRuns, {
+    enabled: onScreen,
+    // THE ORG'S RUNS span projects the console's stream is not scoped to: they are read on the
+    // slow cadence even while the stream is up.
+    pollWhileUp: orgScope,
+    sources: ["event", "step"],
+    match: (row) => row.source === "step" || row.event_type.startsWith("workflow.")
+      || row.entity_type === "workflow_run",
+    onRow: (row) => {
+      if (row.source === "step") pushed.current = [...pushed.current.slice(-49), { at: Date.now(), row }];
+      setRuns((list) => applyStepRow(list, row));
+    },
+    debounceMs: 250,
+  });
+  // A RUN THAT IS ON ITS WAY (arriving from Build, not in the list yet): its first step's row on
+  // the stream reads the list again, so "Starting …" turns into the run without a 2 s poll.
   const awaited = openRun && !runs.some((r) => r.id === openRun) ? openRun : null;
-  useEffect(() => {
-    if (!awaited || !onScreen) return;
-    const t = window.setInterval(() => { void load(); }, 2000);
-    return () => window.clearInterval(t);
-  }, [awaited, load, onScreen]);
+
 
   // SENT HERE TO START SOMETHING — old links; the screens they opened are gone (BOSSAPP-989).
   // `?compose=add[&app=…]` (adding a feature) lands on Project › New work, which builds onto the
@@ -1018,16 +1109,22 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
     return () => window.removeEventListener("popstate", read);
   }, []);
 
-  // Poll while a preview is coming up, so the URL appears on its own. Bounded: after three
-  // minutes we stop claiming it is on its way and let the step's own state speak.
+  // While a preview is coming up, its URL appears on its own: the preview's events and the
+  // step's state on the live stream read the runs again (BOSSAPP-1510; it polled every 5 s).
+  // Bounded: after three minutes we stop claiming it is on its way and let the step speak.
+  useLiveRefetch(loadRuns, {
+    enabled: Boolean(previewStarting) && onScreen,
+    sources: ["event", "step"],
+    match: (row) => row.event_type.startsWith("preview.") || rowRun(row) === previewStarting?.runId
+      || row.entity_id === previewStarting?.runId,
+    debounceMs: 300,
+  });
   useEffect(() => {
-    if (!previewStarting || !onScreen) return;
-    const timer = window.setInterval(() => {
-      if (Date.now() - previewStarting.at > 180_000) { setPreviewStarting(null); return; }
-      void load();
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [previewStarting, load, onScreen]);
+    if (!previewStarting) return;
+    const left = 180_000 - (Date.now() - previewStarting.at);
+    const t = window.setTimeout(() => setPreviewStarting(null), Math.max(0, left));
+    return () => window.clearTimeout(t);
+  }, [previewStarting]);
 
   // ONE PRESS AT A TIME, AND A REFUSED PRESS IS SAID OUT LOUD. Every press on this panel goes
   // through `pressOn`, which holds the panel's press scope in lib/api-write's one registry
@@ -1440,6 +1537,17 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
             }}
             // BUILD ON WHAT THIS ALREADY FOUND. The server resolves the dossier from the run; the
             // payload names the workflow (not only the class) because `project.new` is shared.
+            onCodeHold={(run, choice) => {
+              // A REASON, ALWAYS: what the person reviewed is recorded on the run.
+              const reason = window.prompt(choice === "accept"
+                ? "What did you review? The rest of the run will use the new code."
+                : "Why move this run to the running BOSS release?");
+              if (!reason || !reason.trim()) return;
+              void act(choice === "accept" ? "Resume on the new behaviour" : "Migrate to the running code",
+                       choice === "accept" ? "accept_code_change" : "migrate_to_running_code",
+                       { run_id: run.id, reason: reason.trim(),
+                         ...(choice === "migrate" ? { platform: true } : {}) });
+            }}
             onBuildOnThis={(run) => act("Build on this research", "start", {
               workflow_key: "standard_product_delivery",
               work_class: "project.new", from_run: run.id,
@@ -1644,7 +1752,7 @@ const BUCKET_LABEL: Record<Bucket | "all", string> = {
 
 export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilities,
                    onRetryStep, onSkipStep, onRerun, onStop, onDelete, onStopAndRerun,
-                   onBuildOnThis, onRecheck,
+                   onBuildOnThis, onRecheck, onCodeHold,
                    onSetTarget, onPrepareTarget,
                    onRunPreview,
                    onBound, projectId, actor, roles,
@@ -1692,6 +1800,8 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
   onStopAndRerun: (run: Run) => void;
   onBuildOnThis: (run: Run) => void;
   onRecheck: (run: Run) => void;
+  /** Answer a run held for a BOSS code change: go on with the new behaviour, or migrate it. */
+  onCodeHold?: (run: Run, choice: "accept" | "migrate") => void;
   onSetTarget: (runId: string, targetId: string) => void;
   onPrepareTarget: (runId: string, hostId: string) => void;
   onRunPreview: (buildRunId: string) => void;
@@ -1822,6 +1932,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
                         onDelete={() => onDelete(run)}
                         onStopAndRerun={() => onStopAndRerun(run)}
                         onBuildOnThis={() => onBuildOnThis(run)}
+                        onCodeHold={(choice) => onCodeHold?.(run, choice)}
                         onRerunFrom={onRerunFrom ? (stepId) => onRerunFrom(run, stepId) : undefined}
                         busy={busy}
                         onSetTarget={(targetId) => onSetTarget(run.id, targetId)}
@@ -2209,7 +2320,7 @@ export function decidedButNotMoved(step: RunStep): string {
  */
 function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, onRerun, onStop,
                    onDelete, onRerunFrom,
-                   onStopAndRerun, onBuildOnThis, onRecheck,
+                   onStopAndRerun, onBuildOnThis, onRecheck, onCodeHold,
                    onSetTarget,
                    onPrepareTarget, onRunPreview, onBound, projectId,
                    previewStarting, busy, actor, roles, onOpenWorkflow, fullPage, onOpenFullPage }: {
@@ -2233,6 +2344,7 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
   /** Stop it and start the same workflow again from the beginning, in that order. */
   onStopAndRerun: () => void;
   onBuildOnThis: () => void;
+  onCodeHold?: (choice: "accept" | "migrate") => void;
   onSetTarget: (targetId: string) => void; onPrepareTarget: (hostId: string) => void;
   onRunPreview: (buildRunId: string) => void;
   /** Re-read the runs, used after a binding lands so the step shows it. */
@@ -2530,9 +2642,12 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
           Which of Re-check, Stop, Stop and run again, Run again, Remove and Build on this
           research a run has is decided by the engine from the run's real state
           (workflow_run_actions.py); see `RunAction`. Nothing here looks at `run.status`. */}
+      {run.code_hold ? <CodeHoldNotice hold={run.code_hold} /> : null}
       <RunActionsBar run={run} busy={busy} handlers={{
         recheck: onRecheck, stop: onStop, stop_and_rerun: onStopAndRerun, rerun: onRerun,
         remove: onDelete, build_on_research: onBuildOnThis,
+        accept_code_change: () => onCodeHold?.("accept"),
+        migrate_to_running_code: () => onCodeHold?.("migrate"),
       }} />
       {/* Share this run: a press, never a setting (docs/product/RUN_SCORECARDS.md). */}
       <ShareRunButton projectId={projectId} actor={actor} unitKind="workflow_run" unitId={run.id} />
@@ -2615,6 +2730,18 @@ const RUN_ACTION_VIEW: Record<RunLevelKey, {
       run again, and it does not cost anything a second time. The panel that follows argues
       from those findings.
     </>,
+  },
+  accept_code_change: {
+    testId: "dw-accept-code-change", tone: "primary", busyWhen: ["Resume on the new behaviour"],
+    busyText: "Resuming…", explainLabel: "What resuming on the new behaviour does",
+    explain: () => "BOSS changed the code this run started on. After you have reviewed the "
+      + "change, the rest of the run uses it. Your reason is recorded on the run.",
+  },
+  migrate_to_running_code: {
+    testId: "dw-migrate-code", busyWhen: ["Migrate to the running code"],
+    busyText: "Migrating…", explainLabel: "What migrating does",
+    explain: () => "Moves the whole run to the BOSS release running now, every step it has "
+      + "left. Recorded as a migration that can be rolled back. Resume the run afterwards.",
   },
 };
 

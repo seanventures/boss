@@ -357,6 +357,10 @@ const RUN_ACTIONS: Record<string, (runId: string) => string> = {
   stop: (id) => `/v1/workflow-runs/${encodeURIComponent(id)}/cancel`,
   // A run's tags: `set` {k: v}, `remove` [k] (BOSSAPP-1519).
   set_tags: (id) => `/v1/delivery-workflows/runs/${encodeURIComponent(id)}/tags`,
+  // A RUN HELD FOR A BOSS CODE CHANGE (BOSSAPP-1518): go on with the new behaviour after review,
+  // or move the whole run to the running release (a platform migration; resume it after).
+  accept_code_change: (id) => `/v1/workflow-runs/${encodeURIComponent(id)}/code-hold/accept`,
+  migrate_to_running_code: (id) => `/v1/workflow-runs/${encodeURIComponent(id)}/migrate`,
 };
 
 export async function POST(req: Request) {

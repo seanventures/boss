@@ -794,6 +794,24 @@ class DecisionService:
             return self.get_row(connection, decision_id)
 
         if action == "approve":
+            # SEPARATION OF DUTIES (BOSSAPP-1527, R8): the person who asked for a change of
+            # production, code or money never also approves it — every card kind, every surface,
+            # whoever answers for whom (a delegate answers as its person). A setting is not a
+            # person and has its own limits (autonomy never answers production). The solo-dev
+            # and break-glass exceptions are recorded inside (separation_of_duties.refusal).
+            if not system_policy:
+                from . import separation_of_duties
+                from ..identity.approvals import MCP_REVIEWER
+
+                approvers = [actor, MCP_REVIEWER.get()]
+                if identity_ctx is not None:
+                    approvers.append(identity_ctx.principal.id)
+                if delegated is not None:
+                    approvers.append(getattr(delegated, "person_principal_id", "") or "")
+                separated = separation_of_duties.refusal(connection, row, approvers, actor=actor,
+                                                         identity=identity_ctx is not None)
+                if separated:
+                    raise InvalidDecisionTransitionError(separated)
             # CI GATES (services/ci_gate.py): a build that changed .github/workflows/ needs a
             # PERSON — never a policy, an agent, an API key or a run token — and a deploy (or an
             # unforced merge) waits for CI to pass. Before anything is recorded.
@@ -931,6 +949,9 @@ class DecisionService:
                         "this decision has no options to choose from")
                 try:
                     decision_options.chosen(row, choose)
+                    # What the option itself needs (a held run's answer: its chooser may
+                    # migrate runs, and the run is still held by this card), before approving.
+                    decision_options.precheck(connection, row, choose, actor)
                 except decision_options.OptionError as refused:
                     raise InvalidDecisionTransitionError(str(refused)) from refused
             connection.execute(

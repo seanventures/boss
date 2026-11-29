@@ -837,17 +837,23 @@
 /* Talk sheet */
 .ag-talk {
   position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 100%); z-index: var(--ag-z); display: grid;
+  grid-template-columns: minmax(0, 1fr); min-width: 0; box-sizing: border-box;
   grid-template-rows: auto 1fr auto auto; background: var(--surface); border-left: 1px solid var(--border-strong); box-shadow: var(--shadow-lg);
 }
-.ag-talk-head { display: flex; gap: 12px; align-items: flex-start; padding: 16px 16px 18px; border-bottom: 1px solid var(--border); }
+.ag-talk-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; padding: 16px 16px 18px; border-bottom: 1px solid var(--border); }
 .ag-talk-who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .ag-talk-name { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--ink); font-size: 0.84211rem; }
 .ag-tagline { color: var(--muted); font-size: 0.68421rem; font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ag-about { align-self: flex-start; }
-.ag-head-acts { display: inline-flex; gap: 4px; align-items: center; }
+.ag-head-acts { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-left: auto; }
 /* Full screen (components/chat-fullscreen): the conversation keeps a readable measure. */
 .ag-talk[data-chat-full="1"] .ag-talk-body, .ag-talk[data-chat-full="1"] .ag-composer { padding-inline: max(16px, calc((100% - 60rem) / 2)); }
 .ag-talk-body { overflow-y: auto; overscroll-behavior: contain; padding: 16px; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
+.ag-talk > *, .ag-talk .ag-text { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.ag-talk .ag-text pre, .ag-talk .ag-text table { max-width: 100%; overflow-x: auto; }
+.ag-talk .ag-text a { overflow-wrap: anywhere; }
+.ag-talk-tools-note { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; font-size: var(--fs-body); color: var(--muted); }
+.ag-talk-tools-note .ag-btn { align-self: flex-start; white-space: normal; }
 
 /* Start card */
 .ag-proposal { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--accent-line); }
@@ -1746,3 +1752,12 @@
 @media (max-width: 640px) {
   .cv-head, .cv-body, .cv-foot { padding-left: 16px; padding-right: 16px; }
 }
+.ag-connected-search { padding: 12px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.ag-connected-search > div { display: grid; gap: 10px; margin-top: 10px; min-width: 0; }
+.ag-connected-search textarea { width: 100%; min-height: 90px; box-sizing: border-box; resize: vertical; color: inherit; background: transparent; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+.ag-connected-search a, .ag-connected-search p, .ag-connected-search li { overflow-wrap: anywhere; }
+.ag-talk-tools-note[role="group"] { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.ag-talk-tools-note .ag-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--surface-2); }
+
+.ag-read-turn { display: grid; gap: 16px; padding: 14px 0 20px; border-bottom: 1px solid var(--border); }
+.ag-read-question p { margin: 0; white-space: pre-wrap; }

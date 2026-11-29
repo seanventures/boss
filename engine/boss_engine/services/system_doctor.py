@@ -76,7 +76,7 @@ OFFERED_OPTIONS = frozenset({
     "docker_memory_guide", "dismiss_today", "free_disk_now", "remind_at_90", "restart_step",
     "cancel_build", "wait_15", "hold_updates", "keep_updating", "build_one_at_a_time",
     "use_bigger_place", "acknowledge", "answer_escalation", "claude_sign_in",
-    "limit_see_govern", "limit_open_setup",
+    "limit_see_govern", "limit_open_setup", "open_setup_capacity",
     "intake_reconnect", "pause_intake_connection", "retry_outbox_dead_letters",
 })
 DESTRUCTIVE = frozenset({"pause_largest_build", "cancel_build", "restart_step",
@@ -113,6 +113,8 @@ class Signals:
     claude_login: dict[str, Any] = field(default_factory=dict)
     #: codex_login.status(): the Codex ChatGPT login's expiry and its last refresh (no secret).
     codex_login: dict[str, Any] = field(default_factory=dict)
+    #: Run data encryption (BOSSAPP-1522): rows the background migration could not seal.
+    run_data_unsealed: list[dict[str, Any]] = field(default_factory=list)
     #: backup_scheduler.health(): the scheduled self-backups' state (BOSSAPP-838).
     backup: dict[str, Any] = field(default_factory=dict)
     #: agent_health.failing_bots(): triggers whose runs failed three times in a row (AP-P3).
@@ -126,6 +128,9 @@ class Signals:
     #: capacity_steward's look this tick: {action, why, estimate_minutes, boost} — the doctor
     #: raising heavy slots while work waits on a machine with room, or saying why it cannot.
     capacity: Optional[dict[str, Any]] = None
+    #: admission.note_worker_room's last report: the worker container's cap ({worker, limit_mb,
+    #: used_mb, at}) — compose's bare 512m on a big machine is a finding (BOSSAPP-1540).
+    worker_memory: dict[str, Any] = field(default_factory=dict)
 
 
 _VM_LAST: dict[str, Any] = {}
@@ -254,6 +259,7 @@ def collect(engine: Any) -> Signals:
             "SELECT count(*) FROM app_previews WHERE status = 'running' AND "
             "expires_at < now()")).scalar() or 0)
         sig.biggest_request_mb = float(admission.load_profile(c, "code.task").request_mb)
+        sig.worker_memory = _state(c, "worker_memory")
         try:
             from . import backup_scheduler
 
@@ -261,6 +267,13 @@ def collect(engine: Any) -> Signals:
                 sig.backup = backup_scheduler.health(c)
         except Exception:  # noqa: BLE001 — an install before BOSSAPP-838 has no backups table
             sig.backup = {}
+        try:
+            from . import build_files
+
+            with c.begin_nested():
+                sig.run_data_unsealed = build_files.migration_errors(c)
+        except Exception:  # noqa: BLE001 — an install before BOSSAPP-1522 has no such column
+            sig.run_data_unsealed = []
         try:
             from . import agent_health
 
@@ -336,6 +349,63 @@ def _gb(mb: float) -> str:
 
 def _opt(key: str, label: str, tip: str) -> dict[str, Any]:
     return {"key": key, "label": label, "tip": tip, "confirm": key in CONFIRM_OPTIONS}
+
+
+#: compose's fallback when .env has no BOSS_WORKER_MEM_LIMIT (`${BOSS_WORKER_MEM_LIMIT:-512m}`)
+#: and scripts/install/worker_mem_limit.sh's derivation: 35% of Docker's memory, 512 MiB-8 GiB.
+COMPOSE_DEFAULT_WORKER_MB = 512.0
+WORKER_MEM_SHARE = 0.35
+WORKER_MEM_MAX_MB = 8192.0
+#: A worker report older than this is a worker that is gone, not a cap to talk about.
+WORKER_REPORT_FRESH = timedelta(minutes=15)
+
+
+def worker_cap_finding(report: Mapping[str, Any], cap: admission.Capacity, *,
+                       now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
+    """The worker runs at compose's bare 512m while Docker has room for far more: the install was
+    (re)created by a path that did not write BOSS_WORKER_MEM_LIMIT (BOSSAPP-1540: boss-1 after a
+    `remote.sh update`, one agent at a time instead of ~16). None when the cap is set, the
+    machine is small, or the reading is not this machine's (a capped API sees only its own)."""
+    room = admission.worker_room(dict(report) if report else None)
+    if room is None or cap.total_mb <= 0 or cap.scope == "container":
+        return None
+    at = report.get("at")
+    if at:
+        try:
+            seen = datetime.fromisoformat(str(at))
+            if (now or datetime.now(timezone.utc)) - seen > WORKER_REPORT_FRESH:
+                return None
+        except ValueError:
+            pass
+    if abs(room.limit_mb - COMPOSE_DEFAULT_WORKER_MB) > 8:
+        return None
+    derived = min(WORKER_MEM_MAX_MB, max(COMPOSE_DEFAULT_WORKER_MB, cap.total_mb * WORKER_MEM_SHARE))
+    if derived < 2 * COMPOSE_DEFAULT_WORKER_MB:
+        return None
+    from .workload_profiles import DEFAULTS
+
+    light_mb = DEFAULTS["light_agent"].request_mb
+    held = room.agents(light_mb)
+    could = admission.WorkerRoom(worker=room.worker, limit_mb=derived, used_mb=0.0).agents(light_mb)
+    value = f"{int(derived)}m"
+    return {
+        "kind": "worker_memory_cap_default", "severity": "warn",
+        "title": "The worker runs on the 512 MB default: agents run one at a time",
+        "detail": (f"The worker's memory cap is compose's default 512 MB, so it holds {held} "
+                   f"agent{'s' if held != 1 else ''} at once; Docker has "
+                   f"{_gb(cap.total_mb)} GB, room for about {could}. BOSS_WORKER_MEM_LIMIT is "
+                   f"missing from .env. Fix: run `boss update` (or `remote.sh update` for a "
+                   f"remote host), which now writes it ({value} here), or set "
+                   f"BOSS_WORKER_MEM_LIMIT={value} in .env and recreate the worker."),
+        "evidence": {"worker": room.worker, "limit_mb": room.limit_mb,
+                     "docker_total_mb": round(cap.total_mb), "suggested": value,
+                     "agents_now": held, "agents_with_suggested": could,
+                     "setting": "BOSS_WORKER_MEM_LIMIT"},
+        "options": [_opt("open_setup_capacity", "Open Setup",
+                         "Setup › Capacity shows agents at once and the worker's cap."),
+                    _opt("dismiss_today", "OK", "Hide this notice for today.")],
+        "needs_choice": True, "auto": [],
+    }
 
 
 def diagnose(sig: Signals) -> list[dict[str, Any]]:
@@ -560,6 +630,10 @@ def diagnose(sig: Signals) -> list[dict[str, Any]]:
             "needs_choice": True, "auto": [],
         })
 
+    worker_cap = worker_cap_finding(sig.worker_memory or {}, cap)
+    if worker_cap:
+        out.append(worker_cap)
+
     capacity = sig.capacity or {}
     if capacity.get("action") == "pinned":
         # A PERSON'S LIMIT HOLDS THE QUEUE on a machine with room: said once, never changed.
@@ -635,11 +709,24 @@ def diagnose(sig: Signals) -> list[dict[str, Any]]:
                                                          "failure_streak", "last_run_id")},
                     "options": [], "needs_choice": False, "target": bot["trigger_id"],
                     "auto": ["pause_failing_bot"] if bot.get("auto_pause") else []})
+    out.extend(run_data_findings(sig.run_data_unsealed))
     if sig.intake_health:
         from . import intake_doctor
 
         out.extend(intake_doctor.diagnose(sig.intake_health))
     return out
+
+
+def run_data_findings(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Builds whose saved files the run data migration could not seal (build_files.migrate_batch)."""
+    if not rows:
+        return []
+    return [{"kind": "run_data_unsealed", "severity": "warn",
+             "title": f"{len(rows)} build{'s' if len(rows) != 1 else ''}' saved files could not be sealed",
+             "detail": ("Run data encryption skipped them; they stay as they were (plaintext) until "
+                        f"retried (boss identity run-data-keys rewrap --retry-errors). First reason: "
+                        f"{rows[0].get('reason')}."),
+             "evidence": {"builds": rows[:20]}, "options": [], "needs_choice": False, "auto": []}]
 
 
 def target_level(sig: Signals, previous: dict[str, Any], now: float) -> dict[str, Any]:
@@ -1420,6 +1507,7 @@ _CHOICES: dict[str, Callable[..., dict[str, Any]]] = {
     "claude_sign_in": _guide("?area=setup", "Opened Setup: press Sign in on Claude Code."),
     "limit_see_govern": _guide("?area=budget&tab=subscriptions", "Opened Govern › Subscriptions."),
     "limit_open_setup": _guide("?area=setup", "Opened Setup: pick the model each job uses."),
+    "open_setup_capacity": _guide("?area=setup", "Opened Setup: Capacity shows the worker's cap."),
     "free_disk_now": _free_disk,
     "restart_step": _restart_step,
     "cancel_build": _cancel_build,

@@ -446,6 +446,7 @@ export const INLINE_WRITES: Readonly<Record<string, readonly WriteGate[]>> = {
   "app/agent-quick-create.tsx": ["agent:publish"],                 // POST /v1/agent-studio/templates/{id}/install
   "app/agent-ui.tsx": ["assistant:chat"],                          // /api/agent-thread, /api/agent clear
   "app/agents/create-wizard.tsx": ["agent:deploy"],               // POST /v1/agents/{role}/deployments and …/triggers
+  "app/agents/connected-tool-search.tsx": ["assistant:chat"],      // POST /api/agent-chat (mode connected_read)
   "app/agents/roster-bulk.tsx": ["agent:update"],                 // POST /v1/agents/roster-bulk
   "app/agents-on-this.tsx": ["work_item:manage"],                  // POST /v1/projects/{id}/agents
   "app/app-data/screen.tsx": ["project:update"],                   // POST /v1/apps/{app}/data/{import,rows/...}

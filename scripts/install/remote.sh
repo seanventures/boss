@@ -463,6 +463,23 @@ ensure_dedicated_mark() {
   return 0
 }
 
+# THE WORKER'S MEMORY CAP (BOSSAPP-1540). `update` never runs install.sh, so before this an
+# upgraded host kept compose's bare 512m worker cap: one CLI-sized agent at a time (boss-1,
+# 2026-11-29). The one derivation (scripts/install/worker_mem_limit.sh) runs ON THE HOST, in the
+# shipped tree, against the .env the build and recreate read, measuring that host's Docker (the
+# command preflight resolved). An operator's value is kept; .env is appended to, never rewritten.
+ensure_worker_mem_limit() {
+  local env_file="$1" out
+  out="$(rsh "cd '$DIR' && if [ -f scripts/install/worker_mem_limit.sh ]; then BOSS_DOCKER_CMD='$REMOTE_DOCKER' bash scripts/install/worker_mem_limit.sh '$env_file' 2>&1; else echo 'no-helper'; fi")" \
+    || { warn "BOSS_WORKER_MEM_LIMIT was not checked on $HOST; the worker may keep compose's 512m (one agent at a time)"; return 0; }
+  if [[ "$out" == no-helper ]]; then
+    warn "this BOSS tree has no worker_mem_limit.sh; BOSS_WORKER_MEM_LIMIT on $HOST is left as it is"
+  elif [[ -n "$out" ]]; then
+    say "$out"
+  fi
+  return 0
+}
+
 # ONE TOOLCHAIN SET ACROSS THE IMAGES. After an update, every running service built with
 # BOSS_TOOLCHAINS must carry the api's /opt/toolchains/manifest.json (written with sorted keys, so
 # equal sets are equal text). A difference is said in words with the fix, never left for the first
@@ -558,6 +575,8 @@ cmd_update() {
   finalize_out="$(rsh "cd '$DIR' && python3 engine/boss_engine/services/enterprise_network.py finalize '$next_env' --previous .env")" \
     || { rsh "rm -f '$DIR/$next_env'"; die "the enterprise network settings on $HOST were refused (above); previous source remains at $DIR.prev"; }
   case "$finalize_out" in *recreate-ca-mount*) CA_RECREATE=1 ;; esac
+  # The worker's memory cap goes into the same .env, before the build and the recreate.
+  ensure_worker_mem_limit "$next_env"
 
   # api and worker, plus every other service whose image carries the toolchains (BOSS_TOOLCHAINS):
   # egress opens the Maven, Gradle and Go proxy hosts only when its OWN image has the toolchain

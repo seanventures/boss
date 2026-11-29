@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, workspace_id TEXT NOT 
 CREATE TABLE IF NOT EXISTS roles (id TEXT PRIMARY KEY, role_key TEXT, agent_id TEXT, born_by TEXT,
   project_id TEXT, display_name TEXT, sponsor TEXT, spec JSONB);
 ALTER TABLE roles ADD COLUMN IF NOT EXISTS spec JSONB;
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS born_from JSONB;
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS identity_version INT;
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS fingerprint TEXT;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS name TEXT;
 CREATE TABLE IF NOT EXISTS code_task_runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running');
 ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS spec JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE TABLE IF NOT EXISTS code_task_stop_requests (run_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, actor TEXT NOT NULL,
@@ -66,7 +70,7 @@ CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, project_id TEXT, kind TEXT
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp();
 """
 
-_TRUNCATE = ("identity_security_events", "identity_egress_log", "identity_egress_credentials", "identity_dpop_replay",
+_TRUNCATE = ("identity_agent_merge_plan", "identity_agent_unmerged", "identity_agent_aliases", "identity_agent_last_run", "identity_security_events", "identity_egress_log", "identity_egress_credentials", "identity_dpop_replay",
              "identity_run_credentials", "identity_delegation_grant_permissions", "identity_delegation_grants",
              "identity_agent_ceilings", "identity_agent_passports", "identity_signing_keys", "identity_vault_items",
              "identity_vault_keks", "identity_sessions", "identity_api_credentials", "identity_principals",

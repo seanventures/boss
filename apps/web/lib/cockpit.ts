@@ -12,8 +12,9 @@ import { parseSummary, type BuildSummary } from "./build-detail";
 import { parseAttention, type AttentionItem } from "./agents-live-board";
 import {
   arr, num, obj, opt, parseOrigin, parseStation, roleOf, str, usePolled,
-  type BuildStateKey, type Origin, type Polled, type Station, type StationKey,
+  type BuildStateKey, type Origin, type Polled, type PolledLive, type Station, type StationKey,
 } from "./factory-floor";
+import type { LiveRow } from "./live-stream";
 
 export type CockpitState = {
   state: BuildStateKey; word: string; tip?: string; verb: string;
@@ -368,10 +369,41 @@ const ticketOf = (v: unknown): CockpitTicket | null => {
                         syncStatus: str(t.sync_status), workItemId: str(t.work_item_id) } : null;
 };
 
-// ── The poll ────────────────────────────────────────────────────────────────────────────────
+// ── Live (BOSSAPP-1510), and the fallback poll ──────────────────────────────────────────────
 
+/** While the live stream is DOWN only (lib/factory-floor.ts usePolled `live`). */
 export const COCKPIT_LIVE_MS = 4000;
 export const COCKPIT_IDLE_MS = 30_000;
+
+/** A shell command's first line, ≤ 40 characters (the server's _now_arg). */
+function nowArg(arg: unknown): string | undefined {
+  const a = opt(arg);
+  return a ? a.split("\n")[0].slice(0, 40) : undefined;
+}
+
+/**
+ * A pushed tool call IS the Now line: shown at once, before the cockpit is read again. Anything
+ * else (a result, a completion, an event) needs the server's answer, so it only asks for one.
+ */
+export function applyLiveRow(c: Cockpit, row: LiveRow): Cockpit | null {
+  if (row.source !== "turn" || row.data.direction !== "tool_call") return null;
+  const tool = opt(row.data.tool);
+  const actId = opt(row.data.act_id) ?? c.now?.actId;
+  if (!tool || !actId) return null;
+  return { ...c, now: { actId, roleKey: roleOf(row.data.role_key) ?? c.now?.roleKey ?? null, tool,
+                        arg: nowArg(row.data.arg), at: row.created_at ?? new Date().toISOString() } };
+}
+
+/** What a build's cockpit takes from the live stream: its transcript, and events about it. */
+export function cockpitLive(runId: string): PolledLive<Cockpit> {
+  return {
+    sources: ["event", "turn"],
+    runIds: [runId],
+    match: (row) => row.source === "turn" || row.entity_id === runId
+      || row.data.run_id === runId || row.data.code_task_run_id === runId,
+    apply: applyLiveRow,
+  };
+}
 
 export function cockpitUrl(projectId: string, runId: string, viewer?: string): string {
   return `/v1/code-tasks/${encodeURIComponent(runId)}/cockpit?project_id=${encodeURIComponent(projectId)}`
@@ -380,5 +412,5 @@ export function cockpitUrl(projectId: string, runId: string, viewer?: string): s
 
 export function useCockpit(projectId: string, runId: string | null, viewer?: string): Polled<Cockpit> {
   return usePolled(projectId && runId ? cockpitUrl(projectId, runId, viewer) : null, parseCockpit,
-    (c) => (c && !c.live ? COCKPIT_IDLE_MS : COCKPIT_LIVE_MS));
+    (c) => (c && !c.live ? COCKPIT_IDLE_MS : COCKPIT_LIVE_MS), undefined, runId ? cockpitLive(runId) : null);
 }

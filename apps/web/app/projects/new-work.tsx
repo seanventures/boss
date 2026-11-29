@@ -576,13 +576,16 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
           </>
         ) : null}
         {chat.map((m, i) => {
-          const firstHelm = m.from === "helm" && (i === 0 || chat[i - 1].from !== "helm");
           if (m.from === "sys") return <span key={i} className="px-nw-sys"><Check size={11} weight="bold" aria-hidden /> {m.text}</span>;
           return (
-            <React.Fragment key={i}>
-              {firstHelm ? <div className="px-nw-who"><Face agent={helm ?? { name: "Helm", role_key: "engineering_captain" }} size={16} />{helm?.name ?? "Helm"}</div> : null}
-              <div className="px-nw-msg" data-from={m.from} data-ask={m.ask ? "" : undefined} data-testid={`px-nw-msg-${m.from}`}>{m.text}</div>
-            </React.Fragment>
+            <div key={i} className="px-nw-msg" data-from={m.from} data-chat-turn={m.from === "helm" ? "assistant" : "user"}
+                 data-ask={m.ask ? "" : undefined} data-testid={`px-nw-msg-${m.from}`}>
+              <span data-chat-label>
+                {m.from === "helm" && <Face agent={helm ?? { name: "Helm", role_key: "engineering_captain" }} size={16} />}
+                {m.from === "helm" ? helm?.name ?? "Helm" : "You"}
+              </span>
+              {m.text}
+            </div>
           );
         })}
         {replies.length && !talking ? (

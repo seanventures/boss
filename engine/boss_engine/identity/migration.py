@@ -103,7 +103,7 @@ CAPABILITY_PERMISSIONS: dict[str, frozenset[str]] = {
     "workflow_manage": frozenset({"workflow:read", "workflow:create", "workflow:publish",
                                   "workflow:install", "workflow:delete",
                                   "workflow_schedule:manage"}),
-    "workflow_execute": frozenset({"workflow_run:read", "workflow_run:start",
+    "workflow_execute": frozenset({"workflow_run:read", "workflow_run:start", "run_hook:resume",
                                    "workflow_run:control"}),
 }
 ALL_CAPABILITIES = frozenset(CAPABILITY_PERMISSIONS)
@@ -933,10 +933,27 @@ def _seed_providers(db: Any, org_id: str, report: SeedReport) -> None:
 
 
 def _seed_agents(db: Any, org_id: str, report: SeedReport) -> None:
+    from . import agent_merge
+
     rows = db.execute(_sql(
-        "SELECT DISTINCT ON (agent_id) agent_id, display_name, lifecycle FROM roles WHERE "
-        "agent_id LIKE 'agt\\_%' ORDER BY agent_id")).mappings().all()
+        "SELECT DISTINCT ON (r.agent_id) r.agent_id, r.display_name, r.lifecycle, r.role_key, r.born_by, "
+        "r.born_from->>'kind' AS born_kind, "
+        "EXISTS (SELECT 1 FROM identity_principals p WHERE p.id = r.agent_id) AS has_principal, "
+        "EXISTS (SELECT 1 FROM identity_agent_aliases x WHERE x.agent_id = r.agent_id) AS aliased "
+        "FROM roles r WHERE r.agent_id LIKE 'agt\\_%' ORDER BY r.agent_id")).mappings().all()
+    # One identity per role per org (BOSSAPP-1538): a default seat of a role that already has an
+    # agent principal gets none of its own; the Passport upgrade maps it to that identity.
+    roles_with_identity = set(db.execute(_sql(
+        "SELECT DISTINCT a.role_key FROM identity_agent_passports a JOIN identity_principals p ON p.id = a.agent_id "
+        "WHERE p.org_id = :o AND p.status <> 'revoked'"), {"o": org_id}).scalars().all())
     for r in rows:
+        if r["aliased"]:
+            continue
+        default = agent_merge.is_default_seat(r["born_by"], r["born_kind"])
+        if default and not r["has_principal"] and r["role_key"] in roles_with_identity:
+            continue
+        if default:
+            roles_with_identity.add(r["role_key"])
         status = {"active": "active", "paused": "suspended", "retired": "revoked"}.get(
             r["lifecycle"] or "active", "active")
         report.agents += ensure_principal(db, r["agent_id"], org_id, "agent", status,

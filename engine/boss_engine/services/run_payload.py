@@ -26,7 +26,12 @@ WORKSPACE_KEYS = ("saved_workspace", "pending_diff", "inherited_design")
 RUN_COLUMNS = ("id", "project_id", "task_id", "status", "phase", "title", "spec", "state", "usage",
                "finalize_ctx", "reservation_id", "pull_request_url", "pull_request_number",
                "decision_id", "error", "created_at", "updated_at", "owner_token", "state_version",
-               "fence_epoch", "work_item_id", "execution_policy")
+               "fence_epoch", "work_item_id", "execution_policy", "finalize_files_enc",
+               "finalize_files_meta", "finalize_files_error")
+
+#: Columns a multi-row read never selects: the sealed files (services/build_files.py), and their
+#: summary, which lean_finalize_ctx already folds into `finalize_ctx`.
+NOT_IN_LISTS = ("finalize_files_enc", "finalize_files_meta")
 
 
 #: What a list keeps of a parent's inherited design: the plan a build page shows, not its spec,
@@ -44,8 +49,13 @@ def lean_finalize_ctx(alias: str = "", *, workspace_paths: bool = False) -> str:
     * `inherited_design` keeps only DESIGN_KEPT;
     * with `workspace_paths`, `saved_workspace` stays as `{file_count, files: [{path}]}` for a
       reader of which files the builds wrote (project_scope, app_root._paths_of).
-    A value that is not a JSON object (an old row, NULL) is passed through as it is."""
+    A value that is not a JSON object (an old row, NULL) is passed through as it is.
+
+    A row whose files are SEALED (services/build_files.py, run data encryption) has none of the
+    three keys in finalize_ctx; its `finalize_files_meta` carries the same summary (capped, and
+    without the inherited plan), merged in here so a list row has the same shape either way."""
     x = f"{alias}.finalize_ctx" if alias else "finalize_ctx"
+    m = f"{alias}.finalize_files_meta" if alias else "finalize_files_meta"
     pending = (f"(SELECT COALESCE(jsonb_agg(CASE WHEN jsonb_typeof(f) = 'object' "
                f"THEN jsonb_build_object('path', f->'path', 'bytes', length(COALESCE(f->>'content', ''))) "
                f"ELSE f END), '[]'::jsonb) FROM jsonb_array_elements({x}->'pending_diff') AS f)")
@@ -63,14 +73,17 @@ def lean_finalize_ctx(alias: str = "", *, workspace_paths: bool = False) -> str:
                f"FROM jsonb_array_elements({x}->'saved_workspace'->'files') AS w "
                f"WHERE jsonb_typeof(w) = 'object'))) ELSE '{{}}'::jsonb END" if workspace_paths else "")
             + ")")
-    return f"(CASE WHEN jsonb_typeof({x}) = 'object' THEN {lean} ELSE {x} END) AS finalize_ctx"
+    drop = "" if workspace_paths else " - 'saved_workspace'"
+    sealed = (f" || CASE WHEN jsonb_typeof({m}) = 'object' AND ({m}->>'sealed')::boolean "
+              f"THEN {m} - 'sealed'{drop} ELSE '{{}}'::jsonb END")
+    return f"(CASE WHEN jsonb_typeof({x}) = 'object' THEN {lean}{sealed} ELSE {x} END) AS finalize_ctx"
 
 
 def run_columns(alias: str = "") -> str:
     """`SELECT *` of code_task_runs with `lean_finalize_ctx` in place of the whole column."""
     prefix = f"{alias}." if alias else ""
     return ", ".join(lean_finalize_ctx(alias) if name == "finalize_ctx" else prefix + name
-                     for name in RUN_COLUMNS)
+                     for name in RUN_COLUMNS if name not in NOT_IN_LISTS)
 
 
-__all__ = ["DESIGN_KEPT", "RUN_COLUMNS", "WORKSPACE_KEYS", "lean_finalize_ctx", "run_columns"]
+__all__ = ["DESIGN_KEPT", "NOT_IN_LISTS", "RUN_COLUMNS", "WORKSPACE_KEYS", "lean_finalize_ctx", "run_columns"]

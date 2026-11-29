@@ -2912,16 +2912,18 @@ CREATE TABLE IF NOT EXISTS agent_threads (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   -- 'agent': a domain agent's turns on a record (AgentService.decide, BOSSAPP-759) — the
   -- on-call agent on an incident, the inbox on a decision. Never on the chat rail.
-  CHECK (surface IN ('chat', 'github', 'agent')),
+  CHECK (surface IN ('chat', 'github', 'agent', 'connected_read')),
   CHECK (status IN ('active', 'closed'))
 );
 DO $$ BEGIN
   ALTER TABLE agent_threads DROP CONSTRAINT IF EXISTS agent_threads_surface_check;
   ALTER TABLE agent_threads ADD CONSTRAINT agent_threads_surface_check
-    CHECK (surface IN ('chat', 'github', 'agent'));
+    CHECK (surface IN ('chat', 'github', 'agent', 'connected_read'));
 END $$;
 CREATE INDEX IF NOT EXISTS idx_agent_threads_project_actor
   ON agent_threads(project_id, actor, updated_at DESC);
+UPDATE agent_threads SET external_ref = NULL, surface = 'connected_read'
+ WHERE surface = 'chat' AND external_ref = 'connected-read:' || agent_role;
 -- A SHARED TASK THREAD IS SHARED PER AGENT. Two agents discussing one task each keep their
 -- own thread on it; without agent_role here the second to speak would adopt the first's.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_threads_surface_external
@@ -3159,6 +3161,16 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
   -- probe so an operator fixing a server can still see what it offered.
   tools JSONB NOT NULL DEFAULT '[]'::jsonb
 );
+CREATE TABLE IF NOT EXISTS mcp_inventory_entries (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,
+  name TEXT NOT NULL,
+  state TEXT NOT NULL,
+  server_id TEXT REFERENCES mcp_servers(id) ON DELETE SET NULL,
+  binding TEXT,
+  PRIMARY KEY (project_id, source, name)
+);
+ALTER TABLE mcp_inventory_entries ADD COLUMN IF NOT EXISTS properties JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_mcp_servers_project ON mcp_servers(project_id, enabled);
 -- ONE NAME, ONE SERVER. The agent loop namespaces tools by the server's NAME, so a second
 -- server with the same name silently replaced the first's tools; a double-pressed Register was
@@ -9426,6 +9438,66 @@ ALTER TABLE identity_run_credentials ADD COLUMN IF NOT EXISTS task JSONB;
 ALTER TABLE identity_run_credentials ADD COLUMN IF NOT EXISTS scope TEXT[];
 ALTER TABLE identity_run_credentials ADD COLUMN IF NOT EXISTS claims JSONB;
 
+-- BOSSAPP-1538: an agent's last run, kept as credentials are issued (tokens._store_credential, for
+-- the subject and every agent in the chain), so Identity › Agents never scans the credential
+-- ledger per agent. Backfilled once from the ledger: the guard is "this table is still empty".
+CREATE TABLE IF NOT EXISTS identity_agent_last_run (
+  agent_id    TEXT PRIMARY KEY,
+  last_run_at TIMESTAMPTZ NOT NULL
+);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM identity_agent_last_run) THEN
+    INSERT INTO identity_agent_last_run (agent_id, last_run_at)
+    SELECT a, max(issued_at) FROM (
+      SELECT subject_principal_id AS a, issued_at FROM identity_run_credentials
+      UNION ALL
+      SELECT split_part(h, '#', 1), r.issued_at FROM identity_run_credentials r,
+        jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.chain) = 'array' THEN r.chain ELSE '[]'::jsonb END) h
+    ) x WHERE a LIKE 'agt\_%' GROUP BY a
+    ON CONFLICT (agent_id) DO NOTHING;
+  END IF;
+END $$;
+
+-- ONE AGENT IDENTITY PER ROLE PER ORG (BOSSAPP-1538, docs/design/AGENT_IDENTITY_PER_ROLE.md).
+-- Every project copies the default role agents; each copy is a `roles` row (a seat, with its own
+-- roles.agent_id) but NOT its own identity. A seat listed here acts as `canonical_agent_id`
+-- (runs.agent_for_role resolves through it); a seat not listed is its own identity. The merged
+-- principal stays (revoked, 'merged into ...') so its audit and lineage keep reading by name.
+-- `differences`: what the merge narrowed on the canonical Passport (never widened), for the console.
+CREATE TABLE IF NOT EXISTS identity_agent_aliases (
+  agent_id           TEXT PRIMARY KEY,
+  canonical_agent_id TEXT NOT NULL REFERENCES identity_principals(id),
+  org_id             TEXT NOT NULL,
+  role_key           TEXT NOT NULL,
+  merged_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  reason             TEXT NOT NULL,
+  differences        JSONB NOT NULL DEFAULT '{}'::jsonb,
+  CHECK (agent_id <> canonical_agent_id)
+);
+CREATE INDEX IF NOT EXISTS identity_agent_aliases_canonical ON identity_agent_aliases (canonical_agent_id);
+-- What the seat's own Passport was when it merged (ceiling, rules, the grants rewritten to the
+-- identity), so an Owner's unmerge puts it back exactly (agent_merge.unmerge).
+ALTER TABLE identity_agent_aliases ADD COLUMN IF NOT EXISTS snapshot JSONB NOT NULL DEFAULT '{}'::jsonb;
+-- The merge is PROPOSED, never automatic: boot and the maintenance tick store the plan per role
+-- (ready | deferred | excluded, with the canonical, the copies, the resulting ceiling and every
+-- difference); an Owner confirms it on Identity › Agents (agent_merge.apply, audited).
+CREATE TABLE IF NOT EXISTS identity_agent_merge_plan (
+  org_id       TEXT NOT NULL,
+  role_key     TEXT NOT NULL,
+  status       TEXT NOT NULL CHECK (status IN ('ready','deferred','excluded')),
+  reason       TEXT,
+  plan         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  computed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, role_key)
+);
+-- Seats an Owner split back out (unmerge): never proposed for a merge again.
+CREATE TABLE IF NOT EXISTS identity_agent_unmerged (
+  agent_id     TEXT PRIMARY KEY,
+  org_id       TEXT NOT NULL,
+  unmerged_by  TEXT NOT NULL,
+  unmerged_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- SAML (amendment S1-5): the IdP's SSO endpoint (until now carried in client_id) and the
 -- AuthnContextClassRef set that counts as MFA under "trust IdP MFA" (NULL: BOSS's default list).
 ALTER TABLE identity_providers ADD COLUMN IF NOT EXISTS saml_sso_url TEXT;
@@ -12255,20 +12327,28 @@ CREATE TABLE IF NOT EXISTS run_events_default PARTITION OF run_events DEFAULT;
 
 -- This month and the next N, made at every boot. A month whose rows already sit in the default
 -- partition cannot be split out of it: it stays there, said in a notice, never a failed boot.
+-- SECURITY DEFINER (BOSSAPP-1535): the hourly ledger retention calls it as the app role, which
+-- may not create tables; it makes only run_events_YYYY_MM months, a bounded number ahead.
 CREATE OR REPLACE FUNCTION run_events_ensure_partitions(months_ahead INT) RETURNS INT
-LANGUAGE plpgsql AS $parts$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $parts$
 DECLARE
   first_day DATE;
   part TEXT;
   made INT := 0;
+  ns TEXT := (SELECT n.nspname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n
+                ON n.oid = c.relnamespace WHERE c.oid = to_regclass('run_events'));
 BEGIN
-  FOR i IN 0..GREATEST(months_ahead, 0) LOOP
+  IF ns IS NULL THEN
+    RETURN 0;
+  END IF;
+  FOR i IN 0..LEAST(GREATEST(months_ahead, 0), 24) LOOP
     first_day := (date_trunc('month', now()) + make_interval(months => i))::date;
     part := 'run_events_' || to_char(first_day, 'YYYY_MM');
-    IF to_regclass(part) IS NULL THEN
+    -- Beside run_events, schema-qualified: the pinned search_path starts with pg_catalog.
+    IF to_regclass(format('%I.%I', ns, part)) IS NULL THEN
       BEGIN
-        EXECUTE format('CREATE TABLE %I PARTITION OF run_events FOR VALUES FROM (%L) TO (%L)',
-                       part, first_day, (first_day + interval '1 month')::date);
+        EXECUTE format('CREATE TABLE %I.%I PARTITION OF %I.run_events FOR VALUES FROM (%L) TO (%L)',
+                       ns, part, ns, first_day, (first_day + interval '1 month')::date);
         made := made + 1;
       EXCEPTION WHEN others THEN
         RAISE NOTICE 'run_events partition % not made: %', part, SQLERRM;
@@ -13611,6 +13691,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_connection_credentials_subject
   ON connection_credentials (project_id, (COALESCE(server_id, connection_id)), subject_kind, subject_id);
 CREATE INDEX IF NOT EXISTS idx_connection_credentials_server
   ON connection_credentials (server_id, status);
+ALTER TABLE connection_credentials ADD COLUMN IF NOT EXISTS renewal_after TIMESTAMPTZ;
 -- 848 (services/tool_access_requests.py): tools an agent asked for and a person granted (a
 -- decision with recommendation.action 'grant_tool_access'). One row per tool per agent, pinned to
 -- the schema hash the person saw; a schema that changed since DROPS the grant (status 'dropped'),
@@ -17603,7 +17684,7 @@ CREATE TABLE IF NOT EXISTS run_data_keys (
   id            TEXT PRIMARY KEY,                -- rdk_
   project_id    TEXT NOT NULL,                   -- project delete removes these: crypto-shredding
   scope_kind    TEXT NOT NULL
-    CHECK (scope_kind IN ('workflow_run', 'code_task_run', 'agent_run', 'conversation')),
+    CHECK (scope_kind IN ('workflow_run', 'code_task_run', 'agent_run', 'conversation', 'install')),
   scope_id      TEXT NOT NULL,
   master_key_id TEXT NOT NULL REFERENCES run_data_master_keys(master_key_id),
   wrapped       BYTEA NOT NULL,                  -- the data key, wrapped (AAD = rdk|kind|id|project)
@@ -17627,8 +17708,11 @@ CREATE OR REPLACE FUNCTION boss_workflow_wake_step() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status THEN
+    -- `step`/`status`/`attempt` (BOSSAPP-1510): the same note is the live stream's step state
+    -- (services/event_stream.PgListener listens here too); the advancer reads only `run`.
     PERFORM pg_notify('boss_workflow_wake', json_build_object(
-      'run', NEW.workflow_run_id, 'project_id', NEW.project_id)::text);
+      'run', NEW.workflow_run_id, 'project_id', NEW.project_id,
+      'step', NEW.id, 'status', NEW.status, 'attempt', NEW.attempt)::text);
   END IF;
   RETURN NULL;
 END $$;
@@ -18254,3 +18338,451 @@ CREATE INDEX IF NOT EXISTS idx_worker_ephemeral_credentials_expires
   ON worker_ephemeral_credentials(expires_at) WHERE revoked_at IS NULL;
 
 
+-- ── BOSSAPP-1510: LIVE TRANSCRIPT, STEP STATE AND STEP OUTPUT ON THE EVENT STREAM ───────────────
+-- The console and the CLI polled the transcript (agent_turns), step state and meeting progress
+-- every 3-15 s because only `events` rows were announced. These announce on the SAME channel as
+-- events (`boss_events`), with a `source` the stream reads its row by, and each carries the run
+-- it belongs to so a stream asked for one run never reads another's rows. Same shape as
+-- boss_events_notify: identity only (8000-byte cap), delivered at COMMIT, so a rolled-back row is
+-- never announced; the stream reads the row, authorizes it for each viewer and redacts it as the
+-- polling read does (services/event_stream.py) before writing a byte. A stream that did not ask
+-- for these sources never sees them (Interest.sources), so nothing that listens for events pays
+-- for a transcript.
+CREATE OR REPLACE FUNCTION boss_turn_notify() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  run TEXT := NEW.code_task_run_id;
+BEGIN
+  IF NEW.project_id IS NULL THEN RETURN NULL; END IF;
+  -- A turn filed only under its act (an inline build, a workflow step's agent, a panel seat)
+  -- belongs to the act's run.
+  IF run IS NULL AND NEW.act_id IS NOT NULL THEN
+    SELECT COALESCE(code_task_run_id, workflow_run_id, meeting_run_id) INTO run
+      FROM agent_acts WHERE act_id = NEW.act_id;
+  END IF;
+  PERFORM pg_notify('boss_events', json_build_object(
+    'source', 'turn', 'id', NEW.id, 'project_id', NEW.project_id,
+    'event_type', 'agent_turn.' || NEW.direction, 'run_id', run)::text);
+  RETURN NULL;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'agent_turns_notify_boss_events'
+                 AND tgrelid = 'agent_turns'::regclass) THEN
+    CREATE TRIGGER agent_turns_notify_boss_events AFTER INSERT ON agent_turns
+      FOR EACH ROW EXECUTE FUNCTION boss_turn_notify();
+  END IF;
+END $$;
+
+-- A step's state rides `boss_workflow_wake` (boss_workflow_wake_step above, BOSSAPP-1508): the
+-- stream's listener turns each step note into a `step` row, so a step change is announced once.
+
+-- A panel's progress (a round saved, the meeting finished), announced when its phase or status
+-- changes: the meeting room shows a seat's turn as it lands.
+CREATE OR REPLACE FUNCTION boss_meeting_state_notify() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF OLD.phase IS NOT DISTINCT FROM NEW.phase AND OLD.status IS NOT DISTINCT FROM NEW.status
+       AND OLD.state IS NOT DISTINCT FROM NEW.state THEN
+      RETURN NULL;
+    END IF;
+  END IF;
+  PERFORM pg_notify('boss_events', json_build_object(
+    'source', 'meeting',
+    'id', 'mtg:' || NEW.id || ':' || NEW.phase || ':' || NEW.status || ':'
+          || (extract(epoch FROM NEW.updated_at) * 1000)::bigint,
+    'row_id', NEW.id, 'project_id', NEW.project_id, 'event_type', 'meeting.state',
+    'run_id', NEW.id)::text);
+  RETURN NULL;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'meeting_runs_notify_boss_events'
+                 AND tgrelid = 'meeting_runs'::regclass) THEN
+    CREATE TRIGGER meeting_runs_notify_boss_events AFTER INSERT OR UPDATE ON meeting_runs
+      FOR EACH ROW EXECUTE FUNCTION boss_meeting_state_notify();
+  END IF;
+END $$;
+
+-- A STEP'S OWN OUTPUT STREAM (getWritable-style; services/step_output.py). A workflow step or
+-- an agent writes chunks while it works; an authorized viewer reads them live over the event
+-- stream and resumes with Last-Event-ID (the id is the row's sequence). Redacted and clipped on
+-- the way in, capped per step from these rows (step_output.MAX_CHUNKS / MAX_BYTES; a capped or
+-- ended stream takes nothing more), written only while the step runs, kept 14 days
+-- (telemetry_retention `step_output_chunks`).
+CREATE TABLE IF NOT EXISTS step_output_chunks (
+  id TEXT PRIMARY KEY,
+  -- The stream's order and its Last-Event-ID (event_stream.Cursor.output).
+  seq BIGSERIAL NOT NULL UNIQUE,
+  project_id TEXT NOT NULL,
+  run_kind TEXT NOT NULL DEFAULT 'workflow_run' CHECK (run_kind IN ('workflow_run', 'code_task')),
+  run_id TEXT NOT NULL,
+  step_id TEXT NOT NULL,
+  stream TEXT NOT NULL DEFAULT 'default'
+    CHECK (stream IN ('default', 'stdout', 'stderr', 'progress')),
+  kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'json', 'end', 'truncated')),
+  chunk TEXT NOT NULL DEFAULT '',
+  bytes INTEGER NOT NULL DEFAULT 0,
+  -- Who wrote it: the step's attempt (`step:<step_run_id>#<attempt>`) and the principal.
+  writer TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_step_output_chunks_run ON step_output_chunks (run_id, step_id, seq);
+CREATE INDEX IF NOT EXISTS idx_step_output_chunks_created ON step_output_chunks (created_at);
+CREATE OR REPLACE FUNCTION boss_step_output_notify() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_notify('boss_events', json_build_object(
+    'source', 'output', 'id', NEW.seq::text, 'project_id', NEW.project_id,
+    'event_type', 'workflow.step_output', 'run_id', NEW.run_id)::text);
+  RETURN NULL;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'step_output_chunks_notify_boss_events'
+                 AND tgrelid = 'step_output_chunks'::regclass) THEN
+    CREATE TRIGGER step_output_chunks_notify_boss_events AFTER INSERT ON step_output_chunks
+      FOR EACH ROW EXECUTE FUNCTION boss_step_output_notify();
+  END IF;
+END $$;
+-- ── BOSSAPP-1518: an in-flight run stays on the BOSS code it started on ────────────────────────
+-- `code_version` on a run: the release ({boss, commit}) and the version of every handler its
+-- definition names, recorded at start ('{}' = a run from before this record; pinned on its first
+-- claim). On a step: the handler and version it was claimed with, and the versions of what
+-- pinning does not cover (kernel, prompts, model routing, unversioned capability code). A step
+-- whose handler changed incompatibly is never claimed: the run is paused with `code_hold`, the
+-- card (services/run_code_pins.py). GET /v1/workflow-code/receipt lists them.
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS code_version JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS code_hold JSONB;
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS handler TEXT;
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS handler_version INTEGER;
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS code_version JSONB;
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_code_hold
+  ON workflow_runs (project_id) WHERE code_hold IS NOT NULL;
+-- ── BOSSAPP-1516: hooks and webhooks resume a waiting run (docs/design/ONE_RUN_ENGINE.md §3.4) ──
+-- A HOOK IS A NAMED WAIT that one authenticated caller resumes with a payload
+-- (services/run_hooks.py). The token only FINDS the hook — only its hash is stored, unique while
+-- the hook is open — and never authorises: `caller_policy` names who may resume it (person,
+-- service_account, hmac, github, slack, internal). An hmac hook's signing secret lives in the
+-- secret backend (`secret_ref_id`), never in a column, an event or a log. `on_expiry` is what
+-- happens when nobody answers by `expires_at` (block, escalate, default); `retain_until` is when a
+-- received or expired hook's payload and deliveries are dropped. `purpose` says what a delivery
+-- releases: a `hook` step's payload, or a "Run another workflow" step's child run (internal).
+CREATE TABLE IF NOT EXISTS run_hooks (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+  step_run_id TEXT REFERENCES workflow_step_runs(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL,
+  purpose TEXT NOT NULL DEFAULT 'hook' CHECK (purpose IN ('hook', 'subworkflow')),
+  schema JSONB NOT NULL DEFAULT '{}'::jsonb,
+  caller_policy JSONB NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open'
+    CHECK (status IN ('open', 'received', 'expired', 'disposed')),
+  secret_ref_id TEXT,
+  on_expiry TEXT NOT NULL DEFAULT 'block' CHECK (on_expiry IN ('block', 'escalate', 'default')),
+  default_payload JSONB,
+  payload JSONB,
+  received_by TEXT,
+  received_via TEXT,
+  delivery_id TEXT,
+  received_at TIMESTAMPTZ,
+  escalated_at TIMESTAMPTZ,
+  refused_count INTEGER NOT NULL DEFAULT 0,
+  last_refused_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ,
+  retain_until TIMESTAMPTZ,
+  created_by TEXT NOT NULL DEFAULT 'system',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- ONE OPEN HOOK PER TOKEN PER PROJECT: a project can never squat (or learn of) a token another
+-- project's run waits on. The public door tries every open signed hook with the token, and
+-- only the one whose own secret signed the request answers.
+DROP INDEX IF EXISTS uq_run_hooks_open_token;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_run_hooks_open_project_token
+  ON run_hooks(project_id, token_hash) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS idx_run_hooks_token ON run_hooks(token_hash, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_run_hooks_run ON run_hooks(run_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_run_hooks_step ON run_hooks(step_run_id);
+CREATE INDEX IF NOT EXISTS idx_run_hooks_due
+  ON run_hooks(project_id, expires_at) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS idx_run_hooks_retained
+  ON run_hooks(retain_until) WHERE status IN ('received', 'expired');
+-- THE RECEIPT: one delivery per (hook, delivery id), whoever retries it. A retried delivery finds
+-- its row and is answered "duplicate"; it never resumes the run twice. Dropped with the hook's
+-- retention. The body is never stored here, only its size.
+CREATE TABLE IF NOT EXISTS run_hook_deliveries (
+  hook_id TEXT NOT NULL REFERENCES run_hooks(id) ON DELETE CASCADE,
+  delivery_id TEXT NOT NULL,
+  received_by TEXT,
+  body_bytes INTEGER,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (hook_id, delivery_id)
+);
+-- ONE SIGNED DELIVERY PER SECRET (BOSSAPP-1516 review): a delivery signed by a secret is taken
+-- once, by whichever hook it was for, so it cannot be replayed into another hook the same
+-- secret signs for (a named project secret, a fixed token answered by a later hook). Kept only
+-- for twice the timestamp window; past it the timestamp refuses a replay (run_hooks.sweep).
+CREATE TABLE IF NOT EXISTS run_hook_signed_deliveries (
+  secret_ref_id TEXT NOT NULL,
+  delivery_key TEXT NOT NULL,
+  hook_id TEXT NOT NULL REFERENCES run_hooks(id) ON DELETE CASCADE,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (secret_ref_id, delivery_key)
+);
+CREATE INDEX IF NOT EXISTS idx_run_hook_signed_deliveries_age
+  ON run_hook_signed_deliveries(received_at);
+-- =================================================================================================
+-- THE APP ROLE'S NARROW DOORS (BOSSAPP-1535, threat model R26). The api and worker connect as
+-- `boss_app` (engine/boss_engine/db_roles.py): DML only, no CREATE anywhere, owner of none of
+-- these tables. The few things the running app still needs the owner for go through these
+-- SECURITY DEFINER functions, each of which does one bounded thing and checks its arguments:
+--   * a month partition of `events` / `run_events`, a day partition of `identity_egress_log`, and
+--     each one's DEFAULT partition (at most 25 months / 15 days ahead);
+--   * dropping a dated partition of those three, only once its upper bound is older than the
+--     table's floor (30 days for events and run_events, 7 for the egress log) and the caller's;
+--   * ANALYZE of one table (the planner needs fresh statistics after a bulk load);
+--   * creating or dropping a project's Apache AGE graph (`kg_` + 24 hex), which is then OWNED by
+--     the calling login role: a derived projection, rebuilt from kg_nodes/kg_edges at will.
+-- They run as the owner with a PINNED search_path, pg_temp explicitly LAST (`pg_catalog, public,
+-- pg_temp`; a test run's private schema in place of public, set by the block at the end), and name
+-- every catalog relation pg_catalog.*: the app role may create temporary tables, and a search_path
+-- without pg_temp searches it FIRST, so a temporary pg_inherits could otherwise answer for the
+-- catalog (BOSSAPP-1535 review). Every table they act on is also checked to be a permanent one.
+-- test_every_security_definer_function_pins_its_search_path holds every such function to this.
+-- The windows
+-- and floors bind a caller that is not the table's owner: the owner (or a superuser, a test's
+-- session) could drop the table outright, so it is not held to them. EXECUTE is the app role's
+-- (db_roles.provision); PUBLIC's is revoked.
+-- =================================================================================================
+CREATE OR REPLACE FUNCTION boss_log_table(p_table TEXT) RETURNS REGCLASS
+LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $fn$
+  SELECT c.oid::regclass FROM pg_catalog.pg_class c
+   WHERE c.oid = to_regclass(quote_ident(p_table)) AND c.relpersistence = 'p'
+$fn$;
+
+-- The schema a log table lives in: a partition is created beside its parent, never in the first
+-- schema of the pinned search_path (which is pg_catalog).
+CREATE OR REPLACE FUNCTION boss_schema_of(p_table REGCLASS) RETURNS TEXT
+LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $fn$
+  SELECT n.nspname::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   WHERE c.oid = p_table
+$fn$;
+
+CREATE OR REPLACE FUNCTION boss_caller_owns(p_table REGCLASS) RETURNS BOOLEAN
+LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $fn$
+  SELECT COALESCE(pg_has_role(session_user, (SELECT relowner FROM pg_catalog.pg_class WHERE oid = p_table),
+                              'MEMBER'), false)
+$fn$;
+
+CREATE OR REPLACE FUNCTION boss_month_partition(p_parent TEXT, p_first DATE) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $fn$
+DECLARE
+  v_parent REGCLASS := boss_log_table(p_parent);
+  v_lo TIMESTAMPTZ := p_first::timestamp AT TIME ZONE 'UTC';
+  v_part TEXT := p_parent || '_' || to_char(p_first, 'YYYY_MM');
+BEGIN
+  IF p_parent NOT IN ('events', 'run_events') THEN
+    RAISE EXCEPTION 'boss_month_partition: % has no month partitions', p_parent USING ERRCODE = '42501';
+  END IF;
+  IF p_first IS NULL OR p_first <> date_trunc('month', p_first)::date
+     OR (NOT boss_caller_owns(v_parent) AND v_lo > now() + interval '25 months') THEN
+    RAISE EXCEPTION 'boss_month_partition: % is not the first day of a month, at most 25 months ahead',
+      p_first USING ERRCODE = '22023';
+  END IF;
+  IF v_parent IS NULL OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_partitioned_table WHERE partrelid = v_parent)
+     OR to_regclass(format('%I.%I', boss_schema_of(v_parent), v_part)) IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+  EXECUTE format('CREATE TABLE %I.%I PARTITION OF %s FOR VALUES FROM (%L) TO (%L)', boss_schema_of(v_parent), v_part, v_parent,
+                 v_lo, (p_first + interval '1 month')::timestamp AT TIME ZONE 'UTC');
+  RETURN v_part;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_day_partition(p_parent TEXT, p_day DATE) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $fn$
+DECLARE
+  v_parent REGCLASS := boss_log_table(p_parent);
+  v_lo TIMESTAMPTZ := p_day::timestamp AT TIME ZONE 'UTC';
+  v_part TEXT := p_parent || '_' || to_char(p_day, 'YYYYMMDD');
+BEGIN
+  IF p_parent <> 'identity_egress_log' THEN
+    RAISE EXCEPTION 'boss_day_partition: % has no day partitions', p_parent USING ERRCODE = '42501';
+  END IF;
+  IF p_day IS NULL OR (NOT boss_caller_owns(v_parent) AND v_lo > now() + interval '15 days') THEN
+    RAISE EXCEPTION 'boss_day_partition: % is not a day at most 15 days ahead', p_day USING ERRCODE = '22023';
+  END IF;
+  IF v_parent IS NULL OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_partitioned_table WHERE partrelid = v_parent)
+     OR to_regclass(format('%I.%I', boss_schema_of(v_parent), v_part)) IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+  EXECUTE format('CREATE TABLE %I.%I PARTITION OF %s FOR VALUES FROM (%L) TO (%L)', boss_schema_of(v_parent), v_part, v_parent,
+                 v_lo, (p_day + 1)::timestamp AT TIME ZONE 'UTC');
+  RETURN v_part;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_default_partition(p_parent TEXT) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $fn$
+DECLARE
+  v_parent REGCLASS := boss_log_table(p_parent);
+  v_part TEXT := p_parent || '_default';
+BEGIN
+  IF p_parent NOT IN ('events', 'run_events', 'identity_egress_log') THEN
+    RAISE EXCEPTION 'boss_default_partition: % is not a partitioned log', p_parent USING ERRCODE = '42501';
+  END IF;
+  IF v_parent IS NULL OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_partitioned_table WHERE partrelid = v_parent)
+     OR to_regclass(format('%I.%I', boss_schema_of(v_parent), v_part)) IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+  EXECUTE format('CREATE TABLE %I.%I PARTITION OF %s DEFAULT', boss_schema_of(v_parent), v_part, v_parent);
+  RETURN v_part;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_drop_expired_partition(p_parent TEXT, p_child TEXT, p_keep_days INT)
+RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $fn$
+DECLARE
+  v_floor INT := CASE p_parent WHEN 'events' THEN 30 WHEN 'run_events' THEN 30
+                               WHEN 'identity_egress_log' THEN 7 END;
+  v_parent REGCLASS := boss_log_table(p_parent);
+  v_child REGCLASS := boss_log_table(p_child);
+  v_bound TEXT;
+  v_hi TIMESTAMPTZ;
+BEGIN
+  IF v_floor IS NULL THEN
+    RAISE EXCEPTION 'boss_drop_expired_partition: % is not a partitioned log', p_parent USING ERRCODE = '42501';
+  END IF;
+  IF v_parent IS NULL OR v_child IS NULL
+     OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits WHERE inhrelid = v_child AND inhparent = v_parent) THEN
+    RETURN false;
+  END IF;
+  SELECT pg_get_expr(relpartbound, oid) INTO v_bound FROM pg_catalog.pg_class WHERE oid = v_child;
+  v_hi := (regexp_match(v_bound, $re$TO \('([^']+)'\)$re$))[1]::timestamptz;
+  IF v_hi IS NULL THEN
+    RAISE EXCEPTION 'boss_drop_expired_partition: % is not a dated partition (%)', p_child, v_bound
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT boss_caller_owns(v_parent)
+     AND v_hi > now() - make_interval(days => GREATEST(v_floor, COALESCE(p_keep_days, v_floor))) THEN
+    RAISE EXCEPTION 'boss_drop_expired_partition: % holds rows younger than % days', p_child,
+      GREATEST(v_floor, COALESCE(p_keep_days, v_floor)) USING ERRCODE = '42501';
+  END IF;
+  EXECUTE format('DROP TABLE %s', v_child);
+  RETURN true;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_analyze(p_table TEXT) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $fn$
+DECLARE
+  v REGCLASS := to_regclass(p_table);
+BEGIN
+  IF v IS NULL OR (SELECT relkind FROM pg_catalog.pg_class WHERE oid = v) NOT IN ('r', 'p', 'm')
+     OR (SELECT relpersistence FROM pg_catalog.pg_class WHERE oid = v) <> 'p' THEN
+    RETURN;
+  END IF;
+  EXECUTE format('ANALYZE %s', v);
+END $fn$;
+
+-- The graph's schema and every relation in it to p_role. Called by boss_kg_create_graph (for the
+-- login role that asked) and by the migration (graphs an older install made as the owner).
+CREATE OR REPLACE FUNCTION boss_kg_graph_give(p_graph TEXT, p_role TEXT) RETURNS VOID
+LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+DECLARE
+  r RECORD;
+BEGIN
+  IF p_graph !~ '^kg_[0-9a-f]{24}$' THEN
+    RAISE EXCEPTION 'boss_kg_graph_give: % is not a project graph', p_graph USING ERRCODE = '42501';
+  END IF;
+  IF to_regnamespace(p_graph) IS NULL THEN
+    RETURN;
+  END IF;
+  EXECUTE format('ALTER SCHEMA %I OWNER TO %I', p_graph, p_role);
+  FOR r IN SELECT c.relname, c.relkind FROM pg_catalog.pg_class c
+            WHERE c.relnamespace = to_regnamespace(p_graph) AND c.relkind IN ('r', 'p', 'S') LOOP
+    BEGIN
+      EXECUTE format('ALTER %s %I.%I OWNER TO %I', CASE r.relkind WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END,
+                     p_graph, r.relname, p_role);
+    EXCEPTION WHEN feature_not_supported OR object_not_in_prerequisite_state THEN
+      NULL;  -- a sequence owned by a table moves with that table
+    END;
+  END LOOP;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_kg_create_graph(p_graph TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, ag_catalog, public, pg_temp AS $fn$
+BEGIN
+  IF p_graph !~ '^kg_[0-9a-f]{24}$' THEN
+    RAISE EXCEPTION 'boss_kg_create_graph: % is not a project graph', p_graph USING ERRCODE = '42501';
+  END IF;
+  IF EXISTS (SELECT 1 FROM ag_catalog.ag_graph WHERE name::text = p_graph) THEN
+    RETURN false;
+  END IF;
+  PERFORM ag_catalog.create_graph(p_graph::name);
+  PERFORM boss_kg_graph_give(p_graph, session_user);
+  RETURN true;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_kg_drop_graph(p_graph TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, ag_catalog, public, pg_temp AS $fn$
+BEGIN
+  IF p_graph !~ '^kg_[0-9a-f]{24}$' THEN
+    RAISE EXCEPTION 'boss_kg_drop_graph: % is not a project graph', p_graph USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_graph WHERE name::text = p_graph) THEN
+    RETURN false;
+  END IF;
+  PERFORM ag_catalog.drop_graph(p_graph::name, true);
+  RETURN true;
+END $fn$;
+
+DO $$ DECLARE f TEXT; BEGIN
+  FOREACH f IN ARRAY ARRAY['boss_month_partition(text,date)', 'boss_day_partition(text,date)',
+      'boss_default_partition(text)', 'boss_drop_expired_partition(text,text,integer)',
+      'boss_analyze(text)', 'boss_kg_graph_give(text,text)', 'boss_kg_create_graph(text)',
+      'boss_kg_drop_graph(text)', 'run_events_ensure_partitions(integer)'] LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
+  END LOOP;
+END $$;
+-- A test run's private schema (search_path = <schema>): the doors act on its tables, still with
+-- pg_catalog first and pg_temp last. On an install current_schema() is public and nothing changes.
+DO $$ DECLARE f TEXT; s TEXT := current_schema(); BEGIN
+  IF s IS NULL OR s = 'public' THEN
+    RETURN;
+  END IF;
+  FOREACH f IN ARRAY ARRAY['boss_log_table(text)', 'boss_caller_owns(regclass)', 'boss_schema_of(regclass)',
+      'boss_month_partition(text,date)', 'boss_day_partition(text,date)',
+      'boss_default_partition(text)', 'boss_drop_expired_partition(text,text,integer)',
+      'boss_analyze(text)', 'boss_kg_graph_give(text,text)', 'run_events_ensure_partitions(integer)'] LOOP
+    EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, %I, pg_temp', f, s);
+  END LOOP;
+  FOREACH f IN ARRAY ARRAY['boss_kg_create_graph(text)', 'boss_kg_drop_graph(text)'] LOOP
+    EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, ag_catalog, %I, pg_temp', f, s);
+  END LOOP;
+END $$;
+-- A BUILD'S FILES, SEALED (BOSSAPP-1522 part 2, services/build_files.py). With run data
+-- encryption on, finalize_ctx's saved_workspace / pending_diff / inherited_design live here:
+-- AES-256-GCM under the run's data key (run_data_keys), zlib first; the meta is the capped
+-- summary a list shows (paths and sizes, has_plan), never content. Multi-row reads never select
+-- the sealed column (run_payload.run_columns / lean_finalize_ctx).
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_enc BYTEA;
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_meta JSONB;
+-- Why the background migration could not seal a build's files (build_files.migrate_batch): the row
+-- is skipped until retried, and the system doctor shows it. A reason code, never content.
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_error TEXT;
+-- A per-install key (scope 'install', run_data_keys.install_key): widened in place on an install
+-- whose table predates it.
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'run_data_keys_scope_kind_check'
+             AND pg_get_constraintdef(oid) NOT LIKE '%install%') THEN
+    ALTER TABLE run_data_keys DROP CONSTRAINT run_data_keys_scope_kind_check;
+    ALTER TABLE run_data_keys ADD CONSTRAINT run_data_keys_scope_kind_check
+      CHECK (scope_kind IN ('workflow_run', 'code_task_run', 'agent_run', 'conversation', 'install'));
+  END IF;
+END $$;
+
+-- TRACE PAYLOADS, SEALED (BOSSAPP-1522 part 2, services/trace_payloads.py). With run data
+-- encryption on, a hot payload's body is here (AES-256-GCM under its run's data key) and `body`
+-- is NULL; a cold one is the same ciphertext in the payload store. `sha256` then holds
+-- 'hmac-sha256:<hex>', keyed by the install's trace-digest key, not a plaintext digest.
+ALTER TABLE trace_payloads ADD COLUMN IF NOT EXISTS body_enc BYTEA;
+-- Why a trace payload is not sealed: the migration could not seal it (skipped until retried), or
+-- it was written while the run data key was unavailable (content not stored). A code, never content.
+ALTER TABLE trace_payloads ADD COLUMN IF NOT EXISTS seal_error TEXT;

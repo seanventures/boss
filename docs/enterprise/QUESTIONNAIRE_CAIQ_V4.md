@@ -60,7 +60,7 @@ CSA STAR registration or penetration-test letter exists for BOSS or for the vend
 |---|---|---|---|---|
 | CCC-a | Changes to BOSS releases controlled | Partial | Vendor | Releases are tagged with notes (docs/community/RELEASE_NOTES_v1.0-rc*.md); CI on PRs. Tags unsigned. |
 | CCC-b | Changes agents make to customer code are approved and reviewed | Yes | BOSS | CM-1 to CM-4. Outside production agents may merge without a person by default; configurable (CM-6, R7). |
-| CCC-c | Production changes need approval | Partial | Shared | Yes by default (CM-5); an admin can set a production environment policy that skips the card for stack/host deploys (R9). |
+| CCC-c | Production changes need approval | Yes | Shared | Always (CM-5): no environment policy skips the card for a production deploy; the one exception is an expiring, audited break-glass grant (R9 resolved). |
 | CCC-d | Rollback | Yes | BOSS | CM-9. |
 | CCC-e | Configuration baselines / drift | Partial | BOSS | Install configuration in `.env` and compose; `boss doctor` checks the install (scripts/install/boss.sh:35). No formal baseline tooling. |
 | CCC-f | Upgrades | Yes | Customer | scripts/install/upgrade.sh, rollback.sh; customer schedules them. |
@@ -121,7 +121,7 @@ CSA STAR registration or penetration-test letter exists for BOSS or for the vend
 | IAM-e | Least privilege / RBAC | Yes | BOSS | IA-8. |
 | IAM-f | Provisioning and de-provisioning | Yes | Shared | IA-7 (SCIM). |
 | IAM-g | Access reviews | N/A | Customer | Customer process; BOSS lists roles and bindings (IA-10). |
-| IAM-h | Segregation of duties | Partial | BOSS | Two-person tier 3; independent merge approver (CM-1, CM-2). Requester ≠ approver not enforced for other decisions (R8). |
+| IAM-h | Segregation of duties | Yes | BOSS | Two-person tier 3; the requester never approves their own production, code or money change (R8 resolved); solo-development and break-glass exceptions are audited. |
 | IAM-i | Privileged access management | Partial | BOSS | MFA for admins; `run_on_host` off by default (IA-13); approval delegations cannot cover merges, deploys, budget or security changes (identity/approval_delegations.py:275). |
 | IAM-j | Machine / service identities | Yes | BOSS | IA-11, IA-12. |
 | IAM-k | Session management | Yes | BOSS | IA-6. |
@@ -148,7 +148,7 @@ CSA STAR registration or penetration-test letter exists for BOSS or for the vend
 | ID | Question (topic) | Answer | Owner | Evidence / note |
 |---|---|---|---|---|
 | LOG-a | Security events logged | Yes | BOSS | LG-1, LG-3. |
-| LOG-b | Log integrity / tamper evidence | Partial | Shared | Tamper-evident against people without database-owner or control-plane access. The application's database role can disable the triggers and holds the chain key. Forward to a SIEM, or export off-host, for integrity against a compromised host (LG-1, R26). |
+| LOG-b | Log integrity / tamper evidence | Partial | Shared | Tamper-evident against people without the database owner's password or control-plane access. The application's database role reads and appends only and cannot disable the triggers; the API holds the chain key. Forward to a SIEM, or export off-host, for integrity against a compromised host (LG-1, R26). |
 | LOG-c | Forward to SIEM | Yes | BOSS (configure) | LG-5. |
 | LOG-d | Log retention | Yes | BOSS (configure) | LG-8. |
 | LOG-e | Secrets kept out of logs | Yes | BOSS | LG-7. |

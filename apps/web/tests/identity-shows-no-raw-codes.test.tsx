@@ -29,7 +29,7 @@ import { GroupDetail } from "../app/identity/groups/[id]/group";
 import { RoleList } from "../app/identity/roles/role-list";
 import { RoleEditor } from "../app/identity/roles/[id]/role-editor";
 import { ServiceAccounts } from "../app/identity/service-accounts/service-accounts";
-import { AgentsScreen } from "../app/identity/agents/agents-screen";
+import { AgentsScreen, pageOf } from "../app/identity/agents/agents-screen";
 import { PassportScreen } from "../app/identity/agents/[id]/passport";
 import { DelegationView } from "../app/identity/agents/delegations/[id]/delegation";
 import { AuditScreen } from "../app/identity/audit/audit-screen";
@@ -105,7 +105,7 @@ function screens(who: ReturnType<typeof as>): [string, React.ReactElement][] {
     ["roles", <RoleList key="r" roles={roles} />],
     ...roles.map((r): [string, React.ReactElement] => [`role ${r.key}`, <RoleEditor key={r.id} role={r} versions={F.roleVersions(NOW)} roles={roles} />]),
     ["service accounts", <ServiceAccounts key="sa" initial={F.serviceAccounts(NOW)} roles={roles} noExpiryAllowed={false} maxDays={365} selected="sva_ci_deployer" />],
-    ["agents", <AgentsScreen key="a" agents={F.passports(NOW)} delegations={F.delegations(NOW)} />],
+    ["agents", <AgentsScreen key="a" page={pageOf(F.passports(NOW))} delegations={F.delegations(NOW)} />],
     ["passport", <PassportScreen key="pp" initial={passport} grants={F.delegations(NOW)} />],
     ["delegation", <DelegationView key="d" initial={grant} />],
     ["audit", <AuditScreen key="au" initial={audit} initialFilters={EMPTY_FILTERS} initialEvent={audit.events?.[0]?.id ?? null} />],

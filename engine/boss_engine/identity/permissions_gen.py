@@ -7,7 +7,7 @@ from enum import StrEnum
 from .catalogue import AccessRoleMeta, PassportPreset, PermissionMeta, SystemPrincipalMeta
 
 CATALOGUE_VERSION = 1
-CATALOGUE_FINGERPRINT = "557ac2fd429b1402"
+CATALOGUE_FINGERPRINT = "e26d8c7d0d4f86b3"
 
 
 class Permission(StrEnum):
@@ -70,6 +70,7 @@ class Permission(StrEnum):
     SETTINGS_READ = "settings:read"
     SETTINGS_UPDATE = "settings:update"
     CODE_TASK_READ = "code_task:read"
+    RUN_CONTENT_READ = "run_content:read"
     CODE_TASK_CREATE = "code_task:create"
     CODE_TASK_STEER = "code_task:steer"
     CODE_TASK_CANCEL = "code_task:cancel"
@@ -101,6 +102,7 @@ class Permission(StrEnum):
     WORKFLOW_RUN_READ = "workflow_run:read"
     WORKFLOW_RUN_START = "workflow_run:start"
     WORKFLOW_RUN_CONTROL = "workflow_run:control"
+    RUN_HOOK_RESUME = "run_hook:resume"
     WORKFLOW_RUN_COMPENSATE = "workflow_run:compensate"
     WORKFLOW_RUN_DELETE = "workflow_run:delete"
     WORKFLOW_SCHEDULE_MANAGE = "workflow_schedule:manage"
@@ -290,6 +292,7 @@ PERMISSION_META: dict[str, PermissionMeta] = {
     "settings:read": PermissionMeta(key="settings:read", title="View settings", description="Read BOSS settings (non-secret values).", category="Org and projects", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),
     "settings:update": PermissionMeta(key="settings:update", title="Edit settings", description="Change BOSS settings.", category="Org and projects", roles=('owner', 'admin'), scope='project', step_up=True, delegable=False, critical=False, system_only=False, readonly_post=False),
     "code_task:read": PermissionMeta(key="code_task:read", title="View builds", description="See builds, their activity, gates, chain, live view and retrospective.", category="Factory and code", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
+    "run_content:read": PermissionMeta(key="run_content:read", title="Read run content", description="Open what a run produced, sealed at rest: a build's saved files and diff, step outputs, run inputs and trace payloads. Seeing a run, its status and its metadata needs only the run's own read permission; every opening is audited (run_data.decrypted).", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "code_task:create": PermissionMeta(key="code_task:create", title="Start builds", description="Start a build.", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "code_task:steer": PermissionMeta(key="code_task:steer", title="Steer builds", description="Steer, follow up, comment on and resolve review comments on a build.", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "code_task:cancel": PermissionMeta(key="code_task:cancel", title="Cancel builds", description="Cancel a build (throws away work in flight).", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),
@@ -321,6 +324,7 @@ PERMISSION_META: dict[str, PermissionMeta] = {
     "workflow_run:read": PermissionMeta(key="workflow_run:read", title="View workflow runs", description="See workflow runs, steps, reports and chains.", category="Workflows and work", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "workflow_run:start": PermissionMeta(key="workflow_run:start", title="Start workflow runs", description="Start a workflow run.", category="Workflows and work", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "workflow_run:control": PermissionMeta(key="workflow_run:control", title="Control workflow runs", description="Pause, resume, retry, skip, recheck, give input to and cancel runs.", category="Workflows and work", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
+    "run_hook:resume": PermissionMeta(key="run_hook:resume", title="Resume runs waiting on a hook", description="Hand a run that waits on a hook the payload it asks for, when the hook names a person or a service account as its caller.", category="Workflows and work", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "workflow_run:compensate": PermissionMeta(key="workflow_run:compensate", title="Compensate workflow runs", description="Compensate or migrate a run (undo its effects).", category="Workflows and work", roles=('owner', 'admin'), scope='project', step_up=True, delegable=False, critical=True, system_only=False, readonly_post=False),
     "workflow_run:delete": PermissionMeta(key="workflow_run:delete", title="Delete workflow runs", description="Delete a run.", category="Workflows and work", roles=('owner', 'admin'), scope='project', step_up=True, delegable=False, critical=False, system_only=False, readonly_post=False),
     "workflow_schedule:manage": PermissionMeta(key="workflow_schedule:manage", title="Manage workflow schedules", description="Create, enable, disable and delete workflow schedules.", category="Workflows and work", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),
@@ -464,7 +468,7 @@ ACCESS_ROLES: dict[str, AccessRoleMeta] = {
 
 #: Built-in role -> its permissions. Derived ONLY from each entry's `roles`.
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
-    "owner": frozenset({  # 206
+    "owner": frozenset({  # 208
         "directory:read",
         "user:read",
         "user:invite",
@@ -521,6 +525,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "settings:read",
         "settings:update",
         "code_task:read",
+        "run_content:read",
         "code_task:create",
         "code_task:steer",
         "code_task:cancel",
@@ -552,6 +557,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "workflow_run:read",
         "workflow_run:start",
         "workflow_run:control",
+        "run_hook:resume",
         "workflow_run:compensate",
         "workflow_run:delete",
         "workflow_schedule:manage",
@@ -672,7 +678,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "knowledge:manage",
         "knowledge:review",
     }),
-    "admin": frozenset({  # 197
+    "admin": frozenset({  # 199
         "directory:read",
         "user:read",
         "user:invite",
@@ -723,6 +729,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "settings:read",
         "settings:update",
         "code_task:read",
+        "run_content:read",
         "code_task:create",
         "code_task:steer",
         "code_task:cancel",
@@ -754,6 +761,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "workflow_run:read",
         "workflow_run:start",
         "workflow_run:control",
+        "run_hook:resume",
         "workflow_run:compensate",
         "workflow_run:delete",
         "workflow_schedule:manage",
@@ -871,7 +879,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "knowledge:manage",
         "knowledge:review",
     }),
-    "operator": frozenset({  # 102
+    "operator": frozenset({  # 104
         "directory:read",
         "access_role:read",
         "api_key:manage_own",
@@ -885,6 +893,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "project:read",
         "settings:read",
         "code_task:read",
+        "run_content:read",
         "code_task:create",
         "code_task:steer",
         "code_task:cancel",
@@ -908,6 +917,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "workflow_run:read",
         "workflow_run:start",
         "workflow_run:control",
+        "run_hook:resume",
         "workflow_schedule:manage",
         "meeting:read",
         "meeting:convene",

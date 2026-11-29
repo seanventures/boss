@@ -176,6 +176,8 @@ def select_credential(conn: TicketConnection, adapter: Any) -> ActingCredential:
         "sign-in, and the person this work acts for has not signed in (or their sign-in "
         "expired). Sign in with your own account to continue.",
         reason="needs_person_sign_in", provider=provider)
+    if spec is None and policy == "per_user":
+        raise needs_person
     if spec is None or policy == "shared":
         bot = _bot(conn)
         if bot is None:
@@ -197,6 +199,8 @@ def select_credential(conn: TicketConnection, adapter: Any) -> ActingCredential:
     except creds.CredentialUnavailable:
         raise needs_person from None
     if found.credential is None:
+        if policy == "per_user":
+            raise needs_person
         bot = _bot(conn)
         if bot is None:
             raise needs_person

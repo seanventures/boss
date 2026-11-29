@@ -121,6 +121,14 @@ class Capability:
     #: (workflows.render_step_text) — a comment with the validation report, a notification with
     #: the staging URL. Every other input is passed exactly as written.
     templated_inputs: tuple[str, ...] = ()
+    #: THE HANDLER'S VERSION (BOSSAPP-1518, services/run_code_pins.py). A run records the version
+    #: of every handler it names when it starts; a step is claimed only on the same version, or
+    #: on one whose `compatible_with` lists it (noted on the run's timeline). Bump it when a
+    #: change to what this capability does, takes or returns would surprise a run that started
+    #: before it; anything else holds in-flight runs with a card rather than change them silently.
+    version: int = 1
+    #: Older versions this one is a drop-in for: a run pinned to one of them goes on on this code.
+    compatible_with: tuple[int, ...] = ()
 
 
 def _cap(**kwargs: Any) -> Capability:

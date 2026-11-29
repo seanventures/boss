@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The workflow engine's latency budget before a release (BOSSAPP-1511): a synthetic no-op workflow
 # set (10 sequential steps, a 16-way fan-out and join, an Approval gate decided programmatically,
-# a timer, a child run) run end to end on a SCRATCH database, no model and no outside work. It
-# prints p50/p95/p99 per boundary and exits 1 when any is over its threshold.
+# a timer, a child run, a hook resumed by a signed delivery) run end to end on a SCRATCH database,
+# no model and no outside work. It prints p50/p95/p99 per boundary and exits 1 when any is over
+# its threshold.
 #
 #   BOSS_LATENCY_BUDGET_DATABASE_URL=postgresql+psycopg://boss:…@127.0.0.1:55700/boss_test_latency \
 #     ~/boss-ops/heavy.sh scripts/latency-budget.sh [--report latency.json] [--rounds 5]
@@ -37,6 +38,7 @@ thresholds='{
   "decision_resume.p50": 500, "decision_resume.p99": 1000,
   "timer_late.p50": 500,
   "child_resume.p50": 500,
+  "hook_resume.p50": 500,
   "fanout_last.p50": 2000
 }'
 # THE THROUGHPUT FLOOR (workflows/hour sustained on the event path): half the laptop's measured

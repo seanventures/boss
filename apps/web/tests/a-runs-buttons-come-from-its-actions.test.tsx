@@ -123,7 +123,7 @@ const ALLOWED: Array<[number, number]> = (() => {
 const noop = () => {};
 const handlers = {
   recheck: noop, stop: noop, stop_and_rerun: noop, rerun: noop, remove: noop,
-  build_on_research: noop,
+  build_on_research: noop, accept_code_change: noop, migrate_to_running_code: noop,
 };
 
 function run(actions: RunAction[]) {

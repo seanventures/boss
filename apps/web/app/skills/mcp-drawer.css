@@ -1,0 +1,65 @@
+[data-testid="kit-mcp-drawer"] .kit-drawer-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 12px 8px;
+  padding: 20px;
+}
+[data-testid="kit-mcp-drawer"] .kit-drawer-head > .kit-spacer { display: none; }
+.mcp-heading { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.mcp-heading > svg { flex: 0 0 auto; color: var(--accent); margin-top: 4px; }
+.mcp-heading > div { min-width: 0; }
+.mcp-eyebrow { display: block; color: var(--muted); font-size: var(--fs-meta); margin-bottom: 6px; }
+[data-testid="kit-mcp-drawer"] .kit-drawer-title { font-size: var(--fs-page); line-height: 1.4; }
+.mcp-close { grid-column: 3; }
+.mcp-source-properties { margin-top: 16px; }
+.mcp-heading-status { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+[data-testid="kit-mcp-drawer"] .kit-drawer-body { padding: 0 20px 24px; }
+[data-testid="kit-mcp-drawer"] .kit-section { gap: 14px; padding: 20px 0; }
+[data-testid="kit-mcp-drawer"] .kit-signin { margin: 0; padding: 0; border: 0; gap: 16px; }
+[data-testid="kit-mcp-drawer"] .kit-field { gap: 8px; min-width: 0; }
+[data-testid="kit-mcp-drawer"] .kit-seg { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; }
+[data-testid="kit-mcp-drawer"] .kit-seg > button { flex: 1 1 auto; min-height: 34px; white-space: normal; }
+.mcp-personal-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+.mcp-account-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.mcp-account-heading .kit-chip { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; }
+.mcp-account-subject { overflow-wrap: anywhere; }
+.mcp-account-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+[data-testid="kit-mcp-drawer"] .kit-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; white-space: normal; }
+.mcp-description { margin: 0; line-height: 1.5; }
+.mcp-server-actions { justify-content: flex-end; }
+.mcp-advanced { border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+.mcp-advanced > summary { cursor: pointer; font-size: var(--fs-title); color: var(--muted); }
+.mcp-advanced > summary svg { vertical-align: middle; margin-right: 8px; }
+.mcp-advanced[open] > summary { margin-bottom: 12px; }
+[data-testid="kit-mcp-drawer"] .kit-tool { flex-wrap: wrap; gap: 10px; }
+[data-testid="kit-mcp-drawer"] .kit-tool-label { flex: 1 1 100%; overflow-wrap: anywhere; }
+[data-testid="kit-mcp-drawer"] .kit-tool .kit-seg { margin-left: auto; }
+
+.kit-mcp-sync { margin-block: .65rem; }
+.kit-mcp-sync details { margin-block-start: .5rem; padding: .65rem .8rem; background: var(--surface); border: 1px solid var(--line); border-radius: .55rem; }
+.kit-mcp-sync summary { cursor: pointer; }
+.kit-mcp-sync .kit-list-row { gap: 1rem; flex-wrap: wrap; }
+.kit-mcp-sync .kit-list-row small { display: block; color: var(--muted); }
+.kit-mcp-sync p, .kit-mcp-sync code { overflow-wrap: anywhere; }
+
+.mcp-disclosures { display:grid; gap:8px; margin-block:12px 24px; }
+.mcp-setting-group { border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.mcp-setting-group > summary { display:flex; align-items:center; gap:10px; padding:13px 14px; cursor:pointer; font-weight:600; }
+.mcp-setting-group > summary::-webkit-details-marker { display:none; }
+.mcp-setting-group > summary svg:first-child { color:var(--accent); }
+.mcp-setting-group > summary svg:last-child { margin-inline-start:auto; color:var(--muted); }
+.mcp-setting-group[open] > summary svg:last-child { transform:rotate(90deg); }
+.mcp-setting-content { display:grid; gap:12px; padding:14px; border-top:1px solid var(--border); min-width:0; }
+.mcp-account-policy > summary { color:var(--muted); cursor:pointer; font-size:var(--fs-title); }
+.mcp-account-policy[open] > summary { margin-bottom:10px; }
+.mcp-setting-group > summary:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
+
+.mcp-connect-accounts { margin:8px 0 14px; padding:12px 16px; border:1px solid var(--border); border-radius:10px; background:var(--surface); }
+.mcp-connect-accounts summary { cursor:pointer; color:var(--accent); font-weight:600; }
+.mcp-connect-accounts summary svg { vertical-align:middle; margin-inline:4px 8px; }
+.mcp-connect-accounts p,.mcp-connect-accounts legend { color:var(--muted); font-size:var(--fs-body); }
+.mcp-connect-accounts fieldset { display:flex; flex-wrap:wrap; gap:8px; padding:0; border:0; }
+.mcp-connect-accounts legend { padding:0 0 6px; }
+.mcp-connect-accounts label { display:flex; align-items:center; gap:6px; padding:6px 10px; border:1px solid var(--border); border-radius:6px; }
+.mcp-connect-accounts input { accent-color:var(--accent); }
+.mcp-connect-accounts [role=status]:not(:empty) { margin-block-start:8px; }

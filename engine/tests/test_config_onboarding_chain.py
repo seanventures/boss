@@ -361,8 +361,7 @@ def test_a_production_rollback_asks_a_person(eng, project, world):  # noqa: F811
     """Production is restored only on a person's answer, as it is promoted."""
     settings = world["settings"]
     with eng.begin() as c:
-        set_approval_policy(c, project_id=project, environment="production",
-                            requires_approval=False, actor="usr_owner", note="never answers prod")
+        _legacy_production_policy_off(c, project)
     planned = config_deploy.deploy_files(eng, settings, project_id=project, actor=PERSON,
                                          app_name="Northgate Gateway", environment="production",
                                          files={TENANT: V1})
@@ -677,3 +676,14 @@ def test_an_intake_run_is_told_its_once_per_and_where_to_report():
     words = intake_router.start_hint_words(pr)
     assert 'once_per="pr:northgate/tenants#12@abc1234"' in words
     assert 'inputs.notify_channel="github:northgate/tenants#12"' in words
+
+
+def _legacy_production_policy_off(c, project_id: str) -> None:
+    """A production policy set to skip the card BEFORE production always asked (BOSSAPP-1528):
+    the writers refuse it now, so an old row is written directly — and must stay inert."""
+    c.execute(text(
+        "INSERT INTO deployment_environment_policies (id, project_id, environment, "
+        "requires_approval, status, created_by, metadata) VALUES (:i, :p, 'production', false, "
+        "'active', 'usr_owner', '{}'::jsonb) ON CONFLICT (project_id, environment) DO UPDATE "
+        "SET requires_approval = false, status = 'active'"),
+        {"i": f"deppol_{project_id}_production", "p": project_id})

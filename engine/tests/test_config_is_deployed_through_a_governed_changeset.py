@@ -167,8 +167,7 @@ def test_config_deploys_promote_and_roll_back_under_the_same_governance_as_an_ap
         # same — and a PROMOTION to production still waits for a person (review of #119).
         set_approval_policy(c, project_id=project, environment="staging", requires_approval=False,
                             actor="usr_owner", note="staging is for trying things")
-        set_approval_policy(c, project_id=project, environment="production", requires_approval=False,
-                            actor="usr_owner", note="a policy can never answer a promotion")
+        _legacy_production_policy_off(c, project)
 
     # ── Deploy to staging: planned under the policy, applied by the worker's leased job ─────
     planned = config_deploy.deploy_files(
@@ -385,8 +384,7 @@ def test_a_config_deploy_straight_to_production_waits_for_a_person(eng, project,
     settings = _fresh_settings()
     with eng.begin() as c:
         prod = _target(c, settings, project, "production", dirs["production"], gateway)
-        set_approval_policy(c, project_id=project, environment="production", requires_approval=False,
-                            actor="usr_owner", note="a policy can never answer production")
+        _legacy_production_policy_off(c, project)
     planned = config_deploy.deploy_files(eng, settings, project_id=project, actor=PERSON,
                                          target_id=prod["target_id"], files={"a.yaml": "a: 1\n"},
                                          approval_decision_id="dec_some_gate")
@@ -718,3 +716,14 @@ def test_manual_config_deploy_and_promote_config_workflow_gates_ask_once(
             for tbl in ("deployment_gate_uses", "workflow_step_runs", "workflow_runs",
                         "workflow_versions", "workflow_definitions"):
                 c.execute(text(f"DELETE FROM {tbl} WHERE project_id = :p"), {"p": project})
+
+
+def _legacy_production_policy_off(c, project_id: str) -> None:
+    """A production policy set to skip the card BEFORE production always asked (BOSSAPP-1528):
+    the writers refuse it now, so an old row is written directly — and must stay inert."""
+    c.execute(text(
+        "INSERT INTO deployment_environment_policies (id, project_id, environment, "
+        "requires_approval, status, created_by, metadata) VALUES (:i, :p, 'production', false, "
+        "'active', 'usr_owner', '{}'::jsonb) ON CONFLICT (project_id, environment) DO UPDATE "
+        "SET requires_approval = false, status = 'active'"),
+        {"i": f"deppol_{project_id}_production", "p": project_id})

@@ -17,7 +17,7 @@ import contextvars
 import dataclasses
 import hashlib
 from dataclasses import dataclass, field
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from .principal import AuthContext, RunTokenClaims
 
@@ -89,6 +89,8 @@ _LABELS = {
     "agent.passport.suspended": "Suspended", "agent.passport.resumed": "Resumed",
     "agent.passport.revoked": "Revoked", "agent.passport.reissued": "Re-issued",
     "agent.passport.rules_changed": "Spawn rules changed", "agent.passport.flagged": "Flagged for review",
+    "agent.passport.merged": "Copies merged into this identity", "agent.passport.merged_into": "Merged into its role's identity",
+    "agent.passport.unmerged": "Split back out of its role's identity",
     "delegation.created": "Allowed to act for someone", "delegation.used_first": "First used a delegation",
     "delegation.narrowed": "Delegation narrowed", "delegation.revoked": "Delegation revoked",
     "delegation.expired": "Delegation expired", "delegation.suspended": "Delegation paused",
@@ -117,23 +119,25 @@ def _detail(event_type: str, details: Mapping[str, Any], target_id: Optional[str
 
 
 def for_agent(db: Any, org_id: str, agent_id: str, *, limit: int = 50,
-              before: Optional[int] = None) -> dict[str, Any]:
+              before: Optional[int] = None, aliases: Sequence[str] = ()) -> dict[str, Any]:
     """An agent's lineage, newest first: lineage events where it is the target, the actor, in the
-    chain, or named by the grant the event is under. `before` pages by event id."""
+    chain, or named by the grant the event is under. `before` pages by event id. `aliases`: the
+    copies merged into it (agent_merge), whose history is its history too."""
     from sqlalchemy import text
 
     limit = max(1, min(int(limit), 200))
+    ids = [agent_id, *[a for a in aliases if a != agent_id]]
     rows = db.execute(text(
         "SELECT e.id, e.ts, e.event_type, e.outcome, e.actor_principal_id, e.on_behalf_of, e.grant_id, "
         "e.token_jti, e.target_type, e.target_id, e.details FROM identity_security_events e "
         "WHERE e.org_id = :o AND e.stream = 'lineage' AND (CAST(:b AS BIGINT) IS NULL OR e.id < :b) AND ("
-        " e.target_id = :a OR e.actor_principal_id = :a"
+        " e.target_id = ANY(:a) OR e.actor_principal_id = ANY(:a)"
         " OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(e.chain) = 'array' "
-        "            THEN e.chain ELSE '[]'::jsonb END) h WHERE split_part(h, '#', 1) = :a)"
+        "            THEN e.chain ELSE '[]'::jsonb END) h WHERE split_part(h, '#', 1) = ANY(:a))"
         " OR e.grant_id IN (SELECT g.id FROM identity_delegation_grants g WHERE g.org_id = :o "
-        "                   AND :a = ANY(g.agent_ids))) "
+        "                   AND g.agent_ids && CAST(:a AS TEXT[]))) "
         "ORDER BY e.id DESC LIMIT :n"),
-        {"o": org_id, "a": agent_id, "b": before, "n": limit + 1}).mappings().all()
+        {"o": org_id, "a": ids, "b": before, "n": limit + 1}).mappings().all()
     more = len(rows) > limit
     rows = rows[:limit]
     ids = {r["actor_principal_id"] for r in rows if r["actor_principal_id"]}

@@ -75,6 +75,8 @@ EVENT_TYPES: frozenset[str] = frozenset({
     "agent.passport.sponsor_changed", "agent.passport.suspended", "agent.passport.resumed",
     "agent.passport.revoked", "agent.passport.reissued", "agent.passport.rules_changed",
     "agent.passport.flagged",
+    # BOSSAPP-1538: one identity per role per org — a default copy merged into its role's identity
+    "agent.passport.merged", "agent.passport.merged_into", "agent.passport.unmerged",
     "delegation.created", "delegation.used_first", "delegation.narrowed", "delegation.revoked",
     "delegation.expired", "delegation.suspended", "delegation.extended",
     # fix_authority: the org default "agents fix failures with the starter's authority" widened
@@ -88,7 +90,8 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # run data encryption (BOSSAPP-1522, identity/run_data_keys.py): a master key registered,
     # rotated (by BOSS or by the provider), retired once drained, and a data key that would not open
     "run_data.master_key_registered", "run_data.master_key_rotated", "run_data.master_key_retired",
-    "run_data.decrypt_failed", "run_data.rewrap_retried", "run_data.keyring_exported",
+    "run_data.decrypt_failed", "run_data.rewrap_retried", "run_data.keyring_exported", "run_data.decrypted",
+   
     # authorization
     "authz.denied", "authz.shadow_deny", "authz.allowed_critical", "authz.mode_changed",
     "access.requested", "access.request_granted", "access.request_declined",

@@ -499,6 +499,7 @@ def _invoke_mcp_skill(
     mcp_reach: Optional[str] = None,
     agent: Optional[str] = None,
     step_attempt: Any = None,
+    credential_principal: Any = None,
 ) -> dict[str, Any]:
     """`step_attempt` (step_attempt.StepAttempt): the workflow step attempt a custom step's
     tool call serves. The tool is told it (`_meta`, headers) and the receipt is per attempt."""
@@ -550,6 +551,8 @@ def _invoke_mcp_skill(
             approval_about=approval_about,
             # The audit row names the run's agent, not the loop (BOSSAPP-819).
             agent=agent or actor,
+            credential_principal=credential_principal,
+            policy_context={"role_key": agent or actor, "run_id": run_id},
         )
 
     return SkillRuntimeService(settings).invoke(

@@ -16,14 +16,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IdentityProvider } from "../components/identity/identity-provider";
 import { NowProvider } from "../components/identity/kit";
 import { DelegationView } from "../app/identity/agents/delegations/[id]/delegation";
-import { AgentsScreen } from "../app/identity/agents/agents-screen";
+import { AgentsScreen, pageOf } from "../app/identity/agents/agents-screen";
 import { PassportScreen } from "../app/identity/agents/[id]/passport";
 import { AuditScreen } from "../app/identity/audit/audit-screen";
 import { EMPTY_FILTERS, parseSearch } from "../app/identity/audit/audit-query";
 import { SignInSettings } from "../app/identity/sign-in/sign-in-settings";
 import type { MePermissionsResponse, MeResponse } from "../lib/identity/contract";
 import { resetStub, stubHandle } from "../lib/identity/stub/server";
-import type { AuditPage, Delegation, DelegationDetail, Passport, Posture, Provider, SecurityPolicy } from "../lib/identity/types";
+import type { AgentsPage, AuditPage, Delegation, DelegationDetail, Passport, Posture, Provider, SecurityPolicy } from "../lib/identity/types";
 import { identityCopyAudit } from "./_helpers/identity-copy";
 import { req, signIn } from "./_helpers/identity-stub-session";
 
@@ -145,7 +145,7 @@ describe("a delegation's lineage", () => {
 describe("agents and Passports", () => {
   it("lists Passports, flags the agent with no sponsor, and links every grant", async () => {
     const owner = as("param@example.com");
-    const el = await mount(owner, <AgentsScreen agents={owner.get<{ agents: Passport[] }>("/v1/identity/agents").agents}
+    const el = await mount(owner, <AgentsScreen page={owner.get<AgentsPage>("/v1/identity/agents")}
       delegations={owner.get<{ delegations: Delegation[] }>("/v1/identity/delegations").delegations} />);
     expect(el.querySelector("[data-testid='passport-herald']")?.textContent).toContain("No sponsor");
     expect(el.querySelectorAll("[data-testid='delegations'] tbody tr").length).toBeGreaterThan(3);

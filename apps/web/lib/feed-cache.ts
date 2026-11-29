@@ -255,8 +255,12 @@ export function installFeedCache(apiUrl: string): void {
 
     // Only idempotent reads of the control plane. A POST that deploys something must never be
     // collapsed into another caller's POST, and a cached DELETE would be a genuine hazard.
+    // A STREAM IS NEVER READ HERE (BOSSAPP-1510). Collapsing reads the whole body before it
+    // answers, so the console's event stream (app/api/events/stream) sat in this cache for its
+    // whole max_seconds and the browser received nothing: no push, ever, only the polls.
     if (direct || ttl === 0 || (method !== "GET" && !readTwin) || !url.startsWith(apiUrl)
-        || NEVER_REUSED.some((prefix) => path.startsWith(prefix))) {
+        || NEVER_REUSED.some((prefix) => path.startsWith(prefix))
+        || /text\/event-stream/i.test(given.get("accept") ?? "")) {
       return original(input as RequestInfo, init);
     }
 

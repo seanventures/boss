@@ -6,7 +6,7 @@ import { loadDirectory, loadServiceAccounts } from "../../lib/identity/directory
 import type { Permission } from "../../lib/identity/permissions.gen";
 import { serverGet, type ServerRead } from "../../lib/identity/server";
 import { loadIdentityCached } from "../../lib/identity/server-cache";
-import type { AuditPage, Passport, Posture } from "../../lib/identity/types";
+import type { AgentsPage, AuditPage, Posture } from "../../lib/identity/types";
 import { Overview, type OverviewFailures } from "./overview";
 
 export const dynamic = "force-dynamic";
@@ -22,7 +22,8 @@ export default async function IdentityOverviewPage() {
   const [posture, dir, agents, audit, boot] = await Promise.all([
     serverGet<Posture>("/v1/identity/posture"),
     loadDirectory(),
-    serverGet<{ agents: Passport[] }>("/v1/identity/agents"),
+    // Twelve faces fit on the card: read twelve and the org's totals, never every agent.
+    serverGet<AgentsPage>("/v1/identity/agents?limit=12"),
     serverGet<AuditPage>("/v1/identity/audit?limit=6"),
     loadIdentityCached(null),
   ]);
@@ -47,6 +48,7 @@ export default async function IdentityOverviewPage() {
       groups={dir.readable.groups ? dir.groups : null}
       serviceAccounts={sas}
       agents={data(agents)?.agents ?? null}
+      agentCounts={data(agents)?.counts ?? null}
       events={data(audit)?.events.slice(0, 6) ?? null}
       failures={failures}
     />

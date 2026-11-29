@@ -4,6 +4,7 @@ import { changeHref, changeRef, isLocalChangeUrl, linkTarget, prWhere, reviewCha
 import { WhyAsked } from "./skills/why-asked";
 import { ReasonChips, rejectKind, sendReasons } from "./improve/rate-it";
 import React, { useEffect, useMemo, useState } from "react";
+import { UsersThree } from "@phosphor-icons/react";
 
 import { BasedOn } from "./knowledge-console";
 import { createDecisionDigestAction } from "./actions";
@@ -1619,6 +1620,13 @@ export function DecisionCard({
         {lines.variant === "deploy" ? <DeployPhrase recommendation={rec} projectId={projectId} /> : null}
         {lines.phrases.length ? " · " : null}{moreControl}
       </p>
+      {decision.separation ? (
+        // SEPARATION OF DUTIES (BOSSAPP-1527): the engine refuses the requester's own approval.
+        <p className="dq-sod" data-testid="decision-separation" data-category={decision.separation.category}>
+          <UsersThree size={14} weight="duotone" aria-hidden="true" />
+          <span>{decision.separation.rule}</span>
+        </p>
+      ) : null}
       <div className="dq-card-act">
         {packet && packet.verdict.state === "invalid" ? <RebuildPacket projectId={projectId} change={packet.work.change} /> : null}
         <DecisionActions decision={answerable} projectId={projectId} actorId={actorId} compact

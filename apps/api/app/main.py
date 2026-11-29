@@ -564,6 +564,7 @@ from .schemas import (
     WorkflowRunDetail,
     WorkflowRunListResponse,
     WorkflowRunMigrateRequest,
+    WorkflowCodeHoldAcceptRequest,
     WorkflowRunStartRequest,
     WorkflowRunSummary,
     WorkflowStepClaimRequest,
@@ -915,6 +916,7 @@ from .services.toolchain_registry import (
     ToolchainRegistryService,
 )
 from .services import workflows as workflow_runtime
+from boss_engine.services import run_hooks  # BOSSAPP-1516: GitHub events resume waiting runs
 from boss_engine.services import workflow_standards
 from boss_engine.services import workflow_marketplace
 from .services.skill_registry import (
@@ -1529,8 +1531,8 @@ async def lifespan(_: FastAPI):
     except Exception as exc:  # noqa: BLE001 — never stops the API booting
         print(f"[lifespan] database wait failed: {exc}")
     try:
-        ensure_schema(engine, settings)
-        print("[lifespan] ensure_schema applied (idempotent schema sync)")
+        if ensure_schema(engine, settings) is not False:
+            print("[lifespan] ensure_schema applied (idempotent schema sync)")
     except Exception as exc:  # noqa: BLE001
         print(f"[lifespan] ensure_schema skipped — DB not ready or migration error: {exc}")
     _install_shipped_cast()
@@ -1801,6 +1803,20 @@ async def lifespan(_: FastAPI):
                 if _owners:
                     _identity_passports.upgrade_from_roles(org_id=_org, db=_connection,
                                                            default_sponsor=_owners[0])
+                    # One agent identity per role per org (BOSSAPP-1538): the merge of the per-project
+                    # copies an earlier version minted is PROPOSED here (stored for Identity › Agents);
+                    # an Owner confirms it there. Nothing merges at boot.
+                    from boss_engine.identity import agent_merge as _agent_merge
+
+                    try:
+                        with _connection.begin_nested():
+                            _plan = _agent_merge.store_plan(_connection, _org)
+                    except Exception as _exc:  # noqa: BLE001 — the maintenance pass computes it again
+                        _plan = {}
+                        print(f"[identity] agent identity merge plan not computed: {type(_exc).__name__}")
+                    if _plan.get("copies_ready"):
+                        print(f"[identity] agent identities: {_plan['copies_ready']} per-project copies of "
+                              f"{_plan.get('ready', 0)} roles can merge; an Owner confirms on Identity › Agents")
                     # Every project's Captain authority (always-on builds start without a
                     # person's grant; identity/captain_authority.py): existing projects backfilled.
                     from boss_engine.identity import captain_authority as _captain_authority
@@ -1829,6 +1845,23 @@ async def lifespan(_: FastAPI):
     except Exception as exc:  # noqa: BLE001 — e.g. identity tables not migrated yet
         print(f"[identity] VAULT NOT READY: {type(exc).__name__}: {exc}. Delegated runs, TOTP "
               "and connected accounts are unavailable until the master key is fixed.", flush=True)
+    # RUN DATA ENCRYPTION (BOSSAPP-1522, docs/design/RUN_DATA_ENCRYPTION.md §12, §14 Q5): sealed run
+    # data under a key this install cannot use REFUSES BOOT, like the vault; the recovery flag
+    # BOSS_RUN_DATA_METADATA_ONLY=1 starts it with every content read and sealed write refused.
+    from boss_engine.identity import run_data_keys as _run_data_keys
+
+    try:
+        with begin(engine) as _connection:
+            _rdk = _run_data_keys.boot(_connection)
+        # ensure_active_master_key itself warns, every boot, when the keyring sits with the backups.
+        print(f"[run-data] {_rdk}")
+    except _run_data_keys.BootRefused as exc:
+        print(f"[run-data] REFUSING TO START: {exc.code}. Restore the run data key (the keyring "
+              "volume, or the KMS key) this data was sealed with, or start once with "
+              "BOSS_RUN_DATA_METADATA_ONLY=1 to see runs while you do.", flush=True)
+        raise
+    except Exception as exc:  # noqa: BLE001 — e.g. the tables are not migrated yet
+        print(f"[run-data] not checked at boot: {type(exc).__name__}", flush=True)
     # THE SERVER KEY (CSRF, hashed identifiers, rate limits) must exist before anything below uses it.
     # It comes from BOSS_IDENTITY_SERVER_KEY or the vault master key, which vault.boot just created
     # on a first compose install. Neither: say exactly what to set (identity refuses to sign anyone
@@ -2529,6 +2562,11 @@ async def require_transport_auth_for_v1(request: Request, call_next):
         and _parts[3] == "inbound"
     )
     is_github_webhook = route_path == "/v1/webhooks/github"
+    # A RUN HOOK'S PUBLIC DOOR (routers/run_hooks.py, BOSSAPP-1516): a sender with no account
+    # here, authenticated by the HMAC signature of the hook's own secret, never by the token.
+    # Exactly `POST /v1/run-hooks/{token}`; the authenticated resume route is not under it.
+    is_run_hook = (request.method == "POST" and len(_parts) == 4 and _parts[1] == "v1"
+                   and _parts[2] == "run-hooks")
     # Plane's issue webhook is a machine callback that verifies its own X-Plane-Signature HMAC,
     # so it is exempt from transport auth exactly like the GitHub webhook.
     is_plane_webhook = route_path == "/v1/webhooks/plane"
@@ -2606,6 +2644,7 @@ async def require_transport_auth_for_v1(request: Request, call_next):
         or is_preview_capability
         or is_inbound_webhook
         or is_github_webhook
+        or is_run_hook
         or is_channel_callback
         or is_plane_webhook
         or is_ticket_public
@@ -3520,6 +3559,7 @@ def _delegation_person_name(delegation_id: str) -> Optional[str]:
 
 def decision_card_from_row(row, connection=None, project_id: Optional[str] = None) -> DecisionCard:
     from boss_engine.services import decision_actions, prd_record
+    from boss_engine.services import separation_of_duties as _separation
     from boss_engine.services.core import decision_reason_from_payload
 
     rec = row.get("recommendation") or {}
@@ -3580,6 +3620,7 @@ def decision_card_from_row(row, connection=None, project_id: Optional[str] = Non
         **decision_actions.describe(row),
         prd=prd,
         held=held,
+        separation=_separation.card_rule({"recommendation": rec}) if isinstance(rec, dict) else None,
         **_decision_form(row, rec, connection),
     )
 
@@ -7108,6 +7149,9 @@ async def receive_inbound_webhook(
                 connection,
                 inbound_webhook_id=result["inbound_webhook_id"],
             )
+            # A VERIFIED GitHub event resumes the runs waiting on it (BOSSAPP-1516).
+            run_hooks.route_github_event(
+                connection, inbound_webhook_id=result["inbound_webhook_id"])
     if result["status"] == "rejected":
         raise HTTPException(status_code=401, detail="Invalid webhook signature.")
     if result["status"] == "not_configured":
@@ -7138,6 +7182,8 @@ async def receive_github_webhook(request: Request):
                     connection,
                     inbound_webhook_id=result["inbound_webhook_id"],
                 )
+                run_hooks.route_github_event(
+                    connection, inbound_webhook_id=result["inbound_webhook_id"])
             return result
 
     result = await run_in_threadpool(_ingest)
@@ -7333,7 +7379,8 @@ def execute_github_community_job(
 @writing_get(app, "/v1/mcp/servers")
 @permit(P.MCP_SERVER_READ, scope=Scope.project(query="project_id"), writes_on_get=True,
         writes_on_get_if={"check": ("stale", "now")})
-def list_mcp(project_id: str, check: Literal["none", "stale", "now"] = "none"):
+def list_mcp(project_id: str, check: Literal["none", "stale", "now"] = "none",
+             server_id: Optional[str] = None):
     """Every registered server, with what the last probe found and what points at it.
 
     `check` asks the servers: `stale` probes the ones not checked in the last minute, `now`
@@ -7347,9 +7394,11 @@ def list_mcp(project_id: str, check: Literal["none", "stale", "now"] = "none"):
     if check == "none":
         with begin(engine) as connection:
             items = list_mcp_servers(connection, project_id)
+            if server_id:
+                items = [item for item in items if item["id"] == server_id]
     else:
         items = servers_with_tools(lambda: begin(engine), get_settings(), project_id,
-                                   max_age_seconds=0 if check == "now" else 60)
+                                   max_age_seconds=0 if check == "now" else 60, server_id=server_id)
     with begin(engine) as connection:
         for item in items:
             item["references"] = mcp_server_references(connection, project_id, item["id"])
@@ -7380,8 +7429,12 @@ def register_mcp(payload: McpServerRegisterRequest):
                 auth=payload.auth,
                 settings=get_settings(),
             )
-            # The console's Save & test just probed this URL. Write that result onto the new
-            # row. No remembered probe (import, OAuth, a register on its own): do not probe.
+            if payload.credential_policy == "per_user":
+                from boss_engine.services import connection_credentials
+
+                row["credential_policy"] = connection_credentials.set_policy(
+                    connection, payload.project_id, row["id"], "per_user", actor=payload.actor)
+            # Persist the console's successful probe when one preceded registration.
             found = take_remembered_probe(payload.project_id, payload.url, payload.auth)
             if found and found.get("reachable") and row is not None:
                 record_reachability(
@@ -12900,6 +12953,11 @@ def without_internal_bulk(run: dict) -> dict:
     Paths and sizes are kept, so a diff view can still say what changed and fetch a body when
     someone actually opens one.
     """
+    meta = run.get("finalize_files_meta")
+    if isinstance(meta, dict) and meta.get("sealed") and isinstance(run.get("finalize_ctx"), dict):
+        # SEALED FILES (services/build_files.py): their summary stands in for them, same shape.
+        run = {**run, "finalize_ctx": {**run["finalize_ctx"], **{
+            k: meta[k] for k in ("pending_diff", "inherited_design") if k in meta}}}
     fctx = run.get("finalize_ctx")
     if not isinstance(fctx, dict) or "pending_diff" not in fctx:
         return run
@@ -14156,11 +14214,11 @@ def agent_turn(payload: AgentChatRequest, request: Request, *, endpoint: str) ->
             idempotency_key=payload.idempotency_key,
             project_id=payload.project_id,
             actor=payload.actor,
-            thread_id=payload.thread_id,
+            thread_id=None if payload.mode == "connected_read" else payload.thread_id,
             message=payload.message,
             confirm_plan_id=payload.confirm_plan_id,
-            surface=payload.surface,
-            external_ref=payload.external_ref,
+            surface="connected_read" if payload.mode == "connected_read" else payload.surface,
+            external_ref=None if payload.mode == "connected_read" else payload.external_ref,
             role=payload.role,
             mode=payload.mode,
             depth=payload.depth,
@@ -14395,10 +14453,19 @@ def agent_briefing_endpoint(project_id: str):
 
 @app.get("/v1/agent/threads")
 @permit(P.ASSISTANT_CHAT, scope=Scope.project(query="project_id"))
-def list_agent_threads_endpoint(project_id: str, actor: str, since_days: int = 7):
+def list_agent_threads_endpoint(project_id: str, actor: str, since_days: int = 7,
+                               connected_role: Optional[str] = None):
     """Recent chat threads (default last 7 days) for the console's history + resume."""
     with begin(engine) as connection:
         require_project_actor(connection, project_id, actor, "agent_chat")
+        if connected_role:
+            from boss_engine.services.agent_service import thread_role
+
+            row = orchestration_agent._find_role_thread(
+                connection, project_id=project_id, actor=actor, surface="connected_read",
+                agent_role=thread_role(connection, project_id, connected_role),
+                alias=connected_role.strip().lower())
+            return {"threads": [{"thread_id": row["id"]}] if row else []}
         return {
             "threads": orchestration_agent.list_threads(
                 connection, project_id=project_id, actor=actor, since_days=since_days
@@ -27251,6 +27318,7 @@ def list_delivery_runs(
                 SELECT r.id, r.project_id, p.name AS project_name,
                        r.dedupe_key, r.status, r.actor, r.input, r.blocked_reason, r.error,
                        r.created_at, r.updated_at, r.completed_at, r.mode, r.rerun_of, r.tags,
+                       r.code_hold, r.code_version,
                        d.workflow_key, d.name AS workflow_name, v.version, v.spec
                 FROM workflow_runs r
                 JOIN projects p ON p.id = r.project_id
@@ -27310,6 +27378,8 @@ def list_delivery_runs(
         # through the SAME reader and the same decision every operation on a run enforces
         # (workflow_run_actions.require), so a button cannot be shown that its endpoint refuses.
         from boss_engine.services import workflow_run_actions as _run_actions
+
+        from boss_engine.services import run_code_pins as _code_pins
 
         _actions: dict[str, list] = {}
         _ids_by_project: dict[str, list[str]] = {}
@@ -27562,6 +27632,10 @@ def list_delivery_runs(
             "input": workflow_runtime.shown_run_input(run["input"] or {}),
             "blocked_reason": run["blocked_reason"],
             "error": run["error"],
+            # HELD FOR A BOSS CODE CHANGE (BOSSAPP-1518): the card the run page shows, and the
+            # release it started on (run_code_pins).
+            "code_hold": run["code_hold"],
+            "started_on": _code_pins.release_label(run["code_version"] or {}),
             "steps": run_steps,
             "step_count": len(run_steps),
             "steps_done": done,
@@ -29884,10 +29958,56 @@ def migrate_workflow_run(
                     target_version_id=payload.target_version_id,
                     actor=payload.actor,
                     reason=payload.reason,
+                    platform=payload.platform,
                 )
             )
         except workflow_runtime.WorkflowError as error:
             raise_workflow_error(error)
+
+
+@app.post("/v1/workflow-runs/{run_id}/code-hold/accept", response_model=WorkflowRunDetail)
+@permit(P.WORKFLOW_RUN_COMPENSATE, scope=Scope.project(body="project_id"))
+def accept_workflow_run_code_change(
+    run_id: str, payload: WorkflowCodeHoldAcceptRequest
+) -> WorkflowRunDetail:
+    """RESUME ON THE NEW BEHAVIOUR (BOSSAPP-1518): a run held because a handler changed under
+    it goes on on the running code, after a person said what they reviewed. It re-pins what
+    code the run executes, so it needs what a platform migration needs (compensate +
+    workflow_manage), not run control."""
+    from boss_engine.services import run_code_pins
+
+    with begin(engine) as connection:
+        require_project_actor(
+            connection, payload.project_id, payload.actor, "workflow_manage"
+        )
+        try:
+            return WorkflowRunDetail(
+                **run_code_pins.accept_code_change(
+                    connection, project_id=payload.project_id, run_id=run_id,
+                    actor=payload.actor, reason=payload.reason,
+                )
+            )
+        except workflow_runtime.WorkflowError as error:
+            raise_workflow_error(error)
+
+
+@app.get("/v1/workflow-code/receipt")
+@permit(P.WORKFLOW_RUN_READ, scope=Scope.project(query="project_id"))
+def get_workflow_code_receipt(project_id: str) -> dict:
+    """THE UPGRADE RECEIPT for in-flight work (BOSSAPP-1518): the runs held because BOSS changed
+    the code they started on (each with its card), and the live runs pinned to another release."""
+    from boss_engine.services import run_code_pins
+
+    with begin(engine) as connection:
+        require_project_reader(connection, project_id)
+        receipt = run_code_pins.upgrade_receipt(connection, project_id)
+        items = [i for key in ("held", "pinned_to_older") for i in receipt[key]]
+        hidden = _hidden_work_items(
+            connection, project_id, [i["work_item_id"] for i in items if i.get("work_item_id")])
+        if hidden:
+            for key in ("held", "pinned_to_older"):
+                receipt[key] = [i for i in receipt[key] if i.get("work_item_id") not in hidden]
+        return receipt
 
 
 @app.post(

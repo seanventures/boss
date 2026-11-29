@@ -833,7 +833,7 @@ class AgentChatRequest(BaseModel):
     #: asks the questions that decide, disagrees when it has reason to, and starts nothing.
     #: The chat always existed; asked whether an idea was worth building it went and read
     #: deployments, because that is what its prompt is about.
-    mode: Literal["operate", "discuss"] = "operate"
+    mode: Literal["operate", "discuss", "connected_read"] = "operate"
     external_ref: Optional[str] = None
     #: WHAT THE OPERATOR BROUGHT WITH THEM — a screenshot of the error, a log too long to paste.
     #:
@@ -1367,6 +1367,7 @@ class BudgetAllocationCreateRequest(BaseModel):
 
 
 class McpServerRegisterRequest(BaseModel):
+    credential_policy: Literal["shared", "per_user"] = "shared"
     project_id: str
     name: str
     url: str
@@ -2866,6 +2867,10 @@ class DecisionCard(BaseModel):
     # shows its Approve as `label` ("Checks running…"), disabled, with `reason` — never a press
     # the gate refuses (BOSSAPP-946).
     held: Optional[dict[str, Any]] = None
+    # SEPARATION OF DUTIES (BOSSAPP-1527, services/separation_of_duties.card_rule): on a card
+    # that changes production, code or money, {rule, category, kind} — the card says that the
+    # person who asked for it does not approve it. None for every other card.
+    separation: Optional[dict[str, Any]] = None
     # A TYPED QUESTION (BOSSAPP-832, services/typed_forms.py): the form the card draws, and once
     # answered the typed answer and who gave it. None for every decision without a form.
     form_schema: Optional[dict[str, Any]] = None
@@ -3630,7 +3635,16 @@ class WorkflowStepFailRequest(BaseModel):
 
 
 class WorkflowRunMigrateRequest(WorkflowRunActorRequest):
-    target_version_id: str
+    #: The definition version to move to. Optional with `platform` (BOSSAPP-1518).
+    target_version_id: Optional[str] = None
+    reason: str
+    #: Move the run to the BOSS code this install runs (its release and handler versions),
+    #: e.g. a run held for a code change. Recorded and rolled back like any migration.
+    platform: bool = False
+
+
+class WorkflowCodeHoldAcceptRequest(WorkflowRunActorRequest):
+    #: What the person reviewed before the run goes on on the new behaviour. Required.
     reason: str
 
 
@@ -3686,6 +3700,11 @@ class WorkflowStepRunSummary(BaseModel):
     completed_at: Optional[str] = None
     created_at: str
     updated_at: str
+    #: The handler and version this step was claimed with, and the versions of what pinning does
+    #: not cover (kernel, prompts, model routing, unversioned capability code). BOSSAPP-1518.
+    handler: Optional[str] = None
+    handler_version: Optional[int] = None
+    code_version: Optional[dict[str, Any]] = None
 
 
 class WorkflowRunSummary(BaseModel):
@@ -3734,6 +3753,10 @@ class WorkflowRunSummary(BaseModel):
     rerun_of: Optional[dict[str, Any]] = None
     #: key=value labels (BOSSAPP-1519).
     tags: dict[str, str] = Field(default_factory=dict)
+    #: The BOSS code it started on: {boss, commit, handlers: {name: version}} (BOSSAPP-1518).
+    code_version: dict[str, Any] = Field(default_factory=dict)
+    #: The card when the run is held because a handler changed incompatibly under it.
+    code_hold: Optional[dict[str, Any]] = None
 
 
 class WorkflowRunDetail(WorkflowRunSummary):

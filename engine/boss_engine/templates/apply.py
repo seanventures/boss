@@ -20,6 +20,7 @@ from typing import Any, Optional
 from sqlalchemy import text
 
 from ..services.core import make_id
+from ..services.run_payload import lean_finalize_ctx
 from . import connector_policy
 from . import secrets as app_secrets
 from .manifest import TemplateManifest
@@ -63,7 +64,7 @@ def resolve_app(c, project_id: str, *, app_key: Optional[str] = None,
     """{app_key, app_name, run_id, files}: the app's newest finished (completed) build (the run the change
     builds onto) and the files its lineage wrote. 404 when the project has no such app."""
     rows = c.execute(text(
-        "SELECT id, project_id, title, spec, finalize_ctx, state, status, created_at FROM code_task_runs "
+        "SELECT id, project_id, title, spec, " + lean_finalize_ctx() + ", state, status, created_at FROM code_task_runs "
         "WHERE project_id = :p AND status IN ('completed', 'succeeded') ORDER BY created_at DESC LIMIT 500"),
         {"p": project_id}).mappings().all()
     runs = [dict(r) for r in rows]
@@ -111,7 +112,7 @@ def app_files(c, project_id: str, app_key: str, chosen: Optional[dict] = None) -
     not only finished ones) and, when a build's checkout is still on this host, that tree. The
     stack check reads this; an app whose builds recorded nothing is not "any stack"."""
     rows = c.execute(text(
-        "SELECT id, project_id, title, spec, finalize_ctx, state FROM code_task_runs "
+        "SELECT id, project_id, title, spec, " + lean_finalize_ctx() + ", state FROM code_task_runs "
         "WHERE project_id = :p ORDER BY created_at DESC LIMIT 500"), {"p": project_id}).mappings().all()
     files: set[str] = set()
     for r in rows:
@@ -491,7 +492,7 @@ def check_not_building(c, project_id: str, app: dict) -> None:
                             f"Wait for {what} to finish building on {name}, or cancel that build, "
                             "then apply this template.", building=busy["template_key"])
     rows = c.execute(text(
-        "SELECT id, project_id, title, spec, finalize_ctx, state, status FROM code_task_runs "
+        "SELECT id, project_id, title, spec, " + lean_finalize_ctx() + ", state, status FROM code_task_runs "
         "WHERE project_id = :p AND status IN ('queued', 'running', 'repairing') "
         "ORDER BY created_at DESC LIMIT 200"), {"p": project_id}).mappings().all()
     for r in rows:
@@ -652,7 +653,7 @@ def preview_for(c, project_id: str, app_key: str) -> Optional[str]:
     """The id of this app's running preview, if one is up (for the setup guide's placeholders:
     the route turns it into the reachable preview-origin URL, never the row's internal url)."""
     rows = c.execute(text(
-        "SELECT id, project_id, title, spec, finalize_ctx, state, status FROM code_task_runs "
+        "SELECT id, project_id, title, spec, " + lean_finalize_ctx() + ", state, status FROM code_task_runs "
         "WHERE project_id = :p ORDER BY created_at DESC LIMIT 500"), {"p": project_id}).mappings().all()
     ids = [r["id"] for r in rows if _app_key_of(dict(r))[0] == app_key]
     if not ids:

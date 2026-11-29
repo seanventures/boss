@@ -1080,10 +1080,17 @@ def workspace_keepable(path: str) -> bool:
 
 def saved_workspace_files(run: Optional[dict]) -> list[dict]:
     """The files a failed attempt left to continue from: its saved workspace, else the diff a
-    gate-blocked run preserved for an override (`pending_diff`, the same tree). [] when none."""
-    fctx = (run or {}).get("finalize_ctx") or {}
-    saved = fctx.get("saved_workspace") if isinstance(fctx.get("saved_workspace"), dict) else {}
-    for files in (saved.get("files"), fctx.get("pending_diff")):
+    gate-blocked run preserved for an override (`pending_diff`, the same tree). [] when none.
+    Read through build_files.files_of: sealed at rest when run data encryption is on."""
+    from .build_files import BuildFilesUnavailable, files_of, unavailable
+
+    kept = files_of(run)
+    if unavailable(kept):
+        # SEALED AND NOT OPENABLE RIGHT NOW (the key provider, design §12): never "nothing saved",
+        # which would rebuild from nothing. The caller says so, or waits.
+        raise BuildFilesUnavailable(unavailable(kept) or "unavailable", transient=True)
+    saved = kept.get("saved_workspace") if isinstance(kept.get("saved_workspace"), dict) else {}
+    for files in (saved.get("files"), kept.get("pending_diff")):
         if isinstance(files, list) and files:
             # A DELETION IS PART OF THE WORK: kept as {"path", "deleted": true}, and seeding
             # removes the path again (seed_workspace), so a retry never brings it back.
@@ -4919,12 +4926,22 @@ def _rerun_test_cmd_on_base(root: Path, base_sha: str, failing_ids: Sequence[str
         shutil.rmtree(str(worktree_dir), ignore_errors=True)
 
 
+_BASELINE_CACHE_DDL = (
+    "CREATE TABLE IF NOT EXISTS code_task_baseline_cache_v2 ("
+    "project_id TEXT NOT NULL, base_sha TEXT NOT NULL, test_id TEXT NOT NULL, "
+    "outcome TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
+    "PRIMARY KEY (project_id, base_sha, test_id))")
+_ENVIRONMENT_SIGNATURES_DDL = (
+    "CREATE TABLE IF NOT EXISTS code_task_environment_signatures ("
+    "project_id TEXT NOT NULL, signature TEXT NOT NULL, seen_count INT NOT NULL DEFAULT 0, "
+    "last_seen TIMESTAMPTZ NOT NULL DEFAULT now(), "
+    "PRIMARY KEY (project_id, signature))")
+#: Applied by the owner's migration (db.SERVICE_SCHEMAS): the app role cannot create tables.
+CODE_TASK_CACHE_SCHEMA_SQL = f"{_BASELINE_CACHE_DDL};\n{_ENVIRONMENT_SIGNATURES_DDL}"
+
+
 def _baseline_cache_ddl(c) -> None:
-    c.execute(sql(
-        "CREATE TABLE IF NOT EXISTS code_task_baseline_cache_v2 ("
-        "project_id TEXT NOT NULL, base_sha TEXT NOT NULL, test_id TEXT NOT NULL, "
-        "outcome TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
-        "PRIMARY KEY (project_id, base_sha, test_id))"))
+    c.execute(sql(_BASELINE_CACHE_DDL))
 
 
 def _load_baseline_cache(engine, project_id: str, base_sha: str) -> dict:
@@ -4961,11 +4978,7 @@ def _save_baseline_cache(engine, project_id: str, base_sha: str, fresh: dict) ->
 
 
 def _environment_signature_ddl(c) -> None:
-    c.execute(sql(
-        "CREATE TABLE IF NOT EXISTS code_task_environment_signatures ("
-        "project_id TEXT NOT NULL, signature TEXT NOT NULL, seen_count INT NOT NULL DEFAULT 0, "
-        "last_seen TIMESTAMPTZ NOT NULL DEFAULT now(), "
-        "PRIMARY KEY (project_id, signature))"))
+    c.execute(sql(_ENVIRONMENT_SIGNATURES_DDL))
 
 
 def _record_environment_signatures(engine, project_id: str, run_id: str,
@@ -6256,7 +6269,16 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 emit_event(c, project_id, "code_task.design_reused_own", "boss",
                            "code_task_run", run_id,
                            {"why": "re-entry after lease reclaim; skipping the design chain"})
-        inherited = fctx.get("inherited_design")
+        from .build_files import files_of as _build_files_of, unavailable as _files_unavailable
+
+        _kept_files = _build_files_of(run)
+        inherited = _kept_files.get("inherited_design")
+        if _files_unavailable(_kept_files):
+            # The inherited plan is sealed and cannot be opened now: plan afresh, and say so.
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.design_unavailable", "boss", "code_task_run", run_id,
+                           {"reason": _files_unavailable(_kept_files),
+                            "why": "the inherited plan is sealed and its key did not answer; planning again"})
         if resume_design is None and isinstance(inherited, dict) and (inherited.get("plan") or "").strip():
             resume_design = inherited
             with _transaction(engine) as c:
@@ -7435,15 +7457,13 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             if not kept:
                 return 0
             with _transaction(engine) as c:
-                c.execute(sql(
-                    "UPDATE code_task_runs SET finalize_ctx=COALESCE(finalize_ctx,'{}'::jsonb) "
-                    "|| jsonb_build_object('saved_workspace', CAST(:w AS JSONB)), "
-                    "updated_at=now() WHERE id=:id"),
-                    {"w": json.dumps({"files": kept, "after": where[:120],
-                                      "file_count": len(kept),
-                                      **({"secrets_redacted_in": redacted} if redacted else {}),
-                                      **({"dropped_for_secrets": dropped} if dropped else {})}),
-                     "id": run_id})
+                from .build_files import put as _put_build_files
+
+                # Sealed at rest with run data encryption on (build_files); else merged as before.
+                _put_build_files(c, run_id, {"saved_workspace": {
+                    "files": kept, "after": where[:120], "file_count": len(kept),
+                    **({"secrets_redacted_in": redacted} if redacted else {}),
+                    **({"dropped_for_secrets": dropped} if dropped else {})}}, project_id=project_id)
                 emit_event(c, project_id, "code_task.workspace_saved", "boss", "code_task_run",
                            run_id, {"after": where[:120], "files": len(kept),
                                     **({"secrets_redacted_in": redacted} if redacted else {}),
@@ -7976,7 +7996,21 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             def _load(rid: str) -> Optional[dict]:
                 with _transaction(engine) as c:
                     return load_code_task_run(c, rid)
-            _seed_files = layered_workspace_files(_load, _load(_seed_from))
+            from .build_files import BuildFilesUnavailable as _FilesUnavailable
+
+            try:
+                _seed_files = layered_workspace_files(_load, _load(_seed_from))
+            except _FilesUnavailable as _exc:
+                # The work to continue from is SEALED and its key did not answer: stop here, say
+                # so, and leave it for a retry — never continue from nothing (design §12).
+                _why = (f"The saved work this attempt continues from is sealed at rest and could not "
+                        f"be opened ({_exc.code}). Retry once the run data key service answers.")
+                with _transaction(engine) as c:
+                    _release(budget, c, project_id, reservation_id, "build files unavailable", run_id=run_id)
+                    emit_event(c, project_id, "code_task.build_files_unavailable", "boss",
+                               "code_task_run", run_id, {"reason": _exc.code, "from_run": _seed_from})
+                    return _fail(c, run_id, project_id, _why, failure_class="infra",
+                                 reason_code="build_files_unavailable")
             if use_microvm:
                 _seed_files = []  # each guest stage clones the branch; nothing to seed into
             _seeded = seed_workspace(root, _seed_files) if _seed_files else 0
@@ -9032,7 +9066,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             if isinstance(resume_design, dict) and str(resume_design.get("plan") or "").strip():
                 design = resume_design
             else:
-                inherited = fctx.get("inherited_design")
+                from .build_files import files_of as _build_files_of
+
+                inherited = _build_files_of(run).get("inherited_design")   # unavailable: no plan, planned below
                 if isinstance(inherited, dict) and str(inherited.get("plan") or "").strip():
                     design = inherited
                 else:
@@ -13432,7 +13468,29 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     pending = []
                 with _transaction(engine) as c:
                     _release(budget, c, project_id, reservation_id, f"quality gate failed: {qg_id}", run_id=run_id)
-                    ctx = {**fctx, "pending_diff": pending, "failing_gates": failing,
+                    from .build_files import BuildFilesUnavailable as _FilesUnavailable
+                    from .build_files import put as _put_build_files
+
+                    # THE DIFF IS A BUILD FILE (build_files): written first, in its own savepoint, so
+                    # a key provider that does not answer can never roll back the block, its failing
+                    # gates or the budget release below — the build is blocked either way, and says
+                    # why the diff is missing. `put` returns the files when they are plaintext (off),
+                    # which the whole-ctx rewrite below then carries; sealed, it carries none.
+                    _plain_files: dict = {}
+                    _diff_note: dict = {}
+                    try:
+                        with c.begin_nested():
+                            _plain_files = _put_build_files(c, run_id, {"pending_diff": pending},
+                                                            project_id=project_id) or {}
+                    except _FilesUnavailable as _exc:
+                        _diff_note = {"pending_diff_unsaved": _exc.code}
+                        emit_event(c, project_id, "code_task.diff_not_saved", "boss", "code_task_run", run_id,
+                                   {"reason": _exc.code, "why": "the run data key did not answer; the build "
+                                    "is blocked without a preserved diff, so a waiver must re-run it"})
+                    ctx = {**{k: v for k, v in fctx.items() if k not in ("saved_workspace", "pending_diff",
+                                                                         "inherited_design")},
+                           **_plain_files, **_diff_note,
+                           "failing_gates": failing,
                            "quality_gate_id": qg_id, "pr_summary": r2.get("summary", "")[:600],
                            **({"sandbox_task_id": guest_vm_ids[-1]} if guest_vm_ids else {}),
                            **({"install_failure": _install_fail[0]} if _install_fail[0] else {})}

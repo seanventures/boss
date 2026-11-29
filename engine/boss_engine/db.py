@@ -505,6 +505,13 @@ SERVICE_SCHEMAS: tuple[str, ...] = (
     "boss_engine.services.knowledge.store:_SCHEMA_SQL",
     "boss_engine.services.knowledge.document_upload:_SCHEMA_SQL",
     "boss_engine.services.knowledge_graph:_SCHEMA_EXTRAS_SQL",
+    # Tables only a service's own lazy ensure created (BOSSAPP-1535): the app role cannot run
+    # that DDL, so the owner's migration applies it (test_every_lazy_ddl_is_applied_by_the_migration).
+    "boss_engine.services.captain_playbook:SCHEMA_SQL",
+    "boss_engine.services.captain_coordination:SCHEMA_SQL",
+    "boss_engine.services.sre_runbooks:_DDL",
+    "boss_engine.services.knowledge.age:_SCHEMA",
+    "boss_engine.services.governed_code_task_service:CODE_TASK_CACHE_SCHEMA_SQL",
 )
 
 #: How long a boot DDL statement waits for its table lock. A boot statement that queues for an
@@ -641,7 +648,7 @@ def ensure_service_schema(connection, schema_sql: str) -> bool:
     return True
 
 
-def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> None:
+def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> Optional[bool]:
     """Converge the database to schema.sql. Every deploy runs this; nothing else migrates.
 
     STATEMENT BY STATEMENT, EACH IN ITS OWN SAVEPOINT — not one `cursor.execute(script)`.
@@ -654,8 +661,21 @@ def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> None:
     That combination is why "did the schema migrate?" was unanswerable without asking an agent
     to query the database. A failing statement is now isolated and NAMED, the ones after it
     still run, and the outcome of every apply is recorded in `schema_apply_runs`.
+
+    Returns False, having done nothing, when the engine is the application role (BOSSAPP-1535).
     """
     resolved = settings or get_settings()
+    # THE APP ROLE DOES NOT MIGRATE (BOSSAPP-1535). A compose install's API, worker and seed step
+    # connect as boss_app, which may not change the schema; the owner's migration ran before the
+    # API started (scripts/sandbox/entrypoint.sh → boss_engine.db_roles migrate). Run as that role,
+    # every statement here would fail and be recorded as a broken apply.
+    from .db_roles import engine_ddl_capability
+
+    if getattr(getattr(engine, "dialect", None), "name", "") == "postgresql" \
+            and engine_ddl_capability(engine) is False:
+        print("[ensure_schema] connected as the application role: the database owner's migration "
+              "applies the schema (python -m boss_engine.db_roles migrate)")
+        return False
     sql = resolved.schema_path.read_text(encoding="utf-8")
     raw_connection = engine.raw_connection()
     try:
@@ -1196,3 +1216,14 @@ def _install_transaction_hooks() -> None:
 
 
 _install_transaction_hooks()
+
+
+def _install_app_role_guard() -> None:
+    """Lazy DDL a service still sends is a no-op for the app role once the migration applied it
+    (db_roles.install_guard; BOSSAPP-1535)."""
+    from .db_roles import install_guard
+
+    install_guard()
+
+
+_install_app_role_guard()

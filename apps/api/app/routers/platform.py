@@ -497,6 +497,11 @@ def mount_platform_routers(app: FastAPI) -> None:
     except ImportError:
         pass
 
+    # Run data encryption's background migration and re-wrap (BOSSAPP-1522): the worker's call.
+    from .run_data import router as run_data_router
+
+    app.include_router(run_data_router)
+
     # Govern: the Limits board and its tabs (one read each; writes stay on their own routes).
     from .govern import router as govern_router
 
@@ -525,6 +530,12 @@ def mount_platform_routers(app: FastAPI) -> None:
     from .workflow_webhooks import router as workflow_webhooks_router
 
     app.include_router(workflow_webhooks_router)
+
+    # Run hooks (BOSSAPP-1516): a waiting run resumed by a signed sender or an authenticated
+    # person or service account. Unguarded, like the above.
+    from .run_hooks import router as run_hooks_router
+
+    app.include_router(run_hooks_router)
 
     # Decide from Slack and phone (BOSSAPP-834): chat endpoints, links, the signed public door;
     # and realtime event push authorized per event (BOSSAPP-835). Unguarded, like the above.

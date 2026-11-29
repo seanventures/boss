@@ -228,13 +228,15 @@ def required_permissions(compiled: S.CompiledAgent) -> tuple[set[str], list[str]
 
 
 def _ceiling(connection: Connection, row: dict[str, Any]) -> tuple[Optional[Any], frozenset[str]]:
-    from ..identity import passports
+    from ..identity import agent_merge, passports
 
     passport = None
     if row.get("agent_id"):
         try:
             with connection.begin_nested():
-                passport = passports.get(str(row["agent_id"]), db=connection)
+                # the seat's role identity (one per role per org, BOSSAPP-1538)
+                passport = passports.get(agent_merge.identity_of(connection, str(row["agent_id"])),
+                                         db=connection)
         except Exception:  # noqa: BLE001 — no identity tables: the preset is the ceiling
             passport = None
     if passport is not None:

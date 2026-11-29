@@ -115,6 +115,25 @@ def main() -> int:
 
     with engine.begin() as db:
         vault.boot(db=db)
+    # AS AN INSTALL RUNS IT (BOSSAPP-1535): the schema above was applied by the owner; the API,
+    # the seed and the worker tick below connect as an application role with rows only. An older
+    # BOSS under test (--boss-root) without the role keeps the owner's connection.
+    try:
+        from boss_engine import db_roles
+    except ImportError:
+        db_roles = None
+    if db_roles is not None:
+        from sqlalchemy.engine import make_url
+
+        role, role_password = f"boss_app_gate_{uuid4().hex[:8]}", secrets.token_hex(24)
+        db_roles.provision(engine, app_password=role_password, app_role=role)
+        app_url = make_url(os.environ["DATABASE_URL"]).set(username=role, password=role_password)
+        os.environ["DATABASE_URL"] = app_url.render_as_string(hide_password=False)
+        del role_password
+        get_settings.cache_clear()
+        with create_engine(os.environ["DATABASE_URL"], future=True).connect() as probe:
+            expect(not db_roles.connection_can_run_ddl(probe), "the app role can change the schema")
+        note("the API runs as the application role (rows only)")
     seed()
     note(f"private schema ready and seeded ({time.time() - t0:.0f}s)")
 

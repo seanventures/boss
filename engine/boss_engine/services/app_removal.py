@@ -188,7 +188,8 @@ def plan_removal(rp, connection: Connection, *, project_id: str, target: dict, a
     question = f"Remove {app} from {host_name} · {environment}" + (" (and its data)" if delete_data else "")
     recommendation = {**review, "action": "deploy_host", "deployment_run_id": run_id,
                       "changeset_id": changeset["id"], "target_id": target["id"]}
-    approval = pre_approval(connection, project_id, environment)
+    approval = pre_approval(connection, project_id, environment, target_id=target["id"],
+                            actor=actor)
     if approval and rp.required_approvers_for_changeset(connection, changeset["id"]):
         approval = None
     if approval:

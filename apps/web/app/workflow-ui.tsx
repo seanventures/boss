@@ -230,8 +230,8 @@ function ConvoTurn({ turn }: { turn: ConversationTurn }) {
   }
   if (turn.role === "user") {
     return (
-      <div className="wf-turn role-user">
-        <span className="wf-turn-role"><Ic.user /> Task / prompt</span>
+      <div className="wf-turn role-user" data-chat-turn="user">
+        <span className="wf-turn-role" data-chat-label><Ic.user /> Task / prompt</span>
         <TurnText text={turn.text} />
       </div>
     );
@@ -240,8 +240,8 @@ function ConvoTurn({ turn }: { turn: ConversationTurn }) {
     const calls = turn.calls ?? [];
     if (!turn.text && calls.length === 0) return null;
     return (
-      <div className="wf-turn role-agent">
-        <span className="wf-turn-role"><Ic.brain /> Agent thinking</span>
+      <div className="wf-turn role-agent" data-chat-turn="assistant">
+        <span className="wf-turn-role" data-chat-label><Ic.brain /> Agent thinking</span>
         {turn.text ? <TurnText text={turn.text} /> : null}
         {calls.length > 0 ? (
           <div className="wf-turn-calls">

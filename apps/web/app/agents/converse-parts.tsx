@@ -345,7 +345,7 @@ export function TurnItem({ turn, onStart, onDismiss, replyTo, live }: {
   if (turn.speakerKind === "person") {
     return (
       <div className="ag-turn ag-turn-you" data-testid="ag-turn-person">
-        <div className="ag-bubble" data-user-text>{turn.content}</div>
+        <div className="ag-bubble" data-chat-turn="user"><span data-chat-label>You</span><span data-user-text>{turn.content}</span></div>
         {turn.addressedTo.length ? (
           <span className="ag-to">{turn.addressedTo.map((k) => <ToChip key={k} roleKey={k} />)}</span>
         ) : null}
@@ -359,9 +359,9 @@ export function TurnItem({ turn, onStart, onDismiss, replyTo, live }: {
          data-status={turn.status}>
       <ConverseFace roleKey={turn.roleKey ?? "boss"} size={24}
                     state={live ? (text ? "speaking" : "thinking") : turn.status === "error" ? "failed" : "idle"} />
-      <div className="ag-turn-body">
+      <div className="ag-turn-body" data-chat-turn={turn.kind === "error" ? undefined : "assistant"}>
         <div className="ag-turn-who">
-          <strong>{who.name}</strong>
+          <strong data-chat-label>{who.name}</strong>
           {who.role ? <span className="ag-muted">{who.role}</span> : null}
           {replyTo ? <span className="ag-reply" title="Answering another seat">↩ {replyTo}</span> : null}
         </div>
@@ -395,8 +395,9 @@ function ToChip({ roleKey }: { roleKey: string }) {
 
 /** A text box that sends on Enter (Shift+Enter for a new line), with an @-mention menu when
  *  there are seats to mention. */
-export function Composer({ placeholder, disabled, onSend, seats, extra, autoFocus, onStop, initial, onMention }: {
+export function Composer({ placeholder, disabled, onSend, seats, extra, autoFocus, onStop, initial, onMention, sendPermission = "meeting:convene" }: {
   placeholder: string; disabled?: boolean; onSend: (message: string) => void;
+  sendPermission?: "meeting:convene" | "assistant:chat";
   /** What the box starts with (a door's question); the operator sends it. */
   initial?: string;
   seats?: SeatInfo[]; extra?: React.ReactNode; autoFocus?: boolean;
@@ -406,7 +407,7 @@ export function Composer({ placeholder, disabled, onSend, seats, extra, autoFocu
   onMention?: (roleKey: string) => void;
 }) {
   // Sending a message convenes the agents (POST /v1/conversations/{id}/turns needs meeting:convene).
-  const sendGate = useGate("meeting:convene");
+  const sendGate = useGate(sendPermission);
   const [value, setValue] = useState(initial ?? "");
   const [menu, setMenu] = useState<SeatInfo[]>([]);
   const [pick, setPick] = useState(0);

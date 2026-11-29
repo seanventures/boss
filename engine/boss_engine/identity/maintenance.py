@@ -152,6 +152,9 @@ def tick(engine: Any, *, now: Optional[datetime] = None, force: bool = False) ->
                  if hygiene.due("audit_retention", force=force) else "not due"),
                 ("egress_partitions", lambda c: hygiene.egress_partitions(c, now=now)
                  if hygiene.due("egress_partitions", force=force) else "not due"),
+                # One agent identity per role (BOSSAPP-1538): the merge plan an Owner confirms, kept fresh.
+                ("agent_identities", lambda c: _per_org(c, _agent_identities)
+                 if hygiene.due("agent_identities", force=force) else "not due"),
             ]
             for name, step in steps:
                 try:
@@ -168,6 +171,12 @@ def _per_org(db: Any, step: Any, **kw: Any) -> Any:
 
     org = migration.default_org(db)
     return step(db, org_id=org, **kw) if org else None
+
+
+def _agent_identities(db: Any, *, org_id: str) -> dict[str, int]:
+    from . import agent_merge
+
+    return agent_merge.store_plan(db, org_id)
 
 
 def _rotate_oidc(db: Any, *, now: Optional[datetime] = None) -> list[str]:
@@ -210,12 +219,13 @@ def _rekey(db: Any) -> int:
 
 
 _THREAD: Optional[threading.Thread] = None
+_RENEWAL_THREAD: Optional[threading.Thread] = None
 _STOP = threading.Event()
 
 
 def start(engine: Any) -> None:
     """Start the maintenance loop (idempotent). The API calls this at boot."""
-    global _THREAD
+    global _THREAD, _RENEWAL_THREAD
     if _THREAD is not None and _THREAD.is_alive():
         return
     _STOP.clear()
@@ -229,6 +239,17 @@ def start(engine: Any) -> None:
 
     _THREAD = threading.Thread(target=loop, daemon=True, name="identity-maintenance")
     _THREAD.start()
+    def renew_connections() -> None:
+        from ..services import mcp_renewal
+
+        while not _STOP.wait(MAINTENANCE_SECONDS):
+            try:
+                mcp_renewal.sweep(engine)
+            except Exception as error:
+                log.warning("MCP renewal pass failed (%s)", type(error).__name__)
+
+    _RENEWAL_THREAD = threading.Thread(target=renew_connections, daemon=True, name="mcp-renewal")
+    _RENEWAL_THREAD.start()
 
 
 def stop() -> None:

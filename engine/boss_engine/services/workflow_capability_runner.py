@@ -7131,9 +7131,11 @@ def follow_authority_park(connection, *, project_id: str, run_id: str, step) -> 
             if recorded is not None else None)
     if recorded is None or live is None:
         return {"run_id": run_id, "step_id": step_id, "outcome": "parked", "error": message}
+    # A run held for a BOSS code change stays held: a person answers it (run_code_pins).
     connection.execute(text(
         "UPDATE workflow_runs SET status='running', paused_at=NULL, blocked_reason=NULL, "
-        "updated_at=now() WHERE id=:id AND status IN ('paused','waiting','running')"),
+        "updated_at=now() WHERE id=:id AND status IN ('paused','waiting','running') "
+        "AND code_hold IS NULL"),
         {"id": run_id})
     workflows.requeue_waiting_step(
         connection, project_id=project_id, step_run_id=step["id"],
@@ -10590,7 +10592,20 @@ def sweep_gate_timeouts(
         except Exception as error:                 # noqa: BLE001
             log.warning("gate timeout sweep skipped %s (non-fatal): %s", row["id"], error)
 
-    return {"project_id": project_id, "applied": applied, "count": len(applied)}
+    # HOOKS ARE WAITS WITH A DEADLINE TOO (BOSSAPP-1516): the same three outcomes, applied by
+    # run_hooks (block, escalate, default) — normally at once by the advancer, which wakes the
+    # run at the hook's expiry; here for any it did not reach — and the retention that drops a
+    # received hook's payload once its time is up.
+    hooks: dict[str, Any] = {}
+    try:
+        from . import run_hooks
+
+        with connection.begin_nested():
+            hooks = run_hooks.sweep(connection, project_id=project_id)
+    except Exception as error:                     # noqa: BLE001
+        log.warning("hook sweep skipped project %s (non-fatal): %s", project_id, error)
+    return {"project_id": project_id, "applied": applied, "count": len(applied),
+            "hooks": hooks}
 
 
 #: What one tick is made of, for the guards that read its source (AP-P0 split the per-run body

@@ -839,6 +839,11 @@ def _connection_row(db: Any, item_id: str, provider: str) -> dict[str, Any]:
     return row
 
 
+def renew_connection(item_id: str, *, provider: str, db: Any, refresher: Callable) -> None:
+    _connection_row(db, item_id, provider)
+    _refresh_locked(db, item_id, refresher=refresher)
+
+
 def connection_token(item_id: str, *, provider: str, db: Any,
                      refresher: Optional[Callable[[str], tuple[str, Optional[str], int]]] = None,
                      rejected: Optional[str] = None) -> str:

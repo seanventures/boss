@@ -17,9 +17,10 @@
  * When it lands these readers can move there unchanged; the proxy is app/api/run-acts.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useOnScreen } from "../../lib/area-shown";
+import { useLiveRefetch } from "../use-live";
 
 import type { Chain } from "../../lib/agent-world-types";
 import { toActDetail, toChain, type ActDetail } from "./act-wire";
@@ -50,43 +51,41 @@ export async function fetchAct(projectId: string, actId: string): Promise<ActDet
   return w ? toActDetail(w) : null;
 }
 
-const POLL_MS = 4000;
-
 /**
- * A run's chain, kept fresh while the run is live and the tab is visible.
+ * A run's chain, kept fresh while the run is live — from the live stream (BOSSAPP-1510), not a
+ * timer: read again when the run's transcript, steps or events move (coalesced), and on the
+ * stream's `ready`. Only while the stream is down does it poll, slowly (app/use-live.ts).
  *
  * One read per open run, shared by everything the run view draws from it (lane faces, the
  * strip, the drawer, Credits), so they cannot disagree about who did what. A hidden tab is not
- * polled: nobody is watching, and the automation tab is always hidden.
+ * read: nobody is watching, and the automation tab is always hidden.
  */
 export function useRunChain(projectId: string, runId: string | null, live: boolean): {
   chain: Chain | null; loaded: boolean;
 } {
   const [state, setState] = useState<{ id: string; chain: Chain | null } | null>(null);
-  const liveRef = useRef(live);
-  liveRef.current = live;
   const onScreen = useOnScreen();   // off screen, nothing is asked (lib/area-shown.ts)
   const onScreenRef = useRef(onScreen);
   onScreenRef.current = onScreen;
+  const load = useCallback(async () => {
+    if (!runId || !onScreenRef.current) return;
+    const got = await fetchChain(projectId, runId);
+    setState({ id: runId, chain: got });
+  }, [projectId, runId]);
   useEffect(() => {
     if (!runId) return;
     let alive = true;
-    let timer: number | undefined;
-    const load = async () => {
-      const got = await fetchChain(projectId, runId);
-      if (alive) setState({ id: runId, chain: got });
-    };
-    const tick = () => {
-      timer = window.setTimeout(async () => {
-        if (!alive) return;
-        if (onScreenRef.current) await load();
-        if (alive && liveRef.current) tick();
-      }, POLL_MS);
-    };
-    void load().then(() => { if (alive && liveRef.current) tick(); });
-    return () => { alive = false; if (timer) window.clearTimeout(timer); };
-    // `live` re-arms the poll when a finished run is re-run, and reads once more when it ends.
+    void fetchChain(projectId, runId).then((got) => { if (alive) setState({ id: runId, chain: got }); });
+    return () => { alive = false; };
+    // `live` reads once more when a finished run is re-run, and when it ends.
   }, [projectId, runId, live]);
+  useLiveRefetch(load, {
+    enabled: Boolean(runId) && live && onScreen,
+    sources: ["event", "turn", "step"],
+    runIds: runId ? [runId] : [],
+    match: (row) => row.source === "turn" || row.entity_id === runId || row.data.run_id === runId,
+    debounceMs: 400,
+  });
   const mine = state && state.id === runId ? state : null;
   return { chain: mine?.chain ?? null, loaded: !!mine };
 }

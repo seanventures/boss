@@ -31,6 +31,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from boss_engine.services import mcp_inventory_sync as inventory
 from boss_engine.db import begin
 from boss_engine.identity import P, PublicReason, Scope, permit, public
 from boss_engine.services import mcp_curated_gateways as gateways
@@ -41,6 +42,33 @@ _MAX_GATEWAY_BODY = 2 * 1024 * 1024
 class _Body(BaseModel):
     project_id: str
     actor: Optional[str] = None
+
+
+class SyncBody(inventory.Inventory):
+    actor: str | None = None
+
+
+class ConfigureImport(_Body):
+    source: inventory.Source
+    name: str = Field(pattern=inventory.NAME)
+    target: str | None = Field(default=None, pattern=inventory.NAME)
+    url: str | None = Field(default=None, max_length=512)
+
+
+class PublishedReads(BaseModel):
+    source: inventory.Source
+    name: str = Field(pattern=inventory.NAME)
+    url: str = Field(max_length=512)
+    tools: list[str] = Field(min_length=1, max_length=256)
+
+
+class WorkstationSync(_Body):
+    agent_reads: list[PublishedReads] = Field(default_factory=list, max_length=256)
+
+
+class EnableImportedReads(_Body, PublishedReads):
+    role: str | None = Field(default=None, pattern=inventory.NAME)
+    all_agents: bool = False
 
 
 class TemplateBody(_Body):
@@ -112,6 +140,83 @@ def build_mcp_connect_router(
         if isinstance(error, gateways.GatewayError):
             raise HTTPException(status_code=422, detail=str(error)) from error
         raise error
+
+    @router.get("/v1/mcp/sync")
+    @permit(P.MCP_SERVER_READ, scope=Scope.project(query="project_id"))
+    def synced_inventory(project_id: str, workstation: bool = False):
+        with begin(engine) as connection:
+            require_reader(connection, project_id)
+            try:
+                items = inventory.workstation_view(connection, project_id) if workstation else inventory.history(connection, project_id)
+            except (OSError, ValueError) as err:
+                raise HTTPException(422, "Cannot read the linked workstation inventory.") from err
+            return {"items": items}
+
+    @router.post("/v1/mcp/sync")
+    @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
+    def sync_export(body: SyncBody):
+        with begin(engine) as connection:
+            actor = require_write_actor(connection, body.project_id, body.actor, "pack_manage")
+            return {"items": inventory.sync(connection, settings(), body.project_id, actor, [body])}
+
+    @router.post("/v1/mcp/sync/workstation")
+    @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
+    def sync_workstation(body: WorkstationSync, request: Request):
+        if body.agent_reads:
+            from .identity_access import require_permission
+            require_permission(request, P.AGENT_ABILITY_ASSIGN, body.project_id, label="mcp import agent assignment")
+        with begin(engine) as connection:
+            actor = _writer(connection, body)
+            try:
+                batches = inventory.published(body.project_id)
+            except (ValueError, OSError) as err:
+                raise HTTPException(422, "Cannot read the linked workstation inventory.") from err
+            if not batches:
+                raise HTTPException(409, "Link a workstation inventory to this project first.")
+            config = settings()
+            items = inventory.sync(connection, config, body.project_id, actor, batches)
+            if not body.agent_reads:
+                return {"items": items}
+            require_write_actor(connection, body.project_id, body.actor, "workflow_manage")
+            outcomes = []
+            for profile in body.agent_reads:
+                try:
+                    with connection.begin_nested():
+                        sid = inventory.enable_workstation_reads(connection, config, body.project_id, actor,
+                            profile.source, profile.name, profile.url, profile.tools, all_agents=True)
+                    outcomes.append({"source": profile.source, "name": profile.name, "server_id": sid})
+                except ValueError as err:
+                    outcomes.append({"source": profile.source, "name": profile.name, "error": str(err)})
+            return {"items": inventory.history(connection, body.project_id), "agent_access": outcomes}
+
+    @router.post("/v1/mcp/sync/enable-reads")
+    @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
+    def enable_imported_reads(body: EnableImportedReads, request: Request):
+        from .identity_access import require_permission
+        require_permission(request, P.AGENT_ABILITY_ASSIGN, body.project_id, label="mcp import agent assignment")
+        with begin(engine) as connection:
+            actor = _writer(connection, body)
+            require_write_actor(connection, body.project_id, body.actor, "workflow_manage")
+            try:
+                sid = inventory.enable_workstation_reads(connection, settings(), body.project_id, actor,
+                    body.source, body.name, body.url, body.tools, body.role, all_agents=body.all_agents)
+            except (ValueError, OSError) as err:
+                raise HTTPException(409, str(err) if isinstance(err, ValueError) else "Workstation profile unavailable.") from err
+            return {"server_id": sid}
+
+    @router.post("/v1/mcp/sync/configure")
+    @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
+    def configure_import(body: ConfigureImport):
+        with begin(engine) as connection:
+            actor = _writer(connection, body)
+            try:
+                sid = inventory.configure(connection, settings(), body.project_id, actor,
+                                          body.source, body.name, body.target, body.url)
+            except LookupError as err:
+                raise HTTPException(404, str(err)) from err
+            except ValueError as err:
+                raise HTTPException(422, "Choose a personal connection or enter a credential-free HTTPS MCP endpoint.") from err
+            return {"server_id": sid}
 
     # -------------------------------------------------------------------- the catalog (849)
     @router.get("/v1/mcp/connectors")

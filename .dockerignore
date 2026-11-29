@@ -44,3 +44,5 @@ engine/boss_engine/cli/console_test.py
 engine/boss_engine/services/console_driver.py
 engine/boss_engine/services/console_test_agent.py
 engine/boss_engine/services/console_screen_check.py
+
+.boss/mcp-inventory

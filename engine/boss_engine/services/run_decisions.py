@@ -149,7 +149,8 @@ def open_step_decision(
 def owning_run_id(connection, decision: Mapping[str, Any]) -> Optional[str]:
     """The run that raised this decision for itself, or None when no run owns it."""
     rec = _recommendation(decision)
-    run_id = str(rec.get("workflow_run_id") or "").strip()
+    # `held_run_id`: the card a run held for a BOSS code change raised (run_code_pins).
+    run_id = str(rec.get("workflow_run_id") or rec.get("held_run_id") or "").strip()
     if run_id:
         return run_id
     if rec.get("action") != "resume_workflow":
@@ -226,6 +227,7 @@ def _decisions_of(connection, project_id: str, run_id: str) -> list[dict[str, An
             WHERE d.project_id = :p AND d.status IN :open
               AND (
                 d.recommendation->>'workflow_run_id' = :r
+                OR d.recommendation->>'held_run_id' = :r
                 OR (d.recommendation->>'action' = 'resume_workflow'
                     AND (d.id IN (SELECT decision_id FROM workflow_step_runs
                                   WHERE workflow_run_id = :r AND decision_id IS NOT NULL)

@@ -39,6 +39,17 @@ const FAILED = {
 const src = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
 
 describe("a failed turn", () => {
+  it("preserves the explicit connected-read mode and addressed role", async () => {
+    const fetcher = vi.fn(async () => Response.json({ reply: "Read completed", tool_calls: [] }));
+    vi.stubGlobal("fetch", fetcher);
+    const { POST } = await import("../app/api/agent-chat/route");
+    await POST(new Request("http://console/api/agent-chat", { method: "POST",
+      body: JSON.stringify({ project_id: "p", actor: "alice", role: "engineering_captain",
+        mode: "connected_read", message: "Search docs" }) }));
+    const sent = JSON.parse((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+    expect(sent.mode).toBe("connected_read");
+    expect(sent.role).toBe("engineering_captain");
+  });
   it("reads the sentence and the technical line apart", () => {
     expect(apiErrorText(FAILED, 500)).toBe(FAILED.detail);
     expect(apiErrorTechnical(FAILED)).toContain("duplicate key value");

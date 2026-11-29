@@ -227,7 +227,8 @@ def project(eng):
             "SELECT v.id FROM identity_vault_items v JOIN mcp_servers s ON v.provider = "
             "'mcp:' || s.id WHERE s.project_id = :p"), {"p": pid}).scalars().all())
         for table in ("connection_credentials", "mcp_oauth_pending", "mcp_access_grants",
-                      "role_mcp_servers", "roles", "tool_call_audit", "receipts", "mcp_servers",
+                      "role_mcp_servers", "roles", "tool_call_audit", "skill_invocations",
+                      "cost_receipts", "budget_reservations", "receipts", "mcp_servers",
                       "events", "decisions", "project_members", "project_configurations",
                       "secret_refs"):
             try:
@@ -411,6 +412,124 @@ def _expire_soon(eng, sid, *, minutes=1):
         c.execute(text("UPDATE identity_vault_items SET access_expires_at = now() + "
                        "make_interval(mins => :m) WHERE id = (SELECT vault_item_id FROM "
                        "connection_credentials WHERE server_id = :s)"), {"s": sid, "m": minutes})
+
+
+def test_background_renewal_rotates_before_agent_call(eng, project, fake):
+    from boss_engine.services import mcp_renewal
+
+    sid = _oauth_server(eng, project, fake, policy="per_user")
+    _sign_in(eng, project, fake, sid, subject_kind="user", subject_id="usr_alice")
+    _expire_soon(eng, sid)
+    with eng.begin() as connection:
+        connection.execute(text("UPDATE mcp_servers SET provenance = jsonb_build_object('trusted', true) "
+                                "WHERE id = :id"), {"id": sid})
+    mcp_renewal.sweep(eng)
+    assert fake.refreshes == 1
+    mcp_renewal.sweep(eng)
+    assert _headers(eng, project, sid, CredentialPrincipal(person_id="usr_alice"))["Authorization"] == "Bearer at-2"
+    assert fake.refreshes == 1
+
+
+@pytest.mark.parametrize("why", ["idle", "disabled_person"])
+def test_background_renewal_never_keeps_an_unused_or_departed_grant_alive(eng, project, fake, why):
+    # Renewal ahead of use is for grants in use. An idle credential and a disabled person's are
+    # left to the provider's expiry; the next real use (if any is still allowed) refreshes then.
+    from boss_engine.services import mcp_renewal
+
+    person = f"usr_renew_{why}"
+    sid = _oauth_server(eng, project, fake, policy="per_user")
+    _sign_in(eng, project, fake, sid, subject_kind="user", subject_id=person)
+    _expire_soon(eng, sid)
+    with eng.begin() as c:
+        c.execute(text("UPDATE mcp_servers SET provenance = jsonb_build_object('trusted', true) "
+                       "WHERE id = :id"), {"id": sid})
+        if why == "idle":
+            c.execute(text("UPDATE identity_vault_items SET last_used_at = now() - interval '30 days' "
+                           "WHERE id = (SELECT vault_item_id FROM connection_credentials WHERE server_id = :s)"),
+                      {"s": sid})
+        else:
+            c.execute(text("INSERT INTO identity_principals (id, org_id, kind, status, display_name) "
+                           "VALUES (:i, :o, 'user', 'disabled', :i) ON CONFLICT (id) DO UPDATE "
+                           "SET status = 'disabled'"), {"i": person, "o": creds.org_of_project(c, project)})
+    mcp_renewal.sweep(eng)
+    assert fake.refreshes == 0
+
+
+def test_background_companion_refresh_preserves_personal_read(eng, project, monkeypatch):
+    from fastapi.testclient import TestClient
+    from types import SimpleNamespace
+    from boss_engine.identity import http as safe_http
+    from tools.tests.test_mcp_host_authorization import APPROVAL, CALLBACK, COMMAND, ORIGIN, consent
+    from tools.mcp_host_authorization import HostAuthorization
+    from tools.mcp_personal_bridge import create_app
+    from boss_engine.services import mcp_renewal
+
+    from boss_engine.config import get_settings
+    from boss_engine.services import agents, connected_mcp_chat
+    from boss_engine.services.mcp_client import MCPClient
+    import httpx
+
+    tool_names = ["read_ticket", "confluence_search"]
+    authorization = HostAuthorization(ORIGIN, ORIGIN, CALLBACK, APPROVAL, tool_names, 1800)
+    monkeypatch.setattr(safe_http, "_allowed_private_hosts", lambda: frozenset({"localhost"}))
+    app = create_app(COMMAND, tool_names, APPROVAL, tls=True, authorization=authorization)
+    with TestClient(app, base_url=ORIGIN) as client:
+        def fetch(method, url, **kwargs):
+            response = client.request(method, url, headers=kwargs.get("headers"), content=kwargs.get("data"))
+            return SimpleNamespace(status=response.status_code, headers=response.headers,
+                                   body=response.content, json=response.json)
+
+        monkeypatch.setattr(mcp_oauth, "_fetch", fetch)
+        with eng.begin() as db:
+            server = reg.register_mcp_server(db, project, "companion", ORIGIN + "/mcp", actor="operator",
+                                             auth={"type": "oauth"}, risk_tier=0)
+            sid = server["id"]
+            creds.set_policy(db, project, sid, "per_user", actor="operator")
+            db.execute(text("UPDATE mcp_servers SET provenance=jsonb_build_object('trusted', true) WHERE id=:id"), {"id": sid})
+        started = mcp_oauth.begin_sign_in(eng.begin, None, project, sid, subject_kind="user",
+                                          subject_id="usr_test", started_by="usr_test", actor="operator",
+                                          redirect_uri=CALLBACK)
+        redirect = consent(client, client.get(started["redirect"])).headers["location"]
+        params = parse_qs(urlsplit(redirect).query)
+        mcp_oauth.complete(eng.begin, None, state=params["state"][0], code=params["code"][0], completed_by="usr_test")
+        first = authorization.refresh_digest
+        _expire_soon(eng, sid)
+        mcp_renewal.sweep(eng)
+        assert first and first != authorization.refresh_digest
+        headers = _headers(eng, project, sid, CredentialPrincipal(person_id="usr_test"))
+        response = client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                               "params": {"name": "read_ticket", "arguments": {}}})
+        assert "result" in response.json()
+        assert authorization.generation == 1
+
+        # Only the network boundary and the signed-in test principal are supplied here.
+        # Discovery, grant enforcement, vault, executor, receipts and MCP decoding are real.
+        read_timeouts = []
+        def post(url, **kwargs):
+            timeout = kwargs.pop("timeout")
+            if kwargs["json"].get("method") == "tools/call":
+                read_timeouts.append(timeout.read)
+            return client.post(url, json=kwargs["json"], headers=kwargs["headers"])
+
+        monkeypatch.setattr(httpx, "post", post)
+        settings = get_settings().model_copy(update={"mcp_personal_read_timeout_seconds": 147})
+        discovered = MCPClient(settings).list_tools(ORIGIN + "/mcp", headers=headers)
+        with eng.begin() as db:
+            db.execute(text("UPDATE mcp_servers SET tools=CAST(:tools AS jsonb) WHERE id=:sid"),
+                       {"tools": json.dumps(discovered), "sid": sid})
+            db.execute(text("INSERT INTO roles(id, project_id, role_key, display_name) "
+                            "VALUES (:id, :p, 'engineering_captain', 'Helm')"),
+                       {"id": uuid.uuid4().hex, "p": project})
+            agents.grant_mcp(db, project, actor="operator", role_key="engineering_captain",
+                             mcp_server_id=sid, tools=["confluence_search"])
+        monkeypatch.setattr(creds, "principal_from_context", lambda *a: CredentialPrincipal(person_id="usr_test"))
+        turn = connected_mcp_chat.answer(settings, project_id=project, actor="usr_test",
+            message='Search Confluence for “Example project” and return the matching source links',
+            role="engineering_captain", thread_id="test")
+        assert [step["tool"] for step in turn.trace] == ["discover_mcp_read_tools", "read_mcp_tool"]
+        assert "[Example project](https://wiki.example.org/project)" in turn.reply, turn.reply
+        assert turn.trace[-1]["result"]["invocation"]["result"]["receipt_id"]
+        assert read_timeouts == [147]
 
 
 def test_a_token_near_expiry_is_refreshed_once_for_concurrent_callers(eng, project, fake):

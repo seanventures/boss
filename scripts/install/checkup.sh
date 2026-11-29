@@ -474,6 +474,11 @@ if [ -f "$INSTALL_ROOT/scripts/install/compose_files.sh" ]; then
 fi
 repair_compose() {
   [ "${#BOSS_COMPOSE_FILES[@]}" -gt 0 ] || return 1
+  # A repair that starts services (re)creates the worker: its memory cap goes into .env first
+  # when absent (BOSSAPP-1540).
+  if [ "${1:-}" = up ] && [ -f "$INSTALL_ROOT/scripts/install/worker_mem_limit.sh" ]; then
+    BOSS_DOCKER_CMD="${DOCKER[*]}" bash "$INSTALL_ROOT/scripts/install/worker_mem_limit.sh" "$ENV_FILE" </dev/null || true
+  fi
   local profiles=()
   [ "$(env_value BOSS_COMMUNITY_WEB_ENABLED)" = 0 ] || profiles+=(--profile web)
   [ "$(env_value BOSS_COMMUNITY_SECRET_STORE)" != infisical ] || profiles+=(--profile secrets)

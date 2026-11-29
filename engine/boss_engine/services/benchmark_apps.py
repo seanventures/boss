@@ -996,7 +996,9 @@ def completion_report(run: dict[str, Any], *, llm_calls: list[dict[str, Any]] | 
     )
     run = apply_observed_test_outcomes(run, verify_status=verify_status)
     plan = (run.get("state") or {}).get("design")
-    inherited = context.get("inherited_design")
+    from .build_files import files_of
+
+    inherited = files_of(run).get("inherited_design")
     official_prd = str(spec.get("instructions") or "").strip()
     bench_plan = (
         str(benchmark.get("prompt") or "").strip()

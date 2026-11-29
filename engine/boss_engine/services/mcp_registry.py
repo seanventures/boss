@@ -2023,7 +2023,11 @@ def servers_with_tools(
             found[server["id"]] = {"reachable": False, "tools": [],
                                    "error": f"Token unavailable: {_said(headers)}"[:500]}
             continue
-        found[server["id"]] = probe(settings, server["url"], headers=headers)
+        if server_id and server.get("credential_policy") == "per_user":
+            found[server["id"]] = probe(settings, server["url"], headers=headers,
+                                        timeout=settings.mcp_personal_read_timeout_seconds)
+        else:
+            found[server["id"]] = probe(settings, server["url"], headers=headers)
     if found:
         with begin() as connection:
             for sid, result in found.items():
@@ -2038,6 +2042,19 @@ def servers_with_tools(
 # --------------------------------------------------------------------------- #
 # Calling a tool                                                                #
 # --------------------------------------------------------------------------- #
+
+def _personal_read_timeout(settings, server, tool_name):
+    if server.get("credential_policy") == "per_user" and tool_tier(
+            server, tool_name, _declared_tier(server, tool_name)) == 0:
+        return settings.mcp_personal_read_timeout_seconds
+    return None
+
+
+class PersonalReadDeferred(RuntimeError):
+    """A personal read is already in progress or its wait window has ended."""
+
+    retryable = False
+
 
 def call_tool_with_receipt(
     connection: Connection,
@@ -2242,6 +2259,7 @@ def call_tool_with_receipt(
         raise RuntimeError(
             f"MCP effect receipt already exists with status {receipt.get('status')}"
         )
+    personal_read_timeout = _personal_read_timeout(settings, server, tool_name)
     started = time.monotonic()
     try:
         # OPT-IN CALL METADATA (BOSSAPP-873): X-BOSS-Run-Id / X-BOSS-Agent / traceparent, only
@@ -2266,8 +2284,10 @@ def call_tool_with_receipt(
                 ids = "run_id" in (server_policy.get("forward") or [])
                 forwarded = {**forwarded, **step_attempt.headers(forward_ids=ids)}
                 step_meta = {"meta": step_attempt.meta(forward_ids=ids)}
+            client = (MCPClient(settings, timeout=personal_read_timeout, call_timeout=personal_read_timeout)
+                      if personal_read_timeout else MCPClient(settings))
             try:
-                output = MCPClient(settings).call_tool(
+                output = client.call_tool(
                     server["url"], tool_name, inputs, headers=headers,
                     **({"call_headers": forwarded} if forwarded else {}), **step_meta)
             except Exception as refused:  # noqa: BLE001 — only a 401 on OAuth is retried
@@ -2281,7 +2301,7 @@ def call_tool_with_receipt(
                                        **({} if credential_principal is None
                                           else {"principal": credential_principal}))
                 try:
-                    output = MCPClient(settings).call_tool(
+                    output = client.call_tool(
                         server["url"], tool_name, inputs, headers=headers,
                         **({"call_headers": forwarded} if forwarded else {}), **step_meta)
                 except Exception as again:  # noqa: BLE001
@@ -2307,12 +2327,22 @@ def call_tool_with_receipt(
              **({"code": "unknown_outcome"}
                 if getattr(_said_failure, "outcome", None) == "unknown_outcome" else {})},
         )
-        if _is_transport_failure(exc):
+        import httpx
+
+        timed_out = isinstance(exc, httpx.ReadTimeout)
+        bridge_busy = (getattr(exc, "code", None) == -32002
+                       and "no request was queued" in str(exc).lower())
+        deferred = personal_read_timeout is not None and (timed_out or bridge_busy)
+        if not deferred and _is_transport_failure(exc):
             record_reachability_quietly(connection, project_id, server, reachable=False,
                                         error=_said(exc, str(server.get("url") or ""))[:500])
         _audit_tool_call(
             "failed", policy, latency_ms=max(0, int((time.monotonic() - started) * 1000))
         )
+        if deferred:
+            detail = ("Timed out waiting for your connector. Finish any open provider sign-in, then try again."
+                      if timed_out else str(exc))
+            raise PersonalReadDeferred(detail) from exc
         # IN WORDS, WITH THE NEXT STEP (BOSSAPP-1476): the agent, the run and the gateway all
         # read str(exc). It used to be httpx's own text ("Client error '401 Unauthorized' for
         # url ... For more information check: https://developer.mozilla.org/...").

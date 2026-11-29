@@ -300,6 +300,9 @@ POST /v1/previews/{preview_id}/web/{path:path}:
 POST /v1/reliability/alert:
   reason: hmac_signed_webhook
   verifier: boss_engine.services.reliability:ReliabilityService.verify_alert_signature
+POST /v1/run-hooks/{token}:
+  reason: hmac_signed_webhook
+  verifier: boss_engine.services.run_hooks:receive_signed
 POST /v1/telemetry/delete:
   reason: collector_signed
   verifier: boss_engine.services.improve_collector:delete
