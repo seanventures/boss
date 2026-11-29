@@ -59,6 +59,7 @@ import {
 import { AgentAvatar } from "./agent-avatar";
 import { ReviewChecklist } from "./factory/security/review-checklist";
 import { useOnScreen } from "../lib/area-shown";
+import { useLiveRefetch } from "./use-live";
 
 export const ROLE_ORDER = SEAT_ORDER;
 
@@ -107,8 +108,10 @@ function titleOf(m: Pick<Meeting, "directive" | "brief" | "title">): string {
 
 /**
  * A meeting, kept fresh: the list's copy when it has one, else read by id (or, for `task:<id>`,
- * the panel held for that task). Re-read every 4s ONLY while the panel is in session; a meeting
- * that is not there is said once and not asked for again.
+ * the panel held for that task). While the panel is in session it is read again when the live
+ * stream (BOSSAPP-1510) says its state moved — a round saved, a seat's turn, the meeting done —
+ * and its new phase is shown at once; it polls only while the stream is down. A meeting that is
+ * not there is said once and not asked for again.
  */
 function useMeeting(id: string, projectId: string, listed: Meeting | null): { meeting: Meeting | null; error: string | null } {
   const [loaded, setLoaded] = useState<Meeting | null>(null);
@@ -119,18 +122,31 @@ function useMeeting(id: string, projectId: string, listed: Meeting | null): { me
   const live = current ? meetingLive(current) : false;
   const have = Boolean(current);
   const onScreen = useOnScreen();   // off screen, nothing is asked (lib/area-shown.ts)
+  const load = useCallback(() => (byTask ? fetchMeetingForTask(id.slice(5), projectId) : fetchMeetingRoom(id, projectId))
+    .then((res) => {
+      if (res.ok) { setLoaded(res.meeting); setError(null); } else setError(res.error);
+    }), [id, projectId, byTask]);
   useEffect(() => {
-    let cancelled = false;
-    const load = () => (byTask ? fetchMeetingForTask(id.slice(5), projectId) : fetchMeetingRoom(id, projectId))
-      .then((res) => {
-        if (cancelled) return;
-        if (res.ok) { setLoaded(res.meeting); setError(null); } else setError(res.error);
-      });
     if (!have) void load();
-    if (!live || !onScreen) return () => { cancelled = true; };
-    const t = setInterval(() => { void load(); }, 4000);
-    return () => { cancelled = true; clearInterval(t); };
-  }, [id, projectId, live, have, byTask, onScreen]);
+  }, [load, have]);
+  const shownId = current?.id ?? (byTask ? null : id);
+  useLiveRefetch(load, {
+    enabled: live && onScreen,
+    sources: ["event", "meeting", "turn"],
+    runIds: shownId ? [shownId] : [],
+    match: (row) => {
+      const about = [row.data.run_id, row.data.meeting_id, row.entity_id];
+      return shownId ? about.includes(shownId) : row.source === "meeting";
+    },
+    onRow: (row) => {
+      const phase = typeof row.data.phase === "string" ? row.data.phase : null;
+      const status = typeof row.data.status === "string" ? row.data.status : null;
+      if (row.source !== "meeting" || !phase) return;
+      setLoaded((m) => (m && (m.phase !== phase || (status && m.status !== status))
+        ? { ...m, phase, status: status ?? m.status } : m));
+    },
+    debounceMs: 200,
+  });
   return { meeting: current ?? null, error: current ? null : error };
 }
 

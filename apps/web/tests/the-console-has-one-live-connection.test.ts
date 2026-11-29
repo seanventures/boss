@@ -1,0 +1,132 @@
+/**
+ * ONE LIVE CONNECTION, WITH PAYLOADS (BOSSAPP-1510, lib/live-stream.ts).
+ *
+ *   * every subscriber shares one EventSource, opened for the union of what they asked; the URL
+ *     changes (and the connection resumes with the last id it saw) only when that union does;
+ *   * events-only is exactly the shell's URL of before;
+ *   * a transcript row reaches only the subscribers of its run; the shell's events view never
+ *     sees one;
+ *   * `ready` says connected (the fallback poll stops); an error says down (it starts again).
+ */
+import { describe, expect, it } from "vitest";
+
+import type { EventSourceLike } from "../lib/console-refresh";
+import { createLiveHub, liveUrl, parseRow, type LiveRow } from "../lib/live-stream";
+
+class FakeSource implements EventSourceLike {
+  onmessage: ((ev: { data: string; lastEventId?: string }) => void) | null = null;
+  onerror: ((ev: unknown) => void) | null = null;
+  closed = false;
+  listeners = new Map<string, ((ev: { data: string }) => void)[]>();
+  constructor(readonly url: string) {}
+  addEventListener(type: string, fn: (ev: { data: string }) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
+  }
+  close() { this.closed = true; }
+  emit(type: string) { for (const fn of this.listeners.get(type) ?? []) fn({ data: "{}" }); }
+  send(row: Record<string, unknown>, id?: string) { this.onmessage?.({ data: JSON.stringify(row), lastEventId: id }); }
+}
+
+function world() {
+  const opened: FakeSource[] = [];
+  const timers: Array<() => void> = [];
+  const hub = createLiveHub({
+    open: (url) => { const s = new FakeSource(url); opened.push(s); return s; },
+    setTimer: (fn) => { timers.push(fn); return timers.length; },
+    clearTimer: () => {},
+  });
+  const settle = () => { while (timers.length) timers.shift()!(); };
+  return { hub, opened, settle, last: () => opened[opened.length - 1] };
+}
+
+const turn = (run: string, id = "turn_1"): Record<string, unknown> => ({
+  source: "turn", id, event_type: "agent_turn.tool_call", project_id: "p", data: { run_id: run, tool: "Bash", arg: "ls" },
+});
+
+describe("the console's live connection", () => {
+  it("is the shell's events URL when only events are asked for", () => {
+    expect(liveUrl("p-1", new Set(["event"]), [])).toBe("/api/events/stream?project_id=p-1");
+    expect(liveUrl("p-1", new Set(["turn", "event"]), ["r2", "r1"]))
+      .toBe("/api/events/stream?project_id=p-1&sources=event%2Cturn&run_id=r1%2Cr2");
+  });
+
+  it("opens ONE connection for the union, and reopens only when the union changes", () => {
+    const w = world();
+    w.hub.setProject("p");
+    const offShell = w.hub.subscribe({ sources: ["event"] });
+    w.settle();
+    expect(w.opened).toHaveLength(1);
+    expect(w.last().url).toBe("/api/events/stream?project_id=p");
+    const offBuild = w.hub.subscribe({ sources: ["event", "turn"], runIds: ["r1"] });
+    const offRuns = w.hub.subscribe({ sources: ["event", "step"] });
+    w.settle();
+    expect(w.opened).toHaveLength(2);
+    expect(w.opened[0].closed).toBe(true);
+    expect(w.last().url).toBe("/api/events/stream?project_id=p&sources=event%2Cturn%2Cstep&run_id=r1");
+    // The same union again is the same connection.
+    const offAgain = w.hub.subscribe({ sources: ["step"] });
+    w.settle();
+    expect(w.opened).toHaveLength(2);
+    // Resumes where it was: the last id rides the next URL (a new EventSource cannot send it).
+    w.last().send(turn("r1"), "c1:evt_9|2026-01-01T00:00:00+00:00~turn_1|");
+    offBuild();
+    w.settle();
+    expect(w.last().url).toContain("sources=event%2Cstep");
+    expect(w.last().url).toContain(`last_event_id=${encodeURIComponent("c1:evt_9|2026-01-01T00:00:00+00:00~turn_1|")}`);
+    offRuns(); offAgain();
+    w.settle();
+    // Back to events only: the cursor's event part, the shell's URL.
+    expect(w.last().url).toBe("/api/events/stream?project_id=p&last_event_id=evt_9");
+    offShell();
+    w.settle();
+    expect(w.last().closed).toBe(true);
+  });
+
+  it("gives a run's transcript only to that run's subscribers, and the shell only events", () => {
+    const w = world();
+    const mine: LiveRow[] = [];
+    const other: LiveRow[] = [];
+    const shellSaw: string[] = [];
+    w.hub.subscribe({ sources: ["turn"], runIds: ["r1"], onRow: (r) => mine.push(r) });
+    w.hub.subscribe({ sources: ["turn"], runIds: ["r2"], onRow: (r) => other.push(r) });
+    const shell = w.hub.eventsSource();
+    shell.onmessage = (m) => shellSaw.push(JSON.parse(m.data).event_type);
+    w.settle();
+    w.last().send(turn("r1"));
+    w.last().send({ id: "evt_1", event_type: "code_task.started", project_id: "p", data: {} });
+    expect(mine.map((r) => r.id)).toEqual(["turn_1"]);
+    expect(other).toEqual([]);
+    expect(shellSaw).toEqual(["code_task.started"]);
+    expect(mine[0].data.arg).toBe("ls");
+  });
+
+  it("says connected on `ready`, down on an error, and asks for the snapshot on ready and resync", () => {
+    const w = world();
+    const states: boolean[] = [];
+    const ready: string[] = [];
+    w.hub.subscribe({ sources: ["step"], onState: (up) => states.push(up), onReady: (why) => ready.push(why) });
+    w.settle();
+    expect(w.hub.connected()).toBe(false);
+    w.last().emit("ready");
+    expect(w.hub.connected()).toBe(true);
+    w.last().onerror?.({});
+    expect(w.hub.connected()).toBe(false);
+    w.last().emit("ready");
+    w.last().emit("resync");
+    expect(states).toEqual([true, false, true]);
+    expect(ready).toEqual(["ready", "ready", "resync"]);
+  });
+
+  it("never connects without EventSource, so every subscriber keeps its fallback", () => {
+    const hub = createLiveHub({ open: null, setTimer: (fn) => { fn(); return 0; }, clearTimer: () => {} });
+    hub.subscribe({ sources: ["turn"], runIds: ["r1"] });
+    expect(hub.url()).toBeNull();
+    expect(hub.connected()).toBe(false);
+  });
+
+  it("reads an event row as source event and refuses what is not a row", () => {
+    expect(parseRow(JSON.stringify({ id: "e", event_type: "x" }))?.source).toBe("event");
+    expect(parseRow("not json")).toBeNull();
+    expect(parseRow(JSON.stringify({ id: "e", event_type: "x", source: "bogus" }))).toBeNull();
+  });
+});

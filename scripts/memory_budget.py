@@ -100,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="fail when RSS after warm-up grows by more than this")
     ap.add_argument("--seed-runs", type=int, default=150)
     ap.add_argument("--port", type=int, default=18079)
+    ap.add_argument("--streams", type=int, default=4,
+                    help="console tabs holding the live stream (BOSSAPP-1510), reconnecting")
     args = ap.parse_args(argv)
 
     seed(args.seed_runs)
@@ -131,6 +133,53 @@ def main(argv: list[str] | None = None) -> int:
     console = [call for call in MIX if call[0] == "get"]
     callers = [threading.Thread(target=caller, args=(MIX if i == 0 else console,), daemon=True)
                for i in range(args.callers)]
+    # THE LIVE STREAM IS LONG-LIVED (BOSSAPP-1510): tabs that hold it, with every live source,
+    # for a build whose transcript and output a writer keeps growing; each tab reconnects every
+    # minute with its Last-Event-ID, as EventSource does at max_seconds.
+    live_run = "ctr_budget00000"
+
+    def writer() -> None:
+        from sqlalchemy import text as sql_text
+
+        from boss_engine.db import get_engine
+        from boss_engine.services import step_output
+
+        engine, n = get_engine(), 0
+        out = step_output.writable(engine, project_id=PROJECT, run_id=live_run, step_id="build",
+                                   run_kind="code_task")
+        while time.monotonic() < stop:
+            n += 1
+            with engine.begin() as c:
+                c.execute(sql_text(
+                    "INSERT INTO agent_turns (id, project_id, code_task_run_id, stage, direction, "
+                    "tool_name, content) VALUES (:i, :p, :r, 'implement', 'tool_call', 'Bash', :c)"),
+                    {"i": f"turn_budget_{n}_{random.randrange(1 << 30)}", "p": PROJECT,
+                     "r": live_run, "c": json.dumps({"command": f"echo {n} " + "x" * 400})})
+            out.write(f"line {n} " + "y" * 400)
+            time.sleep(0.2)
+
+    def stream_tab() -> None:
+        last = ""
+        while time.monotonic() < stop:
+            params = {"project_id": PROJECT, "sources": "event,turn,step,meeting,output",
+                      "run_id": live_run, "max_seconds": 60}
+            headers = {"Last-Event-ID": last} if last else {}
+            try:
+                with httpx.Client(base_url=f"http://127.0.0.1:{args.port}", timeout=90) as c:
+                    with c.stream("GET", "/v1/events/stream", params=params, headers=headers) as r:
+                        if r.status_code >= 500:
+                            failures.append(f"/v1/events/stream {r.status_code}")
+                        for line in r.iter_lines():
+                            if line.startswith("id: "):
+                                last = line[4:]
+                            if time.monotonic() >= stop:
+                                break
+            except httpx.HTTPError:
+                time.sleep(1)
+
+    if args.streams:
+        callers.append(threading.Thread(target=writer, daemon=True))
+        callers += [threading.Thread(target=stream_tab, daemon=True) for _ in range(args.streams)]
     for t in callers:
         t.start()
     samples: list[tuple[float, int]] = []
@@ -145,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     verdict = last - warm <= args.growth_mb and not failures
     print(f"{'PASS' if verdict else 'FAIL'} api memory: warm {warm} MB, peak {peak} MB, settled {last} MB "
           f"(growth {last - warm:+d} MB, bound {args.growth_mb}) over {args.minutes:g} min, "
-          f"{args.callers} callers, {len(failures)} 5xx")
+          f"{args.callers} callers, {args.streams} live streams, {len(failures)} 5xx")
     if not verdict:
         print("samples (min, MB):", samples)
         print("5xx:", failures[:20])

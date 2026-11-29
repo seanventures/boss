@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -72,6 +73,17 @@ STYLE = Style.from_dict({
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 #: Lines that run at once even while a turn is in flight (they read nothing from it).
 LOCAL_KINDS = {"help", "clear", "quit", "empty"}
+#: /follow with the stream up re-reads the run only after this long with nothing said.
+FOLLOW_QUIET_SECONDS = 30.0
+#: What a follow's reader may hold before the run is re-read (bounded: a burst is one re-read).
+FOLLOW_QUEUE_MAX = 256
+
+
+def _moves_run(msg: dict[str, Any]) -> bool:
+    """A message after which the run is worth re-reading (an output chunk alone is not)."""
+    return (msg.get("data") or {}).get("source") != "output"
+
+
 TERMINAL_RUN_STATES = {"succeeded", "failed", "cancelled", "canceled", "completed", "dead",
                        "rejected", "compensated"}
 
@@ -658,34 +670,107 @@ class Shell:
                     self.print(self.render.Text(f"  › {label}", style="boss.dim"))
 
     async def _follow(self, run_id: str, first: dict[str, Any]) -> None:
-        """/follow: the run's steps, re-read every few seconds; a line when a step changes."""
+        """/follow: the run's steps as they move, and what each step writes as it works.
+
+        The event stream (BOSSAPP-1510) says when a step of this run changes state and carries
+        its own output, so a line prints within the stream's latency and the run is re-read only
+        then. Without a stream (an older server, or the key may not read it) the run is re-read
+        every `follow_every` seconds, as before; with one, only a long quiet re-reads it."""
         loop = asyncio.get_running_loop()
+        wake: asyncio.Queue = asyncio.Queue(maxsize=FOLLOW_QUEUE_MAX)
+        stop = threading.Event()
+        live = {"up": False}
+        threading.Thread(target=self._follow_stream, args=(run_id, loop, wake, stop, live),
+                         name=f"follow-{run_id}", daemon=True).start()
         seen = {str(s.get("step_id")): str(s.get("status")) for s in first.get("steps") or []
                 if isinstance(s, dict)}
         payload: Any = first
         deadline = time.monotonic() + 1800
-        while time.monotonic() < deadline:
-            steps = [s for s in payload.get("steps") or [] if isinstance(s, dict)]
-            done = sum(1 for s in steps if str(s.get("status")).lower() in self.render.DONE)
-            self.follows[run_id] = f"{done}/{len(steps)} {payload.get('status')}"
-            if str(payload.get("status") or "").lower() in TERMINAL_RUN_STATES:
-                break
-            await asyncio.sleep(self.follow_every)
-            fresh = await loop.run_in_executor(None, self.client.run, run_id)
-            if not isinstance(fresh, dict) or fresh.get("__http_error__") or fresh.get("__command_error__"):
-                continue
-            payload = fresh
-            changed = [s for s in payload.get("steps") or [] if isinstance(s, dict)
-                       and seen.get(str(s.get("step_id"))) != str(s.get("status"))]
-            for step in changed:
-                seen[str(step.get("step_id"))] = str(step.get("status"))
-            if changed:
-                line = self.render.Text(f"  {run_id} ", style="boss.dim")
-                line.append_text(self.render.step_progress(
-                    [s for s in payload.get("steps") or [] if isinstance(s, dict)]))
-                self.print(line)
+        try:
+            while time.monotonic() < deadline:
+                steps = [s for s in payload.get("steps") or [] if isinstance(s, dict)]
+                done = sum(1 for s in steps if str(s.get("status")).lower() in self.render.DONE)
+                self.follows[run_id] = f"{done}/{len(steps)} {payload.get('status')}"
+                if str(payload.get("status") or "").lower() in TERMINAL_RUN_STATES:
+                    break
+                woke = await self._next_wake(wake, FOLLOW_QUIET_SECONDS if live["up"]
+                                             else self.follow_every)
+                for msg in woke:
+                    self._print_output(run_id, msg)
+                if woke and not any(_moves_run(msg) for msg in woke):
+                    continue
+                fresh = await loop.run_in_executor(None, self.client.run, run_id)
+                if not isinstance(fresh, dict) or fresh.get("__http_error__") or fresh.get("__command_error__"):
+                    continue
+                payload = fresh
+                changed = [s for s in payload.get("steps") or [] if isinstance(s, dict)
+                           and seen.get(str(s.get("step_id"))) != str(s.get("status"))]
+                for step in changed:
+                    seen[str(step.get("step_id"))] = str(step.get("status"))
+                if changed:
+                    line = self.render.Text(f"  {run_id} ", style="boss.dim")
+                    line.append_text(self.render.step_progress(
+                        [s for s in payload.get("steps") or [] if isinstance(s, dict)]))
+                    self.print(line)
+        finally:
+            stop.set()
         self.follows.pop(run_id, None)
         self.print(self.render.run_view(payload))
+
+    @staticmethod
+    async def _next_wake(wake: asyncio.Queue, timeout: float) -> list[dict[str, Any]]:
+        """What the stream said within `timeout` (everything queued, once the first arrives)."""
+        try:
+            first = await asyncio.wait_for(wake.get(), timeout)
+        except asyncio.TimeoutError:
+            return []
+        got = [first]
+        while not wake.empty():
+            got.append(wake.get_nowait())
+        return got
+
+    def _print_output(self, run_id: str, msg: dict[str, Any]) -> None:
+        data = msg.get("data") or {}
+        if data.get("source") != "output" or (data.get("data") or {}).get("kind") not in ("text", "json"):
+            return
+        body = data.get("data") or {}
+        text = self.tui.redact(str(body.get("chunk") or ""), self.client.config.api_key)
+        for ln in text.splitlines()[:20]:
+            self.print(self.render.Text(f"  {run_id} {body.get('step_id')} › {ln}", style="boss.dim"))
+
+    def _follow_stream(self, run_id: str, loop: asyncio.AbstractEventLoop, wake: asyncio.Queue,
+                       stop: threading.Event, live: dict[str, bool]) -> None:
+        """The reader thread: this run's step state, events and output, into `wake`. Reconnects
+        with Last-Event-ID; gives up after three failures in a row (the timer read carries on)."""
+        last, failures = "", 0
+
+        def put(msg: dict[str, Any]) -> None:
+            try:
+                wake.put_nowait(msg)
+            except asyncio.QueueFull:
+                pass          # a burst: the run is re-read anyway
+
+        while not stop.is_set():
+            try:
+                for msg in self.client.events(sources="event,step,output", run_id=run_id,
+                                              last_event_id=last, max_seconds=300):
+                    if stop.is_set():
+                        return
+                    last = msg.get("id") or last
+                    if msg.get("event") == "ready":
+                        live["up"] = True
+                        failures = 0
+                        continue
+                    data = msg.get("data") or {}
+                    about = {data.get("entity_id"), (data.get("data") or {}).get("run_id")}
+                    if msg.get("event") == "resync" or run_id in about:
+                        loop.call_soon_threadsafe(put, msg)
+            except Exception:  # noqa: BLE001 — StreamUnavailable, or the connection dropped
+                failures += 1
+            live["up"] = False
+            if failures >= 3:
+                return
+            stop.wait(min(30.0, 2.0 ** failures))
 
     # ── The loop ─────────────────────────────────────────────────────────────────────────────
 

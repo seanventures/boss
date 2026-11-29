@@ -21,7 +21,9 @@ const SSE_HEADERS = {
   "X-Accel-Buffering": "no",
 } as const;
 
-const PASSED = ["project_id", "kinds", "max_seconds"] as const;
+// `sources` / `run_id` (BOSSAPP-1510): the live rows the console's one connection asks for;
+// `last_event_id`: where a reopened connection resumes (a new EventSource cannot send the header).
+const PASSED = ["project_id", "kinds", "max_seconds", "sources", "run_id", "last_event_id"] as const;
 
 export async function GET(req: Request) {
   const incoming = rawRequestUrl(req).searchParams;
