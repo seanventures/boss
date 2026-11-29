@@ -61,7 +61,7 @@ def test_append_only_triggers_honour_ledger_purge_only_for_table_owner(func_name
     # Must match identity_security_events_checkpoint_guard's table-owner check via TG_RELID.
     assert re.search(
         r"current_user\s*=\s*\(\s*SELECT\s+pg_get_userbyid\(\w*\.?relowner\)\s+"
-        r"FROM\s+pg_class\s+\w*\s*WHERE\s+\w*\.?oid\s*=\s*TG_RELID\s*\)",
+        r"FROM\s+(?:pg_catalog\.)?pg_class\s+\w*\s*WHERE\s+\w*\.?oid\s*=\s*TG_RELID\s*\)",
         ddl,
         re.I | re.S,
     ), f"{func_name} does not restrict boss.ledger_purge to the table owner:\n{ddl}"

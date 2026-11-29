@@ -68,7 +68,13 @@ _ROLE_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 APP_FUNCTIONS = ("boss_month_partition(text,date)", "boss_day_partition(text,date)",
                  "boss_default_partition(text)", "boss_drop_expired_partition(text,text,integer)",
                  "boss_analyze(text)", "boss_kg_create_graph(text)", "boss_kg_drop_graph(text)",
-                 "run_events_ensure_partitions(integer)")
+                 "run_events_ensure_partitions(integer)",
+                 # The ledger purge doors (BOSSAPP-1544): project deletion, default-partition
+                 # retention, expired run_events months, the incident demo's re-timer.
+                 "boss_purge_project_ledger(text)",
+                 "boss_prune_ledger_default_partition(text,timestamp with time zone,integer)",
+                 "boss_drop_expired_run_events_partition(text,date)",
+                 "boss_retime_incident_demo_ledger(text,text,jsonb,jsonb)")
 
 
 class SchemaNotMigrated(RuntimeError):
@@ -227,6 +233,13 @@ def _rewrite(dbapi_connection: Any, statement: str) -> Optional[str]:
             # Validated identifier: quoted again inside boss_analyze, which ANALYZEs by regclass.
             return f"SELECT boss_analyze('{name}')"
     verdicts = [_applied(dbapi_connection, p) for p in parts]
+    if len(parts) > 1 and any(v is not None for v in verdicts) and any(v is None for v in verdicts):
+        # A lazy create sent together with other statements: neither half can be judged alone
+        # (the server would refuse the create as this role anyway). Refused whole, before it runs.
+        raise SchemaNotMigrated(
+            "a multi-statement string mixes a lazy create with other statements; BOSS's application "
+            "role may not change the schema, and the migration applies the create. Send the "
+            f"statements one by one. First statements: {[' '.join(p.split())[:80] for p in parts[:3]]}")
     if not parts or any(v is None for v in verdicts):
         return None
     if all(verdicts):
@@ -469,22 +482,95 @@ MAINTENANCE_DELAY_SECONDS = 120
 MAINTENANCE_BUDGET_SECONDS = 900
 
 
+#: An index build that the budget cut short this many times in a row is no longer tried at a start.
+INDEX_ATTEMPTS_BEFORE_GIVING_UP = 2
+
+
+def _attempts(engine: Any) -> Any:
+    """`(item, phase)` → owner_maintenance_attempts: "start" counts an attempt, "done" ends it."""
+    from sqlalchemy import text
+
+    def record(item: str, phase: str) -> None:
+        with engine.begin() as c:
+            if phase == "start":
+                c.execute(text(
+                    "INSERT INTO owner_maintenance_attempts (item) VALUES (:i) ON CONFLICT (item) DO "
+                    "UPDATE SET started_at = now(), finished_at = NULL, attempts = CASE WHEN "
+                    "owner_maintenance_attempts.finished_at IS NULL THEN "
+                    "owner_maintenance_attempts.attempts + 1 ELSE 1 END"), {"i": item})
+            else:
+                c.execute(text("UPDATE owner_maintenance_attempts SET finished_at = now(), attempts = 0 "
+                               "WHERE item = :i"), {"i": item})
+    return record
+
+
+def _cut_short(engine: Any) -> list[dict[str, Any]]:
+    """Index builds a budget alarm ended before they finished, too often to try again."""
+    from sqlalchemy import text
+
+    from .services import telemetry_retention as tr
+
+    names = [n for n, _t, _c in tr.TS_INDEXES]
+    with engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT a.item, a.attempts, (SELECT i.indisvalid FROM pg_catalog.pg_index i "
+            "WHERE i.indexrelid = to_regclass(a.item)) AS valid FROM owner_maintenance_attempts a "
+            "WHERE a.item = ANY(:n) AND a.finished_at IS NULL AND a.attempts >= :k"),
+            {"n": names, "k": INDEX_ATTEMPTS_BEFORE_GIVING_UP}).mappings().all()
+    return [dict(r) for r in rows if r["valid"] is not True]
+
+
+def _raise_cut_short(engine: Any, stuck: list[dict[str, Any]]) -> None:
+    try:
+        from .services import system_doctor
+        from .services import telemetry_retention as tr
+
+        tables = {n: t for n, t, _c in tr.TS_INDEXES}
+        with engine.begin() as c:
+            system_doctor.raise_findings(c, [{
+                "kind": "owner_index_build_cut_short", "severity": "warn",
+                "title": "An index build does not fit the maintenance time budget",
+                "detail": ("BOSS's start-up maintenance stopped building "
+                           + ", ".join(f"{r['item']} (on {tables.get(r['item'], '?')})" for r in stuck)
+                           + f" {INDEX_ATTEMPTS_BEFORE_GIVING_UP} times at its time budget and no "
+                           "longer tries. Raise BOSS_OWNER_MAINTENANCE_BUDGET_SECONDS, or build it "
+                           "once by hand as the database owner: DROP INDEX CONCURRENTLY IF EXISTS "
+                           "<name>; CREATE INDEX CONCURRENTLY <name> ON <table> (<column>)."),
+                "evidence": {"state": sorted(r["item"] for r in stuck)}}])
+    except Exception:  # noqa: BLE001 — the finding is a courtesy; the skip is what matters
+        pass
+
+
 def _owner_maintenance(engine: Any) -> dict[str, Any]:
     """The steps that rewrite tables (they need the owner) and used to run on the API's hourly
     thread: the events conversion and its month partitions, the CONCURRENTLY index builds, and
-    compaction. Each takes its locks with a timeout, as on that thread; each reports and none
-    fails the others."""
+    compaction. Under the telemetry retention's leader lock, as that thread took it, so it never
+    runs beside a sweep. Each step takes its locks with a timeout; each reports and none fails
+    the others. An index build the time budget cut short INDEX_ATTEMPTS_BEFORE_GIVING_UP times is
+    skipped from then on and raised as a system finding, so a huge table cannot make every start
+    begin (and lose) the same build."""
     from .services import telemetry_retention as tr
 
-    out: dict[str, Any] = {}
-    for name, step in (("events_partitioned", lambda: tr.ensure_partitioned(engine)),
-                       ("indexes", lambda: tr.ensure_indexes(engine)),
-                       ("compacted", lambda: tr.compact(engine))):
+    with tr.leader_lock(engine) as held:
+        if not held:
+            return {"skipped": "a telemetry sweep holds the lock"}
         try:
-            out[name] = step()
-        except Exception as exc:  # noqa: BLE001
-            out[name] = f"skipped: {type(exc).__name__}"
-    return out
+            stuck = _cut_short(engine)
+        except Exception:  # noqa: BLE001 — no record table yet: nothing is known to be stuck
+            stuck = []
+        if stuck:
+            _raise_cut_short(engine, stuck)
+        skip = [r["item"] for r in stuck]
+        out: dict[str, Any] = {"index_builds_skipped": skip}
+        for name, step in (("events_partitioned", lambda: tr.ensure_partitioned(engine)),
+                           ("indexes", lambda: tr.ensure_indexes(engine, skip=skip,
+                                                                 on_attempt=_attempts(engine))),
+                           ("compacted", lambda: tr.compact(engine))):
+            try:
+                out[name] = step()
+            except Exception as exc:  # noqa: BLE001
+                out[name] = f"skipped: {type(exc).__name__}"
+        return out
 
 
 def _owner_engine(owner_url: str) -> Any:
