@@ -4052,7 +4052,7 @@ CREATE INDEX IF NOT EXISTS idx_owned_resources_owner ON owned_resources (owner_i
 -- start (request) and the most it may take (limit), seeded from measured footprints and moved by
 -- the observed peaks of real runs (EWMA of memory.peak). Admission at lease reads this.
 -- MODEL CALLS COUNTED ACROSS PROCESSES (BOSSAPP-1512, services/model_call_slots.py): one row per
--- model call in flight, per provider lane, install-wide (the API's and every worker's), renewed
+-- model call in flight or waiting, per lane, install-wide (the API's and every worker's), renewed
 -- while held and expiring within a minute of a dead holder; and the lane's shared learned cap
 -- and backoff (a 429 in any process halves it for all; sustained success adds one back).
 CREATE TABLE IF NOT EXISTS model_call_slots (
@@ -4062,6 +4062,10 @@ CREATE TABLE IF NOT EXISTS model_call_slots (
   acquired_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at TIMESTAMPTZ NOT NULL
 );
+-- `held` (a call in flight) or `waiting` (in line, FIFO by waiting_since); `provider` is the LANE
+-- (anthropic:subscription, anthropic:api, anthropic:sessions, ...).
+ALTER TABLE model_call_slots ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'held';
+ALTER TABLE model_call_slots ADD COLUMN IF NOT EXISTS waiting_since TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_model_call_slots_lane ON model_call_slots (provider, expires_at);
 CREATE TABLE IF NOT EXISTS model_call_lanes (
   provider TEXT PRIMARY KEY,

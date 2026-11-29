@@ -24541,6 +24541,7 @@ async def worker_poll(payload: WorkerPollRequest) -> WorkerPollResponse:
                     payload.worker_id,
                     payload.capabilities,
                     payload.lease_ttl_seconds,
+                    worker_memory=payload.memory,
                 )
 
     with background():

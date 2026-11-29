@@ -170,3 +170,31 @@ def test_lease_threads_start_when_the_slots_need_them_and_never_past_the_ceiling
     for t in threads:
         t.join(5)
     assert sorted(started_with) == list(range(1, 16))
+
+
+def test_every_poll_says_how_much_room_the_worker_container_has(monkeypatch):
+    """Light agents run in the worker container, so the API admits them against what the worker
+    reports, never against the API's own view of the machine (BOSSAPP-1512 review)."""
+    from apps.worker.boss_worker import control_plane
+    from boss_engine.services import self_observability
+
+    monkeypatch.setattr(self_observability, "memory_snapshot",
+                        lambda: {"limit_mb": 512.0, "used_mb": 140.0, "unreclaimable_mb": 101.0})
+    assert control_plane.worker_memory("w_small-s3") == {
+        "worker": "w_small", "limit_mb": 512.0, "used_mb": 140.0, "unreclaimable_mb": 101.0}
+    monkeypatch.setattr(self_observability, "memory_snapshot", lambda: {"used_mb": 140.0})
+    assert control_plane.worker_memory("w_small") is None, "no cap: it shares the machine"
+
+    sent = {}
+
+    class _Http:
+        def post(self, _path, json, timeout):
+            sent.update(json)
+            return type("R", (), {"raise_for_status": lambda s: None,
+                                  "json": lambda s: {"status": "idle"}})()
+
+    monkeypatch.setattr(control_plane, "worker_memory", lambda wid: {"worker": wid, "limit_mb": 1})
+    client = control_plane.ControlPlaneClient.__new__(control_plane.ControlPlaneClient)
+    client._client = _Http()
+    client.poll("w_small-s1", ["agent.run"], 60)
+    assert sent["memory"]["limit_mb"] == 1

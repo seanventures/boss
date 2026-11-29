@@ -470,36 +470,101 @@ _LIVE_LIGHT_SQL = ("j.kind = ANY(:k) AND j.status IN ('leased', 'running') "
                    "AND (j.lease_expires_at IS NULL OR j.lease_expires_at > now()) "
                    "AND (j.target IS NULL OR j.target = 'local')")
 
+#: What the worker process holds at rest (measured in the worker image: ~95-100 MB, see
+#: scripts/agent_memory.py) — never counted as room for agents.
+WORKER_BASE_MB = 128.0
 
-def light_in_flight(connection: Any) -> int:
-    """Light agents leased or running on this machine's workers now (a lapsed lease is not)."""
+
+def worker_base_id(worker_id: Optional[str]) -> str:
+    """The worker a lease slot belongs to: slot 0 leases as the worker id, slot N as `<id>-sN`
+    (apps/worker/boss_worker/main.py)."""
+    import re
+
+    return re.sub(r"-s\d+$", "", str(worker_id or ""))
+
+
+@dataclass
+class WorkerRoom:
+    """The memory of the worker container that RUNS a light agent (it reports it on each poll):
+    the API's own reading is another container's (BOSSAPP-1512 review)."""
+    worker: str
+    limit_mb: float
+    used_mb: float
+
+    @property
+    def reserve_mb(self) -> float:
+        return max(64.0, 0.10 * self.limit_mb)
+
+    @property
+    def spare_mb(self) -> float:
+        return max(0.0, self.limit_mb - self.used_mb - self.reserve_mb)
+
+    def agents(self, request_mb: float) -> int:
+        """Agents this worker's cap holds at `request_mb` each, beside its own base."""
+        return max(1, math.floor((self.limit_mb - self.reserve_mb - WORKER_BASE_MB)
+                                 / max(1.0, request_mb)))
+
+
+def worker_room(report: Optional[dict[str, Any]], worker_id: Optional[str] = None
+                ) -> Optional[WorkerRoom]:
+    """The poll's `memory` report as a WorkerRoom, or None (an older worker, or no cap: the
+    worker then shares the machine, which the host reading already covers)."""
+    if not isinstance(report, dict):
+        return None
+    try:
+        limit = float(report.get("limit_mb") or 0.0)
+        used = float(report.get("unreclaimable_mb") or report.get("used_mb") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if limit <= 0:
+        return None
+    return WorkerRoom(worker=worker_base_id(report.get("worker") or worker_id),
+                      limit_mb=limit, used_mb=used)
+
+
+def light_in_flight(connection: Any, worker: Optional[str] = None) -> int:
+    """Light agents leased or running on this machine's workers now (a lapsed lease is not);
+    with `worker`, on that worker's lease slots only."""
     kinds = sorted(LIGHT_AGENT_JOB_KINDS)
+    mine = (" AND (j.lease_owner = :w OR j.lease_owner LIKE :ws)" if worker else "")
+    params = {"k": kinds, "w": worker, "ws": f"{worker}-s%"} if worker else {"k": kinds}
     try:
         with connection.begin_nested():
             return int(connection.execute(text(
-                f"SELECT count(*) FROM jobs j WHERE {_LIVE_LIGHT_SQL}"), {"k": kinds}).scalar() or 0)
+                f"SELECT count(*) FROM jobs j WHERE {_LIVE_LIGHT_SQL}{mine}"), params).scalar() or 0)
     except Exception:  # noqa: BLE001 — an older schema without jobs.target
         return int(connection.execute(text(
             "SELECT count(*) FROM jobs j WHERE j.kind = ANY(:k) AND j.status IN "
-            "('leased', 'running') AND (j.lease_expires_at IS NULL OR j.lease_expires_at > now())"),
-            {"k": kinds}).scalar() or 0)
+            "('leased', 'running') AND (j.lease_expires_at IS NULL OR j.lease_expires_at > now())"
+            + mine), params).scalar() or 0)
 
 
 def decide_light(cap: Capacity, profile: Profile, *, in_flight: int, slots: int,
-                 level: int = L0) -> Decision:
+                 level: int = L0, worker: Optional[WorkerRoom] = None,
+                 worker_in_flight: int = 0) -> Decision:
     """Pure: admit or defer one light agent (a workflow's agent step). Never the disk floor or
     CPU load (an agent that thinks neither writes the disk nor burns the CPU), never the heavy
-    slot; memory beyond the reserve, memory stalls, the doctor's L2 and agents at once. Nothing
-    of its kind running means one may run below L2, as for builds."""
+    slot. The machine's memory beyond its reserve, memory stalls, the doctor's L2, agents at
+    once — and, when the worker that will run it reported its cap, THAT container's room and
+    the agents its cap holds. Nothing of its kind running means one may run below L2."""
     problems: list[str] = []
     if cap.total_mb > 0 and cap.spare_mb < profile.request_mb:
         problems.append(f"an agent needs {_gb(profile.request_mb)}, {_gb(cap.spare_mb)} free")
+    if worker is not None:
+        if worker.spare_mb < profile.request_mb:
+            problems.append(f"an agent needs {_gb(profile.request_mb)}, the worker has "
+                            f"{_gb(worker.spare_mb)} free of its {_gb(worker.limit_mb)} cap "
+                            "(BOSS_WORKER_MEM_LIMIT)")
+        held = worker.agents(profile.request_mb)
+        if worker_in_flight >= held:
+            problems.append(f"{worker_in_flight} of {held} agents at once already running on "
+                            f"the worker (its {_gb(worker.limit_mb)} cap, BOSS_WORKER_MEM_LIMIT)")
     if cap.psi_full_avg60 >= MAX_PSI_FULL_AVG60:
         problems.append(f"the machine waited on memory {cap.psi_full_avg60:.0f}% of the last "
                         "minute")
     if level >= L2:
         problems.append("the system doctor has paused new agents until pressure eases")
-    if problems and in_flight == 0 and level < L2:
+    if problems and in_flight == 0 and worker_in_flight == 0 and level < L2:
         problems = []
     backpressure = {"admit_new_work": not problems, "reason": "; ".join(problems)}
     verdict = admit_or_reject(in_flight=in_flight, max_in_flight=max(1, slots),
@@ -516,15 +581,45 @@ def decide_light(cap: Capacity, profile: Profile, *, in_flight: int, slots: int,
 
 def agents_at_once(connection: Any, cap: Capacity) -> dict[str, Any]:
     """{value, why}: "Agents at once" on this machine now (light_agents_at_once over the current
-    Builds at once and a build's request)."""
+    Builds at once and a build's request). A SAVED job-slot count bounds it too: agents never
+    take the slots a person kept for builds (saved slots − builds, at least 1)."""
     build = load_profile(connection, "code.task")
     light = load_profile(connection, "light_agent")
     builds = int(builds_at_once(connection, cap, build.request_mb)["value"] or 1)
-    return light_agents_at_once(cap, builds, build.request_mb, light.request_mb)
+    out = light_agents_at_once(cap, builds, build.request_mb, light.request_mb)
+    saved = _state(connection, "agent_capacity").get("worker_slots")
+    if type(saved) is int and saved - builds < int(out["value"]):
+        value = max(1, saved - builds)
+        out = {"value": value,
+               "why": f"{saved} job slots saved in Setup, {builds} kept for heavy builds → "
+                      f"{value}. Measured: {out['why']}"}
+    return out
 
 
-def admit_light_job(connection: Any, kind: str, *, cap: Optional[Capacity] = None) -> Decision:
-    """The gate `jobs.claim_job` calls for a light agent about to be leased (BOSSAPP-1512)."""
+#: The last worker memory report written to system_state, per API process (at most once a
+#: minute: the poll is far more frequent than Setup needs it).
+_REPORTED: dict[str, float] = {}
+
+
+def note_worker_room(connection: Any, room: Optional[WorkerRoom]) -> None:
+    import time as _time
+
+    if room is None or _time.monotonic() - _REPORTED.get(room.worker, -1e9) < 60:
+        return
+    _REPORTED[room.worker] = _time.monotonic()
+    try:
+        with connection.begin_nested():
+            set_state(connection, "worker_memory", {"worker": room.worker,
+                                                    "limit_mb": room.limit_mb,
+                                                    "used_mb": room.used_mb})
+    except Exception:  # noqa: BLE001 — a note for Setup, never a reason to fail a claim
+        pass
+
+
+def admit_light_job(connection: Any, kind: str, *, cap: Optional[Capacity] = None,
+                    worker: Optional[WorkerRoom] = None) -> Decision:
+    """The gate `jobs.claim_job` calls for a light agent about to be leased (BOSSAPP-1512).
+    `worker`: the room of the worker container that asked (its poll's report)."""
     profile_kind = light_profile_for_job(kind)
     if profile_kind is None:
         return Decision(admitted=True, reason="light work is never held back")
@@ -533,8 +628,11 @@ def admit_light_job(connection: Any, kind: str, *, cap: Optional[Capacity] = Non
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext('boss.admission'))"))
     profile = load_profile(connection, profile_kind)
     slots = int(agents_at_once(connection, cap)["value"] or 1)
+    note_worker_room(connection, worker)
     return decide_light(cap, profile, in_flight=light_in_flight(connection), slots=slots,
-                        level=current_level(connection, cap))
+                        level=current_level(connection, cap), worker=worker,
+                        worker_in_flight=(light_in_flight(connection, worker.worker)
+                                          if worker is not None else 0))
 
 
 def current_level(connection: Any, cap: Optional[Capacity] = None) -> int:
@@ -574,6 +672,21 @@ def admit_job(connection: Any, kind: str, *, cap: Optional[Capacity] = None) -> 
                   running_total=counts["total"])
 
 
+def _agents_for_setup(connection: Any, cap: Capacity, builds: int, request_mb: float,
+                      light_mb: float) -> dict[str, Any]:
+    """Agents at once as Setup shows it: the machine's number, bounded by the worker's own cap
+    when a worker has reported one (note_worker_room)."""
+    out = light_agents_at_once(cap, builds, request_mb, light_mb)
+    room = worker_room(_state(connection, "worker_memory"))
+    if room is not None and room.agents(light_mb) < int(out["value"]):
+        held = room.agents(light_mb)
+        out = {"value": held,
+               "why": (f"The worker's {_gb(room.limit_mb)} cap (BOSS_WORKER_MEM_LIMIT) holds "
+                       f"{held} at {_gb(light_mb)} each beside its own "
+                       f"{_gb(WORKER_BASE_MB)}; raise it to run more. Machine: {out['why']}")}
+    return out
+
+
 def snapshot(connection: Any, *, cap: Optional[Capacity] = None) -> dict[str, Any]:
     """The admission state the System health view and the card read."""
     cap = cap or sample()
@@ -609,8 +722,8 @@ def snapshot(connection: Any, *, cap: Optional[Capacity] = None) -> dict[str, An
             "worker_slots_why": workers_why, "builds_at_once": bao, "running": in_flight,
             "thinking": counts["light"] + counts["waiting"],
             "waiting_for_slot": counts["waiting"], "queued_for_capacity": queued,
-            "agents_at_once": light_agents_at_once(cap, int(bao["value"] or 1),
-                                                   profile.request_mb, light_mb),
+            "agents_at_once": _agents_for_setup(connection, cap, int(bao["value"] or 1),
+                                                profile.request_mb, light_mb),
             "max_job_slots": MAX_JOB_SLOTS,
             "next_build": probe.as_dict(), "label": label + waiting,
             "level": current_level(connection, cap)}

@@ -171,7 +171,9 @@ class ModelRateLimiter:
         self._acquire(provider)
         try:
             shared = self.shared
-            with (shared.slot(provider) if shared is not None else nullcontext()):
+            # A LONG SESSION (a CLI stage) holds its slot on the provider's `:sessions` lane:
+            # never one a short kernel turn or meeting seat is waiting for (model_call_slots).
+            with (shared.slot(provider, session=True) if shared is not None else nullcontext()):
                 yield SlotHandle(waited_seconds=max(0.0, self._time() - started))
         finally:
             self._release(provider)
@@ -188,12 +190,12 @@ class ModelRateLimiter:
             lane.backoff_until = max(lane.backoff_until, self._time() + wait)
             self._cond.notify_all()
         if self.shared is not None:
-            self.shared.report_rate_limited(provider, retry_after_s)
+            self.shared.report_rate_limited(provider + ":sessions", retry_after_s)
 
     def report_ok(self, provider: str) -> None:
         """A call succeeded: additively INCREASE the cap after sustained success (the 'AI')."""
         if self.shared is not None:
-            self.shared.report_ok(provider)
+            self.shared.report_ok(provider + ":sessions")
         with self._cond:
             lane = self._lane(provider)
             if lane.limit >= self.max_concurrency:

@@ -588,6 +588,18 @@ def choose_agent(
         "the agent on the step, or connect a model in Setup, then run it again.")
 
 
+def hold_run_for_admit(connection: Connection, workflow_run_id: str) -> None:
+    """THE ADMIT AND A CANCEL SERIALIZE ON THE RUN ROW (BOSSAPP-1512). cancel_run locks it FOR
+    UPDATE before it reads which work its steps started; holding it from here until the step's
+    transaction commits means a cancel either sees this agent run (and stops it) or committed
+    first — and then nothing is admitted. A model call already in flight runs to its end."""
+    status = connection.execute(text(
+        "SELECT status FROM workflow_runs WHERE id = :r FOR UPDATE"),
+        {"r": workflow_run_id}).scalar()
+    if status is not None and status not in ("running", "waiting", "queued", "validating"):
+        raise AgentStepError(f"the workflow run is {status}; this agent was not started.")
+
+
 def run(
     connection: Connection,
     settings: Settings,
@@ -728,6 +740,8 @@ def run(
     if on_worker:
         thread_ref = (f"workflow_step:{route.get('workflow_run_id')}:{route.get('step_id')}"
                       if route.get("workflow_run_id") and route.get("step_id") else None)
+        if route.get("workflow_run_id"):
+            hold_run_for_admit(connection, route["workflow_run_id"])
 
         def start(*args: Any, **kwargs: Any) -> dict[str, Any]:  # noqa: F811
             return admit_agent_run(*args, **kwargs, thread_ref=thread_ref, actor=actor)

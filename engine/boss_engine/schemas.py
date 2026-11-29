@@ -2160,6 +2160,9 @@ class WorkerPollRequest(BaseModel):
     # P9a-5 (boss-eventing-lld.md §8.2): hold the request up to this long for a job to appear
     # (an asyncio wait on the API's job hub; no thread, no polling). 0 = answer at once.
     wait_ms: int = Field(default=0, ge=0, le=25000)
+    # BOSSAPP-1512: the polling worker's own container memory ({limit_mb, used_mb,
+    # unreclaimable_mb, worker}); light agents are admitted against it. Absent: an older worker.
+    memory: Optional[dict[str, Any]] = None
 
 
 class WorkerRegistrationRequest(BaseModel):

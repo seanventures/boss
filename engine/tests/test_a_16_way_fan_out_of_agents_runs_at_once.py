@@ -26,6 +26,7 @@ import os
 import threading
 import time
 import uuid
+from typing import Optional
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -45,6 +46,10 @@ ROOMY = Capacity(total_mb=16 * GIB, available_mb=12 * GIB, cores=8, disk_free_gb
 #: The same box with ~1.3 GB available: past the 15 % reserve there is no room for an agent.
 SHORT = Capacity(total_mb=8 * GIB, available_mb=1.3 * GIB, cores=4, disk_free_gb=60.0,
                  load_per_core=0.2, scope="machine")
+#: A worker container sized for agents at once (install.sh: 35% of Docker's memory, 16 GB host).
+ROOMY_WORKER = {"limit_mb": 5734.0, "used_mb": 110.0, "unreclaimable_mb": 100.0}
+#: The compose default before this change: 512 MiB, ~100 MB of it the worker itself.
+SMALL_WORKER = {"limit_mb": 512.0, "used_mb": 110.0, "unreclaimable_mb": 100.0}
 BRANCHES = 16
 #: How long each scripted agent "thinks" (its one model turn).
 THINK_S = 1.0
@@ -180,10 +185,12 @@ def _patch_agents(monkeypatch, agents: _Agents):
 
     monkeypatch.setattr(agent_loop, "project_chat_adapter", lambda *a, **k: agents.engine())
     monkeypatch.setattr(agent_loop, "governed", lambda raw, *a, **k: raw)
+    hold = agent_steps.hold_run_for_admit
 
     def admitted(connection, settings, project_id, *, instructions, role_key=None,
                  route_ref=None, actor="workflow", **_kw):
         route = {k: v for k, v in (route_ref or {}).items() if v}
+        hold(connection, route["workflow_run_id"])      # as agent_steps.run does on_worker
         out = agent_loop.admit_agent_run(
             connection, settings, project_id, "You are the researcher.",
             f"WHAT I WANT DONE\n{instructions}", max_steps=4, actor=actor,
@@ -200,16 +207,20 @@ class _Workers:
     """`slots` lease loops, as the worker runs them: claim an agent job (admission included),
     execute it on the kernel in this process (agent_run_worker), repeat."""
 
-    def __init__(self, eng, slots: int):
+    def __init__(self, eng, slots: int, memory: Optional[dict] = None):
         from boss_engine.config import get_settings
         from boss_engine.services.jobs import JobLeaseService
 
         self.eng, self.slots = eng, slots
+        #: What the worker container reports on each poll (control_plane.worker_memory).
+        self.memory = memory if memory is not None else ROOMY_WORKER
         self.settings = get_settings()
         self.jobs = JobLeaseService(self.settings)
         self.stop = threading.Event()
         self.errors: list[str] = []
-        self.threads = [threading.Thread(target=self._loop, args=(f"w_fan-s{i}",), daemon=True)
+        self.threads = [threading.Thread(target=self._loop,
+                                         args=("w_fan" if i == 0 else f"w_fan-s{i}",),
+                                         daemon=True)
                         for i in range(slots)]
 
     def _loop(self, worker_id: str) -> None:
@@ -218,7 +229,8 @@ class _Workers:
         while not self.stop.is_set():
             try:
                 with self.eng.begin() as c:
-                    job = self.jobs.claim_job(c, worker_id, ["agent.run"], 60)
+                    job = self.jobs.claim_job(c, worker_id, ["agent.run"], 60,
+                                              worker_memory={**self.memory, "worker": "w_fan"})
                 if not job:
                     time.sleep(0.02)
                     continue
@@ -368,20 +380,24 @@ def test_cancelling_the_parent_cancels_every_branch(eng, project, monkeypatch):
     assert not runs.get("queued") and not runs.get("running"), runs
 
 
-def test_an_agent_with_no_room_waits_queued_with_the_reason_and_then_runs(
+def test_an_agent_with_no_room_on_its_worker_waits_queued_with_the_reason_and_then_runs(
         eng, project, monkeypatch):
-    room = {"cap": SHORT}
-    monkeypatch.setattr(admission, "sample", lambda: room["cap"])
+    """The agents run in the WORKER container, so its cap is what they are admitted against —
+    not the API's view of the machine (review of #392): a roomy host and a 512 MiB worker run
+    one CLI-sized agent at a time, the rest queued, saying why, then all once the worker has
+    room. And a wait that goes on backs off (5 s, then 10 s ...), never a flat poll."""
+    monkeypatch.setattr(admission, "sample", lambda: ROOMY)
     agents = _Agents(think_s=1.5)
     _patch_agents(monkeypatch, agents)
     with eng.begin() as c:
         run = _fan_out(c, project, n=4)
     assert _until(lambda: len(_agent_jobs(eng, project)) >= 4, 20,
                   tick=lambda: _tick(eng, project))
-    with _Workers(eng, 4):
+    worker = dict(SMALL_WORKER)
+    with _Workers(eng, 4, memory=worker):
         assert _until(lambda: len(agents.started) >= 1, 10)
         time.sleep(0.5)
-        assert len(agents.started) == 1, "no memory for a second agent, yet it started"
+        assert len(agents.started) == 1, "no room on the worker for a second agent, yet it started"
         jobs = _agent_jobs(eng, project)
         held = [j for j in jobs if j["status"] == "queued"]
         assert len(held) == 3, jobs
@@ -389,11 +405,22 @@ def test_an_agent_with_no_room_waits_queued_with_the_reason_and_then_runs(
             error = job["last_error"] or {}
             assert error.get("deferred_reason") == "host_capacity", error
             assert error.get("admission") == "agents"
-            assert "an agent needs 0.3 GB" in error.get("message", ""), error
+            assert "agents at once already running on the worker" in error.get("message", ""), error
+            assert "BOSS_WORKER_MEM_LIMIT" in error.get("message", "")
         steps = _steps(eng, run["id"])
         assert not [s for s in steps.values() if s["status"] in ("failed", "deadlettered")]
-        # Room again: the held agents are leased on their next ask and the join completes.
-        room["cap"] = ROOMY
+        # Asked again while still short: the next wait is longer.
+        with eng.begin() as c:
+            c.execute(text("UPDATE jobs SET run_after = now() WHERE project_id = :p "
+                           "AND status = 'queued'"), {"p": project})
+        assert _until(lambda: all((j["last_error"] or {}).get("deferrals", 0) >= 2
+                                  for j in _agent_jobs(eng, project)
+                                  if j["status"] == "queued"), 10)
+        again = [(j["last_error"] or {}) for j in _agent_jobs(eng, project)
+                 if j["status"] == "queued"]
+        assert again and all(e["retry_in_seconds"] > 5 for e in again), again
+        # Room again (the operator raised BOSS_WORKER_MEM_LIMIT): leased and joined.
+        worker.update(ROOMY_WORKER)
         with eng.begin() as c:
             c.execute(text("UPDATE jobs SET run_after = now() WHERE project_id = :p "
                            "AND status = 'queued'"), {"p": project})
@@ -429,49 +456,162 @@ def test_job_slots_and_agents_at_once_follow_the_machine():
     assert not full.admitted and full.shortfall == "16 of 16 agents at once already running"
 
 
-def test_model_calls_are_counted_across_processes_and_a_429_backs_all_off(eng):
-    """Two processes (the API and a worker) share one lane per provider: neither passes the cap
-    the other holds, and a rate limit either one meets halves the cap and backs both off."""
-    from boss_engine.services.model_call_slots import SharedModelSlots
-    from boss_engine.services.model_rate_limiter import (ModelRateLimiter,
-                                                         RateLimitAcquireTimeout)
+def test_light_admission_reads_the_workers_cap_and_a_saved_slot_count(monkeypatch):
+    from boss_engine.services.workload_profiles import DEFAULTS
 
-    lane = f"lane_{uuid.uuid4().hex[:6]}"
-    api = SharedModelSlots(eng, limit=2, holder="api:1")
-    worker = SharedModelSlots(eng, limit=2, holder="worker:1", acquire_timeout_s=1.0)
-    try:
-        held = [api.acquire(lane), api.acquire(lane)]
-        started = time.monotonic()
-        with pytest.raises(RateLimitAcquireTimeout):
-            worker.acquire(lane)
-        assert time.monotonic() - started >= 0.9, "the worker waited for the API's slots"
-        api.release(held.pop())
-        held.append(worker.acquire(lane))            # one freed: the other process takes it
-        for slot in held:
-            (api if slot != held[-1] else worker).release(slot)
-        # A 429 in the API: the shared cap halves to 1 and both back off for the Retry-After.
+    light = DEFAULTS["light_agent"]
+    small = admission.worker_room(SMALL_WORKER, "w_1-s3")
+    assert small.worker == "w_1" and small.agents(light.request_mb) == 1
+    assert admission.worker_room(ROOMY_WORKER, "w_1").agents(light.request_mb) >= 16
+    assert admission.worker_room({"used_mb": 90}, "w") is None, "no cap: the machine's reading"
+    # A roomy machine does not admit a second agent into a 512 MiB worker.
+    second = admission.decide_light(ROOMY, light, in_flight=1, slots=16, worker=small,
+                                    worker_in_flight=1)
+    assert not second.admitted and "on the worker" in second.shortfall
+    full = admission.WorkerRoom("w", limit_mb=512, used_mb=460)
+    short = admission.decide_light(ROOMY, light, in_flight=1, slots=16, worker=full,
+                                   worker_in_flight=0)
+    assert not short.admitted and "the worker has 0.0 GB free of its 0.5 GB cap" in short.shortfall
+    # A saved job-slot count leaves the heavy builds their slots: agents get what is left.
+    state = {"agent_capacity": {"worker_slots": 6}}
+    monkeypatch.setattr(admission, "_state", lambda _c, key: state.get(key, {}))
+    monkeypatch.setattr(admission, "builds_at_once", lambda *_a, **_k: {"value": 4})
+    monkeypatch.setattr(admission, "load_profile", lambda _c, kind: DEFAULTS[kind])
+    capped = admission.agents_at_once(None, ROOMY)
+    assert capped["value"] == 2 and "6 job slots saved in Setup" in capped["why"]
+    state["agent_capacity"] = {"worker_slots": 3}
+    assert admission.agents_at_once(None, ROOMY)["value"] == 1
+
+
+def _lanes(eng, **kw):
+    from boss_engine.services.model_call_slots import SharedModelSlots
+
+    return SharedModelSlots(eng, **kw)
+
+
+@pytest.fixture()
+def lane(eng):
+    name = f"lane_{uuid.uuid4().hex[:6]}"
+    yield name
+    with eng.begin() as c:
+        c.execute(text("DELETE FROM model_call_slots WHERE provider LIKE :p"), {"p": name + "%"})
+        c.execute(text("DELETE FROM model_call_lanes WHERE provider LIKE :p"), {"p": name + "%"})
+
+
+def test_model_calls_are_counted_across_processes(eng, lane):
+    """Two processes (the API and a worker) share one lane: neither passes the cap the other
+    holds, and a freed slot goes to the other process's waiter."""
+    from boss_engine.services.model_rate_limiter import RateLimitAcquireTimeout
+
+    api = _lanes(eng, limit=2, holder="api:1")
+    worker = _lanes(eng, limit=2, holder="worker:1", acquire_timeout_s=1.0)
+    held = [api.acquire(lane), api.acquire(lane)]
+    started = time.monotonic()
+    with pytest.raises(RateLimitAcquireTimeout):
+        worker.acquire(lane)
+    assert time.monotonic() - started >= 0.9, "the worker waited for the API's slots"
+    api.release(held.pop())
+    mine = worker.acquire(lane)
+    api.release(held.pop())
+    worker.release(mine)
+    with eng.begin() as c:
+        assert c.execute(text("SELECT count(*) FROM model_call_slots WHERE provider = :p"),
+                         {"p": lane}).scalar() == 0, "a timed-out waiter leaves no row behind"
+
+
+def test_a_burst_of_429s_halves_the_cap_once_and_backs_everyone_off(eng, lane):
+    from boss_engine.services.model_rate_limiter import RateLimitAcquireTimeout
+
+    api = _lanes(eng, limit=16, holder="api:1")
+    for _ in range(16):                    # sixteen agents meet the same 429 at once
         api.report_rate_limited(lane, retry_after_s=1.0)
+    row = [r for r in api.snapshot() if r["lane"] == lane][0]
+    assert row["cap"] == 8, f"halved once per backoff window, not to one: {row}"
+    started = time.monotonic()
+    late = _lanes(eng, limit=16, holder="worker:2", acquire_timeout_s=5.0)
+    first = late.acquire(lane)
+    assert time.monotonic() - started >= 0.8, "the worker honoured the API's backoff"
+    late.release(first)
+    # The window over, the next 429 halves again.
+    api.report_rate_limited(lane, retry_after_s=3.0)
+    assert [r for r in api.snapshot() if r["lane"] == lane][0]["cap"] == 4
+    with pytest.raises(RateLimitAcquireTimeout):
+        _lanes(eng, limit=16, holder="w:3", acquire_timeout_s=1.0).acquire(lane)
+
+
+def test_a_long_session_never_starves_short_turns_and_subscriptions_are_their_own_lane(
+        eng, lane):
+    """A build's CLI session holds its slot for half an hour: on the `:sessions` lane, so a
+    short kernel turn on the same provider is never left waiting behind it. And a
+    subscription's usage limit backs off the subscription's lane only."""
+    from boss_engine.services.model_call_slots import lane_of
+    from boss_engine.services.model_rate_limiter import ModelRateLimiter
+
+    shared = _lanes(eng, limit=1, session_limit=1, holder="api:1", acquire_timeout_s=2.0)
+    local = ModelRateLimiter(max_concurrency=3)
+    local.shared = shared
+    with local.slot(lane):                              # the long session, cap 1
         started = time.monotonic()
-        late = SharedModelSlots(eng, limit=2, holder="worker:2", acquire_timeout_s=5.0)
-        first = late.acquire(lane)
-        assert time.monotonic() - started >= 0.8, "the worker honoured the API's backoff"
-        with pytest.raises(RateLimitAcquireTimeout):
-            SharedModelSlots(eng, limit=2, holder="worker:3", acquire_timeout_s=0.5).acquire(lane)
-        late.release(first)
-        assert [r for r in api.snapshot() if r["provider"] == lane][0]["cap"] == 1
-        # The process-local limiter's slot holds a shared one too (the CLI / build path).
-        local = ModelRateLimiter(max_concurrency=3)
-        local.shared = api
+        with shared.slot(f"{lane}:api"):                # a short turn, cap 1, same provider
+            assert time.monotonic() - started < 1.0, "the short turn waited for the session"
         with eng.begin() as c:
-            c.execute(text("DELETE FROM model_call_lanes WHERE provider = :p"), {"p": lane})
-        with local.slot(lane):
-            with eng.begin() as c:
-                assert c.execute(text("SELECT count(*) FROM model_call_slots WHERE provider = :p"),
-                                 {"p": lane}).scalar() == 1
+            held = dict(c.execute(text(
+                "SELECT provider, count(*) FROM model_call_slots WHERE provider LIKE :p "
+                "AND state = 'held' GROUP BY provider"), {"p": lane + "%"}).all())
+        assert held == {f"{lane}:sessions": 1}
+    assert lane_of("claude_cli") == "anthropic:subscription"
+    assert lane_of("anthropic:claude-sonnet") == "anthropic:api"
+    assert lane_of("codex") == "openai:subscription" and lane_of("openai") == "openai:api"
+    shared.report_rate_limited(f"{lane}:subscription", retry_after_s=30)
+    started = time.monotonic()
+    with shared.slot(f"{lane}:api"):
+        assert time.monotonic() - started < 1.0, "an API-key caller was backed off"
+
+
+def test_waiters_are_served_first_come_first_served(eng, lane):
+    holder = _lanes(eng, limit=1, holder="api:1")
+    first = holder.acquire(lane)
+    order: list[str] = []
+
+    def wait(name: str, delay: float):
+        time.sleep(delay)
+        slot = _lanes(eng, limit=1, holder=name, acquire_timeout_s=20).acquire(lane)
+        order.append(name)
+        time.sleep(0.1)
+        holder.release(slot)
+
+    threads = [threading.Thread(target=wait, args=(f"w{i}", 0.15 * i)) for i in range(4)]
+    for t in threads:
+        t.start()
+    time.sleep(0.9)
+    holder.release(first)
+    for t in threads:
+        t.join(30)
+    assert order == ["w0", "w1", "w2", "w3"], order
+
+
+def test_an_unreachable_database_is_skipped_for_a_cooldown_then_tried_again(eng, lane,
+                                                                            monkeypatch):
+    from boss_engine.services import model_call_slots as mcs
+
+    clock = {"t": 1000.0}
+    shared = _lanes(eng, limit=4, holder="api:1", clock=lambda: clock["t"])
+    real = shared.acquire
+    calls = {"n": 0}
+
+    def broken(_lane):
+        calls["n"] += 1
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(shared, "acquire", broken)
+    with shared.slot(lane):
+        pass                                            # never blocks the call
+    with shared.slot(lane):
+        pass
+    assert calls["n"] == 1, "skipped during the cooldown"
+    clock["t"] += mcs.UNAVAILABLE_COOLDOWN_SECONDS + 1
+    monkeypatch.setattr(shared, "acquire", real)
+    with shared.slot(lane):
         with eng.begin() as c:
             assert c.execute(text("SELECT count(*) FROM model_call_slots WHERE provider = :p"),
-                             {"p": lane}).scalar() == 0
-    finally:
-        with eng.begin() as c:
-            c.execute(text("DELETE FROM model_call_slots WHERE provider = :p"), {"p": lane})
-            c.execute(text("DELETE FROM model_call_lanes WHERE provider = :p"), {"p": lane})
+                             {"p": lane}).scalar() == 1, "counted again after the cooldown"
