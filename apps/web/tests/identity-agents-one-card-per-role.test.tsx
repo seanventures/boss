@@ -12,12 +12,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { IdentityProvider } from "../components/identity/identity-provider";
 import { NowProvider } from "../components/identity/kit";
-import { AgentsScreen, agentsQuery, groupByRole, pageOf, worksIn } from "../app/identity/agents/agents-screen";
+import { AgentsScreen, agentsQuery, groupByRole, groupsOfRoles, pageOf, worksIn } from "../app/identity/agents/agents-screen";
+import { MergePlan, mergeOutcome } from "../app/identity/agents/merge-plan";
 import { Overview } from "../app/identity/overview";
 import type { MePermissionsResponse, MeResponse } from "../lib/identity/contract";
 import { resetStub, stubHandle } from "../lib/identity/stub/server";
 import * as F from "../lib/identity/stub/fixtures";
-import type { AgentsPage, Passport } from "../lib/identity/types";
+import type { AgentMergePlan, AgentsPage, Passport } from "../lib/identity/types";
 import { req, signIn } from "./_helpers/identity-stub-session";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -148,5 +149,39 @@ describe("one card per agent identity", () => {
       agentCounts={{ all: 54, suspended: 3 }} events={[]} />, () => ({}));
     expect(el.textContent).toContain("3 suspended");
     expect(el.textContent).toContain("42 more are not");
+  });
+
+  it("before any merge, 29 copies of a role are one card (the API pages roles)", async () => {
+    const roles = [{ role_key: "software_engineer", name: "Software Engineer", agents: 29, active: 29, suspended: 0, projects: 29, agent: SE },
+      { role_key: "qa", name: "QA Lead", agents: 1, active: 1, suspended: 0, projects: 29, agent: QA }];
+    expect(groupsOfRoles(roles).map((g) => [g.role_key, g.total])).toEqual([["software_engineer", 29], ["qa", 1]]);
+    const page = { ...apiPage([SE, QA]), roles, roles_total: 2, total: 30 };
+    const el = await mount(<AgentsScreen page={page} delegations={[]} />, () => ({ ...page, roles: undefined, agents: [SE, SE_CUSTOM] }));
+    const top = [...el.querySelector("[data-testid='passports']")!.children].map((c) => c.getAttribute("data-testid"));
+    expect(top).toEqual(["role-group-software_engineer", "passport-qa"]);
+    expect(el.querySelector("[data-testid='agents-total']")?.textContent).toBe("30 agents in 2 roles");
+    expect(agentsQuery({ q: "", filter: "all", project: "", group: "role" })).toBe("/v1/identity/agents?group=role");
+  });
+
+  it("the merge is proposed for an Owner to confirm, never done by itself", async () => {
+    const plan: AgentMergePlan = { off: false, ready_roles: 2, ready_copies: 56, roles: [
+      { role_key: "software_engineer", name: "Software Engineer", status: "ready", reason: null, canonical: "agt_se", copies: 28, kept: 1, preset: "builder", removed: [], computed_at: "" },
+      { role_key: "qa", name: "QA Lead", status: "deferred", reason: "a run is in flight", canonical: "agt_qa", copies: 28, kept: 0, preset: "acceptor", removed: [], computed_at: "" }] };
+    const posted: string[] = [];
+    const merged = vi.fn();
+    const el = await mount(<MergePlan plan={plan} onMerged={merged} />, (url) => { posted.push(url.pathname); return { merged: { agt_se: Array(28).fill("x") }, deferred: { qa: "a run is in flight" } }; });
+    expect(el.querySelector("[data-testid='merge-confirm']")?.textContent).toContain("Merge 56 copies");
+    await act(async () => { (el.querySelector("[data-testid='merge-review']") as HTMLElement).click(); });
+    expect(el.querySelectorAll("[data-testid='merge-roles'] tbody tr")).toHaveLength(2);
+    await act(async () => { (el.querySelector("[data-testid='merge-confirm']") as HTMLElement).click(); });
+    await settle();
+    expect(posted).toEqual(["/v1/identity/agent-merge"]);
+    expect(merged).toHaveBeenCalled();
+    expect(mergeOutcome({ merged: { a: ["x", "y"] }, deferred: { qa: "a run" } })).toBe("2 copies merged into 1 agent; 1 role waits for a run");
+  });
+
+  it("shows nothing when there is nothing to merge or the merge is off", async () => {
+    const el = await mount(<MergePlan plan={{ off: true, ready_roles: 0, ready_copies: 0, roles: [] }} />, () => ({}));
+    expect(el.querySelector("[data-testid='merge-plan']")).toBeNull();
   });
 });

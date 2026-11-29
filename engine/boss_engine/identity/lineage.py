@@ -90,6 +90,7 @@ _LABELS = {
     "agent.passport.revoked": "Revoked", "agent.passport.reissued": "Re-issued",
     "agent.passport.rules_changed": "Spawn rules changed", "agent.passport.flagged": "Flagged for review",
     "agent.passport.merged": "Copies merged into this identity", "agent.passport.merged_into": "Merged into its role's identity",
+    "agent.passport.unmerged": "Split back out of its role's identity",
     "delegation.created": "Allowed to act for someone", "delegation.used_first": "First used a delegation",
     "delegation.narrowed": "Delegation narrowed", "delegation.revoked": "Delegation revoked",
     "delegation.expired": "Delegation expired", "delegation.suspended": "Delegation paused",

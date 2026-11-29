@@ -404,6 +404,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["identity/access-roles/{}", "access_role:read"],
   ["identity/access-roles/{}/versions", "access_role:read"],
   ["identity/access-roles/{}/versions/{}", "access_role:read"],
+  ["identity/agent-merge", "agent_passport:read"],
   ["identity/agents", "agent_passport:read"],
   ["identity/agents/{}", "agent_passport:read"],
   ["identity/agents/{}/cascade-preview", "agent_passport:read"],

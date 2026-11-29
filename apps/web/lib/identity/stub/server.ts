@@ -744,7 +744,12 @@ on("GET", "/v1/identity/agents", "agent_passport:read", ({ s, req }) => {
     roles.set(a.role_key, r);
   }
   const live = s.passports.filter((a) => a.status !== "revoked");
+  const grouped = req.query.get("group") === "role"
+    ? { roles: [...roles.values()].sort((a, b) => a.name.localeCompare(b.name)).map((r) => ({ ...r, suspended: 0, agent: hits.find((a) => a.role_key === r.role_key) ?? null })),
+        roles_total: roles.size }
+    : {};
   return ok({
+    ...grouped,
     agents: page, total: hits.length, limit, next_cursor: more ? key(page[page.length - 1]) : null,
     counts: { all: live.length, active: s.passports.filter((a) => a.status === "active").length,
       suspended: s.passports.filter((a) => a.status === "suspended").length,
@@ -754,6 +759,10 @@ on("GET", "/v1/identity/agents", "agent_passport:read", ({ s, req }) => {
     projects: [],
   });
 });
+// One agent per role (BOSSAPP-1538): the stub's fixtures hold no per-project copies to merge.
+on("GET", "/v1/identity/agent-merge", "agent_passport:read", () => ok({ off: false, ready_roles: 0, ready_copies: 0, roles: [] }));
+on("POST", "/v1/identity/agent-merge", "agent_passport:manage", () => ok({ merged: {}, deferred: {}, excluded: {} }));
+on("POST", "/v1/identity/agents/([^/]+)/unmerge", "agent_passport:manage", () => err(404, "not_merged"));
 on("GET", "/v1/identity/agents/([^/]+)/passport", "agent_passport:read", ({ s, m }) => {
   const a = s.passports.find((x) => x.id === m[1]);
   return a ? ok(a) : notFound();

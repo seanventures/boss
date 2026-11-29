@@ -15,7 +15,8 @@ import { AgentAvatar } from "../../agent-avatar";
 import { Ago, Face, Perm, Pill, daysUntil, useNow } from "../../../components/identity/kit";
 import { EmptyState, ErrorState, type ReadFailure } from "../../../components/identity/states";
 import { idGet } from "../../../lib/identity/api";
-import type { AgentsPage, Delegation, Passport } from "../../../lib/identity/types";
+import type { AgentMergePlan, AgentsPage, Delegation, Passport } from "../../../lib/identity/types";
+import { MergePlan } from "./merge-plan";
 
 type Filter = "all" | "active" | "suspended" | "revoked" | "never_used" | "unsponsored";
 const FILTERS: { id: Filter; label: string; count: keyof AgentsPage["counts"] | null }[] = [
@@ -49,8 +50,15 @@ export function worksIn(a: Passport): string {
   return `Works in ${n} projects`;
 }
 
+type Group = { role_key: string; name: string; total: number; agents: Passport[] };
+
+/** A `group=role` page as groups: each role once, with how many identities it has. */
+export function groupsOfRoles(roles: NonNullable<AgentsPage["roles"]>): Group[] {
+  return roles.map((r) => ({ role_key: r.role_key, name: r.name, total: r.agents, agents: r.agent ? [r.agent] : [] }));
+}
+
 /** The page's agents in order, one entry per role: a role with several identities is one group. */
-export function groupByRole(agents: Passport[], byRole: AgentsPage["by_role"]): { role_key: string; name: string; total: number; agents: Passport[] }[] {
+export function groupByRole(agents: Passport[], byRole: AgentsPage["by_role"]): Group[] {
   const totals = new Map(byRole.map((r) => [r.role_key, r]));
   const out = new Map<string, { role_key: string; name: string; total: number; agents: Passport[] }>();
   for (const a of agents) {
@@ -81,8 +89,9 @@ export function pageOf(agents: Passport[]): AgentsPage {
 }
 
 /** The query string for a page of the list. */
-export function agentsQuery(f: { q: string; filter: Filter; project: string; role?: string; cursor?: string | null; limit?: number }): string {
+export function agentsQuery(f: { q: string; filter: Filter; project: string; role?: string; cursor?: string | null; limit?: number; group?: "role" }): string {
   const p = new URLSearchParams();
+  if (f.group) p.set("group", f.group);
   if (f.q.trim()) p.set("q", f.q.trim());
   if (f.filter !== "all") p.set("status", f.filter);
   if (f.project) p.set("project", f.project);
@@ -120,7 +129,7 @@ function AgentCard({ a }: { a: Passport }) {
 }
 
 /** Several identities of one role (a customised copy kept its own): folded, opened on demand. */
-function RoleGroup({ g, query }: { g: { role_key: string; name: string; total: number; agents: Passport[] }; query: (role: string) => string }) {
+function RoleGroup({ g, query }: { g: Group; query: (role: string) => string }) {
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState<Passport[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -137,7 +146,7 @@ function RoleGroup({ g, query }: { g: { role_key: string; name: string; total: n
       <AgentAvatar agent={g.role_key} size={44} state="idle" tip={g.name} />
       <span className="idn-agent-main">
         <b>{g.name}</b>
-        <small title="A customised copy keeps its own identity">{g.total} identities</small>
+        <small title="One per project until an Owner merges them; a customised copy keeps its own">{g.total} agents of this role</small>
         {open ? (
           <div className="idn-agent-grid" data-testid={`role-group-${g.role_key}-agents`}>
             {shown.map((a) => <AgentCard key={a.id} a={a} />)}
@@ -152,14 +161,18 @@ function RoleGroup({ g, query }: { g: { role_key: string; name: string; total: n
   );
 }
 
-export function AgentsScreen({ page: initial, delegations, delegationsFailure = null }: {
+export function AgentsScreen({ page: initial, delegations, delegationsFailure = null, mergePlan = null }: {
   page: AgentsPage; delegations: Delegation[] | null; delegationsFailure?: ReadFailure | null;
+  /** The merge an Owner may confirm (GET /v1/identity/agent-merge); none when unreadable. */
+  mergePlan?: AgentMergePlan | null;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
   const [project, setProject] = useState("");
   const [page, setPage] = useState<AgentsPage>(initial);
   const [extra, setExtra] = useState<Passport[]>([]);
+  const [extraRoles, setExtraRoles] = useState<NonNullable<AgentsPage["roles"]>>([]);
+  const grouped = Boolean(initial.roles);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const now = useNow();
@@ -172,26 +185,30 @@ export function AgentsScreen({ page: initial, delegations, delegationsFailure = 
     const t = setTimeout(async () => {
       setBusy(true);
       try {
-        setPage(await idGet<AgentsPage>(agentsQuery({ q, filter, project }), { signal: ctl.signal }));
-        setExtra([]); setFailed(false);
+        setPage(await idGet<AgentsPage>(agentsQuery({ q, filter, project, group: grouped ? "role" : undefined }), { signal: ctl.signal }));
+        setExtra([]); setExtraRoles([]); setFailed(false);
       } catch (e) { if (!ctl.signal.aborted) setFailed(true); } finally { if (!ctl.signal.aborted) setBusy(false); }
     }, 250);
     return () => { clearTimeout(t); ctl.abort(); };
-  }, [q, filter, project]);
+  }, [q, filter, project, grouped]);
 
   const more = async () => {
     if (!page.next_cursor) return;
     setBusy(true);
     try {
-      const next = await idGet<AgentsPage>(agentsQuery({ q, filter, project, cursor: page.next_cursor }));
-      setExtra((x) => [...x, ...next.agents]);
+      const next = await idGet<AgentsPage>(agentsQuery({ q, filter, project, cursor: page.next_cursor, group: grouped ? "role" : undefined }));
+      if (grouped) setExtraRoles((x) => [...x, ...(next.roles ?? [])]);
+      else setExtra((x) => [...x, ...next.agents]);
       setPage((p) => ({ ...p, next_cursor: next.next_cursor }));
       setFailed(false);
     } catch { setFailed(true); } finally { setBusy(false); }
   };
 
   const agents = useMemo(() => [...page.agents, ...extra], [page.agents, extra]);
-  const groups = useMemo(() => groupByRole(agents, page.by_role), [agents, page.by_role]);
+  const groups = useMemo(() => (page.roles ? groupsOfRoles([...page.roles, ...extraRoles]) : groupByRole(agents, page.by_role)),
+    [page.roles, extraRoles, agents, page.by_role]);
+  const shownCount = page.roles ? (page.roles.length + extraRoles.length) : agents.length;
+  const totalCount = page.roles ? (page.roles_total ?? page.roles.length) : page.total;
   const { counts } = page;
   const roleQuery = (role: string) => agentsQuery({ q, filter, project, role, limit: 200 });
   const filtered = Boolean(q.trim() || project || filter !== "all");
@@ -228,8 +245,11 @@ export function AgentsScreen({ page: initial, delegations, delegationsFailure = 
             </select>
           </label>
         ) : null}
-        <span className="idn-dim idn-small" aria-live="polite" data-testid="agents-total">{busy ? "Loading…" : `${page.total} ${page.total === 1 ? "agent" : "agents"}${filtered ? " match" : ""}`}</span>
+        <span className="idn-dim idn-small" aria-live="polite" data-testid="agents-total">{busy ? "Loading…" : page.roles
+          ? `${page.total} ${page.total === 1 ? "agent" : "agents"} in ${totalCount} ${totalCount === 1 ? "role" : "roles"}`
+          : `${page.total} ${page.total === 1 ? "agent" : "agents"}${filtered ? " match" : ""}`}</span>
       </div>
+      {mergePlan ? <MergePlan plan={mergePlan} /> : null}
       {counts.unsponsored ? (
         <div className="idn-note" role="status" data-copy="prose">
           <Warning size={15} aria-hidden /> {counts.unsponsored} {counts.unsponsored === 1 ? "agent has" : "agents have"} no sponsor. Open one to assign an accountable person.
@@ -237,15 +257,15 @@ export function AgentsScreen({ page: initial, delegations, delegationsFailure = 
       ) : null}
       {failed ? <div className="idn-warn idn-row" role="alert"><Warning size={14} aria-hidden /> Could not load agents. Try again.</div> : null}
       <div className="idn-agent-grid" data-testid="passports" aria-busy={busy || undefined}>
-        {groups.map((g) => (g.total > 1 ? <RoleGroup key={g.role_key} g={g} query={roleQuery} /> : <AgentCard key={g.agents[0].id} a={g.agents[0]} />))}
-        {!agents.length ? (counts.all || counts.revoked
+        {groups.map((g) => (g.total > 1 || !g.agents[0] ? <RoleGroup key={g.role_key} g={g} query={roleQuery} /> : <AgentCard key={g.agents[0].id} a={g.agents[0]} />))}
+        {!groups.length ? (counts.all || counts.revoked
           ? <span className="idn-dim">None match this filter</span>
           : <EmptyState icon={<Robot size={20} />} title="No agents yet" testId="agents-empty">Each agent gets a Passport when it is created in Agent Studio.</EmptyState>) : null}
       </div>
       {page.next_cursor ? (
         <div className="idn-row">
           <button type="button" className="idn-btn sm" onClick={more} disabled={busy} data-testid="agents-more">
-            <CaretDown size={14} aria-hidden /> Show more ({page.total - agents.length} left)
+            <CaretDown size={14} aria-hidden /> Show more ({totalCount - shownCount} left)
           </button>
         </div>
       ) : null}

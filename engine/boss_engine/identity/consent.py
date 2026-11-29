@@ -282,7 +282,7 @@ def _carry_retry_authority(db: Any, *, parent_run_id: str, new_run_id: str, proj
     run_id = f"{base}/retry:{new_run_id}"
     needed = frozenset(k for k in permissions if catalogue.is_known(k) and catalogue.meta(k).delegable)
     if not grants.covers(g, agent_ids=agent_ids, permissions=needed, project_id=project_id,
-                         repos=list(repos), run_id=run_id):
+                         repos=list(repos), run_id=run_id, db=db):
         missing = [a for a in agent_ids if a not in set(g.agent_ids)]
         return _no(f"grant {g.id} does not cover it"
                    + (f": it does not name the builder ({', '.join(missing)})" if missing else
@@ -894,7 +894,7 @@ def own_github_refusal(db: Any, *, org_id: str, person_id: str, project_id: str,
         return {"state": "not_asked"}
     needed = frozenset(permissions)
     if any(grants.covers(g, agent_ids=agent_ids, permissions=needed, project_id=project_id,
-                         repos=repos, run_id=None) for g in grants.for_person(person_id, db=db)):
+                         repos=repos, run_id=None, db=db) for g in grants.for_person(person_id, db=db)):
         return {"state": "not_asked", "covered": True}
     github_repos, _local = grants.split_repos(repos)
     if not github_repos:
@@ -1044,7 +1044,7 @@ def require_for_workflow(db: Any, *, project_id: str, spec: Any, input_data: Any
     # A schedule firing (or a job) under a stored standing grant: it must still cover, standing only.
     g = grants.load(ambient.grant_id, db=db)
     if g is None or g.user_principal_id != ambient.principal_id or g.task_run_id or not grants.covers(
-            g, agent_ids=agent_ids, permissions=needed, project_id=project_id, repos=repos, run_id=wf_run):
+            g, agent_ids=agent_ids, permissions=needed, project_id=project_id, repos=repos, run_id=wf_run, db=db):
         raise AuthorityLost("grant_no_longer_covers")
     return Acting(principal_id=ambient.principal_id, org_id=ambient.org_id, grant_id=g.id, run_id=wf_run)
 
@@ -1080,7 +1080,8 @@ def require_for_retry(db: Any, *, project_id: str, run_id: str, spec: Any, input
     agent_ids = [p.agent_id for p in agents]
     current = grants.load(recorded.grant_id, db=db)
     if current is not None and current.user_principal_id == recorded.principal_id and grants.covers(
-            current, agent_ids=agent_ids, permissions=needed, project_id=project_id, repos=repos, run_id=wf_run):
+            current, agent_ids=agent_ids, permissions=needed, project_id=project_id, repos=repos, run_id=wf_run,
+            db=db):
         return None
     grant = grants.find_covering(ctx.principal.id, agent_ids=agent_ids, permissions=needed, project_id=project_id,
                                  repos=repos, run_id=wf_run, db=db)
@@ -1205,7 +1206,7 @@ def require_for_schedule(db: Any, *, project_id: str, spec: Any, input_data: Any
     needed = frozenset(k for k in needed if catalogue.is_known(k) and catalogue.meta(k).delegable)
     standing = [g for g in grants.for_person(ctx.principal.id, db=db)
                 if not g.task_run_id and not grants.is_boss_kept_authority(g) and grants.covers(g, agent_ids=[p.agent_id for p in agents], permissions=needed,
-                                                       project_id=project_id, repos=repos, run_id=None)]
+                                                       project_id=project_id, repos=repos, run_id=None, db=db)]
     if not standing:
         raise ConsentRequired(_consent_body(db, ctx_person=ctx.principal.id, org_id=ctx.principal.org_id, agents=agents,
                                             needed=needed, project_id=project_id, repos=repos,

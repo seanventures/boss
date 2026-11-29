@@ -297,24 +297,49 @@ def _rows_json(db, org_id: str, rows) -> list[dict[str, Any]]:
 
 def list_page(db, org_id: str, *, limit: int = LIST_LIMIT, cursor: Optional[str] = None, q: Optional[str] = None,
               role: Optional[str] = None, project: Optional[str] = None,
-              status: Optional[str] = None) -> dict[str, Any]:
+              status: Optional[str] = None, group: Optional[str] = None) -> dict[str, Any]:
     """GET /v1/identity/agents: one page of identities, its totals, the org's counts, a by-role
-    summary and the projects to filter by. Seven statements, whatever the org holds."""
+    summary and the projects to filter by. Seven statements, whatever the org holds.
+
+    `group=role` pages ROLES instead (eight statements): one entry per role with how many
+    identities it has and one of them to draw — so 29 unmerged copies of a role are one card,
+    before an Owner confirms any merge."""
     from sqlalchemy import text
 
+    if group not in (None, "", "role"):
+        raise BadListQuery("bad_group")
     limit = max(1, min(int(limit or LIST_LIMIT), LIST_MAX))
     after = _cursor(cursor)
     params: dict[str, Any] = {"o": org_id}
     where = _filters(q, role, project, status, params)
     keyset = ""
-    if after:
-        params["an"], params["ai"] = after
-        keyset = 'AND (p.display_name COLLATE "C", p.id COLLATE "C") > (CAST(:an AS TEXT) COLLATE "C", CAST(:ai AS TEXT) COLLATE "C") '
-    rows = db.execute(text(
-        _ROW + _AGENTS + _NOT_ALIAS + where + keyset
-        + 'ORDER BY p.display_name COLLATE "C", p.id COLLATE "C" LIMIT :n'), {**params, "n": limit + 1}).mappings().all()
-    more = len(rows) > limit
-    rows = rows[:limit]
+    roles_page: list[Any] = []
+    if group == "role":
+        if after:
+            params["an"], params["ai"] = after
+            keyset = 'WHERE (g.name COLLATE "C", g.role_key COLLATE "C") > (CAST(:an AS TEXT) COLLATE "C", CAST(:ai AS TEXT) COLLATE "C") '
+        roles_page = db.execute(text(
+            "SELECT g.*, count(*) OVER () AS roles_total FROM (SELECT a.role_key, min(p.display_name COLLATE \"C\") AS name, "
+            "count(*) AS agents, count(*) FILTER (WHERE p.status = 'active') AS active, "
+            "count(*) FILTER (WHERE p.status = 'suspended') AS suspended, "
+            "(array_agg(p.id ORDER BY (p.status = 'active') DESC, p.created_at, p.id))[1] AS rep "
+            + _AGENTS + _NOT_ALIAS + where + "GROUP BY a.role_key) g " + keyset
+            + 'ORDER BY g.name COLLATE "C", g.role_key COLLATE "C" LIMIT :n'), {**params, "n": limit + 1}).mappings().all()
+        more = len(roles_page) > limit
+        roles_page = roles_page[:limit]
+        rows = db.execute(text(_ROW + _AGENTS + "AND p.id = ANY(:reps)"),
+                          {"o": org_id, "reps": [r["rep"] for r in roles_page]}).mappings().all() if roles_page else []
+        by_id = {r["id"]: r for r in rows}
+        rows = [by_id[r["rep"]] for r in roles_page if r["rep"] in by_id]
+    else:
+        if after:
+            params["an"], params["ai"] = after
+            keyset = 'AND (p.display_name COLLATE "C", p.id COLLATE "C") > (CAST(:an AS TEXT) COLLATE "C", CAST(:ai AS TEXT) COLLATE "C") '
+        rows = db.execute(text(
+            _ROW + _AGENTS + _NOT_ALIAS + where + keyset
+            + 'ORDER BY p.display_name COLLATE "C", p.id COLLATE "C" LIMIT :n'), {**params, "n": limit + 1}).mappings().all()
+        more = len(rows) > limit
+        rows = rows[:limit]
     totals = db.execute(text(
         "SELECT count(*) FILTER (WHERE true " + where + ") AS total, "
         "count(*) FILTER (WHERE p.status <> 'revoked') AS all_, "
@@ -336,9 +361,22 @@ def list_page(db, org_id: str, *, limit: int = LIST_LIMIT, cursor: Optional[str]
         "AND EXISTS (SELECT 1 FROM roles r WHERE r.project_id = pr.id AND r.agent_id IS NOT NULL) "
         "ORDER BY pr.name, pr.id"), {"o": org_id}).mappings().all()
     agents = _rows_json(db, org_id, rows)
+    extra: dict[str, Any] = {}
+    if group == "role":
+        reps = {a["id"]: a for a in agents}
+        projects_by_role = {r["role_key"]: int(r["projects"]) for r in by_role}
+        extra["roles"] = [{"role_key": r["role_key"], "name": r["name"], "agents": int(r["agents"]),
+                           "active": int(r["active"]), "suspended": int(r["suspended"]),
+                           "projects": projects_by_role.get(r["role_key"], 0), "agent": reps.get(r["rep"])}
+                          for r in roles_page]
+        extra["roles_total"] = int(roles_page[0]["roles_total"]) if roles_page else 0
+        next_cursor = _next_cursor(roles_page[-1]["name"], roles_page[-1]["role_key"]) if more and roles_page else None
+    else:
+        next_cursor = _next_cursor(rows[-1]["display_name"], rows[-1]["id"]) if more and rows else None
     return {
+        **extra,
         "agents": agents, "total": int(totals["total"]), "limit": limit,
-        "next_cursor": _next_cursor(rows[-1]["display_name"], rows[-1]["id"]) if more and rows else None,
+        "next_cursor": next_cursor,
         "counts": {"all": int(totals["all_"]), "active": int(totals["active"]),
                    "suspended": int(totals["suspended"]), "revoked": int(totals["revoked"]),
                    "never_used": int(totals["never_used"]), "unsponsored": int(totals["unsponsored"])},
@@ -565,14 +603,15 @@ def build_identity_agents_router() -> APIRouter:
     @permit(P.AGENT_PASSPORT_READ, scope=Scope.org())
     def list_agents(request: Request, limit: int = LIST_LIMIT, cursor: Optional[str] = None,
                     q: Optional[str] = None, role: Optional[str] = None, project: Optional[str] = None,
-                    status: Optional[str] = None):
+                    status: Optional[str] = None, group: Optional[str] = None):
         """One identity per role (BOSSAPP-1538): a page (`limit` <= 200, `cursor`), `q` on name or
-        role, `role` / `project` / `status` filters, the totals and a by-role summary."""
+        role, `role` / `project` / `status` filters, the totals and a by-role summary; `group=role`
+        pages roles (one entry per role, its identities counted)."""
         ctx = _ctx(request)
         try:
             with _engine().begin() as db:
                 return list_page(db, ctx.principal.org_id, limit=limit, cursor=cursor, q=q, role=role,
-                                 project=project, status=status)
+                                 project=project, status=status, group=group)
         except BadListQuery as exc:
             return _err(exc.code, 422)
 
@@ -655,6 +694,56 @@ def build_identity_agents_router() -> APIRouter:
         permit(P.AGENT_PASSPORT_SUSPEND, scope=Scope.org())(_passport_action("resume")))
     router.post("/v1/identity/agents/{agent_id}/revoke")(
         permit(P.AGENT_PASSPORT_REVOKE, scope=Scope.org())(_passport_action("revoke")))
+
+    # ---- one identity per role: the merge an Owner confirms (BOSSAPP-1538) -----------------------------
+    @router.get("/v1/identity/agent-merge")
+    @permit(P.AGENT_PASSPORT_READ, scope=Scope.org())
+    def agent_merge_plan(request: Request):
+        """The plan boot / the maintenance tick stored: per role, ready | deferred | excluded."""
+        from boss_engine.identity import agent_merge
+
+        ctx = _ctx(request)
+        with _engine().begin() as db:
+            return agent_merge.stored_plan(db, ctx.principal.org_id)
+
+    @router.post("/v1/identity/agent-merge")
+    @permit(P.AGENT_PASSPORT_MANAGE, scope=Scope.org())
+    async def agent_merge_apply(request: Request):
+        """An Owner merges the ready roles: {roles?: [role_key, ...]} (all ready ones when absent).
+        The plan is computed again under lock; a role a run now stands on is deferred, not merged."""
+        from boss_engine.identity import agent_merge
+
+        body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+        if not isinstance(body, dict) or set(body) - {"roles"}:
+            return _err("unknown_fields", 422)
+        roles = body.get("roles")
+        if roles is not None and (not isinstance(roles, list) or not all(isinstance(r, str) for r in roles)):
+            return _err("invalid_request", 422)
+        try:
+            ctx = _ctx(request)
+            with _engine().begin() as db:
+                report = agent_merge.apply(db, ctx, ctx.principal.org_id, role_keys=roles)
+                agent_merge.store_plan(db, ctx.principal.org_id)
+                return report
+        except agent_merge.MergeRefused as exc:
+            return _err(exc.code, exc.status)
+        except Exception as exc:  # noqa: BLE001
+            return _map(exc)
+
+    @router.post("/v1/identity/agents/{agent_id}/unmerge")
+    @permit(P.AGENT_PASSPORT_MANAGE, scope=Scope.org())
+    def agent_unmerge(agent_id: str, request: Request):
+        """An Owner splits a merged seat back out, with the Passport it had when it merged."""
+        from boss_engine.identity import agent_merge
+
+        try:
+            ctx = _ctx(request)
+            with _engine().begin() as db:
+                return agent_merge.unmerge(db, ctx, agent_id)
+        except agent_merge.MergeRefused as exc:
+            return _err(exc.code, exc.status)
+        except Exception as exc:  # noqa: BLE001
+            return _map(exc)
 
     @router.get("/v1/identity/agents/{agent_id}/lineage")
     @permit(P.AGENT_PASSPORT_READ, scope=Scope.org())

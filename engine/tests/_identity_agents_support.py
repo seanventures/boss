@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, project_id TEXT, kind TEXT
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp();
 """
 
-_TRUNCATE = ("identity_agent_aliases", "identity_agent_last_run", "identity_security_events", "identity_egress_log", "identity_egress_credentials", "identity_dpop_replay",
+_TRUNCATE = ("identity_agent_merge_plan", "identity_agent_unmerged", "identity_agent_aliases", "identity_agent_last_run", "identity_security_events", "identity_egress_log", "identity_egress_credentials", "identity_dpop_replay",
              "identity_run_credentials", "identity_delegation_grant_permissions", "identity_delegation_grants",
              "identity_agent_ceilings", "identity_agent_passports", "identity_signing_keys", "identity_vault_items",
              "identity_vault_keks", "identity_sessions", "identity_api_credentials", "identity_principals",

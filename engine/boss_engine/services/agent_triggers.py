@@ -571,7 +571,7 @@ def _standing_link(connection: Connection, project_id: str, agent_key: str) -> O
                     if not g.task_run_id and grants.covers(g, agent_ids=ids,
                                                            permissions=frozenset(),
                                                            project_id=project_id, repos=(),
-                                                           run_id=None)]
+                                                           run_id=None, db=connection)]
         if not standing:
             return None
         g = sorted(standing, key=lambda x: (x.expires_at is None, x.expires_at))[-1]

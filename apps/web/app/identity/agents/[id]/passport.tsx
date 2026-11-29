@@ -8,7 +8,7 @@
  * step-up, and never more than they hold themselves (§6.11).
  */
 import React, { useMemo, useState } from "react";
-import { ArrowRight, CaretDown, CaretRight, FolderSimple, LockSimple, Pause, Play, Prohibit, ShieldCheck, UserCircle, UserSwitch, Warning } from "@phosphor-icons/react";
+import { ArrowRight, ArrowsSplit, CaretDown, CaretRight, FolderSimple, LockSimple, Pause, Play, Prohibit, ShieldCheck, UserCircle, UserSwitch, Warning } from "@phosphor-icons/react";
 
 import { AgentAvatar } from "../../../agent-avatar";
 import { CanButton, useGuardedCall, useIdentity } from "../../../../components/identity/identity-provider";
@@ -76,10 +76,11 @@ function RevokeSheet({ agent, onClose, onDone }: { agent: Passport; onClose: () 
   );
 }
 
-/** What a merged copy could do that this identity cannot (agent_merge.reconcile's
- *  `ceiling_dropped`), in words: "2 more abilities (Read tickets, Read docs)". */
+/** What a merged copy could do that this identity cannot (agent_merge.plan's `removed`: what
+ *  the copy held beyond the role's preset), in words: "2 more abilities (Read tickets, Read docs)". */
 export function mergeDifference(d: Record<string, unknown>): string | null {
-  const dropped = Array.isArray(d.ceiling_dropped) ? d.ceiling_dropped as string[] : [];
+  const raw = Array.isArray(d.removed) ? d.removed : Array.isArray(d.ceiling_dropped) ? d.ceiling_dropped : [];
+  const dropped = raw as string[];
   if (!dropped.length) return null;
   const names = dropped.slice(0, 2).map((k) => permissionName(k as Permission)).join(", ");
   return `${dropped.length} more ${dropped.length === 1 ? "ability" : "abilities"} (${names}${dropped.length > 2 ? ", …" : ""})`;
@@ -89,6 +90,20 @@ export function mergeDifference(d: Record<string, unknown>): string | null {
  *  per-project copies merged into it with what the merge narrowed. */
 function WorksIn({ agent }: { agent: Passport }) {
   const [open, setOpen] = useState(false);
+  const [showMerged, setShowMerged] = useState(false);
+  const [splitting, setSplitting] = useState<string | null>(null);
+  const [splitError, setSplitError] = useState<string | null>(null);
+  const guarded = useGuardedCall();
+  const split = async (id: string) => {
+    setSplitting(id); setSplitError(null);
+    try {
+      await guarded("Split out: the copy acts as itself again.", () => idPost(`/v1/identity/agents/${encodeURIComponent(id)}/unmerge`, {}));
+      showToast("success", "Split out");
+      window.location.reload();
+    } catch (e) {
+      setSplitError(e instanceof IdentityError && e.code === "owner_only" ? "Only an Owner can split a copy out" : "It was not split out. Try again.");
+    } finally { setSplitting(null); }
+  };
   const seats = agent.works_in ?? [];
   const merged = agent.merged ?? [];
   const narrowed = merged.filter((m) => mergeDifference(m.differences));
@@ -115,7 +130,25 @@ function WorksIn({ agent }: { agent: Passport }) {
       {merged.length ? (
         <div data-testid="merged-copies">
           <p className="idn-fine-l" data-copy="prose">One agent per role: {merged.length} per-project {merged.length === 1 ? "copy was" : "copies were"} merged into this one.</p>
-          {narrowed.length ? <p className="idn-fine-l" data-copy="prose">Its limit is the narrowest: {narrowed.length} had {mergeDifference(narrowed[0].differences)}. Widen it above if needed.</p> : null}
+          {narrowed.length ? <p className="idn-fine-l" data-copy="prose">Its limit is the role&apos;s preset: {narrowed.length} had {mergeDifference(narrowed[0].differences)}. Widen it above if needed.</p> : null}
+          <button type="button" className="idn-btn sm ghost" aria-expanded={showMerged} onClick={() => setShowMerged(!showMerged)} data-testid="merged-toggle">
+            {showMerged ? <CaretDown size={14} aria-hidden /> : <CaretRight size={14} aria-hidden />} {showMerged ? "Hide copies" : "Show copies"}
+          </button>
+          {showMerged ? (
+            <ul className="idn-lineage">
+              {merged.map((m) => (
+                <li key={m.agent_id} className="idn-mini-ev">
+                  <FolderSimple size={13} className="idn-dim" aria-hidden />
+                  <span data-copy="data">{m.name ?? m.agent_id}</span>
+                  <CanButton permission="agent_passport:manage" className="idn-btn sm ghost" disabled={splitting === m.agent_id}
+                    onClick={() => split(m.agent_id)} tip="An Owner splits it back out, as it was" data-testid={`unmerge-${m.agent_id}`}>
+                    <ArrowsSplit size={14} aria-hidden /> Split out
+                  </CanButton>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {splitError ? <p className="idn-warn" role="alert">{splitError}</p> : null}
         </div>
       ) : null}
     </section>

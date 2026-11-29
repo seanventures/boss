@@ -777,12 +777,18 @@ def narrow_grant(ctx: AuthContext, grant_id: str, permissions: frozenset[str], *
 # ---- just-in-time consent: does a standing or task grant cover this work? -----------------------------
 
 def covers(g: DelegationGrant, *, agent_ids: Iterable[str], permissions: frozenset[str], project_id: Optional[str],
-           repos: Iterable[str], run_id: Optional[str]) -> bool:
+           repos: Iterable[str], run_id: Optional[str], db: Any = None) -> bool:
     if not is_live(g):
         return False
+    agent_ids = list(agent_ids)
     if not set(agent_ids) <= set(g.agent_ids) or not permissions <= g.permissions:
         return False
     if project_id and project_id not in g.project_ids:
+        return False
+    if not project_id and g.project_ids and db is not None and spans_projects(db, agent_ids):
+        # One agent identity per role (BOSSAPP-1538): an identity that works in several projects is
+        # never covered by a project grant from a lookup that names no project; it would match a
+        # grant for any of them.
         return False
     # Every repository the work names — on GitHub or on this machine — in the grant's own blocks
     # (BOSSAPP-1163: a local build's follow-up was refused by a grant minted with no repositories).
@@ -795,6 +801,17 @@ def covers(g: DelegationGrant, *, agent_ids: Iterable[str], permissions: frozens
     return True
 
 
+def spans_projects(db: Any, agent_ids: Iterable[str]) -> bool:
+    """Does any of these agents act for per-project copies merged into it (identity_agent_aliases)?"""
+    from sqlalchemy import text
+
+    ids = [a for a in agent_ids if a]
+    if not ids or not db.execute(text("SELECT to_regclass('identity_agent_aliases') IS NOT NULL")).scalar():
+        return False
+    return db.execute(text("SELECT 1 FROM identity_agent_aliases WHERE canonical_agent_id = ANY(:a) LIMIT 1"),
+                      {"a": ids}).first() is not None
+
+
 def find_covering(person_id: str, *, agent_ids: Iterable[str], permissions: frozenset[str],
                   project_id: Optional[str], repos: Iterable[str], run_id: Optional[str], db: Any
                   ) -> Optional[DelegationGrant]:
@@ -805,7 +822,8 @@ def find_covering(person_id: str, *, agent_ids: Iterable[str], permissions: froz
     agent_ids, repos = list(agent_ids), list(repos)
     # The project's Captain authority is never a person's consent: a person's own start asks them.
     found = [g for g in for_person(person_id, db=db) if not is_boss_kept_authority(g)
-             and covers(g, agent_ids=agent_ids, permissions=permissions, project_id=project_id, repos=repos, run_id=run_id)]
+             and covers(g, agent_ids=agent_ids, permissions=permissions, project_id=project_id, repos=repos, run_id=run_id,
+                        db=db)]
     found.sort(key=lambda g: (0 if g.task_run_id and not g.task_run_id.startswith(PENDING_PREFIX)
                               else 1 if not g.task_run_id else 2))
     for g in found:

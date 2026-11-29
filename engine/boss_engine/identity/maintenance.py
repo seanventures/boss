@@ -152,7 +152,7 @@ def tick(engine: Any, *, now: Optional[datetime] = None, force: bool = False) ->
                  if hygiene.due("audit_retention", force=force) else "not due"),
                 ("egress_partitions", lambda c: hygiene.egress_partitions(c, now=now)
                  if hygiene.due("egress_partitions", force=force) else "not due"),
-                # One agent identity per role (BOSSAPP-1538): copies a live run deferred merge later.
+                # One agent identity per role (BOSSAPP-1538): the merge plan an Owner confirms, kept fresh.
                 ("agent_identities", lambda c: _per_org(c, _agent_identities)
                  if hygiene.due("agent_identities", force=force) else "not due"),
             ]
@@ -176,8 +176,7 @@ def _per_org(db: Any, step: Any, **kw: Any) -> Any:
 def _agent_identities(db: Any, *, org_id: str) -> dict[str, int]:
     from . import agent_merge
 
-    r = agent_merge.reconcile(db, org_id)
-    return {"merged": sum(len(v) for v in r["merged"].values()), "deferred": len(r["deferred"])}
+    return agent_merge.store_plan(db, org_id)
 
 
 def _rotate_oidc(db: Any, *, now: Optional[datetime] = None) -> list[str]:
