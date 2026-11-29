@@ -69,7 +69,7 @@ CSA STAR registration or penetration-test letter exists for BOSS or for the vend
 
 | ID | Question (topic) | Answer | Owner | Evidence / note |
 |---|---|---|---|---|
-| CEK-a | Encryption at rest of secrets | Yes | BOSS | AES-256-GCM vault (DP-1); secret store (DP-2). |
+| CEK-a | Encryption at rest of secrets | Partial | Shared | Vault and secret store are encrypted (DP-1, DP-2). The install's own credentials — `BOSS_API_KEY`, `BOSS_WORKER_API_KEY`, the database password, provider API keys — are plaintext in `.env` and container environments (R27). |
 | CEK-b | Encryption at rest of all customer data | No | Customer | Not provided by BOSS for run payloads (R1; BOSSAPP-1522 in progress). Customer uses disk encryption. |
 | CEK-c | Encryption in transit | Partial | Shared | Outbound TLS to providers (DP-6). Console/API TLS by the customer's proxy (DP-7); no TLS to Postgres (R13). |
 | CEK-d | Customer-managed keys / external KMS | Partial | Customer | Customer holds the master key file on their host. External KMS: not provided (DP-5). Secret values can live in HashiCorp Vault or Infisical (DP-2). |
@@ -91,7 +91,7 @@ CSA STAR registration or penetration-test letter exists for BOSS or for the vend
 | DSP-b | What data is sent to third parties | Yes | Vendor | Model providers, GitHub, connectors the customer adds; nothing to the vendor by default (ARCHITECTURE_AND_DATA_FLOWS.md §4). |
 | DSP-c | Data residency | Yes | Customer | Self-hosted; model provider region is the customer's choice (DP-10). |
 | DSP-d | Retention and deletion | Partial | Shared | Configurable retention for logs and ledger (LG-8); no purge for step payloads; receipts kept (DP-9). |
-| DSP-e | Personal data minimisation | Partial | BOSS | Personal-data gate (regex) and optional masking (DP-8, R11). |
+| DSP-e | Personal data minimisation | Partial | Shared | The personal-data gate (regex) checks the launch brief only; code, context and tool results sent to a model later are not checked; masking is opt-in (DP-8, R11). |
 | DSP-f | Data subject requests | N/A | Customer | Customer's process; BOSS stores user identity data (email, name) in Postgres. |
 | DSP-g | Sub-processors | N/A | Customer | The vendor processes no customer data. The customer's chosen model provider and Git host are the customer's sub-processors. |
 
@@ -120,7 +120,7 @@ CSA STAR registration or penetration-test letter exists for BOSS or for the vend
 | IAM-d | Unique user IDs, no shared accounts | Partial | BOSS | Yes for new installs; a legacy shared console password remains valid 30 days after claim on older installs (R10). |
 | IAM-e | Least privilege / RBAC | Yes | BOSS | IA-8. |
 | IAM-f | Provisioning and de-provisioning | Yes | Shared | IA-7 (SCIM). |
-| IAM-g | Access reviews | Customer | Customer | IA-10. |
+| IAM-g | Access reviews | N/A | Customer | Customer process; BOSS lists roles and bindings (IA-10). |
 | IAM-h | Segregation of duties | Partial | BOSS | Two-person tier 3; independent merge approver (CM-1, CM-2). Requester ≠ approver not enforced for other decisions (R8). |
 | IAM-i | Privileged access management | Partial | BOSS | MFA for admins; `run_on_host` off by default (IA-13); approval delegations cannot cover merges, deploys, budget or security changes (identity/approval_delegations.py:275). |
 | IAM-j | Machine / service identities | Yes | BOSS | IA-11, IA-12. |
@@ -139,7 +139,7 @@ CSA STAR registration or penetration-test letter exists for BOSS or for the vend
 |---|---|---|---|---|
 | IVS-a | Network segmentation | Partial | Shared | Loopback-only ports (NW-1); sandbox fence (NW-2); flat compose network, control plane not fenced (R6). |
 | IVS-b | Egress filtering | Partial | BOSS | Sandboxes: allowlist (NW-3). Control-plane processes: customer (NW-6). |
-| IVS-c | Workload isolation | Partial | BOSS | Per-run Unix user, shared kernel (R3); microVM opt-in (NW-8). |
+| IVS-c | Workload isolation | Partial | BOSS | Per-run Unix user, shared kernel (R3); loopback is not isolated between concurrent runs (R28); microVM opt-in (NW-8). |
 | IVS-d | Multi-tenancy isolation | N/A | — | One organisation per install (R23). |
 | IVS-e | Host hardening | N/A | Customer | OP-7. |
 
@@ -148,7 +148,7 @@ CSA STAR registration or penetration-test letter exists for BOSS or for the vend
 | ID | Question (topic) | Answer | Owner | Evidence / note |
 |---|---|---|---|---|
 | LOG-a | Security events logged | Yes | BOSS | LG-1, LG-3. |
-| LOG-b | Log integrity / tamper evidence | Yes | BOSS | Hash chain and append-only triggers (LG-1). |
+| LOG-b | Log integrity / tamper evidence | Partial | Shared | Tamper-evident against people without database-owner or control-plane access. The application's database role can disable the triggers and holds the chain key. Forward to a SIEM, or export off-host, for integrity against a compromised host (LG-1, R26). |
 | LOG-c | Forward to SIEM | Yes | BOSS (configure) | LG-5. |
 | LOG-d | Log retention | Yes | BOSS (configure) | LG-8. |
 | LOG-e | Secrets kept out of logs | Yes | BOSS | LG-7. |

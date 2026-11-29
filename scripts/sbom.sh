@@ -39,17 +39,23 @@ if command -v syft >/dev/null 2>&1; then
     -o "cyclonedx-json=$out/boss-source.cdx.json"
   produced+=("boss-source.cdx.json")
   if [[ $images -eq 1 ]]; then
-    command -v docker >/dev/null 2>&1 || { echo "sbom.sh: --images needs docker" >&2; exit 1; }
-    while read -r ref; do
-      [[ -n "$ref" ]] || continue
-      name="${ref%%:*}"
-      syft "docker:$ref" -q -o "cyclonedx-json=$out/$name.cdx.json"
-      produced+=("$name.cdx.json")
-    done < <(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E "^boss-community-[a-z-]+:${tag}\$" | sort -u)
+    if ! command -v docker >/dev/null 2>&1; then
+      echo "sbom.sh: --images needs docker; image SBOMs skipped." >&2
+    else
+      matched=0
+      while read -r ref; do
+        [[ -n "$ref" ]] || continue
+        name="${ref%%:*}"
+        syft "docker:$ref" -q -o "cyclonedx-json=$out/$name.cdx.json"
+        produced+=("$name.cdx.json"); matched=$((matched + 1))
+      done < <(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E "^boss-community-[a-z-]+:${tag}\$" | sort -u || true)
+      [[ $matched -gt 0 ]] || echo "sbom.sh: no local image matches boss-community-*:${tag}; image SBOMs skipped." >&2
+    fi
   fi
 else
   echo "sbom.sh: syft is not on PATH; writing the declared pins only (not a full SBOM)." >&2
   [[ $images -eq 1 ]] && echo "sbom.sh: --images needs syft; skipped." >&2
+  command -v python3 >/dev/null 2>&1 || { echo "sbom.sh: without syft this needs python3; install syft or python3." >&2; exit 1; }
   python3 - "$root" "$version" "$out/boss-declared-deps.cdx.json" <<'PY'
 import json, re, sys, uuid, datetime, pathlib
 root, version, dest = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]

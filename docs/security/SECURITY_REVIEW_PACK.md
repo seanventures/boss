@@ -11,7 +11,8 @@ install is [PILOT_CHECKLIST.md](../preview/PILOT_CHECKLIST.md).
 > token lives about 75 minutes, not seconds; the sandbox fence allows ports, not hosts; a
 > production environment policy can skip the deploy card for stack/host deploys; on a development
 > install dev autonomy approves tier-2 self-fix installs; and asking for a microVM provider while
-> frozen falls back to the local sandbox rather than refusing.
+> frozen falls back to the local sandbox rather than refusing; the application's database role is a
+> superuser that could disable the audit triggers; and the sandbox fence accepts all loopback.
 
 Paths are relative to the repository root. `engine/…` is the Python engine, `apps/api/…` the
 HTTP API, `scripts/install/…` the installer.
