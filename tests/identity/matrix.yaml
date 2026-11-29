@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2555 operations.
+# 2561 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -1524,6 +1524,11 @@
 "POST /v1/mcp/stdio-templates": ["permit host:exec @ project(body=project_id)", "OA"]
 "DELETE /v1/mcp/stdio-templates/{template_id}": ["permit host:exec @ project(query=project_id)", "OA"]
 "PATCH /v1/mcp/stdio-templates/{template_id}": ["permit host:exec @ project(query=project_id)", "OA"]
+"GET /v1/mcp/sync": ["permit mcp_server:read @ project(query=project_id)", "OAPVU"]
+"POST /v1/mcp/sync": ["permit mcp_server:review @ project(body=project_id)", "OA"]
+"POST /v1/mcp/sync/configure": ["permit mcp_server:review @ project(body=project_id)", "OA"]
+"POST /v1/mcp/sync/enable-reads": ["permit mcp_server:review @ project(body=project_id)", "OA"]
+"POST /v1/mcp/sync/workstation": ["permit mcp_server:review @ project(body=project_id)", "OA"]
 "GET /v1/mcp/url-allowlist": ["permit mcp_server:read @ org", "OAPVU"]
 "PUT /v1/mcp/url-allowlist": ["permit mcp_server:review @ org", "OA"]
 "GET /v1/me/ticket-identities": ["authenticated:self:people", "OAPVU"]
@@ -2055,6 +2060,7 @@
 "POST /v1/router/rationale": ["permit system:operate @ project(body=project_id)", "OA"]
 "GET /v1/rules-book": ["permit policy:read @ project(query=project_id)|org", "OAPVU"]
 "GET /v1/rules-book/for-role/{role_key}": ["permit policy:read @ project(query=project_id)|org", "OAPVU"]
+"POST /v1/run-data/migrate": ["permit worker:lease @ org", "-"]
 "POST /v1/run-hooks/{token}": ["public:hmac_signed_webhook", "OAPVU"]
 "POST /v1/run-plane/admit": ["permit fleet:host @ org", "-"]
 "POST /v1/run-plane/hosts/next": ["permit fleet:host @ org", "-"]

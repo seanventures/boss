@@ -107,4 +107,4 @@ def _principal_of(request: Request) -> str:
     return str(current_api_principal.get() or "local")
 
 
-__all__ = ["read_step_output", "router", "viewer_for", "write_step_output"]
+__all__ = ["router", "viewer_for"]
