@@ -182,7 +182,9 @@ def test_a_step_change_is_the_workflow_advancers_note_read_once():
                     "project_id": "p", "event_type": "workflow.step_state", "run_id": "wfr_1"}
     assert es.step_note({"run": "wfr_1", "project_id": "p"}) is None
     schema = (Path(main.__file__).resolve().parents[3] / "db" / "schema.sql").read_text()
-    assert "'step', NEW.id, 'status', NEW.status" in schema      # boss_workflow_wake_step
+    # The LAST definition is the one installed (a later CREATE OR REPLACE wins).
+    last = schema[schema.rindex("FUNCTION boss_workflow_wake_step()"):]
+    assert "'step', NEW.id, 'status', NEW.status" in last[:last.index("END $$")]
     assert "boss_step_state_notify" not in schema
 
 

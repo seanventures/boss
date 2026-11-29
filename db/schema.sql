@@ -18122,8 +18122,11 @@ BEGIN
        SET advance_requested_at = clock_timestamp()
      WHERE id = NEW.workflow_run_id
        AND status IN ('queued', 'running', 'waiting', 'failed');
+    -- `step`/`status`/`attempt` (BOSSAPP-1510): the same note is the live stream's step state
+    -- (services/event_stream.PgListener listens here too); the advancer reads only `run`.
     PERFORM pg_notify('boss_workflow_wake', json_build_object(
-      'run', NEW.workflow_run_id, 'project_id', NEW.project_id)::text);
+      'run', NEW.workflow_run_id, 'project_id', NEW.project_id,
+      'step', NEW.id, 'status', NEW.status, 'attempt', NEW.attempt)::text);
   END IF;
   RETURN NULL;
 END $$;
