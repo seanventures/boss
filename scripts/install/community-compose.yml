@@ -640,15 +640,16 @@ services:
       BOSS_MASTER_KEY_FILE: ${BOSS_MASTER_KEY_FILE:-/var/lib/boss/identity/master.key}
       BOSS_IDENTITY_SERVER_KEY: ${BOSS_IDENTITY_SERVER_KEY:-}
       BOSS_AUTHZ_MODE: ${BOSS_AUTHZ_MODE:-enforce}
-      # RUN DATA ENCRYPTION (BOSSAPP-1522, docs/design/RUN_DATA_ENCRYPTION.md): a build's saved
-      # files and trace payloads sealed at rest under a per-run key, wrapped by a master key held
+      # RUN DATA ENCRYPTION (BOSSAPP-1522, docs/design/RUN_DATA_ENCRYPTION.md), OPT-IN: set
+      # BOSS_RUN_DATA_ENCRYPTION=on in .env to seal a build's saved files and trace payloads at
+      # rest under a per-run key, wrapped by a master key held
       # in its OWN volume (boss_community_run_data_keys), deliberately NOT in the backup of the
       # database: back it up apart with scripts/install/backup-run-data-keys.sh. Or keep the
       # master key in a KMS (BOSS_RUN_DATA_KMS: vault-transit, aws-kms, gcp-kms, azure-keyvault).
       # Transcripts, briefs and conversations stay plaintext so search across runs keeps working.
       # BOSS_RUN_DATA_METADATA_ONLY=1 is the recovery flag when the key is lost: start, see runs,
       # never open or write their content.
-      BOSS_RUN_DATA_ENCRYPTION: ${BOSS_RUN_DATA_ENCRYPTION:-on}
+      BOSS_RUN_DATA_ENCRYPTION: ${BOSS_RUN_DATA_ENCRYPTION:-}
       BOSS_RUN_DATA_KEYRING_DIR: ${BOSS_RUN_DATA_KEYRING_DIR:-/var/lib/boss/run-data-keys}
       BOSS_RUN_DATA_METADATA_ONLY: ${BOSS_RUN_DATA_METADATA_ONLY:-}
       BOSS_RUN_DATA_KMS: ${BOSS_RUN_DATA_KMS:-file}
@@ -1035,15 +1036,16 @@ services:
       # link of a laptop install): identity/authn_support.local_console_origin.
       BOSS_WEB_PORT: ${BOSS_WEB_PORT:-3000}
       BOSS_AUTHZ_MODE: ${BOSS_AUTHZ_MODE:-enforce}
-      # RUN DATA ENCRYPTION (BOSSAPP-1522, docs/design/RUN_DATA_ENCRYPTION.md): a build's saved
-      # files and trace payloads sealed at rest under a per-run key, wrapped by a master key held
+      # RUN DATA ENCRYPTION (BOSSAPP-1522, docs/design/RUN_DATA_ENCRYPTION.md), OPT-IN: set
+      # BOSS_RUN_DATA_ENCRYPTION=on in .env to seal a build's saved files and trace payloads at
+      # rest under a per-run key, wrapped by a master key held
       # in its OWN volume (boss_community_run_data_keys), deliberately NOT in the backup of the
       # database: back it up apart with scripts/install/backup-run-data-keys.sh. Or keep the
       # master key in a KMS (BOSS_RUN_DATA_KMS: vault-transit, aws-kms, gcp-kms, azure-keyvault).
       # Transcripts, briefs and conversations stay plaintext so search across runs keeps working.
       # BOSS_RUN_DATA_METADATA_ONLY=1 is the recovery flag when the key is lost: start, see runs,
       # never open or write their content.
-      BOSS_RUN_DATA_ENCRYPTION: ${BOSS_RUN_DATA_ENCRYPTION:-on}
+      BOSS_RUN_DATA_ENCRYPTION: ${BOSS_RUN_DATA_ENCRYPTION:-}
       BOSS_RUN_DATA_KEYRING_DIR: ${BOSS_RUN_DATA_KEYRING_DIR:-/var/lib/boss/run-data-keys}
       BOSS_RUN_DATA_METADATA_ONLY: ${BOSS_RUN_DATA_METADATA_ONLY:-}
       BOSS_RUN_DATA_KMS: ${BOSS_RUN_DATA_KMS:-file}

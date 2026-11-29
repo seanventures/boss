@@ -656,9 +656,29 @@ follow-up (§14, question 6).
     refuses a directory inside the database backups or the checkout. `--restore FILE` puts the
     keys back, after checking the archive holds nothing but `<16 hex>.key` files.
   - `restore.sh` says what a restored database needs: the keyring backup, or the same KMS key.
-  - Compose turns `BOSS_RUN_DATA_ENCRYPTION` on by default, and forwards every `BOSS_RUN_DATA_*`
-    setting to the api and the worker. Separating key and data completely is what a KMS provider
-    is for.
+  - **Opt-in** (decided 2026-11-29). Compose leaves `BOSS_RUN_DATA_ENCRYPTION` empty, so an
+    upgrade never makes a restore depend on a separate keyring backup. Compose forwards every
+    `BOSS_RUN_DATA_*` setting to the api and the worker. Separating key and data completely is
+    what a KMS provider is for.
+
+**Turning it on (the runbook)**
+
+1. Choose where the master key lives:
+   - **The file keyring (the default).** The key lives on the `boss_community_run_data_keys`
+     volume.
+   - **A KMS.** Set `BOSS_RUN_DATA_KMS` (`vault-transit`, `aws-kms`, `gcp-kms` or
+     `azure-keyvault`) and that provider's key setting (§7).
+2. Set `BOSS_RUN_DATA_ENCRYPTION=on` in `.env`, then run `boss restart`. The first build or trace
+   creates the key. The worker's idle path seals existing rows in the background, 200 every
+   5 minutes. `boss identity run-data-keys status` shows the progress.
+3. **The backup step this adds, for the file keyring only:** after every key change, and at
+   least once after turning encryption on, run
+   `scripts/install/backup-run-data-keys.sh --out <a place apart from the database backups>`.
+   `backup.sh` reminds you on every run. A restore needs that file
+   (`backup-run-data-keys.sh --restore FILE`), or a start with `BOSS_RUN_DATA_METADATA_ONLY=1`.
+   With a KMS there is no extra step: the KMS keeps the key.
+4. **Turning it off again** stops new seals. Sealed rows stay readable, and each one is written
+   back as plaintext on its next write (§5.4).
 - **A KMS provider.** The backup holds only wrapped keys. Restoring needs the same KMS key, or a
   version of it that is not destroyed. `restore.sh` checks that the restored
   `run_data_master_keys` are reachable (a `health()` and canary of the active key) before the API

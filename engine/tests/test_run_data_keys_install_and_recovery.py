@@ -98,7 +98,9 @@ def test_the_keyring_is_on_its_own_volume_in_api_and_worker():
         block = _service(name)
         assert "- boss_community_run_data_keys:/var/lib/boss/run-data-keys" in block, name
         assert "BOSS_RUN_DATA_KEYRING_DIR: ${BOSS_RUN_DATA_KEYRING_DIR:-/var/lib/boss/run-data-keys}" in block
-        assert "BOSS_RUN_DATA_ENCRYPTION:" in block and "BOSS_RUN_DATA_METADATA_ONLY:" in block
+        # OPT-IN (decided 2026-11-29): an upgrade never makes restores need the keyring backup.
+        assert "BOSS_RUN_DATA_ENCRYPTION: ${BOSS_RUN_DATA_ENCRYPTION:-}" in block
+        assert "BOSS_RUN_DATA_METADATA_ONLY:" in block
     assert "\n  boss_community_run_data_keys:\n" in COMPOSE
     docker = (ROOT / "Dockerfile.community").read_text()
     assert "chown boss:boss /var/lib/boss/run-data-keys" in docker and "chmod 700 /var/lib/boss/run-data-keys" in docker
