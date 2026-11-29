@@ -148,9 +148,12 @@ def test_a_decision_opens_the_full_run_tree_and_span_costs_sum_to_llm_calls(clie
     assert span["input"]["tier"] == "hot" and span["input"]["redactions"].get("SECRET")
     assert span["cost_usd_micros"] == 2_500
     with engine.connect() as c:
-        raw = c.execute(text("SELECT string_agg(body::text, ' ') FROM trace_payloads "
-                             "WHERE run_id = :r"), {"r": run_id}).scalar()
-    assert TOKEN not in raw, "no payload row holds the secret"
+        # Every stored body, whether plaintext or sealed at rest (BOSSAPP-1522), read back whole.
+        from boss_engine.services import trace_payloads as _tp
+
+        ids = c.execute(text("SELECT id FROM trace_payloads WHERE run_id = :r"), {"r": run_id}).scalars().all()
+        raw = " ".join(json.dumps(_tp.load(c, i)["body"]) for i in ids)
+    assert ids and TOKEN not in raw, "no payload row holds the secret"
 
     # The run trace directly, and a decision with no run.
     assert client.get(f"/v1/runs/{run_id}/trace", params={"project_id": PROJECT}).json()[

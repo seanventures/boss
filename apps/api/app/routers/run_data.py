@@ -27,7 +27,7 @@ def migrate_run_data(payload: Optional[dict] = None) -> dict[str, Any]:
     from apps.api.app.main import engine, require_worker_principal
     from boss_engine.db import background
     from boss_engine.identity import run_data_keys as rdk
-    from boss_engine.services import build_files
+    from boss_engine.services import build_files, trace_payloads
 
     require_worker_principal()
     if not build_files.encryption_on():
@@ -37,10 +37,13 @@ def migrate_run_data(payload: Optional[dict] = None) -> dict[str, Any]:
         with begin(engine) as connection:
             out["build_files_sealed"] = build_files.migrate_batch(connection, limit=MIGRATE_BATCH)
         with begin(engine) as connection:
+            out["trace_payloads_sealed"] = trace_payloads.migrate_batch(connection, limit=MIGRATE_BATCH)
+        with begin(engine) as connection:
             step = rdk.rewrap_batch(connection)
             out["rewrapped"], out["rewrap_stalled"] = step.rewrapped, step.stalled
         with begin(engine) as connection:
             out["build_files_left"] = build_files.pending_migration(connection)
+            out["trace_payloads_left"] = trace_payloads.pending_migration(connection)
     return out
 
 

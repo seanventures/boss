@@ -63,7 +63,9 @@ from . import key_providers as kp
 log = logging.getLogger(__name__)
 
 SEPARATOR = b"\x1f"
-SCOPE_KINDS = ("workflow_run", "code_task_run", "agent_run", "conversation")
+SCOPE_KINDS = ("workflow_run", "code_task_run", "agent_run", "conversation", "install")
+#: The project a per-install key (scope `install`) is filed under: no real project has this id.
+INSTALL_PROJECT = "_install"
 _BIND_LABEL = b"BOSS-RUNDATA-BIND-v1"
 _SEALED_VERSION = b"\x01"
 
@@ -501,6 +503,19 @@ def data_key(db: Any, *, scope_kind: str, scope_id: str, project_id: str, create
     key = _open_row(db, row, keyring)
     _cache_put(key)
     return key
+
+
+def install_key(db: Any, label: str, *, keyring: Optional[Keyring] = None) -> bytes:
+    """A per-install 32-byte key for `label`, HKDF-SHA256-derived from the install's own data key
+    (scope `install`, wrapped by the master key like every other, so it rotates with it). For
+    keyed digests of content (trace payloads' HMAC instead of a plaintext SHA-256, design §14 Q4).
+    The derived key never leaves the caller; it is never stored."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    key = data_key(db, scope_kind="install", scope_id=label, project_id=INSTALL_PROJECT, keyring=keyring)
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                info=b"BOSS-RUNDATA-" + label.encode("utf-8") + b"-v1").derive(key._key)
 
 
 def _note_pending(db: Any, active: Mapping[str, Any], new_id: str) -> None:

@@ -64,6 +64,28 @@ def may_read(ctx: Any, project_id: str, *, db: Any = None) -> bool:
     return bool(authz.check(ctx, PERMISSION, scope, db=db).allowed)
 
 
+def caller_may_read(db: Any, project_id: str) -> tuple[bool, str]:
+    """(allowed, actor id) for the request or run this code serves. No verified caller (a legacy
+    path with identity off) is allowed, as the route's own permit already decided. In shadow mode
+    a deny is recorded by authz.check and not enforced, like every other permission."""
+    from . import lineage
+
+    ctx = lineage.current_context()
+    if ctx is None:
+        return True, "unauthenticated"
+    actor = str(getattr(ctx.principal, "id", "") or "unknown")
+    if may_read(ctx, project_id, db=db):
+        return True, actor
+    try:
+        from ..config import get_settings
+
+        if str(get_settings().authz_mode or "").strip().lower() == "shadow":
+            return True, actor
+    except Exception:  # noqa: BLE001 — no settings: enforce
+        pass
+    return False, actor
+
+
 def _org_of(db: Any, project_id: str) -> Optional[str]:
     from sqlalchemy import text
 
@@ -112,5 +134,5 @@ def forget() -> None:
         _seen.clear()
 
 
-__all__ = ["COALESCE_S", "PERMISSION", "TRANSCRIPTS_ENV", "forget", "may_read", "record_read",
+__all__ = ["COALESCE_S", "PERMISSION", "TRANSCRIPTS_ENV", "caller_may_read", "forget", "may_read", "record_read",
            "transcripts_encrypted"]
