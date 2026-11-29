@@ -53,12 +53,32 @@ export type DecisionFeedItem = {
   /** A merge or deploy CI still holds (engine ci_gate.approval_hold, BOSSAPP-946): Approve reads
    *  `label` ("Checks running…"), disabled, with `reason`. Absent when CI does not hold it. */
   held?: CiHold | null;
+  /** Separation of duties (engine separation_of_duties.card_rule, BOSSAPP-1527): on a card that
+   *  changes production, code or money, the rule that the person who asked does not approve it.
+   *  Absent for every other card and from an older API. */
+  separation?: DecisionSeparation | null;
   /** A typed question's form (engine typed_forms, BOSSAPP-832): drawn instead of Approve, and
    *  once answered the typed answer and who gave it. Absent for every other decision. */
   formSchema?: unknown;
   answer?: Record<string, unknown> | null;
   answeredBy?: string | null;
 };
+
+export type DecisionSeparation = {
+  rule: string;
+  category: "production" | "code" | "money";
+  kind: string;
+};
+
+/** The separation-of-duties rule a card carries, read defensively (the generated type predates it). */
+export function parseSeparation(raw: unknown): DecisionSeparation | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  const category = value.category;
+  if (typeof value.rule !== "string" || !value.rule
+      || (category !== "production" && category !== "code" && category !== "money")) return null;
+  return { rule: value.rule, category, kind: typeof value.kind === "string" ? value.kind : "" };
+}
 
 export type DecisionAttention = "needs_action" | "expired" | "resolved";
 
@@ -240,6 +260,7 @@ export function mapDecision(payload: ApiDecisionCard): DecisionFeedItem {
     ...contractOf(payload),
     prd: parsePrdRecord((payload as { prd?: unknown }).prd),
     held: parseCiHold((payload as { held?: unknown }).held),
+    separation: parseSeparation((payload as { separation?: unknown }).separation),
     ...formOf(payload),
   };
 }

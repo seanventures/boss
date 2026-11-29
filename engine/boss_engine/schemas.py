@@ -2866,6 +2866,10 @@ class DecisionCard(BaseModel):
     # shows its Approve as `label` ("Checks running…"), disabled, with `reason` — never a press
     # the gate refuses (BOSSAPP-946).
     held: Optional[dict[str, Any]] = None
+    # SEPARATION OF DUTIES (BOSSAPP-1527, services/separation_of_duties.card_rule): on a card
+    # that changes production, code or money, {rule, category, kind} — the card says that the
+    # person who asked for it does not approve it. None for every other card.
+    separation: Optional[dict[str, Any]] = None
     # A TYPED QUESTION (BOSSAPP-832, services/typed_forms.py): the form the card draws, and once
     # answered the typed answer and who gave it. None for every decision without a form.
     form_schema: Optional[dict[str, Any]] = None

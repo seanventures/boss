@@ -3435,6 +3435,7 @@ def _delegation_person_name(delegation_id: str) -> Optional[str]:
 
 def decision_card_from_row(row, connection=None, project_id: Optional[str] = None) -> DecisionCard:
     from boss_engine.services import decision_actions, prd_record
+    from boss_engine.services import separation_of_duties as _separation
     from boss_engine.services.core import decision_reason_from_payload
 
     rec = row.get("recommendation") or {}
@@ -3495,6 +3496,7 @@ def decision_card_from_row(row, connection=None, project_id: Optional[str] = Non
         **decision_actions.describe(row),
         prd=prd,
         held=held,
+        separation=_separation.card_rule({"recommendation": rec}) if isinstance(rec, dict) else None,
         **_decision_form(row, rec, connection),
     )
 

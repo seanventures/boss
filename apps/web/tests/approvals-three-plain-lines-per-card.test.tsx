@@ -441,4 +441,19 @@ describe("every answer sends what it sent before", () => {
     await expect(resolveDecisionAction(fd)).resolves.toMatchObject({ ok: true, href: expect.stringContaining("wfr_44") });
     expect(mocked(client.approveDecision)).toHaveBeenCalledWith("dec_spec", expect.any(Object));
   });
+
+  it("a card that changes production, code or money says its separation-of-duties rule (BOSSAPP-1527)", async () => {
+    const { parseSeparation } = await import("../lib/decisions");
+    const rule = "Approved by someone other than the person who asked for it (it changes code)";
+    const guarded = { ...READY, id: "dec_sod",
+      separation: parseSeparation({ rule, category: "code", kind: "review_pull_request" }),
+      allowedActions: MERGE_OFFERS.slice(0, 2) } as unknown as DecisionFeedItem;
+    const row = one(guarded);
+    expect(text(row, '[data-testid="decision-separation"]')).toBe(rule);
+    expect(q(row, '[data-testid="decision-separation"]')?.dataset.category).toBe("code");
+    expect(q(one({ ...READY, id: "dec_plain" } as unknown as DecisionFeedItem),
+             '[data-testid="decision-separation"]')).toBeNull();
+    expect(parseSeparation({ rule: "", category: "code" })).toBeNull();
+    expect(parseSeparation({ rule: "x", category: "anything" })).toBeNull();
+  });
 });
