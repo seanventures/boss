@@ -29,7 +29,8 @@ import { newMeta, useWorkflowEditor } from "../../../lib/workflow-editor-store";
 import { canRemove, insertStep, layoutFlow, linearOrder } from "../../../lib/workflow-graph";
 import { newStepFor } from "../../../lib/step-view";
 import {
-  blockOfHead, canRemoveBlock, gapAfterSelection, placeBlock, removeRefusal, type ControlBlock,
+  blockOfHead, canRemoveBlock, gapAfterSelection, placeBlock, placeTypedDecisionBranch, removeRefusal,
+  type ControlBlock,
 } from "../../../lib/workflow-blocks";
 import { FlowLane, type LaneZoom } from "../flow/flow-lane";
 import { laneGeometry, minScale } from "../flow/geometry";
@@ -315,6 +316,12 @@ export function WorkflowEditor({ projectId, workflowKey, onBack, onStart, actor,
     // The flow ends in more than one place (a Branch's paths, never met again): "the end" is
     // not one place, so say how to choose, rather than a refusal that sends you to JSON.
     const ends = at === -1 && layoutFlow(spec).terminal.length > 1;
+    if (item.typedDecisionBranch) {
+      if (!placeTypedDecisionBranch(spec, at).head) { show(ends ? SEVERAL_ENDS : "Can't place that here"); return; }
+      dispatch({ type: "PLACE_TYPED_DECISION", at });
+      setSettingsOpen(false);
+      return;
+    }
     if (item.control) {
       // A branch block lands whole: its head, its paths, its join.
       if (!placeBlock(spec, at, item.control).head) { show(ends ? SEVERAL_ENDS : "Can't place that here"); return; }

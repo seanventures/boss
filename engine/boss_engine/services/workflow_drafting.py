@@ -97,27 +97,10 @@ def _spec_from_steps(steps: Any, args: dict, lenient: bool = False) -> Any:
             if refusal:
                 return {"ok": False, "error": refusal}
             step_id = planned[index]
-            # The condition is its own step. `next` on it would be a third edge: `_targets`
-            # unions `next` with on_true and on_false.
-            condition_id = _clean_step_id(f"{step_id}_branch", index, seen)
-            true_to = _step_ref(raw.get("on_true"))
-            false_to = _step_ref(raw.get("on_false"))
-            built.append({
-                "id": step_id, "kind": "capability", "next": [condition_id],
-                "binding": _typed_decision_binding(raw["typed_decision"], raw.get("state")),
-            })
-            built.append({
-                "id": condition_id, "kind": "condition", "next": [], "binding": {},
-                "expression": {
-                    "path": f"steps.{step_id}.output.answer",
-                    "op": "eq",
-                    "value": raw.get("true_value"),
-                },
-                "on_true": true_to, "on_false": false_to,
-            })
+            td_steps, targets = _build_typed_decision_steps(raw, step_id, index, seen)
+            built.extend(td_steps)
             decision_ids.add(step_id)
-            arm_ids.add(true_to)
-            arm_ids.add(false_to)
+            arm_ids.update(targets)
             continue
         if "typed_decision" in raw:
             return {"ok": False,
@@ -447,6 +430,7 @@ _STEP_KEYS = frozenset({
     "input", "agent", "instructions", "skills", "skill", "mcp", "mcp_servers", "mcp_tool",
     "produces", "agents", "max_steps", "gate", "question", "guidance", "wait_seconds",
     "run_workflow", "workflow", "typed_decision", "state", "true_value", "on_true", "on_false",
+    "default", "on_low_confidence", "routes",
     "parallel", "branches", "join", "wait_for", "success_policy",
     "for_each", "items", "body", "max_items", "concurrency",
     "bounded_loop", "expression", "until", "max_iterations", "on_exhausted"})
@@ -524,6 +508,15 @@ def _normalise_step(raw: Any, lenient: bool = False) -> Any:
         if not isinstance(out["input"], dict):
             raise DraftRefusal(f"{where} input must be an object of {{name: value}}.")
         out["input"] = {str(k): _clean_value(v, str(k)) for k, v in out["input"].items()}
+    if isinstance(out.get("typed_decision"), dict):
+        if "state" not in out and isinstance(out.get("input"), dict) and "state" in out["input"]:
+            out["state"] = out["input"].pop("state")
+            if not out["input"]:
+                out.pop("input", None)
+        if "state" in out:
+            out["state"] = _clean_value(out["state"], "state")
+        if isinstance(out.get("routes"), dict) and "branches" not in out:
+            out["branches"] = out.pop("routes")
     # An id that IS a capability name, exactly, on a step that says nothing else about what it
     # is, names that capability. Nothing else is guessed: instructions alone do not make an
     # agent step (say `agent: true`).
@@ -708,14 +701,61 @@ def _step_ref(value: Any) -> str:
 
 def _typed_decision_error(raw: dict, index: int, known_ids: set[str]) -> Optional[str]:
     """Why this item is not a typed decision followed by a real branch, or None."""
+    from .typed_decisions import step_problems as typed_decision_step_problems
+
     spec = raw.get("typed_decision")
     if not isinstance(spec, dict):
         return f"step {index + 1} typed_decision must be an object"
-    options = spec.get("options")
-    if not isinstance(options, dict) or raw.get("true_value") not in options:
-        return f"step {index + 1} true_value must be one of its options"
-    if "state" not in raw:
+    if "state" not in raw or raw.get("state") in (None, ""):
         return f"step {index + 1} must wire 'state' — the thing being judged"
+    step_label = str(raw.get("id") or f"step_{index + 1}")
+    binding_problems = typed_decision_step_problems(
+        step_label, _typed_decision_binding(spec, raw.get("state"))
+    )
+    if binding_problems:
+        return binding_problems[0]
+
+    options = spec.get("options")
+    assert isinstance(options, dict)
+
+    if raw.get("on_low_confidence") is not None:
+        low_target = _step_ref(raw.get("on_low_confidence"))
+        if not low_target or low_target not in known_ids:
+            return f"step {index + 1} on_low_confidence must name a step in this workflow"
+
+    if isinstance(raw.get("branches"), dict):
+        branches: dict[Any, Any] = raw["branches"]
+        if not branches:
+            return f"step {index + 1} branches must map option labels to step ids"
+        fallback_raw = raw.get("default") if raw.get("default") is not None else raw.get("on_false")
+        if fallback_raw is not None:
+            fb_target = _step_ref(fallback_raw)
+            if not fb_target or fb_target not in known_ids:
+                return f"step {index + 1} default must name a step in this workflow"
+        else:
+            fb_target = ""
+        mapped_options: list[str] = []
+        for opt_key, target_raw in branches.items():
+            opt = str(opt_key)
+            if opt not in options:
+                return f"step {index + 1} branch '{opt}' is not one of its options"
+            target = _step_ref(target_raw)
+            if not target or target not in known_ids:
+                return f"step {index + 1} branch '{opt}' must name a step in this workflow"
+            mapped_options.append(opt)
+        if not fb_target:
+            missing = [str(k) for k in options if str(k) not in mapped_options]
+            if missing:
+                return (
+                    f"step {index + 1} branches must map every option (missing: "
+                    f"{', '.join(missing)}) or provide default/on_false"
+                )
+            if len(mapped_options) < 2:
+                return f"step {index + 1} branches must map at least two outcomes"
+        return None
+
+    if raw.get("true_value") not in options:
+        return f"step {index + 1} true_value must be one of its options"
     for arm in ("on_true", "on_false"):
         if not str(raw.get(arm) or "").strip():
             return f"step {index + 1} {arm} must name a step in this workflow"
@@ -723,6 +763,103 @@ def _typed_decision_error(raw: dict, index: int, known_ids: set[str]) -> Optiona
         if not target or target not in known_ids:
             return f"step {index + 1} {arm} must name a step in this workflow"
     return None
+
+
+def _build_typed_decision_steps(
+    raw: dict, step_id: str, index: int, seen: set[str]
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Build the capability step and its paired condition chain (binary or multi-outcome)."""
+    binding = _typed_decision_binding(raw["typed_decision"], raw.get("state"))
+    low_conf_target = (
+        _step_ref(raw.get("on_low_confidence"))
+        if raw.get("on_low_confidence") is not None
+        else ""
+    )
+
+    conditions: list[dict[str, Any]] = []
+    targets: set[str] = set()
+
+    if isinstance(raw.get("branches"), dict):
+        branches: dict[Any, Any] = raw["branches"]
+        fallback_raw = raw.get("default") if raw.get("default") is not None else raw.get("on_false")
+        fallback_target = _step_ref(fallback_raw) if fallback_raw is not None else ""
+        items = [(str(opt), _step_ref(tgt)) for opt, tgt in branches.items()]
+        if fallback_target:
+            checks = items
+            final_false = fallback_target
+        else:
+            checks = items[:-1]
+            final_false = items[-1][1]
+        targets.add(final_false)
+        for _, tgt in checks:
+            targets.add(tgt)
+
+        cond_ids = [
+            _clean_step_id(f"{step_id}_branch", index, seen)
+            for _ in checks
+        ]
+        for idx, ((opt_val, true_to), cond_id) in enumerate(zip(checks, cond_ids)):
+            false_to = cond_ids[idx + 1] if idx + 1 < len(cond_ids) else final_false
+            conditions.append({
+                "id": cond_id,
+                "kind": "condition",
+                "next": [],
+                "binding": {},
+                "expression": {
+                    "path": f"steps.{step_id}.output.answer",
+                    "op": "eq",
+                    "value": opt_val,
+                },
+                "on_true": true_to,
+                "on_false": false_to,
+            })
+    else:
+        # The condition is its own step. `next` on it would be a third edge: `_targets`
+        # unions `next` with on_true and on_false.
+        condition_id = _clean_step_id(f"{step_id}_branch", index, seen)
+        true_to = _step_ref(raw.get("on_true"))
+        false_to = _step_ref(raw.get("on_false"))
+        conditions.append({
+            "id": condition_id,
+            "kind": "condition",
+            "next": [],
+            "binding": {},
+            "expression": {
+                "path": f"steps.{step_id}.output.answer",
+                "op": "eq",
+                "value": raw.get("true_value"),
+            },
+            "on_true": true_to,
+            "on_false": false_to,
+        })
+        targets.update((true_to, false_to))
+
+    entry_cond_id = conditions[0]["id"]
+    if low_conf_target:
+        conf_id = _clean_step_id(f"{step_id}_confidence", index, seen)
+        conf_step = {
+            "id": conf_id,
+            "kind": "condition",
+            "next": [],
+            "binding": {},
+            "expression": {
+                "path": f"steps.{step_id}.output.confident",
+                "op": "truthy",
+            },
+            "on_true": entry_cond_id,
+            "on_false": low_conf_target,
+        }
+        conditions.insert(0, conf_step)
+        entry_cond_id = conf_id
+        targets.add(low_conf_target)
+
+    decision_step = {
+        "id": step_id,
+        "kind": "capability",
+        "next": [entry_cond_id],
+        "binding": binding,
+    }
+    return [decision_step, *conditions], targets
 
 
 def _typed_decision_binding(spec: dict, state: Any) -> dict[str, Any]:
@@ -1129,8 +1266,10 @@ STEP_SHAPES = (
     "'instructions' input; leave captain out and BOSS picks the agent holding the skills); "
     "{id, gate: {question, guidance}} stops for a person; {id, wait_seconds} pauses. "
     "{id, typed_decision: {question, options, min_confidence?}, state, true_value, on_true, "
-    "on_false} asks one question and then branches. true_value is the option key that takes "
-    "on_true; on_true and on_false name other steps in this list. min_confidence is optional. "
+    "on_false} asks one question and then branches (or use branches: {option: step_id, ...} "
+    "with optional default and on_low_confidence for 3+ outcomes). true_value is the option "
+    "key that takes on_true; on_true, on_false, and branch targets name other steps in this "
+    "list. min_confidence is optional. "
     "`captain` is one of the project's agents. `approval` is 'manual' or 'auto'. Any step may carry "
     "input: {name: literal | {from_step, field} | {from_input}} (deployment_target: <id> sets a "
     "deploy step's target); an input left out is connected to the nearest earlier step that "

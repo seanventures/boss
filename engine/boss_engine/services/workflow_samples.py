@@ -179,6 +179,70 @@ TYPED_DECISION_BRANCH_SAMPLE: dict[str, Any] = {
     ],
 }
 
+#: Multi-outcome typed decision sample: routes 3 ticket categories through chained
+#: `condition` steps (and escalates low-confidence answers to human triage).
+TYPED_DECISION_MULTI_BRANCH_SAMPLE: dict[str, Any] = {
+    "entry_step": "classify_ticket",
+    "steps": [
+        {
+            "id": "classify_ticket",
+            "kind": "capability",
+            "next": ["classify_ticket_confidence"],
+            "binding": {
+                "typed_decision": {
+                    "question": "Which queue should handle this customer ticket?",
+                    "options": {
+                        "billing": "Payments, invoices, or refunds",
+                        "technical": "Bugs, errors, or outages",
+                        "account": "Access, seats, or profile changes",
+                    },
+                    "min_confidence": 0.85,
+                },
+                "inputs": {"state": {"from_input": "ticket"}},
+            },
+        },
+        {
+            "id": "classify_ticket_confidence",
+            "kind": "condition",
+            "next": [],
+            "expression": {
+                "path": "steps.classify_ticket.output.confident",
+                "op": "truthy",
+            },
+            "on_true": "classify_ticket_branch",
+            "on_false": "human_triage",
+        },
+        {
+            "id": "classify_ticket_branch",
+            "kind": "condition",
+            "next": [],
+            "expression": {
+                "path": "steps.classify_ticket.output.answer",
+                "op": "eq",
+                "value": "billing",
+            },
+            "on_true": "handle_billing",
+            "on_false": "classify_ticket_branch_2",
+        },
+        {
+            "id": "classify_ticket_branch_2",
+            "kind": "condition",
+            "next": [],
+            "expression": {
+                "path": "steps.classify_ticket.output.answer",
+                "op": "eq",
+                "value": "technical",
+            },
+            "on_true": "handle_technical",
+            "on_false": "handle_account",
+        },
+        {"id": "handle_billing", "kind": "task", "next": []},
+        {"id": "handle_technical", "kind": "task", "next": []},
+        {"id": "handle_account", "kind": "task", "next": []},
+        {"id": "human_triage", "kind": "decision", "question": "Route this ticket?", "captain": "human", "next": []},
+    ],
+}
+
 
 def _existing_app_names(connection: Connection, project_id: str) -> list[str]:
     """Apps this project has actually built, newest first."""

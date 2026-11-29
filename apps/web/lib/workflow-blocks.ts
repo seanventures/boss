@@ -127,6 +127,57 @@ export function placeBlock(spec: Spec, at: number, block: ControlBlock): { spec:
   return { spec: { ...probed, steps }, head: headId };
 }
 
+/**
+ * Place a `typed_decision` step paired with its `condition` (`on_true` / `on_false`) and two
+ * starter arm steps at gap `at`. Matches BOSS's runtime & drafter spec shape directly.
+ */
+export function placeTypedDecisionBranch(
+  spec: Spec,
+  at: number,
+): { spec: Spec; head: string | null; conditionId: string | null } {
+  const headId = freeStepId(spec, "typed_decision");
+  const probe: SpecStep = { id: headId, kind: "capability", binding: {}, next: [] };
+  const probed = insertStep(spec, at, probe);
+  if (probed === spec) return { spec, head: null, conditionId: null };
+  const joined = probed.steps.some((s) => s.kind === "join" && Array.isArray(s.wait_for)
+    && s.wait_for.map(String).includes(headId));
+  if (joined) return { spec, head: null, conditionId: null };
+  const placed = probed.steps.find((s) => s.id === headId)!;
+  const after = nextOf(placed)[0] ?? null;
+  const then = after ? [after] : [];
+  const [conditionId, yesId, noId] = freeIds(probed, [`${headId}_branch`, "if_yes", "if_no"]);
+  const made: SpecStep[] = [
+    {
+      id: headId,
+      kind: "capability",
+      title: "Typed decision",
+      next: [conditionId],
+      binding: {
+        typed_decision: {
+          question: "How should this item be routed?",
+          options: { yes: "Take the yes path", no: "Take the no path" },
+          min_confidence: 0.8,
+        },
+        inputs: { state: { from_input: "state" } },
+      },
+    },
+    {
+      id: conditionId,
+      kind: "condition",
+      title: "Route branch",
+      expression: { path: `steps.${headId}.output.answer`, op: "eq", value: "yes" },
+      on_true: yesId,
+      on_false: noId,
+      next: [],
+      binding: {},
+    },
+    agentTask(yesId, "If yes", then),
+    agentTask(noId, "If no", then),
+  ];
+  const steps = probed.steps.flatMap((s) => (s.id === headId ? made : [s]));
+  return { spec: { ...probed, steps }, head: headId, conditionId };
+}
+
 /* ── The region a block covers ───────────────────────────────────────────────────── */
 
 function reach(spec: Spec, starts: string[], stopAt: Set<string> = new Set()): Set<string> {

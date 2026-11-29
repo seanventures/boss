@@ -14,7 +14,12 @@
     {"instructions": "Deploy the service", "label": true},
     {"instructions": "Restyle the login button colour", "label": false},
     {"instructions": "Fix a typo in the readme", "label": false},
-    {"instructions": "Update the invoice template copy", "label": false}
+    {"instructions": "Update the invoice template copy", "label": false},
+    {"instructions": "Add role-based access control permissions for billing endpoints", "label": true},
+    {"instructions": "Rotate the production encryption key and auth secret", "label": true},
+    {"instructions": "Update the footer copyright year to 2026", "label": false},
+    {"instructions": "Add dark mode toggle to the settings header", "label": false},
+    {"instructions": "Adjust spacing on the pricing table card", "label": false}
   ],
   "rigor": [
     {"instructions": "Restyle the login button colour", "label": 0},
@@ -29,7 +34,12 @@
     {"instructions": "Change the button label to Save", "label": 0},
     {"instructions": "Migrate the user table", "label": 3},
     {"instructions": "Add a payment form", "label": 3},
-    {"instructions": "Update the existing endpoint to cache results", "label": 1}
+    {"instructions": "Update the existing endpoint to cache results", "label": 1},
+    {"instructions": "Change the primary font size on the existing hero banner", "label": 0},
+    {"instructions": "Add input length validation to the existing comment box", "label": 1},
+    {"instructions": "Build a new analytics dashboard for the existing workspace", "label": 2},
+    {"instructions": "Add billing payment webhook handler with auth checks", "label": 3},
+    {"instructions": "Tweak the existing spacing on the sidebar card", "label": 0}
   ],
   "look": [
     {"text": "Why is it stuck? Stop, do not touch anything, just tell me", "label": "look"},
@@ -41,7 +51,13 @@
     {"text": "Please deploy the hotfix now", "label": "act"},
     {"text": "What is the status of the last run?", "label": "look"},
     {"text": "Just tell me what failed", "label": "look"},
-    {"text": "Do not change anything, explain the error", "label": "look"}
+    {"text": "Do not change anything, explain the error", "label": "look"},
+    {"text": "Which tests failed on the PR? Do not run anything yet", "label": "look"},
+    {"text": "Can you summarize the open blockers without making changes?", "label": "look"},
+    {"text": "Why did the migration job fail? Just explain it", "label": "look"},
+    {"text": "Restart the stalled worker and re-run the job", "label": "act"},
+    {"text": "Rollback the staging release immediately", "label": "act"},
+    {"text": "Merge PR #412 and trigger a deploy", "label": "act"}
   ],
   "verdict": [
     {"kind": "plan", "text": "The plan covers both services and the rollout.\nPLAN: OK", "label": "ok"},

@@ -87,6 +87,15 @@ export function paletteEntries(palette: Palette | null): PaletteEntry[] {
       type: CONTROL_TYPE[c.kind], tip: c.summary, summary: c.summary,
     });
   }
+  out.push({
+    key: "typed-decision-branch",
+    item: { typedDecisionBranch: true },
+    label: "Typed decision",
+    group: "flow",
+    type: "condition",
+    tip: "Ask a typed question and branch on its answer.",
+    summary: "Classify state with a typed decision and branch on on_true or on_false.",
+  });
   return out;
 }
 
