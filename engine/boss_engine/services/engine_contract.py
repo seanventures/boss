@@ -266,6 +266,9 @@ class EngineCapabilities:
 
     #: Continues an earlier session by id (Claude's --resume).
     resume: bool = False
+    #: Continues it as a NEW session, leaving the earlier one as it was (Claude's
+    #: --fork-session). Without it a fork is a fresh (or seeded) session.
+    fork_session: bool = False
     #: Enforces a read-only mode for review seats.
     read_only: bool = False
     #: Honours a per-stage effort level / thinking cap.
@@ -351,13 +354,26 @@ class SessionLedger:
             row = self._rows.get(sid)
             return {"first_prompt": row["first_prompt"], "reports": list(row["reports"])} if row else None
 
-    def record(self, sid: str, *, prompt: str, summary: str, parent: Optional[str] = None) -> None:
+    def owner(self, sid: Optional[str]) -> Optional[dict[str, Any]]:
+        """{engine, writer} of a session this process ran (writer: it, or any session it
+        continued, could write), or None for a session it does not know."""
+        if not sid:
+            return None
+        with self._lock:
+            row = self._rows.get(sid)
+            return {"engine": row.get("engine"), "writer": bool(row.get("writer"))} if row else None
+
+    def record(self, sid: str, *, prompt: str, summary: str, parent: Optional[str] = None,
+               engine: Optional[str] = None, writer: bool = False) -> None:
         with self._lock:
             base = self._rows.get(parent) if parent else None
             row = self._rows.get(sid) or {
                 "first_prompt": (base or {}).get("first_prompt") or prompt,
                 "reports": list((base or {}).get("reports") or []),
             }
+            row["engine"] = engine or row.get("engine") or (base or {}).get("engine")
+            # A session that ever wrote stays a writer's, whoever continues it.
+            row["writer"] = bool(writer or row.get("writer") or (base or {}).get("writer"))
             row["reports"].append(str(summary or "")[:_SEED_SUMMARY_CHARS])
             row["reports"] = row["reports"][-6:]
             self._rows[sid] = row
@@ -506,18 +522,50 @@ class ContractedAgent:
 
     def run_role(self, prompt: str, cwd: Path, *, read_only: bool = False,
                  model: Optional[str] = None, resume_session_id: Optional[str] = None,
-                 max_turns: Optional[int] = None, parallel_agents: int = 0, **extra: Any) -> dict:
+                 max_turns: Optional[int] = None, parallel_agents: int = 0,
+                 resume_fallback: str = "seed", fork_session: bool = False,
+                 **extra: Any) -> dict:
+        """`resume_session_id` continues an earlier session: natively where the engine can
+        (Claude's --resume, `codex exec resume`), else — `resume_fallback` — a new session seeded
+        with what the earlier one held ("seed", the warm repair paths) or simply a fresh one
+        ("fresh": a NEXT STAGE continuing its predecessor, BOSSAPP-1513, whose own prompt is
+        complete, so an engine without sessions starts it exactly as it always did).
+
+        `fork_session`: continue it as a NEW session and leave the earlier one exactly as it was
+        (a pass whose work may be reverted must not become part of the session the build goes
+        on with). Natively only where the engine forks (Claude's --fork-session); elsewhere the
+        fallback above runs, since resuming in place would write into the earlier session.
+
+        `session_continued` on the result is the ENGINE's word that it continued natively (its
+        `resumed`), never BOSS's request: Codex does not resume a read-only seat, for one.
+
+        INDEPENDENT REVIEW (a product rule): a read-only session never continues a session that
+        could write — the builder's — nor one this process cannot vouch for. It starts fresh."""
         caps = self.capabilities
         if model and str(model).strip().lower() == self.engine.lower():
             # An engine's NAME is not a model (a CLI harness used to report its name as the
             # model, and a follow-up turn passed it back as `--model codex`).
             model = None
+        if resume_session_id:
+            known = LEDGER.owner(resume_session_id)
+            if read_only and (known is None or known["writer"]):
+                log.warning("%s: a read-only session does not continue %s session %s; it "
+                            "starts fresh", self.engine,
+                            "a writer's" if known else "an unknown", resume_session_id)
+                resume_session_id = None
         native_resume = None
         parent = resume_session_id
+        resumed_from = resume_session_id
         run_prompt = prompt
         if resume_session_id:
-            if caps.resume and not str(resume_session_id).startswith(SESSION_PREFIX):
+            known = LEDGER.owner(resume_session_id)
+            same_engine = known is None or not known.get("engine") or known["engine"] == self.engine
+            if (caps.resume and same_engine and (caps.fork_session or not fork_session)
+                    and not str(resume_session_id).startswith(SESSION_PREFIX)):
                 native_resume = resume_session_id
+            elif resume_fallback == "fresh":
+                # NO SESSION TO CONTINUE ON THIS ENGINE: the stage starts fresh on its own prompt.
+                parent = resumed_from = None
             else:
                 # NO NATIVE SESSION: a new one, seeded with what the earlier one held.
                 run_prompt = seeded_prompt(prompt, LEDGER.get(resume_session_id))
@@ -530,6 +578,8 @@ class ContractedAgent:
                                       resume_session_id=native_resume, max_turns=max_turns,
                                       parallel_agents=(int(parallel_agents or 0)
                                                        if caps.sub_agents and not read_only else 0))
+        if native_resume and fork_session:
+            kwargs["fork_session"] = True
         kwargs.update(extra)
         if caps.budget_limit and kwargs.get("max_budget_usd") is None:
             # A DEFAULT SPEND CEILING FOR EVERY SESSION OF THIS AGENT. The CLI has honoured
@@ -584,8 +634,15 @@ class ContractedAgent:
         from . import heavy_slot
 
         thinking = read_only and heavy_slot.stage_is_light(heavy_slot.stage_now())
+        # THE START PATH IS MEASURED ON EVERY ENGINE (start_profile): asked -> process up ->
+        # first event -> end, and the gap from the session before.
+        from . import start_profile
+
         try:
             with (heavy_slot.light() if thinking else heavy_slot.heavy()):
+                sink.profile = start_profile.session_asked(
+                    stage=heavy_slot.stage_now(), read_only=read_only,
+                    resumed=bool(resumed_from))
                 raw = _call(self._inner.run_role, run_prompt, work, kwargs)
         except harness_failures.HarnessFailure:
             raise
@@ -594,6 +651,7 @@ class ContractedAgent:
                 raise sink.failure from exc
             raise
         finally:
+            start_profile.session_ended(getattr(sink, "profile", None))
             if copy is not None:
                 shutil.rmtree(copy.parent, ignore_errors=True)
         if sink.failure is not None:
@@ -625,7 +683,13 @@ class ContractedAgent:
             sid = f"{SESSION_PREFIX}{uuid.uuid4().hex[:16]}"
             result["session_id"] = sid
             result["session_fallback"] = True
-        LEDGER.record(sid, prompt=prompt, summary=result["summary"], parent=parent)
+        LEDGER.record(sid, prompt=prompt, summary=result["summary"], parent=parent,
+                      engine=self.engine, writer=not read_only)
+        continued = bool(native_resume and result.get("resumed"))
+        if continued:
+            result["session_continued"] = True
+        start_profile.session_resumed(getattr(sink, "profile", None),
+                                      continued or (bool(resumed_from) and not native_resume))
         return result
 
     def run_plain(self, prompt: str, *, model: Optional[str] = None) -> Optional[dict]:

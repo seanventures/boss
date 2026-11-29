@@ -60,8 +60,14 @@ log = logging.getLogger(__name__)
 #: alongside: design and review panels take minutes; a one-turn verdict takes seconds and must
 #: not hand the slot to another build in the middle of a heavy stage.
 RELEASE_AFTER_SECONDS = 45.0
-#: How often a build waiting for its slot asks again.
+#: How often a build waiting for its slot asks again when nothing woke it first. The wait is
+#: woken at once by anything that can free a slot (FREEING_EVENTS, BOSSAPP-1513): this is the
+#: safety net for a lost notification, not the wait itself.
 POLL_SECONDS = 5.0
+#: Events after which a slot may be free: a build ended or gave its slot back.
+FREEING_EVENTS = ("job.succeeded", "job.failed_final", "job.failed_retryable", "job.deadlettered",
+                  "job.cancelled_budget_blocked", "job.handed_back", "job.requeued_lost_lease",
+                  "job.yielded_to_operator", "code_task.heavy_slot_released")
 #: How often a waiting build marks its run as alive (lists call a quiet run "Stalled").
 TOUCH_SECONDS = 60.0
 
@@ -131,6 +137,45 @@ class _Track:
 _TRACKS: dict[str, _Track] = {}
 _LOCK = threading.Lock()
 
+#: Woken when a slot may have been freed (this process, or any process through the event push).
+_FREED = threading.Condition()
+_FREED_GEN = [0]
+_LISTENING: list[Any] = []
+
+
+def slot_may_be_free(_note: Any = None) -> None:
+    """Wake every build of this process waiting for its slot back: it asks again now."""
+    with _FREED:
+        _FREED_GEN[0] += 1
+        _FREED.notify_all()
+
+
+def _listen(engine: Any) -> None:
+    """Once per process: the event push (event_stream, LISTEN boss_events) wakes waiters when a
+    build anywhere ends or gives its slot back. Unavailable (no Postgres listener): the poll."""
+    with _LOCK:
+        if _LISTENING:
+            return
+        _LISTENING.append(None)
+    try:
+        from .event_stream import Interest, get_hub
+
+        _LISTENING[0] = get_hub(engine).listen(Interest(kinds=FREEING_EVENTS), slot_may_be_free)
+    except Exception:  # noqa: BLE001 — the poll still asks every POLL_SECONDS
+        log.debug("heavy slot: no event push; polling", exc_info=True)
+
+
+def _freed_generation() -> int:
+    with _FREED:
+        return _FREED_GEN[0]
+
+
+def _wait_for_a_free_slot(timeout: float, since: int) -> None:
+    """Until anything freed a slot after generation `since` (read BEFORE the admission check,
+    so a release between that check and this wait is not missed), or `timeout`."""
+    with _FREED:
+        _FREED.wait_for(lambda: _FREED_GEN[0] != since, timeout=timeout)
+
 
 def _run_id_now() -> Optional[str]:
     try:
@@ -197,6 +242,7 @@ def tracking(engine: Any, run_id: str, *, lease_token: Optional[str] = None) -> 
             with track.cond:
                 track.generation += 1
             _clear_row(track)
+            slot_may_be_free()
 
 
 @contextlib.contextmanager
@@ -270,6 +316,7 @@ def _schedule_release(track: _Track, generation: int) -> None:
                 log.warning("heavy slot release failed for %s", track.run_id, exc_info=True)
                 return
             track.released = True
+        slot_may_be_free()
 
     timer = threading.Timer(RELEASE_AFTER_SECONDS, _fire)
     timer.daemon = True
@@ -361,8 +408,10 @@ def _acquire(track: _Track) -> None:
     started = time.monotonic()
     announced = False
     touched = 0.0
+    _listen(track.engine)
     with stage_clock.waiting_for_a_slot(track.run_id):
         while True:
+            seen = _freed_generation()
             with track.engine.begin() as c:
                 _check_stopped(c, track)
                 c.execute(text("SELECT pg_advisory_xact_lock(hashtext('boss.admission'))"))
@@ -372,6 +421,9 @@ def _acquire(track: _Track) -> None:
                               {"j": track.job_id})
                     waited = time.monotonic() - started
                     track.waited_total += waited
+                    from . import start_profile
+
+                    start_profile.spent("slot_wait", waited, track.run_id)
                     if track.project_id:
                         emit_event(c, track.project_id, "code_task.heavy_slot_acquired",
                                    "admission", "code_task_run", track.run_id,
@@ -394,7 +446,7 @@ def _acquire(track: _Track) -> None:
                     c.execute(text("UPDATE code_task_runs SET updated_at = now() "
                                    "WHERE id = :r"), {"r": track.run_id})
                     touched = time.monotonic()
-            time.sleep(POLL_SECONDS)
+            _wait_for_a_free_slot(POLL_SECONDS, seen)
 
 
 # ------------------------------------------------------------------------------------------ #
@@ -423,7 +475,7 @@ def waiting_row(connection: Any, run_id: str) -> Optional[dict[str, Any]]:
     return dict(row) if row else None
 
 
-__all__ = ["HeavySlotLost", "LIGHT_STAGES", "POLL_SECONDS", "RELEASED_SQL", "RELEASE_AFTER_SECONDS",
+__all__ = ["FREEING_EVENTS", "HeavySlotLost", "LIGHT_STAGES", "POLL_SECONDS", "RELEASED_SQL", "RELEASE_AFTER_SECONDS",
            "TRACKED_KINDS", "WAITING_SQL", "heavy", "light", "read_only_tools", "stage_is_light",
-           "stage_now",
+           "slot_may_be_free", "stage_now",
            "tracking", "waiting_row"]

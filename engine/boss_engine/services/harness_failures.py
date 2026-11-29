@@ -499,10 +499,16 @@ class TurnSink:
         self.engine = engine
         self.writer = writer
         self.failure: Optional[HarnessFailure] = None
+        #: The session's start-profile handle (start_profile.session_asked), set by the contract.
+        self.profile: Optional[tuple] = None
 
     def __call__(self, turn: Mapping[str, Any]) -> None:
         if self.failure is not None:
             raise self.failure
+        if self.profile is not None:
+            from . import start_profile
+
+            start_profile.first_event(self.profile)
         # The caller sees the turn first (the operator watching the session sees the harness's
         # own words), then the check stops the session on it.
         _best_effort(self.inner, turn)

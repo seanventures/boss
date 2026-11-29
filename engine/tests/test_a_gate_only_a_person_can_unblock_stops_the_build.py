@@ -294,7 +294,7 @@ def _mid_build_harness(monkeypatch, repo: Path, *, spec_extra: dict | None = Non
     monkeypatch.setattr(g.LocalSubprocessProvider, "acquire",
                         lambda self, *, task_id, tenant_id=None: _DiffSandbox(repo))
     monkeypatch.setattr(g, "_provision_build_services", lambda *_a, **_k: None)
-    monkeypatch.setattr(g, "infer_risk_tier",
+    monkeypatch.setattr("boss_engine.services.pipeline_profiles.infer_risk_tier",
                         lambda s, _p: int((s or {}).get("risk_tier", 0)))
     monkeypatch.setattr("boss_engine.services.typed_decisions.make_decider",
                         lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("no model")))

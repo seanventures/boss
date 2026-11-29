@@ -339,6 +339,9 @@ class CodexCodeAgent(GenericCliCodeAgent):
                 low_priority(argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, cwd=str(cwd), env=env)
             register_seat(child.pid, "review" if read_only else "agent")
+            from . import start_profile
+
+            start_profile.engine_started()
             try:
                 if child.stdin is not None:
                     try:
@@ -420,6 +423,9 @@ class CodexCodeAgent(GenericCliCodeAgent):
             "tool_calls": parser.tool_calls,
             "model": model or "",
             "session_id": parser.thread_id or resume,
+            # Whether this session continued the one it was asked to: a read-only seat never
+            # does, and a session Codex lost was started anew (engine_contract).
+            "resumed": bool(resume),
             "stop_reason": "done",
             "exit_code": proc.returncode,
             # The CLI's own diagnostics (a managed policy's downgrade on a review seat, which

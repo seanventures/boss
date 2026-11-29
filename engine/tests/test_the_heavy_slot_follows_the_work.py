@@ -447,3 +447,59 @@ def test_a_thinking_stage_gets_no_shell_and_a_review_seat_keeps_one():
     set_llm_context(stage="review_code")
     assert heavy_slot.read_only_tools() == "Read,Grep,Glob,Bash"
     set_llm_context(stage=None)
+
+
+def _waiting_build_takes_its_slot_back_when(eng, project, free_it, monkeypatch):  # noqa: F811
+    """A build waiting for its slot asks again as soon as a slot may be free, not at its next
+    poll (BOSSAPP-1513): the poll is set to 30 s here, so only the wake can pass in time."""
+    monkeypatch.setattr(heavy_slot, "POLL_SECONDS", 30.0)
+    a_run, a_job = _build(eng, project, title="Invoice desk")
+    with heavy_slot.tracking(eng, a_run, lease_token=f"tok_{a_job}"):
+        took = {}
+
+        def design():
+            with heavy_slot.light(a_run):
+                assert _until(lambda: _row(eng, a_job) is not None)
+                took["other"] = _build(eng, project, title="Hello World")
+            took["at"] = time.monotonic()
+
+        t = threading.Thread(target=design)
+        t.start()
+        assert _until(lambda: (_row(eng, a_job) or {}).get("state") == "waiting")
+        time.sleep(0.2)          # it has asked once and is now waiting
+        freed = time.monotonic()
+        free_it(*took["other"])
+        t.join(10)
+        assert "at" in took, "never took its slot back"
+        return took["at"] - freed
+
+
+def test_a_waiting_build_wakes_when_a_build_of_this_process_ends(eng, project, monkeypatch):  # noqa: F811
+    def end_it(run, job):
+        with heavy_slot.tracking(eng, run, lease_token=f"tok_{job}"):
+            _finish(eng, job)      # the job ends while its build is tracked here
+
+    assert _waiting_build_takes_its_slot_back_when(eng, project, end_it, monkeypatch) < 2.0
+
+
+def test_a_waiting_build_wakes_on_the_event_push_of_a_build_ending_anywhere(eng, project, monkeypatch):  # noqa: F811
+    from boss_engine.services import event_stream
+
+    def end_elsewhere(run, job):
+        _finish(eng, job)          # another process's build: only its event says so
+        event_stream.get_hub(eng).publish({"event_type": "job.succeeded", "id": "evt_x",
+                                           "project_id": project})
+
+    assert _waiting_build_takes_its_slot_back_when(eng, project, end_elsewhere, monkeypatch) < 2.0
+    assert "job.succeeded" in heavy_slot.FREEING_EVENTS
+    assert "job.heartbeat" not in heavy_slot.FREEING_EVENTS, "a heartbeat frees nothing"
+
+
+def test_a_release_between_the_check_and_the_wait_is_not_missed(monkeypatch):
+    """Review of PR #394: the generation is read BEFORE the admission check, so a slot freed
+    while the check ran ends the wait at once instead of after the poll."""
+    seen = heavy_slot._freed_generation()
+    heavy_slot.slot_may_be_free()           # freed while the admission transaction ran
+    started = time.monotonic()
+    heavy_slot._wait_for_a_free_slot(30.0, seen)
+    assert time.monotonic() - started < 1.0

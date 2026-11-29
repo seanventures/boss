@@ -176,10 +176,14 @@ def test_the_governed_pipeline_binds_a_session_sized_ceiling_on_list_price():
 
 def test_the_governed_pipeline_asks_the_typed_risk_tier_with_the_keyword_fallback():
     import boss_engine.services.governed_code_task_service as gov
+    import boss_engine.services.risk_decision as risk
 
-    source = inspect.getsource(gov)
+    # Decided beside the workspace (risk_decision, BOSSAPP-1513), read once the sandbox is ready.
+    assert "_risk_decision.start(" in inspect.getsource(gov)
+    assert "risk_tier = _risk.tier()" in inspect.getsource(gov)
+    source = inspect.getsource(risk)
     assert "model_risk_tier(" in source
-    assert "risk_tier = infer_risk_tier(" in source  # the fallback the model path degrades to
+    assert "infer_risk_tier(spec, profile)" in source  # the fallback the model path degrades to
 
 
 def test_repair_retries_are_on_by_default():

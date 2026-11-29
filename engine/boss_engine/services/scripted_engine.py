@@ -54,7 +54,7 @@ turn, to exercise the fix rounds:
 SELF-FIX STAGES (`self_fix_*`, BOSSAPP-571) play the scripts of self_fix_scripts.py, chosen by
 BOSS_SCRIPTED_SELF_FIX=<script>:<fixture dir>.
 
-CAPABILITIES (BOSS_SCRIPTED_CAPS, comma-separated, default none): "resume", "read_only",
+CAPABILITIES (BOSS_SCRIPTED_CAPS, comma-separated, default none): "resume", "fork_session", "read_only",
 "turn_limit", "reports_cost", "streams_turns", "plain_completion". The default is the poorest
 engine — no sessions, no read-only mode, no plain completion — so BOSS's fallbacks are what run;
 the conformance tests also run it with every capability, and the two must behave the same.
@@ -185,6 +185,7 @@ class ScriptedEngine:
         stage = str(ctx.get("stage") or "").strip().lower() or _stage_from_prompt(prompt)
         state = run_state(ctx.get("run_id"))
         state.calls.append({"stage": stage, "read_only": read_only, "resumed": resume_session_id,
+                            "fork": bool(_extra.get("fork_session")),
                             "max_turns": max_turns,
                             "max_budget_usd": _extra.get("max_budget_usd"), "prompt_head": (prompt or "")[:4000],
                             # The whole prompt, so a conformance test can see what reached it.
@@ -231,8 +232,10 @@ class ScriptedEngine:
             # A resumed session keeps its id, as on every real engine (Claude's --resume answers
             # with the same session_id): what lets a conformance test assert a repair round
             # REUSED the builder's session instead of cold-starting (BOSSAPP-1001).
-            "session_id": ((resume_session_id or f"scr-{uuid.uuid4().hex[:12]}")
+            "session_id": (((None if _extra.get("fork_session") else resume_session_id)
+                            or f"scr-{uuid.uuid4().hex[:12]}")
                            if self.capabilities.resume else None),
+            "resumed": bool(resume_session_id and self.capabilities.resume),
             "stop_reason": stop,
             **({"budget_ceiling_usd": float(ceiling)} if ceiling is not None else {}),
         }
