@@ -22,10 +22,11 @@ agent or BOSS itself asking is not a conflict — agents never approve.
 TWO EXCEPTIONS, both recorded (`decision.separation_of_duties_waived`, with who, why and the
 card's verdict), neither ever available to a setting or an agent:
 
-  * SOLO DEVELOPMENT. A development install (production.resolve_install) whose org has exactly one
-    active person: there is nobody else to ask, and dev runs on its own (the standing rule). Never
-    on a production install, and never for a production card (a deploy whose target resolves to
-    production, a release) — those need a second person or a break-glass.
+  * SINGLE-PERSON INSTALL (operator decision on #407: "Solo can self-approve, logged"). An install
+    — development OR production tier — whose org has exactly one active person: there is nobody
+    else to ask, so that person may approve their own cards, production deploys included. Every
+    such approval is recorded and stamped on the card (`recommendation.separation_waived`). The
+    moment a second active person exists the rule binds with no exception but break-glass.
   * BREAK-GLASS. An active, unexpired break-glass grant (services/break_glass.py: granted by
     someone with member management, expires, opens a postmortem task) for this person carrying
     `BREAK_GLASS_PERMISSION`.
@@ -44,6 +45,8 @@ PRODUCTION, CODE, MONEY = "production", "code", "money"
 
 #: The break-glass permission that lets a person approve their own request (audited, expiring).
 BREAK_GLASS_PERMISSION = "decision:approve_own_request"
+#: The reason recorded when the only active person approves their own request.
+SINGLE_PERSON = "single-person install"
 #: The event every exception writes.
 WAIVED_EVENT = "decision.separation_of_duties_waived"
 
@@ -216,12 +219,20 @@ def kind_of(decision: Mapping[str, Any]) -> Optional[tuple[str, str]]:
     return None
 
 
-def card_rule(decision: Mapping[str, Any]) -> Optional[dict[str, str]]:
+def card_rule(decision: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     """What the card shows: the rule, in words, for a guarded card. No database read."""
     found = kind_of(decision)
     if found is None:
         return None
-    return {"rule": RULE_WORDS[found[1]], "category": found[1], "kind": found[0]}
+    out: dict[str, Any] = {"rule": RULE_WORDS[found[1]], "category": found[1], "kind": found[0]}
+    waived = _rec(decision).get("separation_waived")
+    if isinstance(waived, Mapping) and waived.get("reason"):
+        out["waived"] = dict(waived)
+        out["waived_words"] = ("Approved by the person who asked for it: the only person on this "
+                               "install (logged)" if waived["reason"] == SINGLE_PERSON else
+                               "Approved by the person who asked for it under a break-glass grant "
+                               "(logged)")
+    return out
 
 
 # ---- who asked --------------------------------------------------------------------------------
@@ -393,29 +404,44 @@ def refusal(connection: Connection, decision: Mapping[str, Any], approver_ids: I
     if not clash:
         return None
     from . import production
-    from .core import emit_event
 
     details = {"kind": kind, "category": category, "requester": clash[0], "approver": actor}
     grant = _break_glass(connection, project_id, approvers)
     if grant:
-        emit_event(connection, project_id, WAIVED_EVENT, actor, "decision", str(decision["id"]),
-                   {**details, "reason": "break_glass", "break_glass_grant_id": grant})
+        _waive(connection, decision, actor, {**details, "reason": "break_glass",
+                                             "break_glass_grant_id": grant})
         return None
-    install = production.resolve_install()
-    prod_card, card_words = _card_is_production(connection, decision) \
-        if category == PRODUCTION else (False, "not production")
     people = active_people(connection, project_id, identity=identity)
-    if not install.prod and people <= 1 and not prod_card:
-        emit_event(connection, project_id, WAIVED_EVENT, actor, "decision", str(decision["id"]),
-                   {**details, "reason": "solo_development", "active_people": people,
-                    "install": install.words, "card": card_words})
+    if people <= 1:
+        install = production.resolve_install()
+        prod_card, card_words = _card_is_production(connection, decision) \
+            if category == PRODUCTION else (False, "not production")
+        _waive(connection, decision, actor,
+               {**details, "reason": SINGLE_PERSON, "active_people": people,
+                "install": install.words, "card": card_words, "production_card": prod_card})
         return None
     name = _name(connection, project_id, clash[0])
     what = {PRODUCTION: "a production change", CODE: "a code change", MONEY: "spend"}[category]
-    why = ("this install is production" if install.prod else
-           f"the card acts on production ({card_words})" if prod_card else
-           f"{people} people can approve here")
     return (f"Separation of duties: {name} asked for this, so someone else approves it — the "
-            f"person who requests {what} never also approves it. Ask another person who may "
-            f"approve it. (No single-person exception: {why}; an emergency uses a break-glass "
-            f"grant with the {BREAK_GLASS_PERMISSION} permission, which expires and is audited.)")
+            f"person who requests {what} never also approves it. Ask another of the {people} "
+            f"people who may approve here. (An emergency uses a break-glass grant with the "
+            f"{BREAK_GLASS_PERMISSION} permission, which expires and is audited.)")
+
+
+def _waive(connection: Connection, decision: Mapping[str, Any], actor: str,
+           details: dict[str, Any]) -> None:
+    """Record an exception: the event, and a stamp on the card so it shows who approved their own
+    request and why (kept by the approval's own UPDATE, which merges into recommendation)."""
+    from .core import emit_event, now_utc
+
+    decision_id = str(decision["id"])
+    emit_event(connection, str(decision.get("project_id") or ""), WAIVED_EVENT, actor,
+               "decision", decision_id, details)
+    stamp = {"reason": details["reason"], "by": actor, "requester": details.get("requester"),
+             "at": now_utc().isoformat(),
+             **({"break_glass_grant_id": details["break_glass_grant_id"]}
+                if details.get("break_glass_grant_id") else {})}
+    connection.execute(text(
+        "UPDATE decisions SET recommendation = COALESCE(recommendation, '{}'::jsonb) "
+        "|| jsonb_build_object('separation_waived', CAST(:s AS JSONB)) WHERE id = :d"),
+        {"s": json.dumps(stamp), "d": decision_id})
