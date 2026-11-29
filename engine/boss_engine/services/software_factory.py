@@ -732,7 +732,15 @@ class SoftwareFactoryService:
         task_id: Optional[str],
         task_kind: str,
         preferred_capabilities: list[str],
+        optional: bool = False,
     ) -> dict:
+        """Route a model call, or a blocking card saying why none can run.
+
+        ``optional``: the call is a nice-to-have (the PR's review packet). With no eligible
+        source the route comes back marked ``unavailable`` and NO card is raised: the caller
+        goes on without it. Since every install uses the real entitlement port (BOSSAPP-1460),
+        a project with no connected source (the scripted engine, a CLI-only engine, a
+        local-first project) has no route, and blocking there failed every PR."""
         data_boundary = self._data_boundary_for_task(connection, task_id)
         route = self.entitlements.preview_route(
             connection,
@@ -747,6 +755,8 @@ class SoftwareFactoryService:
         )
         if route.get("source_id"):
             return route
+        if optional:
+            return {**route, "unavailable": True}
 
         rejected = route.get("rejected_sources") or []
         missing_openai = any(
@@ -2449,15 +2459,18 @@ class SoftwareFactoryService:
                 preferred_capabilities=self._module_preferred_capabilities(
                     module_spec, ["review", "coding", "summarization"]
                 ),
+                # The PR is the deliverable; the review packet is the only model call here and
+                # it is optional. No eligible source never blocks the PR (BOSSAPP-1460 left
+                # every scripted / CLI-only / local-first build with "PR not created: blocked").
+                optional=True,
             )
-            if route.get("blocked"):
-                self._release_hold(
-                    c,
-                    project_id,
-                    reservation_id,
-                    "Released reservation because no eligible model entitlement source was available.",
-                )
-                return {**route["blocked"], **plane_fields}
+            if route.get("unavailable"):
+                self.events.emit(
+                    c, project_id, "software_factory.review_packet_unrouted", "coding_worker",
+                    "project", project_id,
+                    {"denial_reason": route.get("denial_reason"),
+                     "routing_log_id": route.get("route_decision_log_id"),
+                     "why": "no eligible model source; the PR opens with the fallback packet"})
 
             scope = self._scope(c, project_id)
             pr_receipt, created = self.receipts.create_or_reuse(
@@ -2508,6 +2521,13 @@ class SoftwareFactoryService:
             review_model = self._build_review_packet_model(
                 c, project_id, engine_name=str(run_engine) if run_engine else None
             )
+            if (route.get("unavailable") and getattr(self, "openai", None) is None
+                    and str(run_engine or "").strip().lower() != "scripted"):
+                # No route means no governed model call: the fallback packet, never an
+                # unrouted provider call.
+                review_model = RuntimeError(
+                    "no eligible model source for the review packet "
+                    f"({route.get('denial_reason') or 'no_eligible_source'})")
 
         # ── No Tx: external model call, git-host PR creation, CI wait, sandbox validation ───────
         pre_events: list[tuple[str, str, str, dict]] = []
@@ -3130,7 +3150,7 @@ class SoftwareFactoryService:
                     "ci_changed_files": ci_changed.get("ci_changed_files") or [],
                     "ci_findings": ci_changed.get("ci_findings") or [],
                     "openai_response_id": review_provider_ref,
-                    "routing_log_id": route["route_decision_log_id"],
+                    "routing_log_id": route.get("route_decision_log_id"),
                     "agent_module": self._module_descriptor(module_spec),
                 },
                 created_by_job_id=created_by_job_id,
@@ -3433,9 +3453,9 @@ class SoftwareFactoryService:
                 {
                     "receipt_id": pr_receipt["id"],
                     "pull_request_url": pr.url,
-                    "routing_log_id": route["route_decision_log_id"],
-                    "source_id": route["source_id"],
-                    "model_id": route["model_id"],
+                    "routing_log_id": route.get("route_decision_log_id"),
+                    "source_id": route.get("source_id"),
+                    "model_id": route.get("model_id"),
                     "validation_sources": validation_sources,
                     "security_review_artifact_id": security_review_artifact_id,
                     "release_go_no_go_artifact_id": release_go_no_go_artifact_id,
