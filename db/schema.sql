@@ -18327,7 +18327,8 @@ END $$;
 -- A STEP'S OWN OUTPUT STREAM (getWritable-style; services/step_output.py). A workflow step or
 -- an agent writes chunks while it works; an authorized viewer reads them live over the event
 -- stream and resumes with Last-Event-ID (the id is the row's sequence). Redacted and clipped on
--- the way in, capped per step (step_output.MAX_CHUNKS / MAX_BYTES), kept 14 days
+-- the way in, capped per step from these rows (step_output.MAX_CHUNKS / MAX_BYTES; a capped or
+-- ended stream takes nothing more), written only while the step runs, kept 14 days
 -- (telemetry_retention `step_output_chunks`).
 CREATE TABLE IF NOT EXISTS step_output_chunks (
   id TEXT PRIMARY KEY,
@@ -18337,10 +18338,13 @@ CREATE TABLE IF NOT EXISTS step_output_chunks (
   run_kind TEXT NOT NULL DEFAULT 'workflow_run' CHECK (run_kind IN ('workflow_run', 'code_task')),
   run_id TEXT NOT NULL,
   step_id TEXT NOT NULL,
-  stream TEXT NOT NULL DEFAULT 'default',
+  stream TEXT NOT NULL DEFAULT 'default'
+    CHECK (stream IN ('default', 'stdout', 'stderr', 'progress')),
   kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'json', 'end', 'truncated')),
   chunk TEXT NOT NULL DEFAULT '',
   bytes INTEGER NOT NULL DEFAULT 0,
+  -- Who wrote it: the step's attempt (`step:<step_run_id>#<attempt>`) and the principal.
+  writer TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_step_output_chunks_run ON step_output_chunks (run_id, step_id, seq);

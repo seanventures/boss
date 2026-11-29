@@ -413,7 +413,10 @@ class PgListener(threading.Thread):
                                 note = json.loads(n.payload)
                             except ValueError:
                                 continue
-                            if isinstance(note, dict) and n.channel == WAKE_CHANNEL:
+                            # Only the event hub's listener reads a wake note as step state; a
+                            # listener OF the wake channel (the workflow advancer's) gets it as is.
+                            if (isinstance(note, dict) and self.channel == CHANNEL
+                                    and n.channel == WAKE_CHANNEL):
                                 note = step_note(note)
                             if isinstance(note, dict):
                                 self.hub.publish(note)
@@ -516,8 +519,10 @@ def fetch_event(engine: Any, event_id: str) -> Optional[dict]:
 def _clip(value: Any, limit: int = LIVE_TEXT_CHARS) -> str:
     from .redaction import redact_secrets
 
-    raw = str(value or "")
-    return redact_secrets(raw[:limit] + ("…" if len(raw) > limit else ""))
+    # REDACT THE WHOLE TEXT, THEN CUT (as the polling read does, build_detail.tool_log): cutting
+    # first can leave a credential's prefix at the limit, which no pattern then recognizes.
+    raw = redact_secrets(str(value or ""))
+    return raw[:limit] + ("…" if len(raw) > limit else "")
 
 
 _TURN_COLUMNS = ("t.id, t.project_id, t.code_task_run_id, t.act_id, t.stage, t.role_key, "
@@ -703,6 +708,8 @@ class Cursor:
     event: Optional[str] = None
     turn: Optional[tuple[str, str]] = None
     output: Optional[int] = None
+    #: The id the client sent could not be read (the stream answers `resync`).
+    bad: bool = False
 
     PREFIX = "c1:"
 
@@ -718,12 +725,16 @@ class Cursor:
         if not raw.startswith(cls.PREFIX):
             return cls(event=raw)              # an events-only stream's id
         parts = (raw[len(cls.PREFIX):].split("|") + ["", "", ""])[:3]
-        turn = tuple(parts[1].split("~", 1)) if "~" in parts[1] else None
         try:
+            turn = None
+            if parts[1]:
+                at, turn_id = parts[1].split("~", 1)
+                datetime.fromisoformat(at)           # never reaches SQL unless it is a time
+                turn = (at, turn_id)
             output = int(parts[2]) if parts[2] else None
         except ValueError:
-            output = None
-        return cls(event=parts[0] or None, turn=turn, output=output)  # type: ignore[arg-type]
+            return cls(bad=True)
+        return cls(event=parts[0] or None, turn=turn, output=output)
 
     def advance(self, row: dict) -> None:
         source = row.get("source") or "event"
@@ -844,6 +855,8 @@ async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
         # out the gap (step and meeting state are re-read on `ready`). A proxy that cannot reach
         # the API answers with its own, longer retry (app/api/events/stream).
         yield "retry: 1000\n: connected\n\n"
+        if cursor.bad:
+            yield sse_resync("unreadable_last_event_id")
         replays: list[tuple[str, Callable[[], Any]]] = []
         if cursor.event and "event" in interest.sources:
             replays.append(("event", lambda: replay(engine, cursor.event, interest)))
@@ -854,7 +867,11 @@ async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
             after_seq = cursor.output
             replays.append(("output", lambda: replay_output(engine, after_seq, interest)))
         for source, read in replays:
-            rows = await run(read)
+            try:
+                rows = await run(read)
+            except Exception:  # noqa: BLE001 — a replay that cannot be read is a refetch
+                log.warning("event stream replay of %s failed", source, exc_info=True)
+                rows = None
             if rows is None:
                 yield sse_resync("unknown_last_event_id")
                 continue
