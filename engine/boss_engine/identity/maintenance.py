@@ -210,12 +210,13 @@ def _rekey(db: Any) -> int:
 
 
 _THREAD: Optional[threading.Thread] = None
+_RENEWAL_THREAD: Optional[threading.Thread] = None
 _STOP = threading.Event()
 
 
 def start(engine: Any) -> None:
     """Start the maintenance loop (idempotent). The API calls this at boot."""
-    global _THREAD
+    global _THREAD, _RENEWAL_THREAD
     if _THREAD is not None and _THREAD.is_alive():
         return
     _STOP.clear()
@@ -229,6 +230,17 @@ def start(engine: Any) -> None:
 
     _THREAD = threading.Thread(target=loop, daemon=True, name="identity-maintenance")
     _THREAD.start()
+    def renew_connections() -> None:
+        from ..services import mcp_renewal
+
+        while not _STOP.wait(MAINTENANCE_SECONDS):
+            try:
+                mcp_renewal.sweep(engine)
+            except Exception as error:
+                log.warning("MCP renewal pass failed (%s)", type(error).__name__)
+
+    _RENEWAL_THREAD = threading.Thread(target=renew_connections, daemon=True, name="mcp-renewal")
+    _RENEWAL_THREAD.start()
 
 
 def stop() -> None:

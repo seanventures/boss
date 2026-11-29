@@ -708,6 +708,7 @@ services:
       BOSS_SANDBOX_TOKEN: ${BOSS_SANDBOX_TOKEN:-}
       BOSS_CODE_AGENT_MAX_TURNS: ${BOSS_CODE_AGENT_MAX_TURNS:-90}
       BOSS_CODE_AGENT_REVIEW_MAX_TURNS: ${BOSS_CODE_AGENT_REVIEW_MAX_TURNS:-48}
+      BOSS_MCP_PERSONAL_READ_TIMEOUT_SECONDS: ${BOSS_MCP_PERSONAL_READ_TIMEOUT_SECONDS:-180}
       BOSS_CODE_AGENT_TIMEOUT_SECONDS: ${BOSS_CODE_AGENT_TIMEOUT_SECONDS:-2700}
       BOSS_CODE_AGENT_MAX_THINKING_TOKENS: ${BOSS_CODE_AGENT_MAX_THINKING_TOKENS:-12000}
       BOSS_CODE_AGENT_REVIEW_TIMEOUT_SECONDS: ${BOSS_CODE_AGENT_REVIEW_TIMEOUT_SECONDS:-900}
@@ -780,6 +781,7 @@ services:
       # Local projects' repositories and GitHub mirrors (services/local_repo.py), and the one
       # folder Import local code may read from this machine (read-only).
       - boss_community_repos:/var/lib/boss/repos
+      - ../../.boss/mcp-inventory:/var/lib/boss/mcp-inventory:ro
       - ../../.boss/import:/var/lib/boss/private/import:ro
       - boss_community_build_services_secret:/run/boss-build-services
       # ONE Codex session shared by api and worker. A subscription CLI holds a rotating
@@ -1064,6 +1066,7 @@ services:
       BOSS_SANDBOX_TOKEN: ${BOSS_SANDBOX_TOKEN:-}
       BOSS_CODE_AGENT_MAX_TURNS: ${BOSS_CODE_AGENT_MAX_TURNS:-90}
       BOSS_CODE_AGENT_REVIEW_MAX_TURNS: ${BOSS_CODE_AGENT_REVIEW_MAX_TURNS:-48}
+      BOSS_MCP_PERSONAL_READ_TIMEOUT_SECONDS: ${BOSS_MCP_PERSONAL_READ_TIMEOUT_SECONDS:-180}
       BOSS_CODE_AGENT_TIMEOUT_SECONDS: ${BOSS_CODE_AGENT_TIMEOUT_SECONDS:-2700}
       BOSS_CODE_AGENT_MAX_THINKING_TOKENS: ${BOSS_CODE_AGENT_MAX_THINKING_TOKENS:-12000}
       BOSS_CODE_AGENT_REVIEW_TIMEOUT_SECONDS: ${BOSS_CODE_AGENT_REVIEW_TIMEOUT_SECONDS:-900}

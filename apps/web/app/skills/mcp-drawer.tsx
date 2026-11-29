@@ -9,14 +9,16 @@
 import { GatedButton, useGate } from "../../components/gated";
 import React, { useState } from "react";
 import { useIdentityVersion } from "../../lib/use-agent-identities";
-import { DotsThree, Star, X } from "@phosphor-icons/react";
+import { DotsThree, Star, SlidersHorizontal, ArrowsClockwise } from "@phosphor-icons/react";
+import { hasPublishedReads, McpAgentSetup } from "./mcp-agent-setup";
+import { McpConnectionView, sourceName } from "./mcp-connection-view";
+import type { McpInventoryEntry } from "../../lib/kit-api";
 
 import type { Ability, AbilityStatus, KitTool, ToolPolicy } from "../../lib/kit-types";
 import { mcpApi, type CrewMember, type McpAuthInput, type McpServer } from "../../lib/kit-api";
 import { AgentAvatar } from "../agent-avatar";
 import { showToast } from "../client-forms";
 import { StatusPill } from "./ability-card";
-import { DrawerShell } from "./overlay";
 import { Section } from "./ability-drawer";
 import { plural, POLICY_LABEL, PROVENANCE, shortError, TIP, agentName } from "./kit-copy";
 import { serverProvenance } from "./library";
@@ -33,13 +35,14 @@ export function abilitiesOfServer(abilities: Ability[], name: string): Ability[]
 }
 
 /** The server with one agent's grant added or taken, as the list will say once re-read. */
-export function withAgent(server: McpServer, role: string, on: boolean): McpServer {
+export function withAgent(server: McpServer, role: string, on: boolean, tools: string[] = []): McpServer {
   const refs = server.references ?? { custom_steps: [], skills: [], agents: [] };
   const agents = refs.agents.filter((a) => a.role_key !== role);
-  return { ...server, references: { ...refs, agents: on ? [...agents, { role_key: role, tools: [] }] : agents } };
+  return { ...server, references: { ...refs, agents: on ? [...agents, { role_key: role, tools }] : agents } };
 }
 
 export function serverStatus(s: McpServer, holders: number): AbilityStatus {
+  if (s.credential_policy === "per_user" && s.last_error?.includes("CredentialUnavailable")) return "setup";
   // AN OAUTH SERVER WHOSE SHARED SIGN-IN IS MISSING OR EXPIRED (BOSSAPP-846) needs a person to
   // sign in before anything else about it matters (its probe answers 401 until then).
   if (s.auth?.type === "oauth" && s.auth_status !== "connected"
@@ -61,8 +64,9 @@ function effective(tier: number, chosen: string | undefined): ToolPolicy {
   return p === "allow" && tier >= 2 ? "ask" : p;
 }
 
-export function McpDrawer({ projectId, actor, server, crew, abilities = [], onClose, onChanged, onRemoved }: {
+export function McpDrawer({ projectId, actor, server, crew, abilities = [], onClose, onChanged, onRemoved, imported }: {
   projectId: string; actor: string; server: McpServer; crew: CrewMember[]; abilities?: Ability[];
+  imported?: McpInventoryEntry;
   onClose: () => void;
   /** `next`: the server as this change left it, shown at once while the list is re-read. */
   onChanged: (next?: McpServer) => void;
@@ -78,6 +82,7 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const personalOnly = server.credential_policy === "per_user";
   const holders = (server.references?.agents ?? []).map((a) => a.role_key);
   const status = serverStatus(server, holders.length);
   const prov = PROVENANCE[serverProvenance(server)];
@@ -126,9 +131,9 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
     const probe = await mcpApi.list(projectId, "now");
     setBusy(false);
     const fresh = probe.ok ? probe.data.items.find((x) => x.id === server.id) : null;
-    if (fresh && fresh.reachable === false) {
-      setError({ field: "url", message: fresh.last_error ?? "Can't reach server" });
-      showToast("error", `Test failed, ${shortError(fresh.last_error)}`);
+    if (!fresh || fresh.reachable !== true) {
+      setError({ field: "url", message: fresh?.last_error ?? "Connection could not be verified" });
+      showToast("error", "Connection could not be verified");
     } else {
       showToast("success", `Connected, ${plural(fresh?.tools.length ?? server.tools.length, "tool")}`);
     }
@@ -145,12 +150,15 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
 
   const toggleAgent = async (role: string) => {
     const on = holders.includes(role);
-    const r = on ? await mcpApi.revoke(projectId, actor, server.id, role) : await mcpApi.grant(projectId, actor, server.id, role);
+    const reads = imported && hasPublishedReads(imported) ? imported.properties?.runtime_tools : undefined;
+    const r = on ? await mcpApi.revoke(projectId, actor, server.id, role)
+      : reads?.length ? await mcpApi.roleTools(projectId, actor, server.id, role, reads)
+      : await mcpApi.grant(projectId, actor, server.id, role);
     if (!r.ok) { showToast("error", shortError(r.error)); return; }
     showToast("success", on ? `Took ${server.name} from ${agentName(role)}` : `Gave ${server.name} to ${agentName(role)}`);
     // SHOWN NOW (K12): the row and this drawer say who holds it the moment the grant lands,
     // then the list is re-read.
-    onChanged(withAgent(server, role, !on));
+    onChanged(withAgent(server, role, !on, reads));
   };
 
   const toggleOn = async () => {
@@ -178,12 +186,11 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
   };
 
   return (
-    <DrawerShell label={server.name} testId="kit-mcp-drawer" onClose={onClose}>
-      <header className="kit-drawer-head">
-        <h3 className="kit-drawer-title" data-tip={server.description ?? server.url} data-user-text>{server.name}</h3>
-        <StatusPill status={status} tip={server.last_error ?? (status === "review" ? TIP.review : undefined)} />
-        <span className="kit-chip" data-tip={prov.tip}>{prov.label}</span>
-        <span className="kit-spacer" />
+    <McpConnectionView name={imported?.name ?? server.name} description={server.description ?? server.url}
+      registrationName={server.name} imported={imported} onClose={onClose}
+      status={<StatusPill status={status} tip={server.last_error ?? (status === "review" ? TIP.review : undefined)}/>}
+      origin={<span className="kit-chip" data-tip={prov.tip}>{imported ? sourceName(imported.source) : prov.label}</span>}
+      actions={
         <span className="kit-confirm-wrap">
           <button type="button" className="kit-icon-btn" aria-label="More" onClick={() => setMenu((m) => !m)}><DotsThree size={18} /></button>
           {menu ? (
@@ -203,17 +210,18 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
             </span>
           ) : null}
         </span>
-        <button type="button" className="kit-icon-btn" aria-label="Close" onClick={onClose}><X size={16} /></button>
-      </header>
-      <div className="kit-drawer-body">
-        <Section id="connection" label="Connection" tip="Where the server is and how BOSS signs in">
+      }
+      account={
+          <SignInSection projectId={projectId} actor={actor} server={server} crew={crew} onChanged={() => { setError(null); onChanged(); }} />
+      }
+      settings={<>
           <label className="kit-field">
-            <span className="kit-field-label">URL</span>
+            <span className="kit-field-label">Server URL</span>
             <input type="text" value={url} spellCheck={false} data-testid="kit-mcp-url" onChange={(e) => setUrl(e.target.value)} />
             {error?.field === "url" ? <span className="kit-field-err" role="alert" data-tip={error.message}>{shortError(error.message)}</span> : null}
           </label>
           <div className="kit-field">
-            <span className="kit-field-label">Auth</span>
+            <span className="kit-field-label">Authentication method</span>
             <span className="kit-seg kit-seg-sm" role="radiogroup" aria-label="Auth">
               {(["none", "bearer", "header", "oauth"] as const).map((t) => (
                 <button key={t} type="button" role="radio" aria-checked={authType === t} data-testid={`kit-mcp-auth-${t}`}
@@ -228,7 +236,7 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
               <input type="text" value={header} spellCheck={false} placeholder="X-API-Key" onChange={(e) => setHeader(e.target.value)} />
             </label>
           ) : null}
-          {authType !== "none" && authType !== "oauth" ? (
+          {!personalOnly && authType !== "none" && authType !== "oauth" ? (
             server.auth?.set && !replacing ? (
               <div className="kit-field" data-testid="kit-mcp-secret-set">
                 <span className="kit-field-label">Token</span>
@@ -245,14 +253,16 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
             )
           ) : null}
           {error && error.field !== "url" && error.field !== "secret" ? <div className="kit-err" role="alert" data-tip={error.message}>{shortError(error.message)}</div> : null}
-          <div className="kit-actions">
+          <div className="kit-actions mcp-server-actions">
             <GatedButton permission="mcp_server:review" type="button" className="kit-btn kit-btn-primary" disabled={busy || !url.trim()} data-testid="kit-mcp-save"
-                    onClick={() => void saveTest()}>{busy ? "Testing…" : authType === "oauth" ? "Save" : "Save & test"}</GatedButton>
+                    onClick={() => void saveTest()}><ArrowsClockwise size={16} aria-hidden="true" />{busy ? "Testing…" : personalOnly ? "Save & test server settings" : authType === "oauth" ? "Save" : "Save & test"}</GatedButton>
           </div>
-          <SignInSection projectId={projectId} actor={actor} server={server} crew={crew} onChanged={() => onChanged()} />
-          <HeadersSection projectId={projectId} actor={actor} serverId={server.id} />
-        </Section>
-        <Section id="tools" label="Tools" tip="What agents may call, and when they ask">
+          <details className="mcp-advanced">
+            <summary><SlidersHorizontal size={18} aria-hidden="true" />Advanced headers</summary>
+            <HeadersSection projectId={projectId} actor={actor} serverId={server.id} />
+          </details>
+      </>}
+      tools={<>
           {!server.trusted && server.enabled ? (
             <ReviewRow server={{ server_id: server.id, name: server.name, url: server.url }} projectId={projectId} actor={actor}
                        tools={tools} onReviewed={() => onChanged()} />
@@ -263,10 +273,26 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
               <span className="kit-tool-label" data-tip={server.tools.find((x) => x.name === t.label)?.description || t.label}>{t.label}</span>
               <RiskDot tier={t.tier} />
               <PolicySeg tool={t} permission="mcp_server:review" onPick={(p) => void pick(t, p)} />
+              {t.tier !== 0 ? <GatedButton permission="mcp_server:review" type="button" className="kit-btn"
+                disabled={busy || !server.trusted} title="Only after verifying this tool cannot modify upstream data. This does not change its Allow/Ask/Off policy."
+                onClick={async () => {
+                  if (!window.confirm(`Have you verified that ${t.label} only reads data? This marks it tier 0 for connected-read chat. Do not approve write tools.`)) return;
+                  setBusy(true);
+                  try {
+                    const result = await mcpApi.update(projectId, actor, server.id, {
+                      tool_risk_overrides: { ...server.tool_risk_overrides, [t.label]: 0 },
+                    });
+                    if (!result.ok) { setError({ field: null, message: result.error }); return; }
+                    onChanged();
+                  } finally { setBusy(false); }
+                }}>Review as read-only</GatedButton> : null}
             </div>
           ))}
-        </Section>
-        <Section id="agents" label="Agents" tip="Who may use this server's tools">
+      </>}
+      agents={<>
+          {imported && hasPublishedReads(imported) && <details className="mcp-advanced"><summary>Project access defaults</summary>
+            <McpAgentSetup row={imported} projectId={projectId} actor={actor} onEnabled={() => onChanged()}/>
+          </details>}
           <AccessGrantsList projectId={projectId} actor={actor} serverId={server.id} onChanged={() => onChanged()} />
           <ul className="kit-agent-grid">
             {ordered.map((c) => {
@@ -288,8 +314,8 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
               );
             })}
           </ul>
-        </Section>
-        <Section id="used" label="Used in" tip={TIP.usedIn}>
+      </>}
+      usage={<>
           {(server.references?.custom_steps.length ?? 0) + (server.references?.skills.length ?? 0) === 0
             ? <div className="kit-faint">Not in any workflow</div>
             : (
@@ -298,7 +324,7 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
                 {server.references?.skills.map((s) => <li key={s.skill_key} data-user-text>{s.label || s.skill_key}</li>)}
               </ul>
             )}
-        </Section>
+      </>}>
         {tries.map((a) => (
           <Section key={a.key} id={`try-${a.key}`} label={tries.length > 1 ? `Try it, ${a.label}` : "Try it"} tip={TIP.tryIt}>
             <TrySection ability={a} projectId={projectId} actor={actor} />
@@ -313,7 +339,6 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
             </select>
           </label>
         </details>
-      </div>
-    </DrawerShell>
+    </McpConnectionView>
   );
 }

@@ -80,6 +80,41 @@ describe("a failed read is said (K14)", () => {
 });
 
 describe("the MCP drawer (K12, K22)", () => {
+  it("opens linked, pending, disabled and built-in connectors with the same drawer sections", async () => {
+    const inventory = [
+      { name: "confluence", state: "linked", server_id: "mcp_c7" },
+      { name: "deployments", state: "needs_runtime", server_id: null },
+      { name: "jira-engineering", state: "needs_runtime", server_id: null },
+      { name: "code-review", state: "disabled", server_id: null },
+    ].map(row => ({ source: "codex", ...row }));
+    const kit = clone(KITS.fresh);
+    installKitApi(kit, url => {
+      if (url.includes("view=sync")) return { items: inventory };
+      if (url.startsWith("/api/mcp?project_id")) {
+        return { items: [SERVERS[0], { ...SERVERS[1], name: "personal-confluence" }] };
+      }
+    });
+    function Catalog() {
+      const [openId, onOpen] = React.useState<string | null>(null);
+      return <McpServersSection projectId="p1" actor="ceo" crew={kit.crew ?? []} abilities={kit.abilities} query=""
+        openId={openId} onOpen={onOpen} onAdd={() => {}} version={0} onKitChanged={() => {}} />;
+    }
+    await render(<Catalog />);
+    for (const name of [...inventory.map(row => row.name), "web-intel"]) {
+      const title = $$(".mcp-import-row strong").find(el => el.textContent === name)!;
+      await click(name === "web-intel" ? '[data-testid="kit-mcp-open-web-intel"]' : title.closest("button")!);
+      const drawer = $('[data-testid="kit-mcp-drawer"]')!;
+      expect(drawer.querySelector(".kit-drawer-title")?.textContent).toBe(name);
+      const sections = Array.from(drawer.querySelectorAll('[data-testid^="kit-section-"]'), el => el.getAttribute("data-testid"));
+      expect(sections.slice(0, 5)).toEqual(["account", "tools", "agents", "connection", "used"].map(id => "kit-section-" + id));
+      if (name === "confluence") expect(drawer.querySelector(".mcp-disclosures")?.textContent).toContain("personal-confluence");
+      if (name === "code-review") expect(drawer.textContent).toContain("Disabled in Codex");
+      if (["deployments", "jira-engineering"].includes(name)) expect(drawer.textContent).toContain("Connect to BOSS");
+      await click(drawer.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!);
+      expect($('[data-testid="kit-mcp-drawer"]')).toBeNull();
+    }
+  });
+
   it("stars the agents its ability recommends, first, and offers Try it", async () => {
     const kit = clone(KITS.fresh);
     const docs = ability(kit, "library_docs");

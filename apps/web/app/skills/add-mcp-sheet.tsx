@@ -72,6 +72,7 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
   // under Token as the OAuth client secret after a switch to OAuth, from a field no longer shown.
   const [form, setForm] = useState({ name: "", target: "", auth: "none" as McpAuthInput["type"], header: "", secret: "",
                                      risk: 0, clientId: "", clientSecret: "" });
+  const [personal, setPersonal] = useState(true);
   const [named, setNamed] = useState(false);
   const [test, setTest] = useState<TestState>(null);
   const [testing, setTesting] = useState(false);
@@ -155,22 +156,25 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
     if (form.auth === "oauth") {
       // OAUTH (BOSSAPP-846): nothing to test before someone signs in. Store, then open the
       // provider's sign-in in a new tab; the server's row says when it is connected.
+      const consent = window.open("about:blank", "_blank");
+      if (consent) consent.opener = null;
       const oauth: McpAuthInput = { type: "oauth", ...(form.clientId.trim() ? { oauth: { client_id: form.clientId.trim() } } : {}),
                                     ...(form.clientSecret ? { secret: form.clientSecret } : {}) };
       // A connector's description and data boundary ride along as on the tested path. Its tool
       // tiers are globs matched against tool NAMES, which only a signed-in probe can list: they
       // are applied when the drawer re-checks the server, not guessed here.
-      const r = await mcpApi.register(projectId, actor, { name, url: form.target.trim(), risk_tier: form.risk, auth: oauth,
+      const r = await mcpApi.register(projectId, actor, { name, url: form.target.trim(), risk_tier: personal ? Math.max(1, form.risk) : form.risk, credential_policy: personal ? "per_user" : "shared", auth: oauth,
                                                           ...connectorFields([]),
                                                           provenance: connector ? connector.prefill.provenance : { source: "custom" } });
-      if (!r.ok) { setBusy(false); setError({ field: r.field ?? "name", message: r.error }); showToast("error", shortError(r.error)); return; }
+      if (!r.ok) { consent?.close(); setBusy(false); setError({ field: r.field ?? "name", message: r.error }); showToast("error", shortError(r.error)); return; }
       await grantAll(r.data.id, name);
-      const s = await mcpApi.signIn(projectId, actor, r.data.id, "org");
+      const s = personal ? await mcpApi.signInMine(projectId, actor, r.data.id) : await mcpApi.signIn(projectId, actor, r.data.id, "org");
       setBusy(false);
-      if (s.ok && typeof window !== "undefined") {
-        window.open(s.data.redirect, "_blank", "noopener,noreferrer");
+      if (s.ok && consent && !consent.closed) {
+        consent.location.replace(s.data.redirect);
         showToast("success", `Added ${name}, finish signing in`);
       } else {
+        consent?.close();
         showToast("error", `Added ${name}, sign in from Edit`);
       }
       onAdded(r.data.id, name);
@@ -328,6 +332,12 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
             </div>
             {form.auth === "oauth" ? (
               <div data-testid="kit-custom-oauth-client">
+                <label className="kit-field"><span className="kit-field-label">Whose account</span>
+                  <select value={personal ? "personal" : "shared"} onChange={e => setPersonal(e.target.value === "personal")}>
+                    <option value="personal">Each person signs in</option>
+                    <option value="shared">Shared organization account</option>
+                  </select>
+                </label>
                 <label className="kit-field">
                   <span className="kit-field-label" data-tip="Only when the provider does not register apps itself">Your own OAuth app: client ID</span>
                   <input type="text" value={form.clientId} spellCheck={false} data-testid="kit-custom-client-id"

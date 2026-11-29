@@ -1154,6 +1154,9 @@ export function AskBossHero({
   }, [startStorageKey]);
 
   const [reply, setReply] = useState("");
+  const questionOwner = identity.me ? JSON.stringify([identity.me.org.id, projectId, identity.me.principal_id]) : null;
+  const [questionRecord, setQuestionRecord] = useState<{ owner: string | null; text: string } | null>(null);
+  const replyQuestion = questionRecord?.owner === questionOwner ? questionRecord?.text : undefined;
   const [proposed, setProposed] = useState<ProposedAction[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
   //: What BOSS is doing right now, and whether something outlived the turn that started it.
@@ -1200,9 +1203,13 @@ export function AskBossHero({
       const raw = window.sessionStorage.getItem(SESSION_KEY);
       if (!raw) return;
       const saved = JSON.parse(raw) as {
-        reply?: string; proposed?: ProposedAction[]; threadId?: string | null;
+        reply?: string; question?: { owner: string; text: string }; proposed?: ProposedAction[]; threadId?: string | null;
       };
-      if (saved.reply) setReply(saved.reply);
+      if (saved.reply) {
+        setReply(saved.reply);
+        if (saved.question && typeof saved.question.owner === "string" && typeof saved.question.text === "string")
+          setQuestionRecord(saved.question);
+      }
       if (Array.isArray(saved.proposed)) setProposed(saved.proposed);
       if (saved.threadId) setThreadId(saved.threadId);
     } catch {}
@@ -1212,9 +1219,9 @@ export function AskBossHero({
   useEffect(() => {
     try {
       if (!reply && proposed.length === 0) window.sessionStorage.removeItem(SESSION_KEY);
-      else window.sessionStorage.setItem(SESSION_KEY, JSON.stringify({ reply, proposed, threadId }));
+      else window.sessionStorage.setItem(SESSION_KEY, JSON.stringify({ reply, question: questionOwner && questionRecord?.owner === questionOwner ? questionRecord : undefined, proposed, threadId }));
     } catch {}
-  }, [SESSION_KEY, reply, proposed, threadId]);
+  }, [SESSION_KEY, reply, questionOwner, questionRecord, proposed, threadId]);
 
   useEffect(() => {
     if (!busy) { setElapsed(0); return; }
@@ -1283,7 +1290,7 @@ export function AskBossHero({
     const message = text.trim();
     if (!message || busy) return;
     setError("");
-    setReply("");
+    setReply(""); setQuestionRecord(null);
     setProposed([]);
     const fd = new FormData();
     fd.set("message", message);
@@ -1317,9 +1324,10 @@ export function AskBossHero({
       setProposed(Array.isArray(d.proposed_actions) ? (d.proposed_actions as ProposedAction[]) : []);
       const msgs = Array.isArray(d.messages) ? (d.messages as Array<Record<string, unknown>>) : [];
       const last = [...msgs].reverse().find((m) => m.role === "assistant");
+      setQuestionRecord({ owner: questionOwner, text: message });
       setReply(String((d.reply as string) ?? (last?.content as string) ?? ""));
     });
-  }, [busy, projectId, actor, threadId]);
+  }, [busy, projectId, actor, threadId, questionOwner]);
 
   // WHAT IT IS DOING, WHILE IT IS DOING IT, the dock's poller, here too.
   //
@@ -1373,6 +1381,7 @@ export function AskBossHero({
           if (!landingAnswerArrived(d.messages, landingFor.current)) return;
           const last = [...d.messages].reverse().find((m) => m.role === "assistant");
           if (!last) return;
+          setQuestionRecord({ owner: questionOwner, text: landingFor.current });
           setReply(String(last.content ?? ""));
           setError("");
           setLanding(false);
@@ -1380,7 +1389,7 @@ export function AskBossHero({
         .catch(() => {});
     }, 4000);
     return () => { alive = false; window.clearInterval(id); };
-  }, [landing, threadId, projectId, actor]);
+  }, [landing, threadId, projectId, actor, questionOwner]);
 
   const accept = useCallback((a: ProposedAction) => {
     setRanAction(a.id);
@@ -1427,7 +1436,7 @@ export function AskBossHero({
       return;
     }
     const epoch = ++agreementEpoch.current;
-    setError(""); setReply(""); setProposed([]); setRefusal(null);
+    setError(""); setReply(""); setQuestionRecord(null); setProposed([]); setRefusal(null);
     setBuildIntent({ directive, startAnyway }); setAgreement(null); setAgreementError(""); setAgreementLoading(true);
     // Read-only preview. Leaving this sheet invalidates the local response, not a running job.
     void (async () => {
@@ -1534,6 +1543,7 @@ export function AskBossHero({
           return;
         }
         rememberStart(null); setBuildIntent(null); setAgreement(null); setAgreementError("");
+        setQuestionRecord(null);
         setReply("**Start found.** Opening the recorded workflow run.");
         const url = new URL(window.location.href);
         url.searchParams.set("area", "delivery_workflows"); url.searchParams.set("wfr", found.id);
@@ -1604,7 +1614,7 @@ export function AskBossHero({
 
   const draftIdea = useCallback((idea: Idea) => {
     setInput(idea.brief);
-    setError(""); setReply(""); setProposed([]);
+    setError(""); setReply(""); setQuestionRecord(null); setProposed([]);
     // Let the textarea size to the brief before the caret lands at the end.
     window.requestAnimationFrame(() => {
       const box = boxRef.current;
@@ -1627,7 +1637,7 @@ export function AskBossHero({
   const research = useCallback((seedText: string) => {
     const seed = seedText.trim();
     if (!seed || busy || !researchAvailable) return;
-    setError(""); setReply(""); setProposed([]);
+    setError(""); setReply(""); setQuestionRecord(null); setProposed([]);
     startTransition(async () => {
       const r = await postBounded("/api/discoveries", { project_id: projectId, seed, actor });
       if (!r.ok) { setError(r.error ?? "Could not start the research run."); return; }
@@ -2309,8 +2319,11 @@ export function AskBossHero({
         ) : null}
 
         {reply ? (
-          <div className="askboss-answer" data-testid="askboss-answer">
-            <Markdown text={reply} />
+          <div className="askboss-exchange">
+            {replyQuestion && <div data-chat-turn="user"><span data-chat-label>You</span><p>{replyQuestion}</p></div>}
+            <div className="askboss-answer" data-chat-turn="assistant" data-testid="askboss-answer">
+              <span data-chat-label>BOSS</span><Markdown text={reply} />
+            </div>
           </div>
         ) : null}
 
@@ -2343,7 +2356,7 @@ export function AskBossHero({
         {reply || error ? (
           <div className="askboss-foot">
             <button type="button" className="askboss-reset" onClick={() => {
-              setReply(""); setProposed([]); setError(""); setInput("");
+              setReply(""); setQuestionRecord(null); setProposed([]); setError(""); setInput("");
               boxRef.current?.focus();
             }}>
               Ask something else

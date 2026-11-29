@@ -345,6 +345,13 @@ class SkillRuntimeService:
 
                 release_failed_savepoint(attempt_point, exc, connection=connection)
                 last_error = str(exc)
+                from .connection_credentials import CredentialUnavailable
+
+                if isinstance(exc, CredentialUnavailable):
+                    result = {"status": "authentication_required", "retryable": False,
+                              "server_id": (skill.get("policy") or {}).get("mcp_server_id"),
+                              "next": "Reconnect your own account for this server in Skills & MCP, "
+                                      "then resume the failed step. Never supply credentials in chat."}
                 if getattr(exc, "retryable", True) is False:
                     # A refusal that only a person can lift (mcp_registry.McpServerUnreviewed)
                     # fails the same way every time. Round-3 review: it was retried under the

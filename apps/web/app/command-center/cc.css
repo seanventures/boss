@@ -247,7 +247,6 @@
 }
 /* The turn view under the composer (status, steps, answer, actions) keeps its own styles. */
 .cc .askboss[data-layout="hero"] .askboss-status,
-.cc .askboss[data-layout="hero"] .askboss-answer,
 .cc .askboss[data-layout="hero"] .askboss-actions,
 .cc .askboss[data-layout="hero"] .askboss-error,
 .cc .askboss[data-layout="hero"] .askboss-steps,

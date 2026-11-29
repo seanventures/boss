@@ -1794,6 +1794,8 @@ fi
 mkdir -p .boss/selfsrc && chmod 755 .boss .boss/selfsrc
 # Import local code (BOSSAPP-923) reads folders put here, mounted read-only into the API.
 mkdir -p .boss/import && chmod 755 .boss/import
+# Only sanitized, project-bound workstation inventory is visible to the API.
+mkdir -p .boss/mcp-inventory && chmod 711 .boss/mcp-inventory
 # >>> self-fix source
 # BOSS KNOWS WHERE IT WAS INSTALLED FROM (ENT-REC-54). Every install and upgrade records this
 # checkout (path, commit, clean or not, release) in .boss/selfsrc/install.json and mirrors its

@@ -10668,6 +10668,9 @@ def build_default_registry() -> ToolRegistry:
     """The full BOSS engine tool set (read + write)."""
     reg = ToolRegistry()
     _register_read_tools(reg)
+    from .mcp_read_tools import register_mcp_read_tools
+
+    register_mcp_read_tools(reg)
     _register_investigation_tools(reg)
     _register_app_identity_tools(reg)
     _register_image_tools(reg)

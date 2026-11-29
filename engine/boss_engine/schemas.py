@@ -833,7 +833,7 @@ class AgentChatRequest(BaseModel):
     #: asks the questions that decide, disagrees when it has reason to, and starts nothing.
     #: The chat always existed; asked whether an idea was worth building it went and read
     #: deployments, because that is what its prompt is about.
-    mode: Literal["operate", "discuss"] = "operate"
+    mode: Literal["operate", "discuss", "connected_read"] = "operate"
     external_ref: Optional[str] = None
     #: WHAT THE OPERATOR BROUGHT WITH THEM — a screenshot of the error, a log too long to paste.
     #:
@@ -1367,6 +1367,7 @@ class BudgetAllocationCreateRequest(BaseModel):
 
 
 class McpServerRegisterRequest(BaseModel):
+    credential_policy: Literal["shared", "per_user"] = "shared"
     project_id: str
     name: str
     url: str

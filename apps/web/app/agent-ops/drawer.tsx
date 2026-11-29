@@ -96,9 +96,9 @@ function Thread({ messages, graph }: { messages: Message[]; graph: Graph }) {
   return (
     <ol className="aa-thread" data-testid="aa-thread">
       {messages.map((m) => (
-        <li key={m.id} data-kind={m.kind}>
+        <li key={m.id} data-kind={m.kind} data-chat-turn={m.sender.startsWith("person:") ? "user" : roleOfParty(m.sender) ? "assistant" : undefined}>
           <Face who={m.sender} />
-          <span className="aa-thread-who">{partyName(m.sender, graph)}</span>
+          <span data-chat-label className="aa-thread-who">{partyName(m.sender, graph)}</span>
           <span className="aa-chip-xs" data-chip={m.kind}>{m.kind}</span>
           <span className="aa-thread-text" data-user-text>{bodyText(m)}</span>
         </li>

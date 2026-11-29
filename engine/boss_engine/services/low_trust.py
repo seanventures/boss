@@ -48,7 +48,8 @@ _FETCH_TOKENS = ("fetch_page", "study_site", "search_web", "fetch_link", "fetch_
                  # and the tickets.read skill that offers them to workflow agents.
                  "ticket_get", "ticket_search", "ticket_browse", "tickets.read",
                  # Confluence pages are written outside BOSS too (BOSSAPP-1384).
-                 "confluence_search", "confluence_read_page", "confluence.read")
+                 "confluence_search", "confluence_read_page", "confluence.read",
+                 "read_mcp_tool", "discover_mcp_read_tools")
 
 #: Skills that send arguments to something outside BOSS, or that write.
 _EXTERNAL_SKILL = (

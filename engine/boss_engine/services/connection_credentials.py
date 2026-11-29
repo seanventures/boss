@@ -59,6 +59,7 @@ class CredentialUnavailable(CredentialError):
     """No credential this caller may use under the server's policy (409: connect one)."""
 
     status = 409
+    retryable = False
 
 
 class CredentialNeedsReauth(CredentialUnavailable):
@@ -236,10 +237,12 @@ def list_credentials(connection: Connection, project_id: str, *, server_id: Opti
     """Every live credential of one server or connection, as a screen may see it (no secret)."""
     column, value = _target(server_id, connection_id)
     rows = connection.execute(text(
-        f"SELECT {_COLUMNS} FROM connection_credentials WHERE project_id = :p AND {column} = :t "
+        f"SELECT {_COLUMNS}, EXISTS (SELECT 1 FROM identity_vault_items v WHERE v.id = vault_item_id "
+        "AND v.status = 'active' AND v.refresh_enc IS NOT NULL) AS renewable "
+        f"FROM connection_credentials WHERE project_id = :p AND {column} = :t "
         "AND status <> 'revoked' ORDER BY subject_kind, subject_id"),
         {"p": project_id, "t": value}).mappings().all()
-    return [_public(r) for r in rows]
+    return [{**_public(r), "renewable": r["renewable"]} for r in rows]
 
 
 def _set_server_auth_status(connection: Connection, server_id: Optional[str],
@@ -343,7 +346,7 @@ def remove(connection: Connection, project_id: str, credential_id: str, *, actor
 
 
 def mark_needs_reauth(connection: Connection, project_id: str, credential_id: str, *,
-                      reason: str) -> None:
+                      reason: str, vault_item_id: Optional[str] = None) -> None:
     """The credential's sign-in stopped working. Written in its OWN transaction where the
     connection allows one, so the caller's rollback (the failed call) does not un-say it."""
     engine = getattr(connection, "engine", None)
@@ -353,8 +356,9 @@ def mark_needs_reauth(connection: Connection, project_id: str, credential_id: st
         row = own.execute(text(
             "UPDATE connection_credentials SET status = 'needs_reauth', updated_at = now() "
             "WHERE id = :id AND project_id = :p AND status = 'active' "
+            "AND vault_item_id = COALESCE(:item, vault_item_id) "
             "RETURNING server_id, subject_kind, subject_id"),
-            {"id": credential_id, "p": project_id}).mappings().first()
+            {"id": credential_id, "p": project_id, "item": vault_item_id}).mappings().first()
         if row is None:
             return
         if row["subject_kind"] == "org":

@@ -317,6 +317,8 @@ def discover(server_url: str) -> dict[str, Any]:
         out["client_id_metadata_document_supported"] = True
     scope = challenge.get("scope") or (" ".join(str(s) for s in scopes)
                                        if isinstance(scopes, list) and scopes else "")
+    if "offline_access" in (meta.get("scopes_supported") or []) and "offline_access" not in scope.split():
+        scope = (scope + " offline_access").strip()
     if scope:
         out["scope"] = scope
     return out
@@ -657,7 +659,7 @@ def refresher(connection: Connection, settings: Any, project_id: str, server: di
             raise vault.RefreshRejected("not_configured")
         resp = _token_request(oauth, client_secret, {"grant_type": "refresh_token",
                                                      "refresh_token": refresh_token})
-        if resp.status in (400, 401):
+        if resp.status in (400, 401) and _safe_error(resp) not in ("temporarily_unavailable", "server_error"):
             raise vault.RefreshRejected(str(_safe_error(resp)))
         body = _tokens(resp)
         expires_in = int(body["expires_in"]) if str(body.get("expires_in") or "").isdigit() \

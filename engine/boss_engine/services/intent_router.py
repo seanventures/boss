@@ -1884,6 +1884,13 @@ class IntentRouter:
         self._turn_passes, self._budget_ran_out = None, False
         self._use_project_chat_model(connection, project_id)
         latest = str(messages[-1].get("content") or "").strip() if messages else ""
+        if mode == "connected_read":
+            from .connected_mcp_chat import answer
+
+            turn = answer(self.settings, project_id=project_id, actor=actor,
+                          message=latest, role=role, thread_id=thread_id, history=messages[:-1])
+            return RouterTurn(reply=turn.reply,
+                              tool_calls=[tool_call_record(step) for step in turn.trace])
         if confirm_plan_id:
             return self._confirm_plan(
                 connection,
@@ -2894,7 +2901,7 @@ class IntentRouter:
                     _focus = subject_ref.label if subject_ref else ""
                     # An investigation posts its findings back into THIS conversation, so the
                     # thread has to travel with the call. The model has no way to know it.
-                    self._answer_agent().ambient = {"_thread_id": thread_id}
+                    self._answer_agent().ambient = {"_thread_id": thread_id, "_role": role}
                     turn = self._answer_agent().chat(
                         project_id=project_id, actor="orchestrator",
                         # The blocks when there is an image, the text otherwise. Everything

@@ -763,6 +763,8 @@ class Settings(BaseSettings):
     # external agent along with its per-execution token. No invented default: a step is refused
     # rather than pointing an external agent at a path nothing serves.
     kg_mcp_url: Optional[str] = Field(default=None, alias="BOSS_KG_MCP_URL")
+    mcp_personal_read_timeout_seconds: int = Field(default=180, ge=20, le=600,
+        alias="BOSS_MCP_PERSONAL_READ_TIMEOUT_SECONDS")
     github_webhook_secret: Optional[str] = Field(
         default=None, alias="BOSS_GITHUB_WEBHOOK_SECRET"
     )

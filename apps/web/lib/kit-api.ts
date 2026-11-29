@@ -66,9 +66,20 @@ export const kitApi = {
     write<CrewTest>("/api/kit", { action: "test_crew", project_id: projectId, actor, live }, "Test crew"),
 };
 
+export type McpInventoryEntry = { source: string; name: string; state: string; server_id: string | null; properties?: { kind?: string; launcher?: string; url?: string; auth?: string; runtime_tools?: string[] } };
+
 export const mcpApi = {
-  list: (projectId: string, check: "none" | "stale" | "now" = "none") =>
-    read<{ items: McpServer[] }>(`/api/mcp?project_id=${enc(projectId)}&check=${check}`),
+  enableImportedReads: (projectId: string, actor: string, row: McpInventoryEntry) =>
+    write<{ server_id: string }>("/api/mcp", { action: "enable_import_reads", project_id: projectId, actor,
+      source: row.source, name: row.name, url: row.properties?.url, tools: row.properties?.runtime_tools, all_agents: true }, "Enable agent reads"),
+  configureImport: (projectId: string, actor: string, row: McpInventoryEntry, target: string | null, url: string | null) =>
+    write<{ server_id: string }>("/api/mcp", { action: "configure_import", project_id: projectId, actor, source: row.source, name: row.name, target, url }, "Connect imported server"),
+  inventory: (projectId: string) => read<{ items: McpInventoryEntry[] }>(`/api/mcp?view=sync&project_id=${enc(projectId)}`),
+  syncWorkstation: (projectId: string, actor: string, profiles: McpInventoryEntry[] = []) => write<{ items: McpInventoryEntry[]; agent_access?: {name: string; error?: string}[] }>("/api/mcp",
+    { action: "sync_workstation", project_id: projectId, actor, agent_reads: profiles.map(row => ({
+      source: row.source, name: row.name, url: row.properties?.url, tools: row.properties?.runtime_tools })) }, "Sync MCP"),
+  list: (projectId: string, check: "none" | "stale" | "now" = "none", serverId?: string) =>
+    read<{ items: McpServer[] }>(`/api/mcp?project_id=${enc(projectId)}&check=${check}${serverId ? "&server_id=" + enc(serverId) : ""}`),
   catalogue: (projectId: string) => read<{ items: McpCatalogueEntry[] }>(`/api/mcp?view=catalogue&project_id=${enc(projectId)}`),
   test: (projectId: string, actor: string, url: string, auth: McpAuthInput | null) =>
     write<McpTestResult>("/api/mcp", { action: "test", project_id: projectId, actor, url, auth }, "Save & test"),
@@ -97,6 +108,8 @@ export const mcpApi = {
     write<{ redirect: string }>("/api/mcp", { action: "oauth_start", project_id: projectId, actor, server_id: serverId, subject, role_key: roleKey ?? null }, "Sign in"),
   signInMine: (projectId: string, actor: string, serverId: string) =>
     write<{ redirect: string }>("/api/mcp", { action: "oauth_mine", project_id: projectId, actor, server_id: serverId }, "Use my own account"),
+  tokenMine: (projectId: string, actor: string, serverId: string, token: string) =>
+    write<Record<string, unknown>>("/api/mcp", { action: "token_mine", project_id: projectId, actor, server_id: serverId, token }, "Connect my account"),
   credentialPolicy: (projectId: string, actor: string, serverId: string, policy: CredentialPolicy) =>
     write<{ credential_policy: CredentialPolicy }>("/api/mcp", { action: "credential_policy", project_id: projectId, actor, server_id: serverId, policy }, "Whose account"),
   removeCredential: (projectId: string, actor: string, serverId: string, credentialId: string, mine: boolean) =>
@@ -203,6 +216,7 @@ export type CredentialPolicy = "shared" | "per_user" | "per_user_fallback" | "pe
 export type McpAuthStatus = "connected" | "needs_reauth" | "not_connected";
 
 export type McpCredential = {
+  renewable?: boolean;
   id: string; subject_kind: "org" | "user" | "agent"; subject_id: string; kind: "oauth" | "token";
   connected_as: string | null; status: "active" | "needs_reauth" | "revoked"; updated_at: string | null; mine?: boolean;
 };

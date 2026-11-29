@@ -70,6 +70,16 @@ export async function GET(req: Request) {
     });
   }
 
+  if (view === "role_history") {
+    const role = params.get("role");
+    if (!role) return NextResponse.json({ error: "missing role" }, { status: 400 });
+    const list = await upstream(`/v1/agent/threads?project_id=${p}&actor=${a}&connected_role=${encodeURIComponent(role)}`);
+    if (!list.ok) return list;
+    const { threads } = await list.json();
+    const thread = threads?.[0];
+    if (!thread) return NextResponse.json({ messages: [] });
+    return upstream(`/v1/agent/threads/${encodeURIComponent(thread.thread_id)}/messages?project_id=${p}&actor=${a}`);
+  }
   if (view === "messages") {
     const thread = (params.get("thread_id") ?? "").trim();
     if (!thread) return NextResponse.json({ error: "missing thread_id" }, { status: 400 });

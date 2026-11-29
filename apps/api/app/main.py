@@ -7202,7 +7202,8 @@ def execute_github_community_job(
 @writing_get(app, "/v1/mcp/servers")
 @permit(P.MCP_SERVER_READ, scope=Scope.project(query="project_id"), writes_on_get=True,
         writes_on_get_if={"check": ("stale", "now")})
-def list_mcp(project_id: str, check: Literal["none", "stale", "now"] = "none"):
+def list_mcp(project_id: str, check: Literal["none", "stale", "now"] = "none",
+             server_id: Optional[str] = None):
     """Every registered server, with what the last probe found and what points at it.
 
     `check` asks the servers: `stale` probes the ones not checked in the last minute, `now`
@@ -7216,9 +7217,11 @@ def list_mcp(project_id: str, check: Literal["none", "stale", "now"] = "none"):
     if check == "none":
         with begin(engine) as connection:
             items = list_mcp_servers(connection, project_id)
+            if server_id:
+                items = [item for item in items if item["id"] == server_id]
     else:
         items = servers_with_tools(lambda: begin(engine), get_settings(), project_id,
-                                   max_age_seconds=0 if check == "now" else 60)
+                                   max_age_seconds=0 if check == "now" else 60, server_id=server_id)
     with begin(engine) as connection:
         for item in items:
             item["references"] = mcp_server_references(connection, project_id, item["id"])
@@ -7249,8 +7252,12 @@ def register_mcp(payload: McpServerRegisterRequest):
                 auth=payload.auth,
                 settings=get_settings(),
             )
-            # The console's Save & test just probed this URL. Write that result onto the new
-            # row. No remembered probe (import, OAuth, a register on its own): do not probe.
+            if payload.credential_policy == "per_user":
+                from boss_engine.services import connection_credentials
+
+                row["credential_policy"] = connection_credentials.set_policy(
+                    connection, payload.project_id, row["id"], "per_user", actor=payload.actor)
+            # Persist the console's successful probe when one preceded registration.
             found = take_remembered_probe(payload.project_id, payload.url, payload.auth)
             if found and found.get("reachable") and row is not None:
                 record_reachability(
@@ -14012,11 +14019,11 @@ def agent_turn(payload: AgentChatRequest, request: Request, *, endpoint: str) ->
             idempotency_key=payload.idempotency_key,
             project_id=payload.project_id,
             actor=payload.actor,
-            thread_id=payload.thread_id,
+            thread_id=None if payload.mode == "connected_read" else payload.thread_id,
             message=payload.message,
             confirm_plan_id=payload.confirm_plan_id,
-            surface=payload.surface,
-            external_ref=payload.external_ref,
+            surface="connected_read" if payload.mode == "connected_read" else payload.surface,
+            external_ref=None if payload.mode == "connected_read" else payload.external_ref,
             role=payload.role,
             mode=payload.mode,
             depth=payload.depth,
@@ -14251,10 +14258,19 @@ def agent_briefing_endpoint(project_id: str):
 
 @app.get("/v1/agent/threads")
 @permit(P.ASSISTANT_CHAT, scope=Scope.project(query="project_id"))
-def list_agent_threads_endpoint(project_id: str, actor: str, since_days: int = 7):
+def list_agent_threads_endpoint(project_id: str, actor: str, since_days: int = 7,
+                               connected_role: Optional[str] = None):
     """Recent chat threads (default last 7 days) for the console's history + resume."""
     with begin(engine) as connection:
         require_project_actor(connection, project_id, actor, "agent_chat")
+        if connected_role:
+            from boss_engine.services.agent_service import thread_role
+
+            row = orchestration_agent._find_role_thread(
+                connection, project_id=project_id, actor=actor, surface="connected_read",
+                agent_role=thread_role(connection, project_id, connected_role),
+                alias=connected_role.strip().lower())
+            return {"threads": [{"thread_id": row["id"]}] if row else []}
         return {
             "threads": orchestration_agent.list_threads(
                 connection, project_id=project_id, actor=actor, since_days=since_days

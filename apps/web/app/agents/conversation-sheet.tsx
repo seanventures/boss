@@ -146,8 +146,8 @@ function Brief({ message, asker, inline }: { message: Message; asker: string; in
   const [all, setAll] = useState(false);
   const fold = foldText(message.content);
   return (
-    <div className="cv-ask" data-testid="cv-ask">
-      <div className="cv-who"><strong data-user-text>{asker}</strong>
+    <div className="cv-ask" data-chat-turn="user" data-testid="cv-ask">
+      <div className="cv-who"><strong data-chat-label data-user-text>{asker}</strong>
         <time className="cv-muted" dateTime={message.createdAt} title={utcTitle(message.createdAt)}>{clock(message.createdAt, { seconds: false })}</time>
       </div>
       <div className="cv-bubble" data-user-text>
@@ -166,10 +166,10 @@ function Answer({ message, name, roleKey, produced, orgId, inline }: {
 }) {
   const lines = didLines(message.toolCalls, produced);
   return (
-    <div className="cv-answer" data-testid="cv-answer">
+    <div className="cv-answer" data-chat-turn="assistant" data-testid="cv-answer">
       <div className="cv-who">
         <RunFace roleKey={roleKey || null} size={20} />
-        <strong data-user-text>{name}</strong>
+        <strong data-chat-label data-user-text>{name}</strong>
         <time className="cv-muted" dateTime={message.createdAt} title={utcTitle(message.createdAt)}>{clock(message.createdAt, { seconds: false })}</time>
       </div>
       <div className="cv-text" data-user-text><Markdown text={message.content} inline={inline} /></div>

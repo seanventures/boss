@@ -58,8 +58,6 @@
 .px-nw-msgs { flex: 1 1 0; min-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; scrollbar-width: thin; }
 .px-nw-who { display: flex; align-items: center; gap: 6px; font-size: var(--fs-tag); color: var(--faint); }
 .px-nw-msg { max-width: 92%; padding: 8px 11px; border-radius: 12px; font-size: var(--fs-meta); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.px-nw-msg[data-from="you"] { align-self: flex-end; background: var(--accent-soft); border: 1px solid var(--accent-line); }
-.px-nw-msg[data-from="helm"] { align-self: flex-start; background: var(--surface); border: 1px solid var(--border); }
 .px-nw-msg[data-ask] { font-weight: 700; color: var(--ink); }
 .px-nw-sys { align-self: center; font-size: var(--fs-tag); color: var(--green); display: inline-flex; gap: 4px; align-items: center; text-align: center; }
 .px-nw-sugs { display: flex; gap: 6px; flex-wrap: wrap; }

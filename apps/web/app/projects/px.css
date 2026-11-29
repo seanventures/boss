@@ -555,11 +555,8 @@ button.px-h-num:focus-visible { outline: 2px solid var(--accent-text); outline-o
 .px-capd[data-history] .agent-chat-rail { display: block; border-right: 0; border-bottom: 1px solid var(--border); padding: 8px 16px; max-height: 180px; }
 .px-capd .agent-chat-main { min-height: 0; height: 100%; }
 .px-capd .agent-chat-log { border: 0; border-radius: 0; background: none; padding: 14px 16px; gap: 10px; }
-.px-capd .agent-message { margin: 0; max-width: 100%; width: auto; font-size: var(--fs-ui); line-height: 1.5; padding: 10px 12px; border-radius: 12px;
+.px-capd .agent-message:not([data-chat-turn="user"], [data-chat-turn="assistant"]) { margin: 0; max-width: 100%; width: auto; font-size: var(--fs-ui); line-height: 1.5; padding: 10px 12px; border-radius: 12px;
   background: var(--surface-2); border: 1px solid var(--border); border-left-width: 1px; border-right-width: 1px; }
-.px-capd .agent-message.user { align-self: flex-end; max-width: 88%; background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 12px 12px 4px 12px; }
-.px-capd .agent-message.user > span:first-child, .px-capd .agent-message.assistant > span:first-child:not(.ag-dock-gutter) { display: none; }
 .px-capd .agent-message.user p { margin: 0; }
 .px-capd .agent-message .agent-md p { margin: 0 0 6px; } .px-capd .agent-message .agent-md p:last-child { margin: 0; }
 /* Empty: the suggestions only (09 States). */

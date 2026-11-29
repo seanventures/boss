@@ -9,7 +9,7 @@
 
 import { GatedButton } from "../../components/gated";
 import { ChatFullscreenButton, useChatFullscreen } from "../../components/chat-fullscreen";
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { RateScope } from "../improve/rate-it";
 
 import { useConversation, type ConversationView } from "../../lib/agent-converse";
@@ -20,6 +20,7 @@ import {
 import type { SeatInfo } from "../../lib/agent-converse";
 import { conversationInvestigation } from "../../lib/conversation-investigation";
 import { openDockAbout } from "../../lib/dock-subject";
+import { ConnectedToolSearch, type ConnectedToolSearchHandle } from "./connected-tool-search";
 
 export function TalkSheet({ projectId, actor, conversationId, greet, draft, book, onClose, onPlan, onNew }: {
   projectId: string; actor: string; conversationId: string;
@@ -34,6 +35,9 @@ export function TalkSheet({ projectId, actor, conversationId, greet, draft, book
   onNew?: (roleKey: string) => void;
 }) {
   const live = useConversation(projectId, conversationId, actor);
+  const connectedSearch = useRef<ConnectedToolSearchHandle>(null);
+  const [readMode, setReadMode] = useState(true);
+  const [readBusy, setReadBusy] = useState(false);
   const { conversation, busy, answering, speaking, thinking, problem, setProblem } = live;
   const roleKey = conversation?.seats[0] ?? "";
   const merged = useMemo(() => {
@@ -56,7 +60,7 @@ export function TalkSheet({ projectId, actor, conversationId, greet, draft, book
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const state = speaking ? "speaking" : thinking.length ? "thinking" : "idle";
+  const state = speaking ? "speaking" : thinking.length || readBusy ? "thinking" : "idle";
   const plan = conversation?.kind === "plan";
   const lastAgent = [...(conversation?.turns ?? [])].reverse().find((t) => t.speakerKind === "agent");
   const spoke = (conversation?.turns ?? []).some((t) => t.speakerKind === "person");
@@ -71,9 +75,21 @@ export function TalkSheet({ projectId, actor, conversationId, greet, draft, book
                   onPlan={onPlan && conversation && !plan ? () => onPlan(roleKey, conversation) : undefined}
                   onNew={onNew && roleKey ? () => onNew(roleKey) : undefined} />
         <div className="ag-talk-body" ref={scroller} data-testid="ag-talk-body">
+          {!plan && !readMode && !handoff ? (
+            <div className="ag-talk-tools-note" data-testid="ag-talk-tools-handoff">
+              <span title="This chat cannot search connected apps or run tools.">Advisory chat · Tools unavailable</span>
+              <button type="button" className="ag-btn" disabled={busy}
+                      onClick={() => {
+                        const question = [...(conversation?.turns ?? [])].reverse().find((turn) => turn.speakerKind === "person")?.content ?? draft ?? "";
+                        onClose();
+                        openDockAbout({ subject: null, question, role: roleKey || null, roleKey: roleKey || null, fresh: true });
+                      }}>Continue in Talk to BOSS</button>
+              <span title="Your question is carried over. Tool access requires a configured connection and permission.">Review your question before sending</span>
+            </div>
+          ) : null}
           {/* A talk about a run or step: one door to the agent that can act (it only advises
               here). Nothing for a talk with no run behind it. */}
-          {!plan && handoff ? (
+          {!plan && !readMode && handoff ? (
             <div data-testid="ag-talk-action-handoff">
               <button type="button" className="ag-btn" disabled={busy}
                       title="This chat only advises. BOSS can read the logs and act, with your approval."
@@ -89,14 +105,28 @@ export function TalkSheet({ projectId, actor, conversationId, greet, draft, book
           ))}
           {!conversation ? <span className="ag-muted">Opening…</span> : null}
           </RateScope.Provider>
+          {!plan && roleKey ? <ConnectedToolSearch key={conversationId} ref={connectedSearch}
+            integrated agentName={merged.get(roleKey)?.callsign || merged.get(roleKey)?.name || roleKey} projectId={projectId} actor={actor} roleKey={roleKey} question=""
+            onBusyChange={setReadBusy} /> : null}
         </div>
         {problem ? <ProblemNote problem={problem} onClose={() => setProblem(null)} /> : null}
+        {!plan ? <div className="ag-talk-tools-note" role="group" aria-label="Message mode">
+          <button type="button" className="ag-btn" aria-pressed={readMode} disabled={busy || readBusy}
+            onClick={() => setReadMode(true)}>Connected tools · Read-only</button>
+          <button type="button" className="ag-btn" aria-pressed={!readMode} disabled={busy || readBusy}
+            onClick={() => setReadMode(false)}>Advice only</button>
+          <span title="Connected mode uses only authorized read tools. Advice mode cannot call tools.">{readMode ? "Send uses connected tools" : "Send uses no tools"}</span>
+        </div> : null}
         <Composer
+          sendPermission={!plan && readMode ? "assistant:chat" : "meeting:convene"}
           placeholder={plan ? "What do you want to start?" : `Message ${seatName(merged.get(roleKey) ?? null).name}`}
-          disabled={busy || !conversation || conversation.status === "closed"}
+          disabled={busy || readBusy || !conversation || conversation.status === "closed"}
           autoFocus
           initial={draft}
-          onSend={(message) => void live.send(message)}
+          onSend={(message) => {
+            if (!plan && readMode) void connectedSearch.current?.send(message);
+            else void live.send(message);
+          }}
           onStop={answering ? live.stop : undefined}
           extra={plan ? (
             <GatedButton permission="meeting:convene" type="button" className="ag-btn" data-testid="ag-propose"

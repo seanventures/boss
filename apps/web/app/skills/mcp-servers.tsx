@@ -10,6 +10,7 @@
  */
 import { GatedButton } from "../../components/gated";
 import { ReadFailure } from "../../components/locked-panel";
+import { McpAccountSetup } from "./mcp-account-setup";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowClockwise, DotsThree, DownloadSimple, PencilSimple, Plugs, Plus, ShareNetwork, Trash, UploadSimple, Warning, X } from "@phosphor-icons/react";
 
@@ -21,6 +22,8 @@ import { GatewaysSheet } from "./gateways-sheet";
 import { ImportSheet } from "./import-sheet";
 import { plural, PROVENANCE, riskOf, shortError, TIP } from "./kit-copy";
 import { McpDrawer, serverStatus } from "./mcp-drawer";
+import { McpSync, ImportDrawer } from "./mcp-sync";
+import type { McpInventoryEntry } from "../../lib/kit-api";
 import { serverProvenance } from "./library";
 
 /** How many rows show before "Show all". */
@@ -43,6 +46,9 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
   const [error, setError] = useState<{ text: string; status: number } | null>(null);
   const [testing, setTesting] = useState<Set<string>>(new Set());
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [inventory, setInventory] = useState<McpInventoryEntry[]>([]);
+  const [inspected, setInspected] = useState<McpInventoryEntry | null>(null);
+  const [revision, setRevision] = useState(0);
   const [menu, setMenu] = useState(false);
   const [all, setAll] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -126,6 +132,8 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
         <ReadFailure testId="kit-mcp-error" retryTestId="kit-mcp-retry" problem={error} onRetry={() => void load("none")} />
       ) : null}
 
+      <McpAccountSetup key={projectId + "/" + actor} projectId={projectId} actor={actor} servers={servers ?? []}
+        onDiscovered={updated => setServers(current => current?.map(server => server.id === updated.id ? updated : server) ?? null)}/>
       {servers === null ? (error ? null : <div className="kit-row kit-skeleton" aria-busy="true" />) : servers.length === 0 ? (
         <div className="kit-empty" data-testid="kit-mcp-empty">
           <Plugs size={28} weight="duotone" aria-hidden="true" className="kit-icon" />
@@ -202,8 +210,17 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
         </ul>
       )}
 
+      <McpSync key={projectId} projectId={projectId} actor={actor} crew={crew} servers={servers ?? []}
+               query={query} revision={revision} onInventory={setInventory}
+               selected={openId ? inventory.find(row => row.server_id === openId) : inspected}
+               onOpen={id => { setInspected(null); onOpen(id); }}
+               onInspect={row => { onOpen(null); setInspected(row); }}
+               onSynced={() => { void load("none"); onKitChanged(); }} />
+      {inspected && !openId && <ImportDrawer key={inspected.source + "/" + inspected.name} row={inspected}
+          servers={servers ?? []} projectId={projectId} actor={actor} crew={crew} onClose={() => setInspected(null)}
+          onConnected={id => { setInspected(null); setRevision(v => v + 1); onOpen(id); void load("none"); onKitChanged(); }} />}
       {open ? (
-        <McpDrawer projectId={projectId} actor={actor} server={open} crew={crew} abilities={abilities}
+        <McpDrawer projectId={projectId} actor={actor} server={open} imported={inventory.find(row => row.server_id === open.id)} crew={crew} abilities={abilities}
                    onClose={() => onOpen(null)}
                    onChanged={(next) => {
                      if (next) setServers((list) => (list ?? []).map((x) => (x.id === next.id ? next : x)));

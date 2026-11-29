@@ -81,6 +81,7 @@ beforeEach(() => {
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
     const path = url.pathname.replace("/api/conversations", "");
     calls.push({ method, path, body });
+    if (path === "/api/agent-chat") return Response.json({ thread_id: "connected_t", reply: "Search tool requires tier 0", tool_calls: [{ tool: "discover_mcp_read_tools", ok: true }] });
     if (method === "GET" && path === "/presets") {
       return Response.json({ items: PRESETS, agents: Object.values(SEATS) });
     }
@@ -186,6 +187,33 @@ describe("the stream reader", () => {
 // ── 1:1 ──────────────────────────────────────────────────────────────────────────────────────
 
 describe("talking to one agent", () => {
+  it("searches connected tools inside Ask without resending to advisory conversation", async () => {
+    await mountHost();
+    await act(async () => { converse.openTalk("qa", { from: "passport" }, { draft: "Search Confluence" }); });
+    await settle();
+    const panel = q('[data-testid="ag-connected-search"]')!;
+    expect(q('[aria-label="Message mode"] [aria-pressed="true"]')?.textContent).toContain("Connected tools");
+    await act(async () => q<HTMLButtonElement>('[data-testid="ag-send"]')!.click());
+    await settle();
+    expect(calls.find(call => call.path === "/api/agent-chat")?.body).toMatchObject({
+      project_id: "p1", actor: "ceo", role: "qa", message: "Search Confluence", mode: "connected_read",
+    });
+    expect(calls.filter(call => call.path.endsWith("/turns") && call.body.message === "Search Confluence")).toHaveLength(0);
+    expect(q('[data-testid="ag-talk"]')).not.toBeNull();
+    expect(panel.textContent).toContain("Search tool requires tier 0");
+  });
+  it("Enter in the normal composer uses connected reads by default", async () => {
+    await mountHost();
+    await act(async () => { converse.openTalk("qa", { from: "passport" }, { draft: "Search Confluence" }); });
+    await settle();
+    const textarea = q<HTMLTextAreaElement>(".ag-composer textarea")!;
+    await act(async () => { textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    await settle();
+    expect(calls.filter(call => call.path === "/api/agent-chat")).toHaveLength(1);
+    expect(calls.find(call => call.path === "/api/agent-chat")?.body.mode).toBe("connected_read");
+    expect(calls.filter(call => call.path.endsWith("/turns") && call.body.message === "Search Confluence")).toHaveLength(0);
+    expect(q('[data-testid="ag-connected-search"]')!.textContent).toContain("Search tool requires tier 0");
+  });
   it("hands a scoped investigation to BOSS without executing a repair in the advisory chat", async () => {
     await mountHost();
     await act(async () => {
@@ -193,6 +221,7 @@ describe("talking to one agent", () => {
         { draft: "Why did preview fail?", fresh: true });
     });
     await settle();
+    await act(async () => Array.from(q('[data-testid="ag-talk"]')!.querySelectorAll("button")).find(button => button.textContent === "Advice only")!.click());
     const note = q('[data-testid="ag-talk-action-handoff"]')!;
     // One button, its why in the tooltip; no prose beside it.
     expect(note.querySelectorAll("p")).toHaveLength(0);
@@ -210,12 +239,24 @@ describe("talking to one agent", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("a talk with no run behind it shows no hand-off and no note", async () => {
+  it("a talk without a run exposes an explicit tool-capable handoff without executing", async () => {
     await mountHost();
-    await act(async () => { converse.openTalk("qa", { from: "passport" }); });
+    await act(async () => { converse.openTalk("qa", { from: "passport" }, { draft: "Search Confluence" }); });
     await settle();
     expect(q('[data-testid="ag-talk"]')).not.toBeNull();
     expect(q('[data-testid="ag-talk-action-handoff"]')).toBeNull();
+    await act(async () => Array.from(q('[data-testid="ag-talk"]')!.querySelectorAll("button")).find(button => button.textContent === "Advice only")!.click());
+    const note = q('[data-testid="ag-talk-tools-handoff"]')!;
+    expect(note.textContent).toContain("Tools unavailable");
+    const before = calls.length;
+    await act(async () => { note.querySelector<HTMLButtonElement>("button")!.click(); });
+    const params = new URL(window.location.href).searchParams;
+    expect(params.get("agent")).toBe("general");
+    expect(params.get("dock_role_key")).toBe("qa");
+    expect(params.get("dock_ask")).toBe("Search Confluence");
+    expect(params.get("dock_mode")).toBeNull();
+    expect(calls).toHaveLength(before);
+    window.history.replaceState(null, "", "/");
   });
 
   it("opens from a door, greets through a real turn, and the face is truthful while it does", async () => {
@@ -314,6 +355,7 @@ describe("asking again reopens what was said", () => {
     await settle();
     let sheet = q('[data-testid="ag-talk"]')!;
     expect(sheet.querySelector("textarea")!.value).toBe("What did this step make?");
+    await act(async () => Array.from(sheet.querySelectorAll("button")).find(button => button.textContent === "Advice only")!.click());
     await act(async () => { sheet.querySelector<HTMLButtonElement>('[data-testid="ag-send"]')!.click(); });
     await settle();
     // What the server saved before the stream ended.

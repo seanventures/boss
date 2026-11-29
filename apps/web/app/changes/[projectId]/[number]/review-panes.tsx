@@ -738,8 +738,8 @@ export function AgentPane({ cs, at, onJump, onChanged, onClose, refreshKey, comm
       </div>
       <div className="gr-chat" aria-label="Chat with the agent" data-testid="gr-chat">
         {(data?.messages ?? []).map((m) => (
-          <div key={m.id} className="gr-msg" data-me={m.author_kind === "human" || undefined} data-testid="gr-msg">
-            <small className="cs-faint">{m.author_kind === "human" ? m.author : `${m.author} · ${m.about?.path ? `${m.about.path.split("/").pop()}${m.about.line ? `:${m.about.line}` : ""}` : "reply"}`}
+          <div key={m.id} className="gr-msg" data-chat-turn={m.author_kind === "human" ? "user" : "assistant"} data-me={m.author_kind === "human" || undefined} data-testid="gr-msg">
+            <small data-chat-label className="cs-faint">{m.author_kind === "human" ? m.author : `${m.author} · ${m.about?.path ? `${m.about.path.split("/").pop()}${m.about.line ? `:${m.about.line}` : ""}` : "reply"}`}
               {m.delivery === "queued" ? " · for the next fix run" : m.delivery === "steered" ? " · sent to the running task" : ""}</small>
             <div className="cs-md" data-user-text><Markdown text={m.body} /></div>
           </div>))}

@@ -82,6 +82,9 @@ describe("an answer's details are folded", () => {
     expect(fold.textContent).toContain("touches the pin popup");
     const answer = fold.closest("article")!;
     expect(answer.textContent).toContain("Adding bench names to the map pins");
+    expect(answer.dataset.chatTurn).toBe("assistant");
+    expect(answer.querySelector("[data-chat-label]")?.textContent).toBeTruthy();
+    expect(tid("agent-message-user")?.querySelector("[data-chat-label]")?.textContent).toBe("You");
   });
 });
 

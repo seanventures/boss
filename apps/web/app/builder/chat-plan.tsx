@@ -115,7 +115,7 @@ const CSS = `
 .bcp-proof { list-style: none; margin: 0; padding: 0; }
 .bcp-proof li {
   display: grid;
-  grid-template-columns: 4.6rem minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.6rem;
   padding: 0.55rem 0;
   border-bottom: 1px solid var(--rule);
@@ -314,8 +314,8 @@ export function BuilderChatPlan({ projectId }: Props) {
           <ol className="bcp-proof">
             {turns.map((turn, index) => (
               <li key={`${turn.mode}-${index}`}>
-                <span className="bcp-mark">{turn.mode}</span>
-                <p>{turn.reply || turn.text}</p>
+                {turn.text && <div data-chat-turn="user"><span data-chat-label>You</span><p>{turn.text}</p></div>}
+                {turn.reply && <div data-chat-turn="assistant"><span data-chat-label>BOSS · {turn.mode}</span><p>{turn.reply}</p></div>}
               </li>
             ))}
           </ol>
