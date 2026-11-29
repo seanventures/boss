@@ -517,6 +517,44 @@ def test_a_multi_statement_string_mixing_a_lazy_create_is_refused(world):
         assert c.execute(text("SELECT 1")).scalar() == 1
 
 
+def test_the_ledger_purge_switch_does_not_let_the_app_role_delete_ledger_rows(world):
+    """BOSSAPP-1544 held under the app role: `SET LOCAL boss.ledger_purge = 'on'` is the owner's
+    switch only. As boss_app, a DELETE of real run_events and agent_act_decisions rows is
+    refused and the rows stay; boss_purge_project_ledger, the one door, deletes them."""
+    pid = f"p_lp_{uuid.uuid4().hex[:8]}"
+    with world["owner"].begin() as c:
+        c.execute(text("INSERT INTO workspaces (id, org_id, name) VALUES ('ws_ar', 'org_ar', 'ar') "
+                       "ON CONFLICT DO NOTHING"))
+        c.execute(text("INSERT INTO projects (id, workspace_id, name, slug) VALUES (:p, 'ws_ar', :p, :p)"),
+                  {"p": pid})
+        c.execute(text("INSERT INTO run_events (id, project_id, run_id, seq, kind) "
+                       "VALUES (:i, :p, 'run_lp', 1, 'step.started')"), {"i": f"evt_{pid}", "p": pid})
+        act = f"act_{pid}"
+        c.execute(text("INSERT INTO agent_acts (act_id, project_id, kind, root_act_id, handed_by_kind, "
+                       "how, accountable, label) VALUES (:a, :p, 'run', :a, 'boss', 'named', "
+                       "'person:test', 'ledger purge probe')"), {"a": act, "p": pid})
+        c.execute(text("INSERT INTO agent_act_decisions (act_id, project_id, question, decided_by, chosen, "
+                       "rationale, reversibility) VALUES (:a, :p, 'q?', 'agent:test', 'a', 'r.', "
+                       "'irreversible')"), {"a": act, "p": pid})
+    for table in ("run_events", "agent_act_decisions"):
+        with world["app"].connect() as c:
+            c.execute(text("BEGIN"))
+            c.execute(text("SET LOCAL boss.ledger_purge = 'on'"))
+            with pytest.raises(DBAPIError):
+                c.execute(text(f"DELETE FROM {table} WHERE project_id = :p"), {"p": pid})
+            c.rollback()
+        with world["owner"].connect() as c:
+            assert c.execute(text(f"SELECT count(*) FROM {table} WHERE project_id = :p"),
+                             {"p": pid}).scalar() == 1, table
+    with world["app"].begin() as c:
+        purged = c.execute(text("SELECT boss_purge_project_ledger(:p)"), {"p": pid}).scalar()
+    assert purged["run_events"] == 1 and purged["agent_act_decisions"] == 1, purged
+    with world["owner"].connect() as c:
+        for table in ("run_events", "agent_act_decisions"):
+            assert c.execute(text(f"SELECT count(*) FROM {table} WHERE project_id = :p"),
+                             {"p": pid}).scalar() == 0, table
+
+
 def test_the_posture_names_the_database_role(world):
     from boss_engine.identity.posture import database_role_check
 
