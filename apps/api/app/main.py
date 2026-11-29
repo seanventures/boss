@@ -34069,6 +34069,9 @@ app.include_router(build_steps_router)
 from .routers.step_output import router as step_output_router  # noqa: E402  (BOSSAPP-1541)
 
 app.include_router(step_output_router)
+from .routers.pr_review_loop import router as pr_review_loop_router  # noqa: E402  (BOSSAPP-1546)
+
+app.include_router(pr_review_loop_router)
 
 paid_router = None
 mount_edition_routers(app, settings.boss_edition, paid_router=paid_router)
