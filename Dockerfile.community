@@ -454,7 +454,11 @@ RUN --mount=type=secret,id=boss_build_ca \
     && apt-get install -y --no-install-recommends postgresql-client-16 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/lib/boss/backups && chown boss:boss /var/lib/boss/backups \
-    && chmod 700 /var/lib/boss/backups
+    && chmod 700 /var/lib/boss/backups \
+    # The run data keyring's mount point (BOSSAPP-1522): owned by boss and 0700, so a fresh named
+    # volume takes this ownership and the keyring refuses nothing looser.
+    && mkdir -p /var/lib/boss/run-data-keys && chown boss:boss /var/lib/boss/run-data-keys \
+    && chmod 700 /var/lib/boss/run-data-keys
 
 # The install's build toolchains (java,go by default; empty with BOSS_TOOLCHAINS=none), on every
 # process's PATH, and the per-project dependency cache the build sandbox keeps between runs

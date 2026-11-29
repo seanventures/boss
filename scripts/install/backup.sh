@@ -281,7 +281,7 @@ restore_services() {
 on_exit() {
   local status=$?
   trap - EXIT
-  rm -f "$SESSION_KEYS_FILE" "$BACKUP/.metadata.json" "$BACKUP/.identity-state.json"
+  rm -f "$SESSION_KEYS_FILE" "$BACKUP/.metadata.json" "$BACKUP/.identity-state.json" "$BACKUP/.run-data-keys.json"
   # An interrupted or failed snapshot never has a completion claim.
   if [[ "$status" -ne 0 ]]; then rm -f "$BACKUP/manifest.json"; fi
   if ! restore_services; then
@@ -330,6 +330,16 @@ if [[ "$IDENTITY_TABLES" == t ]]; then
 else
   printf '{"kcvs":[],"items":0}\n' > "$BACKUP/.identity-state.json"
 fi
+# RUN DATA KEYS (BOSSAPP-1522): which master keys sealed this database's run data — ids and
+# providers, never material — so a restore can say what it needs. The file keyring itself is NOT
+# archived here: it is on its own volume, kept apart from the data (backup-run-data-keys.sh).
+RUN_DATA_TABLES="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U boss -d boss -Atc "SELECT to_regclass('public.run_data_master_keys') IS NOT NULL" </dev/null)"
+if [[ "$RUN_DATA_TABLES" == t ]]; then
+  "${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U boss -d boss -Atc \
+    "SELECT coalesce(json_agg(json_build_object('id', master_key_id, 'provider', provider, 'status', status) ORDER BY created_at), '[]') FROM run_data_master_keys WHERE status <> 'retired'" </dev/null > "$BACKUP/.run-data-keys.json"
+else
+  printf '[]\n' > "$BACKUP/.run-data-keys.json"
+fi
 # The repos volume is archived inside the same pause of writers as the database dump, so a local
 # project's commits and its change-set rows describe the same moment.
 ARCHIVE_KINDS=(artifacts identity)
@@ -343,16 +353,20 @@ for dump in "$BACKUP/boss.dump" "$BACKUP/infisical.dump"; do
   [[ -f "$dump" ]] || continue
   "${COMPOSE[@]}" exec -T db pg_restore --file=- < "$dump" | python3 "$ARCHIVE_HELPER" scan "$SESSION_KEYS_FILE"
 done
-python3 - "$BACKUP/.metadata.json" "$BACKUP/.identity-state.json" <<'PYMETA'
+python3 - "$BACKUP/.metadata.json" "$BACKUP/.identity-state.json" "$BACKUP/.run-data-keys.json" <<'PYMETA'
 import json, sys
 from pathlib import Path
 path = Path(sys.argv[1])
 metadata = json.loads(path.read_text())
 metadata['identity_state'] = json.loads(Path(sys.argv[2]).read_text())
+metadata['identity_state']['run_data_master_keys'] = json.loads(Path(sys.argv[3]).read_text() or '[]')
 path.write_text(json.dumps(metadata))
 PYMETA
 python3 "$ARCHIVE_HELPER" create "$BACKUP" "$BACKUP/.metadata.json" "$SESSION_KEYS_FILE"
-rm -f "$SESSION_KEYS_FILE" "$BACKUP/.metadata.json" "$BACKUP/.identity-state.json"
+if grep -q '"provider" *: *"file"' "$BACKUP/.run-data-keys.json" 2>/dev/null; then
+  echo 'Run data is sealed under the file keyring, which this backup leaves out on purpose. Back it up apart: scripts/install/backup-run-data-keys.sh --out <a place that is not this backup directory>.' >&2
+fi
+rm -f "$SESSION_KEYS_FILE" "$BACKUP/.metadata.json" "$BACKUP/.identity-state.json" "$BACKUP/.run-data-keys.json"
 SESSION_KEYS_FILE=""
 # RETENTION (storage hygiene layer 1, BOSSAPP-1146): this backup is complete, so older ones may
 # go. A setting comes from the environment, else from the install's .env, else the default.
