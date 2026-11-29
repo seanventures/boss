@@ -9,6 +9,25 @@ from boss_engine.services import mcp_inventory_sync as sync
 from boss_engine.services import mcp_registry
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _workspace():
+    """The tests' projects live in 'workspace_test'; a fresh test database has none."""
+    url = os.environ.get("BOSS_TEST_DATABASE_URL")
+    if not url:
+        yield
+        return
+    from boss_engine.db import ensure_schema
+
+    engine = create_engine(url)
+    ensure_schema(engine)
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO orgs (id, name) VALUES ('org_test', 'test') ON CONFLICT DO NOTHING"))
+        c.execute(text("INSERT INTO workspaces (id, org_id, name) VALUES ('workspace_test', 'org_test', 'test') "
+                       "ON CONFLICT DO NOTHING"))
+    engine.dispose()
+    yield
+
+
 def test_snapshot_is_project_bound_and_rejects_secrets(tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "SNAPSHOTS", tmp_path)
     path = tmp_path / "project--codex.json"

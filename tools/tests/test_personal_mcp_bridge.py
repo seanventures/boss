@@ -184,7 +184,10 @@ def test_adapter_uses_installed_roots_and_preserves_scoped_trust(tmp_path, monke
     from types import SimpleNamespace
     from tools.mcp_personal_bridge import Adapter
 
-    roots = ssl.get_default_verify_paths().openssl_cafile
+    # The interpreter's own roots file, which a python.org build may not have installed: the test
+    # names one so it does not depend on the machine it runs on.
+    roots = str(tmp_path / "installed-roots.pem")
+    Path(roots).write_text("")
     monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: SimpleNamespace(openssl_cafile=roots))
     monkeypatch.setenv("SSL_CERT_FILE", "/unrelated/shell-only.pem")
     clean = Adapter(COMMAND, [], str(tmp_path), 10)
