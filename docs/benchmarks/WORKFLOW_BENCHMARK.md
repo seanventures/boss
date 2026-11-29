@@ -49,52 +49,73 @@ the "before" numbers below were taken, on unchanged `main`.
   - free memory. A level stops early below 1.5 GB free, before memory admission would refuse
     work.
 
+## What this does and does not measure
+
+- **Every step is a no-op.** The numbers are the engine's own overhead and ceiling, not how fast
+  real work finishes. A real build or model step adds its own minutes on top.
+- **No HTTP load.** Nothing else was calling the API during the runs. Requests and the advancer
+  share the database; under a busy console, expect some of the headroom to go to requests.
+- **One advancer, in the test process.** An install runs one per API process. Several processes
+  coordinate per run (an advisory lock), and the throughput of several was not measured.
+- **Model steps.** A model step runs inside the API process, in the slow lane: at most
+  `BOSS_WORKFLOW_SLOW_STEPS` (4) at once. Each starts only with 512 MB to spare above admission's
+  memory reserve; otherwise it waits and is looked at again 20 s later.
+- **Same method before and after.** Before and after used the same ramp, the same windows and the
+  same database. Under the 20 s tick, no run finishes inside a level, so "sustained" is 0. In that
+  mode, *implied* workflows per hour (the steps moved ÷ 32) is the number to compare.
+
 ## Results
 
-Machine: Apple M4 Pro laptop, 12 cores, 24 GB RAM, macOS 15.3.1, Python 3.13.7. The test database
-is Postgres 16.12 in Docker. The machine was shared with other agents' runs, one heavy run at a
-time. Date: 2026-11-28. Before: `main` at `e459e6d9f`. After: branch
-`perf/workflow-advance-on-event`.
+Run on 2026-11-29 on an Apple M4 Pro laptop: 12 cores, 24 GB RAM, macOS 15.3.1, Python 3.13.7.
+The test database was Postgres 16.12 in Docker. The laptop was shared, one heavy run at a time.
+
+| | Commit | Driver |
+|---|---|---|
+| Before | `main` at `1e4f19cf4` | the 20 s tick (`--mode tick`) |
+| After | branch `perf/workflow-advance-on-event` | the event-driven advancer |
 
 ### Latency (ms)
 
 | Boundary | Before p50 | Before p95 | Before p99 | After p50 | After p95 | After p99 | Target |
 |---|---|---|---|---|---|---|---|
-| Run start → first step | 20,392 | 20,515 | 20,524 | 257 | 448 | 503 | p50 < 500 |
-| Step done → next step | 20,149 | 20,519 | 20,546 | 87 | 139 | 186 | p50 < 250, p99 < 1,000 |
-| Decision approved → next step | 20,360 | 20,360 | 20,360 | 114 | 162 | 169 | p50 < 500 |
-| Timer due → next step | 19,441 | 19,441 | 19,441 | 87 | 106 | 108 | p50 < 500 |
-| Child run done → parent's next step | 84 | 84 | 84 | 179 | 330 | 332 | p50 < 500 |
-| Fan-out: first of 16 branches starts | 20,472 | 20,472 | 20,472 | 310 | 343 | 344 | |
-| Fan-out: last of 16 branches starts | 322,702 | 322,702 | 322,702 | 1,119 | 1,149 | 1,154 | p50 < 2,000 |
+| Run start → first step | 20,392 | 20,515 | 20,524 | 266 | 368 | 407 | p50 < 500 |
+| Step done → next step | 20,149 | 20,519 | 20,546 | 86 | 144 | 247 | p50 < 250, p99 < 1,000 |
+| Decision approved → next step | 20,360 | 20,360 | 20,360 | 102 | 125 | 127 | p50 < 500 |
+| Timer due → next step | 19,441 | 19,441 | 19,441 | 86 | 94 | 95 | p50 < 500 |
+| Child run done → parent's next step | 84 | 84 | 84 | 194 | 305 | 317 | p50 < 500 |
+| Fan-out: first of 16 branches starts | 20,472 | 20,472 | 20,472 | 294 | 313 | 315 | |
+| Fan-out: last of 16 branches starts | 322,702 | 322,702 | 322,702 | 1,101 | 1,215 | 1,233 | p50 < 2,000 |
 
-The before sample sizes are smaller, because one round under the 20 s tick takes 6 minutes.
-The before child-run number is low because the parent happened to be ticked right after its
-child, in the same tick.
+- **Sample sizes.** Before ran 1 round, because one round under the tick takes 6 minutes. After
+  ran 5 rounds.
+- **Child-run row.** The low "before" child-run figure is luck: the parent happened to be ticked
+  right after its child, in the same tick.
+- **When.** The before latency column is from 2026-11-28, on `main` at `e459e6d9f`. Nothing in the
+  workflow engine changed on `main` between that commit and `1e4f19cf4`.
 
-### Throughput
+### Throughput: same ramp both sides (30 → 480 runs/min, 30 s per level, 30 s to drain)
 
 | Measure | Before (20 s tick) | After (event advance) |
 |---|---|---|
-| Workflows per hour, sustained | 24 (765 steps/h ÷ 32) | 3,600 (60/min) |
-| Run time at that rate, p50 / p95 | > 10 min (no run finished in 4 min) | 4.3 s / 4.6 s |
-| Engine steps per hour over the ramp | 765 | 96,024 |
-| Light agent steps per hour | 750 | 123,387 |
-| Builds per hour, scripted engine, one slot | 190 (19.0 s each) | 194 (18.6 s each) |
-| API-side process CPU / peak RSS, workflows | 1.4 % / 144 MB | 118 % / 150 MB |
-| Postgres CPU avg / max, workflows | 13 % / 27 % | 108 % / 196 % |
-| Postgres memory / connections max, workflows | 595 MiB / 3 | 541 MiB / 16 |
-| Lowest free memory during the run | 6.2 GB | 6.7 GB |
+| Workflows per hour, sustained | 0 (0 of 15 runs at 30/min finished) | **3,600** (60/min) |
+| Run time at the sustained rate, p50 / p95 | — | 4.3 s / 4.6 s |
+| Implied workflows per hour (steps ÷ 32, whole ramp) | 37 | 2,796 |
+| Engine steps per hour, whole ramp | 1,198 | 89,483 |
+| Light agent steps per hour (scripted turn) | 638 | 119,272 |
+| Builds per hour, scripted engine, one slot | 215 (16.7 s each) | 201 (17.8 s each) |
+| Process CPU / peak RSS during workflows | 2.5 % / 214 MB | 98 % / 159 MB |
+| Postgres CPU avg / max; connections max | 5 % / 17 %; 5 | 84 % / 107 %; 16 |
+| Lowest free memory | 8.8 GB | 9.0 GB |
 
-What the after ramp did:
+What the after ramp did at each level:
 - 30/min: run time p50 3.2 s.
 - 60/min: run time p50 4.3 s. This is the sustained rate.
-- 120/min: every run finished, but run time p50 rose to 30 s. That is a queue, not a rate.
-- 240/min: 16 of 120 runs finished in the drain window.
+- 120/min: every run finished, but run time p50 grew to 29 s. That is a backlog, so the ramp
+  stopped there.
 
-The limit at 120/min is the database: Postgres reached about 2 cores. Builds are unchanged by this
-work, as expected. A build is one job whose time is the pipeline itself; this branch changes how
-workflow steps are dispatched, not how a build runs.
+The limit is Postgres CPU. Builds per hour are the same either way, within noise. A build is one
+job whose time is the pipeline itself; this work changes how workflow steps are dispatched, not
+how a build runs.
 
 ### Other hosts
 
