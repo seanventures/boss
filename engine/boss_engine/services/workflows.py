@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection
 
 from . import two_pass
 from .core import emit_event, json_hash, make_id, now_utc
+from . import run_code_pins
 from .workflow_custom_steps import (
     optional_inputs as custom_step_optional_inputs,
     validate_step as defined_step_problems,
@@ -3653,7 +3654,7 @@ def start_run(
                 workflow_mapping_id, parent_run_id, root_run_id, actor, status,
                 input, context, policy_snapshot, dedupe_key,
                 on_behalf_of, grant_id, authority_org_id, authority_run_id,
-                mode, pins, allow_live, rerun_of
+                mode, pins, allow_live, rerun_of, code_version
             ) VALUES (
                 :id, :project_id, :definition_id, :version_id, :mapping_id,
                 :parent_run_id, :root_run_id, :actor, 'validating',
@@ -3661,7 +3662,7 @@ def start_run(
                 CAST(:policy AS JSONB), :dedupe_key,
                 :on_behalf_of, :grant_id, :authority_org_id, :authority_run_id,
                 :mode, CAST(:pins AS JSONB), CAST(:allow_live AS JSONB),
-                CAST(:rerun_of AS JSONB)
+                CAST(:rerun_of AS JSONB), CAST(:code_version AS JSONB)
             )
             ON CONFLICT DO NOTHING
             """
@@ -3683,6 +3684,9 @@ def start_run(
             "pins": json.dumps(pins or {}),
             "allow_live": json.dumps(list(allow_live or [])),
             "rerun_of": json.dumps(rerun_of) if rerun_of else None,
+            # THE CODE IT STARTS ON (BOSSAPP-1518): the release and every handler's version.
+            # A step is claimed later only on the same handler version (run_code_pins).
+            "code_version": json.dumps(run_code_pins.code_version_for(spec)),
             **_consent.authority_columns(identity_acting),
         },
     )
@@ -3743,6 +3747,7 @@ def start_run(
             **({"pinned_steps": sorted(pins)} if pins else {}),
             **({"allow_live": list(allow_live)} if allow_live else {}),
             **({"rerun_of": rerun_of} if rerun_of else {}),
+            "code_version": run_code_pins.release_label(run_code_pins.running_code()),
         },
     )
     _activate_step(connection, run_id, spec["entry_step"], 0)
@@ -4290,6 +4295,10 @@ def _serialize_step(row: Any) -> dict[str, Any]:
         "completed_at": _iso(row.get("completed_at")),
         "created_at": _iso(row["created_at"]),
         "updated_at": _iso(row["updated_at"]),
+        # The handler and version it was claimed with (BOSSAPP-1518), and what was not pinned.
+        "handler": row.get("handler"),
+        "handler_version": row.get("handler_version"),
+        "code_version": _json(row.get("code_version"), None),
     }
 
 
@@ -4328,6 +4337,9 @@ def _serialize_run(row: Any) -> dict[str, Any]:
         "rerun_of": _json(row.get("rerun_of"), None),
         # key=value labels (services/run_tags.py, BOSSAPP-1519).
         "tags": _json(row.get("tags"), {}) or {},
+        # The BOSS code it started on, and the card when it is held for a change (BOSSAPP-1518).
+        "code_version": _json(row.get("code_version"), {}),
+        "code_hold": _json(row.get("code_hold"), None),
         "blocked_reason": row.get("blocked_reason"),
         "error": row.get("error"),
         "paused_at": _iso(row.get("paused_at")),
@@ -6282,12 +6294,20 @@ def claim_step(
     # is the second lock on the same door, for a step put back by Try again or a re-check.
     from . import workflow_test_runs
 
+    spec = _run_spec(connection, run_id)
+    template = _step_map(spec).get(str(row["step_id"])) or {}
     if workflow_test_runs.is_test(run):
-        template = _step_map(_run_spec(connection, run_id)).get(str(row["step_id"])) or {}
         why = workflow_test_runs.refusal_for(run, template)
         if why:
             workflow_test_runs.refuse(connection, run, row, why)
             return None
+    # THE CODE IT STARTED ON (BOSSAPP-1518). A step whose handler changed since the run started,
+    # in a way the new version does not declare compatible, is never leased: the run is held
+    # with a card and nothing executes. A compatible bump goes on and is noted on the timeline.
+    stamp = run_code_pins.check_claim(connection, run, row, template, spec)
+    if stamp is None:
+        _refresh_frontier(connection, run_id)
+        return None
     reclaimed = row["status"] in {"leased", "running"}
     if reclaimed:
         _emit_step_event(
@@ -6300,8 +6320,7 @@ def claim_step(
     expires_at = now_utc() + timedelta(seconds=lease_seconds)
     # THE ATTEMPT'S CLOCK STARTS NOW, when it is leased: `timeout_seconds` bounds this attempt,
     # not the step's whole life, and not the time it sat waiting for a backoff.
-    timeout = (_step_map(_run_spec(connection, run_id)).get(str(row["step_id"])) or {}).get(
-        "timeout_seconds")
+    timeout = template.get("timeout_seconds")
     updated = connection.execute(
         text(
             """
@@ -6316,13 +6335,17 @@ def claim_step(
                 lease_expires_at=:expires_at, heartbeat_at=now(),
                 attempt_timeout_at=CASE WHEN CAST(:timeout AS INTEGER) IS NULL THEN NULL
                     ELSE now() + make_interval(secs => CAST(:timeout AS INTEGER)) END,
-                started_at=COALESCE(started_at, clock_timestamp()), updated_at=now()
+                started_at=COALESCE(started_at, clock_timestamp()), updated_at=now(),
+                handler=:handler, handler_version=:handler_version,
+                code_version=CAST(:code_version AS JSONB)
             WHERE id=:id
             RETURNING *
             """
         ),
         {"id": row["id"], "worker_id": worker_id, "expires_at": expires_at,
-         "timeout": int(timeout) if timeout else None},
+         "timeout": int(timeout) if timeout else None,
+         "handler": stamp["handler"], "handler_version": stamp["handler_version"],
+         "code_version": json.dumps(stamp["code_version"])},
     ).mappings().one()
     connection.execute(
         text("UPDATE workflow_runs SET status='running', updated_at=now() "
@@ -6345,6 +6368,9 @@ def claim_step(
         "workflow.step_leased",
         updated,
         {"worker_id": worker_id, "lease_expires_at": expires_at.isoformat(),
+         # What this attempt runs on, covered or not (BOSSAPP-1518): a changed behaviour is
+         # traceable to the version that caused it.
+         "code": stamp["code_version"],
          **({"timeout_seconds": int(timeout),
              "attempt_timeout_at": _iso(updated["attempt_timeout_at"])} if timeout else {})},
     )
@@ -7768,6 +7794,12 @@ def resume_run(
     if work_holds.run_is_held(connection, run_id):
         raise WorkflowConflictError(
             "This run is on hold with its work tree; restore the tree to resume it.")
+    if _json(run.get("code_hold"), None):
+        # HELD FOR A BOSS CODE CHANGE (BOSSAPP-1518): a plain resume would only be held again at
+        # the next claim. A person says how it goes on: on the new behaviour, migrated, or not.
+        raise WorkflowConflictError(
+            "This run is held because BOSS changed the code it started on. Review the change "
+            "and resume it on the new behaviour, migrate it to the running code, or cancel it.")
     connection.execute(
         text(
             """
@@ -8537,15 +8569,24 @@ def migrate_run(
     *,
     project_id: str,
     run_id: str,
-    target_version_id: str,
+    target_version_id: Optional[str],
     actor: str,
     reason: str,
+    platform: bool = False,
 ) -> dict[str, Any]:
+    """Move a paused run to another version of its definition — or, with `platform`, to the BOSS
+    code this process runs (BOSSAPP-1518): its recorded release and handler versions move to the
+    running ones, a held run's card is cleared, and the migration is recorded (and can be rolled
+    back) like any other. A platform migration keeps the definition version unless one is named."""
     run = _run_row(connection, run_id, lock=True)
     if run["project_id"] != project_id:
         raise WorkflowNotFoundError("Workflow run not found.")
     if run["status"] != "paused":
         raise WorkflowConflictError("Only paused workflow runs can migrate.")
+    if platform and not target_version_id:
+        return _migrate_to_running_code(connection, run, actor=actor, reason=reason)
+    if not target_version_id:
+        raise WorkflowValidationError("target_version_id is required (or platform: true).")
     active = connection.execute(
         text(
             """
@@ -8658,6 +8699,63 @@ def migrate_run(
     return get_run(connection, project_id, run_id)
 
 
+def _migrate_to_running_code(connection: Connection, run: Any, *, actor: str,
+                             reason: str) -> dict[str, Any]:
+    project_id, run_id = str(run["project_id"]), str(run["id"])
+    reason = _clean_text(reason, "reason")
+    active = connection.execute(
+        text("SELECT count(*) FROM workflow_step_runs "
+             "WHERE workflow_run_id=:run_id AND status IN ('leased','running')"),
+        {"run_id": run_id},
+    ).scalar_one()
+    if active:
+        raise WorkflowConflictError("A paused run with active leases cannot migrate.")
+    spec = _run_spec(connection, run_id)
+    card = _json(run.get("code_hold"), None)
+    old, new = run_code_pins.migrate_to_running_code(connection, run, spec)
+    if card and run.get("blocked_reason") == card.get("sentence"):
+        connection.execute(text("UPDATE workflow_runs SET blocked_reason=NULL WHERE id=:id"),
+                           {"id": run_id})
+    migration_id = make_id("wfmg")
+    connection.execute(
+        text(
+            """
+            INSERT INTO workflow_migrations (
+                id, project_id, workflow_run_id, from_version_id, to_version_id,
+                status, compatibility, rollback_snapshot, reason, created_by
+            ) VALUES (
+                :id, :project_id, :run_id, :version_id, :version_id,
+                'completed', CAST(:compatibility AS JSONB), CAST(:snapshot AS JSONB),
+                :reason, :actor
+            )
+            """
+        ),
+        {
+            "id": migration_id, "project_id": project_id, "run_id": run_id,
+            "version_id": run["workflow_version_id"],
+            "compatibility": json.dumps({
+                "kind": "platform", "compatible": True,
+                "from": run_code_pins.release_label(old) if old else None,
+                "to": run_code_pins.release_label(new),
+                "from_handlers": (old or {}).get("handlers") or {},
+                "to_handlers": new.get("handlers") or {}}),
+            "snapshot": json.dumps({"workflow_version_id": run["workflow_version_id"],
+                                    "steps": [], "code_version": old,
+                                    "code_hold": card}),
+            "reason": reason, "actor": actor,
+        },
+    )
+    emit_event(
+        connection, project_id, "workflow.run_migrated", actor, "workflow_run", run_id,
+        {"migration_id": migration_id, "platform": True,
+         "from_version_id": run["workflow_version_id"],
+         "to_version_id": run["workflow_version_id"],
+         "from_code": run_code_pins.release_label(old) if old else None,
+         "to_code": run_code_pins.release_label(new), "reason": reason},
+    )
+    return get_run(connection, project_id, run_id)
+
+
 def rollback_migration(
     connection: Connection,
     *,
@@ -8702,6 +8800,25 @@ def rollback_migration(
             "it named was deleted. Keep the run on the version it migrated to, or stop it and "
             "start the workflow's current version.")
     snapshot = _json(migration["rollback_snapshot"], {})
+    if (_json(migration["compatibility"], {}) or {}).get("kind") == "platform":
+        # A PLATFORM MIGRATION (BOSSAPP-1518) moved only the run's code pins: they go back, and
+        # its next claim on the code it started on is checked (and held) again.
+        connection.execute(
+            text("UPDATE workflow_runs SET code_version=CAST(:c AS JSONB), updated_at=now() "
+                 "WHERE id=:id"),
+            {"id": run_id, "c": json.dumps(snapshot.get("code_version") or {})})
+        connection.execute(
+            text("UPDATE workflow_step_runs SET handler_version=NULL, updated_at=now() "
+                 "WHERE workflow_run_id=:id AND status NOT IN "
+                 "('succeeded','skipped','failed','deadlettered','cancelled')"),
+            {"id": run_id})
+        connection.execute(
+            text("UPDATE workflow_migrations SET status='rolled_back', rolled_back_by=:actor, "
+                 "rolled_back_at=now() WHERE id=:id"),
+            {"id": migration_id, "actor": actor})
+        emit_event(connection, project_id, "workflow.migration_rolled_back", actor,
+                   "workflow_run", run_id, {"migration_id": migration_id, "platform": True})
+        return get_run(connection, project_id, run_id)
     keep_ids = {item["id"] for item in snapshot.get("steps", [])}
     rows = connection.execute(
         text("SELECT id, status FROM workflow_step_runs WHERE workflow_run_id=:run_id"),

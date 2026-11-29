@@ -564,6 +564,7 @@ from .schemas import (
     WorkflowRunDetail,
     WorkflowRunListResponse,
     WorkflowRunMigrateRequest,
+    WorkflowCodeHoldAcceptRequest,
     WorkflowRunStartRequest,
     WorkflowRunSummary,
     WorkflowStepClaimRequest,
@@ -29877,10 +29878,54 @@ def migrate_workflow_run(
                     target_version_id=payload.target_version_id,
                     actor=payload.actor,
                     reason=payload.reason,
+                    platform=payload.platform,
                 )
             )
         except workflow_runtime.WorkflowError as error:
             raise_workflow_error(error)
+
+
+@app.post("/v1/workflow-runs/{run_id}/code-hold/accept", response_model=WorkflowRunDetail)
+@permit(P.WORKFLOW_RUN_CONTROL, scope=Scope.project(body="project_id"))
+def accept_workflow_run_code_change(
+    run_id: str, payload: WorkflowCodeHoldAcceptRequest
+) -> WorkflowRunDetail:
+    """RESUME ON THE NEW BEHAVIOUR (BOSSAPP-1518): a run held because a handler changed under
+    it goes on on the running code, after a person said what they reviewed."""
+    from boss_engine.services import run_code_pins
+
+    with begin(engine) as connection:
+        require_project_actor(
+            connection, payload.project_id, payload.actor, "workflow_execute"
+        )
+        try:
+            return WorkflowRunDetail(
+                **run_code_pins.accept_code_change(
+                    connection, project_id=payload.project_id, run_id=run_id,
+                    actor=payload.actor, reason=payload.reason,
+                )
+            )
+        except workflow_runtime.WorkflowError as error:
+            raise_workflow_error(error)
+
+
+@app.get("/v1/workflow-code/receipt")
+@permit(P.WORKFLOW_RUN_READ, scope=Scope.project(query="project_id"))
+def get_workflow_code_receipt(project_id: str) -> dict:
+    """THE UPGRADE RECEIPT for in-flight work (BOSSAPP-1518): the runs held because BOSS changed
+    the code they started on (each with its card), and the live runs pinned to another release."""
+    from boss_engine.services import run_code_pins
+
+    with begin(engine) as connection:
+        require_project_reader(connection, project_id)
+        receipt = run_code_pins.upgrade_receipt(connection, project_id)
+        items = [i for key in ("held", "pinned_to_older") for i in receipt[key]]
+        hidden = _hidden_work_items(
+            connection, project_id, [i["work_item_id"] for i in items if i.get("work_item_id")])
+        if hidden:
+            for key in ("held", "pinned_to_older"):
+                receipt[key] = [i for i in receipt[key] if i.get("work_item_id") not in hidden]
+        return receipt
 
 
 @app.post(
