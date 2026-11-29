@@ -137,8 +137,8 @@ def test_only_a_proven_sender_spends_the_tokens_allowance(client, engine, signed
     monkeypatch.setattr(run_hooks, "TOKEN_LIMIT_PER_MINUTE", 2)
     forged = [_send(client, path, b'{"ok": 1}', "rhsec_forged").status_code for _ in range(6)]
     assert forged == [404] * 6, forged
-    real = [_send(client, path, b'{"ok": 1}', secret, delivery=f"d{i}").status_code
-            for i in range(3)]
+    real = [_send(client, path, json.dumps({"ok": i}).encode(), secret,
+                  delivery=f"d{i}").status_code for i in range(3)]
     assert real == [202, 404, 429], real   # received; then answered (closed); then limited
     assert _step(engine, run_id, "h")["status"] == "succeeded"
 
@@ -209,3 +209,86 @@ def test_the_hook_list_never_shows_a_secret_and_rotation_shows_one_once(
     assert new != secret
     assert _send(client, path, b'{"ok": 1}', secret).status_code == 404
     assert _send(client, path, b'{"ok": 1}', new).status_code == 202
+
+
+def test_a_miss_answers_as_late_as_a_forged_signature_for_a_real_hook(
+        client, signed_run, monkeypatch):
+    """No timing oracle at the door: an unknown token and a real token with a forged signature
+    answer after the same floor, waited out after the transaction ended. (Refusal counting is
+    a background task that runs after a real server has answered; the test client would wait
+    for it, so it is left out of the measurement.)"""
+    import statistics
+
+    _run_id, path, _secret = signed_run
+    monkeypatch.setattr(run_hooks, "IP_LIMIT_PER_MINUTE", 100_000)
+    monkeypatch.setattr(run_hooks, "note_refusals", lambda *_a, **_k: None)
+    times: dict[str, list[float]] = {"unknown": [], "forged": []}
+    for i in range(45):
+        for name, target in (("unknown", run_hooks.public_path(run_hooks.new_token())),
+                             ("forged", path)):
+            started = time.perf_counter()
+            answered = _send(client, target, b'{"ok": 1}', "rhsec_forged")
+            if i >= 5:
+                times[name].append((time.perf_counter() - started) * 1000)
+            assert answered.status_code == 404
+    medians = {k: statistics.median(v) for k, v in times.items()}
+    print(f"\nrun hook door refusal timing (ms, median of 40): {medians}")
+    assert min(medians.values()) >= run_hooks.REFUSAL_FLOOR_SECONDS * 1000
+    assert abs(medians["unknown"] - medians["forged"]) < 3.0, medians
+
+
+def test_a_github_actions_run_resumes_a_ci_hook_through_the_real_webhook_door(
+        client, engine, monkeypatch):
+    """END TO END: GitHub's signed `workflow_run` delivery, through /v1/webhooks/github and the
+    inbound ingest (where it used to be stored `unrouted`), resumes the hook waiting on that
+    one workflow; another workflow finishing first does not."""
+    import hashlib
+    import hmac
+
+    from apps.api.tests.test_github_branch_topology import _setup_repository
+
+    _setup_repository(client, monkeypatch)
+    settings = api_main.inbound_webhooks.settings
+    monkeypatch.setattr(settings, "github_webhook_secret", "run-hook-gh-secret")
+    monkeypatch.setattr(settings, "webhook_inbound_secret", "")
+    monkeypatch.setattr(settings, "webhook_inbound_secrets_json", "")
+    monkeypatch.setattr(settings, "webhook_project_map_json", "")
+    sha = uuid4().hex + "abcdefgh"
+    key = f"ci_{uuid4().hex[:10]}"
+    with engine.begin() as connection:
+        definition = workflows.create_definition(
+            connection, project_id=PROJECT, workflow_key=key, name="CI", description=None,
+            actor="ceo", namespace=workflows.PRODUCT_NAMESPACE)
+        version = workflows.publish_version(
+            connection, project_id=PROJECT, definition_id=definition["id"], actor="ceo",
+            spec={"entry_step": "ci", "steps": [
+                {"id": "ci", "kind": "hook", "caller": {"policy": "github"},
+                 "token": "github:ci:{input.repository}:{input.sha}:Build",
+                 "next": ["after"]}, _hold()]})
+        run_id = workflows.start_run(
+            connection, project_id=PROJECT, actor="ceo",
+            input_data={"repository": "example-org/boss", "sha": sha},
+            dedupe_key=f"dk_{uuid4().hex[:10]}", workflow_version_id=version["id"])["id"]
+    assert _step(engine, run_id, "ci")["status"] == "waiting"
+
+    def deliver(name: str, conclusion: str):
+        raw = json.dumps({"action": "completed", "repository": {"full_name": "example-org/boss"},
+                          "sender": {"login": "github-actions[bot]"},
+                          "workflow_run": {"name": name, "head_sha": sha, "status": "completed",
+                                           "conclusion": conclusion,
+                                           "html_url": "https://github.com/x/y/actions/runs/1"}},
+                         separators=(",", ":")).encode()
+        digest = hmac.new(b"run-hook-gh-secret", raw, hashlib.sha256).hexdigest()
+        return client.post("/v1/webhooks/github", content=raw, headers={
+            "X-Hub-Signature-256": f"sha256={digest}", "X-GitHub-Event": "workflow_run",
+            "X-GitHub-Delivery": f"gh-{uuid4().hex}", "Content-Type": "application/json"})
+
+    lint = deliver("Lint", "success")
+    assert lint.status_code == 202, lint.text
+    assert _step(engine, run_id, "ci")["status"] == "waiting"   # not the workflow it waits on
+    build = deliver("Build", "success")
+    assert build.status_code == 202, build.text
+    step = _step(engine, run_id, "ci")
+    assert step["status"] == "succeeded", step
+    assert step["output"]["payload"]["conclusion"] == "success"
+    assert step["output"]["received_via"] == "github"

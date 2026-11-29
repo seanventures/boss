@@ -100,9 +100,11 @@ IP_LIMIT_PER_MINUTE = 120
 TOKEN_LIMIT_PER_MINUTE = 60
 #: PBKDF2 rounds of a miss's dummy secret (see `_dummy_secret`).
 DUMMY_ROUNDS = 2000
-#: Every refusal at the public door is answered no sooner than this after it arrived, so a real
-#: hook's secret read (measured ~3.5 ms more than a miss) is not a timing oracle.
-REFUSAL_FLOOR_SECONDS = 0.025
+#: Every refusal at the public door is answered no sooner than this after it arrived (plus up to
+#: REFUSAL_JITTER_SECONDS), so a real hook's secret read (measured ~3.5 ms more than a miss) is
+#: not a timing oracle. The route waits it out asynchronously, after its transaction has ended.
+REFUSAL_FLOOR_SECONDS = 0.05
+REFUSAL_JITTER_SECONDS = 0.01
 
 SIGNATURE_SCHEME = "v1"
 SIGNATURE_HEADER = "x-boss-signature"
@@ -418,7 +420,8 @@ def step_spec_problems(step: dict[str, Any]) -> list[tuple[str, str]]:
         found.append(("token", f"hook step '{step_id}': a {policy} hook is found by the event "
                                "that resumes it, so it needs a token template naming the one "
                                "check it waits on, e.g. "
-                               "github:ci:{input.repository}:{input.sha}:build."))
+                               "github:ci:{input.repository}:{input.sha}:build (a GitHub Actions workflow) or "
+                               "github:check:{input.repository}:{input.sha}:<app slug>:<check>."))
     if policy == "github" and str(token or "").strip() and not re.match(
             r"^github:(ci|check|pr_merged|push):", str(token).strip().lower()):
         found.append(("token", f"hook step '{step_id}': a github token starts github:ci:, "
@@ -936,7 +939,6 @@ def receive_signed(connection: Connection, token: str, raw_body: bytes,
     written for a refusal on this path: `refusals` collects (hook id, reason) for the caller to
     count OFF the request path (the route does it after answering). With `refusals` None they
     are counted here (in-process callers). Never raises for anything a sender controls."""
-    started = time.perf_counter()
     token = str(token or "").strip()
     signature = str(headers.get(SIGNATURE_HEADER) or "").strip()
     timestamp = str(headers.get(TIMESTAMP_HEADER) or "").strip()
@@ -972,11 +974,8 @@ def receive_signed(connection: Connection, token: str, raw_body: bytes,
         if refusals is None:
             for hook_id, why in noted:
                 _note_refusal(connection, hook_id, why)
-        # EVERY REFUSAL TAKES THE SAME TIME: a real hook's secret read (and its access-log row)
-        # costs a few milliseconds a miss does not, so each refusal is held to the floor.
-        left = REFUSAL_FLOOR_SECONDS - (time.perf_counter() - started)
-        if left > 0:
-            time.sleep(left)
+        # The time floor that hides a real hook's secret read is the ROUTE's, applied after this
+        # transaction ends (routers/run_hooks.py): never a sleep holding a thread and row locks.
         return dict(REFUSED)
 
     if matched is None:
@@ -1007,13 +1006,26 @@ def receive_signed(connection: Connection, token: str, raw_body: bytes,
             # ONE SIGNED DELIVERY PER SECRET: the same delivery, replayed within the window to
             # another hook signed by the same secret (a later hook answering to a fixed token),
             # is refused. Rolled back with the delivery if it is refused further on.
+            # Keyed on WHAT WAS SIGNED (timestamp, token, body), never on X-BOSS-Delivery: the
+            # header is not under the signature, so a replay could simply send a fresh one. The
+            # header stays the per-hook dedupe key (run_hook_deliveries, above).
+            signed_key = "signed:" + hashlib.sha256(
+                timestamp.encode() + b"." + token.encode() + b"." + raw_body).hexdigest()
             receipt = connection.begin_nested()
             claimed = connection.execute(text(
                 "INSERT INTO run_hook_signed_deliveries (secret_ref_id, delivery_key, hook_id) "
                 "VALUES (:s, :k, :h) ON CONFLICT DO NOTHING RETURNING hook_id"),
-                {"s": matched["secret_ref_id"], "k": delivery_id, "h": matched["id"]}).first()
+                {"s": matched["secret_ref_id"], "k": signed_key, "h": matched["id"]}).first()
             if claimed is None:
                 receipt.rollback()
+                earlier = connection.execute(text(
+                    "SELECT hook_id FROM run_hook_signed_deliveries "
+                    "WHERE secret_ref_id = :s AND delivery_key = :k"),
+                    {"s": matched["secret_ref_id"], "k": signed_key}).scalar()
+                if earlier == matched["id"]:
+                    # The same signed request again, to the same hook, under a new header.
+                    return {"status": "duplicate", "hook_id": str(matched["id"]),
+                            "run_id": str(matched["run_id"]), "delivery_id": delivery_id}
                 return refuse("replayed_to_another_hook")
             try:
                 answered = deliver(connection, str(matched["id"]), payload, caller=caller,
@@ -1091,7 +1103,10 @@ def github_tokens(event: str, action: Optional[str], payload: Mapping[str, Any],
     or another app's check would satisfy first:
 
       github:ci:<repo>:<sha>:<workflow name>     a GitHub Actions workflow run completed
-      github:check:<repo>:<sha>:<check name>     a check run completed (any CI app)
+      github:check:<repo>:<sha>:<app slug>:<check name>
+                                                 a check run completed, by THAT GitHub App: any
+                                                 app with checks:write can name a check, so the
+                                                 hook names the app it trusts too
       github:pr_merged:<repo>:<number>           a pull request merged
       github:push:<repo>:<ref>                   a push
 
@@ -1108,8 +1123,9 @@ def github_tokens(event: str, action: Optional[str], payload: Mapping[str, Any],
     elif event == "check_run" and action == "completed":
         body = payload.get("check_run") or {}
         sha, name = str(body.get("head_sha") or "").strip(), str(body.get("name") or "").strip()
-        if sha and name:
-            out.append(github_key(f"github:check:{repo}:{sha}:{name}"))
+        app = str((body.get("app") or {}).get("slug") or "").strip()
+        if sha and name and app:
+            out.append(github_key(f"github:check:{repo}:{sha}:{app}:{name}"))
     elif event == "pull_request" and action == "closed":
         pr = payload.get("pull_request") or {}
         if pr.get("merged") and pr.get("number"):
@@ -1129,6 +1145,8 @@ def _github_payload(event: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         body = payload.get(event) or {}
         conclusion = str(body.get("conclusion") or "").lower() or None
         return {"event": event, "name": body.get("name"), "head_sha": body.get("head_sha"),
+                "app": (body.get("app") or {}).get("slug") if event == "check_run"
+                else "github-actions",
                 "status": body.get("status"), "conclusion": conclusion,
                 "passed": conclusion in GITHUB_PASSING,
                 "url": body.get("html_url") or body.get("details_url") or body.get("url")}
