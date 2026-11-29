@@ -31,6 +31,19 @@ MAX_LABEL_WORDS = 4
 LEARN_AFTER = 2
 LEARN_WINDOW_DAYS = 30
 AGENT_KEY = "infra_agent"
+#: Baseline per-tool durations (seconds) used to estimate live remediation ETA.
+TOOL_ESTIMATE_SECONDS: dict[str, int] = {
+    "storage.prune_build_cache": 90,
+    "storage.remove_images": 75,
+    "storage.remove_pg_temp": 30,
+    "storage.remove_orphan_volumes": 45,
+    "storage.cap_logs": 30,
+    "storage.drop_scratch_dbs": 30,
+    "storage.docker_trim": 120,
+    "storage.remove_backups": 60,
+    "storage.drop_partitions": 45,
+}
+_DEFAULT_TOOL_ESTIMATE_SECONDS = 45
 
 
 def _now() -> datetime:
@@ -280,6 +293,92 @@ def flow_of(inc: Mapping[str, Any], *, paused_runs: Optional[int] = None) -> lis
     return nodes
 
 
+def headline(inc: Mapping[str, Any]) -> str:
+    """Structured incident headline: 'Storage critical on host X' / 'Storage low on host X'."""
+    host = inc.get("host_label") or inc.get("host_id") or "this host"
+    sev = "low" if str(inc.get("severity") or "warn") == "warn" else "critical"
+    return f"Storage {sev} on {host}"
+
+
+def estimate_eta_seconds(inc: Mapping[str, Any], plan: Optional[list[dict[str, Any]]] = None) -> Optional[int]:
+    """Deterministic ETA (seconds) for remaining automatic cleanup steps; 0 when resolved,
+    None when paused for a human decision or plan exhausted."""
+    status = str(inc.get("status") or "warn")
+    if status == "resolved":
+        return 0
+    if status == "asking":
+        return None
+    if status == "resuming":
+        return 15
+    steps = list(plan) if plan is not None else (_json(inc.get("plan"), []) or [])
+    remaining = [
+        s for s in steps
+        if s.get("state") in ("planned", "queued", "running")
+        and (int(s.get("tier") or 3) <= 2 or s.get("state") == "running")
+    ]
+    if not remaining:
+        return None
+    total = 0
+    for step in remaining:
+        base = TOOL_ESTIMATE_SECONDS.get(str(step.get("tool") or ""), _DEFAULT_TOOL_ESTIMATE_SECONDS)
+        total += max(15, base // 2) if step.get("state") == "running" else base
+    return int(total)
+
+
+def live_progress(inc: Mapping[str, Any], plan: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
+    """Structured live remediation progress: phase, current_item, bytes_freed, eta_seconds,
+    status, and receipt_ids."""
+    steps = list(plan) if plan is not None else (_json(inc.get("plan"), []) or [])
+    status = str(inc.get("status") or "warn")
+    active_step = next((s for s in steps if s.get("state") == "running"), None)
+    if active_step is None:
+        active_step = next((s for s in steps if s.get("state") == "queued"), None)
+    if active_step is None:
+        active_step = next((s for s in steps if s.get("state") == "ask"), None)
+    if active_step is None:
+        active_step = next((s for s in steps if s.get("state") == "planned"), None)
+    if status == "resolved":
+        phase = "resolved"
+        active_step = None
+    elif status == "resuming":
+        phase = "resuming"
+        active_step = None
+    elif status == "asking" or any(s.get("state") == "ask" for s in steps):
+        phase = "asking"
+    elif any(s.get("state") in ("running", "queued") for s in steps):
+        phase = "cleaning"
+    elif any(s.get("state") == "planned" for s in steps):
+        phase = "planning"
+    elif inc.get("hold_since") and not inc.get("hold_released_at"):
+        phase = "paused"
+    else:
+        phase = "exhausted"
+    freed_gb = float(inc.get("freed_gb") or 0.0)
+    eta = inc.get("eta_seconds")
+    if eta is None:
+        eta = estimate_eta_seconds(inc, steps)
+    receipt_ids: list[str] = []
+    seen_receipts: set[str] = set()
+    for step in steps:
+        rid = step.get("receipt_id")
+        if rid and str(rid) not in seen_receipts:
+            seen_receipts.add(str(rid))
+            receipt_ids.append(str(rid))
+    done_count = sum(1 for s in steps if s.get("state") in ("done", "skipped"))
+    return {
+        "phase": phase,
+        "current_item": (active_step.get("label") or active_step.get("tool")) if active_step else None,
+        "current_tool": active_step.get("tool") if active_step else None,
+        "bytes_freed": int(round(freed_gb * 1e9)),
+        "freed_gb": round(freed_gb, 3),
+        "eta_seconds": eta,
+        "status": status,
+        "steps_done": done_count,
+        "steps_total": len(steps),
+        "receipt_ids": receipt_ids,
+    }
+
+
 def public(connection: Any, inc: Mapping[str, Any]) -> dict[str, Any]:
     """The Incident shape (API doc §2)."""
     from . import host_jobs
@@ -292,17 +391,23 @@ def public(connection: Any, inc: Mapping[str, Any]) -> dict[str, Any]:
     if seen is not None and seen.tzinfo is None:
         seen = seen.replace(tzinfo=timezone.utc)
     reachable = seen is not None and (_now() - seen) < HELPER_UNREACHABLE_AFTER
+    plan = _json(inc.get("plan"), []) or []
+    eta = inc.get("eta_seconds")
+    if eta is None:
+        eta = estimate_eta_seconds(inc, plan)
     return {"id": inc["id"], "host_id": inc["host_id"],
             "host_label": inc.get("host_label") or inc["host_id"],
+            "headline": headline(inc),
             "status": inc["status"], "severity": inc.get("severity") or "warn",
             "opened_at": _iso(inc.get("opened_at")), "resolved_at": _iso(inc.get("resolved_at")),
             "cause_key": inc.get("cause_key"), "cause_text": inc.get("cause_text") or "",
             "free_pct_start": _f(inc.get("free_pct_start")), "free_pct_now": _f(inc.get("free_pct_now")),
             "target_pct": _f(inc.get("target_pct")) or 25.0,
-            "freed_gb": round(float(inc.get("freed_gb") or 0), 2), "eta_seconds": inc.get("eta_seconds"),
+            "freed_gb": round(float(inc.get("freed_gb") or 0), 2), "eta_seconds": eta,
+            "progress": live_progress({**dict(inc), "eta_seconds": eta}, plan),
             "hold": {"active": is_held, "since": _iso(inc.get("hold_since")),
                      "released_at": _iso(inc.get("hold_released_at")), "paused_runs": paused},
-            "plan": _json(inc.get("plan"), []) or [],
+            "plan": plan,
             "flow": flow_of(inc, paused_runs=paused),
             "acknowledged_by": inc.get("acknowledged_by"),
             "acknowledged_at": _iso(inc.get("acknowledged_at")),
@@ -331,11 +436,12 @@ def on_level(connection: Any, *, host_id: str, level: str, previous: str,
              sample: Mapping[str, Any], forecast: Any, thresholds: Mapping[str, float],
              floor: bool = False) -> dict[str, Any]:
     """The watch's verdict for one host → open / escalate / progress / resolve."""
-    from . import storage_cleanup
+    from . import storage_cleanup, storage_watch
 
     inc = current_for_host(connection, host_id)
     free_now = _free_pct(sample)
     project_id = default_project(connection)
+    reasons = storage_watch.pressure_reasons(sample, getattr(forecast, "days_until_full", None), thresholds)
     out: dict[str, Any] = {"action": "none", "incident_id": (inc or {}).get("id")}
     if inc is None:
         if level == "ok":
@@ -343,6 +449,8 @@ def on_level(connection: Any, *, host_id: str, level: str, previous: str,
         cause_key, cause_text = explain_cause(sample, forecast, thresholds)
         inc_id = make_id("si")
         severity = "critical" if level == "critical" else "warn"
+        host_label = sample.get("host_label") or host_id
+        inc_headline = f"Storage {'low' if severity == 'warn' else 'critical'} on {host_label}"
         connection.execute(text("""
             INSERT INTO storage_incidents (id, host_id, host_label, status, severity, opened_at,
                    cause_key, cause_text, free_pct_start, free_pct_now, target_pct, project_id)
@@ -352,20 +460,21 @@ def on_level(connection: Any, *, host_id: str, level: str, previous: str,
              "t": thresholds.get("target_free_pct", 25.0), "p": project_id})
         _emit(connection, project_id, "storage.pressure", inc_id,
               {"incident_id": inc_id, "host_id": host_id, "level": level, "cause_key": cause_key,
-               "free_pct": free_now, "floor": floor})
+               "free_pct": free_now, "floor": floor, "reasons": reasons, "headline": inc_headline})
         _emit(connection, project_id, "storage.incident.opened", inc_id,
               {"incident_id": inc_id, "host_id": host_id, "severity": severity,
-               "cause_key": cause_key, "cause_text": cause_text})
+               "cause_key": cause_key, "cause_text": cause_text, "reasons": reasons,
+               "headline": inc_headline})
         if severity == "critical":
             _hold(connection, inc_id, host_id, project_id)
         inc = _row(connection, inc_id)
         plan = storage_cleanup.build_plan(connection, inc, sample, max_tier=3 if severity == "critical" else 1)
-        _update(connection, inc_id, plan=plan)
+        _update(connection, inc_id, plan=plan, eta_seconds=estimate_eta_seconds(inc, plan))
         inc = _row(connection, inc_id)
         _update(connection, inc_id, flow=flow_of(inc))
         if severity == "critical":
             _admit_agent(connection, inc)
-        out.update({"action": "opened", "incident_id": inc_id, "severity": severity})
+        out.update({"action": "opened", "incident_id": inc_id, "severity": severity, "headline": inc_headline})
         return out
 
     inc_id = inc["id"]
@@ -381,10 +490,12 @@ def on_level(connection: Any, *, host_id: str, level: str, previous: str,
         _update(connection, inc_id, **changes)
         _hold(connection, inc_id, host_id, project_id)
         inc = _row(connection, inc_id)
-        _update(connection, inc_id, plan=storage_cleanup.build_plan(connection, inc, sample, max_tier=3,
-                                                                    keep=_json(inc.get("plan"), []) or []))
+        plan = storage_cleanup.build_plan(connection, inc, sample, max_tier=3,
+                                          keep=_json(inc.get("plan"), []) or [])
+        _update(connection, inc_id, plan=plan, eta_seconds=estimate_eta_seconds(inc, plan))
         _emit(connection, project_id, "storage.incident.escalated", inc_id,
-              {"incident_id": inc_id, "host_id": host_id, "cause_key": cause_key})
+              {"incident_id": inc_id, "host_id": host_id, "cause_key": cause_key,
+               "reasons": reasons, "headline": headline(inc)})
         inc = _row(connection, inc_id)
         _update(connection, inc_id, flow=flow_of(inc))
         _admit_agent(connection, inc)
@@ -413,7 +524,7 @@ def on_level(connection: Any, *, host_id: str, level: str, previous: str,
         _update(connection, inc_id, **changes)
         out.update({"action": "progress"})
     inc = _row(connection, inc_id)
-    _update(connection, inc_id, flow=flow_of(inc))
+    _update(connection, inc_id, flow=flow_of(inc), eta_seconds=estimate_eta_seconds(inc))
     return out
 
 
@@ -470,7 +581,7 @@ def set_status(connection: Any, incident_id: str, status: str) -> None:
         _emit(connection, inc.get("project_id"), "storage.incident.asking", incident_id,
               {"incident_id": incident_id, "host_id": inc["host_id"]})
     inc = _row(connection, incident_id)
-    _update(connection, incident_id, flow=flow_of(inc))
+    _update(connection, incident_id, flow=flow_of(inc), eta_seconds=estimate_eta_seconds(inc))
 
 
 def add_freed(connection: Any, incident_id: str, gb: float) -> None:
@@ -488,7 +599,7 @@ def add_spend(connection: Any, incident_id: str, usd: float) -> None:
 def refresh_flow(connection: Any, incident_id: str) -> None:
     inc = _row(connection, incident_id)
     if inc is not None:
-        _update(connection, incident_id, flow=flow_of(inc))
+        _update(connection, incident_id, flow=flow_of(inc), eta_seconds=estimate_eta_seconds(inc))
 
 
 def acknowledge(connection: Any, incident_id: str, actor: str) -> Optional[dict[str, Any]]:
@@ -515,7 +626,7 @@ def resolve(connection: Any, incident_id: str, *, reason: str = "") -> Optional[
     from . import storage_cleanup
 
     storage_cleanup.skip_remaining(connection, incident_id, reason="incident resolved")
-    _update(connection, incident_id, status="resolved", resolved_at=_now(),
+    _update(connection, incident_id, status="resolved", resolved_at=_now(), eta_seconds=0,
             hold_released_at=inc.get("hold_released_at") or (_now() if inc.get("hold_since") else None))
     inc = _row(connection, incident_id) or inc
     learned = learn(connection, inc)
@@ -934,6 +1045,7 @@ def org_scoped_summary_incident(connection: Any, inc: Mapping[str, Any],
         "id": inc["id"],
         "host_id": inc["host_id"],
         "host_label": inc.get("host_label") or inc["host_id"],
+        "headline": headline(inc),
         "status": inc["status"],
         "severity": inc.get("severity") or "warn",
         "opened_at": _iso(inc.get("opened_at")),
@@ -945,6 +1057,18 @@ def org_scoped_summary_incident(connection: Any, inc: Mapping[str, Any],
         "target_pct": _f(inc.get("target_pct")) or 25.0,
         "freed_gb": round(float(inc.get("freed_gb") or 0), 2),
         "eta_seconds": inc.get("eta_seconds"),
+        "progress": {
+            "phase": "resolved" if inc.get("status") == "resolved" else str(inc.get("status") or "warn"),
+            "current_item": None,
+            "current_tool": None,
+            "bytes_freed": int(round(float(inc.get("freed_gb") or 0.0) * 1e9)),
+            "freed_gb": round(float(inc.get("freed_gb") or 0.0), 3),
+            "eta_seconds": inc.get("eta_seconds"),
+            "status": str(inc.get("status") or "warn"),
+            "steps_done": 0,
+            "steps_total": 0,
+            "receipt_ids": [],
+        },
         "hold": {
             "active": is_held,
             "since": _iso(inc.get("hold_since")),
@@ -1122,11 +1246,12 @@ def scoped_summary(connection: Any, org_id: Optional[str], *, is_operator: bool,
 
 
 __all__ = ["AGENT_KEY", "FLOW_KEYS", "LEARN_AFTER", "MAX_LABEL_WORDS", "RULE_FOR_CAUSE", "STATUSES",
-           "acknowledge", "add_freed", "add_spend", "build_report", "current", "current_for_host",
-           "default_project", "detail", "explain_cause", "flow_of", "get", "incident_org_id",
+           "TOOL_ESTIMATE_SECONDS", "acknowledge", "add_freed", "add_spend", "build_report",
+           "current", "current_for_host", "default_project", "detail", "estimate_eta_seconds",
+           "explain_cause", "flow_of", "get", "headline", "incident_org_id",
            "incident_visible_to_org", "is_install_operator", "is_separated", "last_resolved",
-           "learn", "level_of", "listing", "on_level", "on_rule_decision", "open_rows",
-           "org_paused_count", "org_scoped_summary_incident", "paused_work", "project_org_id",
-           "propose_rule", "public", "refresh_flow", "report_markdown", "resolve",
-           "scoped_current", "scoped_detail", "scoped_hold_status", "scoped_listing",
+           "learn", "level_of", "listing", "live_progress", "on_level", "on_rule_decision",
+           "open_rows", "org_paused_count", "org_scoped_summary_incident", "paused_work",
+           "project_org_id", "propose_rule", "public", "refresh_flow", "report_markdown",
+           "resolve", "scoped_current", "scoped_detail", "scoped_hold_status", "scoped_listing",
            "scoped_summary", "set_status", "short", "times_seen"]

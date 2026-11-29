@@ -150,6 +150,9 @@
 .icc-faint, .sc-faint, .sdd-faint { font-size: var(--fs-meta); color: var(--muted); line-height: 1.45; }
 .icc-link, .sc-link { color: var(--accent-text); font-size: var(--fs-meta); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; display: inline-flex; align-items: center; gap: 4px; }
 .icc-chips, .sdd-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.icc-receipt-ids { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.icc-receipt-code { font-family: var(--mono); font-size: var(--fs-tag); color: var(--ink-soft); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: 1px 6px; }
+.icc-report { border-color: var(--green); background: var(--green-soft); }
 .icc-review { border-top: 1px solid var(--border); padding-top: 12px; }
 .icc-details > summary { cursor: pointer; font-size: var(--fs-meta); color: var(--muted); font-weight: 600; }
 .icc-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 10px 0 0; font-size: var(--fs-meta); }

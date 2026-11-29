@@ -25,6 +25,7 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "floor_free_pct": 10.0, "floor_free_gb": 5.0,
     "warn_days": 7.0, "critical_days": 3.0,
     "pg_temp_critical_gb": 5.0, "docker_unreclaimed_gb": 40.0,
+    "backups_cap_gb": 20.0,
     # Exit bands (hysteresis): warn clears at warn_exit_free_pct AND warn_exit_days.
     "warn_exit_free_pct": 24.0, "warn_exit_days": 10.0, "pg_temp_exit_gb": 1.0,
 }

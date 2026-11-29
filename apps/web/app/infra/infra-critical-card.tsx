@@ -45,6 +45,11 @@ export function InfraCriticalCardView({ incident, projectId, actor, orgId, sampl
   const eta = etaWords(incident.etaSeconds);
   const resolved = incident.status === "resolved";
   const asking = !resolved && incident.askDecisionId;
+  const activeStep = incident.plan.find((s) => s.state === "active");
+  const currentItem = !resolved ? (incident.progress?.currentItem ?? activeStep?.label ?? null) : null;
+  const receiptIds = incident.progress?.receiptIds?.length
+    ? incident.progress.receiptIds
+    : incident.plan.map((s) => s.receiptId).filter((r): r is string => Boolean(r));
   return (
     <section className="icc cc-card" aria-labelledby="icc-h" data-testid="infra-critical-card" data-status={incident.status}>
       <header className="icc-head">
@@ -54,6 +59,7 @@ export function InfraCriticalCardView({ incident, projectId, actor, orgId, sampl
             <h2 id="icc-h">Infra Agent · {resolved ? "storage incident resolved" : "critical work in progress"}</h2>
             <span className="ia-chip" data-tone={resolved ? "green" : incident.severity === "warn" ? "amber" : "red"} data-testid="icc-sev">
               <Warning size={11} weight="bold" aria-hidden />{resolved ? "Resolved" : incident.severity === "warn" ? "Early" : "Critical"}</span>
+            {currentItem ? <span className="ia-chip icc-current" data-tone="blue" data-testid="icc-current-item">{incident.status === "asking" ? `Waiting on: ${currentItem}` : `Cleaning: ${currentItem}`}</span> : null}
             {!incident.helper.reachable ? <span className="ia-chip" data-tone="amber" data-testid="icc-helper" title="The host helper has not reported for 10 minutes; nothing is deleted until it is back"><WifiSlash size={11} aria-hidden />helper unavailable</span> : null}
             {sample ? <span className="ia-sample">Sample data</span> : null}
           </span>
@@ -107,6 +113,12 @@ export function InfraCriticalCardView({ incident, projectId, actor, orgId, sampl
           <div className="icc-box">
             <span className="icc-label">Receipts</span>
             <span className="icc-faint">Every action is a receipted tool call. <b>{incident.receipts} so far</b></span>
+            {receiptIds.length ? (
+              <span className="icc-receipt-ids" data-testid="icc-receipt-ids">
+                {receiptIds.slice(0, 4).map((rid) => <code key={rid} className="icc-receipt-code">{rid}</code>)}
+                {receiptIds.length > 4 ? <span className="icc-faint">+{receiptIds.length - 4} more</span> : null}
+              </span>
+            ) : null}
             <span className="icc-chips">
               <span className="ia-chip" data-tone="green"><Eye size={11} aria-hidden />dry-run shown first</span>
               <span className="ia-chip" data-tone="green"><ShieldCheck size={11} aria-hidden />labelled items only</span>
@@ -115,6 +127,21 @@ export function InfraCriticalCardView({ incident, projectId, actor, orgId, sampl
           </div>
         </div>
       </div>
+
+      {resolved && incident.report ? (
+        <div className="icc-box icc-report" data-testid="icc-completion-report">
+          <span className="icc-label">Completion report</span>
+          <div className="icc-cause" data-testid="icc-report-summary">{incident.report.summary}</div>
+          <span className="icc-chips">
+            <span className="ia-chip" data-tone="green">{gb(incident.report.freedGb)} freed</span>
+            <span className="ia-chip" data-tone="green">{incident.report.pausedRuns} run{incident.report.pausedRuns === 1 ? "" : "s"} resumed</span>
+            <span className="ia-chip" data-tone="green">{incident.report.lostOrRepeated} lost or repeated</span>
+            {incident.report.learned.ruleAdded ? <span className="ia-chip" data-tone="violet">Rule active: {incident.report.learned.ruleAdded.label}</span> : null}
+            {incident.report.learned.ruleProposed ? <span className="ia-chip" data-tone="violet">Rule proposed: {incident.report.learned.ruleProposed.kind.replace(/_/g, " ")}</span> : null}
+          </span>
+          <StripLink patch={reportPatch(incident.id, incident.hostId)} orgId={orgId} className="icc-link" testId="icc-report-full">Full incident report →</StripLink>
+        </div>
+      ) : null}
 
       {asking && reviewing && incident.askDecisionId ? (
         <div className="icc-review" data-testid="icc-review-card">
