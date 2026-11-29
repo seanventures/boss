@@ -17804,7 +17804,7 @@ CREATE OR REPLACE FUNCTION boss_append_only_ledger() RETURNS trigger LANGUAGE pl
 BEGIN
   IF TG_OP = 'DELETE' THEN
     IF COALESCE(current_setting('boss.ledger_purge', true), '') = 'on'
-       AND current_user = (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = TG_RELID) THEN
+       AND current_user = (SELECT pg_get_userbyid(c.relowner) FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
       RETURN OLD;
     END IF;
     RAISE EXCEPTION '% is append-only: rows are never deleted', TG_TABLE_NAME;
@@ -17823,7 +17823,7 @@ LANGUAGE plpgsql AS $final$
 BEGIN
   IF TG_OP = 'DELETE'
      AND COALESCE(current_setting('boss.ledger_purge', true), '') = 'on'
-     AND current_user = (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = TG_RELID) THEN
+     AND current_user = (SELECT pg_get_userbyid(c.relowner) FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
     RETURN OLD;
   END IF;
   RAISE EXCEPTION '% is append-only: write a new row instead of changing or deleting one',
@@ -17833,7 +17833,7 @@ END $final$;
 CREATE OR REPLACE FUNCTION llm_calls_fill_once() RETURNS trigger LANGUAGE plpgsql AS $fill$
 BEGIN
   IF COALESCE(current_setting('boss.ledger_purge', true), '') = 'on'
-     AND current_user = (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = TG_RELID) THEN
+     AND current_user = (SELECT pg_get_userbyid(c.relowner) FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
     RETURN NEW;
   END IF;
   IF (to_jsonb(NEW) - 'act_id' - 'run_id' - 'seq' - 'lineage_id' - 'role' - 'policy'
@@ -17859,20 +17859,26 @@ END $fill$;
 
 -- Allow non-owner app roles (boss_app) to maintain future monthly partitions via SECURITY DEFINER.
 CREATE OR REPLACE FUNCTION run_events_ensure_partitions(months_ahead INT) RETURNS INT
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $parts$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $parts$
 DECLARE
   first_day DATE;
   part TEXT;
   made INT := 0;
   capped INT := LEAST(GREATEST(COALESCE(months_ahead, 0), 0), 12);
+  ns TEXT := (SELECT n.nspname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n
+                ON n.oid = c.relnamespace WHERE c.oid = to_regclass('run_events'));
 BEGIN
+  IF ns IS NULL THEN
+    RETURN 0;
+  END IF;
   FOR i IN 0..capped LOOP
     first_day := (date_trunc('month', now()) + make_interval(months => i))::date;
     part := 'run_events_' || to_char(first_day, 'YYYY_MM');
-    IF to_regclass(part) IS NULL THEN
+    -- Beside run_events, schema-qualified: the pinned search_path starts with pg_catalog.
+    IF to_regclass(format('%I.%I', ns, part)) IS NULL THEN
       BEGIN
-        EXECUTE format('CREATE TABLE %I PARTITION OF run_events FOR VALUES FROM (%L) TO (%L)',
-                       part, first_day, (first_day + interval '1 month')::date);
+        EXECUTE format('CREATE TABLE %I.%I PARTITION OF %I.run_events FOR VALUES FROM (%L) TO (%L)',
+                       ns, part, ns, first_day, (first_day + interval '1 month')::date);
         made := made + 1;
       EXCEPTION WHEN others THEN
         RAISE NOTICE 'run_events partition % not made: %', part, SQLERRM;
@@ -17884,7 +17890,7 @@ END $parts$;
 
 -- 1. Project deletion ledger purge (projects_delete.purge): scoped to a single existing project_id.
 CREATE OR REPLACE FUNCTION boss_purge_project_ledger(p_project_id TEXT) RETURNS JSONB
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $purge$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $purge$
 DECLARE
   v_decisions BIGINT := 0;
   v_events BIGINT := 0;
@@ -17930,7 +17936,7 @@ CREATE OR REPLACE FUNCTION boss_prune_ledger_default_partition(
   p_cutoff TIMESTAMPTZ,
   p_limit INT DEFAULT 5000
 ) RETURNS BIGINT
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $prune$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $prune$
 DECLARE
   v_deleted BIGINT := 0;
 BEGIN
@@ -17972,7 +17978,7 @@ CREATE OR REPLACE FUNCTION boss_drop_expired_run_events_partition(
   p_name TEXT,
   p_cutoff_date DATE
 ) RETURNS BOOLEAN
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $drop_part$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $drop_part$
 DECLARE
   v_year INT;
   v_month INT;
@@ -17995,14 +18001,15 @@ BEGIN
   END IF;
   IF NOT EXISTS (
     SELECT 1
-      FROM pg_inherits i
-      JOIN pg_class c ON c.oid = i.inhrelid
+      FROM pg_catalog.pg_inherits i
+      JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
      WHERE i.inhparent = 'run_events'::regclass
        AND c.relname = p_name
   ) THEN
     RETURN false;
   END IF;
-  EXECUTE format('DROP TABLE IF EXISTS %I', p_name);
+  EXECUTE format('DROP TABLE IF EXISTS %I.%I', (SELECT n.nspname FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('run_events')), p_name);
   RETURN true;
 END $drop_part$;
 
@@ -18015,7 +18022,7 @@ CREATE OR REPLACE FUNCTION boss_retime_incident_demo_ledger(
   p_messages JSONB,
   p_decisions JSONB
 ) RETURNS INTEGER
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $retime$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $retime$
 DECLARE
   v_existing_count INT;
   v_row JSONB;
@@ -18101,11 +18108,11 @@ DECLARE
   v_schema TEXT := current_schema();
 BEGIN
   IF v_schema IS NOT NULL AND v_schema <> 'public' THEN
-    EXECUTE format('ALTER FUNCTION %I.run_events_ensure_partitions(INT) SET search_path = pg_catalog, %I', v_schema, v_schema);
-    EXECUTE format('ALTER FUNCTION %I.boss_purge_project_ledger(TEXT) SET search_path = pg_catalog, %I', v_schema, v_schema);
-    EXECUTE format('ALTER FUNCTION %I.boss_prune_ledger_default_partition(TEXT, TIMESTAMPTZ, INT) SET search_path = pg_catalog, %I', v_schema, v_schema);
-    EXECUTE format('ALTER FUNCTION %I.boss_drop_expired_run_events_partition(TEXT, DATE) SET search_path = pg_catalog, %I', v_schema, v_schema);
-    EXECUTE format('ALTER FUNCTION %I.boss_retime_incident_demo_ledger(TEXT, TEXT, JSONB, JSONB) SET search_path = pg_catalog, %I', v_schema, v_schema);
+    EXECUTE format('ALTER FUNCTION %I.run_events_ensure_partitions(INT) SET search_path = pg_catalog, %I, pg_temp', v_schema, v_schema);
+    EXECUTE format('ALTER FUNCTION %I.boss_purge_project_ledger(TEXT) SET search_path = pg_catalog, %I, pg_temp', v_schema, v_schema);
+    EXECUTE format('ALTER FUNCTION %I.boss_prune_ledger_default_partition(TEXT, TIMESTAMPTZ, INT) SET search_path = pg_catalog, %I, pg_temp', v_schema, v_schema);
+    EXECUTE format('ALTER FUNCTION %I.boss_drop_expired_run_events_partition(TEXT, DATE) SET search_path = pg_catalog, %I, pg_temp', v_schema, v_schema);
+    EXECUTE format('ALTER FUNCTION %I.boss_retime_incident_demo_ledger(TEXT, TEXT, JSONB, JSONB) SET search_path = pg_catalog, %I, pg_temp', v_schema, v_schema);
   END IF;
   BEGIN
     REVOKE ALL ON FUNCTION boss_purge_project_ledger(TEXT) FROM PUBLIC;
@@ -18531,6 +18538,17 @@ CREATE TABLE IF NOT EXISTS run_hook_signed_deliveries (
 );
 CREATE INDEX IF NOT EXISTS idx_run_hook_signed_deliveries_age
   ON run_hook_signed_deliveries(received_at);
+
+-- The owner's maintenance after each start (db_roles.maintain, BOSSAPP-1535): which table-rewriting
+-- step it began and whether it finished. A step its time budget cut short (an index build left
+-- INVALID) is not begun again at every start: it is skipped and raised as a system finding.
+CREATE TABLE IF NOT EXISTS owner_maintenance_attempts (
+  item TEXT PRIMARY KEY,
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at TIMESTAMPTZ,
+  attempts INT NOT NULL DEFAULT 1
+);
+
 -- =================================================================================================
 -- THE APP ROLE'S NARROW DOORS (BOSSAPP-1535, threat model R26). The api and worker connect as
 -- `boss_app` (engine/boss_engine/db_roles.py): DML only, no CREATE anywhere, owner of none of
@@ -18741,22 +18759,21 @@ DO $$ DECLARE f TEXT; BEGIN
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
   END LOOP;
 END $$;
--- A test run's private schema (search_path = <schema>): the doors act on its tables, still with
--- pg_catalog first and pg_temp last. On an install current_schema() is public and nothing changes.
-DO $$ DECLARE f TEXT; s TEXT := current_schema(); BEGIN
+-- A test run's private schema (search_path = <schema>): every SECURITY DEFINER function of that
+-- schema acts on its tables, still with pg_catalog first and pg_temp last (ag_catalog kept where
+-- the function names it). On an install current_schema() is public and nothing changes here: the
+-- definitions above are what runs (test_every_security_definer_function_pins_its_search_path).
+DO $$ DECLARE r RECORD; s TEXT := current_schema(); BEGIN
   IF s IS NULL OR s = 'public' THEN
     RETURN;
   END IF;
-  FOREACH f IN ARRAY ARRAY['boss_log_table(text)', 'boss_caller_owns(regclass)', 'boss_schema_of(regclass)',
-      'boss_month_partition(text,date)', 'boss_day_partition(text,date)',
-      'boss_default_partition(text)', 'boss_drop_expired_partition(text,text,integer)',
-      'boss_analyze(text)', 'boss_kg_graph_give(text,text)', 'run_events_ensure_partitions(integer)'] LOOP
-    EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, %I, pg_temp', f, s);
-  END LOOP;
-  FOREACH f IN ARRAY ARRAY['boss_kg_create_graph(text)', 'boss_kg_drop_graph(text)'] LOOP
-    EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, ag_catalog, %I, pg_temp', f, s);
+  FOR r IN SELECT p.oid::regprocedure AS f, array_to_string(p.proconfig, ',') AS cfg
+             FROM pg_catalog.pg_proc p WHERE p.prosecdef AND p.pronamespace = to_regnamespace(s) LOOP
+    EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, %s%I, pg_temp', r.f,
+                   CASE WHEN r.cfg LIKE '%ag_catalog%' THEN 'ag_catalog, ' ELSE '' END, s);
   END LOOP;
 END $$;
+
 -- A BUILD'S FILES, SEALED (BOSSAPP-1522 part 2, services/build_files.py). With run data
 -- encryption on, finalize_ctx's saved_workspace / pending_diff / inherited_design live here:
 -- AES-256-GCM under the run's data key (run_data_keys), zlib first; the meta is the capped

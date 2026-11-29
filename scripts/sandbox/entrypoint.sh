@@ -89,7 +89,13 @@ migrate_as_owner() {
   (as_owner migrate) || { echo "boss: the database migration failed (above); not starting" >&2; exit 1; }
   # The table-rewriting maintenance, once, AFTER the start, within its budget, in the background
   # (db_roles.maintain: BOSS_OWNER_MAINTENANCE_DELAY_SECONDS, BOSS_OWNER_MAINTENANCE_BUDGET_SECONDS).
-  (as_owner maintain) </dev/null &
+  # Only as its own uid: started without root it would run, holding the owner's URL, under the
+  # service's own uid for as long as the service lives, so it is skipped (a root start runs it).
+  if [ "$(id -u)" = "0" ]; then
+    (as_owner maintain) </dev/null &
+  else
+    echo "boss: not started as root: the owner's start-up maintenance is skipped" >&2
+  fi
 }
 without_owner_env() {
   set -- env

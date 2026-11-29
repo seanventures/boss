@@ -63,7 +63,8 @@ def world():
         report = db_roles.provision(owner, app_password=password, app_role=role,
                                     selftest_password=selftest_password, selftest_role=selftest_role,
                                     selftest_database=selftest_db)
-        app = create_engine(make_url(scratch_url).set(username=role, password=password), future=True)
+        app = create_engine(make_url(scratch_url).set(username=role, password=password), future=True,
+                            pool_pre_ping=True)
         selftest = create_engine(make_url(scratch_url).set(username=selftest_role, password=selftest_password,
                                                            database=selftest_db), future=True)
         yield {"owner": owner, "app": app, "selftest": selftest, "role": role, "report": report,
@@ -355,20 +356,54 @@ def test_a_graph_an_older_install_made_as_the_owner_is_handed_to_the_app_role(wo
 
 # ── the doors cannot be fooled (review of BOSSAPP-1535) ─────────────────────────────────────
 
+def _definer_statements() -> list[tuple[str, str]]:
+    """Every SQL statement in schema.sql and in BOSS's Python sources that makes a function
+    SECURITY DEFINER (CREATE [OR REPLACE] FUNCTION … or ALTER FUNCTION …), with the function's
+    body and every comment removed, so only its header and attributes are left to read."""
+    from boss_engine.db import split_statements
+
+    sources = [("db/schema.sql", (ROOT / "db/schema.sql").read_text())]
+    for base in ("engine/boss_engine", "apps"):
+        for path in (ROOT / base).rglob("*.py"):
+            rel = path.relative_to(ROOT).as_posix()
+            if "/tests/" in rel or "node_modules" in rel:
+                continue
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except (SyntaxError, UnicodeDecodeError):
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                        and re.search(r"SECURITY\s+DEFINER", node.value, re.I) \
+                        and re.search(r"\b(?:CREATE|ALTER)\b.*\bFUNCTION\b", node.value, re.I | re.S):
+                    sources.append((rel, node.value))
+    out = []
+    for where, sql_text in sources:
+        for statement in split_statements(sql_text):
+            bare = re.sub(r"\$(\w*)\$.*?\$\1\$", " ", statement, flags=re.S)
+            bare = re.sub(r"--[^\n]*|/\*.*?\*/", " ", bare, flags=re.S)
+            if re.search(r"\bSECURITY\s+DEFINER\b", bare, re.I) and re.match(
+                    r"\s*(?:CREATE\s+(?:OR\s+REPLACE\s+)?|ALTER\s+)FUNCTION\b", bare, re.I):
+                out.append((where, " ".join(bare.split())))
+    return out
+
+
 def test_every_security_definer_function_pins_its_search_path(world):
     """A SECURITY DEFINER function runs as its owner. Without a pinned search_path that lists
     pg_temp LAST, the caller's temporary objects are searched FIRST, and a temporary pg_inherits
-    or pg_class answers for the catalog. Every one in schema.sql, and every one in the database."""
-    sql_text = (ROOT / "db/schema.sql").read_text()
+    or pg_class answers for the catalog (it made the owner drop identity_security_events). Every
+    such statement in schema.sql and in the Python sources, whoever adds it later, and every such
+    function in a migrated database."""
+    statements = _definer_statements()
+    assert len(statements) >= 15, "the scan found too few SECURITY DEFINER functions"
     loose = []
-    for m in re.finditer(r"CREATE OR REPLACE FUNCTION\s+(\w+)\s*\((.*?)\$(\w*)\$", sql_text, re.S):
-        head = m.group(2)
-        if "SECURITY DEFINER" not in head.upper():
-            continue
-        path = re.search(r"SET\s+search_path\s*=\s*([^\n]*?)\s+AS\s*$", head, re.S | re.I)
-        if not path or [p.strip() for p in path.group(1).split(",")][-1] != "pg_temp":
-            loose.append(m.group(1))
-    assert not loose, f"SECURITY DEFINER without search_path = …, pg_temp: {loose}"
+    for where, head in statements:
+        path = re.search(r"\bSET\s+search_path\s*(?:=|TO)\s*(.+?)(?=\s+(?:AS|LANGUAGE|SECURITY|"
+                         r"STABLE|IMMUTABLE|VOLATILE|STRICT|RETURNS|COST|SET)\b|\s*$)", head, re.I)
+        entries = [e.strip().strip('"') for e in path.group(1).split(",")] if path else []
+        if not entries or entries[-1] != "pg_temp" or "FROM CURRENT" in head.upper():
+            loose.append(f"{where}: {head[:160]}")
+    assert not loose, "SECURITY DEFINER without search_path = …, pg_temp (pg_temp LAST):\n" + "\n".join(loose)
     with world["owner"].connect() as c:
         rows = c.execute(text(
             "SELECT p.oid::regprocedure::text, p.proconfig FROM pg_proc p WHERE p.prosecdef "
@@ -435,7 +470,51 @@ def test_the_migration_runs_no_table_rewriting_maintenance(world, monkeypatch):
     assert report["app_role"] == world["role"]
     monkeypatch.undo()
     done = db_roles.maintain(url, delay=0, budget=300)
-    assert set(done) == {"events_partitioned", "indexes", "compacted"}
+    assert {"events_partitioned", "indexes", "compacted"} <= set(done), done
+
+
+def test_the_maintenance_holds_the_telemetry_lock(world):
+    from boss_engine.services import telemetry_retention as tr
+
+    with tr.leader_lock(world["owner"]) as held:
+        assert held
+        assert db_roles._owner_maintenance(world["owner"]) == {"skipped": "a telemetry sweep holds the lock"}
+
+
+def test_an_index_build_the_budget_keeps_cutting_short_is_skipped_and_raised(world):
+    """The budget alarm ends a CONCURRENTLY build and leaves the index INVALID: the next start
+    would begin it again, and lose it again, for ever. After INDEX_ATTEMPTS_BEFORE_GIVING_UP cut
+    short attempts it is skipped and a system finding says what to do."""
+    from boss_engine.services import telemetry_retention as tr
+
+    name, _table, _column = tr.TS_INDEXES[0]
+    with world["owner"].begin() as c:
+        c.execute(text(f'DROP INDEX IF EXISTS "{name}"'))
+        c.execute(text("INSERT INTO owner_maintenance_attempts (item, attempts) VALUES (:i, :k) ON CONFLICT "
+                       "(item) DO UPDATE SET finished_at = NULL, attempts = :k"),
+                  {"i": name, "k": db_roles.INDEX_ATTEMPTS_BEFORE_GIVING_UP})
+    done = db_roles._owner_maintenance(world["owner"])
+    assert name in done["index_builds_skipped"] and name not in (done["indexes"] or [])
+    with world["owner"].connect() as c:
+        assert c.execute(text("SELECT count(*) FROM system_findings WHERE kind = "
+                              "'owner_index_build_cut_short' AND status = 'open'")).scalar() == 1
+        assert c.execute(text("SELECT to_regclass(:n)"), {"n": name}).scalar() is None
+    # A build that finishes clears its record; the next pass tries again.
+    with world["owner"].begin() as c:
+        c.execute(text("DELETE FROM owner_maintenance_attempts WHERE item = :i"), {"i": name})
+    again = db_roles._owner_maintenance(world["owner"])
+    assert name not in again["index_builds_skipped"]
+    with world["owner"].connect() as c:
+        assert c.execute(text("SELECT finished_at IS NOT NULL FROM owner_maintenance_attempts "
+                              "WHERE item = :i"), {"i": name}).scalar()
+
+
+def test_a_multi_statement_string_mixing_a_lazy_create_is_refused(world):
+    with world["app"].begin() as c:
+        with pytest.raises(db_roles.SchemaNotMigrated):
+            c.exec_driver_sql("CREATE TABLE IF NOT EXISTS orgs (id TEXT PRIMARY KEY); "
+                              "UPDATE orgs SET name = name WHERE false")
+        assert c.execute(text("SELECT 1")).scalar() == 1
 
 
 def test_the_posture_names_the_database_role(world):

@@ -87,16 +87,11 @@ def test_the_entrypoint_migrates_first_and_starts_the_service_without_the_owner(
            "DATABASE_URL": "postgresql://boss_app-placeholder"}
     done = subprocess.run(["sh", str(ENTRYPOINT), "env"], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
-    import time
-
-    for _ in range(50):     # the maintenance starts in the background, after the service
-        calls = log.read_text().splitlines()
-        if any("'maintain'" in c for c in calls):
-            break
-        time.sleep(0.1)
+    calls = log.read_text().splitlines()
     assert any("'migrate'" in c and c.endswith("owner=set") for c in calls), calls
-    assert any("'maintain'" in c and c.endswith("owner=set") for c in calls), calls
-    assert [c for c in calls if "db_roles" in c][0].count("'migrate'") == 1   # migrate first
+    # Not root: the owner's long-running maintenance never runs under the service's own uid.
+    assert not any("'maintain'" in c for c in calls), calls
+    assert "maintenance is skipped" in done.stderr
     service_env = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
     assert "DATABASE_URL" in service_env
     for name in ("BOSS_DB_OWNER_URL", "BOSS_APP_DB_PASSWORD", "BOSS_SELFTEST_DB_PASSWORD"):
@@ -125,6 +120,8 @@ def test_without_an_owner_url_nothing_migrates(tmp_path):
 
 def test_the_root_path_migrates_as_its_own_uid_from_the_root_owned_copy():
     text = ENTRYPOINT.read_text()
+    maintain = text.split("(as_owner migrate)", 1)[1].split("\n}", 1)[0]
+    assert 'if [ "$(id -u)" = "0" ]; then\n    (as_owner maintain) </dev/null &' in maintain
     assert 'MIGRATE_UID="${BOSS_MIGRATE_UID:-60990}"' in text
     assert "setpriv --reuid=\"$MIGRATE_UID\"" in text and "python3 -I -B" in text
     assert "MIGRATE_CODE=/opt/boss-owner" in text
