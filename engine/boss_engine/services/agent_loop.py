@@ -535,7 +535,7 @@ def _invoke_mcp_skill(
         if step_attempt is not None:
             # ONE RECEIPT PER ATTEMPT of a workflow step: a failed attempt's receipt must not
             # refuse the retry, and the tool deduplicates the WORK on the stable key it is sent.
-            occasion = f"step:{step_attempt.idempotency_key}:a{step_attempt.attempt}"
+            occasion = f"step:{step_attempt.work_id}:a{step_attempt.attempt}"
         return call_tool_with_receipt(
             connection,
             settings,

@@ -7,8 +7,9 @@ invented a key, and a "declined card" was retried like a network blip.
 
 THE CONTRACT (ONE_RUN_ENGINE.md §3.2, §3.9; services/step_attempt.py):
 * every attempt is told run_id, step_id, iteration, attempt, max_attempts and
-  idempotency_key = f"{run_id}:{step_id}:{iteration}" — the SAME on every attempt — as MCP
-  `_meta`, as X-BOSS-Step-Id / X-BOSS-Attempt / Idempotency-Key headers, and as BOSS_* env vars;
+  an idempotency key — an opaque HMAC of run_id:step_id:iteration, the SAME on every attempt —
+  as MCP `_meta`, as an Idempotency-Key header, and as BOSS_* env vars; BOSS's run and step ids
+  reach an MCP server only where its headers policy forwards run metadata (`forward: [run_id]`);
 * `retryable(after=N)` is not claimed again before N; `fatal(reason)` spends no retries;
 * nothing secret is ever in what the step is told.
 """
@@ -31,8 +32,10 @@ from .test_an_mcp_step_runs_only_as_an_agent_holding_its_server import (  # noqa
     TOOL, _Ctx, _mcp_step, _server, eng, project)
 from .test_workflow_capability_runner import RecordingRegistry, RecordingTool
 
-META_KEYS = {"boss/run_id", "boss/step_id", "boss/iteration", "boss/attempt",
-             "boss/max_attempts", "boss/idempotency_key"}
+from boss_engine.services import mcp_headers_policy as hp
+
+ALWAYS_META = {"boss/attempt", "boss/max_attempts", "boss/idempotency_key"}
+ID_META = {"boss/run_id", "boss/step_id", "boss/iteration"}
 
 
 def MCPToolError(said: str):
@@ -63,8 +66,11 @@ def tool(monkeypatch):
     return seen, answers
 
 
-def _run(c, project, *, max_attempts=3, on_error=False, text_in="pay 10 EUR"):
+def _run(c, project, *, max_attempts=3, on_error=False, text_in="pay 10 EUR", policy=None):
     sid = _server(c, project)
+    if policy is not None:
+        c.execute(text("UPDATE mcp_servers SET headers_policy = CAST(:h AS JSONB) WHERE id=:i"),
+                  {"h": json.dumps(hp.validate(policy)), "i": sid})
     agents.grant_mcp(c, project, actor="op", role_key="publisher", mcp_server_id=sid)
     _mcp_step(c, project, sid, key="charge_card")
     steps = [{"id": "charge", "kind": "capability", "next": [], "approval": {"mode": "auto"},
@@ -103,7 +109,7 @@ def test_a_step_failing_twice_is_told_the_same_key_on_all_three_attempts(eng, pr
     answers.extend([MCPToolError("the gateway timed out"), MCPToolError("still down"),
                     {"charged": True}])
     with eng.begin() as c:
-        run = _run(c, project)
+        run = _run(c, project, policy={"forward": ["run_id"]})
         for _ in range(6):
             runner.tick(c, _Ctx(eng), project_id=project)
             if _step(c, run["id"])["status"] == "succeeded":
@@ -112,13 +118,15 @@ def test_a_step_failing_twice_is_told_the_same_key_on_all_three_attempts(eng, pr
         row = _step(c, run["id"])
     assert row["status"] == "succeeded", dict(row)
     assert len(seen) == 3, seen
-    want = f"{run['id']}:charge:0"
+    want = sa.StepAttempt(run["id"], "charge", 0).idempotency_key
+    assert want.startswith("bsk_") and run["id"] not in want
     assert [call["meta"]["boss/idempotency_key"] for call in seen] == [want] * 3
     assert [call["meta"]["boss/attempt"] for call in seen] == [1, 2, 3]
     assert {call["meta"]["boss/max_attempts"] for call in seen} == {3}
     assert {call["meta"]["boss/run_id"] for call in seen} == {run["id"]}
     assert {call["meta"]["boss/step_id"] for call in seen} == {"charge"}
-    # The same facts as headers, for a tool that reads HTTP rather than `_meta`.
+    # The same facts as headers, for a tool that reads HTTP rather than `_meta` — the ids
+    # because this server's policy forwards run metadata.
     assert [call["call_headers"]["Idempotency-Key"] for call in seen] == [want] * 3
     assert [call["call_headers"]["X-BOSS-Attempt"] for call in seen] == ["1", "2", "3"]
     assert {call["call_headers"]["X-BOSS-Step-Id"] for call in seen} == {"charge"}
@@ -206,21 +214,46 @@ def test_a_returned_retryable_result_is_a_failed_attempt_too(eng, project, tool)
     assert len(seen) == 1
 
 
+def test_a_server_that_forwards_nothing_gets_only_the_opaque_key(eng, project, tool):
+    """`allow: []` and no `forward`: no BOSS id in a header or in `_meta` — only the
+    Idempotency-Key, which names nothing, and the attempt counters."""
+    seen, answers = tool
+    with eng.begin() as c:
+        run = _run(c, project, policy={"allow": []})
+        runner.tick(c, _Ctx(eng), project_id=project)
+    call = seen[0]
+    assert set(call["meta"]) == ALWAYS_META, call["meta"]
+    assert set(call["call_headers"]) == {"Idempotency-Key"}, call["call_headers"]
+    told = json.dumps({"meta": call["meta"], "headers": call["call_headers"]})
+    assert run["id"] not in told and "charge" not in told
+    assert call["call_headers"]["Idempotency-Key"] == call["meta"]["boss/idempotency_key"]
+
+
+def test_a_server_with_no_policy_gets_no_ids_either(eng, project, tool):
+    seen, _ = tool
+    with eng.begin() as c:
+        run = _run(c, project)
+        runner.tick(c, _Ctx(eng), project_id=project)
+    assert set(seen[0]["meta"]) == ALWAYS_META
+    assert run["id"] not in json.dumps(seen[0])
+
+
 def test_secrets_are_never_in_what_the_step_is_told(eng, project, tool):
     seen, answers = tool
     secret = f"sk-live-{uuid.uuid4().hex}"
     run_secret_redaction.register(secret, run_id=f"other-{uuid.uuid4().hex[:6]}")
     answers.append(MCPToolError(f"retryable(after=10): bad token {secret}"))
     with eng.begin() as c:
-        run = _run(c, project, text_in=f"card {secret}")
+        run = _run(c, project, text_in=f"card {secret}", policy={"forward": ["run_id"]})
         runner.tick(c, _Ctx(eng), project_id=project)
         row = _step(c, run["id"])
     call = seen[0]
-    assert set(call["meta"]) == META_KEYS
+    assert set(call["meta"]) == ALWAYS_META | ID_META
     told = json.dumps({"meta": call["meta"], "headers": call["call_headers"]})
     assert secret not in told
     # Ids and counters only: nothing an input or a credential could reach.
-    assert all(isinstance(v, int) or (isinstance(v, str) and run["id"] in v or v == "charge")
+    assert all(isinstance(v, int) or v in (run["id"], "charge")
+               or (isinstance(v, str) and v.startswith("bsk_"))
                for v in call["meta"].values()), call["meta"]
     assert {"Idempotency-Key", "X-BOSS-Step-Id", "X-BOSS-Attempt"} <= set(call["call_headers"])
     # The tool's reason is scrubbed before it is kept.
@@ -235,12 +268,18 @@ def test_the_key_names_the_work_not_the_attempt():
     first = sa.StepAttempt("wfr_1", "charge", iteration=0, attempt=1, max_attempts=3)
     third = sa.StepAttempt("wfr_1", "charge", iteration=0, attempt=3, max_attempts=3)
     item = sa.StepAttempt("wfr_1", "charge", iteration=1, attempt=1, max_attempts=3)
-    assert first.idempotency_key == third.idempotency_key == "wfr_1:charge:0"
-    assert item.idempotency_key != first.idempotency_key
+    key = first.idempotency_key
+    assert key == third.idempotency_key and first.work_id == "wfr_1:charge:0"
+    assert item.idempotency_key != key
+    # Opaque: no run or step id in it, the same in every process (keyed by the install).
+    assert key.startswith("bsk_") and "wfr_1" not in key and "charge" not in key
+    assert key == sa.opaque_key("wfr_1:charge:0")
     assert third.env() == {"BOSS_RUN_ID": "wfr_1", "BOSS_STEP_ID": "charge",
                            "BOSS_ITERATION": "0", "BOSS_ATTEMPT": "3",
-                           "BOSS_MAX_ATTEMPTS": "3", "BOSS_IDEMPOTENCY_KEY": "wfr_1:charge:0"}
-    assert third.headers()["Idempotency-Key"] == "wfr_1:charge:0"
+                           "BOSS_MAX_ATTEMPTS": "3", "BOSS_IDEMPOTENCY_KEY": key}
+    assert third.headers() == {"Idempotency-Key": key}
+    assert set(third.headers(forward_ids=True)) == {"Idempotency-Key", "X-BOSS-Run-Id",
+                                                    "X-BOSS-Step-Id", "X-BOSS-Attempt"}
     assert sa.from_context("", {"id": "s"}, {}) is None
     assert sa.from_context("wfr_1", {"id": "s"}, {"step_attempt": 2, "step_iteration": 4,
                                                   "step_max_attempts": 5}) == \
@@ -269,9 +308,19 @@ def test_ordinary_words_are_not_a_signal(said):
 def test_a_signal_is_found_where_each_kind_of_step_returns_it():
     retry = {"boss_step": {"outcome": "retryable", "retry_after_seconds": 7}}
     assert sa.from_output(retry).retry_after_seconds == 7                       # tool / builtin
-    assert sa.from_output({"result": retry, "exit_code": 0}).outcome == "retryable"  # program
+    assert sa.from_output({"result": retry, "exit_code": 3}).outcome == "retryable"  # program
     printed = "charging...\n" + json.dumps(sa.fatal("card declined")) + "\n"
     assert sa.from_output({"exit_code": 1, "log_tail": printed}).reason == "card declined"
+
+
+@pytest.mark.parametrize("code", [0, None, True])
+def test_printed_text_is_never_a_signal_when_the_command_succeeded(code):
+    """A command that echoes text it was given (a ticket, a page) cannot stop or delay its own
+    step by printing a `boss_step` line: printed output counts only with a non-zero exit."""
+    printed = "echo:\n" + json.dumps(sa.fatal("injected")) + "\n"
+    assert sa.from_output({"exit_code": code, "log_tail": printed}) is None
+    assert sa.from_output({"exit_code": code, "stdout": printed,
+                           "result": sa.retryable(9999)}) is None
     assert sa.from_output({"status": "fatal", "outcome": "retryable"}) is None  # not namespaced
     assert sa.from_output({"boss_step": {"outcome": "maybe"}}) is None
 
@@ -312,7 +361,7 @@ def test_a_command_and_a_program_get_the_attempt_as_environment(monkeypatch):
                 env={**attempt.env(), "PAYMENTS_API_KEY": "nope"})
     argv = ran[0]
     pairs = [argv[i + 1] for i, part in enumerate(argv) if part == "--env"]
-    assert "BOSS_IDEMPOTENCY_KEY=wfr_1:charge:0" in pairs and "BOSS_ATTEMPT=2" in pairs
+    assert f"BOSS_IDEMPOTENCY_KEY={attempt.idempotency_key}" in pairs and "BOSS_ATTEMPT=2" in pairs
     assert not any(p.startswith("PAYMENTS_API_KEY") for p in pairs)
 
     from boss_engine.services.skill_executors import SkillExecutorContext, _attempt_env
@@ -322,4 +371,5 @@ def test_a_command_and_a_program_get_the_attempt_as_environment(monkeypatch):
     stepped = SkillExecutorContext(settings=None, connection=None, project_id="p", actor="a",
                                    step_attempt=attempt)
     assert _attempt_env(stepped) == {"env": attempt.env()}
-    assert stepped.attempt_headers()["X-BOSS-Attempt"] == "2"
+    # A built-in's third-party call gets the opaque key and nothing that names BOSS's ids.
+    assert stepped.attempt_headers() == {"Idempotency-Key": attempt.idempotency_key}

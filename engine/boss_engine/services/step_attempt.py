@@ -60,18 +60,28 @@ class StepAttempt:
     max_attempts: int = 1
 
     @property
-    def idempotency_key(self) -> str:
-        """Stable across attempts: the same work retried is the same key."""
+    def work_id(self) -> str:
+        """`run_id:step_id:iteration` — the WORK, the same on every attempt. BOSS's own name for
+        it (receipts); never sent to a third party as is, see `idempotency_key`."""
         return f"{self.run_id}:{self.step_id}:{self.iteration}"
 
-    def as_dict(self) -> dict[str, Any]:
-        return {"run_id": self.run_id, "step_id": self.step_id, "iteration": self.iteration,
-                "attempt": self.attempt, "max_attempts": self.max_attempts,
-                "idempotency_key": self.idempotency_key}
+    @property
+    def idempotency_key(self) -> str:
+        """Stable across attempts, and OPAQUE: an HMAC of `work_id` under the install's server
+        key, so a provider can deduplicate on it without learning BOSS's run or step ids."""
+        return opaque_key(self.work_id)
 
-    def meta(self) -> dict[str, Any]:
-        """MCP `_meta` for a tools/call."""
-        return {f"{META_PREFIX}{k}": v for k, v in self.as_dict().items()}
+    def meta(self, *, forward_ids: bool = False) -> dict[str, Any]:
+        """MCP `_meta` for a tools/call. The key and the counters always; the run and step ids
+        only where the server's headers policy forwards run metadata (`forward: [run_id]`)."""
+        out: dict[str, Any] = {f"{META_PREFIX}idempotency_key": self.idempotency_key,
+                               f"{META_PREFIX}attempt": self.attempt,
+                               f"{META_PREFIX}max_attempts": self.max_attempts}
+        if forward_ids:
+            out.update({f"{META_PREFIX}run_id": self.run_id,
+                        f"{META_PREFIX}step_id": self.step_id,
+                        f"{META_PREFIX}iteration": self.iteration})
+        return out
 
     def env(self) -> dict[str, str]:
         """Environment variables for a sandboxed command or an agent program."""
@@ -80,11 +90,28 @@ class StepAttempt:
                 "BOSS_MAX_ATTEMPTS": str(self.max_attempts),
                 "BOSS_IDEMPOTENCY_KEY": self.idempotency_key}
 
-    def headers(self) -> dict[str, str]:
-        """HTTP headers on a call BOSS makes for this step. `Idempotency-Key` is the IETF
-        draft's name, the one payment providers already read."""
-        return {"X-BOSS-Run-Id": self.run_id, "X-BOSS-Step-Id": self.step_id,
-                "X-BOSS-Attempt": str(self.attempt), "Idempotency-Key": self.idempotency_key}
+    def headers(self, *, forward_ids: bool = False) -> dict[str, str]:
+        """HTTP headers on a call BOSS makes for this step. `Idempotency-Key` (the IETF draft's
+        name, the one payment providers already read) always: it is opaque. X-BOSS-Run-Id,
+        X-BOSS-Step-Id and X-BOSS-Attempt only when the server opted into run metadata."""
+        out = {"Idempotency-Key": self.idempotency_key}
+        if forward_ids:
+            out.update({"X-BOSS-Run-Id": self.run_id, "X-BOSS-Step-Id": self.step_id,
+                        "X-BOSS-Attempt": str(self.attempt)})
+        return out
+
+
+#: The HMAC label: a key derived for this purpose only, never the server key itself.
+_KEY_LABEL = "workflow-step-idempotency-v1"
+
+
+def opaque_key(work_id: str) -> str:
+    """`work_id` as an idempotency key a third party may see: HMAC-SHA256 under the install's
+    server key (identity.authn_support.keyed_hash) — stable across attempts and processes,
+    not reversible, and different on every install."""
+    from ..identity.authn_support import keyed_hash
+
+    return "bsk_" + keyed_hash(_KEY_LABEL, work_id)[:40]
 
 
 def from_context(run_id: Any, step: Mapping[str, Any], context: Mapping[str, Any]
@@ -194,7 +221,17 @@ def from_output(output: Any) -> Optional[StepSignal]:
     the last line a command printed (a sandboxed command has no structured result of its own)."""
     if not isinstance(output, dict):
         return None
-    for candidate in (output, output.get("result"), output.get("output")):
+    found = _signal_in(output)
+    if found is not None:
+        return found
+    code = output.get("exit_code")
+    if "exit_code" in output and (isinstance(code, bool) or not isinstance(code, int)
+                                  or code == 0):
+        # A COMMAND OR PROGRAM THAT SUCCEEDED SAID NOTHING. What it printed may echo text it
+        # was given (a ticket, a web page), so printed output is a signal only alongside a
+        # non-zero exit — never a way for that text to stop or delay the step.
+        return None
+    for candidate in (output.get("result"), output.get("output")):
         found = _signal_in(candidate)
         if found is not None:
             return found

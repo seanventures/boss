@@ -16,21 +16,29 @@ The step can also tell BOSS to retry later, or not to retry at all.
 | `iteration` | `0` | Which pass of the step this is. Each `for_each` item and each loop pass has its own number. |
 | `attempt` | `2` | This attempt's number, starting at 1. |
 | `max_attempts` | `3` | How many attempts the step gets. |
-| `idempotency_key` | `wfr_3f9a…:charge:0` | `run_id:step_id:iteration`. **The same on every attempt** of the same piece of work. |
+| `idempotency_key` | `bsk_9c1e…` | An opaque key for `run_id:step_id:iteration`. It is **the same on every attempt** of the same piece of work. It is a keyed hash (HMAC) made with this install's server key, so it does not reveal the run or step. |
 
 How each kind of step receives it:
 
-- **An MCP tool** gets it as the request's `_meta`, under `boss/run_id`, `boss/step_id`,
-  `boss/iteration`, `boss/attempt`, `boss/max_attempts` and `boss/idempotency_key`. It also gets
-  the HTTP headers `X-BOSS-Run-Id`, `X-BOSS-Step-Id`, `X-BOSS-Attempt` and `Idempotency-Key`.
-  The tool's own arguments are not changed.
+- **An MCP tool** always gets `boss/idempotency_key`, `boss/attempt` and `boss/max_attempts` in
+  the request's `_meta`, and the `Idempotency-Key` HTTP header. The tool's own arguments are not
+  changed. BOSS's ids are sent only when the server's headers policy forwards run metadata
+  (`forward: ["run_id"]`). Those ids are `boss/run_id`, `boss/step_id` and `boss/iteration` in
+  `_meta`, and the headers `X-BOSS-Run-Id`, `X-BOSS-Step-Id` and `X-BOSS-Attempt`.
+  `Idempotency-Key` is sent even when the policy says `allow: []`. It names nothing, and it is
+  the only way a tool can avoid repeating a retried step. Everything else follows the policy.
 - **A sandboxed command or an agent program** gets the environment variables `BOSS_RUN_ID`,
   `BOSS_STEP_ID`, `BOSS_ITERATION`, `BOSS_ATTEMPT`, `BOSS_MAX_ATTEMPTS` and
   `BOSS_IDEMPOTENCY_KEY`.
 - **A built-in skill** finds it on its runtime context (`context.step_attempt`). An HTTP call
-  that BOSS makes for the step carries the same headers.
+  that BOSS makes for the step to another service carries only `Idempotency-Key`.
 
 These hold ids and counters only. Inputs, outputs and credentials are never put in them.
+
+**The key only helps if the tool uses it.** BOSS does not undo or deduplicate what a tool does on
+the far side. A tool that ignores `Idempotency-Key` does its work again on every retry. That
+includes a call that timed out, where BOSS cannot know whether the work already happened. Pass
+the key on to the system that does the work, or record it and refuse to do the same work twice.
 
 The step's own retry policy (`max_attempts`, `retry_backoff`) is the only retry. BOSS does not
 also retry the tool or skill inside an attempt, so the attempt number the tool sees is the
@@ -53,13 +61,15 @@ How to say it:
 | MCP tool, as an error | `isError: true` with text starting `retryable(after=30): rate limited` | `isError: true` with text `fatal(card declined)` |
 | MCP tool, structured | `isError: true` and `structuredContent: {"boss_step": {"outcome": "retryable", "retry_after_seconds": 30, "reason": "rate limited"}}` | `structuredContent: {"boss_step": {"outcome": "fatal", "reason": "card declined"}}` |
 | Any tool or skill result | `{"boss_step": {"outcome": "retryable", "retry_after_seconds": 30, "reason": "…"}}` | `{"boss_step": {"outcome": "fatal", "reason": "…"}}` |
-| Sandboxed command | print the `boss_step` JSON as the last line of output | the same, with `"outcome": "fatal"` |
-| Agent program | print the `boss_step` JSON (it becomes the program's `result`) | the same |
+| Sandboxed command | print the `boss_step` JSON as the last line of output **and exit non-zero** | the same, with `"outcome": "fatal"` |
+| Agent program | print the `boss_step` JSON (it becomes the program's `result`) **and exit non-zero** | the same |
 | Python skill | `raise RetryableStepError("rate limited", retry_after=30)` | `raise FatalStepError("card declined")` |
 
 (`RetryableStepError` and `FatalStepError` come from `boss_engine.services.step_attempt`.)
 
-Only these exact forms count. Text like `fatal: not a git repository` is an ordinary failure, and
+A command or program that exits 0 has succeeded, whatever it printed. Its output may include text
+it was given, such as a ticket or a web page, and that text must not be able to stop or delay
+the step. Only these exact forms count. Text like `fatal: not a git repository` is an ordinary failure, and
 so is a result whose own `status` or `outcome` field says "retry". The step's run records what it
 said under `step_signal`. The reason is passed through the same secret redaction as every step
 output.

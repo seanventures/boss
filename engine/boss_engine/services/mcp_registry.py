@@ -2085,15 +2085,17 @@ def call_tool_with_receipt(
         # tracing is off); a forwarded traceparent names this span.
         with tool_span(str(server.get("name") or ""), tool_name, run_id=run_ref,
                        agent=agent_ref):
-            forwarded = hp.call_headers(hp.read(connection, project_id,
-                                                str(server.get("id") or "")),
-                                        run_id=run_ref, agent=agent_ref)
-            # A STEP'S ATTEMPT IS ALWAYS SAID, not opted into like the run metadata above: ids
-            # and counters only, and the idempotency key is the tool's to deduplicate on.
+            server_policy = hp.read(connection, project_id, str(server.get("id") or ""))
+            forwarded = hp.call_headers(server_policy, run_id=run_ref, agent=agent_ref)
+            # A STEP'S ATTEMPT, UNDER THE SAME POLICY. The idempotency key is always sent — it
+            # is opaque (step_attempt.opaque_key) and the one thing a tool needs to deduplicate
+            # a retried step. BOSS's run and step ids, as headers or `_meta`, only where the
+            # server opted into run metadata (`forward: [run_id]`), like X-BOSS-Run-Id above.
             step_meta: dict[str, Any] = {}
             if step_attempt is not None:
-                forwarded = {**forwarded, **step_attempt.headers()}
-                step_meta = {"meta": step_attempt.meta()}
+                ids = "run_id" in (server_policy.get("forward") or [])
+                forwarded = {**forwarded, **step_attempt.headers(forward_ids=ids)}
+                step_meta = {"meta": step_attempt.meta(forward_ids=ids)}
             try:
                 output = MCPClient(settings).call_tool(
                     server["url"], tool_name, inputs, headers=headers,

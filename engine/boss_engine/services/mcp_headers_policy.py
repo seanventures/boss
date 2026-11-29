@@ -22,6 +22,11 @@ upstream audit can be joined to ours", or "send nothing else".
                            tracing is on, BOSSAPP-867). Sent on the call, never on the session's
                            initialize, so they never split one server's session per run.
 
+A WORKFLOW CUSTOM STEP'S CALL (BOSSAPP-1520, step_attempt) always carries `Idempotency-Key`, an
+opaque HMAC that names no run or step, whatever `allow` says: it is how a tool avoids doing a
+retried step's work twice. Its X-BOSS-Run-Id / X-BOSS-Step-Id / X-BOSS-Attempt headers and the
+run and step ids in `_meta` go only with `forward: [run_id]`.
+
 Every header still passes identity.tokens.refuse_passthrough in MCPClient: a policy can never send
 a BOSS session, key or run token upstream.
 """

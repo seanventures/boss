@@ -65,8 +65,8 @@ class SkillExecutorContext:
     step_attempt: Optional[Any] = None
 
     def attempt_headers(self) -> dict[str, str]:
-        """X-BOSS-Step-Id / X-BOSS-Attempt / Idempotency-Key for an HTTP call a built-in skill
-        makes for a workflow step; empty outside a step. Ids and counters only."""
+        """The opaque Idempotency-Key for an HTTP call a built-in skill makes for a workflow
+        step; empty outside a step. BOSS's run and step ids never go to a third party here."""
         return self.step_attempt.headers() if self.step_attempt is not None else {}
 
     @property
@@ -1033,7 +1033,7 @@ def execute_mcp_tool(
     if attempt is not None:
         # A WORKFLOW STEP'S ATTEMPT is the occasion: one receipt per attempt, and the tool is
         # told the step's idempotency key (stable across attempts) to deduplicate on itself.
-        occasion = f"{attempt.idempotency_key}:a{attempt.attempt}"
+        occasion = f"{attempt.work_id}:a{attempt.attempt}"
     called = call_tool_with_receipt(
         context.connection, context.settings, context.project_id, server, tool_name,
         arguments, dedupe_key=f"mcp:skill:{skill_key}:{occasion}:{digest}",
