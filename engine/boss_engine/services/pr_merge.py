@@ -17,7 +17,9 @@ the gate asked for is said as such (`manual_merge_pending`).
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from collections import OrderedDict
 from typing import Any, Iterable, Mapping, Optional
 
 from sqlalchemy import text
@@ -228,7 +230,20 @@ def observe(connection: Any, settings: Any, project_id: str, run_id: str, *,
 #: An open pull request is asked of GitHub at most this often from a page read. A merge that
 #: was recorded is not asked again (the sha is on the run). Keyed by (project, run).
 _ASK_SECONDS = 60.0
-_ASKED: dict[tuple[str, str], float] = {}
+_ASKED_MAX = 2_048
+_ASKED: "OrderedDict[tuple[str, str], float]" = OrderedDict()
+_ASKED_LOCK = threading.Lock()
+
+
+def _remember_asked(key: tuple[str, str], now: float) -> None:
+    with _ASKED_LOCK:
+        if len(_ASKED) >= _ASKED_MAX:
+            for k in [k for k, ts in _ASKED.items() if now - ts >= _ASK_SECONDS]:
+                _ASKED.pop(k, None)
+            while len(_ASKED) >= _ASKED_MAX:
+                _ASKED.popitem(last=False)
+        _ASKED[key] = now
+        _ASKED.move_to_end(key)
 
 
 def notice_github_merges(connection: Any, project_id: str, *, run_id: Optional[str] = None,
@@ -260,7 +275,8 @@ def notice_github_merges(connection: Any, project_id: str, *, run_id: Optional[s
     settings = None
     for rid in ids:
         key = (str(project_id), rid)
-        asked = _ASKED.get(key)
+        with _ASKED_LOCK:
+            asked = _ASKED.get(key)
         if asked is not None and now - asked < _ASK_SECONDS:
             continue
         if settings is None:
@@ -275,13 +291,13 @@ def notice_github_merges(connection: Any, project_id: str, *, run_id: Optional[s
             out = observe(connection, settings, project_id, rid)
         except Exception:  # noqa: BLE001
             log.debug("pr_merge_notice_failed", exc_info=True)
-            _ASKED[key] = now
+            _remember_asked(key, now)
             continue
         # A sha written here lives in this transaction. Cache only the asks that found
         # nothing, so a rolled-back merge is asked again and an open pull request is not
         # asked on every poll.
         if not out.get("sha"):
-            _ASKED[key] = now
+            _remember_asked(key, now)
 
 
 def sentence(observed: Mapping[str, Any]) -> str:

@@ -17,7 +17,7 @@ from __future__ import annotations
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from enum import StrEnum
 from typing import Any, Callable, Iterable, Optional
 
@@ -276,17 +276,28 @@ class ShadowLedger:
     so shadow mode is visible without flooding. Stream S5 adds the periodic flush to the table and
     the per-router report; this class is its source."""
 
-    def __init__(self) -> None:
+    MAX_ENTRIES = 4_096
+
+    def __init__(self, *, max_entries: int = MAX_ENTRIES) -> None:
         self._lock = threading.Lock()
+        self._max_entries = max(1, int(max_entries))
         self._counts: Counter[LedgerKey] = Counter()
 
     def record(self, *, router_key: str, method: str, path_template: str, outcome: Outcome,
                mode: AuthzMode) -> None:
-        key = LedgerKey(date.today(), router_key, method, path_template, outcome.permission,
+        today = date.today()
+        key = LedgerKey(today, router_key, method, path_template, outcome.permission,
                         (outcome.reason or DenyReason.MISSING_PERMISSION).value,
                         outcome.principal_kind)
         with self._lock:
             first = key not in self._counts
+            if first and len(self._counts) >= self._max_entries:
+                cutoff = today - timedelta(days=2)
+                for old_key in [k for k in self._counts if k.day < cutoff]:
+                    self._counts.pop(old_key, None)
+                while len(self._counts) >= self._max_entries:
+                    oldest = min(self._counts, key=lambda k: (k.day, self._counts[k]))
+                    self._counts.pop(oldest, None)
             self._counts[key] += 1
         if first:
             verb = "denied" if mode == AuthzMode.ENFORCE else "would deny"

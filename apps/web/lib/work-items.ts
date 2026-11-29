@@ -96,6 +96,8 @@ export function parseNode(w: unknown): WorkNode {
     assignee: str(o.assignee) || null, responsible_person: str(o.responsible_person) || null,
     subject_type: str(o.subject_type) || "item",
     subject_id: str(o.subject_id) || null,
+    ...(str(o.status_words) ? { status_words: str(o.status_words) } : {}),
+    ...(o.listed === true ? { listed: true } : {}),
     labels: arr(o.labels).map(obj).map((l) => ({ name: str(l.name), color: str(l.color) || "gray" })),
     blocked_by: arr(o.blocked_by).map(ref),
     execution_policy: Array.isArray(policy.stages) ? policy as unknown as Policy : null,
@@ -134,7 +136,7 @@ export function flatten(nodes: WorkNode[], depth = 0): { node: WorkNode; depth: 
 
 /** A row from the project work list (runs, builds, PRs). Not a work-item graph node. */
 export type ListedPiece = {
-  id: string; title?: string; label?: string; state?: string;
+  id: string; title?: string; label?: string; state?: string; status?: string;
   source?: string; source_label?: string; work_item_id?: string | null;
 };
 
@@ -147,6 +149,18 @@ const LIST_STATE: Record<string, { status: WorkStatus; words: string }> = {
   done: { status: "done", words: "Done" },
   failed: { status: "blocked", words: "Failed" },
 };
+
+function mapListState(piece: ListedPiece): { status: WorkStatus; words: string } {
+  const st = piece.state ?? "";
+  if (st === "done") {
+    const raw = (piece.status ?? "").toLowerCase();
+    if (/cancel/.test(raw)) return { status: "cancelled", words: "Cancelled" };
+    if (/closed|abandon|rejected|dismissed/.test(raw)) return { status: "cancelled", words: "Closed" };
+    return { status: "done", words: "Done" };
+  }
+  if (st === "failed") return { status: "blocked", words: "Failed" };
+  return LIST_STATE[st] ?? { status: "active" as WorkStatus, words: st || "Running" };
+}
 
 /**
  * The graph plus the work-list rows it does not already show (BOSSAPP-1038). Render only:
@@ -162,9 +176,11 @@ export function withListed(tree: WorkTree, pieces: ListedPiece[]): WorkTree {
   }
   const extra: WorkNode[] = [];
   for (const piece of pieces) {
-    if (!piece.id || claimed.has(piece.id) || (piece.work_item_id && claimed.has(piece.work_item_id))) continue;
-    const mapped = LIST_STATE[piece.state ?? ""] ?? { status: "active" as WorkStatus, words: piece.state || "Running" };
+    if (!piece.id || claimed.has(piece.id) || claimed.has(`run:${piece.id}`)
+        || (piece.work_item_id && claimed.has(piece.work_item_id))) continue;
+    const mapped = mapListState(piece);
     claimed.add(piece.id);
+    claimed.add(`run:${piece.id}`);
     extra.push({
       id: `run:${piece.id}`, human_key: null, title: piece.title || piece.label || piece.id,
       description: "", status: mapped.status, status_words: mapped.words,

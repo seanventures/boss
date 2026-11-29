@@ -212,6 +212,7 @@ def candidates(db: Any, settings: Any, project_id: str, owner: str, repo: str, *
 
 
 _PROBES: dict[tuple[str, str, str], tuple[float, tuple[str, Optional[bool]]]] = {}
+_PROBES_MAX = 1_024
 #: How long one (credential, repository) answer is reused (#179 review): the check, the publish
 #: and its words ask the same question within seconds.
 PROBE_TTL_S = 300.0
@@ -229,12 +230,19 @@ def _probe(token: str, owner: str, repo: str, api_base: str,
     import time
 
     key = (hashlib.sha256(token.encode()).hexdigest()[:24], f"{owner}/{repo}".lower(), api_base)
+    now = time.monotonic()
     hit = _PROBES.get(key)
-    if hit and time.monotonic() < hit[0]:
+    if hit and now < hit[0]:
         return hit[1]
     got = _probe_once(token, owner, repo, api_base, client)
     if not got[0].startswith("failed"):
-        _PROBES[key] = (time.monotonic() + PROBE_TTL_S, got)
+        ts = time.monotonic()
+        if len(_PROBES) >= _PROBES_MAX:
+            for k in [k for k, (exp, _) in _PROBES.items() if ts >= exp]:
+                _PROBES.pop(k, None)
+            while len(_PROBES) >= _PROBES_MAX:
+                _PROBES.pop(next(iter(_PROBES)))
+        _PROBES[key] = (ts + PROBE_TTL_S, got)
     return got
 
 

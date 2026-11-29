@@ -150,6 +150,45 @@ class RunSnapshot:
     # A newer attempt of the same work (retry lineage, a person's step retry, same fingerprint).
     # A run that has been superseded is history: retrying it again only duplicates the newer one.
     superseded_by: Optional[str] = None
+    # BOSSAPP-777: how many times this lineage has failed with the exact same deterministic
+    # error signature. At >= DETERMINISTIC_REPEAT_LIMIT (3), retrying is pointless — escalate.
+    identical_failures: int = 0
+
+
+#: BOSSAPP-777: same deterministic failure this many times escalates as "retry is pointless".
+DETERMINISTIC_REPEAT_LIMIT = 3
+
+#: BOSSAPP-777: harness/environment errors that block EVERY build (including errors carrying a
+#: "fix:" hint, e.g. `BOSS could not run claude_code: Not logged in; fix: ...`). Retrying
+#: never clears them; escalate immediately to the owning agent / operator.
+BUILD_BLOCKING_HARNESS_MARKERS = (
+    "not logged in",
+    "please run /login",
+    "claude sign-in needed",
+    "oauth token has expired",
+    "token has expired",
+    "invalid bearer token",
+    "failed to authenticate",
+    "login was rejected",
+    "sandbox is required but failed",
+    "failed to initialize sandbox",
+    "failed to start sandbox",
+    "sandbox failed to initialize",
+    "sandbox dependencies not available",
+    "bwrap: no permissions",
+    "bwrap: creating new namespace failed",
+    "cli not found",
+    "executable is not allowlisted",
+    "boss could not run ",
+)
+
+
+def is_build_blocking_harness_error(error: Optional[str]) -> bool:
+    """True when an error blocks EVERY build (even if it carries a 'fix:' hint)."""
+    low = (error or "").lower()
+    if not low.strip():
+        return False
+    return any(marker in low for marker in BUILD_BLOCKING_HARNESS_MARKERS)
 
 
 @dataclass(frozen=True)
@@ -201,6 +240,31 @@ def assess(snap: RunSnapshot) -> WatchVerdict:
             action="none", autonomous=False,
             evidence={**ev, "superseded_by": snap.superseded_by})
     if snap.status == "failed":
+        # BOSSAPP-777 blind spot (a): an error carrying a "fix:" hint (or any build-blocking
+        # login/sandbox harness error) blocks EVERY build — retrying burns slots; escalate now.
+        if is_build_blocking_harness_error(snap.run_error):
+            low_err = (snap.run_error or "").lower()
+            return WatchVerdict(
+                KILLED_BY_PLATFORM,
+                f"build-blocking harness/environment error ({(snap.run_error or '').strip()[:140]}) "
+                f"— blocks every build; escalating instead of retrying",
+                action="escalate", autonomous=False,
+                evidence={**ev, "reason": "harness_blocked",
+                          "blocks_all_builds": True,
+                          "has_fix_hint": "fix:" in low_err,
+                          "run_error": (snap.run_error or "")[:300]},
+            )
+        # BOSSAPP-777 blind spot (c): same deterministic failure 3x -> "retry is pointless".
+        if snap.identical_failures >= DETERMINISTIC_REPEAT_LIMIT:
+            return WatchVerdict(
+                KILLED_BY_PLATFORM,
+                f"failed {snap.identical_failures} times with the same deterministic error — "
+                f"retry is pointless; change approach or start fresh on the default branch",
+                action="escalate", autonomous=False,
+                evidence={**ev, "reason": "retry_is_pointless",
+                          "identical_failures": snap.identical_failures,
+                          "run_error": (snap.run_error or "")[:300]},
+            )
         if is_code_verdict(snap.run_error):
             # A verdict is repairable, so it is fixed rather than filed.
             #

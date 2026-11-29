@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -671,7 +672,9 @@ def run_scanner(
 # ---------------------------------------------------------------------------
 
 _lock = threading.RLock()
-_RUNS: dict[str, dict[str, Any]] = {}
+_MAX_RUNS_PER_PROJECT = 200
+_MAX_TOTAL_RUNS = 1_000
+_RUNS: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
 _RUNS_BY_PROJECT: dict[str, list[str]] = {}
 
 
@@ -680,6 +683,31 @@ def reset_store() -> None:
     with _lock:
         _RUNS.clear()
         _RUNS_BY_PROJECT.clear()
+
+
+def _store_run(project_id: str, run_id: str, record: dict[str, Any]) -> None:
+    """Persist a scan run in the bounded in-process store (BOSSAPP-1506)."""
+    with _lock:
+        _RUNS[run_id] = record
+        _RUNS.move_to_end(run_id)
+        bucket = _RUNS_BY_PROJECT.setdefault(project_id, [])
+        bucket.insert(0, run_id)
+        if len(bucket) > _MAX_RUNS_PER_PROJECT:
+            dropped = bucket[_MAX_RUNS_PER_PROJECT:]
+            del bucket[_MAX_RUNS_PER_PROJECT:]
+            for old_id in dropped:
+                _RUNS.pop(old_id, None)
+        while len(_RUNS) > _MAX_TOTAL_RUNS:
+            evicted_id, evicted_rec = _RUNS.popitem(last=False)
+            evicted_pid = str(evicted_rec.get("project_id") or "")
+            proj_bucket = _RUNS_BY_PROJECT.get(evicted_pid)
+            if proj_bucket is not None:
+                try:
+                    proj_bucket.remove(evicted_id)
+                except ValueError:
+                    pass
+                if not proj_bucket:
+                    _RUNS_BY_PROJECT.pop(evicted_pid, None)
 
 
 def list_scanners(*, include_planned: bool = True) -> list[dict[str, Any]]:
@@ -944,9 +972,7 @@ def run_scan(
     )
     record["receipt_id"] = receipt_id
 
-    with _lock:
-        _RUNS[run_id] = record
-        _RUNS_BY_PROJECT.setdefault(project_id, []).insert(0, run_id)
+    _store_run(project_id, run_id, record)
 
     return record
 

@@ -181,6 +181,37 @@ def free_pct_of(sample: Mapping[str, Any]) -> Optional[float]:
     return None if used is None else 100.0 - used
 
 
+def pressure_reasons(sample: Mapping[str, Any], days_until_full: Optional[float],
+                     th: Mapping[str, float]) -> list[str]:
+    """Structured reasons why a reading is under warn/critical pressure (empty when ok)."""
+    free_pct = free_pct_of(sample)
+    if free_pct is None:
+        return []
+    t = {**storage_rules.DEFAULT_THRESHOLDS, **dict(th or {})}
+    reasons: list[str] = []
+    pg_temp = _f(sample.get("pg_temp_gb")) or 0.0
+    backups_gb = _f(sample.get("backups_gb")) or 0.0
+    backups_cap = _f(t.get("backups_cap_gb")) or 0.0
+    alloc, used = _f(sample.get("docker_alloc_gb")), _f(sample.get("docker_used_gb"))
+    unreclaimed = (alloc - used) if (alloc is not None and used is not None) else 0.0
+    if free_pct < t["critical_free_pct"]:
+        reasons.append("disk_free_below_critical")
+    elif free_pct < t["warn_free_pct"]:
+        reasons.append("disk_free_below_warn")
+    if days_until_full is not None:
+        if days_until_full < t["critical_days"]:
+            reasons.append("forecast_full_soon")
+        elif days_until_full < t["warn_days"]:
+            reasons.append("forecast_warn_soon")
+    if pg_temp > t["pg_temp_critical_gb"]:
+        reasons.append("pg_temp_spill")
+    if unreclaimed > t["docker_unreclaimed_gb"] and free_pct < t["warn_free_pct"]:
+        reasons.append("docker_vm_unreclaimed")
+    if backups_cap > 0 and backups_gb > backups_cap:
+        reasons.append("backups_over_cap")
+    return reasons
+
+
 def raw_level(sample: Mapping[str, Any], days_until_full: Optional[float],
               th: Mapping[str, float]) -> str:
     """The level ONE reading says, no memory: ok | warn | critical."""
@@ -188,15 +219,22 @@ def raw_level(sample: Mapping[str, Any], days_until_full: Optional[float],
     if free_pct is None:
         return "ok"
     pg_temp = _f(sample.get("pg_temp_gb")) or 0.0
+    backups_gb = _f(sample.get("backups_gb")) or 0.0
+    backups_cap = _f(th.get("backups_cap_gb"))
+    if backups_cap is None:
+        backups_cap = float(storage_rules.DEFAULT_THRESHOLDS["backups_cap_gb"])
     alloc, used = _f(sample.get("docker_alloc_gb")), _f(sample.get("docker_used_gb"))
     unreclaimed = (alloc - used) if (alloc is not None and used is not None) else 0.0
     days = days_until_full
     if (free_pct < th["critical_free_pct"]
             or (days is not None and days < th["critical_days"])
             or pg_temp > th["pg_temp_critical_gb"]
-            or (unreclaimed > th["docker_unreclaimed_gb"] and free_pct < th["warn_free_pct"])):
+            or (unreclaimed > th["docker_unreclaimed_gb"] and free_pct < th["warn_free_pct"])
+            or (backups_cap > 0 and backups_gb > backups_cap and free_pct < th["warn_free_pct"])):
         return "critical"
-    if free_pct < th["warn_free_pct"] or (days is not None and days < th["warn_days"]):
+    if (free_pct < th["warn_free_pct"]
+            or (days is not None and days < th["warn_days"])
+            or (backups_cap > 0 and backups_gb > backups_cap)):
         return "warn"
     return "ok"
 
@@ -215,10 +253,16 @@ def exit_ok(level: str, sample: Mapping[str, Any], days_until_full: Optional[flo
         return False
     days = days_until_full
     pg_temp = _f(sample.get("pg_temp_gb")) or 0.0
+    backups_gb = _f(sample.get("backups_gb")) or 0.0
+    backups_cap = _f(th.get("backups_cap_gb"))
+    if backups_cap is None:
+        backups_cap = float(storage_rules.DEFAULT_THRESHOLDS["backups_cap_gb"])
     if level == "critical":
         return free_pct >= th["target_free_pct"] and pg_temp < th["pg_temp_exit_gb"]
     if level == "warn":
-        return free_pct >= th["warn_exit_free_pct"] and (days is None or days >= th["warn_exit_days"])
+        return (free_pct >= th["warn_exit_free_pct"]
+                and (days is None or days >= th["warn_exit_days"])
+                and (backups_cap <= 0 or backups_gb <= backups_cap))
     return True
 
 
@@ -812,5 +856,6 @@ def start(engine: Any, settings: Any, *, interval: float = INTERVAL_SECONDS) -> 
 __all__ = ["FORECAST_WINDOW_DAYS", "Forecast", "MIN_FORECAST_SPAN", "HELPER_UNREACHABLE_AFTER", "INTERVAL_SECONDS",
            "KEEP_DAYS", "LEVELS", "STALE_AFTER", "at_floor", "by_type_rows", "clean_sample",
            "collect_api_sample", "evaluate_host", "exit_ok", "forecast", "free_pct_of", "hosts",
-           "last_report", "last_two", "latest", "local_host_id", "next_level", "prune", "raw_level",
-           "record_sample", "slope_gb_per_day", "start", "summary", "tick", "used_series"]
+           "last_report", "last_two", "latest", "local_host_id", "next_level", "pressure_reasons",
+           "prune", "raw_level", "record_sample", "slope_gb_per_day", "start", "summary", "tick",
+           "used_series"]

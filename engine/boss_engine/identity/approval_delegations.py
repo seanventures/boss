@@ -55,10 +55,10 @@ from .principal import AuthContext, PrincipalKind
 
 #: The decision kinds a person may delegate. Anything else is out of scope (403).
 DELEGABLE_KINDS = ("prd", "architecture", "workflow_gate", "merge_to_release_branch", "build_plan",
-                   "agent_interrupt")
+                   "agent_interrupt", "self_fix_install")
 KIND_LABELS = {
     "prd": "PRD approvals",
-    "architecture": "Architecture approvals",
+    "architecture": "Architecture and spec approvals",
     "workflow_gate": "Other workflow gates (not deploys)",
     "merge_to_release_branch": "Merges into the project's release branch",
     # A BUILD'S PLAN, before it writes code (operator, 2026-11-03: "I'd have approved at least
@@ -69,6 +69,9 @@ KIND_LABELS = {
     # agent's own interrupts through the Decision API. The hard limits still hold: never a
     # deploy, a budget, a merge to main or an identity/security change.
     "agent_interrupt": "A deployed agent's approval pauses, over the API (never deploys or spend)",
+    # BOSSAPP-777: Tier <= 2 self-fix installs (non-protected paths only). Tier-3 / protected-path
+    # PRs remain HARD-BLOCKED to a person.
+    "self_fix_install": "Tier <= 2 self-fix installs (never protected paths or tier 3)",
 }
 #: A build plan whose sensitive areas include one of these stays the person's (hard_limit).
 _PLAN_AREAS_NEVER_DELEGATED = frozenset({"identity", "security", "secret", "secrets", "credential",
@@ -152,6 +155,7 @@ class DelegatedApproval:
     kind: str
     person_name: str = ""
     delegate_name: str = ""
+    provenance: str = "delegate-of-person"
 
 
 def _now() -> datetime:
@@ -226,13 +230,15 @@ _SPEND_ACTIONS = frozenset({
     "discovery_reconciliation", "reconcile_legacy_model_exposure", "reconcile_legacy_provider_exposure",
     "reconcile_provider_changeset", "verify_provider_outcome_before_retry",
     "verify_provider_outcome_then_settle_or_release", "typed_decision_lease_expired",
+    "update_pace_or_daily_cap",
 })
 _DEPLOY_ACTIONS = frozenset({"review_deployment", "deploy_host", "deploy_stack", "infra_operation",
                              "review_infra_provisioning", "configure_or_enable_infra_provisioning",
                              "review_deployment_health", "review_rollback_or_retry"})
 _GOVERNANCE_ACTIONS = frozenset({
     "role.autonomy_change", "self_improvement.begin_canary", "self_improvement.rollout",
-    "self_fix.install", "self_fix.remove", "update_deployment_environment_policy",
+    "self_fix.remove", "self_fix.review_protected_pr",
+    "update_deployment_environment_policy",
     "upsert_comms_channel_policy", "provide_github_token", "provide_openai_api_key",
     "review_entitlement_sources", "configure_supported_channel",
     "reclassify_or_configure_approved_boundary_adapter", "set_BOSS_INFRA_REAL_PROVISION_ALLOWED",
@@ -298,6 +304,12 @@ def hard_limit(db: Any, row: Mapping[str, Any]) -> Optional[tuple[str, str]]:
                     "A delegate never ships a release. The person decides it.")
     except Exception:  # noqa: BLE001
         pass
+    if raw_action == "self_fix.install":
+        card_tier = int(((rec.get("card") or {}).get("tier") or 0) or (row.get("risk_tier") or 2))
+        if card_tier > 2 or int(row.get("risk_tier") or 2) > 2 or rec.get("protected_path_pr"):
+            return ("governance_never_delegated",
+                    "A delegate never approves a tier-3 or protected-path self-fix. "
+                    "The person decides it.")
     if (raw_action in _GOVERNANCE_ACTIONS or rec.get("ci_changed") or rec.get("requires_person_approval")
             or any(w in blob for w in ("identity", "security", "secret", "policy", "setting",
                                        "autonomy", "permission", "credential"))
@@ -345,7 +357,13 @@ def kind_for(row: Mapping[str, Any]) -> Optional[str]:
     action = str(rec.get("action") or "")
     if action == "execute_agent_tool" and rec.get("tool") == "publish_document":
         doc_kind = _word((rec.get("args") or {}).get("kind")) or "prd"
-        return "prd" if doc_kind == "prd" else None
+        if doc_kind == "prd":
+            return "prd"
+        if doc_kind in ("spec", "technical_spec", "architecture"):
+            return "architecture"
+        return None
+    if action == "self_fix.install":
+        return "self_fix_install"
     kind = decision_actions.kind_of({**row, "recommendation": rec})
     if kind == "architecture_review":
         return "architecture"
@@ -497,6 +515,7 @@ def record_use(db: Any, ctx: AuthContext, delegated: DelegatedApproval, row: Map
         details={"delegation": delegated.delegation_id, "for": delegated.person_principal_id,
                  "delegate": delegated.delegate_principal_id, "kind": delegated.kind,
                  "project": row.get("project_id"), "tier": int(row.get("risk_tier") or 0),
+                 "provenance": delegated.provenance,
                  "note": (note or "")[:500]})
     record(_with_on_behalf_of(event, delegated.person_principal_id), db=db)
 

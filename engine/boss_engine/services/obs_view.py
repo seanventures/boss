@@ -1344,7 +1344,18 @@ _ADVICE = {
 }
 _ADVICE_DEFAULT = ("Machine is struggling", "Close what you are not using on this machine")
 _ADVICE_CACHE: dict[str, tuple[float, Optional[dict[str, Any]]]] = {}
+_OBS_CACHE_MAX = 256
 ADVICE_TTL_S = 60.0
+
+
+def _obs_cache_put(cache: dict[str, Any], key: str, value: Any, *, ttl: Optional[float] = None, now: Optional[float] = None) -> None:
+    if len(cache) >= _OBS_CACHE_MAX:
+        if ttl is not None and now is not None:
+            for k in [k for k, v in cache.items() if isinstance(v, tuple) and now - v[0] >= ttl]:
+                cache.pop(k, None)
+        while len(cache) >= _OBS_CACHE_MAX:
+            cache.pop(next(iter(cache)))
+    cache[key] = value
 
 
 def _advice(connection: Any, project_id: str) -> Optional[dict[str, Any]]:
@@ -1363,7 +1374,8 @@ def _advice(connection: Any, project_id: str) -> Optional[dict[str, Any]]:
             title = "Out of memory"
         line = {"title": title, "tip": tip, "href": None,
                 "severity": got.get("severity") or "warning"}
-    _ADVICE_CACHE[project_id] = (time.monotonic(), line)
+    ts = time.monotonic()
+    _obs_cache_put(_ADVICE_CACHE, project_id, (ts, line), ttl=ADVICE_TTL_S, now=ts)
     return line
 
 
@@ -1518,7 +1530,7 @@ def _probe_stack(connection: Any, settings: Any, project_id: str, host: dict[str
         dashboards = (answer.get("detail") or {}).get("dashboards")
     probe = {"at": time.monotonic(), "checked_at": _iso(_now()), "status": status,
              "dashboards": dashboards}
-    _STACK_PROBES[project_id] = probe
+    _obs_cache_put(_STACK_PROBES, project_id, probe)
     return probe
 
 
@@ -1551,7 +1563,7 @@ def sources(connection: Any, settings: Any, project_id: str, *, fresh: bool = Fa
             probe = {"at": time.monotonic(), "checked_at": _iso(_now()),
                      "status": {"running": False, "error": f"{type(exc).__name__}: {exc}"[:200]},
                      "dashboards": None}
-            _STACK_PROBES[project_id] = probe
+            _obs_cache_put(_STACK_PROBES, project_id, probe)
     status = (probe or {}).get("status") or {}
     if probe and status.get("running"):
         state = "running"
@@ -1614,5 +1626,6 @@ def sources(connection: Any, settings: Any, project_id: str, *, fresh: bool = Fa
         "partial": partial,
     }
     sealed = _sealed(body)  # type: ignore[arg-type]
-    _SOURCES_CACHE[project_id] = (time.monotonic(), sealed)
+    ts = time.monotonic()
+    _obs_cache_put(_SOURCES_CACHE, project_id, (ts, sealed), ttl=SOURCES_TTL_S, now=ts)
     return sealed  # type: ignore[return-value]

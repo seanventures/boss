@@ -379,6 +379,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["github/resolution-plans", "github:read"],
   ["github/resolution-plans/{}", "github:read"],
   ["golden-journeys", "assurance:read"],
+  ["golden-journeys/scorecard", "assurance:read"],
   ["govern", "budget:read"],
   ["govern/envelopes", "budget:read"],
   ["govern/project-limits", "budget:read"],

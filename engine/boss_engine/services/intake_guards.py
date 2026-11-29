@@ -192,6 +192,8 @@ def rate_guard(connection: Connection, route: Mapping[str, Any], thread_id: str,
 
 _P95_CACHE: dict[str, tuple[float, Optional[float]]] = {}
 _P95_LOCK = threading.Lock()
+_P95_MAX = 1_024
+_TRIAGE_MAX = 1_024
 P95_CACHE_SECONDS = 300.0
 
 
@@ -210,6 +212,11 @@ def _p95_per_minute(connection: Connection, trigger_id: str) -> Optional[float]:
     value = float(row["p95"]) if row["p95"] is not None and \
         int(row["minutes"] or 0) >= STORM_MIN_HISTORY_MINUTES else None
     with _P95_LOCK:
+        if len(_P95_CACHE) >= _P95_MAX:
+            for k in [k for k, (ts, _) in _P95_CACHE.items() if now - ts >= P95_CACHE_SECONDS]:
+                _P95_CACHE.pop(k, None)
+            while len(_P95_CACHE) >= _P95_MAX:
+                _P95_CACHE.pop(next(iter(_P95_CACHE)))
         _P95_CACHE[trigger_id] = (now, value)
     return value
 
@@ -575,9 +582,15 @@ def triage(connection: Connection, settings: Any, *, conn: IntakeConnection, eve
             out["route"] = None
             out["reason"] = f"confidence {parsed['confidence']:.2f} below min_confidence"
     if ttl:
+        ts = time.monotonic()
         with _TRIAGE_LOCK:
-            _TRIAGE_CACHE[key] = (time.monotonic(), {k: v for k, v in out.items()
-                                                      if k != "source"})
+            if len(_TRIAGE_CACHE) >= _TRIAGE_MAX:
+                for k in [k for k, (t, _) in _TRIAGE_CACHE.items() if ts - t >= ttl]:
+                    _TRIAGE_CACHE.pop(k, None)
+                while len(_TRIAGE_CACHE) >= _TRIAGE_MAX:
+                    _TRIAGE_CACHE.pop(next(iter(_TRIAGE_CACHE)))
+            _TRIAGE_CACHE[key] = (ts, {k: v for k, v in out.items()
+                                       if k != "source"})
     return out
 
 

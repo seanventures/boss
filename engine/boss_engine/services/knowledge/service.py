@@ -6,6 +6,8 @@ forget a fact require a person. `kg_propose_fact` always stores `inferred`.
 from __future__ import annotations
 
 import json
+import threading
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -661,8 +663,10 @@ class KnowledgeService:
         self.store._org_id(connection, project_id, None)
         return graph_schema(connection, project_id=project_id, policy=policy)
 
-_SCHEMA_CACHE: dict[str, tuple[Any, float, dict[str, Any]]] = {}
+_SCHEMA_CACHE: "OrderedDict[str, tuple[Any, float, dict[str, Any]]]" = OrderedDict()
+_SCHEMA_LOCK = threading.Lock()
 _SCHEMA_TTL_SECONDS = 600.0
+_SCHEMA_CACHE_MAX = 256
 
 #: How to read the summary. General, never about one repository or question.
 SCHEMA_GUIDANCE = (
@@ -688,9 +692,12 @@ def graph_schema(connection: Connection, *, project_id: str, policy=None) -> dic
         "SELECT synced_at FROM kg_age_sync WHERE project_id = :p"), {"p": project_id}).scalar() \
         if _has_table(connection, "kg_age_sync") else None
     key = f"{project_id}|{','.join(layers)}"
-    cached = _SCHEMA_CACHE.get(key)
-    if cached is not None and cached[0] == stamp and time.monotonic() - cached[1] < _SCHEMA_TTL_SECONDS:
-        return cached[2]
+    now = time.monotonic()
+    with _SCHEMA_LOCK:
+        cached = _SCHEMA_CACHE.get(key)
+        if cached is not None and cached[0] == stamp and now - cached[1] < _SCHEMA_TTL_SECONDS:
+            _SCHEMA_CACHE.move_to_end(key)
+            return cached[2]
     # Counted serially: a parallel hash join over a large graph asks for dynamic shared memory,
     # and a database container's default 64 MB /dev/shm refused it ("could not resize shared
     # memory segment"), failing kg_schema on a freshly indexed 51k-node project. Restored when
@@ -702,7 +709,15 @@ def graph_schema(connection: Connection, *, project_id: str, policy=None) -> dic
         out = _count_schema(connection, project_id, layers)
     finally:
         serial.rollback()
-    _SCHEMA_CACHE[key] = (stamp, time.monotonic(), out)
+    ts = time.monotonic()
+    with _SCHEMA_LOCK:
+        if len(_SCHEMA_CACHE) >= _SCHEMA_CACHE_MAX:
+            for k in [k for k, (_, t, _) in _SCHEMA_CACHE.items() if ts - t >= _SCHEMA_TTL_SECONDS]:
+                _SCHEMA_CACHE.pop(k, None)
+            while len(_SCHEMA_CACHE) >= _SCHEMA_CACHE_MAX:
+                _SCHEMA_CACHE.popitem(last=False)
+        _SCHEMA_CACHE[key] = (stamp, ts, out)
+        _SCHEMA_CACHE.move_to_end(key)
     return out
 
 

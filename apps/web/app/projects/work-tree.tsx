@@ -29,6 +29,8 @@ export function StatusChip({ status, words }: { status: WorkStatus; words?: stri
   return <span className="wt-chip" data-s={status} data-testid="wt-status">{words || STATUS_WORDS[status]}</span>;
 }
 
+const EMPTY_TREE: WorkTree = { items: [], count: 0, by_status: {}, goals: [], labels: [] };
+
 export function WorkTreeView({ projectId, demo = false, listed = [], onOpenListed }: {
   projectId: string; demo?: boolean;
   /** Runs, builds and PRs from the work list. The graph does not contain them until a run is linked. */
@@ -38,6 +40,7 @@ export function WorkTreeView({ projectId, demo = false, listed = [], onOpenListe
 }) {
   const [tree, setTree] = useState<WorkTree | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [title, setTitle] = useState("");
@@ -45,8 +48,11 @@ export function WorkTreeView({ projectId, demo = false, listed = [], onOpenListe
 
   const load = useCallback(async () => {
     const r = await readTree(projectId);
-    if (r.ok && r.data) { setTree(r.data); setError(null); }
-    else if (!r.ok) setError(r.error === "missing" ? "This install has no work tree yet." : r.error);
+    if (r.ok && r.data) { setTree(r.data); setError(null); setMissing(false); }
+    else if (!r.ok) {
+      setMissing(r.error === "missing");
+      setError(r.error === "missing" ? "This install has no work tree yet." : r.error);
+    }
   }, [projectId]);
   useEffect(() => { void load(); }, [load]);
 
@@ -57,11 +63,11 @@ export function WorkTreeView({ projectId, demo = false, listed = [], onOpenListe
     if (r.ok) { setTitle(""); void load(); }
   };
 
-  if (error) return <div className="px-card wt-empty" data-testid="wt-error">{error}</div>;
-  if (!tree) return <div className="px-card wt-empty" data-testid="wt-loading">Loading the work tree…</div>;
-  const view = withListed(tree, listed);
+  if (error && !(missing && listed.length > 0)) return <div className="px-card wt-empty" data-testid="wt-error">{error}</div>;
+  if (!tree && !(missing && listed.length > 0)) return <div className="px-card wt-empty" data-testid="wt-loading">Loading the work tree…</div>;
+  const view = withListed(tree ?? EMPTY_TREE, listed);
   const rows = flatten(view.items).filter(({ node }) => !hiddenBy(node, view, folded));
-  const all = flatten(view.items).map((r) => r.node);
+  const all = flatten(view.items).map((r) => r.node).filter((n) => !n.listed);
   return (
     <div className="wt" data-testid="wt">
       <div className="wt-bar">

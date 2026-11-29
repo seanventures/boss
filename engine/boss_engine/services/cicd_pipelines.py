@@ -14,6 +14,7 @@ deployment remains ChangeSet-gated in the Resource Plane.
 from __future__ import annotations
 
 import threading
+from collections import OrderedDict
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -106,10 +107,12 @@ VENDOR_CATALOG: list[dict[str, Any]] = [
 
 
 _RUN_LOCK = threading.RLock()
+_MAX_PROJECTS = 256
+_MAX_DEDUPE = 50_000
 # In-process provenance ledger: project_id -> list[run dict] (newest first).
-_RUNS: dict[str, list[dict[str, Any]]] = {}
+_RUNS: "OrderedDict[str, list[dict[str, Any]]]" = OrderedDict()
 # dedupe_key -> run_id for idempotent record_run
-_DEDUPE: dict[str, str] = {}
+_DEDUPE: "OrderedDict[str, str]" = OrderedDict()
 
 _VALID_RUN_STATUSES = frozenset(
     {
@@ -367,7 +370,18 @@ def record_run(
             "recorded_at": now,
             "source": "boss_provenance_ledger",
         }
-        bucket = _RUNS.setdefault(project_id, [])
+        bucket = _RUNS.get(project_id)
+        if bucket is None:
+            while len(_RUNS) >= _MAX_PROJECTS:
+                _, evicted_runs = _RUNS.popitem(last=False)
+                for old in evicted_runs:
+                    old_key = old.get("dedupe_key")
+                    if old_key and _DEDUPE.get(old_key) == old["id"]:
+                        _DEDUPE.pop(old_key, None)
+            bucket = []
+            _RUNS[project_id] = bucket
+        else:
+            _RUNS.move_to_end(project_id)
         bucket.insert(0, record)
         # Cap per-project history to keep memory bounded.
         if len(bucket) > 500:
@@ -379,6 +393,9 @@ def record_run(
                     _DEDUPE.pop(old_key, None)
         if dedupe:
             _DEDUPE[dedupe] = run_id
+            _DEDUPE.move_to_end(dedupe)
+            while len(_DEDUPE) > _MAX_DEDUPE:
+                _DEDUPE.popitem(last=False)
         return deepcopy(record)
 
 

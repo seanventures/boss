@@ -2944,6 +2944,28 @@ class JobLeaseService:
                 task_priority = str(task_row["priority"] or "p2").lower()
                 risk_tier = int(task_row["risk_tier"] or 0)
 
+        # BOSSAPP-777: honour the job's OWN priority, not only task priority, so a task-less
+        # P0/urgent self-fix or priority-raised job runs in orange (and P0 in red) budget.
+        job_priority_val = None
+        if job_id:
+            try:
+                job_priority_val = connection.execute(
+                    text("SELECT priority FROM jobs WHERE id = :job_id"),
+                    {"job_id": job_id},
+                ).scalar()
+            except Exception:  # noqa: BLE001
+                job_priority_val = None
+        if job_priority_val is not None:
+            jprio = int(job_priority_val)
+            job_band = (
+                "p0"
+                if jprio <= JOB_PRIORITY_URGENT
+                else ("p1" if jprio <= JOB_PRIORITY_INTERACTIVE else "p2")
+            )
+            prio_rank = {"p0": 0, "p1": 1, "p2": 2, "p3": 3}
+            if prio_rank.get(job_band, 2) < prio_rank.get(task_priority, 2):
+                task_priority = job_band
+
         # What holds it, in the budget's own period: the hold sentence names the period and
         # when it resets, and the job is not deferred past that reset.
         held_by = {

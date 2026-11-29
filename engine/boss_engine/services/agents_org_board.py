@@ -48,6 +48,7 @@ DRIFT_MIN_HANDOFFS = 5
 DRIFT_MAX = 10
 #: Server cache per (project, days). A write's refresh asks with fresh=1 and skips it.
 CACHE_SECONDS = 15.0
+_CACHE_MAX = 256
 
 _cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 _cache_lock = threading.Lock()
@@ -474,8 +475,14 @@ def build(connection: Connection, settings: Any, project_id: str, *, days: int =
         if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
             return hit[1]
     board = _compose(connection, settings, project_id, days)
+    ts = time.monotonic()
     with _cache_lock:
-        _cache[key] = (time.monotonic(), board)
+        if len(_cache) >= _CACHE_MAX:
+            for k in [k for k, (t, _) in _cache.items() if ts - t >= CACHE_SECONDS]:
+                _cache.pop(k, None)
+            while len(_cache) >= _CACHE_MAX:
+                _cache.pop(next(iter(_cache)))
+        _cache[key] = (ts, board)
     return board
 
 

@@ -14,7 +14,9 @@ call. Only a person in a human session creates a grant (`delegation:grant` is ne
 from __future__ import annotations
 
 import re
+import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Optional
 
@@ -330,7 +332,9 @@ def repo_guard_active(org_id: str, *, db: Any) -> bool:
     return multi_person_install(org_id, db=db) if setting is None else bool(setting)
 
 
-_GUARD_CACHE: dict[tuple[str, str, str, str], tuple[bool, float]] = {}
+_GUARD_CACHE_MAX = 2_048
+_GUARD_CACHE: "OrderedDict[tuple[str, str, str, str], tuple[bool, float]]" = OrderedDict()
+_GUARD_LOCK = threading.Lock()
 GUARD_TTL_SECONDS = 15 * 60
 
 
@@ -378,13 +382,27 @@ def user_repo_access_refusal(org_id: str, person_id: str, gh: Mapping[str, Any],
     link = _github_link_version(db, person_id)
     for repo in repos:
         key = (person_id, repo, need, link)
-        hit = _GUARD_CACHE.get(key)
-        if use_cache and hit and time.monotonic() - hit[1] < GUARD_TTL_SECONDS:
-            ok: Optional[bool] = hit[0]
-        else:
+        now = time.monotonic()
+        with _GUARD_LOCK:
+            hit = _GUARD_CACHE.get(key)
+            if use_cache and hit and now - hit[1] < GUARD_TTL_SECONDS:
+                _GUARD_CACHE.move_to_end(key)
+                ok: Optional[bool] = hit[0]
+            else:
+                ok = None
+        if ok is None:
             ok = github_app.user_repo_access(person_id, repo, need, db=db)
             if ok is not None:                   # "GitHub did not answer" is asked again next time
-                _GUARD_CACHE[key] = (ok, time.monotonic())
+                ts = time.monotonic()
+                with _GUARD_LOCK:
+                    if len(_GUARD_CACHE) >= _GUARD_CACHE_MAX:
+                        expired = [k for k, (_, t) in _GUARD_CACHE.items() if ts - t >= GUARD_TTL_SECONDS]
+                        for k in expired:
+                            _GUARD_CACHE.pop(k, None)
+                        while len(_GUARD_CACHE) >= _GUARD_CACHE_MAX:
+                            _GUARD_CACHE.popitem(last=False)
+                    _GUARD_CACHE[key] = (ok, ts)
+                    _GUARD_CACHE.move_to_end(key)
         if ok is not True:
             return {"repo": repo, "needs": need, "answer": ok}
     return None
@@ -415,7 +433,8 @@ def check_user_repo_access(org_id: str, person_id: str, gh: Mapping[str, Any], *
 
 
 def clear_guard_cache() -> None:
-    _GUARD_CACHE.clear()
+    with _GUARD_LOCK:
+        _GUARD_CACHE.clear()
 
 
 def create_grant(ctx: AuthContext, request: GrantRequest, *, db: Any) -> DelegationGrant:

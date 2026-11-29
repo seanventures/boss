@@ -1643,6 +1643,30 @@ class DecisionService:
             self.role_governance.apply_decision_outcome(
                 connection, row, "approve", actor, row.get("resolution_note")
             )
+        elif action == "update_pace_or_daily_cap":
+            # BOSSAPP-777: one-click Pace / daily-cap decision card proposed by an operator agent
+            # (propose_pace_change). Approved by a person: updates the project's daily cap and/or
+            # operational_intensity and releases budget holds immediately.
+            from . import spend_limits
+            from .budget import BudgetGovernor, release_budget_holds
+
+            daily_cap = recommendation.get("daily_cap_usd_micros")
+            intensity = recommendation.get("operational_intensity")
+            if daily_cap is not None:
+                spend_limits.set_caps(
+                    connection,
+                    str(row["project_id"]),
+                    daily_cap_usd_micros=int(daily_cap),
+                    actor=actor,
+                )
+            if intensity:
+                BudgetGovernor(self.settings).set_intensity(
+                    connection,
+                    str(row["project_id"]),
+                    str(intensity),
+                    actor=actor,
+                )
+            release_budget_holds(connection, str(row["project_id"]))
         elif action == "self_fix.install":
             # A person approved a BOSS self-fix: it is approved and its signed, single-use
             # install ticket issued for the host self-installer (services/self_fix_install.py).
@@ -3413,7 +3437,8 @@ def _delegate_words(delegated: Any) -> dict:
             "via_delegate_name": delegated.delegate_name,
             "via_delegation": delegated.delegation_id,
             "for_person": delegated.person_principal_id,
-            "for_person_name": delegated.person_name}
+            "for_person_name": delegated.person_name,
+            "provenance": getattr(delegated, "provenance", "delegate-of-person")}
 
 
 def _identity_decides(connection: Connection, row: dict) -> Any:

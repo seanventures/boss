@@ -36,8 +36,10 @@ from typing import Any, Optional
 
 from . import definitions as d
 from . import fakes as _fakes
+from . import plane_reporter as _plane_reporter
 from . import results as _results
 from . import runner as _runner
+from . import scorecard as _scorecard
 
 log = logging.getLogger(__name__)
 
@@ -197,6 +199,21 @@ def start(engine: Any, settings: Any, *, actor: str, only: Optional[list[str]] =
                         _results.record(c, row, actor=actor, source="run")
                 except Exception:  # noqa: BLE001 — one unwritable row must not stop the rest
                     log.exception("golden journey %s: the result could not be stored", j.id)
+            if os.environ.get("BOSS_JOURNEY_PLANE_PROJECT_ID") and os.environ.get("BOSS_JOURNEY_PLANE_ISSUE_ID"):
+                try:
+                    with engine.begin() as c:
+                        sum_data = _results.summary(c)
+                        sc_data = _scorecard.executive_scorecard(c)
+                        _plane_reporter.report_daily_summary(
+                            settings,
+                            summary_data=sum_data,
+                            scorecard=sc_data,
+                            connection=c,
+                            project_id=project_id,
+                            actor=actor,
+                        )
+                except Exception:  # noqa: BLE001 — Plane reporting is best-effort
+                    log.warning("golden journeys: Plane daily summary report failed", exc_info=True)
         finally:
             with _lock:
                 _state.update(running=False)

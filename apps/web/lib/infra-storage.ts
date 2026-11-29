@@ -51,12 +51,22 @@ export type PlanStep = {
   planHash: string | null; decisionId: string | null; receiptId: string | null; reason: string | null;
 };
 
+export type LiveProgress = {
+  phase: string;
+  currentItem: string | null;
+  bytesFreed: number;
+  etaSeconds: number | null;
+  status: IncidentStatus;
+  receiptIds: string[];
+};
+
 export type StorageIncident = {
   id: string; hostId: string; hostLabel: string; status: IncidentStatus; severity: "warn" | "critical";
   openedAt: string | null; resolvedAt: string | null;
   causeKey: string | null; causeText: string;
   freePctStart: number | null; freePctNow: number | null; targetPct: number;
   freedGb: number; etaSeconds: number | null;
+  progress?: LiveProgress;
   hold: { active: boolean; since: string | null; releasedAt: string | null; pausedRuns: number };
   pausedRuns: number;
   stepIndex: number; stepCount: number;
@@ -320,21 +330,43 @@ export function parseIncident(w: unknown): StorageIncident | null {
   const pausedRuns = num(hold.paused_runs, num(o.paused_runs));
   const flow = arr(o.flow).map(parseFlowNode).filter((n): n is FlowNode => n !== null);
   const hostId = str(o.host_id, "this host");
+  const normalizedStatus = (STATUSES.has(status as IncidentStatus) ? status : "critical") as IncidentStatus;
+  const freedGb = num(o.freed_gb);
+  const etaSeconds = optNum(o.eta_seconds);
+  const rawProg = obj(o.progress);
+  const activeStep = plan.find((s) => s.state === "active") ?? plan.find((s) => s.state === "ask") ?? plan.find((s) => s.state === "waiting") ?? null;
+  const planReceiptIds = plan.map((s) => s.receiptId).filter((r): r is string => Boolean(r));
+  const progReceiptIds = strs(rawProg.receipt_ids);
+  const receiptIds = progReceiptIds.length ? progReceiptIds : planReceiptIds;
+  const fallbackPhase = normalizedStatus === "resolved" ? "resolved"
+    : normalizedStatus === "resuming" ? "resuming"
+    : normalizedStatus === "asking" || plan.some((s) => s.state === "ask") ? "asking"
+    : plan.some((s) => s.state === "active") ? "cleaning"
+    : plan.some((s) => s.state === "waiting") ? "planning"
+    : "exhausted";
+  const progress: LiveProgress = {
+    phase: optStr(rawProg.phase) ?? fallbackPhase,
+    currentItem: rawProg.current_item !== undefined ? optStr(rawProg.current_item) : (normalizedStatus === "resolved" ? null : activeStep?.label ?? null),
+    bytesFreed: optNum(rawProg.bytes_freed) ?? Math.round(freedGb * 1e9),
+    etaSeconds: rawProg.eta_seconds !== undefined ? optNum(rawProg.eta_seconds) : etaSeconds,
+    status: normalizedStatus,
+    receiptIds,
+  };
   return {
     id, hostId, hostLabel: str(o.host_label) || hostId,
-    status: (STATUSES.has(status as IncidentStatus) ? status : "critical") as IncidentStatus,
+    status: normalizedStatus,
     severity: str(o.severity) === "warn" || status === "warn" ? "warn" : "critical",
     openedAt: optStr(o.opened_at), resolvedAt: optStr(o.resolved_at),
     causeKey: optStr(o.cause_key), causeText: str(o.cause_text),
     freePctStart: optNum(o.free_pct_start), freePctNow: optNum(o.free_pct_now), targetPct: num(o.target_pct, 25),
-    freedGb: num(o.freed_gb), etaSeconds: optNum(o.eta_seconds),
+    freedGb, etaSeconds, progress,
     hold: { active: hold.active === true, since: optStr(hold.since), releasedAt: optStr(hold.released_at), pausedRuns },
     pausedRuns,
     stepIndex: Math.min(plan.length, done + 1), stepCount: plan.length,
     plan, flow,
     acknowledgedBy: optStr(o.acknowledged_by), acknowledgedAt: optStr(o.acknowledged_at),
     spendUsd: num(o.spend_usd),
-    receipts: num(o.receipts, plan.filter((s) => s.receiptId).length),
+    receipts: num(o.receipts, receiptIds.length),
     helper: { lastSeenAt: optStr(helper.last_seen_at), reachable: helper.reachable !== false },
     askDecisionId: plan.find((s) => s.state === "ask" && s.decisionId)?.decisionId ?? optStr(o.ask_decision_id),
     report: parseReport(o.report),

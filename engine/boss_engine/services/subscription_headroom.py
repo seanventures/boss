@@ -255,6 +255,7 @@ def project_view(connection: Any, settings: Any, project_id: str, *,
 #: rebuilt when the router's state changes (store.generation): the Command Center polls every
 #: 10 s and must not pay the headroom reads each time (its query budget, BOSSAPP-1342 review).
 CHIP_MEMO_SECONDS = 20.0
+_CHIP_MEMO_MAX = 512
 _CHIP_MEMO: dict[str, tuple[float, int, Optional[dict[str, Any]]]] = {}
 
 
@@ -283,6 +284,11 @@ def header_chip(connection: Any, settings: Any, project_id: str) -> Optional[dic
         return value
     at, gen = time.monotonic(), store.generation()
     value = _header_chip(connection, settings, project_id)
+    if len(_CHIP_MEMO) >= _CHIP_MEMO_MAX:
+        for k in [k for k, (t, g, _) in _CHIP_MEMO.items() if at - t >= CHIP_MEMO_SECONDS or g != gen]:
+            _CHIP_MEMO.pop(k, None)
+        while len(_CHIP_MEMO) >= _CHIP_MEMO_MAX:
+            _CHIP_MEMO.pop(next(iter(_CHIP_MEMO)))
     _CHIP_MEMO[project_id] = (at, gen, value)
     return value
 

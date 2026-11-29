@@ -111,7 +111,17 @@ SECRET_CONSENT_KEY = "setup.secret_db_consent"
 
 _CACHE_LOCK = threading.Lock()
 _CACHE: dict[str, tuple[float, Any]] = {}
+_CACHE_MAX = 512
 _TTL = 300.0
+
+
+def _cache_put_locked(key: str, expiry: float, value: Any, now: float) -> None:
+    if len(_CACHE) >= _CACHE_MAX:
+        for k in [k for k, (exp, _) in _CACHE.items() if now >= exp]:
+            _CACHE.pop(k, None)
+        while len(_CACHE) >= _CACHE_MAX:
+            _CACHE.pop(next(iter(_CACHE)))
+    _CACHE[key] = (expiry, value)
 
 
 def _cached(key: str, compute: Callable[[], Any], ttl: float = _TTL) -> Any:
@@ -122,8 +132,9 @@ def _cached(key: str, compute: Callable[[], Any], ttl: float = _TTL) -> Any:
         if hit and now < hit[0]:
             return hit[1]
     value = compute()
+    ts = time.monotonic()
     with _CACHE_LOCK:
-        _CACHE[key] = (now + ttl, value)
+        _cache_put_locked(key, ts + ttl, value, ts)
     return value
 
 
@@ -146,8 +157,9 @@ def _cached_or_later(key: str, compute: Callable[[], Any], default: Any,
         def run() -> None:
             try:
                 value = compute()
+                ts = time.monotonic()
                 with _CACHE_LOCK:
-                    _CACHE[key] = (time.monotonic() + ttl, value)
+                    _cache_put_locked(key, ts + ttl, value, ts)
             except Exception:  # noqa: BLE001 — a probe that fails is retried next read
                 pass
             finally:
@@ -674,7 +686,7 @@ def claude_login_state(state: str, *, provider: str, kind: str,
     live = str((login or {}).get("state") or "")
     left = (login or {}).get("seconds_left")
     minutes = None if left is None else max(0, int(left) // 60)
-    if live == "expired":
+    if (login or {}).get("loggedIn") is False or live in ("expired", "signed_out", "logged_out"):
         return "login_expired", 0
     if live == "refresh_failed":
         return "login_refresh_failed", minutes

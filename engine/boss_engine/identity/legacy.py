@@ -20,6 +20,7 @@ import ipaddress
 import socket
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from enum import StrEnum
@@ -197,15 +198,18 @@ class _Resolved:
 
 
 _CACHE_TTL = 5.0
-_cache: dict[tuple[str, str], tuple[float, _Resolved]] = {}
+_CACHE_MAX = 2_048
+_USAGE_MAX = 4_096
+_DAILY_SET_MAX = 4_096
+_cache: "OrderedDict[tuple[str, str], tuple[float, _Resolved]]" = OrderedDict()
 _cache_lock = threading.Lock()
-_usage: dict[tuple[str, str, str, str], list[Any]] = {}   # (org, kind, ref, pid) -> [n, last]
+_usage: "OrderedDict[tuple[str, str, str, str], list[Any]]" = OrderedDict()   # (org, kind, ref, pid) -> [n, last]
 _events_today: set[tuple[str, str, str, date]] = set()
 _usage_lock = threading.Lock()
 
 
 #: (org, legacy kind, principal) -> that bridge's end, as _resolve last saw it (Sunset header).
-_sunsets: dict[tuple[str, str, str], Optional[datetime]] = {}
+_sunsets: "OrderedDict[tuple[str, str, str], Optional[datetime]]" = OrderedDict()
 
 
 def invalidate_cache() -> None:
@@ -215,8 +219,12 @@ def invalidate_cache() -> None:
 
 
 def note_sunset(org_id: str, kind: str, principal_id: str, until: Optional[datetime]) -> None:
+    key = (org_id, kind, principal_id)
     with _cache_lock:
-        _sunsets[(org_id, kind, principal_id)] = until
+        _sunsets[key] = until
+        _sunsets.move_to_end(key)
+        while len(_sunsets) > _CACHE_MAX:
+            _sunsets.popitem(last=False)
 
 
 def deprecation_headers(ctx: Any) -> list[tuple[bytes, bytes]]:
@@ -383,9 +391,20 @@ def _resolve(path: LegacyPath, *, db: Any, now: datetime, settings: Any) -> Opti
                         else min(retire_after, credential.expires_at))
     resolved = _Resolved(principal, credential, retire_after, m["retired_at"] is not None,
                          org_id)
+    now_mono = time.monotonic()
+    sunset_key = (org_id, path.kind.value, principal.id)
     with _cache_lock:
-        _cache[key] = (time.monotonic() + _CACHE_TTL, resolved)
-        _sunsets[(org_id, path.kind.value, principal.id)] = retire_after
+        if len(_cache) >= _CACHE_MAX:
+            for k in [k for k, (exp, _) in _cache.items() if exp <= now_mono]:
+                _cache.pop(k, None)
+            while len(_cache) >= _CACHE_MAX:
+                _cache.popitem(last=False)
+        _cache[key] = (now_mono + _CACHE_TTL, resolved)
+        _cache.move_to_end(key)
+        _sunsets[sunset_key] = retire_after
+        _sunsets.move_to_end(sunset_key)
+        while len(_sunsets) > _CACHE_MAX:
+            _sunsets.popitem(last=False)
     return resolved
 
 
@@ -399,8 +418,16 @@ def _env_credential(db: Any, digest: str) -> Optional[dict[str, Any]]:
 def _count_use(org_id: str, kind: str, ref: str, principal_id: str, now: datetime) -> None:
     """Count every attempt on a legacy path (flushed to identity_legacy_mappings by flush_usage):
     posture's counts and last use, and the console key's retirement deferral, read it."""
+    key = (org_id, kind, ref, principal_id)
     with _usage_lock:
-        entry = _usage.setdefault((org_id, kind, ref, principal_id), [0, now])
+        entry = _usage.get(key)
+        if entry is None:
+            while len(_usage) >= _USAGE_MAX:
+                _usage.popitem(last=False)
+            entry = [0, now]
+            _usage[key] = entry
+        else:
+            _usage.move_to_end(key)
         entry[0] += 1
         entry[1] = max(entry[1], now)
 
@@ -409,7 +436,8 @@ def _event_once(db: Any, org_id: str, path: LegacyPath, ctx: AuthContext, now: d
     """Write the `legacy.*_used` event once per path per day, so posture can show use without
     flooding the hash chain (A5's rule for shadow denials, applied here too)."""
     ref = ctx.credential.id if ctx.credential else path.ref
-    marker = (org_id, path.kind.value, ref, now.date())
+    today = now.date()
+    marker = (org_id, path.kind.value, ref, today)
     with _usage_lock:
         first_today = marker not in _events_today
     if first_today and path.kind in _USED_EVENT:
@@ -419,6 +447,10 @@ def _event_once(db: Any, org_id: str, path: LegacyPath, ctx: AuthContext, now: d
                                           details={"path": path.kind.value, "ref": ref}), db=db)
         flush_usage(db)
     with _usage_lock:      # only once the event is written: a failed write is retried next time
+        if len(_events_today) >= _DAILY_SET_MAX:
+            _events_today.difference_update({m for m in _events_today if m[3] != today})
+            if len(_events_today) >= _DAILY_SET_MAX:
+                _events_today.clear()
         _events_today.add(marker)
 
 
@@ -427,7 +459,7 @@ def flush_usage(db: Any) -> int:
     with _usage_lock:
         pending = {k: list(v) for k, v in _usage.items() if v[0]}
         for k in pending:
-            _usage[k][0] = 0
+            _usage.pop(k, None)
     for (org_id, kind, ref, _pid), (count, last) in pending.items():
         db.execute(_sql(
             "UPDATE identity_legacy_mappings SET use_count = use_count + :n, last_used_at = "
@@ -582,10 +614,15 @@ def note_claimed_actor(ctx: AuthContext, claimed: Optional[str], *, db: Any = No
     claimed = str(claimed).strip()[:120]
     if claimed in (ctx.principal.id, *ctx.principal.legacy_member_ids):
         return
-    key = (ctx.principal.id, claimed, date.today())
+    today = date.today()
+    key = (ctx.principal.id, claimed, today)
     with _claims_lock:
         if key in _claims_noted:
             return
+        if len(_claims_noted) >= _DAILY_SET_MAX:
+            _claims_noted.difference_update({m for m in _claims_noted if m[2] != today})
+            if len(_claims_noted) >= _DAILY_SET_MAX:
+                _claims_noted.clear()
         _claims_noted.add(key)
     if db is None:
         from ..db import begin

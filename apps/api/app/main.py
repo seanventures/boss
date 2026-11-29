@@ -16,7 +16,7 @@ import subprocess
 import threading
 from secrets import compare_digest
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from typing import Any, Iterable, Literal, Optional
 from urllib.parse import parse_qs
 
@@ -1093,23 +1093,45 @@ current_mcp_human_attribution: ContextVar[Optional[tuple[str, str, str]]] = Cont
 # front with Redis/LB/CDN and may set BOSS_RATE_LIMIT_ENABLED=false to avoid double-count.
 # No budget spend here (rate is separate from budget governor).
 class InMemoryRateLimiter:
-    def __init__(self, rpm: int = 10):
+    """Sliding-window per-key rate limiter with bounded key capacity (BOSSAPP-1506)."""
+
+    def __init__(self, rpm: int = 10, *, max_keys: int = 10_000, window_seconds: float = 60.0):
         self.rpm = max(1, int(rpm))
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self.max_keys = max(1, int(max_keys))
+        self.window_seconds = float(window_seconds)
+        self._hits: "OrderedDict[str, deque[float]]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def _prune_expired_locked(self, cutoff: float) -> None:
+        # Remove keys whose newest timestamp is already outside the sliding window.
+        expired = [k for k, dq in self._hits.items() if not dq or dq[-1] < cutoff]
+        for k in expired:
+            self._hits.pop(k, None)
 
     def is_allowed(self, key: str) -> bool:
         now = time.monotonic()
-        dq = self._hits[key]
-        cutoff = now - 60.0
-        while dq and dq[0] < cutoff:
-            dq.popleft()
-        if len(dq) >= self.rpm:
-            return False
-        dq.append(now)
-        return True
+        cutoff = now - self.window_seconds
+        with self._lock:
+            dq = self._hits.get(key)
+            if dq is None:
+                if len(self._hits) >= self.max_keys:
+                    self._prune_expired_locked(cutoff)
+                while len(self._hits) >= self.max_keys:
+                    self._hits.popitem(last=False)
+                dq = deque()
+                self._hits[key] = dq
+            else:
+                self._hits.move_to_end(key)
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if len(dq) >= self.rpm:
+                return False
+            dq.append(now)
+            return True
 
     def clear(self) -> None:
-        self._hits.clear()
+        with self._lock:
+            self._hits.clear()
 
 
 # Global configured at import (after settings). Tests can reconfig via helpers.
