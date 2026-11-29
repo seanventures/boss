@@ -765,6 +765,8 @@ class Settings(BaseSettings):
     kg_mcp_url: Optional[str] = Field(default=None, alias="BOSS_KG_MCP_URL")
     mcp_personal_read_timeout_seconds: int = Field(default=180, ge=20, le=600,
         alias="BOSS_MCP_PERSONAL_READ_TIMEOUT_SECONDS")
+    # Background MCP OAuth renewal stops for a credential unused this many days (mcp_renewal).
+    mcp_renewal_idle_days: int = Field(default=14, ge=1, le=90, alias="BOSS_MCP_RENEWAL_IDLE_DAYS")
     github_webhook_secret: Optional[str] = Field(
         default=None, alias="BOSS_GITHUB_WEBHOOK_SECRET"
     )

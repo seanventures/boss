@@ -430,6 +430,31 @@ def test_background_renewal_rotates_before_agent_call(eng, project, fake):
     assert fake.refreshes == 1
 
 
+@pytest.mark.parametrize("why", ["idle", "disabled_person"])
+def test_background_renewal_never_keeps_an_unused_or_departed_grant_alive(eng, project, fake, why):
+    # Renewal ahead of use is for grants in use. An idle credential and a disabled person's are
+    # left to the provider's expiry; the next real use (if any is still allowed) refreshes then.
+    from boss_engine.services import mcp_renewal
+
+    person = f"usr_renew_{why}"
+    sid = _oauth_server(eng, project, fake, policy="per_user")
+    _sign_in(eng, project, fake, sid, subject_kind="user", subject_id=person)
+    _expire_soon(eng, sid)
+    with eng.begin() as c:
+        c.execute(text("UPDATE mcp_servers SET provenance = jsonb_build_object('trusted', true) "
+                       "WHERE id = :id"), {"id": sid})
+        if why == "idle":
+            c.execute(text("UPDATE identity_vault_items SET last_used_at = now() - interval '30 days' "
+                           "WHERE id = (SELECT vault_item_id FROM connection_credentials WHERE server_id = :s)"),
+                      {"s": sid})
+        else:
+            c.execute(text("INSERT INTO identity_principals (id, org_id, kind, status, display_name) "
+                           "VALUES (:i, :o, 'user', 'disabled', :i) ON CONFLICT (id) DO UPDATE "
+                           "SET status = 'disabled'"), {"i": person, "o": creds.org_of_project(c, project)})
+    mcp_renewal.sweep(eng)
+    assert fake.refreshes == 0
+
+
 def test_background_companion_refresh_preserves_personal_read(eng, project, monkeypatch):
     from fastapi.testclient import TestClient
     from types import SimpleNamespace

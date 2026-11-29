@@ -100,7 +100,8 @@ OAuth servers in active projects, it refreshes expiring credentials through the
 vault using each credential's own issuer configuration. A row claim spaces background
 attempts by at least one minute. The vault serializes refresh with foreground calls
 and records rotation in the audit log. Background renewal leaves last-used timestamps
-alone. The MCP drawer shows whether a connected personal account supports renewal.
+alone, and renews only a credential used within `BOSS_MCP_RENEWAL_IDLE_DAYS` (14 by default) whose
+person is still active; an idle grant is left to the provider's expiry and refreshes on its next use. The MCP drawer shows whether a connected personal account supports renewal.
 Older access-only connections receive their first refresh token on the next consent.
 Upstream app sign-in and MFA still follow the upstream provider's own policy.
 

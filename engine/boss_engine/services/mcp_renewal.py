@@ -23,6 +23,14 @@ _CLAIM = text("""
           AND (v.last_refreshed_at IS NULL OR now() >= v.last_refreshed_at
                 + (v.access_expires_at - v.last_refreshed_at) / 2)
           AND (c.renewal_after IS NULL OR c.renewal_after <= now())
+          -- ONLY A GRANT SOMEBODY STILL USES. Renewal ahead of use keeps a scheduled read from
+          -- waiting on a refresh; it must not keep a person's upstream grant alive forever. A
+          -- credential idle past the window is left to the provider's own expiry (the next use
+          -- still refreshes on demand), and a disabled, suspended or revoked person's never renews.
+          AND COALESCE(v.last_used_at, c.created_at) >= now() - make_interval(days => :idle_days)
+          AND NOT (c.subject_kind = 'user' AND EXISTS (
+                SELECT 1 FROM identity_principals ip
+                 WHERE ip.id = c.subject_id AND ip.status <> 'active'))
         ORDER BY c.renewal_after NULLS FIRST, v.access_expires_at, c.id
         LIMIT 1 FOR UPDATE OF c SKIP LOCKED
     )
@@ -32,9 +40,10 @@ _CLAIM = text("""
 
 
 def sweep(engine, limit=32):
+    idle_days = get_settings().mcp_renewal_idle_days
     for _ in range(limit):
         with engine.begin() as db:
-            row = db.execute(_CLAIM).mappings().first()
+            row = db.execute(_CLAIM, {"idle_days": idle_days}).mappings().first()
         if row is None:
             return
         try:
