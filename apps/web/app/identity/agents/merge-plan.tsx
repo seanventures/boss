@@ -80,7 +80,8 @@ export function MergePlan({ plan: initial, onMerged }: { plan: AgentMergePlan; o
     <section className="idn-card" aria-labelledby="idn-merge-h" data-testid="merge-plan">
       <div className="idn-card-h">
         <h2 id="idn-merge-h"><ArrowsMerge size={16} aria-hidden /> One agent per role</h2>
-        <span className="idn-sub">{plan.ready_copies} copies, {plan.ready_roles} roles</span>
+        <span className="idn-sub">{plan.ready_copies ? `${plan.ready_copies} copies, ${plan.ready_roles} roles`
+          : `${plan.roles.length} ${plan.roles.length === 1 ? "role waits or is" : "roles wait or are"} kept apart`}</span>
         <span className="idn-spacer" />
         <button type="button" className="idn-btn sm ghost" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="merge-review">
           {open ? <CaretDown size={14} aria-hidden /> : <CaretRight size={14} aria-hidden />} Review

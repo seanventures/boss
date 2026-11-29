@@ -176,16 +176,20 @@ export function AgentsScreen({ page: initial, delegations, delegationsFailure = 
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const now = useNow();
-  const first = useRef(true);
+  // The query the server already answered: a filter or search that comes back to it reads nothing
+  // (and React's development double-run of effects never fetches the first page twice).
+  const answered = useRef(agentsQuery({ q: "", filter: "all", project: "", group: initial.roles ? "role" : undefined }));
 
   // A filter or search reads the API's page again (debounced), never the whole org.
   useEffect(() => {
-    if (first.current) { first.current = false; return; }
+    const query = agentsQuery({ q, filter, project, group: grouped ? "role" : undefined });
+    if (query === answered.current) return;
     const ctl = new AbortController();
     const t = setTimeout(async () => {
       setBusy(true);
       try {
-        setPage(await idGet<AgentsPage>(agentsQuery({ q, filter, project, group: grouped ? "role" : undefined }), { signal: ctl.signal }));
+        setPage(await idGet<AgentsPage>(query, { signal: ctl.signal }));
+        answered.current = query;
         setExtra([]); setExtraRoles([]); setFailed(false);
       } catch (e) { if (!ctl.signal.aborted) setFailed(true); } finally { if (!ctl.signal.aborted) setBusy(false); }
     }, 250);

@@ -415,7 +415,10 @@ def _passport_json(p, db=None) -> dict[str, Any]:
         f"FROM ({_SEATS}) s JOIN roles r ON r.agent_id = s.seat JOIN projects pr ON pr.id = s.project_id "
         "WHERE s.ident = :a ORDER BY pr.name, s.project_id"), {"a": p.agent_id}).mappings().all()
     prints = [r["fingerprint"] for r in seats if r["fingerprint"]]
+    # the role's usual definition: the fingerprint most seats share (none when no two share one)
     usual = max(set(prints), key=prints.count) if prints else None
+    if usual is not None and prints.count(usual) < 2:
+        usual = None
     out["works_in"] = [{"project": {"id": r["project_id"], "name": r["project_name"]}, "seat": r["seat"],
                         "name": r["display_name"], "version": r["identity_version"],
                         # skills, MCP servers or settings changed for this project only
