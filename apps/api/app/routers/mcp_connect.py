@@ -73,6 +73,13 @@ class TokenBody(_Body):
     label: Optional[str] = None
 
 
+class McpUrlAllowlistBody(BaseModel):
+    patterns: list[str] = Field(default_factory=list)
+    enabled: Optional[bool] = None
+    org_id: Optional[str] = None
+    actor: Optional[str] = None
+
+
 def build_mcp_connect_router(
     *,
     engine,
@@ -246,6 +253,48 @@ def build_mcp_connect_router(
             except Exception as error:  # noqa: BLE001
                 _gateway_fail(error)
                 raise
+
+    # ------------------------------------------------------- org-level URL allowlist (BOSSAPP-1532)
+    def _org_context(request: Request) -> tuple[str, str]:
+        from apps.api.app import identity_guard
+
+        auth_ctx = identity_guard.request_auth(request)
+        if auth_ctx is not None and getattr(auth_ctx, "principal", None) is not None:
+            org_id = str(getattr(auth_ctx.principal, "org_id", "") or "").strip()
+            actor = str(getattr(auth_ctx.principal, "id", "") or "operator")
+            if org_id:
+                return org_id, actor
+        raise HTTPException(status_code=401, detail="unauthenticated")
+
+    @router.get("/v1/mcp/url-allowlist")
+    @permit(P.MCP_SERVER_READ, scope=Scope.org())
+    def get_mcp_url_allowlist_route(request: Request) -> dict[str, Any]:
+        from boss_engine.services.mcp_registry import get_mcp_url_allowlist
+
+        org_id, _actor = _org_context(request)
+        with begin(engine) as connection:
+            return get_mcp_url_allowlist(connection, org_id)
+
+    @router.put("/v1/mcp/url-allowlist")
+    @permit(P.MCP_SERVER_REVIEW, scope=Scope.org())
+    def update_mcp_url_allowlist_route(
+        request: Request,
+        body: McpUrlAllowlistBody,
+    ) -> dict[str, Any]:
+        from boss_engine.services.mcp_registry import McpServerError, set_mcp_url_allowlist
+
+        org_id, actor = _org_context(request)
+        with begin(engine) as connection:
+            try:
+                return set_mcp_url_allowlist(
+                    connection,
+                    org_id,
+                    body.patterns,
+                    enabled=body.enabled,
+                    actor=body.actor or actor,
+                )
+            except McpServerError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # ------------------------------------------------------- the gateway itself (public)
     @router.post("/mcp/gw/{gateway_id}")

@@ -36,7 +36,10 @@ from urllib.parse import urljoin, urlparse
 from fastapi import FastAPI, Request, Response
 from starlette.concurrency import run_in_threadpool
 
+from boss_engine.services.mcp_auth import install_mcp_tools_auth
+
 app = FastAPI(title="boss-web-intel-mcp")
+install_mcp_tools_auth(app)
 
 PER_PAGE_TEXT_CAP = 1600          # chars of rendered text kept per crawled page
 SINGLE_PAGE_TEXT_CAP = 12000      # chars kept for a focused fetch_page call

@@ -639,11 +639,22 @@ class McpGateway:
 
     def _upstream_tools(self, grant: GatewayGrant, server_key: str) -> list[dict]:
         from .mcp_client import MCPClient
-        from .mcp_registry import auth_headers
+        from .mcp_registry import McpUrlNotAllowed, auth_headers, enforce_mcp_url_allowlist
 
         with self._tx() as c:
             server = self._server_row(c, grant, server_key)
             if server is None:
+                return []
+            try:
+                enforce_mcp_url_allowlist(
+                    c,
+                    grant.project_id,
+                    str(server.get("url") or ""),
+                    org_id=grant.org_id,
+                    transport=str(server.get("transport") or "http"),
+                    settings=self.settings(),
+                )
+            except McpUrlNotAllowed:
                 return []
             try:
                 headers = auth_headers(c, self.settings(), grant.project_id, server)
@@ -669,6 +680,7 @@ class McpGateway:
 
     def call_upstream(self, grant: GatewayGrant, server_key: str, tool: str,
                       arguments: dict, sink: Optional[Sink] = None) -> dict:
+        from .mcp_registry import McpUrlNotAllowed, enforce_mcp_url_allowlist
         from .tool_call_audit import record_tool_call
 
         meta = grant.servers.get(server_key) or {}
@@ -677,6 +689,39 @@ class McpGateway:
             if server is None:
                 return tool_error("unknown_tool", f"the server '{server_key}' is no longer "
                                   "registered in this project")
+            try:
+                enforce_mcp_url_allowlist(
+                    c,
+                    grant.project_id,
+                    str(server.get("url") or ""),
+                    org_id=grant.org_id,
+                    transport=str(server.get("transport") or "http"),
+                    settings=self.settings(),
+                )
+            except McpUrlNotAllowed as refused:
+                grant.calls["deny"] += 1
+                record_tool_call(
+                    c,
+                    project_id=grant.project_id,
+                    run_id=grant.run_key,
+                    agent="mcp_gateway",
+                    principal=grant.role_key,
+                    server_id=server.get("id"),
+                    tool=tool,
+                    arguments=arguments,
+                    decision="deny",
+                    matched_policy_ids=["url_not_allowed"],
+                    decision_id=None,
+                    outcome="refused",
+                    latency_ms=0,
+                )
+                return tool_error(
+                    "denied_by_policy",
+                    str(refused),
+                    reason="url_not_allowed",
+                    tool=tool,
+                    server=server.get("name"),
+                )
             # A deny ends the call here, so the rule's hit is counted here; an allowed or
             # asked call is counted once, at the receipt door it then goes through.
             verdict = tool_policy_verdict(server, tool, granted_tools=meta.get("granted_tools"),

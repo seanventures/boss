@@ -25,9 +25,11 @@ from typing import Any, Callable
 
 from fastapi import FastAPI, Request, Response
 
+from boss_engine.services.mcp_auth import install_mcp_tools_auth
 from tools.dq_sample import data as D
 
 app = FastAPI(title="boss-dq-mock")
+install_mcp_tools_auth(app)
 
 _STR = {"type": "string"}
 

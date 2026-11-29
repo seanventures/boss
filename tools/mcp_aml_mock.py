@@ -21,9 +21,11 @@ from typing import Any, Callable
 
 from fastapi import FastAPI, Request, Response
 
+from boss_engine.services.mcp_auth import install_mcp_tools_auth
 from tools.aml_sample_data import generate, summarize
 
 app = FastAPI(title="boss-aml-mock")
+install_mcp_tools_auth(app)
 
 #: How many transactions one call returns at most; the summary always covers the whole window.
 MAX_TRANSACTIONS = 500

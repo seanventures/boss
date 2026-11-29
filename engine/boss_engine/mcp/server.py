@@ -456,16 +456,36 @@ class MCPServer:
         api_domains: Optional[set[str]] = None,
         identity: Optional[Callable[[], Any]] = None,
         session_credential: Optional[str] = None,
+        org_id: Optional[str] = None,
+        allowed_permissions: Optional[Any] = None,
+        require_caller_scope: Optional[bool] = None,
     ):
         """`identity` returns the verified caller identity for one call (stdio: the session's
         BOSS API key, re-checked live on every call). The HTTP transport authenticates each
-        request's bearer instead."""
+        request's bearer instead.
+
+        BOSSAPP-1532: `org_id`, `allowed_permissions`, and `require_caller_scope` scope
+        engine-only sessions to the caller's permissions, project, and organisation rather
+        than ambient local database authority."""
+        from ..services.mcp_auth import engine_session_auth_required
+
         self.ctx = ctx
         self.identity = identity
         #: stdio: the `Authorization` value of the key the session was launched with (the same
         #: key `identity` verifies). The API-surface tools call the API as this caller.
         self.session_credential = session_credential
         self.project_id = project_id
+        self.org_id = str(org_id).strip() if org_id else None
+        self.allowed_permissions = (
+            frozenset(str(p).strip() for p in allowed_permissions if str(p).strip())
+            if allowed_permissions is not None
+            else None
+        )
+        self.require_caller_scope = (
+            bool(require_caller_scope)
+            if require_caller_scope is not None
+            else engine_session_auth_required()
+        )
         self.actor = actor
         self.registry = registry or build_default_registry()
         self.http_token = http_token
@@ -507,8 +527,25 @@ class MCPServer:
         except Exception:  # noqa: BLE001 — no agent tools is better than no tools
             pass
 
+    def _scope_refusal(self, spec: Any, auth: Any) -> Optional[str]:
+        """Enforce caller permission, org, and project scoping on engine-only sessions (BOSSAPP-1532)."""
+        if self.api_only:
+            return None
+        from ..services.mcp_auth import check_engine_session_scope
+
+        required_perm = getattr(spec, "permission", None) if spec is not None else None
+        return check_engine_session_scope(
+            auth,
+            required_permission=required_perm,
+            project_id=self.project_id,
+            org_id=self.org_id,
+            allowed_permissions=self.allowed_permissions,
+            require_caller_scope=self.require_caller_scope,
+        )
+
     def _tools(self) -> list[dict]:
         self._sync_agent_tools()
+        auth = self._caller()
         tools = [spec.mcp() for spec in self.registry.specs() if (
             spec.name not in _UNSCOPED_SQL_TOOLS
             and spec.name not in _RUN_FS_TOOLS
@@ -519,6 +556,7 @@ class MCPServer:
             (not self.read_only or spec.kind == "read")
             and (not self.catalog_only or spec.kind == "read"
                  or not spec.requires_durable_workspace)
+            and self._scope_refusal(spec, auth) is None
         )]
         # These fields are transport/session authority, never model arguments.
         for tool in tools:
@@ -642,18 +680,20 @@ class MCPServer:
     def _invoke_tool(self, name: str, args: dict, auth: Any) -> dict:
         """One registry call as `auth` (the identity the transport verified). Raises what the
         registry raises (an unknown tool)."""
+        from ..identity import lineage
+        from ..identity.principal import AuthContext
         from ..tools.registry import CURRENT_TOOL_AUTH
         from .api_surface import CALLER_AUTHORIZATION
 
-        tool_token = CURRENT_TOOL_AUTH.set(auth)
+        auth_ctx = auth if isinstance(auth, AuthContext) else None
+        tool_token = CURRENT_TOOL_AUTH.set(auth_ctx)
         cred_token = CALLER_AUTHORIZATION.set(self._caller_credential(auth))
         try:
-            if auth is not None:
-                from ..identity import lineage
-
+            if isinstance(auth, (lineage.Acting, AuthContext)):
                 with lineage.acting(auth):
                     return self.registry.invoke(
-                        name, self.ctx, project_id=self.project_id, actor=self.actor, args=args, auth=auth)
+                        name, self.ctx, project_id=self.project_id, actor=self.actor,
+                        args=args, auth=auth_ctx)
             return self.registry.invoke(
                 name, self.ctx, project_id=self.project_id, actor=self.actor, args=args, auth=None)
         finally:
@@ -680,6 +720,21 @@ class MCPServer:
         # enforce when there is none), and jobs it enqueues carry it (R8).
         auth = self._caller()
         try:
+            spec = self.registry.get(name)
+        except Exception:  # noqa: BLE001 — unknown tool handled below
+            spec = None
+        scope_err = self._scope_refusal(spec, auth)
+        if scope_err is not None:
+            return _ok(rid, _tool_result(
+                {
+                    "ok": False,
+                    "error": "permission_denied",
+                    "permission": getattr(spec, "permission", None),
+                    "detail": scope_err,
+                },
+                is_error=True,
+            ))
+        try:
             result = self._invoke_tool(name, args, auth)
         except Exception as exc:  # unknown tool, DB auth/connection failure, etc.
             message = (
@@ -701,6 +756,24 @@ class MCPServer:
         if refused is not None:
             return _modernise(refused)
         auth = self._caller()
+        try:
+            spec = self.registry.get(name)
+        except Exception:  # noqa: BLE001
+            spec = None
+        scope_err = self._scope_refusal(spec, auth)
+        if scope_err is not None:
+            return _ok(rid, _protocol.complete(
+                _tool_result(
+                    {
+                        "ok": False,
+                        "error": "permission_denied",
+                        "permission": getattr(spec, "permission", None),
+                        "detail": scope_err,
+                    },
+                    is_error=True,
+                ),
+                SERVER_INFO,
+            ))
         if "requestState" in params or "inputResponses" in params:
             return self._mrtr_retry(rid, params, name, args, auth)
         as_task = _protocol.wants_tasks(params) and _tasks.is_task_tool(name)
@@ -1112,6 +1185,25 @@ class MCPServer:
                 resp = server.handle_external_agent_call(bearer, body)
                 return resp if resp is not None else {"jsonrpc": "2.0", "result": {}}
             auth = await admitted(request)
+            if not server.api_only:
+                if server.require_caller_scope and auth is None and server.allowed_permissions is None:
+                    raise HTTPException(
+                        status_code=401,
+                        detail="caller identity required for engine-only MCP session",
+                        headers={"WWW-Authenticate": _bearer_challenge()},
+                    )
+                if auth is not None:
+                    from ..services.mcp_auth import check_engine_session_scope  # noqa: PLC0415
+
+                    scope_err = check_engine_session_scope(
+                        auth,
+                        required_permission=None,
+                        project_id=server.project_id,
+                        org_id=server.org_id,
+                        allowed_permissions=server.allowed_permissions,
+                    )
+                    if scope_err is not None:
+                        raise HTTPException(status_code=403, detail=scope_err)
             token = _REQUEST_AUTH.set(auth if auth is not None else _NO_IDENTITY)
             cred = _REQUEST_CREDENTIAL.set(
                 request.headers.get("authorization") if auth is not None else None)

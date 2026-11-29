@@ -17690,3 +17690,22 @@ CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_decision
   ON workflow_step_runs(decision_id) WHERE decision_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_awaited
   ON workflow_step_runs((output->'await'->>'id')) WHERE status IN ('waiting', 'failed');
+
+-- ── BOSSAPP-1529: Per-host opt-in for legacy global SSH key fallback ──────────────────────────
+ALTER TABLE deployment_hosts
+  ADD COLUMN IF NOT EXISTS allow_global_ssh_key_fallback BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- ── BOSSAPP-1531: SIEM forwarding TLS and internal collector allowlist controls ───────────────
+ALTER TABLE identity_siem_destinations
+  ADD COLUMN IF NOT EXISTS allow_insecure_http BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE identity_siem_destinations
+  ADD COLUMN IF NOT EXISTS allowed_internal_collectors JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+-- ── BOSSAPP-1532: Organisation-level MCP server URL allowlist ─────────────────────────────────
+CREATE TABLE IF NOT EXISTS org_mcp_url_allowlist (
+  org_id       TEXT PRIMARY KEY REFERENCES orgs(id) ON DELETE CASCADE,
+  enabled      BOOLEAN NOT NULL DEFAULT FALSE,
+  patterns     JSONB NOT NULL DEFAULT '[]'::jsonb,
+  updated_by   TEXT,
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
