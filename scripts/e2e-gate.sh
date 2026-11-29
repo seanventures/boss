@@ -175,12 +175,21 @@ docker run --name "$GATE" --network "$NET" --label boss-e2egate=1 ${SECURITY[@]+
   --entrypoint "" -w /tmp --env-file "$WORK/gate.env" \
   -e BOSS_SANDBOX_ISOLATION=required -e BOSS_SANDBOX_NETWORK=off \
   -e BOSS_BUILD_SERVICES_PREFIX=boss_e2egate_ -e BOSS_ARTIFACTS_DIR=/tmp/boss-e2egate-artifacts \
-  -e PYTHONPATH=/boss:/boss/engine -e PYTHONDONTWRITEBYTECODE=1 \
+  -e PYTHONPATH=/boss:/boss/engine -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 \
   -v "$BOSS_ROOT":/boss:ro -v "$ROOT":/gate-src:ro \
   "$IMAGE" sh -c 'mkdir -p /tmp/boss-gate-output && exec "$@"' sh \
   ${ENTRY[@]+"${ENTRY[@]}"} python3 "/gate-src/tests/e2e/gate/$TIER.py" \
   --out /tmp/boss-gate-output/results.json > "$WORK/out/gate.log" 2>&1
 status=$?
+oom_killed="$(docker inspect -f '{{.State.OOMKilled}}' "$GATE" 2>/dev/null || echo false)"
+if [ "$status" -gt 128 ] || [ "$oom_killed" = "true" ]; then
+  sig=$(( status > 128 ? status - 128 : 9 ))
+  if [ "$sig" -eq 9 ] || [ "$oom_killed" = "true" ]; then
+    echo "e2e-gate: gate container exited $status (killed by signal $sig, oom_kill)" >&2
+  else
+    echo "e2e-gate: gate container exited $status (killed by signal $sig)" >&2
+  fi
+fi
 # A Colima guest may not share the Mac's temporary directory. Collect from the stopped
 # container before cleanup just as on a remote daemon.
 docker cp "$GATE:/tmp/boss-gate-output/." "$WORK/out" ||

@@ -10,12 +10,14 @@ from __future__ import annotations
 import re
 import threading
 import time
+from collections import OrderedDict
 from typing import Any, Optional
 
 #: An id, not a name: `usr_…`, `agt_…`, `svc_…` with an opaque tail.
 _ID = re.compile(r"^(usr|agt|svc|sa|prn)_[a-z0-9]{6,}$", re.IGNORECASE)
 _TTL_SECONDS = 60.0
-_CACHE: dict[str, tuple[float, Optional[str]]] = {}
+_CACHE_MAX = 2_048
+_CACHE: "OrderedDict[str, tuple[float, Optional[str]]]" = OrderedDict()
 _LOCK = threading.Lock()
 
 
@@ -24,10 +26,12 @@ def looks_like_an_id(actor: Any) -> bool:
 
 
 def _lookup(actor: str, connection: Any = None) -> Optional[str]:
+    now = time.monotonic()
     with _LOCK:
         hit = _CACHE.get(actor)
-    if hit and time.monotonic() - hit[0] < _TTL_SECONDS:
-        return hit[1]
+        if hit and now - hit[0] < _TTL_SECONDS:
+            _CACHE.move_to_end(actor)
+            return hit[1]
     from sqlalchemy import text
 
     name: Optional[str] = None
@@ -46,8 +50,15 @@ def _lookup(actor: str, connection: Any = None) -> Optional[str]:
     except Exception:  # noqa: BLE001 — a name is a nicety; the words still read without it
         name = None
     name = (str(name).strip() or None) if name else None
+    ts = time.monotonic()
     with _LOCK:
-        _CACHE[actor] = (time.monotonic(), name)
+        if len(_CACHE) >= _CACHE_MAX:
+            for k in [k for k, (t, _) in _CACHE.items() if ts - t >= _TTL_SECONDS]:
+                _CACHE.pop(k, None)
+            while len(_CACHE) >= _CACHE_MAX:
+                _CACHE.popitem(last=False)
+        _CACHE[actor] = (ts, name)
+        _CACHE.move_to_end(actor)
     return name
 
 

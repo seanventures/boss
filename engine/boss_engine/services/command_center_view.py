@@ -208,8 +208,18 @@ def _hour_index(local_naive: datetime, y0: datetime) -> int:
 
 #: How long the week's delivery scalars are reused, per project, in this process.
 DELIVERY_MEMO_SECONDS = 60.0
-_DELIVERY_MEMO: dict[str, tuple[float, dict[str, Any]]] = {}
+_MEMO_MAX = 256
+_DELIVERY_MEMO: "dict[str, tuple[float, dict[str, Any]]]" = {}
 _DELIVERY_LOCK = threading.Lock()
+
+
+def _memo_prune(memo: dict[Any, tuple[float, Any]], now: float, ttl: float, max_entries: int = _MEMO_MAX) -> None:
+    if len(memo) < max_entries:
+        return
+    for k in [k for k, (ts, _) in memo.items() if now - ts >= ttl]:
+        memo.pop(k, None)
+    while len(memo) >= max_entries:
+        memo.pop(next(iter(memo)))
 
 
 def delivery(connection: Any, project_id: str) -> dict[str, Any]:
@@ -223,6 +233,7 @@ def delivery(connection: Any, project_id: str) -> dict[str, Any]:
             return hit[1]
     value = delivery_metrics(connection, project_id, days=7)
     with _DELIVERY_LOCK:
+        _memo_prune(_DELIVERY_MEMO, at, DELIVERY_MEMO_SECONDS)
         _DELIVERY_MEMO[project_id] = (at, value)
     return value
 
@@ -552,6 +563,7 @@ def pulse_memo(connection: Any, project_id: str, tz: str, now: datetime) -> dict
             return hit[1]
     value = pulse(connection, project_id, tz, now)
     with _PULSE_LOCK:
+        _memo_prune(_PULSE_MEMO, at, PULSE_MEMO_SECONDS)
         _PULSE_MEMO[key] = (at, value)
     return value
 

@@ -23,6 +23,7 @@ from typing import Any, Iterable, Optional
 from .enforcement import LEDGER, AuthzMode, LedgerKey, RouteEntry, ShadowLedger, mode_for
 
 OBSERVATION_DAYS = 7
+_FLUSHED_MAX = 4_096
 _flushed: dict[LedgerKey, int] = {}
 _flush_lock = threading.Lock()
 
@@ -52,10 +53,17 @@ def flush(db: Any, *, ledger: ShadowLedger = LEDGER, now: Optional[datetime] = N
 
     now = now or datetime.now(timezone.utc)
     snapshot = ledger.snapshot()
+    cutoff_day = now.date() - timedelta(days=2)
     with _flush_lock:
+        # Drop flushed watermarks for keys no longer in the ledger or from older days (BOSSAPP-1506).
+        for stale_key in [k for k in _flushed if k not in snapshot or k.day < cutoff_day]:
+            _flushed.pop(stale_key, None)
         deltas = {k: n - _flushed.get(k, 0) for k, n in snapshot.items()
                   if n - _flushed.get(k, 0) > 0}
         _flushed.update({k: snapshot[k] for k in deltas})
+        while len(_flushed) > _FLUSHED_MAX:
+            oldest = min(_flushed, key=lambda k: k.day)
+            _flushed.pop(oldest, None)
     org_id = _org(db, settings)
     touched = 0
     for key, delta in deltas.items():

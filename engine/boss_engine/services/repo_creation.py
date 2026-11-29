@@ -327,6 +327,7 @@ def token_label(row: dict[str, Any]) -> str:
 
 
 _ABILITIES: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_ABILITIES_MAX = 1_024
 ABILITIES_TTL_S = 300.0
 
 
@@ -336,11 +337,18 @@ def _abilities_cached(token: str, api_base: str) -> dict[str, Any]:
     import time
 
     key = (hashlib.sha256(token.encode()).hexdigest()[:24], api_base)
+    now = time.monotonic()
     hit = _ABILITIES.get(key)
-    if hit and time.monotonic() < hit[0]:
+    if hit and now < hit[0]:
         return hit[1]
     got = pat_abilities(token, api_base=api_base)
-    _ABILITIES[key] = (time.monotonic() + ABILITIES_TTL_S, got)
+    ts = time.monotonic()
+    if len(_ABILITIES) >= _ABILITIES_MAX:
+        for k in [k for k, (exp, _) in _ABILITIES.items() if ts >= exp]:
+            _ABILITIES.pop(k, None)
+        while len(_ABILITIES) >= _ABILITIES_MAX:
+            _ABILITIES.pop(next(iter(_ABILITIES)))
+    _ABILITIES[key] = (ts + ABILITIES_TTL_S, got)
     return got
 
 

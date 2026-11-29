@@ -61,7 +61,7 @@ import json
 import logging
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, AsyncIterator, Callable, Optional
@@ -185,17 +185,32 @@ class Interest:
 # --------------------------------------------------------------------------------------------- #
 # Viewers: who is reading, and may they see this event
 # --------------------------------------------------------------------------------------------- #
+_VIEWER_CACHE_MAX = 2_048
+
+
 class _Cached:
-    def __init__(self, ttl: float, clock: Callable[[], float]):
-        self.ttl, self.clock, self.data = ttl, clock, {}
+    """Bounded per-connection TTL/LRU cache (BOSSAPP-1506)."""
+
+    def __init__(self, ttl: float, clock: Callable[[], float], max_entries: int = _VIEWER_CACHE_MAX):
+        self.ttl, self.clock = ttl, clock
+        self.max_entries = max(1, int(max_entries))
+        self.data: "OrderedDict[Any, tuple[float, Any]]" = OrderedDict()
 
     def get(self, key: Any, compute: Callable[[], Any]) -> Any:
-        hit = self.data.get(key)
         now = self.clock()
+        hit = self.data.get(key)
         if hit is not None and now - hit[0] < self.ttl:
+            self.data.move_to_end(key)
             return hit[1]
         value = compute()
+        if len(self.data) >= self.max_entries:
+            expired = [k for k, (ts, _) in self.data.items() if now - ts >= self.ttl]
+            for k in expired:
+                self.data.pop(k, None)
+            while len(self.data) >= self.max_entries:
+                self.data.popitem(last=False)
         self.data[key] = (now, value)
+        self.data.move_to_end(key)
         return value
 
 
@@ -305,6 +320,13 @@ class Subscription:
     def pop(self) -> Optional[dict]:
         with self._lock:
             return self.items.popleft() if self.items else None
+
+    def close(self) -> None:
+        """Release any buffered items immediately when a subscriber disconnects (BOSSAPP-1506)."""
+        with self._lock:
+            self.items.clear()
+        if self._wake is not None:
+            self._wake.set()
 
     async def next(self, timeout: float) -> Optional[dict]:
         item = self.pop()
@@ -832,7 +854,7 @@ async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
     run = to_thread or asyncio.to_thread
     loop = asyncio.get_running_loop()
     sub = hub.subscribe(interest, loop, queue_max)
-    seen: set[str] = set()
+    seen: "OrderedDict[str, None]" = OrderedDict()
     cursor = Cursor.decode(last_event_id)
 
     async def visible(row: dict) -> bool:
@@ -876,7 +898,9 @@ async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
                 yield sse_resync("unknown_last_event_id")
                 continue
             for row in rows[:REPLAY_MAX]:
-                seen.add(key(row))
+                seen[key(row)] = None
+                if len(seen) > 4 * queue_max:
+                    seen.popitem(last=False)
                 if await visible(row):
                     yield out(row)
             if len(rows) > REPLAY_MAX:
@@ -895,9 +919,9 @@ async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
             note_key = f"{item.get('source') or 'event'}:{item.get('id') or ''}"
             if not item.get("id") or note_key in seen:
                 continue
-            seen.add(note_key)
-            if len(seen) > 4 * queue_max:
-                seen = set(list(seen)[-queue_max:])
+            seen[note_key] = None
+            while len(seen) > 4 * queue_max:
+                seen.popitem(last=False)
             row = await run(fetch_row, engine, item)
             if row is not None and await visible(row):
                 yield out(row)
@@ -907,6 +931,8 @@ async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
         yield SSE_BYE
     finally:
         hub.unsubscribe(sub)
+        sub.close()
+        seen.clear()
 
 
 __all__ = ["CHANNEL", "Cursor", "FETCHERS", "Hub", "IdentityViewer", "Interest", "LegacyViewer",

@@ -21,6 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -5228,13 +5229,21 @@ def preview_public_host_headers(incoming: Optional[dict], preview_id: str, *,
 #: preview id → when its last_seen_at was last written. Idle-stop needs "seen in the last N
 #: minutes", not every request: one UPDATE a minute per preview at most.
 _SEEN_WRITTEN: dict[str, float] = {}
+_SEEN_MAX = 2_048
+_SEEN_LOCK = threading.Lock()
 
 
 def _touch_seen(engine, preview_id: str) -> None:
     now = time.monotonic()
-    if now - _SEEN_WRITTEN.get(preview_id, 0.0) < 60:
-        return
-    _SEEN_WRITTEN[preview_id] = now
+    with _SEEN_LOCK:
+        if now - _SEEN_WRITTEN.get(preview_id, 0.0) < 60:
+            return
+        if len(_SEEN_WRITTEN) >= _SEEN_MAX:
+            for k in [k for k, ts in _SEEN_WRITTEN.items() if now - ts >= 60]:
+                _SEEN_WRITTEN.pop(k, None)
+            while len(_SEEN_WRITTEN) >= _SEEN_MAX:
+                _SEEN_WRITTEN.pop(next(iter(_SEEN_WRITTEN)))
+        _SEEN_WRITTEN[preview_id] = now
     try:
         with begin(engine) as c:
             c.execute(text("UPDATE app_previews SET last_seen_at = now() WHERE id = :id"),

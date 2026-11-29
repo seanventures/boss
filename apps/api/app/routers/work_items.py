@@ -117,13 +117,15 @@ def build_work_items_router(*, engine, settings: Callable[[], Any],
     @router.get("/v1/work-items/tree")
     @permit(P.WORK_ITEM_READ, scope=Scope.project(query="project_id"))
     def tree(project_id: str, include_closed: bool = True, include_ambient: bool = False,
+             include_listed: bool = True,
              label: Optional[str] = None, limit: int = Query(500, ge=1, le=2000)) -> dict:
         with begin(engine) as c:
             require_reader(c, project_id)
             _see(c)
             return _errors(lambda: wi.tree(c, project_id, include_closed=include_closed,
-                                           include_ambient=include_ambient, label=label,
-                                           limit=limit))
+                                           include_ambient=include_ambient,
+                                           include_listed=include_listed,
+                                           label=label, limit=limit))
 
     @router.get("/v1/work-items/labels")
     @permit(P.WORK_ITEM_READ, scope=Scope.project(query="project_id"))

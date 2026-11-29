@@ -840,6 +840,44 @@ RETRY_SUITES = ["test_a_failed_delivery_retries_only_the_delivery.py",
                 "test_a_retry_of_nothing_is_a_fresh_build_of_its_own_app.py"]
 
 
+def format_child_exit(code: int, *, timed_out: bool = False,
+                      oom_killed: Optional[bool] = None) -> str:
+    """Describe a non-zero background child exit, preserving signal and OOM-kill detail (BOSSAPP-1506).
+
+    POSIX subprocess return codes use ``-N`` when a child was terminated by signal ``N``, and
+    shells / containers report ``128 + N`` (e.g. ``137`` for SIGKILL). Signal 9 (when not killed
+    by our own timeout) is tagged ``oom_kill`` so an empty buffered log still tells the operator
+    why the child died.
+    """
+    if code == 0 and not timed_out and not oom_killed:
+        return ""
+    if timed_out:
+        return "timed out (killed by signal 9)"
+    sig: Optional[int] = None
+    if code < 0:
+        sig = -code
+    elif code > 128:
+        sig = code - 128
+    if sig is not None:
+        if oom_killed is True or (sig == 9 and oom_killed is not False):
+            return f"killed by signal {sig}, oom_kill"
+        return f"killed by signal {sig}"
+    if oom_killed:
+        return f"exit {code}, oom_kill"
+    return f"exit {code}"
+
+
+def background_env(base_env: dict[str, str], *, database_url: Optional[str] = None,
+                   extra: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """Build a background child environment with unbuffered Python output and DATABASE_URL (BOSSAPP-1506)."""
+    env = {**base_env, "PYTHONUNBUFFERED": "1"}
+    if database_url:
+        env["DATABASE_URL"] = database_url
+    if extra:
+        env.update(extra)
+    return env
+
+
 class Background:
     """A check that runs as its own process while the pipeline runs (its wall time is its own)."""
 
@@ -847,16 +885,24 @@ class Background:
         self.started = time.monotonic()
         self.log = log
         self._fh = open(log, "w")
-        self.proc = subprocess.Popen(argv, env=env, cwd=cwd, stdout=self._fh,
+        child_env = background_env(env)
+        self.proc = subprocess.Popen(argv, env=child_env, cwd=cwd, stdout=self._fh,
                                      stderr=subprocess.STDOUT, text=True)
         self.seconds = 0.0
+        self.timed_out = False
+        self.returncode: Optional[int] = None
+        self.signal_detail = ""
 
     def wait(self, timeout: float) -> tuple[int, str]:
         try:
             code = self.proc.wait(timeout=max(1.0, timeout - (time.monotonic() - self.started)))
         except subprocess.TimeoutExpired:
+            self.timed_out = True
             self.proc.kill()
+            self.proc.wait()
             code = -9
+        self.returncode = code
+        self.signal_detail = format_child_exit(code, timed_out=self.timed_out)
         self.seconds = time.monotonic() - self.started
         self._fh.close()
         return code, self.log.read_text(errors="replace")
@@ -867,9 +913,16 @@ def start_retry_suites(full_db_url: str, work: Path) -> Optional[Background]:
     one: without BOSS_IDENTITY_FULL_TEST_DATABASE_URL every test tier SKIPS them)."""
     if any(not (Path("/boss/engine/tests") / n).is_file() for n in RETRY_SUITES):
         return None
-    env = {**os.environ, "BOSS_IDENTITY_FULL_TEST_DATABASE_URL": full_db_url,
-           "BOSS_TEST_DATABASE_URL": full_db_url.replace("postgresql://", "postgresql+psycopg://"),
-           "PYTHONPATH": "/boss:/boss/engine"}
+    psycopg_url = full_db_url.replace("postgresql://", "postgresql+psycopg://")
+    env = background_env(
+        dict(os.environ),
+        database_url=psycopg_url,
+        extra={
+            "BOSS_IDENTITY_FULL_TEST_DATABASE_URL": full_db_url,
+            "BOSS_TEST_DATABASE_URL": psycopg_url,
+            "PYTHONPATH": "/boss:/boss/engine",
+        },
+    )
     return Background([sys.executable, str(Path(__file__).resolve()), "--retry-suites"],
                       env, "/boss", work / "retry-suites.log")
 
@@ -894,9 +947,15 @@ def start_local_first_suites(db_url: str, work: Path) -> Optional[Background]:
     url = db_url.replace("postgresql://", "postgresql+psycopg://")
     # The suites call the pipeline's functions directly (the sandbox's provision, the preview's
     # clone) with no run identity held, as the API suite does; the uid pool is the other checks'.
-    env = {**os.environ, "DATABASE_URL": url, "BOSS_TEST_DATABASE_URL": url,
-           "BOSS_SANDBOX_ISOLATION": "off",
-           "PYTHONPATH": "/boss:/boss/engine:/boss/apps/api:/boss/apps/worker"}
+    env = background_env(
+        dict(os.environ),
+        database_url=url,
+        extra={
+            "BOSS_TEST_DATABASE_URL": url,
+            "BOSS_SANDBOX_ISOLATION": "off",
+            "PYTHONPATH": "/boss:/boss/engine:/boss/apps/api:/boss/apps/worker",
+        },
+    )
     # Run from /tmp, not /boss: Settings reads .env from the working directory, and /boss is
     # the install itself, whose .env (live API keys) turned every fixture request into "Valid
     # BOSS API key … required" (rc10.12 gate, 2026-11-09). Tests must never read it.
@@ -922,7 +981,9 @@ def check_local_first(bg: Optional[Background]) -> str:
     last = _tail(out, 1)
     if code != 0:
         failed = [ln for ln in out.splitlines() if ln.startswith(("FAILED", "ERROR"))]
-        raise CheckFailed(f"{last}: " + " | ".join(failed[:4]))
+        detail = bg.signal_detail or format_child_exit(code, timed_out=bg.timed_out)
+        parts = [p for p in (detail, last, " | ".join(failed[:4])) if p]
+        raise CheckFailed(": ".join(parts))
     if " skipped" in last or " passed" not in last:
         raise CheckFailed(f"the local-first suites did not run: {last}")
     return f"{last} (ran alongside, {bg.seconds:.0f}s)"
@@ -946,7 +1007,9 @@ def check_retry_regressions(bg: Optional[Background]) -> str:
     last = _tail(out, 1)
     if code != 0:
         failed = [ln for ln in out.splitlines() if ln.startswith(("FAILED", "ERROR"))]
-        raise CheckFailed(f"{last}: " + " | ".join(failed[:4]))
+        detail = bg.signal_detail or format_child_exit(code, timed_out=bg.timed_out)
+        parts = [p for p in (detail, last, " | ".join(failed[:4])) if p]
+        raise CheckFailed(": ".join(parts))
     if " skipped" in last:
         raise CheckFailed(f"the retry suites skipped instead of running: {last}")
     return f"{last} (ran alongside, {bg.seconds:.0f}s)"
@@ -1305,8 +1368,14 @@ def start_approval(db_url: str, work: Path) -> Optional[Background]:
     script = HERE / "approval_step_up.py"
     if not script.is_file():
         return None
-    env = {**os.environ, "BOSS_E2E_GATE_DATABASE_URL": db_url,
-           "PYTHONPATH": f"/boss:/boss/engine:{HERE}"}
+    env = background_env(
+        dict(os.environ),
+        database_url=db_url,
+        extra={
+            "BOSS_E2E_GATE_DATABASE_URL": db_url,
+            "PYTHONPATH": f"/boss:/boss/engine:{HERE}",
+        },
+    )
     return Background([sys.executable, str(script)], env, "/tmp", work / "approval.log")
 
 
@@ -1317,7 +1386,10 @@ def check_approval(bg: Optional[Background]) -> str:
     code, out = bg.wait(240)
     line = next((ln for ln in reversed(out.splitlines()) if ln.startswith("RESULT ")), "")
     if code != 0 or not line.startswith("RESULT PASS"):
-        raise CheckFailed((line[len("RESULT FAIL "):] if line else _tail(out, 4)) or f"exit {code}")
+        sig_detail = bg.signal_detail or format_child_exit(code, timed_out=bg.timed_out)
+        body = line[len("RESULT FAIL "):] if line else _tail(out, 4)
+        parts = [p for p in (sig_detail, body) if p]
+        raise CheckFailed(": ".join(parts) or f"exit {code}")
     return f"{line[len('RESULT PASS '):]} (ran alongside, {bg.seconds:.0f}s)"
 
 

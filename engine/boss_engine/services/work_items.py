@@ -250,13 +250,110 @@ def stage_log(connection: Connection, item_id: str) -> list[dict[str, Any]]:
         "ORDER BY created_at, id"), {"w": item_id}).mappings()]
 
 
+_LIST_STATE_MAP: dict[str, tuple[str, str]] = {
+    "needs_you": ("in_review", "Needs you"),
+    "stalled": ("blocked", "Stalled"),
+    "running": ("active", "Running"),
+    "planned": ("todo", "Planned"),
+    "done": ("done", "Done"),
+    "failed": ("blocked", "Failed"),
+}
+
+
+def _listed_status(piece: Mapping[str, Any]) -> tuple[str, str]:
+    """Map a list-store WorkItem state/status to (graph_status, chip_words) (BOSSAPP-1038).
+
+    Failed stays Failed (never Cancelled or Done). A cancelled or closed done item preserves
+    Cancelled/Closed words and maps to cancelled graph status.
+    """
+    state = str(piece.get("state") or "")
+    raw_status = str(piece.get("status") or "").lower()
+    if state == "done":
+        if "cancel" in raw_status:
+            return ("cancelled", "Cancelled")
+        if any(w in raw_status for w in ("closed", "abandon", "rejected", "dismissed")):
+            return ("cancelled", "Closed")
+        return ("done", "Done")
+    if state == "failed":
+        return ("blocked", "Failed")
+    return _LIST_STATE_MAP.get(state, ("active", state or "Running"))
+
+
+def _listed_nodes(connection: Connection, project_id: str, *,
+                  claimed_ids: set[str], include_closed: bool,
+                  remaining: int, fetch_limit: int) -> list[dict[str, Any]]:
+    """List-store rows (workflow runs, standalone builds, planned roadmap items) not already
+    represented in the work_items graph (BOSSAPP-1038). Read-only: writes nothing to the graph."""
+    if remaining <= 0:
+        return []
+    try:
+        from .project_experience import work as px_work
+
+        with connection.begin_nested():
+            pieces = px_work.everything(connection, project_id, limit=max(60, fetch_limit))
+    except Exception:  # noqa: BLE001 — partial schema or non-PG test DB: return graph items only
+        log.debug("work_items.tree: could not read list-store work for %s", project_id, exc_info=True)
+        return []
+    extra: list[dict[str, Any]] = []
+    seen = set(claimed_ids)
+    for piece in pieces:
+        if len(extra) >= remaining:
+            break
+        if not isinstance(piece, Mapping):
+            continue
+        if piece.get("origin") == "ticket_import":
+            continue
+        pid = str(piece.get("id") or "")
+        wi_id = str(piece.get("work_item_id") or "")
+        if not pid or pid in seen or f"run:{pid}" in seen or (wi_id and wi_id in seen):
+            continue
+        graph_status, words = _listed_status(piece)
+        if not include_closed and graph_status in CLOSED:
+            continue
+        seen.add(pid)
+        seen.add(f"run:{pid}")
+        extra.append({
+            "id": f"run:{pid}",
+            "project_id": project_id,
+            "human_key": None,
+            "title": str(piece.get("title") or piece.get("label") or pid),
+            "description": "",
+            "status": graph_status,
+            "status_words": words,
+            "parent_id": None,
+            "goal_id": None,
+            "assignee": None,
+            "responsible_person": None,
+            "subject_type": str(piece.get("source") or "workflow_run"),
+            "subject_id": pid,
+            "priority_band": None,
+            "execution_policy": None,
+            "execution_state": None,
+            "due_at": None,
+            "created_by": None,
+            "created_at": _iso(piece.get("created_at")),
+            "updated_at": _iso(piece.get("updated_at")),
+            "resolved_at": None,
+            "visibility": "project",
+            "labels": [],
+            "blocked_by": [],
+            "children": [],
+            "on_hold": False,
+            "listed": True,
+        })
+    return extra
+
+
 def tree(connection: Connection, project_id: str, *, include_closed: bool = True,
-         include_ambient: bool = False, label: Optional[str] = None,
-         limit: int = 500) -> dict[str, Any]:
+         include_ambient: bool = False, include_listed: bool = True,
+         label: Optional[str] = None, limit: int = 500) -> dict[str, Any]:
     """The project's items as a forest (parent → children), with goals and labels beside it.
 
     An item whose parent is filtered out (closed, another label) is shown as a root, so a filter
-    never hides an open child."""
+    never hides an open child. When `include_listed` is True and no label filter is active, live
+    list-store runs/builds/roadmap items that have no work_items row yet are appended as read-only
+    synthetic `run:<id>` roots (BOSSAPP-1038) without duplicating anything already in the graph."""
+    cap = max(1, min(int(limit), 2000))
     rows = connection.execute(text(
         "SELECT w.* FROM work_items w WHERE w.project_id = :p "
         "AND (:amb OR NOT w.ambient) "
@@ -267,7 +364,7 @@ def tree(connection: Connection, project_id: str, *, include_closed: bool = True
         "ORDER BY w.created_at, w.id LIMIT :n"),
         {"p": project_id, "amb": include_ambient, "closed": include_closed,
          "closed_set": list(CLOSED), "label": label,
-         "n": max(1, min(int(limit), 2000)), **visible_params(connection)}).mappings().all()
+         "n": cap, **visible_params(connection)}).mappings().all()
     from . import work_holds
 
     held = work_holds.held_items(connection, [r["id"] for r in rows])   # BOSSAPP-878
@@ -277,10 +374,30 @@ def tree(connection: Connection, project_id: str, *, include_closed: bool = True
     for node in nodes.values():
         parent = nodes.get(node["parent_id"] or "")
         (parent["children"] if parent is not None else roots).append(node)
+    listed_extra: list[dict[str, Any]] = []
+    if include_listed and label is None:
+        # Claim ALL project work_items (including private or closed ones) so linked runs neither
+        # duplicate a graph item nor leak a private item through the list store.
+        claimed: set[str] = set()
+        for existing in connection.execute(text(
+            "SELECT id, subject_id FROM work_items WHERE project_id = :p"),
+            {"p": project_id}).mappings():
+            if existing["id"]:
+                claimed.add(str(existing["id"]))
+            if existing["subject_id"]:
+                claimed.add(str(existing["subject_id"]))
+        listed_extra = _listed_nodes(
+            connection, project_id, claimed_ids=claimed,
+            include_closed=include_closed, remaining=max(0, cap - len(nodes)),
+            fetch_limit=cap,
+        )
+        roots.extend(listed_extra)
     counts: dict[str, int] = {}
     for node in nodes.values():
         counts[node["status"]] = counts.get(node["status"], 0) + 1
-    return {"items": roots, "count": len(nodes), "by_status": counts,
+    for node in listed_extra:
+        counts[node["status"]] = counts.get(node["status"], 0) + 1
+    return {"items": roots, "count": len(nodes) + len(listed_extra), "by_status": counts,
             "goals": list_goals(connection, project_id), "labels": list_labels(connection, project_id)}
 
 

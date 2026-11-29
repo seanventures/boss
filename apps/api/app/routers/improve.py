@@ -103,6 +103,7 @@ class PrecheckReviewBody(Body):
 
 
 _RESOLVED: dict[str, tuple[float, list[str]]] = {}
+_RESOLVED_MAX = 256
 
 
 def _resolve(name: str) -> list[str]:
@@ -113,15 +114,22 @@ def _resolve(name: str) -> list[str]:
     import socket
     import time as _time
 
+    now = _time.monotonic()
     hit = _RESOLVED.get(name)
-    if hit and _time.monotonic() - hit[0] < 60:
+    if hit and now - hit[0] < 60:
         return hit[1]
     try:
         addrs = sorted({ai[4][0] for ai in socket.getaddrinfo(name, None)})
     except OSError:
         addrs = []
     if addrs:
-        _RESOLVED[name] = (_time.monotonic(), addrs)
+        ts = _time.monotonic()
+        if len(_RESOLVED) >= _RESOLVED_MAX:
+            for k in [k for k, (t, _) in _RESOLVED.items() if ts - t >= 60]:
+                _RESOLVED.pop(k, None)
+            while len(_RESOLVED) >= _RESOLVED_MAX:
+                _RESOLVED.pop(next(iter(_RESOLVED)))
+        _RESOLVED[name] = (ts, addrs)
     else:
         _RESOLVED.pop(name, None)
     return addrs

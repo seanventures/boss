@@ -389,6 +389,7 @@ def _attempt_sql() -> str:
     return (
         "SELECT c.id, c.status, c.phase, c.title, c.pull_request_url, c.pull_request_number, "
         "c.decision_id, dd.status AS decision_status, c.error, c.created_at, c.updated_at, "
+        "c.work_item_id, "
         "c.finalize_ctx->>'workflow_run_id' AS wfr, c.finalize_ctx->>'root_run_id' AS root, "
         "c.finalize_ctx->>'parent_run_id' AS parent, "
         "c.finalize_ctx->>'deferred_from_run' AS deferred, "
@@ -934,6 +935,7 @@ def _run_items(connection: Connection, project_id: str, limit: int,
 
     runs = [dict(r) for r in connection.execute(text(
         "SELECT r.id, r.status, r.created_at, r.updated_at, r.completed_at, r.workflow_version_id, "
+        "r.work_item_id, "
         "r.input->>'title' AS title, r.input->>'directive' AS directive, "
         "r.input->>'short_title' AS short_title, "
         "r.input->>'work_kind' AS work_kind, r.input->>'source_ref' AS source_ref, "
@@ -1111,6 +1113,7 @@ def _run_items(connection: Connection, project_id: str, limit: int,
                        if waiting_step is not None and gate is None and merge is None
                        else (r["directive"] or r["error"] or r["blocked_reason"] or r["workflow"])),
             "workflow": r["workflow"],
+            "work_item_id": str(r["work_item_id"]) if r.get("work_item_id") else None,
             "build_id": str(build["id"]) if build else None,
             "href": project_href(project_id, tab="work", drawer=f"run:{rid}"),
             **group,
@@ -1211,6 +1214,8 @@ def _build_items(connection: Connection, project_id: str,
             "detail": (waits["detail"] if waits else
                        failure_words(latest.get("error")) if latest.get("error") else title),
             "resolved": ({"words": waits["detail"]} if waits and waits.get("resolved") else None),
+            "work_item_id": (str(root.get("work_item_id") or latest.get("work_item_id"))
+                             if (root.get("work_item_id") or latest.get("work_item_id")) else None),
             "build_id": str(latest["id"]),
             "href": project_href(project_id, tab="work", drawer=f"build:{key}"),
             "app_id": root.get("app_id") or latest.get("app_id") or None,
