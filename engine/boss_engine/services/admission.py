@@ -447,14 +447,15 @@ def light_agents_at_once(cap: Capacity, builds: int, request_mb: float,
                     f"at most {MAX_JOB_SLOTS} → {value}.")}
 
 
-def derived_worker_slots(cap: Capacity, builds: int, request_mb: float) -> dict[str, Any]:
+def derived_worker_slots(cap: Capacity, builds: int, request_mb: float,
+                         light_mb: Optional[float] = None) -> dict[str, Any]:
     """{value, why}: job slots when the operator has not chosen — the heavy builds plus the agents
     that only think (light_agents_at_once). A build holds its heavy slot only while it works the
     machine (heavy_slot), and a workflow's agent steps never take one, so more jobs than heavy
     slots run: the heavy ones at their request, the rest as thinking agents, within the host's
     room; never fewer than the heavy slots, never more than MAX_JOB_SLOTS."""
     builds = max(1, int(builds or 1))
-    agents = light_agents_at_once(cap, builds, request_mb)
+    agents = light_agents_at_once(cap, builds, request_mb, light_mb)
     if cap.total_mb <= 0:
         return {"value": min(MAX_JOB_SLOTS, max(builds, int(agents["value"]))),
                 "why": "One job slot per heavy build and 4 for thinking agents: this machine's "
@@ -593,7 +594,8 @@ def snapshot(connection: Any, *, cap: Optional[Capacity] = None) -> dict[str, An
     # this machine (derived_worker_slots): builds give their heavy slot back while they think,
     # so a small host runs more builds than heavy slots without running more heavy work.
     configured_workers = _state(connection, "agent_capacity").get("worker_slots")
-    auto_workers = derived_worker_slots(cap, int(bao["value"] or 1), profile.request_mb)
+    light_mb = load_profile(connection, "light_agent").request_mb
+    auto_workers = derived_worker_slots(cap, int(bao["value"] or 1), profile.request_mb, light_mb)
     if type(configured_workers) is int:
         workers = max(1, min(MAX_JOB_SLOTS, configured_workers))
         workers_why = f"Saved in Setup. Auto would be {auto_workers['value']}: {auto_workers['why']}"
@@ -607,9 +609,8 @@ def snapshot(connection: Any, *, cap: Optional[Capacity] = None) -> dict[str, An
             "worker_slots_why": workers_why, "builds_at_once": bao, "running": in_flight,
             "thinking": counts["light"] + counts["waiting"],
             "waiting_for_slot": counts["waiting"], "queued_for_capacity": queued,
-            "agents_at_once": light_agents_at_once(
-                cap, int(bao["value"] or 1), profile.request_mb,
-                load_profile(connection, "light_agent").request_mb),
+            "agents_at_once": light_agents_at_once(cap, int(bao["value"] or 1),
+                                                   profile.request_mb, light_mb),
             "max_job_slots": MAX_JOB_SLOTS,
             "next_build": probe.as_dict(), "label": label + waiting,
             "level": current_level(connection, cap)}
