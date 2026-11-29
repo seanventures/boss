@@ -247,8 +247,9 @@ def seed(connection: Connection, project_id: str, *, environment: str = "product
 # REPLAY re-times its own rows onto the D2 incident's pace, measured from the moment the item
 # opened: each decision lands at its milestone and every other row is interpolated between
 # them, keeping their order. This is never called on a real run: real incidents keep real time.
-# The ledger and the board are append-only, so their rows are re-written the way a retention
-# job removes them (boss.ledger_purge) and inserted again, unchanged but for their time.
+# The ledger and the board are append-only, so their demo rows are re-timed through the
+# SECURITY DEFINER helper `boss_retime_incident_demo_ledger` (BOSSAPP-1544), unchanged but for
+# their timestamps.
 
 #: Seconds after the item opened at which each decision lands (question -> one per occurrence).
 MILESTONES: dict[str, list[int]] = {
@@ -314,22 +315,32 @@ def apply_scenario_clock(connection: Connection, project_id: str, item_id: str) 
         "SELECT max(created_at) FILTER (WHERE decided_by LIKE 'squad:%') AS asked, "
         "min(created_at) FILTER (WHERE decided_by LIKE 'person:%') AS answered "
         "FROM agent_act_decisions WHERE work_item_id = :w"), {"w": item_id}).mappings().one()
-    connection.execute(text("SET LOCAL boss.ledger_purge = 'on'"))
+    retimed: dict[str, list[dict[str, Any]]] = {}
     for table, key, cols in (("work_item_messages", "work_item_id", ("created_at",)),
                              ("agent_act_decisions", "work_item_id",
                               ("created_at", "outcome_at"))):
         kept = connection.execute(text(
             f"SELECT to_jsonb(t) AS row FROM {table} t WHERE {key} = :w ORDER BY created_at"),
             {"w": item_id}).scalars().all()
-        connection.execute(text(f"DELETE FROM {table} WHERE {key} = :w"), {"w": item_id})
+        updated_rows: list[dict[str, Any]] = []
         for row in kept:
+            copy = dict(row)
             for col in cols:
-                if row.get(col):
-                    row[col] = at(datetime.fromisoformat(row[col])).isoformat()
-            connection.execute(text(
-                f"INSERT INTO {table} SELECT (jsonb_populate_record(NULL::{table}, "
-                "CAST(:r AS JSONB))).*"), {"r": json.dumps(row)})
-    connection.execute(text("SET LOCAL boss.ledger_purge = 'off'"))
+                if copy.get(col):
+                    copy[col] = at(datetime.fromisoformat(copy[col])).isoformat()
+            updated_rows.append(copy)
+        retimed[table] = updated_rows
+    connection.execute(
+        text(
+            "SELECT boss_retime_incident_demo_ledger(:p, :w, CAST(:m AS JSONB), CAST(:d AS JSONB))"
+        ),
+        {
+            "p": project_id,
+            "w": item_id,
+            "m": json.dumps(retimed["work_item_messages"]),
+            "d": json.dumps(retimed["agent_act_decisions"]),
+        },
+    )
     for act in connection.execute(text(
             "SELECT act_id, started_at, ended_at FROM agent_acts WHERE subject_id = :w"),
             {"w": item_id}).mappings().all():

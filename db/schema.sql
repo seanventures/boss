@@ -17709,3 +17709,333 @@ CREATE TABLE IF NOT EXISTS org_mcp_url_allowlist (
   updated_by   TEXT,
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- ── BOSSAPP-1544: the ledger purge switch is the database owner's only ──────────────────────────
+-- The append-only triggers on agent_act_decisions, run_events and llm_calls previously honoured
+-- `SET LOCAL boss.ledger_purge = 'on'` for any role, including boss_app. Now the switch is
+-- honoured ONLY when current_user is the table's owner (matching
+-- identity_security_events_checkpoint_guard). Legitimate purges route through scoped
+-- SECURITY DEFINER functions owned by the schema owner with explicit argument/scope guards.
+
+CREATE OR REPLACE FUNCTION boss_append_only_ledger() RETURNS trigger LANGUAGE plpgsql AS $ledger$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF COALESCE(current_setting('boss.ledger_purge', true), '') = 'on'
+       AND current_user = (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = TG_RELID) THEN
+      RETURN OLD;
+    END IF;
+    RAISE EXCEPTION '% is append-only: rows are never deleted', TG_TABLE_NAME;
+  END IF;
+  IF TG_TABLE_NAME = 'agent_act_decisions'
+     AND OLD.outcome IS NULL AND NEW.outcome IS NOT NULL
+     AND (to_jsonb(NEW) - 'outcome' - 'outcome_ref' - 'outcome_at')
+         = (to_jsonb(OLD) - 'outcome' - 'outcome_ref' - 'outcome_at') THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION '% is append-only: write a new row instead of changing one', TG_TABLE_NAME;
+END $ledger$;
+
+CREATE OR REPLACE FUNCTION boss_ledger_rows_are_final() RETURNS trigger
+LANGUAGE plpgsql AS $final$
+BEGIN
+  IF TG_OP = 'DELETE'
+     AND COALESCE(current_setting('boss.ledger_purge', true), '') = 'on'
+     AND current_user = (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION '% is append-only: write a new row instead of changing or deleting one',
+    TG_TABLE_NAME;
+END $final$;
+
+CREATE OR REPLACE FUNCTION llm_calls_fill_once() RETURNS trigger LANGUAGE plpgsql AS $fill$
+BEGIN
+  IF COALESCE(current_setting('boss.ledger_purge', true), '') = 'on'
+     AND current_user = (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  IF (to_jsonb(NEW) - 'act_id' - 'run_id' - 'seq' - 'lineage_id' - 'role' - 'policy'
+        - 'scaffold_level' - 'workspace_ref')
+     IS DISTINCT FROM
+     (to_jsonb(OLD) - 'act_id' - 'run_id' - 'seq' - 'lineage_id' - 'role' - 'policy'
+        - 'scaffold_level' - 'workspace_ref') THEN
+    RAISE EXCEPTION 'llm_calls is append-only: write a new row instead of changing one';
+  END IF;
+  IF (OLD.act_id IS NOT NULL AND NEW.act_id IS DISTINCT FROM OLD.act_id)
+     OR (OLD.run_id IS NOT NULL AND NEW.run_id IS DISTINCT FROM OLD.run_id)
+     OR (OLD.seq IS NOT NULL AND NEW.seq IS DISTINCT FROM OLD.seq)
+     OR (OLD.lineage_id IS NOT NULL AND NEW.lineage_id IS DISTINCT FROM OLD.lineage_id)
+     OR (OLD.role IS NOT NULL AND NEW.role IS DISTINCT FROM OLD.role)
+     OR (OLD.policy IS NOT NULL AND NEW.policy IS DISTINCT FROM OLD.policy)
+     OR (OLD.scaffold_level IS NOT NULL AND NEW.scaffold_level IS DISTINCT FROM OLD.scaffold_level)
+     OR (OLD.workspace_ref IS NOT NULL AND NEW.workspace_ref IS DISTINCT FROM OLD.workspace_ref)
+  THEN
+    RAISE EXCEPTION 'llm_calls is append-only: a filled ledger column is never changed';
+  END IF;
+  RETURN NEW;
+END $fill$;
+
+-- Allow non-owner app roles (boss_app) to maintain future monthly partitions via SECURITY DEFINER.
+CREATE OR REPLACE FUNCTION run_events_ensure_partitions(months_ahead INT) RETURNS INT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $parts$
+DECLARE
+  first_day DATE;
+  part TEXT;
+  made INT := 0;
+  capped INT := LEAST(GREATEST(COALESCE(months_ahead, 0), 0), 12);
+BEGIN
+  FOR i IN 0..capped LOOP
+    first_day := (date_trunc('month', now()) + make_interval(months => i))::date;
+    part := 'run_events_' || to_char(first_day, 'YYYY_MM');
+    IF to_regclass(part) IS NULL THEN
+      BEGIN
+        EXECUTE format('CREATE TABLE %I PARTITION OF run_events FOR VALUES FROM (%L) TO (%L)',
+                       part, first_day, (first_day + interval '1 month')::date);
+        made := made + 1;
+      EXCEPTION WHEN others THEN
+        RAISE NOTICE 'run_events partition % not made: %', part, SQLERRM;
+      END;
+    END IF;
+  END LOOP;
+  RETURN made;
+END $parts$;
+
+-- 1. Project deletion ledger purge (projects_delete.purge): scoped to a single existing project_id.
+CREATE OR REPLACE FUNCTION boss_purge_project_ledger(p_project_id TEXT) RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $purge$
+DECLARE
+  v_decisions BIGINT := 0;
+  v_events BIGINT := 0;
+  v_llm_calls BIGINT := 0;
+BEGIN
+  IF p_project_id IS NULL OR btrim(p_project_id) = '' THEN
+    RAISE EXCEPTION 'boss_purge_project_ledger: project_id is required' USING ERRCODE = 'P0001';
+  END IF;
+  PERFORM 1 FROM projects WHERE id = p_project_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'boss_purge_project_ledger: unknown project %', p_project_id USING ERRCODE = 'P0001';
+  END IF;
+  BEGIN
+    PERFORM pg_catalog.set_config('boss.ledger_purge', 'on', true);
+    IF to_regclass('agent_act_decisions') IS NOT NULL THEN
+      DELETE FROM agent_act_decisions WHERE project_id = p_project_id;
+      GET DIAGNOSTICS v_decisions = ROW_COUNT;
+    END IF;
+    IF to_regclass('run_events') IS NOT NULL THEN
+      DELETE FROM run_events WHERE project_id = p_project_id;
+      GET DIAGNOSTICS v_events = ROW_COUNT;
+    END IF;
+    IF to_regclass('llm_calls') IS NOT NULL THEN
+      DELETE FROM llm_calls WHERE project_id = p_project_id;
+      GET DIAGNOSTICS v_llm_calls = ROW_COUNT;
+    END IF;
+    PERFORM pg_catalog.set_config('boss.ledger_purge', 'off', true);
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM pg_catalog.set_config('boss.ledger_purge', 'off', true);
+    RAISE;
+  END;
+  RETURN jsonb_build_object(
+    'agent_act_decisions', v_decisions,
+    'run_events', v_events,
+    'llm_calls', v_llm_calls
+  );
+END $purge$;
+
+-- 2. Default-partition retention prune (ledger_retention.prune): allowlists only run_events_default
+--    and enforces the 30-day minimum retention floor in SQL.
+CREATE OR REPLACE FUNCTION boss_prune_ledger_default_partition(
+  p_table TEXT,
+  p_cutoff TIMESTAMPTZ,
+  p_limit INT DEFAULT 5000
+) RETURNS BIGINT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $prune$
+DECLARE
+  v_deleted BIGINT := 0;
+BEGIN
+  IF p_table IS DISTINCT FROM 'run_events_default' THEN
+    RAISE EXCEPTION 'boss_prune_ledger_default_partition: table % is not allowlisted',
+      COALESCE(p_table, '<null>') USING ERRCODE = 'P0001';
+  END IF;
+  IF p_cutoff IS NULL OR p_cutoff > now() - interval '30 days' THEN
+    RAISE EXCEPTION 'boss_prune_ledger_default_partition: cutoff must be at least 30 days in the past'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF p_limit IS NULL OR p_limit < 1 OR p_limit > 50000 THEN
+    RAISE EXCEPTION 'boss_prune_ledger_default_partition: limit must be between 1 and 50000'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF to_regclass('run_events_default') IS NULL THEN
+    RETURN 0;
+  END IF;
+  BEGIN
+    PERFORM pg_catalog.set_config('boss.ledger_purge', 'on', true);
+    DELETE FROM run_events_default
+     WHERE ctid IN (
+       SELECT ctid FROM run_events_default
+        WHERE recorded_at < p_cutoff
+        LIMIT p_limit
+     );
+    GET DIAGNOSTICS v_deleted = ROW_COUNT;
+    PERFORM pg_catalog.set_config('boss.ledger_purge', 'off', true);
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM pg_catalog.set_config('boss.ledger_purge', 'off', true);
+    RAISE;
+  END;
+  RETURN v_deleted;
+END $prune$;
+
+-- 2b. Monthly partition drop helper (ledger_retention.prune): strictly validates partition naming,
+--     parent inheritance from run_events, and the 30-day minimum retention floor.
+CREATE OR REPLACE FUNCTION boss_drop_expired_run_events_partition(
+  p_name TEXT,
+  p_cutoff_date DATE
+) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $drop_part$
+DECLARE
+  v_year INT;
+  v_month INT;
+  v_part_end DATE;
+BEGIN
+  IF p_name IS NULL OR p_name !~ '^run_events_[0-9]{4}_(0[1-9]|1[0-2])$' THEN
+    RAISE EXCEPTION 'boss_drop_expired_run_events_partition: invalid partition name %',
+      COALESCE(p_name, '<null>') USING ERRCODE = 'P0001';
+  END IF;
+  IF p_cutoff_date IS NULL OR p_cutoff_date > (CURRENT_DATE - 30) THEN
+    RAISE EXCEPTION 'boss_drop_expired_run_events_partition: cutoff must be at least 30 days in the past'
+      USING ERRCODE = 'P0001';
+  END IF;
+  v_year := substring(p_name FROM '^run_events_([0-9]{4})_')::INT;
+  v_month := substring(p_name FROM '_([0-9]{2})$')::INT;
+  v_part_end := (make_date(v_year, v_month, 1) + interval '1 month')::DATE;
+  IF v_part_end > p_cutoff_date THEN
+    RAISE EXCEPTION 'boss_drop_expired_run_events_partition: partition % is not expired', p_name
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1
+      FROM pg_inherits i
+      JOIN pg_class c ON c.oid = i.inhrelid
+     WHERE i.inhparent = 'run_events'::regclass
+       AND c.relname = p_name
+  ) THEN
+    RETURN false;
+  END IF;
+  EXECUTE format('DROP TABLE IF EXISTS %I', p_name);
+  RETURN true;
+END $drop_part$;
+
+-- 3. Incident demo scenario-clock re-timer (incident_squad_demo.apply_scenario_clock):
+--    strictly scoped to demo work items (`subject_ref LIKE 'demo:%'`) and requires exact
+--    act_id preservation so existing decision rows can only be re-timed, never deleted.
+CREATE OR REPLACE FUNCTION boss_retime_incident_demo_ledger(
+  p_project_id TEXT,
+  p_work_item_id TEXT,
+  p_messages JSONB,
+  p_decisions JSONB
+) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $retime$
+DECLARE
+  v_existing_count INT;
+  v_row JSONB;
+  v_total INT := 0;
+BEGIN
+  IF p_project_id IS NULL OR btrim(p_project_id) = ''
+     OR p_work_item_id IS NULL OR btrim(p_work_item_id) = '' THEN
+    RAISE EXCEPTION 'boss_retime_incident_demo_ledger: project_id and work_item_id are required'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM work_items
+     WHERE id = p_work_item_id
+       AND project_id = p_project_id
+       AND subject_ref LIKE 'demo:%'
+  ) THEN
+    RAISE EXCEPTION 'boss_retime_incident_demo_ledger: demo work item % not found in project %',
+      p_work_item_id, p_project_id USING ERRCODE = 'P0001';
+  END IF;
+  IF p_messages IS NULL OR jsonb_typeof(p_messages) <> 'array'
+     OR p_decisions IS NULL OR jsonb_typeof(p_decisions) <> 'array' THEN
+    RAISE EXCEPTION 'boss_retime_incident_demo_ledger: messages and decisions must be JSON arrays'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(p_messages) elem
+     WHERE elem->>'work_item_id' IS DISTINCT FROM p_work_item_id
+  ) THEN
+    RAISE EXCEPTION 'boss_retime_incident_demo_ledger: message row outside target work_item_id'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(p_decisions) elem
+     WHERE elem->>'work_item_id' IS DISTINCT FROM p_work_item_id
+        OR elem->>'project_id' IS DISTINCT FROM p_project_id
+  ) THEN
+    RAISE EXCEPTION 'boss_retime_incident_demo_ledger: decision row outside target demo scope'
+      USING ERRCODE = 'P0001';
+  END IF;
+  SELECT count(*) INTO v_existing_count
+    FROM agent_act_decisions
+   WHERE project_id = p_project_id AND work_item_id = p_work_item_id;
+  IF jsonb_array_length(p_decisions) <> v_existing_count
+     OR EXISTS (
+       SELECT 1 FROM jsonb_array_elements(p_decisions) elem
+        WHERE NOT EXISTS (
+          SELECT 1 FROM agent_act_decisions d
+           WHERE d.act_id = elem->>'act_id'
+             AND d.project_id = p_project_id
+             AND d.work_item_id = p_work_item_id
+        )
+     ) THEN
+    RAISE EXCEPTION 'boss_retime_incident_demo_ledger: decisions must preserve existing demo act_ids'
+      USING ERRCODE = 'P0001';
+  END IF;
+  BEGIN
+    PERFORM pg_catalog.set_config('boss.ledger_purge', 'on', true);
+    DELETE FROM work_item_messages WHERE work_item_id = p_work_item_id;
+    FOR v_row IN SELECT value FROM jsonb_array_elements(p_messages) LOOP
+      INSERT INTO work_item_messages
+        SELECT (jsonb_populate_record(NULL::work_item_messages, v_row)).*;
+      v_total := v_total + 1;
+    END LOOP;
+    DELETE FROM agent_act_decisions
+     WHERE project_id = p_project_id AND work_item_id = p_work_item_id;
+    FOR v_row IN SELECT value FROM jsonb_array_elements(p_decisions) LOOP
+      INSERT INTO agent_act_decisions
+        SELECT (jsonb_populate_record(NULL::agent_act_decisions, v_row)).*;
+      v_total := v_total + 1;
+    END LOOP;
+    PERFORM pg_catalog.set_config('boss.ledger_purge', 'off', true);
+  EXCEPTION WHEN OTHERS THEN
+    PERFORM pg_catalog.set_config('boss.ledger_purge', 'off', true);
+    RAISE;
+  END;
+  RETURN v_total;
+END $retime$;
+
+-- Pin search_path when installed in a confined non-public schema (e.g. API test suites), and
+-- restrict EXECUTE to the owner and boss_app (never PUBLIC).
+DO $$
+DECLARE
+  v_schema TEXT := current_schema();
+BEGIN
+  IF v_schema IS NOT NULL AND v_schema <> 'public' THEN
+    EXECUTE format('ALTER FUNCTION %I.run_events_ensure_partitions(INT) SET search_path = pg_catalog, %I', v_schema, v_schema);
+    EXECUTE format('ALTER FUNCTION %I.boss_purge_project_ledger(TEXT) SET search_path = pg_catalog, %I', v_schema, v_schema);
+    EXECUTE format('ALTER FUNCTION %I.boss_prune_ledger_default_partition(TEXT, TIMESTAMPTZ, INT) SET search_path = pg_catalog, %I', v_schema, v_schema);
+    EXECUTE format('ALTER FUNCTION %I.boss_drop_expired_run_events_partition(TEXT, DATE) SET search_path = pg_catalog, %I', v_schema, v_schema);
+    EXECUTE format('ALTER FUNCTION %I.boss_retime_incident_demo_ledger(TEXT, TEXT, JSONB, JSONB) SET search_path = pg_catalog, %I', v_schema, v_schema);
+  END IF;
+  BEGIN
+    REVOKE ALL ON FUNCTION boss_purge_project_ledger(TEXT) FROM PUBLIC;
+    REVOKE ALL ON FUNCTION boss_prune_ledger_default_partition(TEXT, TIMESTAMPTZ, INT) FROM PUBLIC;
+    REVOKE ALL ON FUNCTION boss_drop_expired_run_events_partition(TEXT, DATE) FROM PUBLIC;
+    REVOKE ALL ON FUNCTION boss_retime_incident_demo_ledger(TEXT, TEXT, JSONB, JSONB) FROM PUBLIC;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'boss_app') THEN
+      GRANT EXECUTE ON FUNCTION run_events_ensure_partitions(INT) TO boss_app;
+      GRANT EXECUTE ON FUNCTION boss_purge_project_ledger(TEXT) TO boss_app;
+      GRANT EXECUTE ON FUNCTION boss_prune_ledger_default_partition(TEXT, TIMESTAMPTZ, INT) TO boss_app;
+      GRANT EXECUTE ON FUNCTION boss_drop_expired_run_events_partition(TEXT, DATE) TO boss_app;
+      GRANT EXECUTE ON FUNCTION boss_retime_incident_demo_ledger(TEXT, TEXT, JSONB, JSONB) TO boss_app;
+    END IF;
+  EXCEPTION WHEN insufficient_privilege THEN
+    RAISE NOTICE 'BOSSAPP-1544: ledger purge function privileges not changed (insufficient privilege)';
+  END;
+END $$;
