@@ -1828,6 +1828,9 @@ cmd_identity() {
       [[ $# -eq 0 ]] || die "host-key takes no options"
       issue_host_key >/dev/null || die "BOSS did not issue a key. Is the api service running ($(hint_command) status)?"
       printf 'A new key for the host tools is in %s as BOSS_HOST_API_KEY. Earlier ones stopped working.\n' "$ENV_FILE" ;;
+    scrub-env)
+      shift
+      python3 -m boss_engine.services.worker_credentials scrub --env-file "$ENV_FILE" "$@" ;;
     mcp-key|egress-key|seed-test-accounts)
       die "$1 prints a credential, which this command never does. Use make mcp-setup for MCP, or run it in the container (see docs/community/IDENTITY_ADMIN.md)." ;;
     *) identity_cli "$@" ;;

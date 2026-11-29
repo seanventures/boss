@@ -66,12 +66,28 @@ def worker_memory(worker_id: str) -> Optional[dict[str, Any]]:
             "unreclaimable_mb": snap.get("unreclaimable_mb")}
 
 
+class _RotatingBearerAuth(httpx.Auth):
+    """Attach a freshly minted/rotated worker bearer token to every outgoing request (BOSSAPP-1536)."""
+
+    def __init__(self, credential_provider: Any) -> None:
+        self._provider = credential_provider
+
+    def auth_flow(self, request: httpx.Request):
+        request.headers["Authorization"] = f"Bearer {self._provider.token()}"
+        yield request
+
+
 class ControlPlaneClient:
     def __init__(
-        self, base_url: str, timeout: float = 30.0, api_key: Optional[str] = None
+        self,
+        base_url: str,
+        timeout: float = 30.0,
+        api_key: Optional[str] = None,
+        credential_provider: Optional[Any] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.worker_id: Optional[str] = None
+        self.credential_provider = credential_provider
         #: Did the last poll's API hold the request (wait_ms honoured)? False on an older API.
         self.long_polled: bool = False
         # Lease-control requests must not inherit the two-hour execution read timeout.
@@ -79,7 +95,10 @@ class ControlPlaneClient:
         self.lease_timeout_seconds = max(0.1, min(float(timeout), 30.0))
         self._lease_timeout = httpx.Timeout(self.lease_timeout_seconds)
         headers = {"Accept": "application/json"}
-        if api_key and api_key.strip():
+        auth: Optional[httpx.Auth] = None
+        if credential_provider is not None:
+            auth = _RotatingBearerAuth(credential_provider)
+        elif api_key and api_key.strip():
             headers["Authorization"] = f"Bearer {api_key.strip()}"
         # Long-running jobs (software-factory PR proposals run the model + create a
         # GitHub PR + poll CI) can take a few minutes server-side. Keep connect short
@@ -93,7 +112,14 @@ class ControlPlaneClient:
             base_url=self.base_url,
             timeout=httpx.Timeout(connect=10.0, read=7200.0, write=30.0, pool=30.0),
             headers=headers,
+            auth=auth,
         )
+
+    def auth_headers(self) -> dict[str, str]:
+        if self.credential_provider is not None:
+            return self.credential_provider.headers()
+        auth = self._client.headers.get("Authorization")
+        return {"Authorization": auth} if auth else {}
 
     def close(self) -> None:
         self._client.close()

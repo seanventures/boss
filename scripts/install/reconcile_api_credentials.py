@@ -72,26 +72,40 @@ def reconcile(path: Path, *, ensure_worker: bool = False) -> None:
             raise ValueError("Conflicting Community API credential settings")
     owner = values.get("BOSS_API_KEY", "").strip()
     worker = values.get("BOSS_WORKER_API_KEY", "").strip()
+    claimed = values.get("BOSS_INSTALL_CLAIMED", "").strip() == "1"
     if ensure_worker and not worker:
         worker = secrets.token_hex(24)
-    if not owner or not worker or owner == worker:
+    if owner and worker and owner == worker:
+        raise ValueError("Separate owner and worker API keys are required")
+    if not claimed and not owner:
+        raise ValueError("Separate owner and worker API keys are required")
+    if ensure_worker and (not owner or not worker):
         raise ValueError("Separate owner and worker API keys are required")
     # API key syntax is intentionally narrower than arbitrary .env syntax:
     # commas separate keys and ':'/'=' separate principal bindings.
-    if any(char in key for key in (owner, worker) for char in ",:=\n\r"):
+    if any(char in key for key in (owner, worker) if key for char in ",:=\n\r"):
         raise ValueError("Owner or worker API key cannot be represented in the principal map")
 
-    keys = list(dict.fromkeys([*_key_list(values.get("BOSS_API_KEYS", "")), owner, worker]))
+    extra_keys = [k for k in (owner, worker) if k]
+    keys = list(dict.fromkeys([*_key_list(values.get("BOSS_API_KEYS", "")), *extra_keys]))
     bindings = _principal_map(values.get("BOSS_API_KEY_PRINCIPALS", ""))
-    bindings[owner] = "ceo"
-    bindings[worker] = "system"
-    for key, value in (
-        ("BOSS_API_KEY", owner),
-        ("BOSS_WORKER_API_KEY", worker),
-        ("BOSS_API_KEYS", ",".join(keys)),
-        ("BOSS_API_KEY_PRINCIPALS", ",".join(f"{key}:{principal}" for key, principal in bindings.items())),
-        ("BOSS_WORKER_PRINCIPAL", "system"),
-    ):
+    if owner:
+        bindings[owner] = "ceo"
+    if worker:
+        bindings[worker] = "system"
+    updates: list[tuple[str, str]] = []
+    if owner:
+        updates.append(("BOSS_API_KEY", owner))
+    if worker:
+        updates.append(("BOSS_WORKER_API_KEY", worker))
+    else:
+        updates.append(("BOSS_WORKER_EPHEMERAL_CREDENTIALS", values.get("BOSS_WORKER_EPHEMERAL_CREDENTIALS", "").strip() or "true"))
+    if keys:
+        updates.append(("BOSS_API_KEYS", ",".join(keys)))
+    if bindings:
+        updates.append(("BOSS_API_KEY_PRINCIPALS", ",".join(f"{key}:{principal}" for key, principal in bindings.items())))
+    updates.append(("BOSS_WORKER_PRINCIPAL", "system"))
+    for key, value in updates:
         lines = _set(lines, key, value)
     # THE KNOWLEDGE-GRAPH MCP SERVER'S TOKEN, for installs that predate it. An archive update
     # does not run install.sh, and compose refuses every service when it is missing.
