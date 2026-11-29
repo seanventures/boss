@@ -63,7 +63,8 @@ def world():
         report = db_roles.provision(owner, app_password=password, app_role=role,
                                     selftest_password=selftest_password, selftest_role=selftest_role,
                                     selftest_database=selftest_db)
-        app = create_engine(make_url(scratch_url).set(username=role, password=password), future=True)
+        app = create_engine(make_url(scratch_url).set(username=role, password=password), future=True,
+                            pool_pre_ping=True)
         selftest = create_engine(make_url(scratch_url).set(username=selftest_role, password=selftest_password,
                                                            database=selftest_db), future=True)
         yield {"owner": owner, "app": app, "selftest": selftest, "role": role, "report": report,
