@@ -116,13 +116,18 @@ def _gate_sealed_payloads(connection: Any, project_id: str, span: dict) -> None:
     sealed = [d for d in ("input", "output") if isinstance(span.get(d), dict) and span[d].get("sealed")]
     if not sealed:
         return
+    from boss_engine.identity.run_data_keys import RunDataKeyError
+
     allowed, actor = run_content.caller_may_read(connection, project_id)
+    note = "Sealed at rest. Opening it needs Read run content."
+    if allowed:
+        try:
+            run_content.record_read(connection, actor_principal_id=actor, scope_kind="agent_run",
+                                    scope_id=str(span.get("run_id") or ""), project_id=project_id,
+                                    table="trace_payloads", column="body", count=len(sealed))
+        except RunDataKeyError:   # FAIL CLOSED: a read that cannot be audited is not shown
+            allowed, note = False, "Sealed at rest; this read could not be audited, so it is not shown."
     for direction in sealed:
         if not allowed:
-            span[direction] = {**span[direction], "body": None,
-                               "note": "Sealed at rest. Opening it needs Read run content."}
-    if allowed:
-        run_content.record_read(connection, actor_principal_id=actor, scope_kind="agent_run",
-                                scope_id=str(span.get("run_id") or ""), project_id=project_id,
-                                table="trace_payloads", column="body", count=len(sealed))
+            span[direction] = {**span[direction], "body": None, "note": note}
 

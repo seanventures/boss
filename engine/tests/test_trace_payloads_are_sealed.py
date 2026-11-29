@@ -132,3 +132,51 @@ def test_the_span_view_hides_a_sealed_body_without_the_permission_and_audits_a_r
     assert span["input"]["body"] == VALUE
     (event,) = events(conn, "run_data.decrypted")
     assert event["details"]["table"] == "trace_payloads" and event["actor_principal_id"] == "usr_operator"
+
+
+# ---- review of #404, carried into traces ------------------------------------------------------------
+
+def test_a_payload_written_while_the_key_is_down_keeps_the_span_and_no_content(conn, monkeypatch):
+    monkeypatch.setenv(build_files.ENCRYPTION_ENV, "on")
+    monkeypatch.setattr(rdk, "data_key", lambda *a, **k: (_ for _ in ()).throw(
+        rdk.RunDataKeyError("wrap_failed:unreachable", transient=True)))
+    pid = _store(conn)
+    row = _row(conn, pid)
+    assert row["body"] is None and row["body_enc"] is None and row["seal_error"] == "wrap_failed:unreachable"
+    assert "not stored" in tp.load(conn, pid)["note"]
+
+
+def test_one_bad_payload_never_stalls_the_migration(conn, monkeypatch):
+    monkeypatch.delenv(build_files.ENCRYPTION_ENV, raising=False)
+    ids = [_store(conn, {"n": i}) for i in range(3)]
+    monkeypatch.setenv(build_files.ENCRYPTION_ENV, "on")
+    real = tp._seal
+
+    def _seal(c, project_id, run_id, payload_id, raw):
+        if payload_id == ids[1]:
+            raise rdk.RunDataKeyError("binding_mismatch", row_specific=True)
+        return real(c, project_id, run_id, payload_id, raw)
+
+    monkeypatch.setattr(tp, "_seal", _seal)
+    assert tp.migrate_batch(conn) == 2
+    assert _row(conn, ids[1])["seal_error"] == "binding_mismatch" and _row(conn, ids[1])["body"] == {"n": 1}
+    assert tp.pending_migration(conn) == 0 and tp.migrate_batch(conn) == 0
+    monkeypatch.setattr(tp, "_seal", lambda *a: (_ for _ in ()).throw(
+        rdk.RunDataKeyError("wrap_failed:unreachable", transient=True)))
+    monkeypatch.delenv(build_files.ENCRYPTION_ENV)
+    fresh = _store(conn, {"n": 9})
+    monkeypatch.setenv(build_files.ENCRYPTION_ENV, "on")
+    assert tp.migrate_batch(conn) == 0 and _row(conn, fresh)["seal_error"] is None   # paused, unmarked
+
+
+def test_a_sealed_body_is_not_shown_when_its_read_cannot_be_audited(conn, monkeypatch):
+    from apps.api.app.routers.traces import _gate_sealed_payloads
+
+    monkeypatch.setenv(build_files.ENCRYPTION_ENV, "on")
+    pid = _store(conn)
+    span = {"run_id": "arun_1", "input": tp.load(conn, pid), "output": None}
+    monkeypatch.setattr(run_content, "caller_may_read", lambda _c, project_id: (True, "usr_operator"))
+    monkeypatch.setattr(run_content, "record_read", lambda *a, **k: (_ for _ in ()).throw(
+        rdk.RunDataKeyError("audit_unavailable")))
+    _gate_sealed_payloads(conn, PROJECT, span)
+    assert span["input"]["body"] is None and "could not be audited" in span["input"]["note"]
