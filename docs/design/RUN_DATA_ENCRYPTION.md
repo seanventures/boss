@@ -53,6 +53,17 @@ Today the answer to all three is "a file next to the database".
 **Non-goals**
 
 - **Searchable encryption.** Postgres never searches ciphertext (§5).
+- **Encrypting transcripts and briefs in this version.** The operator decided on 2026-11-29 that
+  encryption must not break agents' and people's search of the logs across all runs. These stay
+  plaintext:
+  - `agent_turns.content`, the transcripts;
+  - the run brief and directive: `workflow_runs.input->>'title'` and `->>'directive'`.
+
+  They are protected by disk encryption and the database's access controls, and every search
+  keeps working exactly as today. The setting `BOSS_RUN_DATA_ENCRYPT_TRANSCRIPTS` (default
+  off) is the switch for the future. Turning it on would encrypt transcripts and briefs, and it
+  disables search inside them across runs. Only the off path exists now; the on path is a
+  documented follow-up (§5.3).
 - **Encrypting metadata.** Status, timings, ids, costs, titles and the small "control" keys that
   the scheduler joins on stay plaintext (§4).
 - **Protecting against a compromised running API.** The process that serves the console must be
@@ -137,9 +148,9 @@ Part 2 encrypts in this order: highest value first, smallest blast radius first.
 | # | Column | What gets encrypted | What stays plaintext, and why |
 | --- | --- | --- | --- |
 | 1 | `code_task_runs.finalize_ctx` | The three file keys `saved_workspace`, `pending_diff` and `inherited_design` move to `finalize_files_enc BYTEA` | `finalize_ctx` keeps every other key, all ~110 facts that SQL reads (`root_run_id`, `workflow_run_id`, `app_id`, `merge`, …). It also keeps the trigger key `no_pull_request` and the 93 in-SQL `finalize_ctx \|\|` merges. A new `finalize_files_meta JSONB` holds what list views show: `pending_diff [{path, bytes}]`, `saved_workspace {file_count, files[{path}]}`, `inherited_design {plan_ok, source, prd_decision_id}` |
-| 2 | `agent_turns.content` | `content` becomes `content_enc` | `direction`, `tool_name`, `content_bytes`, `tokens`, `level`, `ok`, `error` (already redacted, short) |
+| 2 | `agent_turns.content` | **Not in this version** (operator decision 2026-11-29, §2): it stays plaintext so search across runs keeps working. `BOSS_RUN_DATA_ENCRYPT_TRANSCRIPTS` is the follow-up switch | everything, as today |
 | 3 | `workflow_step_runs.output`, `.input` | The bulk of the output moves to `output_enc`. `input` moves to `input_enc` | A new `output_meta JSONB` holds the control keys the scheduler joins on (list in §5.1) |
-| 4 | `workflow_runs.input`, `.output`, `.context` | `input_enc`, `output_enc`, `context_enc` | `title` (already de facto plaintext) and an `input_meta` with routing keys: `incident_id`, `app_key`, `exception_group_id`, `adopt_*`, whether a `ticket` is present |
+| 4 | `workflow_runs.input`, `.output`, `.context` | `input_enc` (all of the input except the brief), `output_enc`, `context_enc` | The brief stays plaintext, so search across runs keeps working (§2): `title` and `directive` live in `input_meta`, as do the routing keys `incident_id`, `app_key`, `exception_group_id`, `adopt_*` and whether a `ticket` is present |
 | 5 | `trace_payloads.body` | `body_enc`. Cold storage receives the ciphertext as it is | `bytes`, `sha256`, which becomes an HMAC (§14, question 4), `redactions`, `clipped` |
 | 6 | `agent_conversation_turns.content`, `.payload`; `agent_chat_turns.result` | `content_enc`, `payload_enc`, `result_enc` | New plaintext columns `proposal_id` and `proposal_status` |
 
@@ -256,15 +267,10 @@ only writer.
 
 - About 10 readers select `->>'title'` or `->>'directive'`. The title becomes a plaintext
   `title` column, filled at the INSERT (`workflows.py:3642`, `failure_replay.py:98`).
-- `work_search.py:76`, the run search, runs ILIKE over the title and the directive. It searches
-  `title` only. Searching the directive moves to Python, under three limits:
-  - it looks only at a bounded set of candidates, at most 200 runs that the other filters (project,
-    time, status) return;
-  - it needs `run_content:read` (§13);
-  - it is audited as one `run_data.decrypted` event per search, naming how many runs were
-    opened.
-
-  Cross-run search inside content is gone in v1 (§14, question 2).
+- `work_search.py:76`, the run search, runs ILIKE over the title and the directive. **It is
+  unchanged.** The brief stays plaintext (operator decision 2026-11-29, §2): the search reads
+  `input_meta->>'title'` and `->>'directive'` instead of `input->>…`, with the same ILIKE across
+  all runs. Only the rest of the input is sealed.
 - These keys go to `input_meta`:
   - `incident_response.py:288`
   - `security_review_steps.py:316`
@@ -290,20 +296,54 @@ They become a Python read-modify-write under the run row lock, which the step-co
 already takes. `workflows.py:6000` runs `SET output = context`. It becomes a Python copy that
 re-seals with `column = output`, because the AAD names the column.
 
-### 5.3 `agent_turns.content`
+### 5.3 `agent_turns.content`: stays plaintext in this version
 
-- The GIN full-text index `schema.sql:4258` (`to_tsvector(… content …)`) is dropped. So is its
-  predicate in `activity_sql.py:345`.
-- The `strpos` fallback haystack `activity_sql.py:341` stops including `t.content`.
-- **Plan for activity search.** It matches the plaintext metadata: tool name, role, stage,
-  error. Searching inside the text of turns becomes a run-scoped search: one run's turns are
-  decrypted in Python (bounded, §6) and matched there. It needs `run_content:read` and is
-  audited. The old index searched every project's turns at once. There is no plaintext-free way
-  to keep that (§14, question 2).
-- The in-SQL `left(content, n)` calls select the sealed value and truncate after opening:
-  - `tools/builtin.py:7976, 7986, 8287, 8292`
-  - `improve_boss.py:1240`
-- `content_bytes` is already a separate column, so the size aggregates are unaffected.
+**Operator decision, 2026-11-29:** "I don't want the encryption to break the search of the logs
+by agents across all runs." So transcripts are not encrypted in this version:
+
+- The GIN full-text index (`schema.sql:4258`) and the activity search
+  (`activity_sql.py:341, 345`) stay exactly as they are.
+- No reader of `agent_turns` changes. That includes the procedural-priors job
+  (`knowledge/procedural_priors.py`, `build_priors`), which reads every run's turns in the org.
+- Transcripts are protected by disk encryption and the database's access controls, like any
+  other plaintext column.
+
+**The follow-up switch, `BOSS_RUN_DATA_ENCRYPT_TRANSCRIPTS`.** It is default off, and only the
+off path is implemented now. Turning it on would encrypt transcripts and briefs, and it
+**disables search inside them across runs**. The plan for it:
+
+- seal `content` per run;
+- drop the index;
+- open rows in Python for one run at a time, with the per-reader plan in the table below;
+- run `build_priors` in bounded batches as an audited system read.
+
+Cross-run keyword search could later come back through a blind index, an HMAC of normalised
+tokens under an install key. That index leaks token frequencies, which is why it is not the
+default.
+
+**Every reader of `agent_turns`**, and its plan **for when the switch is on**. With the switch
+off, none of them changes. `git grep -l "FROM agent_turns\|JOIN agent_turns"` over
+`engine/` and `apps/`, tests excluded, finds 16 files. Each is listed with what it reads and its
+plan. "Metadata only" means the reader never touches `content` and needs no change.
+
+| File | What it reads | Plan |
+| --- | --- | --- |
+| `harness_bench/metrics.py` | row and tool-call counts | Metadata only |
+| `services/run_liveness.py`, `shepherd_service.py`, `system_doctor.py`, `stuck_work.py` | `max(created_at)`, counts | Metadata only |
+| `services/scorecards.py` | `role_key`, tool-call count | Metadata only |
+| `services/agent_acts.py:2158` | the last 3 completions of one act | Opened in Python, one act; a person's view needs `run_content:read` |
+| `services/agent_acts.py` (tool-call count, tool list) | `direction`, `tool_name`, `ok`, `latency_ms` | Metadata only |
+| `services/build_detail.py:282, 471` | one run's tool calls and results, `content` included | Opened in Python for one run (the rows are already capped at 2,000); the build page shows content only with `run_content:read` |
+| `services/build_profile.py` | one run's turns (`_TURN_COLS`) | Opened in Python for one run |
+| `services/factory_view.py:2111` | the last completion per act (`DISTINCT ON`), for a list of acts | Opened in Python. The list is bounded by the acts on screen. Lists without `run_content:read` show the metadata line only |
+| `services/factory_view.py:2351` | the latest tool call of one open act | Opened in Python, one row |
+| `services/input_fidelity.py:754` | one run's tool calls and results | Opened in Python for one run. A system read by the fidelity gate, audited as such |
+| `services/knowledge/context_graph.py:516` | one run's tool calls (`project_agent_tool_calls`) | Opened in Python for one run |
+| `services/knowledge/pipeline_trace.py:246` | one run's tool calls | Opened in Python for one run |
+| `services/knowledge/procedural_priors.py:351–377` (`build_priors`, run by `memory_api.build_priors_job`) | **every run's turns in the org, across runs**, parsed in Python | Stays working: the SQL keeps selecting by org and high-water mark (`created_at`, which stays plaintext), in bounded batches. Each row is opened in Python with its run's data key (cached per run), then parsed exactly as today. It is a SYSTEM read: no `run_content:read`, one coalesced `run_data.decrypted` event per job run (actor the system job, the number of runs opened). The high-water mark is unchanged |
+| `services/improve_boss.py:1240` | `LEFT(content, 600)` | The sealed value is selected and cut in Python |
+| `tools/builtin.py:7976, 7986, 8287, 8292` | `left(content, 300 / 400)` in agent tools | The same. The agent's run token reads its own run; another run's turns need the reader to hold `run_content:read` |
+| `services/activity_sql.py` / `activity_log.py` (alias `t`, so not matched by the grep) | the full-text index and `strpos` search over content | With the switch on, search inside content becomes run-scoped only. That is why the switch is off |
 
 ### 5.4 `code_task_runs.finalize_ctx`
 
@@ -622,16 +662,15 @@ visible, explained and audited.
 
 ## 14. Decisions on the review questions
 
-The security review answered the seven questions. These answers are adopted; one item stays
-open for the operator.
+The security review answered the seven questions, and these answers are adopted. The operator
+then decided question 2 differently (see below).
 
 1. **`inherited_design.plan` is encrypted.** Lists show `plan_ok` and `source`; the build page
    decrypts the plan for one run.
-2. **No blind index in v1.** Search inside content is run-scoped only (§5.2, §5.3). A blind
-   index (HMAC of normalised tokens) would keep cross-run keyword search, but it leaks token
-   frequencies.
-   - **Open for the operator:** confirm that losing cross-run search inside transcripts and
-     directives is acceptable. Title and metadata search across runs stays.
+2. **Search across runs is kept: transcripts and briefs are not encrypted in this version.**
+   The operator decided this on 2026-11-29 (§2, §5.3). There is no blind index. Turning on
+   `BOSS_RUN_DATA_ENCRYPT_TRANSCRIPTS` later would make search inside them run-scoped only,
+   unless a blind index is added.
 3. **Compress `finalize_files_enc` only.** It is zlib level 1 before sealing, inside the seal
    format version. Trace payloads are not compressed. Compressing them would let the
    ciphertext length show how well attacker-influenced and secret data compress together

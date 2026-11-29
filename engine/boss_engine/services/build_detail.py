@@ -100,7 +100,9 @@ def kept_stations(fctx: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
                                "saved workspace, not re-run"}
         return out
     if parent and isinstance(fctx.get("inherited_design"), dict) \
-            and (fctx["inherited_design"].get("plan") or "").strip():
+            and ((fctx["inherited_design"].get("plan") or "").strip()
+                 # a sealed design's summary says whether it has a plan, never the plan
+                 or fctx["inherited_design"].get("has_plan")):
         n = attempt_of(fctx, parent)
         out["plan"] = {"from_run": parent, "attempt": n,
                        "tip": f"The plan from {('#' + str(n)) if n else 'the last attempt'}, "

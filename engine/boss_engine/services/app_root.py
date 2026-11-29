@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Optional
 
+from .run_payload import lean_finalize_ctx
+
 #: A file that makes its directory an app (a buildable project of some stack).
 APP_MANIFESTS = ("package.json", "pom.xml", "build.gradle", "build.gradle.kts",
                  "settings.gradle", "settings.gradle.kts", "requirements.txt", "pyproject.toml", "setup.py", "go.mod", "Cargo.toml")
@@ -656,6 +658,8 @@ def remember_app_dir(connection: Any, run_id: str, rel: Optional[str]) -> bool:
 
 
 def _paths_of(row: dict) -> list[str]:
+    """Paths only: `row` is a lean read (run_payload.lean_finalize_ctx(workspace_paths=True)),
+    whose saved_workspace and pending_diff are paths and sizes, legacy or sealed alike."""
     out: list[str] = []
     st = row.get("state") or {}
     fctx = row.get("finalize_ctx") or {}
@@ -697,8 +701,8 @@ def identity_paths(engine: Any, run: dict) -> list[str]:
         return out
     with begin(engine) as c:
         rows = c.execute(text(
-            "SELECT state, finalize_ctx FROM code_task_runs WHERE project_id = :p "
-            "AND " + same_app_sql() + " ORDER BY created_at DESC LIMIT 200"),
+            "SELECT state, " + lean_finalize_ctx(workspace_paths=True) + " FROM code_task_runs "
+            "WHERE project_id = :p AND " + same_app_sql() + " ORDER BY created_at DESC LIMIT 200"),
             {"p": run["project_id"], **same_app_params(owner=owner, repo=repo, app_id=app_id,
                                                         root=root_run)}).mappings().all()
     for row in rows:

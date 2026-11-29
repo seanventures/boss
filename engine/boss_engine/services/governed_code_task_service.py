@@ -1080,10 +1080,13 @@ def workspace_keepable(path: str) -> bool:
 
 def saved_workspace_files(run: Optional[dict]) -> list[dict]:
     """The files a failed attempt left to continue from: its saved workspace, else the diff a
-    gate-blocked run preserved for an override (`pending_diff`, the same tree). [] when none."""
-    fctx = (run or {}).get("finalize_ctx") or {}
-    saved = fctx.get("saved_workspace") if isinstance(fctx.get("saved_workspace"), dict) else {}
-    for files in (saved.get("files"), fctx.get("pending_diff")):
+    gate-blocked run preserved for an override (`pending_diff`, the same tree). [] when none.
+    Read through build_files.files_of: sealed at rest when run data encryption is on."""
+    from .build_files import files_of
+
+    kept = files_of(run)
+    saved = kept.get("saved_workspace") if isinstance(kept.get("saved_workspace"), dict) else {}
+    for files in (saved.get("files"), kept.get("pending_diff")):
         if isinstance(files, list) and files:
             # A DELETION IS PART OF THE WORK: kept as {"path", "deleted": true}, and seeding
             # removes the path again (seed_workspace), so a retry never brings it back.
@@ -6256,7 +6259,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 emit_event(c, project_id, "code_task.design_reused_own", "boss",
                            "code_task_run", run_id,
                            {"why": "re-entry after lease reclaim; skipping the design chain"})
-        inherited = fctx.get("inherited_design")
+        from .build_files import files_of as _build_files_of
+
+        inherited = _build_files_of(run).get("inherited_design")
         if resume_design is None and isinstance(inherited, dict) and (inherited.get("plan") or "").strip():
             resume_design = inherited
             with _transaction(engine) as c:
@@ -7435,15 +7440,13 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             if not kept:
                 return 0
             with _transaction(engine) as c:
-                c.execute(sql(
-                    "UPDATE code_task_runs SET finalize_ctx=COALESCE(finalize_ctx,'{}'::jsonb) "
-                    "|| jsonb_build_object('saved_workspace', CAST(:w AS JSONB)), "
-                    "updated_at=now() WHERE id=:id"),
-                    {"w": json.dumps({"files": kept, "after": where[:120],
-                                      "file_count": len(kept),
-                                      **({"secrets_redacted_in": redacted} if redacted else {}),
-                                      **({"dropped_for_secrets": dropped} if dropped else {})}),
-                     "id": run_id})
+                from .build_files import put as _put_build_files
+
+                # Sealed at rest with run data encryption on (build_files); else merged as before.
+                _put_build_files(c, run_id, {"saved_workspace": {
+                    "files": kept, "after": where[:120], "file_count": len(kept),
+                    **({"secrets_redacted_in": redacted} if redacted else {}),
+                    **({"dropped_for_secrets": dropped} if dropped else {})}}, project_id=project_id)
                 emit_event(c, project_id, "code_task.workspace_saved", "boss", "code_task_run",
                            run_id, {"after": where[:120], "files": len(kept),
                                     **({"secrets_redacted_in": redacted} if redacted else {}),
@@ -9032,7 +9035,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             if isinstance(resume_design, dict) and str(resume_design.get("plan") or "").strip():
                 design = resume_design
             else:
-                inherited = fctx.get("inherited_design")
+                from .build_files import files_of as _build_files_of
+
+                inherited = _build_files_of(run).get("inherited_design")
                 if isinstance(inherited, dict) and str(inherited.get("plan") or "").strip():
                     design = inherited
                 else:
@@ -13432,7 +13437,16 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     pending = []
                 with _transaction(engine) as c:
                     _release(budget, c, project_id, reservation_id, f"quality gate failed: {qg_id}", run_id=run_id)
-                    ctx = {**fctx, "pending_diff": pending, "failing_gates": failing,
+                    from .build_files import encryption_on as _sealing, hold_out as _hold_out
+                    from .build_files import put as _put_build_files
+
+                    # THE DIFF IS A BUILD FILE: with run data encryption on it is sealed (with any
+                    # legacy plaintext keys of this row) BEFORE the whole-ctx rewrite below, which
+                    # then carries none of the file keys; off, it rides in the ctx as before.
+                    if _sealing():
+                        _put_build_files(c, run_id, {"pending_diff": pending}, project_id=project_id)
+                    ctx = {**_hold_out(fctx)[0], **({} if _sealing() else {"pending_diff": pending}),
+                           "failing_gates": failing,
                            "quality_gate_id": qg_id, "pr_summary": r2.get("summary", "")[:600],
                            **({"sandbox_task_id": guest_vm_ids[-1]} if guest_vm_ids else {}),
                            **({"install_failure": _install_fail[0]} if _install_fail[0] else {})}

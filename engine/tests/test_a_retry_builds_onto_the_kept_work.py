@@ -91,7 +91,8 @@ def test_the_blocked_build_saves_its_tree_redacted_and_pushes_nothing():
     src = textwrap.dedent(inspect.getsource(gov._run_governed_code_task))  # noqa: SLF001
     start = src.index("    def _save_workspace(")
     save = src[start:src.index("\n    def ", start + 10)]
-    assert "without_secrets(" in save and "'saved_workspace'" in save
+    # Written through build_files.put: sealed at rest with run data encryption on (BOSSAPP-1522).
+    assert "without_secrets(" in save and '"saved_workspace"' in save and "_put_build_files(" in save
     # It no longer returns early on a failed secret gate: it redacts instead.
     assert 'if not _impl_ran[0]:\n            return 0' in save
     assert "upsert_file" not in save and "ensure_branch" not in save

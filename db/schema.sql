@@ -18254,3 +18254,11 @@ CREATE INDEX IF NOT EXISTS idx_worker_ephemeral_credentials_expires
   ON worker_ephemeral_credentials(expires_at) WHERE revoked_at IS NULL;
 
 
+
+-- A BUILD'S FILES, SEALED (BOSSAPP-1522 part 2, services/build_files.py). With run data
+-- encryption on, finalize_ctx's saved_workspace / pending_diff / inherited_design live here:
+-- AES-256-GCM under the run's data key (run_data_keys), zlib first; the meta is the capped
+-- summary a list shows (paths and sizes, has_plan), never content. Multi-row reads never select
+-- the sealed column (run_payload.run_columns / lean_finalize_ctx).
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_enc BYTEA;
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_meta JSONB;

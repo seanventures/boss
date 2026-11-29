@@ -42,7 +42,9 @@ def _files_from(run: dict[str, Any], explicit: Optional[list[dict]]) -> Optional
     if explicit:
         cand = explicit
     else:
-        cand = (run.get("finalize_ctx") or {}).get("pending_diff")
+        from .build_files import files_of
+
+        cand = files_of(run).get("pending_diff")
     if not isinstance(cand, list) or not cand:
         return None
     out = [{"path": str(f["path"]), "content": str(f["content"])}

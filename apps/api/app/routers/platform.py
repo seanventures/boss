@@ -497,6 +497,11 @@ def mount_platform_routers(app: FastAPI) -> None:
     except ImportError:
         pass
 
+    # Run data encryption's background migration and re-wrap (BOSSAPP-1522): the worker's call.
+    from .run_data import router as run_data_router
+
+    app.include_router(run_data_router)
+
     # Govern: the Limits board and its tabs (one read each; writes stay on their own routes).
     from .govern import router as govern_router
 

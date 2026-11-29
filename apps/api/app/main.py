@@ -12900,6 +12900,11 @@ def without_internal_bulk(run: dict) -> dict:
     Paths and sizes are kept, so a diff view can still say what changed and fetch a body when
     someone actually opens one.
     """
+    meta = run.get("finalize_files_meta")
+    if isinstance(meta, dict) and meta.get("sealed") and isinstance(run.get("finalize_ctx"), dict):
+        # SEALED FILES (services/build_files.py): their summary stands in for them, same shape.
+        run = {**run, "finalize_ctx": {**run["finalize_ctx"], **{
+            k: meta[k] for k in ("pending_diff", "inherited_design") if k in meta}}}
     fctx = run.get("finalize_ctx")
     if not isinstance(fctx, dict) or "pending_diff" not in fctx:
         return run
