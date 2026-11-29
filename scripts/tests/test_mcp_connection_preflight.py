@@ -68,3 +68,10 @@ def test_browser_environment_setting_is_detected():
     result = module.inspect_server({"command": "adapter", "env": {
         "JIRA_USE_WEB_SESSION": "true"}})
     assert result["browser_session_requested"]
+
+
+def test_any_adapters_browser_session_switch_is_detected():
+    # Not one product's flag names: any adapter's web-session switch needs a host session.
+    assert module.inspect_server({"command": "adapter", "args": ["--wiki-use-web-session"]})["browser_session_requested"]
+    assert module.inspect_server({"command": "adapter", "env": {"TRACKER_USE_WEB_SESSION": "1"}})["browser_session_requested"]
+    assert not module.inspect_server({"command": "adapter", "env": {"TRACKER_USE_WEB_SESSION": "false"}})["browser_session_requested"]

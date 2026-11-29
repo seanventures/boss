@@ -13,24 +13,28 @@ def _available(connection, project_id, role, blocked=None):
 
     blocked = blocked if blocked is not None else []
     servers = mcp_registry.list_mcp_servers(connection, project_id)
-    held = None
-    if role:
-        canonical = agent_identity.resolve_in(connection, project_id, str(role))
-        if not canonical:
-            blocked.append({"reason": "unknown_agent_role", "role": str(role)})
-            return [], None
-        held = {server["id"]: server for server in agents.held_mcp_servers(connection, project_id, canonical)}
-    else:
-        canonical = None
+    # THESE READS ARE AN AGENT'S, ALWAYS. With no agent named, every reviewed read in the project
+    # used to be offered and read() passed caller "agent_loop", the road the runtime lets past the
+    # server grant (it trusts the loop to call only what it offered) — so a turn with no role
+    # reached servers no agent holds. No agent, no reads: the person picks one in the console.
+    if not role:
+        blocked.append({"reason": "agent_role_required",
+                        "next": "Ask a named agent that holds this server's grant."})
+        return [], None
+    canonical = agent_identity.resolve_in(connection, project_id, str(role))
+    if not canonical:
+        blocked.append({"reason": "unknown_agent_role", "role": str(role)})
+        return [], None
+    held = {server["id"]: server for server in agents.held_mcp_servers(connection, project_id, canonical)}
     available = []
     for server in servers:
         reason = ("server_disabled" if not server.get("enabled") else
                   "server_unreviewed" if not mcp_registry.reviewed(server) else
-                  "agent_server_grant_missing" if held is not None and server["id"] not in held else None)
+                  "agent_server_grant_missing" if server["id"] not in held else None)
         if reason:
             blocked.append({"server_id": server["id"], "server": server["name"], "reason": reason})
             continue
-        server = held[server["id"]] if held is not None else server
+        server = held[server["id"]]
         allowed = server.get("granted_tools") or []
         for tool in server.get("tools") or []:
             name = tool.get("name")
@@ -78,9 +82,10 @@ def discover(ctx, *, project_id, actor, args):
         if len(named) == 1:
             source = named[0]
         elif not named and len(providers) == 1:
-            source = providers
-            if "jira" in source:
-                source |= query_words & {"sd"}
+            # A provider plus an instance qualifier ("Jira service desk") names one instance:
+            # keep any query word that appears in a registered server name as part of the source.
+            qualifiers = set().union(*(_words(name) for name in names)) if names else set()
+            source = providers | (query_words & qualifiers)
     terms = query_words - {"a", "an", "and", "for", "in", "of", "the", "to", "my"}
     ranked = []
     counts = {}
@@ -105,7 +110,7 @@ def discover(ctx, *, project_id, actor, args):
     # For equal relevance, interleave sources so a large connector cannot hide a smaller one.
     ranked.sort(key=lambda entry: (-entry[0], entry[1], entry[2]["server"], entry[2]["tool"]))
     if source:
-        blocked = [b for b in blocked if b.get("reason") == "unknown_agent_role"
+        blocked = [b for b in blocked if b.get("reason") in {"unknown_agent_role", "agent_role_required"}
                    or source <= _words(f"{b.get('server', '')} {b.get('tool', '')}")]
     return {"tools": [entry[2] for entry in ranked[:30]], "servers": counts, "matched": len(ranked),
             "role": role, "blocked": blocked[:30],
@@ -146,8 +151,10 @@ def read(ctx, *, project_id, actor, args):
                             "Then resume this request. Do not paste credentials in chat."}
         invocation = _invoke_mcp_skill(
             connection, ctx.settings, project_id, server, tool, inputs,
+            # The agent is the caller, so the skill runtime checks its server grant again at
+            # invocation (agents.mcp_grant_gap) — never the agent loop's offer road.
             run_id=f"chat_{uuid4().hex}", step=0, actor=actor,
-            caller=role or "agent_loop", agent=role or actor,
+            caller=role, agent=role,
             credential_principal=principal)
     output = (invocation.get("result") or {}).get("output") or {}
     tool_failed = isinstance(output, dict) and output.get("isError") is True
@@ -167,7 +174,7 @@ def register_mcp_read_tools(registry):
                     "Use for personal Confluence, Jira or other enterprise connectors, distinct "
                     "from built-in organization connections. Returns exact argument schemas.",
         parameters={"type": "object", "properties": {"query": {"type": "string"},
-                    "source": {"type": "string", "description": "Optional server name or provider identifiers such as Jira SD or Confluence. Restricts tools and blocker evidence."}},
+                    "source": {"type": "string", "description": "Optional server name or provider identifiers such as Jira service desk or Confluence. Restricts tools and blocker evidence."}},
                     "additionalProperties": False}, exposure=exposure))
     registry.register(ToolSpec(
         name="read_mcp_tool", handler=read, permission="skill:invoke",

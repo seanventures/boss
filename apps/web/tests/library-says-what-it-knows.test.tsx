@@ -84,7 +84,7 @@ describe("the MCP drawer (K12, K22)", () => {
     const inventory = [
       { name: "confluence", state: "linked", server_id: "mcp_c7" },
       { name: "deployments", state: "needs_runtime", server_id: null },
-      { name: "jira-engineering", state: "needs_runtime", server_id: null },
+      { name: "jira-team", state: "needs_runtime", server_id: null },
       { name: "code-review", state: "disabled", server_id: null },
     ].map(row => ({ source: "codex", ...row }));
     const kit = clone(KITS.fresh);
@@ -109,7 +109,7 @@ describe("the MCP drawer (K12, K22)", () => {
       expect(sections.slice(0, 5)).toEqual(["account", "tools", "agents", "connection", "used"].map(id => "kit-section-" + id));
       if (name === "confluence") expect(drawer.querySelector(".mcp-disclosures")?.textContent).toContain("personal-confluence");
       if (name === "code-review") expect(drawer.textContent).toContain("Disabled in Codex");
-      if (["deployments", "jira-engineering"].includes(name)) expect(drawer.textContent).toContain("Connect to BOSS");
+      if (["deployments", "jira-team"].includes(name)) expect(drawer.textContent).toContain("Connect to BOSS");
       await click(drawer.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!);
       expect($('[data-testid="kit-mcp-drawer"]')).toBeNull();
     }

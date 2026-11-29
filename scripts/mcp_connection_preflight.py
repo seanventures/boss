@@ -16,10 +16,11 @@ def inspect_server(config: dict[str, Any]) -> dict[str, Any]:
     env = config.get("env", {})
     if not isinstance(env, dict):
         env = {}
-    browser = bool(flags & {"--jira-use-web-session", "--confluence-use-web-session"})
+    # Any adapter's "reuse my browser session" switch, not one product's flag names.
+    browser = any(flag.endswith("-web-session") for flag in flags if isinstance(flag, str))
     browser = browser or any(
-        str(env.get(key, "")).lower() in {"true", "1", "yes"}
-        for key in ("JIRA_USE_WEB_SESSION", "CONFLUENCE_USE_WEB_SESSION")
+        str(key).upper().endswith("_USE_WEB_SESSION") and str(value).lower() in {"true", "1", "yes"}
+        for key, value in env.items()
     )
     explicit_credential = any(
         marker in str(key).upper()

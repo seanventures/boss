@@ -74,6 +74,25 @@ def test_unknown_role_never_becomes_operator(configured):
     assert not calls
 
 
+def test_a_read_with_no_agent_reaches_nothing(configured):
+    # No agent named used to mean every reviewed read in the project, called on the agent loop's
+    # offer road that skips the server grant. A read is always some agent's, under its grant.
+    ctx, _, calls = configured
+    args = {"server_id": "mcp_test", "tool": "confluence_search", "arguments_json": '{"query":"design"}'}
+    assert mcp_read_tools.read(ctx, project_id="project", actor="orchestrator", args=args)["status"] == "access_required"
+    found = mcp_read_tools.discover(ctx, project_id="project", actor="orchestrator", args={"query": "confluence"})
+    assert found["tools"] == []
+    assert [b["reason"] for b in found["blocked"]] == ["agent_role_required"]
+    assert not calls
+
+
+def test_the_agent_is_the_caller_so_the_runtime_rechecks_its_grant(configured):
+    ctx, _, calls = configured
+    assert read(ctx)["ok"]
+    assert calls[0]["caller"] == calls[0]["agent"] == "helm"
+    assert calls[0].get("mcp_reach") is None
+
+
 def test_discovery_identifies_actual_tier_blocker(configured):
     ctx, server, _ = configured
     server["risk_tier"] = 1
@@ -196,10 +215,10 @@ def test_declared_write_tier_excludes_operation_from_reads(configured):
 def test_absent_jira_instance_does_not_blame_an_unrelated_grant(configured, monkeypatch):
     ctx, docs, _ = configured
     builtin = {**docs, "id": "sd", "name": "service-desk"}
-    jira = {**docs, "id": "ji", "name": "jira-engineering", "tools": [{"name": "jira_search"}]}
+    jira = {**docs, "id": "ji", "name": "jira-team", "tools": [{"name": "jira_search"}]}
     monkeypatch.setattr(mcp_registry, "list_mcp_servers", lambda *a: [docs, builtin, jira])
     monkeypatch.setattr(agents, "held_mcp_servers", lambda *a: [docs, jira])
-    for args in ({"source": "Jira SD", "query": "search"}, {"query": "Jira SD search tool available to Helm"}):
+    for args in ({"source": "Jira service", "query": "search"}, {"query": "Jira service search tool available to Helm"}):
         result = mcp_read_tools.discover(ctx, project_id="p", actor="alice", args={"_role": "Helm", **args})
         assert result["tools"] == result["blocked"] == []
         assert result["servers"] == {}

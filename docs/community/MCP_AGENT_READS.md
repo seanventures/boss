@@ -38,9 +38,10 @@ Confluence, Jira and other enterprise services use the same path. The built-in
 organization Confluence connector remains separate; connecting a personal MCP server
 does not configure it or lend it a credential.
 
-Discovery admits only enabled, reviewed, tier-0 tools with Allow policy. Named
-agents additionally need an explicit project server/tool grant. Unknown roles do
-not become the general operator. The role comes from server-side conversation
+Discovery admits only enabled, reviewed, tier-0 tools with Allow policy that the
+asking agent holds through an explicit project server/tool grant. A read always
+belongs to a named agent: a turn with no agent, or an unknown one, reads nothing and
+never becomes the general operator. The role comes from server-side conversation
 context, not model arguments. Assign server access in Skills & MCP; do not silently
 grant every agent access because a person connected an account.
 
