@@ -169,10 +169,81 @@ def test_a_failed_write_leaves_env_byte_identical(tmp_path: Path) -> None:
                               capture_output=True, env=_env(_bin(tmp_path), 16), timeout=30)
         assert done.returncode == 0, done.stderr
         assert env_file.read_text() == text
-        assert "could not append" in done.stderr and "written" not in done.stderr
+        assert "is read-only" in done.stderr and "written" not in done.stderr
+        assert "Permission denied" not in done.stderr        # our words, not the shell's
     finally:
         env_file.chmod(0o600)
     assert sorted(p.name for p in tmp_path.iterdir()) == [".env", "bin"]   # no copy, no lock
+
+
+def test_no_room_beside_env_is_said_as_such_and_leaves_it_byte_identical(tmp_path: Path) -> None:
+    """mkdir of the lock fails with no lock there (a full disk; here a read-only directory)."""
+    home = tmp_path / "install"
+    home.mkdir()
+    env_file = home / ".env"
+    text = "BOSS_DB_PASSWORD=not-a-real-secret\nBOSS_API_KEY=x\n"
+    env_file.write_text(text)
+    home.chmod(0o555)
+    try:
+        done = subprocess.run(["bash", str(HELPER), str(env_file)], text=True,
+                              capture_output=True, env=_env(_bin(tmp_path), 16), timeout=30)
+    finally:
+        home.chmod(0o755)
+    assert done.returncode == 0, done.stderr
+    assert env_file.read_text() == text
+    assert "is the disk full" in done.stderr and "another run" not in done.stderr
+    assert sorted(p.name for p in home.iterdir()) == [".env"]
+
+
+def test_eight_runs_racing_to_clear_a_stale_lock_write_exactly_one_line(tmp_path: Path) -> None:
+    """A killed writer left its lock 2 minutes ago; eight runs start at once. Clearing it is a
+    rename only one can win, and the holder checks it still owns the lock before it appends."""
+    env = _env(_bin(tmp_path), 16)
+    env_file = tmp_path / ".env"
+    lock = tmp_path / ".env.workermem.lock"
+    secrets = "".join(f"BOSS_SECRET_{i}=value-{i}\n" for i in range(500))
+    old = (datetime.now() - timedelta(minutes=2)).timestamp()
+    for round_ in range(15):
+        env_file.write_text(secrets)
+        lock.mkdir()
+        os.utime(lock, (old, old))
+        runs = [subprocess.Popen(["bash", str(HELPER), str(env_file)], env=env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for _ in range(8)]
+        assert all(r.wait(timeout=60) == 0 for r in runs)
+        lines = env_file.read_text().splitlines()
+        assert lines[:500] == secrets.splitlines(), f"round {round_}: a line was lost"
+        assert lines[500:] == ["BOSS_WORKER_MEM_LIMIT=5734m"], f"round {round_}: {lines[500:]}"
+        assert sorted(p.name for p in tmp_path.iterdir()) == [".env", "bin"], round_
+
+
+def test_a_lock_held_by_a_live_run_is_never_cleared(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("BOSS_API_KEY=x\n")
+    lock = tmp_path / ".env.workermem.lock"
+    lock.mkdir()
+    (lock / "owner").write_text(f"{os.getpid()} live\n")      # this test process: alive
+    old = (datetime.now() - timedelta(minutes=5)).timestamp()
+    os.utime(lock, (old, old))
+    done = subprocess.run(["bash", str(HELPER), str(env_file)], text=True, capture_output=True,
+                          env=_env(_bin(tmp_path), 16), timeout=60)
+    assert done.returncode == 0
+    assert env_file.read_text() == "BOSS_API_KEY=x\n"
+    assert "another run is writing" in done.stderr
+    assert (lock / "owner").read_text() == f"{os.getpid()} live\n"
+
+
+def test_the_last_line_is_the_value_as_compose_reads_it(tmp_path: Path) -> None:
+    text = "BOSS_WORKER_MEM_LIMIT=5734m\nBOSS_API_KEY=x\nBOSS_WORKER_MEM_LIMIT=2g\n"
+    env_file = tmp_path / ".env"
+    env_file.write_text(text)
+    done = subprocess.run(["bash", "-c", f'source "{HELPER}"; boss_worker_mem_limit_in "$1"',
+                           "_", str(env_file)], text=True, capture_output=True, timeout=30)
+    assert done.stdout == "2g"
+    # install.sh reads it the same way, so a reinstall honours the operator's later edit.
+    install = (ROOT / "install.sh").read_text()
+    assert 'boss_worker_mem_limit_in "$ENV_FILE"' in install
+    assert "grep -m 1 '^BOSS_WORKER_MEM_LIMIT='" not in install
 
 
 def test_the_helper_never_rewrites_or_copies_env() -> None:
@@ -181,7 +252,10 @@ def test_the_helper_never_rewrites_or_copies_env() -> None:
     import re
 
     assert not re.search(r'(?<!>)> ?"\$env_file"', code), "the helper must only append"
-    assert "mv " not in code and "mktemp" not in code
+    # The only renames are of the lock directory, never of .env or a copy of it.
+    renames = re.findall(r"\bmv [^\n]*", code)
+    assert renames and all('"$env_file"' not in r and "$tmp" not in r for r in renames), renames
+    assert "mktemp" not in code
     assert '>> "$env_file"' in code
 
 

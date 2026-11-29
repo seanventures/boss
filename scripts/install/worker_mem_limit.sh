@@ -89,16 +89,57 @@ boss_worker_mem_limit_in() {
 
 _boss_wml_append() {  # ENV_FILE VALUE: append only, never rewrite; 0 only when the line landed
   local env_file="$1" value="$2"
+  # stderr goes first, so a failed open says nothing in the shell's words (the caller says it).
   if [[ -s "$env_file" ]] && [[ -n "$(tail -c 1 "$env_file" 2>/dev/null)" ]]; then
-    printf '\n' >> "$env_file" 2>/dev/null || return 1
+    { printf '\n'; } 2>/dev/null >> "$env_file" || return 1
   fi
-  printf 'BOSS_WORKER_MEM_LIMIT=%s\n' "$value" >> "$env_file" 2>/dev/null || return 1
+  { printf 'BOSS_WORKER_MEM_LIMIT=%s\n' "$value"; } 2>/dev/null >> "$env_file" || return 1
   # Prove it: the last value must now be the one written.
   [[ "$(boss_worker_mem_limit_in "$env_file")" == "$value" ]]
 }
 
+# ONE WRITER AT A TIME. mkdir is atomic; the holder writes "<pid> <token>" into it. A lock whose
+# pid is gone (or, with no owner yet, older than a minute) is a killed writer's. Clearing it is a
+# RENAME to a name of this run's own, which only one run can win for a given lock; the winner
+# checks it took the stale lock it judged (same owner) and otherwise puts it back. The holder
+# checks it still owns the lock right before it appends. 0: held; 1: busy; 2: cannot be made.
+_boss_wml_lock() {
+  local lock="$1" token="$2" i owner pid stale moved
+  moved="$lock.stale.${token// /.}"
+  for i in $(seq 1 100); do
+    if mkdir "$lock" 2>/dev/null; then
+      { printf '%s\n' "$token"; } 2>/dev/null > "$lock/owner" || { rmdir "$lock" 2>/dev/null; return 2; }
+      return 0
+    fi
+    [[ -e "$lock" ]] || return 2          # mkdir failed with no lock there: full or read-only disk
+    owner="$(cat "$lock/owner" 2>/dev/null || true)"; pid="${owner%% *}"
+    stale=0
+    if [[ -n "$pid" ]]; then
+      kill -0 "$pid" 2>/dev/null || stale=1
+    elif [[ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+      stale=1
+    fi
+    if [[ "$stale" -eq 1 ]] && mv "$lock" "$moved" 2>/dev/null; then
+      if [[ "$(cat "$moved/owner" 2>/dev/null || true)" != "$owner" && ! -e "$lock" ]]; then
+        mv "$moved" "$lock" 2>/dev/null   # a live lock taken by mistake goes back
+      fi
+      rm -rf "$moved" 2>/dev/null
+      continue
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+_boss_wml_owns() { [[ "$(cat "$1/owner" 2>/dev/null || true)" == "$2" ]]; }
+
+_boss_wml_unlock() {
+  _boss_wml_owns "$1" "$2" || return 0
+  rm -f "$1/owner" 2>/dev/null; rmdir "$1" 2>/dev/null; return 0
+}
+
 boss_ensure_worker_mem_limit() {
-  local env_file="$1" value how lock i rc=0
+  local env_file="$1" value how lock token i rc=0 name
   [[ -f "$env_file" ]] || return 0
   [[ -z "$(boss_worker_mem_limit_in "$env_file")" ]] || return 0
   if [[ -n "${BOSS_WORKER_MEM_LIMIT:-}" ]]; then
@@ -112,24 +153,33 @@ boss_ensure_worker_mem_limit() {
     fi
     how="${BOSS_WORKER_MEM_SHARE_PCT}% of Docker's $(awk -v m="$mb" 'BEGIN { printf "%.1f", m / 1024 }') GB"
   fi
-  # ONE WRITER AT A TIME (mkdir is atomic). A lock older than a minute is a killed writer's.
-  lock="$env_file.workermem.lock"
-  for i in $(seq 1 100); do
-    mkdir "$lock" 2>/dev/null && break
-    if [[ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then rmdir "$lock" 2>/dev/null; fi
-    sleep 0.1
-    [[ "$i" -lt 100 ]] || { echo "BOSS_WORKER_MEM_LIMIT: $(basename "$env_file") is being written by another run; left as it is." >&2; return 0; }
-  done
-  # Another run may have written it while this one waited.
-  if [[ -n "$(boss_worker_mem_limit_in "$env_file")" ]]; then
-    rmdir "$lock" 2>/dev/null; return 0
+  name="$(basename "$env_file")"
+  if [[ ! -w "$env_file" ]]; then
+    echo "BOSS_WORKER_MEM_LIMIT: $name is read-only, so it was left as it is; the worker keeps compose's 512m (one agent at a time). Add BOSS_WORKER_MEM_LIMIT=$value to it by hand and run boss update." >&2
+    return 0
   fi
+  lock="$env_file.workermem.lock"
+  token="$$ ${RANDOM}${RANDOM}"
+  for i in 1 2 3; do
+    _boss_wml_lock "$lock" "$token"; rc=$?
+    case "$rc" in
+      1) echo "BOSS_WORKER_MEM_LIMIT: another run is writing $name; left as it is." >&2; return 0 ;;
+      2) echo "BOSS_WORKER_MEM_LIMIT: no room to write next to $name (is the disk full?); left as it is, so the worker keeps compose's 512m." >&2; return 0 ;;
+    esac
+    # Another run may have written it while this one waited.
+    if [[ -n "$(boss_worker_mem_limit_in "$env_file")" ]]; then
+      _boss_wml_unlock "$lock" "$token"; return 0
+    fi
+    _boss_wml_owns "$lock" "$token" && break   # still ours: append; else wait again
+    rc=3
+  done
+  [[ "$rc" -eq 0 ]] || { echo "BOSS_WORKER_MEM_LIMIT: could not hold the lock on $name; left as it is." >&2; return 0; }
   _boss_wml_append "$env_file" "$value" || rc=1
-  rmdir "$lock" 2>/dev/null
+  _boss_wml_unlock "$lock" "$token"
   if [[ "$rc" -eq 0 ]]; then
-    echo "BOSS_WORKER_MEM_LIMIT=$value written to $(basename "$env_file") ($how): the worker's cap for agents at once." >&2
+    echo "BOSS_WORKER_MEM_LIMIT=$value written to $name ($how): the worker's cap for agents at once." >&2
   else
-    echo "BOSS_WORKER_MEM_LIMIT: could not append to $(basename "$env_file"); the worker keeps compose's 512m (one agent at a time)." >&2
+    echo "BOSS_WORKER_MEM_LIMIT: could not append to $name (is the disk full?); the worker keeps compose's 512m (one agent at a time)." >&2
   fi
   return 0
 }
