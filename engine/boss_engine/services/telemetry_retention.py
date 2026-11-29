@@ -423,16 +423,19 @@ INDEX_RETRY_AFTER = timedelta(hours=24)
 _INDEX_BACKOFF: dict[str, datetime] = {}
 
 
-def ensure_indexes(engine: Any, *, now: Optional[datetime] = None) -> list[str]:
+def ensure_indexes(engine: Any, *, now: Optional[datetime] = None, skip: Sequence[str] = (),
+                   on_attempt: Optional[Any] = None) -> list[str]:
     """Build each missing timestamp index CONCURRENTLY (writers keep writing). An INVALID one a
     crashed build left behind is dropped and built again. A build that fails backs off for
-    INDEX_RETRY_AFTER. Returns the indexes built."""
+    INDEX_RETRY_AFTER. `skip`: names not to try this pass; `on_attempt(name, phase)` is told
+    "start" before a build and "done" after it (the owner's maintenance records both, so a build
+    its budget cut short is not retried every start). Returns the indexes built."""
     now = now or _now()
     made: list[str] = []
     with _autocommit(engine) as c:
         c.execute(text(f"SET lock_timeout = '{LOCK_TIMEOUT}'"))
         for name, table, column in TS_INDEXES:
-            if _INDEX_BACKOFF.get(name) and _INDEX_BACKOFF[name] > now:
+            if name in skip or (_INDEX_BACKOFF.get(name) and _INDEX_BACKOFF[name] > now):
                 continue
             try:
                 if not _exists(c, table):
@@ -442,10 +445,14 @@ def ensure_indexes(engine: Any, *, now: Optional[datetime] = None) -> list[str]:
                     {"n": name}).scalar()
                 if valid is True:
                     continue
+                if on_attempt is not None:
+                    on_attempt(name, "start")
                 if valid is False:
                     c.execute(text(f'DROP INDEX CONCURRENTLY IF EXISTS "{name}"'))
                 c.execute(text(f'CREATE INDEX CONCURRENTLY IF NOT EXISTS "{name}" ON "{table}" ("{column}")'))
                 made.append(name)
+                if on_attempt is not None:
+                    on_attempt(name, "done")
                 _INDEX_BACKOFF.pop(name, None)
             except Exception:  # noqa: BLE001 — the sweep still runs; retried after the back-off
                 _INDEX_BACKOFF[name] = now + INDEX_RETRY_AFTER

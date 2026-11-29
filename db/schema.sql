@@ -18246,6 +18246,16 @@ CREATE INDEX IF NOT EXISTS idx_workflow_step_output_chunks_step
   ON workflow_step_output_chunks(project_id, workflow_run_id, step_id, attempt, seq);
 
 
+-- The owner's maintenance after each start (db_roles.maintain, BOSSAPP-1535): which table-rewriting
+-- step it began and whether it finished. A step its time budget cut short (an index build left
+-- INVALID) is not begun again at every start: it is skipped and raised as a system finding.
+CREATE TABLE IF NOT EXISTS owner_maintenance_attempts (
+  item TEXT PRIMARY KEY,
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at TIMESTAMPTZ,
+  attempts INT NOT NULL DEFAULT 1
+);
+
 -- =================================================================================================
 -- THE APP ROLE'S NARROW DOORS (BOSSAPP-1535, threat model R26). The api and worker connect as
 -- `boss_app` (engine/boss_engine/db_roles.py): DML only, no CREATE anywhere, owner of none of
