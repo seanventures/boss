@@ -389,6 +389,11 @@ def advance(engine: Any, incident_id: str, *, actor: str = "agent:infra") -> dic
         inc, plan = _plan(c, incident_id)
         if inc is None or inc["status"] == "resolved":
             return {"incident_id": incident_id, "state": "resolved"}
+        # A real host run already in flight ('running') must always be polled and receipted first,
+        # even when that run itself pushed free space above target_pct.
+        running = next((s for s in plan if s.get("state") == "running"), None)
+        if running is not None:
+            return _poll(c, engine, inc, plan, running, actor=actor)
         if target_reached(c, inc):
             skipped = skip_remaining(c, incident_id, reason="target reached")
             return {"incident_id": incident_id, "state": "target_reached", "skipped": skipped}
