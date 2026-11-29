@@ -2493,6 +2493,13 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                                    "(the brief asks for a language BOSS cannot build here). "
                                    "Only when the operator said so; never on your own.",
                 },
+                "tags": {
+                    "type": "object", "additionalProperties": {"type": "string"},
+                    "description": "key=value labels for the run, to find it later by "
+                                   "(e.g. {\"ticket\": \"42\", \"release\": \"r7\"}). At most 32; "
+                                   "keys a-z 0-9 _ . : - up to 64 characters, values up to 256. "
+                                   "Never a credential.",
+                },
                 "project_id": {"type": "string"},
             },
             ["directive", "workflow_key"],
@@ -2508,6 +2515,11 @@ def _register_write_tools(reg: ToolRegistry) -> None:
         key = (args.get("workflow_key") or "").strip()
         title = (args.get("title") or directive[:120] or "New work").strip()
         wf = services_module("workflows")
+        run_tags = services_module("run_tags")
+        try:
+            start_tags = run_tags.clean_tags(args.get("tags"))
+        except run_tags.RunTagError as error:
+            return {"ok": False, "error": str(error)}
         with ctx.begin() as c:
             # Active version, not the highest number. A revert reactivates an earlier
             # spec without minting a newer one; version DESC would start the one replaced.
@@ -2627,6 +2639,8 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                 )
             except Exception as error:  # noqa: BLE001 — the reason belongs in the reply
                 return {"ok": False, "error": f"{type(error).__name__}: {str(error)[:300]}"}
+            if start_tags and not run.get("duplicate"):
+                run_tags.set_tags(c, pid, str(run.get("id") or ""), actor=actor, tags=start_tags)
             _ready.record_started_anyway(c, pid, actor, run.get("id") or "", readiness)
         # A second start of the same once_per answers with that run AS IT IS (it may have
         # finished, failed or be waiting on a person), never "running" by default.
@@ -2638,6 +2652,7 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                 **({"built_on_research": adopted} if adopted else {}),
                 **({"ignored_input": ignored} if ignored else {}),
                 "ignored_args": unknown_args,
+                **({"tags": start_tags} if start_tags and not run.get("duplicate") else {}),
                 **({"started_without": readiness.get("started_anyway")}
                    if readiness.get("started_anyway") else {})}
 
@@ -6169,7 +6184,7 @@ def _slim_run(r: dict) -> dict:
 #: start_workflow's own arguments (its schema): never carried into the run as workflow inputs.
 _START_WORKFLOW_ARGS = frozenset({"directive", "workflow_key", "title", "from_discovery", "inputs",
                                   "start_anyway", "allow_unsupported_stack", "project_id",
-                                  "once_per", PROJECT_ARG})
+                                  "once_per", "tags", PROJECT_ARG})
 
 
 def _start_dedupe_key(workflow_key: str, once_per: Any, fresh: Any) -> str:

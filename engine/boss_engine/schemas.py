@@ -3732,6 +3732,8 @@ class WorkflowRunSummary(BaseModel):
     allow_live: list[str] = Field(default_factory=list)
     #: {run_id, from_step} when this run was started from a step of an earlier run.
     rerun_of: Optional[dict[str, Any]] = None
+    #: key=value labels (BOSSAPP-1519).
+    tags: dict[str, str] = Field(default_factory=dict)
 
 
 class WorkflowRunDetail(WorkflowRunSummary):

@@ -748,6 +748,15 @@ def normalise_workflow_spec(
             bad("max_attempts", f"step '{step_id}' max_attempts must be between 1 and 25.")
         else:
             step["max_attempts"] = attempts
+        # THE LABELS THIS STEP PUTS ON ITS RUN (BOSSAPP-1519): refused here, by the run tag
+        # rules, rather than dropped at run time.
+        if "run_tags" in step:
+            from .run_tags import RunTagError, clean_tags
+
+            try:
+                step["run_tags"] = clean_tags(step["run_tags"])
+            except RunTagError as error:
+                bad("run_tags", f"step '{step_id}' run_tags: {error}")
         # ERROR HANDLING (#512): how long between automatic attempts, how long one attempt may
         # run, and where the run goes when the step fails for good. All optional, and a step
         # without them behaves exactly as before. An unset value (null, or an empty on_error) is
@@ -4305,6 +4314,8 @@ def _serialize_run(row: Any) -> dict[str, Any]:
         "pins": _json(row.get("pins"), {}),
         "allow_live": _json(row.get("allow_live"), []),
         "rerun_of": _json(row.get("rerun_of"), None),
+        # key=value labels (services/run_tags.py, BOSSAPP-1519).
+        "tags": _json(row.get("tags"), {}) or {},
         "blocked_reason": row.get("blocked_reason"),
         "error": row.get("error"),
         "paused_at": _iso(row.get("paused_at")),
@@ -7152,6 +7163,13 @@ def complete_step(
     )
     spec = _run_spec(connection, row["workflow_run_id"])
     template = _step_map(spec)[row["step_id"]]
+    if not not_run and (template.get("run_tags") or (output or {}).get("run_tags")):
+        # A STEP LABELS ITS RUN (BOSSAPP-1519): `run_tags` in its spec and in its output. Bounded
+        # and never fatal — see run_tags.merge_from_step.
+        from .run_tags import merge_from_step
+
+        merge_from_step(connection, row["workflow_run_id"], template.get("run_tags"),
+                        (output or {}).get("run_tags"))
     contract_raw = template.get("contract")
     if contract_raw and not not_run:   # a step that did not run produced nothing
         from .knowledge import context_graph

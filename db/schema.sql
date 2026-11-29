@@ -4643,6 +4643,14 @@ ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS allow_live JSONB NOT NULL DEF
 ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS rerun_of JSONB;
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_project_mode
   ON workflow_runs(project_id, mode, updated_at DESC);
+-- RUN TAGS (BOSSAPP-1519, services/run_tags.py): key=value labels set at start (API, MCP
+-- start_workflow) and by steps (`run_tags` in a step's output or spec), searched by the runs
+-- list, the bulk actions and `boss runs`. Always a flat object of strings, bounded by run_tags
+-- (32 tags, 64-char keys, 256-char values). The GIN index (default jsonb_ops) serves both
+-- `tags @> '{"k":"v"}'` and the key test `tags ? 'k'` (a "has k" filter, the purge's hold check).
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '{}'::jsonb
+  CHECK (jsonb_typeof(tags) = 'object');
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_tags_keys ON workflow_runs USING GIN (tags);
 
 -- A STEP WHOSE WORK FAILED WAS NEVER SUCCEEDED. Until 2026-10-02 the runner recorded research
 -- that died as status 'succeeded' with output.status 'failed_continued' (boss-1: research failed,

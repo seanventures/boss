@@ -4,6 +4,7 @@ import { API_URL, authHeaders } from "../../../lib/client";
 import { apiWrite } from "../../../lib/api-write";
 import { refusalFrom } from "../../../lib/start-refusal";
 import { rawRequestUrl } from "../../../lib/raw-request-url";
+import { runFilterQuery } from "../../../lib/run-tags";
 
 /**
  * Everything the delivery-workflow screen reads and does, in one place.
@@ -195,9 +196,9 @@ export async function GET(req: Request) {
   }
   try {
     const scope = params.get("scope");
-    const path = (view === "runs" || view === "runs_with_tests") && scope === "org"
-      ? `${build(project)}&scope=org`
-      : build(project);
+    const runsView = view === "runs" || view === "runs_with_tests";
+    const path = (runsView && scope === "org" ? `${build(project)}&scope=org` : build(project))
+      + (runsView ? runFilterQuery(params) : "");
     const r = await fetch(`${API_URL}${path}`, {
       headers: authHeaders({}),
       cache: "no-store",
@@ -253,6 +254,12 @@ const ACTIONS: Record<string, string> = {
   market_update: "/v1/delivery-workflows/marketplace/update",
   market_publish: "/v1/delivery-workflows/marketplace/publish",
   market_unpublish: "/v1/delivery-workflows/marketplace/unpublish",
+  // BULK RUN ACTIONS BY FILTER (BOSSAPP-1519): preview a count, then act for that count
+  // (`expect`). Each action has its own endpoint and permission: stop, run again, purge.
+  bulk_preview: "/v1/delivery-workflows/runs/bulk/preview",
+  bulk_cancel: "/v1/delivery-workflows/runs/bulk/cancel",
+  bulk_rerun: "/v1/delivery-workflows/runs/bulk/rerun",
+  bulk_purge: "/v1/delivery-workflows/runs/bulk/purge",
 };
 
 /** Actions addressed to ONE run. Kept apart because their path carries the run id. */
@@ -348,6 +355,8 @@ const RUN_ACTIONS: Record<string, (runId: string) => string> = {
   // stops the WORK, not just the bookkeeping: it also cancels the code task a build step
   // started, which is the distinction that once cost a production database.
   stop: (id) => `/v1/workflow-runs/${encodeURIComponent(id)}/cancel`,
+  // A run's tags: `set` {k: v}, `remove` [k] (BOSSAPP-1519).
+  set_tags: (id) => `/v1/delivery-workflows/runs/${encodeURIComponent(id)}/tags`,
 };
 
 export async function POST(req: Request) {
@@ -398,7 +407,10 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
-  const { action: _drop, ...payload } = body;
+  const { action: _drop, bulk_action: bulkAction, ...rest } = body;
+  // The bulk preview's own `action` (cancel, rerun, purge) travels as `bulk_action`, since
+  // `action` is this route's selector.
+  const payload = action === "bulk_preview" ? { ...rest, action: bulkAction } : rest;
   try {
     const r = await apiWrite(`${API_URL}${path}`, {
       method: "POST",

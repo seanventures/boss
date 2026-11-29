@@ -588,7 +588,7 @@ ID_PARAM_KINDS: dict[str, tuple[str, ...]] = {
     "receipt_id": ("receipt",), "release_id": ("release_plan",),
     "role_id": ("role",), "owner_role_id": ("role",),
     "run_id": _RUNS, "parent_run_id": _RUNS,
-    "workflow_run_id": ("workflow_run",),
+    "workflow_run_id": ("workflow_run",), "run_ids": ("workflow_run",),
     "runbook_id": ("sre_runbook",),
     "schedule_id": ("workflow_schedule", "oncall_schedule"),
     "skill_id": ("skill_definition",), "skill_ids": ("skill_definition",),
