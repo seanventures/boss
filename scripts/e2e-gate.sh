@@ -52,8 +52,10 @@ TIER="${1:-}"; shift || true
 case "$TIER" in
   plumbing|engines|journeys) ;;
   agent) exec python3 "$ROOT/scripts/e2e_gate_agent.py" "$@" ;;
+  large-repo) exec python3 "$ROOT/scripts/e2e_gate_large_repo.py" "$@" ;;
   *) echo "usage: scripts/e2e-gate.sh plumbing|engines|journeys [--boss-root DIR] [--image IMAGE] [--keep] [--inner-sandbox MODE]" >&2
-     echo "       scripts/e2e-gate.sh agent [--brief <name>] [--with-connector] [--budget-min N] [--keep]" >&2; exit 2 ;;
+     echo "       scripts/e2e-gate.sh agent [--brief <name>] [--with-connector] [--budget-min N] [--keep]" >&2
+     echo "       scripts/e2e-gate.sh large-repo [--project ID] [--binding-branch BRANCH] [--budget-min 20] [--self-check]" >&2; exit 2 ;;
 esac
 
 BOSS_ROOT="$ROOT"

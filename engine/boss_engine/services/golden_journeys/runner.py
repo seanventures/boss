@@ -294,6 +294,39 @@ def scripted_judge(run: Run) -> str:
     return "\n".join(lines)
 
 
+def acceptance_verdict_is_green(
+    record: Optional[Mapping[str, Any]],
+    *,
+    expected_items: Optional[int] = None,
+) -> tuple[bool, str]:
+    """Enforce BOSSAPP-1284 verdict gating: a journey is GREEN only when BOSS's Acceptance
+    Agent verdict explicitly accepts the outcome (`verdict == "met"`) AND every expected
+    acceptance item is individually `met`.
+
+    Failed, rejected, not_met, unjudged, partial, or missing verdicts are NEVER green.
+    """
+    if not isinstance(record, Mapping):
+        return False, "missing Acceptance Agent verdict"
+    verdict = str(record.get("verdict") or "").strip().lower()
+    if verdict != "met":
+        why = str(record.get("why") or "").strip()
+        return False, why or f"Acceptance Agent verdict is {verdict or 'missing'}, not met"
+    items = record.get("items")
+    if not isinstance(items, list) or not items:
+        return False, "Acceptance Agent verdict carries no judged items"
+    if expected_items is not None and len(items) != expected_items:
+        return False, f"Acceptance Agent judged {len(items)} of {expected_items} items"
+    non_met = [i for i in items if not isinstance(i, Mapping) or i.get("status") != _verdict.MET]
+    if non_met:
+        summary = "; ".join(
+            f"AC-{i.get('n', '?')} {i.get('status', 'unknown')}"
+            for i in non_met[:4]
+            if isinstance(i, Mapping)
+        )
+        return False, f"Acceptance Agent did not accept every item: {summary or 'unmet item'}"
+    return True, ""
+
+
 # ── One journey ──────────────────────────────────────────────────────────────────────────────
 
 def run_journey(journey: d.Journey, client: Client, *, variables: Optional[Mapping[str, Any]] = None,
@@ -351,10 +384,11 @@ def run_journey(journey: d.Journey, client: Client, *, variables: Optional[Mappi
     with tempfile.TemporaryDirectory(prefix="boss-journey-") as tree:
         record = _verdict.judge([i.as_contract() for i in journey.acceptance], reply, {},
                                 root=tree, exec_log=run.record)
-    green = record.get("verdict") == "met"
-    why = "" if green else (run.stopped or record.get("why") or "; ".join(
+    green, gate_why = acceptance_verdict_is_green(record, expected_items=len(journey.acceptance))
+    item_why = "; ".join(
         f"AC-{i['n']} {i['status']}: {i.get('evidence') or ''}"[:200]
-        for i in record.get("items") or [] if i.get("status") != _verdict.MET))
+        for i in record.get("items") or [] if i.get("status") != _verdict.MET)
+    why = "" if green else (run.stopped or record.get("why") or item_why or gate_why)
     return {**base, "status": GREEN if green else RED, "why": why[:1000],
             "verdict": record.get("verdict"), "seconds": round(time.monotonic() - started, 1),
             "items": [{"n": i["n"], "text": i["text"], "status": i["status"],

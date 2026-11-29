@@ -256,6 +256,99 @@ def load_all(directory: Optional[Path] = None) -> list[Journey]:
     return sorted(found, key=_order)
 
 
+#: The 9 core preview golden journeys (BOSSAPP-1284, docs/preview/PREVIEW_PLAN.md).
+CORE_JOURNEY_IDS: tuple[str, ...] = tuple(f"J{n}" for n in range(1, 10))
+
+#: Canonical registry metadata for J1–J9 (stack, workflow contract, capabilities).
+CORE_JOURNEY_CONTRACTS: dict[str, dict[str, Any]] = {
+    "J1": {
+        "stack": "node-react",
+        "repo_host": "github-cloud",
+        "flow": "jira_ticket -> plan -> build -> acceptance -> pr",
+        "capabilities": ["ticket_intake", "code_task", "code_review", "acceptance_agent", "github_pr"],
+    },
+    "J2": {
+        "stack": "go",
+        "repo_host": "ghes-or-local",
+        "flow": "ticket -> plan -> build -> acceptance -> pr (Northgate/GHES Go)",
+        "capabilities": ["ghes_routing", "go_toolchain", "code_task", "acceptance_agent", "github_pr"],
+    },
+    "J3": {
+        "stack": "java-spring-maven",
+        "repo_host": "github-cloud",
+        "flow": "task -> plan -> mvn_test -> acceptance -> pr",
+        "capabilities": ["java_maven_toolchain", "code_task", "acceptance_agent", "github_pr"],
+    },
+    "J4": {
+        "stack": "multi-repo",
+        "repo_host": "github-cloud",
+        "flow": "coordinated_change_set -> dependency_order_build -> cross_check -> ordered_merge",
+        "capabilities": ["multi_repo_changeset", "cross_repo_check", "ordered_merge", "acceptance_agent"],
+    },
+    "J5": {
+        "stack": "node-esm",
+        "repo_host": "github-cloud",
+        "flow": "failing_test -> autonomous_retry -> repair -> acceptance -> pr",
+        "capabilities": ["failure_recovery", "repair_round", "code_task", "acceptance_agent"],
+    },
+    "J6": {
+        "stack": "delivery",
+        "repo_host": "github-cloud",
+        "flow": "approval_gate -> deploy_staging -> promote_gate",
+        "capabilities": ["approval_gate", "staging_deploy", "promotion_guard", "acceptance_agent"],
+    },
+    "J7": {
+        "stack": "identity-okta",
+        "repo_host": "control-plane",
+        "flow": "okta_sso_scim -> group_to_role_mapping -> deprovision",
+        "capabilities": ["okta_oidc", "scim_provisioning", "group_role_mapping", "cleanup"],
+    },
+    "J8": {
+        "stack": "api-gateway-onboarding",
+        "repo_host": "github-cloud",
+        "flow": "tenant_config_pr -> gwlint_reject_and_fix_pr -> staging -> contract_tests -> approval -> production",
+        "capabilities": ["api_onboarding", "gwlint_fix", "staging_contract_tests", "approval_gate", "acceptance_agent"],
+    },
+    "J9": {
+        "stack": "ai-sre",
+        "repo_host": "runtime-target",
+        "flow": "post_deploy_error -> alert -> triage -> runbook_remediation",
+        "capabilities": ["alerting", "ai_sre_triage", "runbook_remediation", "acceptance_agent"],
+    },
+}
+
+
+def core_journeys(directory: Optional[Path] = None) -> list[Journey]:
+    """Return the 9 core golden journeys (J1–J9) in order; raises DefinitionError if any is missing."""
+    by_id = {j.id: j for j in load_all(directory)}
+    missing = [jid for jid in CORE_JOURNEY_IDS if jid not in by_id]
+    if missing:
+        raise DefinitionError(f"missing core golden journeys: {', '.join(missing)}")
+    return [by_id[jid] for jid in CORE_JOURNEY_IDS]
+
+
+def journey_registry(directory: Optional[Path] = None) -> list[dict[str, Any]]:
+    """Structured contract catalog for all registered journeys (J1–J9 core + extensions)."""
+    entries: list[dict[str, Any]] = []
+    for j in load_all(directory):
+        meta = CORE_JOURNEY_CONTRACTS.get(j.id, {})
+        entries.append({
+            **j.summary_row(),
+            "summary": j.summary,
+            "core": j.id in CORE_JOURNEY_CONTRACTS,
+            "stack": meta.get("stack", "custom"),
+            "repo_host": meta.get("repo_host", "control-plane"),
+            "flow": meta.get("flow", ""),
+            "capabilities": list(meta.get("capabilities") or []),
+            "runnable_real": j.runnable_in("real"),
+            "runnable_scripted": j.runnable_in("scripted"),
+            "steps_count": len(j.steps),
+            "acceptance_count": len(j.acceptance),
+            "has_cleanup": bool(j.cleanup),
+        })
+    return entries
+
+
 # ── Templates and paths ──────────────────────────────────────────────────────────────────────
 
 _VAR = re.compile(r"\{\{\s*([\w.\-]+)\s*\}\}")
