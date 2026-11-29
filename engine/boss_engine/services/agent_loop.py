@@ -2786,6 +2786,14 @@ def _drive_run_on_kernel(connection: Connection, settings: Settings, run_id: str
     if gate is None and held is not raw and engine is not raw:
         # A governed adapter with no gate face (a test double): it governs its own calls.
         engine = _kernel_engine_for(held)
+    # EVERY ROUND-TRIP HOLDS A SLOT ON ITS PROVIDER'S SHARED LANE (BOSSAPP-1512): sixteen
+    # parallel agent steps on the worker share one install-wide cap with the API's calls, and a
+    # 429 anywhere backs them all off (model_call_slots).
+    from .model_call_slots import shared_engine
+
+    choice = getattr(raw, "_boss_choice", None)
+    engine = shared_engine(engine, settings, engine=getattr(connection, "engine", None),
+                           name=str(getattr(choice, "engine", "") or "") or None)
     sink = None
     try:
         from ..kernel import ledger as kernel_ledger

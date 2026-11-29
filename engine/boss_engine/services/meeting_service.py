@@ -435,9 +435,12 @@ class Seat:
     or no ledger is kept)."""
 
     def __init__(self, adapter: Any, *, gate: Any = None, sink: Any = None,
-                 project_id: str = "", ref: str = ""):
+                 project_id: str = "", ref: str = "", settings: Any = None, db: Any = None):
         self.adapter, self.gate, self.sink = adapter, gate, sink
         self.project_id, self.ref = project_id, ref
+        #: Where the seat's turns count on the shared model lanes (model_call_slots); None: not
+        #: counted (a test double, or no database).
+        self.settings, self.db = settings, db
 
 
 def _seat(c, settings, project_id: str, run_id: str, adapter: Any) -> Seat:
@@ -468,7 +471,9 @@ def _seat(c, settings, project_id: str, run_id: str, adapter: Any) -> Seat:
                     adapter._record = False  # one llm_calls row per call: the sink's
         except Exception:  # noqa: BLE001
             sink = None
-    return Seat(adapter, gate=gate, sink=sink, project_id=project_id, ref=run_id)
+    db = getattr(c, "engine", None) if isinstance(c, Connection) else None
+    return Seat(adapter, gate=gate, sink=sink, project_id=project_id, ref=run_id,
+                settings=settings, db=db)
 
 
 def _ask(adapter, system_prompt: str, user_prompt: str) -> tuple[str, int, Optional[str]]:
@@ -489,8 +494,16 @@ def _ask(adapter, system_prompt: str, user_prompt: str) -> tuple[str, int, Optio
     from ..kernel.durable import store_for
 
     engine = kernel.TextEngine(seat.adapter, name=type(seat.adapter).__name__)
+    # A seat's turn holds a slot on its provider's shared lane (BOSSAPP-1512), like every agent
+    # turn: a panel of six on the API and sixteen agents on the worker share one cap.
+    from .model_call_slots import shared_engine
+
+    choice = getattr(seat.adapter, "_boss_choice", None)
+    counted = (shared_engine(engine, seat.settings, engine=seat.db,
+                             name=str(getattr(choice, "engine", "") or "") or None)
+               if seat.db is not None and seat.settings is not None else engine)
     result = kernel.run(kernel.RunSpec(
-        engine=engine, tools=kernel.FunctionToolSet([]), policies=presets.meeting_seat(),
+        engine=counted, tools=kernel.FunctionToolSet([]), policies=presets.meeting_seat(),
         project_id=seat.project_id or "", system=system_prompt or None,
         messages=[{"role": "user", "content": user_prompt}], actor="agent:meeting_seat",
         stage="meeting", gate=seat.gate, sink=seat.sink,

@@ -4051,6 +4051,26 @@ CREATE INDEX IF NOT EXISTS idx_owned_resources_owner ON owned_resources (owner_i
 -- What a kind of work costs the machine (stability spec §4b.2): the memory it must find free to
 -- start (request) and the most it may take (limit), seeded from measured footprints and moved by
 -- the observed peaks of real runs (EWMA of memory.peak). Admission at lease reads this.
+-- MODEL CALLS COUNTED ACROSS PROCESSES (BOSSAPP-1512, services/model_call_slots.py): one row per
+-- model call in flight, per provider lane, install-wide (the API's and every worker's), renewed
+-- while held and expiring within a minute of a dead holder; and the lane's shared learned cap
+-- and backoff (a 429 in any process halves it for all; sustained success adds one back).
+CREATE TABLE IF NOT EXISTS model_call_slots (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  holder TEXT NOT NULL,
+  acquired_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_model_call_slots_lane ON model_call_slots (provider, expires_at);
+CREATE TABLE IF NOT EXISTS model_call_lanes (
+  provider TEXT PRIMARY KEY,
+  cap INTEGER NOT NULL,
+  backoff_until TIMESTAMPTZ,
+  successes INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS workload_profiles (
   kind TEXT PRIMARY KEY,
   request_mb INTEGER NOT NULL,

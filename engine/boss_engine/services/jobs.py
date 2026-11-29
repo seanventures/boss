@@ -822,6 +822,23 @@ class JobLeaseService:
                         continue
                     if verdict is not None:
                         self._note_disk_recovered(connection, candidate, verdict)
+                elif admission.light_profile_for_job(candidate["kind"]) is not None:
+                    # AN AGENT THAT ONLY THINKS IS ADMITTED TOO (BOSSAPP-1512): a workflow's
+                    # parallel agent steps run as many at once as the machine has memory for,
+                    # and the rest wait queued, saying why — never past memory admission.
+                    try:
+                        if admission_cap is None:
+                            admission_cap = admission.sample()
+                        with connection.begin_nested():
+                            verdict = admission.admit_light_job(connection, candidate["kind"],
+                                                                cap=admission_cap)
+                    except Exception:  # noqa: BLE001 — an unreadable host never blocks work
+                        verdict = None
+                    if verdict is not None and not verdict.admitted:
+                        self._defer_for_host_capacity(
+                            connection, candidate, verdict,
+                            seconds=admission.LIGHT_DEFER_SECONDS, what="agents")
+                        continue
             allocated, allocation_reason = (
                 self.work_orchestration.reserve_job_slot(
                     connection,
@@ -2626,10 +2643,12 @@ class JobLeaseService:
                        {"kind": candidate["kind"], "waiting_for": waiting})
         return True
 
-    def _defer_for_host_capacity(self, connection: Connection, candidate, verdict) -> None:
+    def _defer_for_host_capacity(self, connection: Connection, candidate, verdict, *,
+                                 seconds: int = 20, what: str = "builds") -> None:
         """Leave the job queued with WHY in the operator's words; the event once per wait,
-        not once per poll (a poll every few seconds would otherwise flood the log)."""
-        run_after = now_utc() + timedelta(seconds=20)
+        not once per poll (a poll every few seconds would otherwise flood the log). `what`:
+        "builds" (a heavy job) or "agents" (a light agent, asked again sooner)."""
+        run_after = now_utc() + timedelta(seconds=seconds)
         previous = candidate.get("last_error") or {}
         if isinstance(previous, str):
             try:
@@ -2668,7 +2687,7 @@ class JobLeaseService:
                                        else now_utc().isoformat()),
                     "message": message, "shortfall": verdict.shortfall,
                     "slots": verdict.slots, "in_flight": verdict.in_flight,
-                    "disk_low": disk_low,
+                    "disk_low": disk_low, "admission": what,
                 }),
             },
         )
