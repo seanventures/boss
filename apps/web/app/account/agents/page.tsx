@@ -19,7 +19,8 @@ export default async function AgentsForMePage({ searchParams }: Props) {
   const consentId = /^pcn_[a-z0-9]{1,64}$/.test(query.consent ?? "") ? query.consent! : null;
   const [mine, agents, connections, policy, asked, approvals, myProjects] = await Promise.all([
     serverGet<{ delegations: Delegation[] }>("/v1/identity/me/delegations"),
-    serverGet<{ agents: Passport[] }>("/v1/identity/agents"),
+    // The active agents to grant to: one identity per role (BOSSAPP-1538), so one page holds them.
+    serverGet<{ agents: Passport[] }>("/v1/identity/agents?status=active&limit=200"),
     serverGet<{ connections: Connection[] }>("/v1/identity/me/connections"),
     serverGet<SecurityPolicy>("/v1/identity/policy"),
     consentId ? serverGet<Record<string, unknown>>(`/v1/identity/me/consent-requests/${encodeURIComponent(consentId)}`) : Promise.resolve(null),

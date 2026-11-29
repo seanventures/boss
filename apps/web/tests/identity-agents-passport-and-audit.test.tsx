@@ -18,7 +18,7 @@ import { NowProvider } from "../components/identity/kit";
 import { ErrorState } from "../components/identity/states";
 import { DelegationView, egressWords } from "../app/identity/agents/delegations/[id]/delegation";
 import { detailFromGrant } from "../app/identity/agents/delegations/[id]/detail";
-import { AgentsScreen } from "../app/identity/agents/agents-screen";
+import { AgentsScreen, pageOf } from "../app/identity/agents/agents-screen";
 import { PassportScreen } from "../app/identity/agents/[id]/passport";
 import { AuditScreen } from "../app/identity/audit/audit-screen";
 import { EMPTY_FILTERS } from "../app/identity/audit/audit-query";
@@ -140,11 +140,11 @@ describe("Passports", () => {
     const owner = as("param@example.com");
     const agents = owner.get<{ agents: Passport[] }>("/v1/identity/agents").agents;
     const delegations = owner.get<{ delegations: Delegation[] }>("/v1/identity/delegations").delegations;
-    await mount(owner, <AgentsScreen agents={agents} delegations={delegations} />);
+    await mount(owner, <AgentsScreen page={pageOf(agents)} delegations={delegations} />);
     noLeaks();
     act(() => root?.unmount());
     host?.remove();
-    const el = await mount(owner, <AgentsScreen agents={[]} delegations={[]} />);
+    const el = await mount(owner, <AgentsScreen page={pageOf([])} delegations={[]} />);
     expect(el.querySelector("[data-testid='agents-empty']")).not.toBeNull();
     expect(el.querySelector("[data-testid='delegations-empty'] a")?.getAttribute("href")).toBe("/account/agents?new=1");
     noLeaks();
@@ -152,7 +152,7 @@ describe("Passports", () => {
 
   it("a failed delegations read is said, never drawn as none", async () => {
     const owner = as("param@example.com");
-    const el = await mount(owner, <AgentsScreen agents={[]} delegations={null} delegationsFailure={{ status: 503, code: "identity_unavailable" }} />);
+    const el = await mount(owner, <AgentsScreen page={pageOf([])} delegations={null} delegationsFailure={{ status: 503, code: "identity_unavailable" }} />);
     expect(el.querySelector("[data-testid='error-state']")?.textContent).toContain("Identity is unreachable");
     expect(el.querySelector("[data-testid='delegations-empty']")).toBeNull();
     noLeaks();

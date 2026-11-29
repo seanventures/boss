@@ -9426,6 +9426,66 @@ ALTER TABLE identity_run_credentials ADD COLUMN IF NOT EXISTS task JSONB;
 ALTER TABLE identity_run_credentials ADD COLUMN IF NOT EXISTS scope TEXT[];
 ALTER TABLE identity_run_credentials ADD COLUMN IF NOT EXISTS claims JSONB;
 
+-- BOSSAPP-1538: an agent's last run, kept as credentials are issued (tokens._store_credential, for
+-- the subject and every agent in the chain), so Identity › Agents never scans the credential
+-- ledger per agent. Backfilled once from the ledger: the guard is "this table is still empty".
+CREATE TABLE IF NOT EXISTS identity_agent_last_run (
+  agent_id    TEXT PRIMARY KEY,
+  last_run_at TIMESTAMPTZ NOT NULL
+);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM identity_agent_last_run) THEN
+    INSERT INTO identity_agent_last_run (agent_id, last_run_at)
+    SELECT a, max(issued_at) FROM (
+      SELECT subject_principal_id AS a, issued_at FROM identity_run_credentials
+      UNION ALL
+      SELECT split_part(h, '#', 1), r.issued_at FROM identity_run_credentials r,
+        jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.chain) = 'array' THEN r.chain ELSE '[]'::jsonb END) h
+    ) x WHERE a LIKE 'agt\_%' GROUP BY a
+    ON CONFLICT (agent_id) DO NOTHING;
+  END IF;
+END $$;
+
+-- ONE AGENT IDENTITY PER ROLE PER ORG (BOSSAPP-1538, docs/design/AGENT_IDENTITY_PER_ROLE.md).
+-- Every project copies the default role agents; each copy is a `roles` row (a seat, with its own
+-- roles.agent_id) but NOT its own identity. A seat listed here acts as `canonical_agent_id`
+-- (runs.agent_for_role resolves through it); a seat not listed is its own identity. The merged
+-- principal stays (revoked, 'merged into ...') so its audit and lineage keep reading by name.
+-- `differences`: what the merge narrowed on the canonical Passport (never widened), for the console.
+CREATE TABLE IF NOT EXISTS identity_agent_aliases (
+  agent_id           TEXT PRIMARY KEY,
+  canonical_agent_id TEXT NOT NULL REFERENCES identity_principals(id),
+  org_id             TEXT NOT NULL,
+  role_key           TEXT NOT NULL,
+  merged_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  reason             TEXT NOT NULL,
+  differences        JSONB NOT NULL DEFAULT '{}'::jsonb,
+  CHECK (agent_id <> canonical_agent_id)
+);
+CREATE INDEX IF NOT EXISTS identity_agent_aliases_canonical ON identity_agent_aliases (canonical_agent_id);
+-- What the seat's own Passport was when it merged (ceiling, rules, the grants rewritten to the
+-- identity), so an Owner's unmerge puts it back exactly (agent_merge.unmerge).
+ALTER TABLE identity_agent_aliases ADD COLUMN IF NOT EXISTS snapshot JSONB NOT NULL DEFAULT '{}'::jsonb;
+-- The merge is PROPOSED, never automatic: boot and the maintenance tick store the plan per role
+-- (ready | deferred | excluded, with the canonical, the copies, the resulting ceiling and every
+-- difference); an Owner confirms it on Identity › Agents (agent_merge.apply, audited).
+CREATE TABLE IF NOT EXISTS identity_agent_merge_plan (
+  org_id       TEXT NOT NULL,
+  role_key     TEXT NOT NULL,
+  status       TEXT NOT NULL CHECK (status IN ('ready','deferred','excluded')),
+  reason       TEXT,
+  plan         JSONB NOT NULL DEFAULT '{}'::jsonb,
+  computed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, role_key)
+);
+-- Seats an Owner split back out (unmerge): never proposed for a merge again.
+CREATE TABLE IF NOT EXISTS identity_agent_unmerged (
+  agent_id     TEXT PRIMARY KEY,
+  org_id       TEXT NOT NULL,
+  unmerged_by  TEXT NOT NULL,
+  unmerged_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- SAML (amendment S1-5): the IdP's SSO endpoint (until now carried in client_id) and the
 -- AuthnContextClassRef set that counts as MFA under "trust IdP MFA" (NULL: BOSS's default list).
 ALTER TABLE identity_providers ADD COLUMN IF NOT EXISTS saml_sso_url TEXT;

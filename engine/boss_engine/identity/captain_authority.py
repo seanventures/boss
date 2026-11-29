@@ -445,7 +445,7 @@ def evaluate(db: Any, *, run_id: str, project_id: Optional[str] = None, ensure: 
 
     repos = _consent_repos(spec.get("owner"), spec.get("repo"), spec.get("repo_host"))
     if not grants.covers(grant, agent_ids=[v.agent_id], permissions=PERMISSIONS, project_id=project_id,
-                         repos=repos, run_id=None):
+                         repos=repos, run_id=None, db=db):
         v.reason = "repo_not_bound_to_project"
         return v
     v.covered = True

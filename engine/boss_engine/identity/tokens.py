@@ -224,6 +224,22 @@ def _store_credential(db: Any, claims: RunTokenClaims) -> None:
          "sh": lineage.scope_hash(claims.scope), "jkt": claims.cnf_jkt, "iat": _dt(claims.iat),
          "exp": _dt(claims.exp), "task": json.dumps(_claims_dict(claims)["boss_task"], default=str),
          "scope": sorted(claims.scope), "claims": json.dumps(redacted_claims(claims), default=str)})
+    _record_last_run(db, [claims.sub, *claims.chain.to_boss_chain()], _dt(claims.iat))
+
+
+def _record_last_run(db: Any, ids: Any, at: Any) -> None:
+    """The agents this credential names (the subject and every chain hop, `agt_x#run_y`) ran at
+    `at`: one upsert, never earlier than what is kept (BOSSAPP-1538: the list reads this instead
+    of scanning the ledger). People and system subjects are not agents and are not kept."""
+    from sqlalchemy import text
+
+    agents = sorted({str(i).split("#", 1)[0] for i in ids if str(i).startswith("agt_")})
+    if not agents:
+        return
+    db.execute(text(
+        "INSERT INTO identity_agent_last_run (agent_id, last_run_at) SELECT a, :at FROM unnest(CAST(:a AS TEXT[])) a "
+        "ON CONFLICT (agent_id) DO UPDATE SET last_run_at = GREATEST(identity_agent_last_run.last_run_at, "
+        "EXCLUDED.last_run_at)"), {"a": agents, "at": at})
 
 
 #: Claims the ledger never keeps verbatim: the DPoP key binding is shown as "[redacted]".

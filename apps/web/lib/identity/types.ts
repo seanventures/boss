@@ -223,7 +223,8 @@ export interface Passport {
   name: string;
   role_key: string;
   title: string;
-  sponsor: (Ref & { hue: number }) | null;
+  /** `owner`: the sponsor is an Owner of the org (the default sponsor when a Passport is made). */
+  sponsor: (Ref & { hue: number; owner?: boolean }) | null;
   ceiling_preset: string | null;
   ceiling: Permission[];
   external_ceiling: Record<string, Record<string, string>>;
@@ -236,7 +237,60 @@ export interface Passport {
   active_grants: number;
   last_run_at: string | null;
   lineage: { at: string; event: string; detail: string }[];
+  /** One identity per role per org (BOSSAPP-1538): the projects its seats are in (first three). */
+  projects?: { count: number; first: Ref[] };
+  /** The one project, when it works in exactly one. */
+  project?: Ref | null;
+  /** Its own page only: each project's seat, and whether that project customised it. */
+  works_in?: { project: Ref; seat: string; name: string; version: number | null; customised: boolean }[];
+  /** Its own page only: the per-project copies merged into it, and what the merge narrowed. */
+  merged?: { agent_id: string; name: string | null; merged_at: string; project: Ref | null; reason: string; differences: Record<string, unknown> }[];
 }
+
+/** GET /v1/identity/agents: one page of identities (BOSSAPP-1538). */
+export interface AgentsPage {
+  agents: Passport[];
+  total: number;
+  limit: number;
+  next_cursor: string | null;
+  counts: { all: number; active: number; suspended: number; revoked: number; never_used: number; unsponsored: number };
+  by_role: { role_key: string; name: string; agents: number; projects: number; active: number }[];
+  projects: Ref[];
+  /** `group=role`: one entry per role (its identities counted, one of them to draw). */
+  roles?: AgentRole[];
+  roles_total?: number;
+}
+
+export interface AgentRole {
+  role_key: string;
+  name: string;
+  agents: number;
+  active: number;
+  suspended: number;
+  projects: number;
+  agent: Passport | null;
+}
+
+/** GET /v1/identity/agent-merge: the merge boot proposed, per role, for an Owner to confirm. */
+export interface AgentMergePlan {
+  off: boolean;
+  ready_roles: number;
+  ready_copies: number;
+  /** The viewer is an Owner in a person's session: anyone else sees Merge disabled. */
+  can_merge: boolean;
+  roles: { role_key: string; name: string | null; status: "ready" | "deferred" | "excluded"; reason: string | null;
+    canonical: string | null; copies: number; kept: number; preset: string | null; removed: string[];
+    /** Everything the merge narrows: abilities, and spawn / autonomy / depth / children / external rules. */
+    narrowing: MergeNarrowing[];
+    /** What the Owner confirms for this role (POST /v1/identity/agent-merge {roles: {role: digest}}). */
+    digest: string; computed_at: string }[];
+}
+
+export type MergeNarrowing =
+  | { kind: "abilities"; removed: string[] }
+  | { kind: "rule"; rule: "can_spawn" | "autonomous" | "max_depth"; label: string; from: boolean | number; to: boolean | number }
+  | { kind: "children"; removed: string[] }
+  | { kind: "external"; after: Record<string, unknown> };
 
 export type GrantKind = "standing" | "task" | "schedule";
 export type GrantStatus = "active" | "paused" | "revoked" | "expired";

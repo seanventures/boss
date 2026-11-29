@@ -19,7 +19,7 @@ import type { MePermissionsResponse, MeResponse } from "../contract";
 import { CATALOGUE_FINGERPRINT, PERMISSIONS } from "../permissions.gen";
 import type {
   AccessRole, ApiKey, AuditEvent, AuthOptions, Binding, CascadePreview, ChainHop, Delegation, DelegationDetail,
-  EffectiveAccess, EffectiveEntry, IssuedSecret, Person, Posture, RolePreview, ScopeLabel, ServiceAccount,
+  EffectiveAccess, EffectiveEntry, IssuedSecret, Passport, Person, Posture, RolePreview, ScopeLabel, ServiceAccount,
 } from "../types";
 import * as F from "./fixtures";
 import { registerPeopleRoutes } from "./routes-people";
@@ -715,7 +715,54 @@ on("GET", "/v1/identity/api-keys", "api_key:read", ({ s }) => ok({ keys: [...Obj
 
 // ---- agents and delegations ------------------------------------------------------------------
 
-on("GET", "/v1/identity/agents", "agent_passport:read", ({ s }) => ok({ agents: s.passports }));
+// The API's page (identity_agents.list_page, BOSSAPP-1538): filters, a name-ordered cursor, the
+// org's counts and the by-role summary.
+on("GET", "/v1/identity/agents", "agent_passport:read", ({ s, req }) => {
+  const q = (req.query.get("q") ?? "").trim().toLowerCase();
+  const role = req.query.get("role");
+  const project = req.query.get("project");
+  const status = req.query.get("status");
+  const limit = Math.max(1, Math.min(Number(req.query.get("limit") ?? 50) || 50, 200));
+  const cursor = req.query.get("cursor");
+  if (status && !["active", "suspended", "revoked", "never_used", "unsponsored"].includes(status)) return err(422, "bad_status");
+  const matches = (a: Passport, withRole = true) =>
+    (!q || a.name.toLowerCase().includes(q) || a.role_key.toLowerCase().includes(q))
+    && (!withRole || !role || a.role_key === role)
+    && (!project || (a.projects?.first ?? []).some((p) => p.id === project) || a.project?.id === project)
+    && (!status || (status === "never_used" ? !a.last_run_at && a.status !== "revoked"
+      : status === "unsponsored" ? !a.sponsor : a.status === status));
+  const key = (a: Passport) => `${a.name}\u0000${a.id}`;
+  const all = [...s.passports].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+  const hits = all.filter((a) => matches(a));
+  const start = cursor ? hits.findIndex((a) => key(a) > cursor) : 0;
+  const page = start < 0 ? [] : hits.slice(start, start + limit);
+  const more = start >= 0 && start + limit < hits.length;
+  const roles = new Map<string, { role_key: string; name: string; agents: number; projects: number; active: number }>();
+  for (const a of all.filter((x) => matches(x, false))) {
+    const r = roles.get(a.role_key) ?? { role_key: a.role_key, name: a.name, agents: 0, projects: 0, active: 0 };
+    r.agents += 1; r.projects += a.projects?.count ?? 0; r.active += a.status === "active" ? 1 : 0;
+    roles.set(a.role_key, r);
+  }
+  const live = s.passports.filter((a) => a.status !== "revoked");
+  const grouped = req.query.get("group") === "role"
+    ? { roles: [...roles.values()].sort((a, b) => a.name.localeCompare(b.name)).map((r) => ({ ...r, suspended: 0, agent: hits.find((a) => a.role_key === r.role_key) ?? null })),
+        roles_total: roles.size }
+    : {};
+  return ok({
+    ...grouped,
+    agents: page, total: hits.length, limit, next_cursor: more ? key(page[page.length - 1]) : null,
+    counts: { all: live.length, active: s.passports.filter((a) => a.status === "active").length,
+      suspended: s.passports.filter((a) => a.status === "suspended").length,
+      revoked: s.passports.filter((a) => a.status === "revoked").length,
+      never_used: live.filter((a) => !a.last_run_at).length, unsponsored: s.passports.filter((a) => !a.sponsor).length },
+    by_role: [...roles.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    projects: [],
+  });
+});
+// One agent per role (BOSSAPP-1538): the stub's fixtures hold no per-project copies to merge.
+on("GET", "/v1/identity/agent-merge", "agent_passport:read", () => ok({ off: false, ready_roles: 0, ready_copies: 0, can_merge: true, roles: [] }));
+on("POST", "/v1/identity/agent-merge", "agent_passport:manage", () => err(422, "nothing_confirmed"));
+on("POST", "/v1/identity/agents/([^/]+)/unmerge", "agent_passport:manage", () => err(404, "not_merged"));
 on("GET", "/v1/identity/agents/([^/]+)/passport", "agent_passport:read", ({ s, m }) => {
   const a = s.passports.find((x) => x.id === m[1]);
   return a ? ok(a) : notFound();

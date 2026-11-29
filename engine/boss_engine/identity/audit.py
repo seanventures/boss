@@ -75,6 +75,8 @@ EVENT_TYPES: frozenset[str] = frozenset({
     "agent.passport.sponsor_changed", "agent.passport.suspended", "agent.passport.resumed",
     "agent.passport.revoked", "agent.passport.reissued", "agent.passport.rules_changed",
     "agent.passport.flagged",
+    # BOSSAPP-1538: one identity per role per org — a default copy merged into its role's identity
+    "agent.passport.merged", "agent.passport.merged_into", "agent.passport.unmerged",
     "delegation.created", "delegation.used_first", "delegation.narrowed", "delegation.revoked",
     "delegation.expired", "delegation.suspended", "delegation.extended",
     # fix_authority: the org default "agents fix failures with the starter's authority" widened
