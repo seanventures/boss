@@ -299,6 +299,16 @@ def reconcile(db: Any, org_id: str, *, now: Any = None) -> dict[str, Any]:
         lock_ids = sorted([canon["id"], *(m["id"] for m in merging)])
         db.execute(_text("SELECT id FROM identity_principals WHERE id = ANY(:i) ORDER BY id FOR UPDATE"),
                    {"i": lock_ids})
+        # Read again under the lock: a copy suspended, or handed a run credential (tokens take a
+        # share lock on the principals they stand on), since the first read stays as it is.
+        still = set(db.execute(_text("SELECT id FROM identity_principals WHERE id = ANY(:i) AND status = 'active'"),
+                               {"i": lock_ids}).scalars().all())
+        late = _live(db, org_id)
+        report["deferred"] += sorted(m["id"] for m in merging if m["id"] in late)
+        merging = [m for m in merging if m["id"] in still and m["id"] not in late]
+        if not merging or canon["id"] not in still:
+            continue
+        lock_ids = sorted([canon["id"], *(m["id"] for m in merging)])
         ceilings = _ceilings(db, lock_ids)
         all_m = [canon, *merging]
         final_ceiling = frozenset.intersection(*(ceilings[m["id"]] for m in all_m))

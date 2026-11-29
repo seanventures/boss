@@ -103,7 +103,7 @@ function AgentCard({ a }: { a: Passport }) {
         <small>{a.title}</small>
         <span className="idn-agent-meta">
           {a.sponsor
-            ? <span className="idn-row" title={a.sponsor.owner ? "Sponsor: the person accountable for this agent. This one is an Owner, the default sponsor when the Passport was made. Open the agent to change it." : "Sponsor: the person accountable for this agent"}>
+            ? <span className="idn-row" title={a.sponsor.owner ? "An Owner: the default sponsor when the Passport was made. Open to change." : "Sponsor: the person accountable for this agent"}>
                 <Face name={a.sponsor.name} tone={a.sponsor.hue} size={22} /> {a.sponsor.name}{a.sponsor.owner ? <span className="idn-chip">Owner</span> : null}
               </span>
             : <span className="idn-warn idn-row"><Warning size={13} aria-hidden /> No sponsor</span>}
@@ -111,7 +111,7 @@ function AgentCard({ a }: { a: Passport }) {
           {a.ceiling_preset && presetName(a.ceiling_preset).toLowerCase() !== a.title.toLowerCase()
             ? <span className="idn-chip" title="Access limit: the most anyone may delegate to it">{presetName(a.ceiling_preset)} limit</span> : null}
         </span>
-        {a.projects ? <small className="idn-row" title={projects ? `${projects}${(a.projects.count ?? 0) > 3 ? ", …" : ""}` : undefined} data-testid="works-in"><FolderSimple size={13} aria-hidden /> {worksIn(a)}</small> : null}
+        {a.projects ? <small className="idn-row" data-copy="data" title={projects ? `${projects}${(a.projects.count ?? 0) > 3 ? ", …" : ""}` : undefined} data-testid="works-in"><FolderSimple size={13} aria-hidden /> {worksIn(a)}</small> : null}
         <small>{a.active_grants} {a.active_grants === 1 ? "grant" : "grants"}, last run <Ago iso={a.last_run_at} /></small>
       </span>
       <Pill tone={statusTone(a.status)}>{a.status}</Pill>
@@ -137,11 +137,11 @@ function RoleGroup({ g, query }: { g: { role_key: string; name: string; total: n
       <AgentAvatar agent={g.role_key} size={44} state="idle" tip={g.name} />
       <span className="idn-agent-main">
         <b>{g.name}</b>
-        <small>{g.total} identities of this role: a customised copy keeps its own</small>
+        <small title="A customised copy keeps its own identity">{g.total} identities</small>
         {open ? (
           <div className="idn-agent-grid" data-testid={`role-group-${g.role_key}-agents`}>
             {shown.map((a) => <AgentCard key={a.id} a={a} />)}
-            {failed ? <span className="idn-warn">Could not load the rest of this role</span> : null}
+            {failed ? <span className="idn-warn">Could not load this role</span> : null}
           </div>
         ) : null}
       </span>
@@ -200,7 +200,7 @@ export function AgentsScreen({ page: initial, delegations, delegationsFailure = 
     <>
       <div className="idn-sec-h">
         <h1 className="idn-h1">Agents</h1>
-        <span className="idn-sub" title="Each agent carries a Passport: what it may be given, and who sponsors it. One agent per role works in every project that has the role.">
+        <span className="idn-sub" title="Each agent carries a Passport: what it may be given, and who sponsors it">
           {counts.all} agents, {counts.suspended} suspended{counts.never_used ? `, ${counts.never_used} never used` : ""}
         </span>
         <span className="idn-spacer" />

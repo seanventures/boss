@@ -76,13 +76,13 @@ function RevokeSheet({ agent, onClose, onDone }: { agent: Passport; onClose: () 
   );
 }
 
-/** What the merge into this identity narrowed, in words (agent_merge.reconcile's `differences`). */
+/** What a merged copy could do that this identity cannot (agent_merge.reconcile's
+ *  `ceiling_dropped`), in words: "2 more abilities (Read tickets, Read docs)". */
 export function mergeDifference(d: Record<string, unknown>): string | null {
   const dropped = Array.isArray(d.ceiling_dropped) ? d.ceiling_dropped as string[] : [];
-  const parts = [dropped.length ? `its limit had ${dropped.length} more ${dropped.length === 1 ? "ability" : "abilities"} (${dropped.slice(0, 3).join(", ")}${dropped.length > 3 ? ", …" : ""})` : null,
-    typeof d.display_name === "string" ? `it was named ${d.display_name}` : null,
-    typeof d.sponsor === "string" ? "it had another sponsor" : null].filter(Boolean);
-  return parts.length ? parts.join("; ") : null;
+  if (!dropped.length) return null;
+  const names = dropped.slice(0, 2).map((k) => permissionName(k as Permission)).join(", ");
+  return `${dropped.length} more ${dropped.length === 1 ? "ability" : "abilities"} (${names}${dropped.length > 2 ? ", …" : ""})`;
 }
 
 /** One identity per role (BOSSAPP-1538): the projects it works in, which customised it, and the
@@ -113,10 +113,10 @@ function WorksIn({ agent }: { agent: Passport }) {
         </button>
       ) : null}
       {merged.length ? (
-        <p className="idn-fine-l" data-copy="prose" data-testid="merged-copies">
-          One agent per role: {merged.length} per-project {merged.length === 1 ? "copy was" : "copies were"} merged into this one.
-          {narrowed.length ? ` Its limit is the narrowest of them: ${narrowed.length} had more (${mergeDifference(narrowed[0].differences)}). Widen it above if this agent needs it.` : ""}
-        </p>
+        <div data-testid="merged-copies">
+          <p className="idn-fine-l" data-copy="prose">One agent per role: {merged.length} per-project {merged.length === 1 ? "copy was" : "copies were"} merged into this one.</p>
+          {narrowed.length ? <p className="idn-fine-l" data-copy="prose">Its limit is the narrowest: {narrowed.length} had {mergeDifference(narrowed[0].differences)}. Widen it above if needed.</p> : null}
+        </div>
       ) : null}
     </section>
   );
@@ -311,7 +311,7 @@ export function PassportScreen({ initial, grants, people = [] }: { initial: Pass
               <dt>Sponsor</dt>
               <dd className="idn-row">
                 {agent.sponsor ? <><Face name={agent.sponsor.name} tone={agent.sponsor.hue} size={22} /> {agent.sponsor.name}</> : <span className="idn-warn"><Warning size={13} aria-hidden /> No sponsor</span>}
-                {agent.sponsor?.owner ? <span className="idn-chip" title="An Owner of this org: the default sponsor when the Passport was made. Change it to the person who answers for this agent.">Owner</span> : null}
+                {agent.sponsor?.owner ? <span className="idn-chip" title="An Owner: the default sponsor when the Passport was made">Owner</span> : null}
                 {!revoked ? (
                   <CanButton permission="agent_passport:manage" className={`idn-btn sm${agent.sponsor ? " ghost" : ""}`} onClick={() => setSponsoring(true)}
                     tip="The person accountable for this agent" data-testid="assign-sponsor">
