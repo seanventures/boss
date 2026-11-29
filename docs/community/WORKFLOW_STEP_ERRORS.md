@@ -29,6 +29,10 @@ between attempts and gives each attempt ten minutes. If it still fails, the run 
 }
 ```
 
+A custom step is told its attempt number and an idempotency key that stays the same across
+attempts, and it can ask to be retried no sooner than N seconds or not at all. See
+[Custom steps: attempts, idempotency and retry signals](WORKFLOW_CUSTOM_STEPS.md).
+
 ## What the run history shows
 
 Every retry, timeout and error path is recorded as an event on the run:

@@ -58,6 +58,16 @@ class SkillExecutorContext:
     #: (agents.SERVERLESS_MCP_GRANTS), or None — the rule. Set only by the code that IS that
     #: road: the legacy custom-step runner and the agent loop's own offered tools.
     mcp_reach: Optional[str] = None
+    #: THE WORKFLOW STEP ATTEMPT this invocation serves (step_attempt.StepAttempt), when a
+    #: custom step runs it: run, step, iteration, attempt and the idempotency key that stays the
+    #: same across retries. Handed on as MCP `_meta`, as BOSS_* environment variables to a
+    #: command or a program, and as headers on an HTTP call; None everywhere else.
+    step_attempt: Optional[Any] = None
+
+    def attempt_headers(self) -> dict[str, str]:
+        """X-BOSS-Step-Id / X-BOSS-Attempt / Idempotency-Key for an HTTP call a built-in skill
+        makes for a workflow step; empty outside a step. Ids and counters only."""
+        return self.step_attempt.headers() if self.step_attempt is not None else {}
 
     @property
     def github(self) -> Any:
@@ -236,6 +246,14 @@ def not_runnable_here(skill_id: str) -> str:
             "work BOSS does inside its own pipelines (a build runs its tests and sandbox "
             "validation itself). Use a build step, or author a sandboxed-command skill for a "
             "command a step must run.")
+
+
+def _attempt_env(context: "SkillExecutorContext") -> dict[str, Any]:
+    """`env=` for a command or a program a workflow step runs: the step's BOSS_* attempt ids
+    (step_attempt.StepAttempt.env). Nothing at all outside a step, so every other caller —
+    and every sandbox that predates the keyword — runs exactly as before."""
+    attempt = getattr(context, "step_attempt", None)
+    return {"env": attempt.env()} if attempt is not None else {}
 
 
 def _as_held(context: "SkillExecutorContext", skill: dict[str, Any]) -> dict[str, Any]:
@@ -874,7 +892,8 @@ def execute_sandboxed_command(
             # The file inputs' placeholders are their paths inside the fenced workdir.
             command = build_sandbox_command(str(config.get("command") or ""),
                                             {**inputs, **fenced.inputs}, workdir=str(fenced.workdir))
-            result = fenced.run(command, timeout=timeout, path_prefix=path_prefix)
+            result = fenced.run(command, timeout=timeout, path_prefix=path_prefix,
+                                **_attempt_env(context))
             # THE BYTES THAT RAN are the bytes hashed: checked again after the command, so a
             # tool swapped while it ran is a refusal, never a recorded success.
             moved = binaries_changed(context.settings, local)
@@ -914,7 +933,7 @@ def execute_sandboxed_command(
 
     sandbox = make_sandbox_provider(context.settings).acquire(task_id=task_id)
     try:
-        result = sandbox.run(command, timeout=timeout)
+        result = sandbox.run(command, timeout=timeout, **_attempt_env(context))
         produced = {entry["name"]: entry.get("path") or entry["name"]
                     for entry in (config.get("outputs") or [])}
         return {
@@ -1010,9 +1029,15 @@ def execute_mcp_tool(
     # A job retried is the same effect and must not be repeated; two separate calls with the
     # same arguments are two effects, so without a job there is nothing to deduplicate against.
     occasion = context.created_by_job_id or make_id("call")
+    attempt = context.step_attempt
+    if attempt is not None:
+        # A WORKFLOW STEP'S ATTEMPT is the occasion: one receipt per attempt, and the tool is
+        # told the step's idempotency key (stable across attempts) to deduplicate on itself.
+        occasion = f"{attempt.idempotency_key}:a{attempt.attempt}"
     called = call_tool_with_receipt(
         context.connection, context.settings, context.project_id, server, tool_name,
         arguments, dedupe_key=f"mcp:skill:{skill_key}:{occasion}:{digest}",
+        step_attempt=attempt,
         tenant_scope=context.tenant_scope(), created_by_job_id=context.created_by_job_id,
         # An unreviewed server's tool needs the approval this run was given (needs_person).
         approved_by=context.approved_by,
@@ -1132,7 +1157,7 @@ def _run_a_program(
         try:
             with ContainerCommandRunner(root, context.settings,
                                         task_id="agentcode") as runner:
-                outcome = runner.run(" ".join(argv), timeout=timeout)
+                outcome = runner.run(" ".join(argv), timeout=timeout, **_attempt_env(context))
         except ContainerUnavailable as error:
             raise SandboxIsolationUnavailable(
                 f"{label} could not get an isolated sandbox: {error}") from error
@@ -2114,7 +2139,8 @@ def execute_slack_post(context: "SkillExecutorContext", inputs: dict[str, Any]
     if inputs.get("thread_ts"):
         body["thread_ts"] = str(inputs["thread_ts"])
     resp = httpx.post("https://slack.com/api/chat.postMessage",
-                      headers={"Authorization": f"Bearer {stored['token']}"}, json=body,
+                      headers={**context.attempt_headers(),
+                               "Authorization": f"Bearer {stored['token']}"}, json=body,
                       timeout=30.0)
     resp.raise_for_status()
     data = resp.json()
@@ -2143,7 +2169,8 @@ def execute_mattermost_post(context: "SkillExecutorContext", inputs: dict[str, A
             f"mattermost:{channel}", subject, message)}
     text_out = f"**{subject}**\n{message}" if subject else message
     resp = httpx.post(f"{str(stored.get('base_url') or '').rstrip('/')}/api/v4/posts",
-                      headers={"Authorization": f"Bearer {stored['token']}"},
+                      headers={**context.attempt_headers(),
+                               "Authorization": f"Bearer {stored['token']}"},
                       json={"channel_id": channel, "message": text_out}, timeout=30.0)
     resp.raise_for_status()
     return {"post_ref": f"mattermost-post:{resp.json().get('id') or 'unknown'}"}

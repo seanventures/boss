@@ -30,6 +30,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from .core import emit_event, make_id
+from .step_attempt import StepSignal, from_output, from_text
 from .workflow_capabilities import (
     MANUAL_APPROVAL_RISK_FLOOR,
     TIMEOUT_ACTIONS,
@@ -59,12 +60,16 @@ class CustomStepError(RuntimeError):
     instead of retrying into the same refusal."""
 
     def __init__(self, message: str, *, settled: bool = False,
-                 output: Optional[dict[str, Any]] = None):
+                 output: Optional[dict[str, Any]] = None,
+                 retry_after_seconds: Optional[int] = None):
         super().__init__(message)
         self.settled = settled
         #: What the step's work returned before it was judged a failure — a command's
         #: `exit_code` and `log_tail` — kept on the step run as evidence (workflows.fail_step).
         self.output = output
+        #: The step said `retryable(after=N)` (step_attempt): the next attempt is not claimed
+        #: before N seconds. None when it said nothing about when.
+        self.retry_after_seconds = retry_after_seconds
 
 
 class CustomStepWait(CustomStepError):
@@ -688,8 +693,16 @@ def execute(
     step_index: int = 0,
     approved_by: Optional[str] = None,
     ran_as: Optional[dict[str, Any]] = None,
+    attempt: Optional[Any] = None,
 ) -> dict[str, Any]:
     """Run one custom step and return what it produced.
+
+    ``attempt`` (step_attempt.StepAttempt) is the workflow step attempt being run: run, step,
+    iteration, attempt, max_attempts and the idempotency key that stays the same across retries.
+    It travels to whatever runs — MCP `_meta` and headers, BOSS_* environment variables, the
+    skill runtime's context — and what the step answers with, `retryable(after=N)` or
+    `fatal(reason)`, comes back as a CustomStepError the runner's retry honours
+    (`_raise_for_signal`). BOSSAPP-1520.
 
     ``approved_by`` is the APPROVED gate decision this step was released by, when it had one.
     It travels to the MCP effect, which refuses an unreviewed server's tool without it
@@ -795,6 +808,7 @@ def execute(
                                                   str(row["skill_id"]))
                         if legacy else None),
             approved_by=approved_by, approval_about=approval_about,
+            step_attempt=attempt,
             # The legacy road is named only where it matters — a skill that calls an MCP
             # server; every other skill's legacy grant is its widened spec, as before.
             **({"mcp_reach": mcp_reach}
@@ -808,10 +822,18 @@ def execute(
             raise CustomStepError(
                 f"'{row['label']}' was denied: {result.get('reason') or 'not permitted'}"
             )
+        step_facts = {"custom_step": key, "label": row["label"], "binding": "skill",
+                      "skill_id": row["skill_id"], "risk_tier": risk["risk_tier"]}
         if str(result.get("status")) == "failed":
+            _raise_for_signal(row["label"], from_text(result.get("reason")), None, step_facts,
+                              ran_as, run_id)
             raise CustomStepError(
                 f"'{row['label']}' failed: {result.get('reason') or 'the skill did not run'}"
             )
+        # Before the exit code: a command that printed `{"boss_step": …}` and exited non-zero
+        # said what it wants, and that is more than "exit 1".
+        _raise_for_signal(row["label"], from_output(result.get("result")),
+                          result.get("result"), step_facts, ran_as, run_id)
         exited = exit_failure(connection, project_id, str(row["skill_id"]), str(row["label"]),
                               result.get("result"), run_id=run_id)
         if exited:
@@ -856,8 +878,19 @@ def execute(
         run_id=run_id, step=step_index, actor=on_record,
         caller=caller, approved_by=approved_by,
         approval_about=approval_about, mcp_reach=mcp_reach,
+        step_attempt=attempt,
     )
     raise_for_budget(str(row["label"]), result)
+    mcp_facts = {"custom_step": key, "label": row["label"], "binding": "mcp_tool",
+                 "tool": f"{server['name']} · {row['mcp_tool_name']}",
+                 "risk_tier": risk["risk_tier"]}
+    if str(result.get("status")) == "failed":
+        _raise_for_signal(row["label"], from_text(result.get("reason")), None, mcp_facts,
+                          ran_as, run_id)
+    elif str(result.get("status")) != "denied":
+        returned = (result.get("result") or {}).get("output")
+        _raise_for_signal(row["label"], from_output(returned), returned, mcp_facts, ran_as,
+                          run_id)
     if str(result.get("status")) in ("denied", "failed"):
         raise CustomStepError(
             f"'{row['label']}' {result.get('status')}: "
@@ -877,6 +910,36 @@ def execute(
         "ran_as": {**ran_as, "skills_offered": [], "skills_used": [],
                    "mcp_offered": [f"{server['name']} · {row['mcp_tool_name']}"]},
     }
+
+
+def _raise_for_signal(label: str, signal: Optional[StepSignal], output: Any,
+                      step_facts: dict[str, Any], ran_as: dict[str, Any],
+                      run_id: Optional[str]) -> None:
+    """THE ONE READING of a step's `retryable(after=N)` / `fatal(reason)` (step_attempt).
+
+    Fatal is SETTLED: the runner fails it once, without retries, to its `on_error` step or the
+    dead letter. Retryable carries its N to the runner's retry, which waits at least that long
+    (workflows._fail_attempt takes the later of N and the step's own back-off). Whatever the step
+    returned is kept on the failed step run as evidence, scrubbed like any step output — and so
+    is the reason, which is the tool's own words."""
+    if signal is None:
+        return
+    from .run_secret_redaction import scrub
+
+    signal = StepSignal(signal.outcome, str(scrub(signal.reason))[:500],
+                        signal.retry_after_seconds)
+    evidence = {
+        **(redacted_output(output, run_id) if isinstance(output, dict) else {}),
+        "_step": step_facts, "ran_as": ran_as,
+        "step_signal": {"outcome": signal.outcome, "reason": signal.reason,
+                        **({"retry_after_seconds": signal.retry_after_seconds}
+                           if signal.outcome == "retryable" else {})},
+    }
+    said = f"'{label}': {signal.sentence()}"
+    if signal.outcome == "fatal":
+        raise CustomStepError(said, settled=True, output=evidence)
+    raise CustomStepError(said, output=evidence,
+                          retry_after_seconds=signal.retry_after_seconds)
 
 
 def redacted_output(output: dict[str, Any], run_id: Optional[str]) -> dict[str, Any]:

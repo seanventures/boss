@@ -226,6 +226,24 @@ def failed_call(error: BaseException, url: str = "") -> BaseException:
     return failed
 
 
+def _tool_error(result: dict, texts: list[str]) -> MCPToolError:
+    """The error a tool reported, keeping a workflow step's `retryable(after=N)` / `fatal(…)`
+    (step_attempt, BOSSAPP-1520) — from its structured content or the first words of its text.
+
+    A tool that said either is the STEP's to retry, on the step's policy: `retryable = False`
+    stops the skill runtime retrying it on the spot (skill_runtime.invoke), which would defeat
+    the wait the tool asked for."""
+    from .step_attempt import from_output, from_text
+
+    said = ("\n".join(texts) or "the tool reported an error")[:2000]
+    signal = from_output(result.get("structuredContent")) or from_text(said)
+    error = MCPToolError(signal.render() if signal is not None and not from_text(said)
+                         else said)
+    if signal is not None:
+        error.retryable = False  # type: ignore[attr-defined]
+    return error
+
+
 def default_call_timeout() -> float:
     """BOSS_MCP_CALL_TIMEOUT (seconds), default 120 — the stdio bridge's own call timeout."""
     import os
@@ -853,9 +871,13 @@ class MCPClient:
         return tools
 
     def call_tool(self, url: str, name: str, args: dict,
-                  headers: Optional[dict] = None, call_headers: Optional[dict] = None) -> Any:
-        """``call_headers``: per-call metadata (BOSSAPP-873) sent on this tools/call only."""
-        params = {"name": name, "arguments": args or {}}
+                  headers: Optional[dict] = None, call_headers: Optional[dict] = None,
+                  meta: Optional[dict] = None) -> Any:
+        """``call_headers``: per-call metadata (BOSSAPP-873) sent on this tools/call only.
+        ``meta``: the request's `_meta` — a workflow step's attempt (step_attempt.meta())."""
+        params: dict[str, Any] = {"name": name, "arguments": args or {}}
+        if meta:
+            params["_meta"] = dict(meta)
         rid = _next_id()
         self._calling.timeout, self._calling.rid = self.call_timeout, rid
         try:
@@ -881,7 +903,7 @@ class MCPClient:
             if isinstance(c, dict) and c.get("type") == "text"
         ]
         if isinstance(result, dict) and result.get("isError"):
-            raise MCPToolError(("\n".join(texts) or "the tool reported an error")[:2000])
+            raise _tool_error(result, texts)
         if isinstance(result, dict) and isinstance(result.get("structuredContent"), dict) \
                 and not texts:
             return result["structuredContent"]

@@ -216,8 +216,13 @@ class ContainerCommandRunner:
         self.stop()
 
     # -- execution -----------------------------------------------------
-    def run(self, command: str, timeout: Optional[int] = None) -> CommandOutcome:
-        """Run one plain command in the container. No shell, same as the host path."""
+    def run(self, command: str, timeout: Optional[int] = None,
+            env: Optional[dict[str, str]] = None) -> CommandOutcome:
+        """Run one plain command in the container. No shell, same as the host path.
+
+        `env`: values BOSS chose for this command (a workflow step's BOSS_* attempt ids,
+        step_attempt.StepAttempt.env). Never a credential: a secret-shaped name is dropped."""
+        from .agent_env import SECRET_SHAPED
         from .scheduling import low_priority
 
         limit = int(timeout or _DEFAULT_TIMEOUT)
@@ -225,9 +230,12 @@ class ContainerCommandRunner:
         if not argv:
             return CommandOutcome(command, 2, "", "empty command", 0)
         self.start()
+        chosen = [f"{k}={v}" for k, v in (env or {}).items()
+                  if not any(m in str(k).upper() for m in SECRET_SHAPED)]
         exec_argv = [
             self.binary, "exec", "--workdir", "/work",
             "--env", "CI=1",
+            *[part for pair in chosen for part in ("--env", pair)],
             self.container_id or "",
             *low_priority(argv),
         ]
