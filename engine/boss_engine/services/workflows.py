@@ -7897,8 +7897,17 @@ def cancel_run(
             -- a cancelled run; when its tool returned, the worker parked it against the build
             -- it had just started — work set going after Stop. Cancelled here, the worker's
             -- complete/park is refused (it no longer holds a lease) and rolls its step back.
-            WHERE workflow_run_id=:run_id
-              AND status IN ('pending','ready','waiting','leased','running')
+            --
+            -- EXCEPT A ROW ITS EXECUTOR HOLDS (SKIP LOCKED, BOSSAPP-1508). The advancer runs a
+            -- step holding its row and records it holding the run's: waiting here for that row
+            -- while holding the run deadlocked the two, and Postgres rolled back finished work.
+            -- That executor sees the run cancelled when it takes the run's row, rolls its whole
+            -- attempt back and cancels the step itself (workflow_capability_runner.RunEnded).
+            WHERE id IN (
+              SELECT id FROM workflow_step_runs
+              WHERE workflow_run_id=:run_id
+                AND status IN ('pending','ready','waiting','leased','running')
+              FOR UPDATE SKIP LOCKED)
             """
         ),
         {"run_id": run_id},

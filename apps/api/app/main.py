@@ -1845,7 +1845,7 @@ async def lifespan(_: FastAPI):
     try:
         from boss_engine.services import workflow_advancer as _workflow_advancer
 
-        if _workflow_advancer.start_for_api(engine, begin=lambda: begin(engine)) is not None:
+        if _workflow_advancer.start_for_api(engine, begin_with=begin) is not None:
             print("[lifespan] workflow advancer started (runs advance on events)")
     except Exception as exc:  # noqa: BLE001 — the worker's tick still moves every run
         print(f"[lifespan] workflow advancer not started: {type(exc).__name__}: {exc}")
@@ -29106,7 +29106,8 @@ def _advance_delivery_capabilities(ctx: Any, project_id: str, worker_id: str) ->
         cleared = []
     return {**advanced, "gate_timeouts": timeouts,
             "advancer": advancer is not None,
-            "sweep_seconds": (workflow_advancer.SWEEP_SECONDS if advancer is not None else None), **({"other_projects": others} if others else {}),
+            # 60 s while the advancer hears its events, the old 20 s while its listener is down.
+            "sweep_seconds": (advancer.sweep_seconds() if advancer is not None else None), **({"other_projects": others} if others else {}),
             **({"change_sets": moved} if moved else {}),
             **({"cleared_decisions": cleared} if cleared else {})}
 

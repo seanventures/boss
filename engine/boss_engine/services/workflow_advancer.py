@@ -32,10 +32,18 @@ HOW IT MOVES NOW
   * TIMERS AND BACKOFFS wake at their due time (a delayed wake, not a 20 s quantum); work that is
     only ever SEEN by looking (CI in GitHub, an app's recovery, a self-fix, a merge in GitHub) is
     looked at every RECHECK_SECONDS, the old tick's cadence, so nothing moves slower than before.
-  * SAFETY SWEEP. The worker still calls run-capabilities, now every 60 s, and when this advancer
-    runs the endpoint only hands it every live run (`sweep`). A run the sweep finds with work
-    that is due and that no event delivered is COUNTED (`missed`) and recorded as a
-    `workflow.advance_missed` event — non-zero means an event path is broken.
+  * SAFETY SWEEP. The worker still calls run-capabilities, every 60 s while this advancer hears
+    its events and every 20 s while its listener is down (`sweep_seconds`; a system finding says
+    so). The endpoint then only hands it every live run, all of them, paged (`sweep`). A run the
+    sweep finds with work due that no event moved is counted and recorded as an
+    `engine.sweep_found_work` event and a system finding — non-zero means an event path broke.
+  * RESTART. Lease owners are `advancer-<host>-<pid>-<nonce>`, unique per process start. At boot
+    and on every sweep, a step leased by any advancer that this one can lock (FOR UPDATE SKIP
+    LOCKED: a live executor holds its row) is one whose executor died — handed back at once,
+    not when its lease lapses up to 15 minutes later (`reclaim_dead`).
+  * CANCEL. cancel_run skips a step row its executor holds; the executor finds the run cancelled
+    when it takes the run's row to record, rolls its attempt back whole and cancels the step
+    (RunEnded). A deadlock or lock timeout on that row is waited out in a savepoint.
 
 Exactly once: a step is claimed by `workflows.claim_step` (FOR UPDATE SKIP LOCKED, the run row
 held), executed under its own row lock and recorded only if it is still leased to this advancer
@@ -43,8 +51,11 @@ at the attempt it claimed. A step whose execution transaction is lost is handed 
 exactly as the tick's rolled-back claim was, counted against the step's lost-transaction limit,
 and retried RETRY_SECONDS later (never in a hot loop).
 
-Memory: every structure here is bounded (MAX_TRACKED runs pending or timed, two fixed thread
-pools); nothing is cached past a pass.
+Memory and connections: every structure here is bounded (MAX_TRACKED runs pending or timed,
+MAX_LOOKUPS queued lookups, fixed thread pools); nothing is cached past a pass. The API's advancer
+has its own connection pool sized to its threads, so it never starves the API's requests; a
+capability's own tools still use the API's. A slow-lane step (a model thinking inside the API
+process) starts only with SLOW_STEP_HEADROOM_MB to spare above admission's memory reserve.
 """
 from __future__ import annotations
 
@@ -54,6 +65,7 @@ import os
 import socket
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
@@ -62,6 +74,10 @@ from sqlalchemy import text
 log = logging.getLogger("boss.workflow.advancer")
 
 CHANNEL = "boss_workflow_wake"
+#: The event a sweep records for each run with due work no event moved (ONE_RUN_ENGINE §4).
+SWEEP_FOUND_WORK = "engine.sweep_found_work"
+FINDING_NOT_LISTENING = "workflow_events_not_heard"
+FINDING_SWEEP_FOUND_WORK = "workflow_sweep_found_work"
 #: How often a run whose wait can only be SEEN (CI, recovery, self-fix, GitHub) is looked at:
 #: the old tick's cadence, so no such wait is slower than it was.
 RECHECK_SECONDS = 20.0
@@ -81,6 +97,17 @@ MAX_TRACKED = 10_000
 #: More passes than this for one run inside RUNAWAY_WINDOW seconds is a loop, not progress.
 RUNAWAY_PASSES = 200
 RUNAWAY_WINDOW = 10.0
+#: Every advancer's lease owner starts with this, then host, pid and a nonce per process start
+#: (a container restart reuses host and pid, and a dead advancer's leases must not look live).
+OWNER_PREFIX = "advancer-"
+#: A slow-lane step (a model thinking inside the API process) starts only with this much memory
+#: to spare above admission's reserve; otherwise it waits RECHECK_SECONDS (admission.sample).
+SLOW_STEP_HEADROOM_MB = 512
+#: Most awaited-work lookups queued off the listener thread; past it a note is dropped (counted)
+#: and the recheck or the sweep finds the run.
+MAX_LOOKUPS = 1000
+#: Live runs read per page by the boot pass and the sweep (all pages are read).
+LIVE_RUNS_PAGE = 500
 #: Control-step kinds: released by a pass, never claimed.
 _CONTROL_KINDS = ("condition", "parallel", "join", "bounded_loop", "for_each", "decision",
                   "timer", "subworkflow")
@@ -156,7 +183,8 @@ class Advancer:
                  begin: Optional[Callable[[], Any]] = None) -> None:
         self.engine = engine
         self.ctx_factory = ctx_factory
-        self.worker_id = worker_id or f"advancer-{socket.gethostname()}-{os.getpid()}"
+        self.worker_id = worker_id or (f"{OWNER_PREFIX}{socket.gethostname()}-{os.getpid()}-"
+                                       f"{uuid.uuid4().hex[:8]}")
         self.listen = listen
         self._begin = begin or engine.begin
         self._cond = threading.Condition()
@@ -171,13 +199,16 @@ class Advancer:
         self._lanes = _Lanes(_env_int("BOSS_WORKFLOW_FAST_STEPS", 8),
                              _env_int("BOSS_WORKFLOW_SLOW_STEPS", 4))
         self._pass_pool: Optional[ThreadPoolExecutor] = None
+        self._lookup_pool: Optional[ThreadPoolExecutor] = None
+        self._lookups_queued = 0
         self._step_pool: Optional[ThreadPoolExecutor] = None
         self._scheduler: Optional[threading.Thread] = None
         self._listener: Any = None
         self._stopping = threading.Event()
         self.stats = {"notes": 0, "wakes": 0, "passes": 0, "claimed": 0, "steps": 0,
                       "rolled_back": 0, "dropped": 0, "contended": 0, "runaway": 0,
-                      "sweeps": 0, "missed": 0}
+                      "sweeps": 0, "sweep_found_work": 0, "reclaimed": 0,
+                      "lookups_dropped": 0, "held_for_memory": 0}
 
     # ── lifecycle ────────────────────────────────────────────────────────────────────────────
     def start(self) -> "Advancer":
@@ -185,11 +216,18 @@ class Advancer:
         self._pass_pool = ThreadPoolExecutor(PASS_THREADS, thread_name_prefix="wf-pass")
         self._step_pool = ThreadPoolExecutor(sum(self._lanes.size.values()),
                                              thread_name_prefix="wf-step")
+        self._lookup_pool = ThreadPoolExecutor(1, thread_name_prefix="wf-lookup")
         self._scheduler = threading.Thread(target=self._schedule_loop, daemon=True,
                                            name="wf-advance-scheduler")
         self._scheduler.start()
         if self.listen:
             self._start_listener()
+        # WHAT A DEAD ADVANCER LEFT (a restart, an upgrade's SIGKILL mid-step): its claims are
+        # handed back now, not when their leases lapse up to 15 minutes from now.
+        try:
+            self.reclaim_dead()
+        except Exception:  # noqa: BLE001 — the sweep tries again
+            log.warning("could not reclaim steps a stopped advancer held", exc_info=True)
         return self
 
     def stop(self, timeout: float = 30.0) -> None:
@@ -201,7 +239,7 @@ class Advancer:
                 self._listener.stop()
             except Exception:  # noqa: BLE001
                 pass
-        for pool in (self._pass_pool, self._step_pool):
+        for pool in (self._pass_pool, self._step_pool, self._lookup_pool):
             if pool is not None:
                 pool.shutdown(wait=True, cancel_futures=True)
         if self._scheduler is not None:
@@ -218,8 +256,17 @@ class Advancer:
             listener = PgListener(libpq_dsn(self.engine), hub, channel=CHANNEL, poll=1.0)
             listener.name = "wf-advance-listener"
             listener.start()
-            listener.ready.wait(5.0)
             self._listener = listener
+            # NOTHING BETWEEN BOOT AND THE FIRST LISTEN IS LOST: once the listener is connected,
+            # every live run gets a pass (PgListener resyncs only on a RE-connect).
+            def _after_first_listen() -> None:
+                while not self._stopping.is_set():
+                    if listener.ready.wait(1.0):
+                        self._wake_live_runs()
+                        return
+            threading.Thread(target=_after_first_listen, daemon=True,
+                             name="wf-advance-first-listen").start()
+            listener.ready.wait(5.0)
         except Exception:  # noqa: BLE001 — without notes the sweep still moves every run
             log.warning("workflow advancer: NOTIFY listener not started; the sweep moves runs",
                         exc_info=True)
@@ -235,8 +282,27 @@ class Advancer:
         if note.get("run"):
             self.wake(str(note["run"]), "event")
         elif note.get("awaited") and note.get("id"):
-            for run_id in self._runs_awaiting(str(note["id"])):
-                self.wake(run_id, f"settled:{note['awaited']}")
+            # OFF THE LISTENER THREAD: a lookup that waits on the database must never hold up
+            # the notes behind it.
+            with self._cond:
+                if self._lookups_queued >= MAX_LOOKUPS or self._lookup_pool is None:
+                    self.stats["lookups_dropped"] += 1
+                    return
+                self._lookups_queued += 1
+            try:
+                self._lookup_pool.submit(self._wake_awaiting, str(note["id"]),
+                                         f"settled:{note['awaited']}")
+            except RuntimeError:                   # shutting down
+                with self._cond:
+                    self._lookups_queued -= 1
+
+    def _wake_awaiting(self, awaited_id: str, cause: str) -> None:
+        try:
+            for run_id in self._runs_awaiting(awaited_id):
+                self.wake(run_id, cause)
+        finally:
+            with self._cond:
+                self._lookups_queued -= 1
 
     def _runs_awaiting(self, awaited_id: str) -> list[str]:
         """The runs with a step waiting on this decision or piece of work."""
@@ -264,7 +330,7 @@ class Advancer:
                     self._again.add(run_id)
                 elif run_id not in self._dirty:
                     if len(self._dirty) >= MAX_TRACKED:
-                        self.stats["dropped"] += 1
+                        self._dropped()
                         return
                     self._dirty[run_id] = cause
                 self._cond.notify()
@@ -274,11 +340,18 @@ class Advancer:
             if known is not None and known <= due:
                 return
             if known is None and len(self._due) >= MAX_TRACKED:
-                self.stats["dropped"] += 1
+                self._dropped()
                 return
             self._due[run_id] = due
             heapq.heappush(self._timers, (due, run_id))
             self._cond.notify()
+
+    def _dropped(self) -> None:
+        """A wake past MAX_TRACKED: counted, said every 1,000th time; the sweep finds the run."""
+        self.stats["dropped"] += 1
+        if self.stats["dropped"] % 1000 == 1:
+            log.warning("workflow advancer is tracking %d runs; %d wake(s) dropped so far, the "
+                        "safety sweep moves those runs", MAX_TRACKED, self.stats["dropped"])
 
     def wake_live_runs_soon(self) -> None:
         """At boot every live run gets a pass (whatever was due while the API was down)."""
@@ -292,23 +365,34 @@ class Advancer:
             log.debug("could not list live runs", exc_info=True)
 
     def live_runs(self, project_ids: Optional[list[str]] = None) -> list[str]:
+        """EVERY live product run (and every failed one a retry may revive), paged by id — not
+        the oldest 500: a pass that changes nothing leaves `updated_at` alone, so an ordering by
+        it starved the same runs at the back of the list on every sweep."""
         from ..db import background
 
-        with background(), self.engine.connect() as c:
-            return [str(r[0]) for r in c.execute(text(
-                """
-                SELECT r.id FROM workflow_runs r
-                JOIN workflow_definitions d ON d.id = r.workflow_definition_id
-                WHERE COALESCE(d.namespace, 'system') = 'product'
-                  AND (CAST(:projects AS TEXT[]) IS NULL OR r.project_id = ANY(:projects))
-                  AND (r.status IN ('running', 'waiting')
-                       OR (r.status = 'failed' AND EXISTS (
-                             SELECT 1 FROM workflow_step_runs s
-                             WHERE s.workflow_run_id = r.id AND s.status = 'failed'
-                               AND (s.output->'await'->>'kind' = 'code_task'
-                                    OR s.output ? 'recovery_resume_on_update'))))
-                ORDER BY r.updated_at LIMIT 500
-                """), {"projects": project_ids}).all()]
+        found: list[str] = []
+        after = ""
+        while True:
+            with background(), self.engine.connect() as c:
+                page = [str(r[0]) for r in c.execute(text(
+                    """
+                    SELECT r.id FROM workflow_runs r
+                    JOIN workflow_definitions d ON d.id = r.workflow_definition_id
+                    WHERE COALESCE(d.namespace, 'system') = 'product' AND r.id > :after
+                      AND (CAST(:projects AS TEXT[]) IS NULL OR r.project_id = ANY(:projects))
+                      AND (r.status IN ('running', 'waiting')
+                           OR (r.status = 'failed' AND EXISTS (
+                                 SELECT 1 FROM workflow_step_runs s
+                                 WHERE s.workflow_run_id = r.id AND s.status = 'failed'
+                                   AND (s.output->'await'->>'kind' = 'code_task'
+                                        OR s.output ? 'recovery_resume_on_update'))))
+                    ORDER BY r.id LIMIT :n
+                    """), {"projects": project_ids, "after": after,
+                           "n": LIVE_RUNS_PAGE}).all()]
+            found += page
+            if len(page) < LIVE_RUNS_PAGE:
+                return found
+            after = page[-1]
 
     # ── scheduling ───────────────────────────────────────────────────────────────────────────
     def _schedule_loop(self) -> None:
@@ -357,6 +441,13 @@ class Advancer:
             self._cond.notify()
 
     def _reserve(self, lane: str) -> bool:
+        with self._cond:
+            if self._lanes.free(lane) <= 0:
+                return False
+        if lane == "slow" and not _memory_for_a_slow_step():
+            # A MODEL STEP THINKS INSIDE THE API PROCESS: it starts only with room to spare.
+            self.stats["held_for_memory"] += 1
+            return False
         with self._cond:
             if self._lanes.free(lane) <= 0:
                 return False
@@ -453,6 +544,10 @@ class Advancer:
         if dispatch.starved:
             with self._cond:
                 self._starved.add(run_id)
+                room = any(self._lanes.free(lane) > 0 for lane in self._lanes.size)
+            # A SLOT FREED BETWEEN THE REFUSAL AND THE LINE ABOVE wakes nobody: look again now
+            # if there is room (and in a while if it was memory, not a slot, that refused it).
+            self.wake(run_id, "slot", after=0.0 if room else RECHECK_SECONDS)
         if any(p.get("outcome") in ("skipped", "rolled_back") for p in performed):
             self.wake(run_id, "retry", after=RETRY_SECONDS)
         if plan.get("due_in") is not None:
@@ -488,6 +583,10 @@ class Advancer:
                                                  spec_steps, project_id=str(run["project_id"]),
                                                  worker_id=self.worker_id, performed=performed)
                         self.stats["steps"] += 1
+                except runner.RunEnded:
+                    # Cancelled while it ran: its attempt rolled back whole; the step is cancelled
+                    # now, as cancel_run would have, had the step not been running.
+                    self._cancel_claim(claimed)
                 except TransactionLost as lost:
                     retry = True
                     self.stats["rolled_back"] += 1
@@ -509,6 +608,68 @@ class Advancer:
                 self.wake(run_id, "retry", after=RETRY_SECONDS)
             else:
                 self.wake(run_id, "step")
+
+    def _cancel_claim(self, claimed: dict) -> None:
+        from ..db import background
+
+        try:
+            with background(), self._begin() as c:
+                c.execute(text(
+                    "UPDATE workflow_step_runs SET status = 'cancelled', lease_owner = NULL, "
+                    "lease_expires_at = NULL, heartbeat_at = NULL, "
+                    "completed_at = clock_timestamp(), updated_at = now() "
+                    "WHERE id = :i AND status IN ('leased', 'running') AND lease_owner = :w "
+                    "AND attempt = :a"),
+                    {"i": claimed["id"], "w": self.worker_id,
+                     "a": int(claimed.get("attempt") or 0)})
+        except Exception:  # noqa: BLE001 — reclaimed as dead by the next sweep, under a closed run
+            log.warning("could not cancel step %s of a cancelled run", claimed.get("id"),
+                        exc_info=True)
+
+    def reclaim_dead(self) -> list[str]:
+        """Hand back every step another advancer leased and is no longer executing: a live
+        executor holds its row (FOR UPDATE) for its whole attempt, so a row this can lock is one
+        whose executor is gone — killed by a restart or an upgrade. Each is `ready` again at its
+        old attempt (what the tick's rolled-back claim left), counted against the step's
+        lost-transaction limit (a step that kills its process every time stops after three), and
+        its run gets a pass. Returns the runs. A claim in the instant between its commit and its
+        executor taking the row is handed back too, and that executor's fence (owner + attempt)
+        then skips it: wasted, never run twice."""
+        from ..db import TransactionLost, background
+        from . import workflow_capability_runner as runner
+
+        with background(), self._begin() as c:
+            rows = [dict(r) for r in c.execute(text(
+                "SELECT id, workflow_run_id, project_id FROM workflow_step_runs "
+                "WHERE status IN ('leased', 'running') AND lease_owner LIKE :prefix "
+                "AND lease_owner <> :me FOR UPDATE SKIP LOCKED LIMIT 500"),
+                {"prefix": OWNER_PREFIX + "%", "me": self.worker_id}).mappings()]
+            for row in rows:
+                c.execute(text(
+                    "UPDATE workflow_step_runs SET status = 'ready', lease_owner = NULL, "
+                    "lease_expires_at = NULL, heartbeat_at = NULL, attempt_timeout_at = NULL, "
+                    "attempt = GREATEST(attempt - 1, 0), updated_at = now() WHERE id = :i"),
+                    {"i": row["id"]})
+        if not rows:
+            return []
+        self.stats["reclaimed"] += len(rows)
+        log.warning("workflow advancer handed back %d step(s) a stopped advancer held",
+                    len(rows))
+        gone = TransactionLost(RuntimeError("the advancer running this step stopped"))
+        for row in rows:
+            runner._count_lost_transaction(self._begin, project_id=str(row["project_id"]),
+                                           worker_id=self.worker_id, step_run_id=row["id"],
+                                           lost=gone)
+            self.wake(str(row["workflow_run_id"]), "reclaimed")
+        return sorted({str(r["workflow_run_id"]) for r in rows})
+
+    def listening(self) -> bool:
+        return bool(self._listener is not None and self._listener.ready.is_set())
+
+    def sweep_seconds(self) -> float:
+        """The worker's safety-sweep cadence: 60 s while NOTIFY is heard, the old 20 s tick
+        while it is not (an approval must never wait a minute because a listener is down)."""
+        return float(SWEEP_SECONDS if self.listening() else RECHECK_SECONDS)
 
     def _hand_back(self, claimed: dict) -> None:
         """A claim whose execution rolled back is `ready` again, at the attempt it had — what the
@@ -538,6 +699,10 @@ class Advancer:
         from .core import emit_event
 
         self.stats["sweeps"] += 1
+        try:
+            self.reclaim_dead()
+        except Exception:  # noqa: BLE001 — the next sweep tries again
+            log.warning("could not reclaim steps a stopped advancer held", exc_info=True)
         runs = self.live_runs(project_ids)
         missed: list[dict[str, Any]] = []
         if runs:
@@ -565,18 +730,51 @@ class Advancer:
                         continue
                     seen.add(run_id)
                     missed.append(dict(row))
-                    emit_event(c, str(row["project_id"]), "workflow.advance_missed", "system",
+                    emit_event(c, str(row["project_id"]), SWEEP_FOUND_WORK, "system",
                                "workflow_run", run_id,
                                {"step_id": row["step_id"], "step_kind": row["step_kind"],
                                 "status": row["status"]})
-        self.stats["missed"] += len(missed)
+        self.stats["sweep_found_work"] += len(missed)
         if missed:
             log.warning("workflow safety sweep found %d run(s) with due work no event moved: %s",
                         len(missed), ", ".join(m["run_id"] for m in missed[:5]))
+        self._report_health(missed)
         for run_id in runs:
             self.wake(run_id, "sweep")
-        return {"advancer": True, "swept": len(runs), "missed": len(missed),
-                "stats": self.snapshot()}
+        return {"advancer": True, "swept": len(runs), "found_work": len(missed),
+                "sweep_seconds": self.sweep_seconds(), "stats": self.snapshot()}
+
+    def _report_health(self, missed: list[dict[str, Any]]) -> None:
+        """System findings (system_doctor): a listener that is not connected, and a sweep that
+        found work no event moved. Each is raised while it holds and resolved when it clears
+        (the doctor resolves a finding nobody re-raises within its two clear minutes)."""
+        from ..db import background
+        from . import system_doctor
+
+        found = []
+        if self.listen and not self.listening():
+            found.append({
+                "kind": FINDING_NOT_LISTENING, "severity": "warn",
+                "title": "Workflows are not hearing their events",
+                "detail": ("The workflow advancer's database listener is not connected, so runs "
+                           "move on the 20-second sweep instead of at once. BOSS reconnects by "
+                           "itself; if this stays, restart the API."),
+                "evidence": {"state": "not_listening", "worker_id": self.worker_id}})
+        if missed:
+            found.append({
+                "kind": FINDING_SWEEP_FOUND_WORK, "severity": "warn",
+                "title": "A workflow waited for the safety sweep",
+                "detail": (f"{len(missed)} run(s) had work due that no event moved; the sweep "
+                           "moved them. An event path is broken: tell BOSS's maintainers."),
+                "evidence": {"state": "found_work", "runs": [m["run_id"] for m in missed[:20]]}})
+        try:
+            with background(), self._begin() as c:
+                if found:
+                    system_doctor.raise_findings(c, found)
+                if not (self.listen and not self.listening()):
+                    system_doctor.resolve_finding(c, FINDING_NOT_LISTENING)
+        except Exception:  # noqa: BLE001 — a finding never stops the sweep
+            log.debug("could not record the advancer's findings", exc_info=True)
 
     def snapshot(self) -> dict[str, Any]:
         with self._cond:
@@ -585,8 +783,21 @@ class Advancer:
                     "lanes": {lane: {"size": self._lanes.size[lane],
                                      "busy": self._lanes.busy[lane]}
                               for lane in self._lanes.size},
-                    "listening": bool(self._listener is not None
-                                      and self._listener.ready.is_set())}
+                    "listening": self.listening()}
+
+
+def _memory_for_a_slow_step() -> bool:
+    """Room for one more model step inside the API: admission's spare memory above its reserve,
+    and the machine not already under pressure. Unreadable (not Linux): yes, as admission does."""
+    try:
+        from . import admission
+
+        cap = admission.sample()
+        if cap.total_mb <= 0 or "memory" in cap.unknown:
+            return True
+        return admission.level_of(cap) < admission.L2 and cap.spare_mb >= SLOW_STEP_HEADROOM_MB
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _next_wakes(connection: Any, run_id: str) -> dict[str, Any]:
@@ -624,17 +835,29 @@ _ADVANCER: Optional[Advancer] = None
 _LOCK = threading.Lock()
 
 
-def start_for_api(engine: Any, *, begin: Optional[Callable[[], Any]] = None) -> Optional[Advancer]:
+def start_for_api(engine: Any, *, begin_with: Optional[Callable[[Any], Any]] = None
+                  ) -> Optional[Advancer]:
     """Start this process's advancer (idempotent), unless BOSS_WORKFLOW_ADVANCER=0 or under
-    pytest (a test drives the tick or its own advancer)."""
+    pytest (a test drives the tick or its own advancer).
+
+    ITS OWN POOL, sized to its threads (passes + both lanes + 2): the API's pool (5 + 10 by
+    default) is the requests' — sixteen advancer threads drawing on it would starve sign-ins.
+    `begin_with(engine)` opens a transaction the way the API does (apps/api/app/db.begin)."""
     global _ADVANCER
     if not enabled() or "PYTEST_CURRENT_TEST" in os.environ:
         return None
     with _LOCK:
         if _ADVANCER is None:
+            from sqlalchemy import create_engine
+
             from ..context import EngineContext
 
-            _ADVANCER = Advancer(engine, ctx_factory=EngineContext.create, begin=begin).start()
+            size = (PASS_THREADS + _env_int("BOSS_WORKFLOW_FAST_STEPS", 8)
+                    + _env_int("BOSS_WORKFLOW_SLOW_STEPS", 4) + 2)
+            own = create_engine(engine.url, future=True, pool_pre_ping=True, pool_size=size,
+                                max_overflow=2)
+            _ADVANCER = Advancer(own, ctx_factory=EngineContext.create,
+                                 begin=(lambda: begin_with(own)) if begin_with else None).start()
             _ADVANCER.wake_live_runs_soon()
         return _ADVANCER
 
@@ -648,6 +871,10 @@ def stop_for_api() -> None:
     with _LOCK:
         if _ADVANCER is not None:
             _ADVANCER.stop()
+            try:
+                _ADVANCER.engine.dispose()
+            except Exception:  # noqa: BLE001
+                pass
             _ADVANCER = None
 
 

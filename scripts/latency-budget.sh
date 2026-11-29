@@ -16,7 +16,8 @@
 # BOSS_THROUGHPUT_MIN_WORKFLOWS_PER_HOUR is set and not met.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
-url="${BOSS_LATENCY_BUDGET_DATABASE_URL:?set BOSS_LATENCY_BUDGET_DATABASE_URL to a scratch boss_test_* database}"
+url="${BOSS_LATENCY_BUDGET_DATABASE_URL:-${BOSS_TEST_DATABASE_URL:-}}"
+[ -n "$url" ] || { echo "set BOSS_LATENCY_BUDGET_DATABASE_URL (or BOSS_TEST_DATABASE_URL) to a scratch boss_test_* database" >&2; exit 2; }
 case "${url##*/}" in boss_test_*) ;; *) echo "refused: the database must be named boss_test_*" >&2; exit 2 ;; esac
 report="" rounds="" mode="event" suite="engine/tests/test_workflow_latency_budget.py"
 while [ $# -gt 0 ]; do

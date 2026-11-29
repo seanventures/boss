@@ -264,13 +264,13 @@ def test_the_sweep_counts_work_no_event_moved(eng, project, monkeypatch):  # noq
     a = workflow_advancer.Advancer(eng, ctx_factory=lambda: Ctx(eng), listen=False).start()
     try:
         swept = a.sweep([project])
-        assert swept["missed"] == 1
+        assert swept["found_work"] == 1
         assert _until(lambda: _status(eng, run_id) == "completed", 10)
     finally:
         a.stop()
     with eng.connect() as c:
         assert c.execute(text("SELECT count(*) FROM events WHERE event_type = "
-                              "'workflow.advance_missed' AND entity_id = :r"),
+                              "'engine.sweep_found_work' AND entity_id = :r"),
                          {"r": run_id}).scalar() == 1
 
 
@@ -290,3 +290,142 @@ def test_a_step_lane_keeps_thinking_steps_apart():
     assert runner.step_lane({"kind": "external_agent"}) == "slow"
     assert runner.step_lane({"kind": "capability", "binding": {"agent_work": {"x": 1}}}) == "slow"
     assert runner.step_lane({"kind": "capability", "binding": {"custom_step": "c"}}) == "slow"
+
+
+class Blocking(Costs):
+    """`cost_check`'s tool, holding inside the call until released (a step mid-work)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def handler(self, ctx, *, project_id, actor, args):
+        self.entered.set()
+        self.release.wait(20)
+        return super().handler(ctx, project_id=project_id, actor=actor, args=args)
+
+
+def test_a_step_a_stopped_advancer_held_runs_again_within_seconds_of_boot(
+        eng, project, monkeypatch, advancer):  # noqa: F811
+    """An upgrade SIGKILLs the API mid-step: its claim is handed back at the next boot, not when
+    its lease lapses minutes later, and it runs once."""
+    from boss_engine.services import workflows
+
+    tool = Costs()
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([tool]))
+    with eng.begin() as c:
+        _, version = _publish(c, project, "killed", [_noop("k1", ["k2"]), _noop("k2", [])], "k1")
+        run_id = _start(c, project, version["id"], {})["id"]
+    with eng.begin() as c:                           # the dead process's claim, never executed
+        claimed = workflows.claim_step(c, project_id=project, run_id=run_id,
+                                       worker_id="advancer-gonehost-7-deadbeef",
+                                       lease_seconds=900)
+    assert claimed and claimed["step_id"] == "k1"
+    booted = time.monotonic()
+    advancer()
+    assert _until(lambda: _status(eng, run_id) == "completed", 5), _steps_now(eng, run_id)
+    assert time.monotonic() - booted < 5
+    assert tool.calls.count("") == 2               # k1 and k2, each once
+    with eng.connect() as c:
+        attempts = {r[0]: r[1] for r in c.execute(text(
+            "SELECT step_id, attempt FROM workflow_step_runs WHERE workflow_run_id = :r"),
+            {"r": run_id})}
+    assert attempts == {"k1": 1, "k2": 1}, attempts
+
+
+def test_a_step_its_executor_still_holds_is_never_handed_back(eng, project):  # noqa: F811
+    from boss_engine.services import workflows
+
+    with eng.begin() as c:
+        _, version = _publish(c, project, "held", [_noop("h1", [])], "h1")
+        run_id = _start(c, project, version["id"], {})["id"]
+    with eng.begin() as c:
+        claimed = workflows.claim_step(c, project_id=project, run_id=run_id,
+                                       worker_id="advancer-otherhost-9-cafef00d",
+                                       lease_seconds=900)
+    holder = eng.connect()
+    tx = holder.begin()
+    holder.execute(text("SELECT 1 FROM workflow_step_runs WHERE id = :i FOR UPDATE"),
+                   {"i": claimed["id"]})                    # a live executor in another process
+    a = workflow_advancer.Advancer(eng, ctx_factory=lambda: Ctx(eng), listen=False)
+    try:
+        assert run_id not in a.reclaim_dead()
+    finally:
+        tx.rollback()
+        holder.close()
+    assert run_id in a.reclaim_dead()                       # its executor is gone now
+
+
+def test_cancelling_a_run_while_its_step_works_never_deadlocks(
+        eng, project, monkeypatch, advancer):  # noqa: F811
+    """cancel_run takes the run, then its steps; the executor holds its step, then takes the run
+    to record. The cancel skips the row its executor holds; the executor sees the run cancelled,
+    rolls its attempt back whole and cancels the step. No 40P01, nothing recorded."""
+    from boss_engine.services import workflows
+
+    tool = Blocking()
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([tool]))
+    advancer()
+    with eng.begin() as c:
+        _, version = _publish(c, project, "cancel_mid", [_noop("w", ["after"]),
+                                                        _noop("after", [])], "w")
+        run_id = _start(c, project, version["id"], {})["id"]
+    assert tool.entered.wait(10)
+    started = time.monotonic()
+    with eng.begin() as c:
+        workflows.cancel_run(c, project, run_id, "tester", reason="stop it")
+    assert time.monotonic() - started < 3                # never waited on the executing step
+    tool.release.set()
+    assert _until(lambda: _steps_now(eng, run_id)["w"]["status"] == "cancelled", 10), \
+        _steps_now(eng, run_id)
+    steps = _steps_now(eng, run_id)
+    assert _status(eng, run_id) == "cancelled"
+    assert steps["w"]["output"] in ({}, None)            # its attempt was rolled back
+    assert steps["after"]["status"] in ("pending", "cancelled")
+
+
+def test_the_boot_pass_and_the_sweep_reach_every_live_run(eng, project):  # noqa: F811
+    with eng.begin() as c:
+        _, version = _publish(c, project, "many", [
+            {"id": "t", "kind": "timer", "wait_seconds": 3600, "next": []}], "t")
+        first = _start(c, project, version["id"], {})["id"]
+        cols = list(c.execute(text("SELECT * FROM workflow_runs WHERE id = :r"),
+                              {"r": first}).mappings().one())
+        pick = {"id": "r.id || '_' || g", "dedupe_key": "'many_' || g || r.id",
+                "status": "'waiting'"}
+        c.execute(text(
+            f"INSERT INTO workflow_runs ({', '.join(cols)}) SELECT "
+            f"{', '.join(pick.get(k, 'r.' + k) for k in cols)} "
+            "FROM workflow_runs r, generate_series(1, 600) g WHERE r.id = :r"), {"r": first})
+    a = workflow_advancer.Advancer(eng, ctx_factory=lambda: Ctx(eng), listen=False)
+    live = set(a.live_runs([project]))
+    assert len(live) == 601 and first in live
+
+
+def test_a_deaf_advancer_says_so_and_the_worker_sweeps_at_the_old_pace(eng, project):  # noqa: F811
+    from boss_engine.services import workflow_advancer as wa
+
+    class Deaf:
+        ready = threading.Event()
+
+        def stop(self):
+            pass
+
+    a = wa.Advancer(eng, ctx_factory=lambda: Ctx(eng), listen=False)
+    a.listen, a._listener = True, Deaf()
+    try:
+        assert a.sweep([project])["sweep_seconds"] == wa.RECHECK_SECONDS
+        with eng.connect() as c:
+            assert c.execute(text("SELECT count(*) FROM system_findings WHERE kind = :k "
+                                  "AND status = 'open'"),
+                             {"k": wa.FINDING_NOT_LISTENING}).scalar() == 1
+        Deaf.ready.set()
+        assert a.sweep([project])["sweep_seconds"] == wa.SWEEP_SECONDS
+        with eng.connect() as c:
+            assert c.execute(text("SELECT count(*) FROM system_findings WHERE kind = :k "
+                                  "AND status = 'open'"),
+                             {"k": wa.FINDING_NOT_LISTENING}).scalar() == 0
+    finally:
+        with eng.begin() as c:
+            c.execute(text("DELETE FROM system_findings WHERE kind IN (:a, :b)"),
+                      {"a": wa.FINDING_NOT_LISTENING, "b": wa.FINDING_SWEEP_FOUND_WORK})

@@ -9323,6 +9323,17 @@ MAX_CLAIMS_PER_PASS = 32
 HOLD_RUN_ATTEMPTS = 20
 
 
+class RunEnded(RuntimeError):
+    """The run was cancelled while one of its steps was executing (`_hold_run` found it so once
+    it held the run's row). The step's whole attempt rolls back — nothing it did is kept, as when
+    the tick's complete was refused — and its executor cancels the step."""
+
+
+#: Postgres errors a step's record waits out rather than fail on: a lock timeout (background
+#: work waits a bounded time) and a deadlock (one side is rolled back to its savepoint).
+_WAIT_OUT_SQLSTATES = ("55P03", "40P01")
+
+
 def _hold_run(connection: Connection, run_id: str) -> None:
     """Hold the run's row to the end of this transaction, before a step's outcome is recorded.
 
@@ -9330,20 +9341,23 @@ def _hold_run(connection: Connection, run_id: str) -> None:
     claim, so two steps of a run never settled at once. The advancer runs parallel branches in
     transactions of their own: without this, two branches finishing together would each read the
     other as still running and the join after them would never open. Already held (the tick):
-    free. A lock timeout (background work waits a bounded time) is waited out again, in a
-    savepoint, rather than failing a step whose work is done."""
+    free. A lock timeout or a deadlock is waited out again, in a savepoint, rather than failing a
+    step whose work is done. A run cancelled meanwhile raises RunEnded."""
     for attempt in range(HOLD_RUN_ATTEMPTS):
         point = connection.begin_nested()
         try:
-            connection.execute(text("SELECT 1 FROM workflow_runs WHERE id = :r FOR UPDATE"),
-                               {"r": run_id})
-        except Exception as error:  # noqa: BLE001 — only a lock timeout is waited out
+            status = connection.execute(
+                text("SELECT status FROM workflow_runs WHERE id = :r FOR UPDATE"),
+                {"r": run_id}).scalar()
+        except Exception as error:  # noqa: BLE001 — only a lock timeout or deadlock is waited out
             point.rollback()
-            if getattr(getattr(error, "orig", None), "sqlstate", None) != "55P03" or \
-                    attempt == HOLD_RUN_ATTEMPTS - 1:
+            if getattr(getattr(error, "orig", None), "sqlstate", None) not in \
+                    _WAIT_OUT_SQLSTATES or attempt == HOLD_RUN_ATTEMPTS - 1:
                 raise
         else:
             point.commit()
+            if status == "cancelled":
+                raise RunEnded(f"run {run_id} was cancelled while this step ran")
             return
 
 
@@ -9560,7 +9574,7 @@ def _run_claimed_step(connection: Connection, ctx: Any, run: Any, claimed: dict[
                 "run_id": run_id, "step_id": claimed["step_id"],
                 "capability": output.get("capability"), "outcome": "succeeded",
             })
-    except TransactionLost:
+    except (TransactionLost, RunEnded):
         raise                             # nothing can be recorded on it
     except CapabilityExecutionError as error:
         _hold_run(connection, run_id)

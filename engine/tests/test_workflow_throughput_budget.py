@@ -9,9 +9,10 @@ Three measurements, each bounded in time (the laptop is shared), all with no mod
              SUSTAINED when every run it started finished within the drain window after it and
              the backlog did not grow; the ramp stops at the first level that is not. Reported:
              the sustained rate (workflows/hour), p50/p95 run time at it, and the steps/hour the
-             engine moved over the whole ramp. Under the legacy 20 s tick a run takes longer than
-             the whole window, so there the steps/hour moved under a standing backlog is what is
-             measured, and workflows/hour is that over the 32 executed steps a run has.
+             engine moved over the whole ramp, and what those steps amount to in whole runs
+             (implied workflows/hour, over the 32 executed steps a run has). The SAME ramp in
+             every mode: under the legacy 20 s tick no run finishes inside a level, so its
+             sustained rate is 0 and its implied rate is the comparable number.
   agents     Light agent steps: a workflow of 10 `agent_work` steps (a named agent holding a
              skill), the agent's turn answered at once by a scripted agent (agent_steps.run), so
              everything around the turn — choosing the agent, scoping, judging the outcome,
@@ -64,13 +65,12 @@ from .test_workflow_latency_budget import (
 )
 
 PARTS = set((os.environ.get("BOSS_THROUGHPUT_PARTS") or "workflows,agents,builds").split(","))
+#: THE SAME RAMP IN EVERY MODE, so before and after are measured alike.
 RATES = [float(r) for r in (os.environ.get("BOSS_THROUGHPUT_RATES")
-                            or ("30,60,120,240,480" if MODE == "event" else "2")).split(",")]
-LEVEL_SECONDS = float(os.environ.get("BOSS_THROUGHPUT_LEVEL_SECONDS")
-                      or (30 if MODE == "event" else 240))
+                            or "30,60,120,240,480").split(",")]
+LEVEL_SECONDS = float(os.environ.get("BOSS_THROUGHPUT_LEVEL_SECONDS") or 30)
 DRAIN_SECONDS = float(os.environ.get("BOSS_THROUGHPUT_DRAIN_SECONDS") or 30)
-AGENT_SECONDS = float(os.environ.get("BOSS_THROUGHPUT_AGENT_SECONDS")
-                      or (45 if MODE == "event" else 120))
+AGENT_SECONDS = float(os.environ.get("BOSS_THROUGHPUT_AGENT_SECONDS") or 45)
 BUILDS = int(os.environ.get("BOSS_THROUGHPUT_BUILDS") or 3)
 #: A level whose run time p50 grew past this many times the first level's is a growing queue.
 BACKLOG_FACTOR = float(os.environ.get("BOSS_THROUGHPUT_BACKLOG_FACTOR") or 3)
@@ -253,7 +253,7 @@ def _measure_workflows(engine, project_id: str) -> dict[str, Any]:
                         run_ids.append(rid)
                         next_at += gap
                     time.sleep(min(0.01, max(0.0, next_at - time.monotonic())))
-                drain_end = time.monotonic() + (DRAIN_SECONDS if MODE == "event" else 0)
+                drain_end = time.monotonic() + DRAIN_SECONDS
                 while time.monotonic() < drain_end:
                     state = _runs_state(engine, mine)
                     if all(s["status"] == "completed" for s in state.values()):
@@ -285,9 +285,10 @@ def _measure_workflows(engine, project_id: str) -> dict[str, Any]:
     best = sustained[-1] if sustained else None
     steps_per_hour = steps / hours if hours else 0
     return {"levels": levels,
-            "sustained_workflows_per_hour": (best["rate_per_min"] * 60 if best
-                                             else round(steps_per_hour / STEPS_PER_RUN, 1)),
-            "sustained_from": "ramp" if best else "steps under a standing backlog",
+            "sustained_workflows_per_hour": best["rate_per_min"] * 60 if best else 0,
+            # What the steps moved would amount to, in whole runs: the ceiling a slower engine
+            # shows when not one run finishes inside the window.
+            "implied_workflows_per_hour": round(steps_per_hour / STEPS_PER_RUN, 1),
             "run_p50_s": best["run_p50_s"] if best else None,
             "run_p95_s": best["run_p95_s"] if best else None,
             "steps_per_hour": round(steps_per_hour), "resources": resources}
