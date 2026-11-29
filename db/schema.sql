@@ -16914,3 +16914,78 @@ CREATE TABLE IF NOT EXISTS run_data_keys (
 );
 CREATE INDEX IF NOT EXISTS run_data_keys_by_master ON run_data_keys (master_key_id);
 CREATE INDEX IF NOT EXISTS run_data_keys_by_project ON run_data_keys (project_id);
+-- ── BOSSAPP-1508/1509: a workflow run advances on the event, not on a 20 s tick ─────────────────
+-- WHAT A WAITING RUN DEPENDS ON, ANNOUNCED AT COMMIT on `boss_workflow_wake`
+-- (services/workflow_advancer.py listens in the API and advances the run at once): a step row
+-- added or changing status (a step done, a branch ready, a gate opened), a run changing status
+-- (a child run over wakes its parent), and the work a step waits on settling — a build, a panel,
+-- a preview, a deployment, a decision (an approval gate, a plan, a merge card, a PRD), a scan, CI.
+-- NOTIFY is transactional: a rolled-back change announces nothing. The payload is identity only;
+-- the advancer reads everything else. The 60 s safety sweep catches a note lost to a reconnect.
+CREATE OR REPLACE FUNCTION boss_workflow_wake_step() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status THEN
+    PERFORM pg_notify('boss_workflow_wake', json_build_object(
+      'run', NEW.workflow_run_id, 'project_id', NEW.project_id)::text);
+  END IF;
+  RETURN NULL;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'workflow_step_runs_wake'
+                 AND tgrelid = 'workflow_step_runs'::regclass) THEN
+    CREATE TRIGGER workflow_step_runs_wake AFTER INSERT OR UPDATE OF status ON workflow_step_runs
+      FOR EACH ROW EXECUTE FUNCTION boss_workflow_wake_step();
+  END IF;
+END $$;
+CREATE OR REPLACE FUNCTION boss_workflow_wake_run() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status THEN
+    PERFORM pg_notify('boss_workflow_wake', json_build_object(
+      'run', NEW.id, 'project_id', NEW.project_id)::text);
+    IF NEW.parent_run_id IS NOT NULL THEN
+      PERFORM pg_notify('boss_workflow_wake', json_build_object(
+        'run', NEW.parent_run_id, 'project_id', NEW.project_id)::text);
+    END IF;
+  END IF;
+  RETURN NULL;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'workflow_runs_wake'
+                 AND tgrelid = 'workflow_runs'::regclass) THEN
+    CREATE TRIGGER workflow_runs_wake AFTER INSERT OR UPDATE OF status ON workflow_runs
+      FOR EACH ROW EXECUTE FUNCTION boss_workflow_wake_run();
+  END IF;
+END $$;
+CREATE OR REPLACE FUNCTION boss_workflow_wake_awaited() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_notify('boss_workflow_wake', json_build_object(
+    'awaited', TG_TABLE_NAME, 'id', NEW.id)::text);
+  RETURN NULL;
+END $$;
+-- The tables a waiting step's work lives in: workflow_capability_runner._AWAIT_TABLES, with the
+-- column each keeps its status in (test_a_workflow_advances_on_the_event keeps the two equal).
+DO $$ DECLARE t text; c text; BEGIN
+  FOR t, c IN SELECT * FROM (VALUES
+      ('code_task_runs', 'status'), ('discovery_runs', 'status'), ('meeting_runs', 'status'),
+      ('decisions', 'status'), ('app_previews', 'status'), ('agent_runs', 'status'),
+      ('deployment_runs', 'status'), ('stack_deployments', 'status'),
+      ('security_scans', 'status'), ('architecture_reviews', 'status'), ('ci_waits', 'status'),
+      ('incident_recovery_checks', 'status'), ('repo_change_sets', 'state')) AS v(t, c) LOOP
+    IF to_regclass(t) IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM pg_trigger WHERE tgname = t || '_wake_workflows'
+          AND tgrelid = to_regclass(t)) THEN
+      EXECUTE format('CREATE TRIGGER %I AFTER UPDATE OF %I ON %I FOR EACH ROW '
+                     'WHEN (OLD.%I IS DISTINCT FROM NEW.%I) '
+                     'EXECUTE FUNCTION boss_workflow_wake_awaited()',
+                     t || '_wake_workflows', c, t, c, c);
+    END IF;
+  END LOOP;
+END $$;
+-- Which runs wait on a settled decision or piece of work (workflow_advancer.runs_awaiting).
+CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_decision
+  ON workflow_step_runs(decision_id) WHERE decision_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_awaited
+  ON workflow_step_runs((output->'await'->>'id')) WHERE status IN ('waiting', 'failed');
