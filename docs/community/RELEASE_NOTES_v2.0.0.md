@@ -1,6 +1,6 @@
-# BOSS Community 1.0.0
+# BOSS Community 2.0.0
 
-BOSS Community `v1.0.0` graduates from `v1.0-rc10.39` and unifies the full Principal Engineer intelligence wave, Acceptance Agent backend, Quick Lane, Kiro Crew parity, MetaTron CLI Waves C & D, Eventing M2.3, Model Routing M5, App Map, security/budget/sandbox hardening, web quarantine clearance, and the complete rebuilt **Agency Agents** core catalog (**283 specialized agents across 18 divisions + 299 governed `SKILL.md` playbooks**).
+BOSS Community `v2.0.0` graduates from `v1.0-rc10.39` and unifies the full Principal Engineer intelligence wave, Acceptance Agent backend, Quick Lane, Kiro Crew parity, MetaTron CLI Waves C & D, Eventing M2.3, Model Routing M5, App Map, security/budget/sandbox hardening, web quarantine clearance, and the complete rebuilt **Agency Agents** core catalog (**283 specialized agents across 18 divisions + 299 governed `SKILL.md` playbooks**).
 
 ## Highlights
 
