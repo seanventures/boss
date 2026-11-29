@@ -19,6 +19,7 @@ import yaml
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
 
+from . import sealed_payloads as _sp
 from . import two_pass
 from .core import emit_event, json_hash, make_id, now_utc
 from .workflow_custom_steps import (
@@ -157,6 +158,52 @@ class WorkflowNamespaceError(WorkflowError):
 
 class WorkflowBindingBlockedError(WorkflowError):
     pass
+
+
+def _sp_out(row: Any, connection: Any = None) -> dict[str, Any]:
+    """A step row's WHOLE output (sealed_payloads): opened when sealed at rest, as it is otherwise."""
+    return _sp.value_of(row, "workflow_step_runs", "output", db=connection) or {}
+
+
+def _sp_output_params(connection: Any, step_row: Any, output: Any) -> dict[str, Any]:
+    """{"output": plaintext JSON, "output_enc": sealed bytes or None} for a write of a step's
+    whole `output` (sealed_payloads): an UPDATE sets `output=CAST(:output AS JSONB),
+    output_enc=:output_enc` with these."""
+    ids = dict(step_row) if not isinstance(step_row, str) else {"id": step_row}
+    if not ids.get("project_id") or not ids.get("workflow_run_id"):
+        got = connection.execute(text("SELECT project_id, workflow_run_id FROM workflow_step_runs "
+                                      "WHERE id = :i"), {"i": ids["id"]}).mappings().first() or {}
+        ids = {**ids, **dict(got)}
+    plain, enc = _sp.stored(connection, "workflow_step_runs", "output", row_id=str(ids["id"]),
+                            project_id=str(ids.get("project_id") or ""),
+                            scope_id=str(ids.get("workflow_run_id") or ""), value=output or {})
+    return {"output": json.dumps(plain, default=str), "output_enc": enc}
+
+
+def _sp_merge_output(connection: Any, step_row_id: str, patch: Optional[Mapping[str, Any]] = None,
+                     drop: tuple[str, ...] = ()) -> dict[str, Any]:
+    """`output = (output - drop) || patch` on one step row (sealed_payloads.merge)."""
+    return _sp.merge(connection, "workflow_step_runs", "output", step_row_id, patch, drop)
+
+
+def _sp_merge_context(connection: Any, run_id: str, output: Optional[Mapping[str, Any]]) -> None:
+    """`context = context || output` on one run: each step's output merged into its run."""
+    if output:
+        _sp.merge(connection, "workflow_runs", "context", run_id, output)
+
+
+def _merging_update(connection: Any, sql: str, params: Mapping[str, Any], *,
+                    patch: Optional[Mapping[str, Any]] = None, drop: tuple[str, ...] = ()) -> Any:
+    """Run an UPDATE of workflow_step_runs that used to merge into `output` in SQL: the UPDATE
+    without the merge (it must say RETURNING id or RETURNING *), then the merge in Python on each
+    row it touched (sealed_payloads), then the first row as it is now (or None)."""
+    ids = connection.execute(text(sql.replace("RETURNING *", "RETURNING id")), dict(params)).scalars().all()
+    for step_run_id in ids:
+        _sp_merge_output(connection, step_run_id, patch, drop)
+    if not ids:
+        return None
+    return connection.execute(text("SELECT * FROM workflow_step_runs WHERE id = :i"),
+                              {"i": ids[0]}).mappings().first()
 
 
 def _json(value: Any, default: Any) -> Any:
@@ -3645,22 +3692,28 @@ def start_run(
     # TWO PRESSES, ONE RUN. The unique (project_id, dedupe_key) index settles a race between two
     # identical starts; the loser gets the winner's run back instead of an error. ON CONFLICT DO
     # NOTHING rather than catching the error: a failed INSERT would abort this transaction.
+    # SEALED AT REST with run data encryption on (sealed_payloads): the run's input beyond its brief
+    # and routing keys, and its test-run pins (copies of earlier steps' outputs).
+    _input_plain, _input_enc = _sp.stored(connection, "workflow_runs", "input", row_id=run_id,
+                                          project_id=project_id, scope_id=run_id, value=input_data or {})
+    _pins_plain, _pins_enc = _sp.stored(connection, "workflow_runs", "pins", row_id=run_id,
+                                        project_id=project_id, scope_id=run_id, value=pins or {})
     inserted = connection.execute(
         text(
             """
             INSERT INTO workflow_runs (
                 id, project_id, workflow_definition_id, workflow_version_id,
                 workflow_mapping_id, parent_run_id, root_run_id, actor, status,
-                input, context, policy_snapshot, dedupe_key,
+                input, input_enc, context, policy_snapshot, dedupe_key,
                 on_behalf_of, grant_id, authority_org_id, authority_run_id,
-                mode, pins, allow_live, rerun_of
+                mode, pins, pins_enc, allow_live, rerun_of
             ) VALUES (
                 :id, :project_id, :definition_id, :version_id, :mapping_id,
                 :parent_run_id, :root_run_id, :actor, 'validating',
-                CAST(:input AS JSONB), CAST(:context AS JSONB),
+                CAST(:input AS JSONB), :input_enc, CAST(:context AS JSONB),
                 CAST(:policy AS JSONB), :dedupe_key,
                 :on_behalf_of, :grant_id, :authority_org_id, :authority_run_id,
-                :mode, CAST(:pins AS JSONB), CAST(:allow_live AS JSONB),
+                :mode, CAST(:pins AS JSONB), :pins_enc, CAST(:allow_live AS JSONB),
                 CAST(:rerun_of AS JSONB)
             )
             ON CONFLICT DO NOTHING
@@ -3675,12 +3728,12 @@ def start_run(
             "parent_run_id": parent_run_id,
             "root_run_id": root_run_id,
             "actor": actor,
-            "input": json.dumps(input_data or {}),
+            "input": json.dumps(_input_plain), "input_enc": _input_enc,
             "context": json.dumps({}),
             "policy": json.dumps(policy_snapshot or {}),
             "dedupe_key": dedupe_key,
             "mode": mode,
-            "pins": json.dumps(pins or {}),
+            "pins": json.dumps(_pins_plain), "pins_enc": _pins_enc,
             "allow_live": json.dumps(list(allow_live or [])),
             "rerun_of": json.dumps(rerun_of) if rerun_of else None,
             **_consent.authority_columns(identity_acting),
@@ -3794,15 +3847,17 @@ def _insert_step_run(
     status: str,
 ) -> str:
     step_run_id = make_id("wfs")
+    _in_plain, _in_enc = _sp.stored(connection, "workflow_step_runs", "input", row_id=step_run_id,
+                                    project_id=project_id, scope_id=run_id, value=step.get("input") or {})
     connection.execute(
         text(
             """
             INSERT INTO workflow_step_runs (
                 id, project_id, workflow_run_id, step_id, step_kind, iteration,
-                status, input, binding_snapshot, max_attempts
+                status, input, input_enc, binding_snapshot, max_attempts
             ) VALUES (
                 :id, :project_id, :run_id, :step_id, :step_kind, :iteration,
-                :status, CAST(:input AS JSONB), CAST(:binding AS JSONB), :max_attempts
+                :status, CAST(:input AS JSONB), :input_enc, CAST(:binding AS JSONB), :max_attempts
             ) ON CONFLICT (workflow_run_id, step_id, iteration) DO NOTHING
             """
         ),
@@ -3814,7 +3869,7 @@ def _insert_step_run(
             "step_kind": step["kind"],
             "iteration": iteration,
             "status": status,
-            "input": json.dumps(step.get("input") or {}),
+            "input": json.dumps(_in_plain), "input_enc": _in_enc,
             "binding": json.dumps(step.get("binding") or {}),
             "max_attempts": int(step.get("max_attempts", 3)),
         },
@@ -3920,7 +3975,8 @@ def _producing_step(connection: Connection, run_id: str) -> Optional[dict[str, A
     row = connection.execute(
         text(
             """
-            SELECT step_id, step_kind, output FROM workflow_step_runs
+            SELECT id, project_id, workflow_run_id, step_id, step_kind, output, output_enc
+            FROM workflow_step_runs
             WHERE workflow_run_id = :run_id AND status = 'succeeded'
               AND COALESCE(step_kind, '') NOT IN :control
             ORDER BY completed_at DESC NULLS LAST
@@ -3931,7 +3987,7 @@ def _producing_step(connection: Connection, run_id: str) -> Optional[dict[str, A
     ).mappings().first()
     if row is None:
         return None
-    return {"step_id": row["step_id"], "output": _json(row["output"], {})}
+    return {"step_id": row["step_id"], "output": _sp_out(row, connection)}
 
 
 _GATE_PLACEHOLDER = re.compile(r"\{([^{}|]+)(?:\|([a-z_]+)(?::([A-Za-z0-9_]+))?)?\}")
@@ -4144,7 +4200,7 @@ def _gate_card(connection: Connection, run: Any, spec: dict[str, Any],
     `summary` template, else the producing step's own summary or note. No ids.
     """
     project_id = run["project_id"]
-    run_input = _json(run["input"], {})
+    run_input = _sp.value_of(run, "workflow_runs", "input", db=connection)
     subject = _gate_text(connection, project_id, template.get("subject"), context)
     if not subject:
         for key in ("title", "subject", "name"):
@@ -4271,8 +4327,10 @@ def _serialize_step(row: Any) -> dict[str, Any]:
         "step_kind": row["step_kind"],
         "iteration": int(row["iteration"]),
         "status": row["status"],
-        "input": _json(row["input"], {}),
-        "output": _json(row["output"], {}),
+        # The WHOLE values, opened when sealed at rest (sealed_payloads); a value that cannot be
+        # opened right now says so (`_content_unavailable`) instead of passing for empty.
+        "input": _sp.value_of(row, "workflow_step_runs", "input", strict=False),
+        "output": _sp.value_of(row, "workflow_step_runs", "output", strict=False),
         "binding_snapshot": _json(row["binding_snapshot"], {}),
         "evidence": _json(row["evidence"], []),
         "attempt": int(row["attempt"]),
@@ -4315,15 +4373,15 @@ def _serialize_run(row: Any) -> dict[str, Any]:
         "root_run_id": row.get("root_run_id"),
         "actor": row["actor"],
         "status": row["status"],
-        "input": shown_run_input(row["input"]),
-        "output": _json(row["output"], {}),
-        "context": _json(row["context"], {}),
+        "input": shown_run_input(_sp.value_of(row, "workflow_runs", "input", strict=False)),
+        "output": _sp.value_of(row, "workflow_runs", "output", strict=False),
+        "context": _sp.value_of(row, "workflow_runs", "context", strict=False),
         "policy_snapshot": _json(row["policy_snapshot"], {}),
         "current_frontier": _json(row["current_frontier"], []),
         "dedupe_key": row.get("dedupe_key"),
         # TEST RUNS AND RE-RUNS (workflow_test_runs): every run says which it is.
         "mode": row.get("mode") or "normal",
-        "pins": _json(row.get("pins"), {}),
+        "pins": _sp.value_of(row, "workflow_runs", "pins", strict=False) if "pins" in row else {},
         "allow_live": _json(row.get("allow_live"), []),
         "rerun_of": _json(row.get("rerun_of"), None),
         # key=value labels (services/run_tags.py, BOSSAPP-1519).
@@ -4483,7 +4541,7 @@ def _run_context(connection: Connection, run_id: str) -> dict[str, Any]:
     rows = connection.execute(
         text(
             """
-            SELECT step_id, iteration, status, output
+            SELECT id, project_id, workflow_run_id, step_id, iteration, status, output, output_enc
             FROM workflow_step_runs WHERE workflow_run_id=:run_id
             ORDER BY iteration, created_at
             """
@@ -4496,7 +4554,7 @@ def _run_context(connection: Connection, run_id: str) -> dict[str, Any]:
         value = {
             "status": row["status"],
             "iteration": int(row["iteration"]),
-            "output": _json(row["output"], {}),
+            "output": _sp_out(row, connection),
         }
         if key in outputs:
             existing = outputs[key]
@@ -4506,8 +4564,8 @@ def _run_context(connection: Connection, run_id: str) -> dict[str, Any]:
         else:
             outputs[key] = value
     return {
-        "input": _json(run["input"], {}),
-        "context": _json(run["context"], {}),
+        "input": _sp.value_of(run, "workflow_runs", "input", db=connection),
+        "context": _sp.value_of(run, "workflow_runs", "context", db=connection),
         "steps": outputs,
     }
 
@@ -4673,11 +4731,12 @@ def _mark_skipped(connection: Connection, run_id: str, step_id: str, reason: str
         text(
             """
             UPDATE workflow_step_runs
-            SET status='skipped', output=CAST(:output AS JSONB), completed_at=clock_timestamp(), updated_at=now()
+            SET status='skipped', output=CAST(:output AS JSONB), output_enc=:output_enc,
+                completed_at=clock_timestamp(), updated_at=now()
             WHERE id=:id AND status='pending'
             """
         ),
-        {"id": row["id"], "output": json.dumps({"reason": reason})},
+        {"id": row["id"], **_sp_output_params(connection, row, {"reason": reason})},
     )
     run = _run_row(connection, run_id)
     skipped = _step_row(connection, run_id, step_id, 0)
@@ -4693,11 +4752,12 @@ def _succeed_internal(
     iteration: int,
     output: dict[str, Any],
 ) -> Any:
+    target = _step_row(connection, run_id, step_id, iteration)
     connection.execute(
         text(
             """
             UPDATE workflow_step_runs
-            SET status='succeeded', output=CAST(:output AS JSONB),
+            SET status='succeeded', output=CAST(:output AS JSONB), output_enc=:output_enc,
                 lease_owner=NULL, lease_expires_at=NULL, heartbeat_at=NULL,
                 completed_at=clock_timestamp(), updated_at=now()
             WHERE workflow_run_id=:run_id AND step_id=:step_id AND iteration=:iteration
@@ -4707,23 +4767,19 @@ def _succeed_internal(
             "run_id": run_id,
             "step_id": step_id,
             "iteration": iteration,
-            "output": json.dumps(output or {}),
+            **(_sp_output_params(connection, target, output) if target is not None
+               else {"output": json.dumps(output or {}), "output_enc": None}),
         },
     )
     if output:
-        connection.execute(
-            text(
-                """
-                UPDATE workflow_runs
-                SET context=context || CAST(:output AS JSONB), updated_at=now()
-                WHERE id=:run_id
-                """
-            ),
-            {"run_id": run_id, "output": json.dumps(output)},
-        )
+        connection.execute(text("UPDATE workflow_runs SET updated_at=now() WHERE id=:run_id"),
+                           {"run_id": run_id})
+        _sp_merge_context(connection, run_id, output)
     row = _step_row(connection, run_id, step_id, iteration)
     run = _run_row(connection, run_id)
-    _emit_step_event(connection, run, "workflow.step_succeeded", row, {"output": output})
+    # The event carries the plaintext part only: a log is not where a sealed output is copied.
+    _emit_step_event(connection, run, "workflow.step_succeeded", row,
+                     {"output": _sp.plain_of("workflow_step_runs", "output", output)})
     return row
 
 
@@ -4960,17 +5016,15 @@ def _fail_for_each(connection: Connection, run_id: str, row: Any, reason: str,
 def _fail_for_each_item(connection: Connection, run_id: str, body_row: Any, each_id: str,
                         error: str) -> None:
     """A body run failed for good (its own attempts used up): its for_each fails with it."""
-    connection.execute(
-        text("UPDATE workflow_step_runs SET output = COALESCE(output, '{}'::jsonb) "
-             "|| CAST(:mark AS JSONB), updated_at=now() WHERE id=:id"),
-        {"id": body_row["id"], "mark": json.dumps({FOR_EACH_FAILED: each_id})},
-    )
+    _sp_merge_output(connection, body_row["id"], {FOR_EACH_FAILED: each_id})
+    connection.execute(text("UPDATE workflow_step_runs SET updated_at=now() WHERE id=:id"),
+                       {"id": body_row["id"]})
     each = _step_row(connection, run_id, each_id, 0)
     if each is None or each["status"] != "waiting":
         _refresh_frontier(connection, run_id)
         return
     index = int(body_row["iteration"])
-    count = int((_json(each["output"], {}) or {}).get("count") or 0)
+    count = int((_sp_out(each, connection) or {}).get("count") or 0)
     why = str(error or "its work failed").strip().rstrip(".")
     _fail_for_each(connection, run_id, each, f"item {index + 1} of {count} failed: {why}",
                    item_index=index, body_step_id=str(body_row["step_id"]))
@@ -4985,14 +5039,13 @@ def _activate_for_each_item(connection: Connection, run_id: str, each_id: str,
         run = _run_row(connection, run_id)
         _insert_step_run(connection, project_id=run["project_id"], run_id=run_id, step=body,
                          iteration=index, status="pending")
-    connection.execute(
-        text("UPDATE workflow_step_runs SET input = COALESCE(input, '{}'::jsonb) "
-             "|| CAST(:item AS JSONB), updated_at=now() WHERE workflow_run_id=:r "
-             "AND step_id=:s AND iteration=:i AND status='pending'"),
-        {"r": run_id, "s": body_id, "i": index,
-         "item": json.dumps({"for_each": each_id, "item": item, "item_index": index,
-                             "item_count": count})},
-    )
+    pending = _step_row(connection, run_id, body_id, index)
+    if pending is not None and pending["status"] == "pending":
+        # The item is the body's INPUT (sealed with it at rest: sealed_payloads).
+        _sp.merge(connection, "workflow_step_runs", "input", pending["id"],
+                  {"for_each": each_id, "item": item, "item_index": index, "item_count": count})
+        connection.execute(text("UPDATE workflow_step_runs SET updated_at=now() WHERE id=:id"),
+                           {"id": pending["id"]})
     _activate_step(connection, run_id, body_id, index)
     started = _step_row(connection, run_id, body_id, index)
     if started is not None and started["status"] == "ready":
@@ -5011,7 +5064,7 @@ def _start_for_each(connection: Connection, run: Any, row: Any, template: dict[s
     succeeded keep their results.
     """
     run_id, sid = run["id"], str(row["step_id"])
-    previous = _json(row["output"], {}) or {}
+    previous = _sp_out(row, connection) or {}
     items = previous.get("items") if isinstance(previous.get("items"), list) else None
     retried = items is not None
     if items is None:
@@ -5036,21 +5089,21 @@ def _start_for_each(connection: Connection, run: Any, row: Any, template: dict[s
         _after_success(connection, run_id, sid, int(row["iteration"]))
         return
     if retried:
-        connection.execute(
+        again = connection.execute(
             text("UPDATE workflow_step_runs SET status='pending', attempt=0, last_error=NULL, "
                  "started_at=NULL, completed_at=NULL, lease_owner=NULL, lease_expires_at=NULL, "
                  "heartbeat_at=NULL, attempt_timeout_at=NULL, run_after=now(), "
-                 "output = COALESCE(output, '{}'::jsonb) - CAST(:mark AS TEXT), "
                  "updated_at=now() WHERE workflow_run_id=:r AND step_id=:s "
-                 "AND status IN ('failed', 'deadlettered', 'cancelled')"),
-            {"r": run_id, "s": body_id, "mark": FOR_EACH_FAILED},
-        )
+                 "AND status IN ('failed', 'deadlettered', 'cancelled') RETURNING id"),
+            {"r": run_id, "s": body_id},
+        ).scalars().all()
+        for again_id in again:
+            _sp_merge_output(connection, again_id, drop=(FOR_EACH_FAILED,))
+    _sp_merge_output(connection, row["id"], {"for_each": sid, "items": items, "count": count, "done": 0})
     connection.execute(
         text("UPDATE workflow_step_runs SET status='waiting', last_error=NULL, "
-             "completed_at=NULL, output = COALESCE(output, '{}'::jsonb) || CAST(:out AS JSONB), "
-             "updated_at=now() WHERE id=:id"),
-        {"id": row["id"], "out": json.dumps({"for_each": sid, "items": items, "count": count,
-                                             "done": 0})},
+             "completed_at=NULL, updated_at=now() WHERE id=:id"),
+        {"id": row["id"]},
     )
     _emit_step_event(connection, run, "workflow.for_each_started",
                      _step_row(connection, run_id, sid, int(row["iteration"])), data)
@@ -5072,7 +5125,7 @@ def _advance_for_each(connection: Connection, run_id: str, template: dict[str, A
     each = _step_row(connection, run_id, sid, 0)
     if each is None or each["status"] != "waiting":
         return
-    out = _json(each["output"], {}) or {}
+    out = _sp_out(each, connection) or {}
     items = out.get("items") if isinstance(out.get("items"), list) else []
     count = len(items)
     rows = {int(r["iteration"]): r for r in connection.execute(
@@ -5081,8 +5134,8 @@ def _advance_for_each(connection: Connection, run_id: str, template: dict[str, A
     done = [i for i in range(count) if i in rows and _settled_for_downstream(rows[i])]
     if len(done) == count:
         results = [
-            _json(rows[i]["output"], {}) if rows[i]["status"] == "succeeded"
-            else {"skipped": True, "reason": (_json(rows[i]["output"], {}) or {}).get(
+            _sp_out(rows[i], connection) if rows[i]["status"] == "succeeded"
+            else {"skipped": True, "reason": (_sp_out(rows[i], connection) or {}).get(
                 "skip_reason")}
             for i in range(count)
         ]
@@ -5094,11 +5147,9 @@ def _advance_for_each(connection: Connection, run_id: str, template: dict[str, A
         _after_success(connection, run_id, sid, 0)
         return
     if int(out.get("done") or 0) != len(done):
-        connection.execute(
-            text("UPDATE workflow_step_runs SET output = output || CAST(:d AS JSONB), "
-                 "updated_at=now() WHERE id=:id"),
-            {"id": each["id"], "d": json.dumps({"done": len(done)})},
-        )
+        _sp_merge_output(connection, each["id"], {"done": len(done)})
+        connection.execute(text("UPDATE workflow_step_runs SET updated_at=now() WHERE id=:id"),
+                           {"id": each["id"]})
     live = sum(1 for r in rows.values() if r["status"] in ACTIVE_STEP_STATES)
     room = int(template.get("concurrency") or 1) - live
     body = _step_map(_run_spec(connection, run_id))[body_id]
@@ -5161,13 +5212,13 @@ def _process_control_step(connection: Connection, run: Any, row: Any) -> None:
                 text(
                     """
                     UPDATE workflow_step_runs SET status='waiting',
-                        output=CAST(:output AS JSONB), updated_at=now()
+                        output=CAST(:output AS JSONB), output_enc=:output_enc, updated_at=now()
                     WHERE id=:id
                     """
                 ),
                 {
                     "id": row["id"],
-                    "output": json.dumps({"continued": True, "iteration": iteration}),
+                    **_sp_output_params(connection, row, {"continued": True, "iteration": iteration}),
                 },
             )
             _activate_step(connection, run["id"], loop_body(template)[0], iteration)
@@ -5223,13 +5274,13 @@ def _process_control_step(connection: Connection, run: Any, row: Any) -> None:
             text(
                 """
                 UPDATE workflow_step_runs SET status='waiting',
-                    output=CAST(:output AS JSONB), updated_at=now()
+                    output=CAST(:output AS JSONB), output_enc=:output_enc, updated_at=now()
                 WHERE id=:id
                 """
             ),
             {
                 "id": row["id"],
-                "output": json.dumps({"continued": True, "iteration": iteration}),
+                **_sp_output_params(connection, row, {"continued": True, "iteration": iteration}),
             },
         )
         _activate_step(connection, run["id"], loop_body(template)[0], iteration)
@@ -5244,14 +5295,14 @@ def _process_control_step(connection: Connection, run: Any, row: Any) -> None:
                 """
                 UPDATE workflow_step_runs
                 SET status='waiting', run_after=:wake_at,
-                    output=CAST(:output AS JSONB), updated_at=now()
+                    output=CAST(:output AS JSONB), output_enc=:output_enc, updated_at=now()
                 WHERE id=:id
                 """
             ),
             {
                 "id": row["id"],
                 "wake_at": wake_at,
-                "output": json.dumps({"wake_at": wake_at.isoformat()}),
+                **_sp_output_params(connection, row, {"wake_at": wake_at.isoformat()}),
             },
         )
         connection.execute(
@@ -5475,7 +5526,8 @@ def _waiting_steps(connection: Connection, run_id: str) -> list[dict[str, Any]]:
             text(
                 """
                 SELECT s.*, d.status AS decision_status, c.status AS child_status,
-                       c.output AS child_output
+                       c.output AS child_output, c.output_enc AS child_output_enc,
+                       c.project_id AS child_project_id
                 FROM workflow_step_runs s
                 LEFT JOIN decisions d ON d.id = s.decision_id
                 LEFT JOIN workflow_runs c ON c.id = s.child_workflow_run_id
@@ -5581,7 +5633,12 @@ def advance_run(connection: Connection, project_id: str, run_id: str) -> dict[st
             else:
                 output = {
                     "child_workflow_run_id": step["child_workflow_run_id"],
-                    "output": _json(step["child_output"], {}),
+                    # The child run's whole output (sealed_payloads), opened in Python.
+                    "output": _sp.value_of({"id": step["child_workflow_run_id"],
+                                            "project_id": step.get("child_project_id"),
+                                            "output": step["child_output"],
+                                            "output_enc": step.get("child_output_enc")},
+                                           "workflow_runs", "output", db=connection),
                 }
             _succeed_internal(connection, run_id, step_id, iteration, output)
             _after_success(connection, run_id, step_id, iteration)
@@ -5722,21 +5779,21 @@ def _stamp_tolerated(connection: Connection, run_id: str, join_id: str, iteratio
     THE PARTIAL FAILURE STAYS VISIBLE. The step keeps its failed status and its error — the
     bundled fan-out template promises to "make partial failures visible" — and gains the name
     of the join that released without it, which is what exempts it from stopping the run."""
-    connection.execute(
+    stamped = connection.execute(
         text(
             """
-            UPDATE workflow_step_runs
-            SET output = COALESCE(output, '{}'::jsonb)
-                         || jsonb_build_object(CAST(:key AS TEXT), CAST(:join_id AS TEXT)),
-                updated_at = now()
+            UPDATE workflow_step_runs SET updated_at = now()
             WHERE workflow_run_id=:run_id AND iteration=:iteration
               AND step_id IN :step_ids AND status IN ('failed', 'deadlettered')
               AND output->>CAST(:key AS TEXT) IS NULL
+            RETURNING id
             """
         ).bindparams(bindparam("step_ids", expanding=True)),
         {"run_id": run_id, "iteration": iteration, "step_ids": tuple(wait_for),
-         "key": TOLERATED_BY_JOIN, "join_id": join_id},
-    )
+         "key": TOLERATED_BY_JOIN},
+    ).scalars().all()
+    for step_run_id in stamped:     # a control key: plaintext, and in the sealed whole (sealed_payloads)
+        _sp_merge_output(connection, step_run_id, {TOLERATED_BY_JOIN: join_id})
 
 
 def _an_any_join_may_go_on_without(connection: Connection, run_id: str, row: Any) -> bool:
@@ -5819,7 +5876,7 @@ def _stop_run_at(connection: Connection, run_id: str, row: Any) -> None:
     # standalone gate is never skipped past; a refused action can be.
     gate = _is_gate_step(template)
     refused = gate or bool(
-        (_json(dict(row).get("output"), {}) or {}).get("rejected_by_approver"))
+        (_json(row["output"], {}) or {}).get("rejected_by_approver"))   # a plaintext control key
     choices = ("Retry asks again; Stop ends the run." if gate
                else "Retry asks again; Skip carries on without it." if refused
                else "Try it again, or skip it and carry on.")
@@ -5876,7 +5933,7 @@ def _follow_edges_left_behind(connection: Connection, run_id: str) -> None:
         {"run_id": run_id},
     ).mappings().all()
     for row in rows:
-        taken = (_json(row["output"], {}) or {}).get(ERROR_PATH_TAKEN)
+        taken = (_json(row["output"], {}) or {}).get(ERROR_PATH_TAKEN)   # a plaintext control key
         if row["status"] == "failed" and taken:
             # A step that failed into its error path while the run was paused: the error step.
             if str(taken) in steps:
@@ -6072,17 +6129,24 @@ def _maybe_finish_run(connection: Connection, run_id: str) -> None:
                 final_status = "rejected"
     except Exception:  # noqa: BLE001
         final_status = "completed"
-    connection.execute(
+    finished = connection.execute(
         text(
             """
             UPDATE workflow_runs
-            SET status=:final_status, output=context, current_frontier='[]'::jsonb,
+            SET status=:final_status, current_frontier='[]'::jsonb,
                 completed_at=clock_timestamp(), updated_at=now()
             WHERE id=:id AND status IN ('running','waiting')
+            RETURNING id, project_id, context, context_enc
             """
         ),
         {"id": run_id, "final_status": final_status},
-    )
+    ).mappings().first()
+    if finished is not None:
+        # output = context, copied in Python: the AAD names the column, so a sealed context is
+        # opened and sealed again as the output (sealed_payloads).
+        _sp.write(connection, "workflow_runs", "output", run_id,
+                  _sp.value_of(finished, "workflow_runs", "context", db=connection),
+                  project_id=str(finished["project_id"]), scope_id=run_id)
     emit_event(
         connection,
         run["project_id"],
@@ -6120,23 +6184,24 @@ def _refuse_step(
     `failed` rather than a status of its own — the run is blocked either way, and a step that
     did not pass is the thing every other reader of this table already understands.
     """
-    connection.execute(
+    refused = connection.execute(
         text(
             """
             UPDATE workflow_step_runs
             SET status='failed', completed_at=clock_timestamp(), updated_at=now(),
-                last_error=:reason,
-                output = COALESCE(output, '{}'::jsonb) || CAST(:out AS JSONB)
+                last_error=:reason
             WHERE workflow_run_id=:run_id AND step_id=:step_id AND iteration=:iteration
               AND status='waiting'
+            RETURNING id
             """
         ),
         {"run_id": run_id, "step_id": step_id, "iteration": iteration,
          "reason": ("you rejected it" if outcome == "rejected"
-                    else f"the approval {outcome} before anybody answered"),
-         "out": json.dumps({"decision_id": decision_id, "outcome": outcome,
-                            "rejected_by_approver": outcome == "rejected"})},
-    )
+                    else f"the approval {outcome} before anybody answered")},
+    ).scalars().all()
+    for refused_id in refused:
+        _sp_merge_output(connection, refused_id, {"decision_id": decision_id, "outcome": outcome,
+                                                  "rejected_by_approver": outcome == "rejected"})
 
 
 def _step_display(connection: Connection, run: Any, step_id: str) -> str:
@@ -6329,7 +6394,7 @@ def claim_step(
              "WHERE id=:id AND status IN ('running','waiting')"),
         {"id": run_id},
     )
-    waited = (_json(row["output"], {}) or {}).get("waiting")
+    waited = (_sp_out(row, connection) or {}).get("waiting")
     if isinstance(waited, dict) and waited.get("sentence"):
         # THE WAIT IS OVER, SO ITS SENTENCE GOES. `wait_step` put "… Waiting for the
         # per-minute budget" on the run's card; the step being claimed again is the end of
@@ -6416,7 +6481,7 @@ def force_complete_waiting_step(
         text(
             """
             UPDATE workflow_step_runs
-            SET status=:status, output=CAST(:output AS JSONB),
+            SET status=:status, output=CAST(:output AS JSONB), output_enc=:output_enc,
                 completed_at=GREATEST(COALESCE(started_at, clock_timestamp()),
                                       LEAST(clock_timestamp(),
                                             COALESCE(CAST(:finished AS timestamptz),
@@ -6426,7 +6491,8 @@ def force_complete_waiting_step(
             RETURNING *
             """
         ),
-        {"id": step_run_id, "project_id": project_id, "output": json.dumps(output),
+        {"id": step_run_id, "project_id": project_id,
+         **_sp_output_params(connection, step_run_id, output),
          "finished": finished_at, "status": "skipped" if not_run else "succeeded"},
     ).mappings().first()
     if not row:
@@ -6443,16 +6509,9 @@ def force_complete_waiting_step(
     if output:
         # Into the run context, which is where `{"from_step": ..., "field": ...}` reads from.
         # Without this "deploy the thing you just built" resolves to nothing.
-        connection.execute(
-            text(
-                """
-                UPDATE workflow_runs
-                SET context=context || CAST(:output AS JSONB), updated_at=now()
-                WHERE id=:run_id
-                """
-            ),
-            {"run_id": row["workflow_run_id"], "output": json.dumps(output)},
-        )
+        connection.execute(text("UPDATE workflow_runs SET updated_at=now() WHERE id=:run_id"),
+                           {"run_id": row["workflow_run_id"]})
+        _sp_merge_context(connection, row["workflow_run_id"], output)
     _emit_step_event(
         connection, _run_row(connection, row["workflow_run_id"]),
         "workflow.step_skipped" if not_run else "workflow.step_succeeded", row,
@@ -6484,20 +6543,17 @@ def force_fail_waiting_step(
     the runner recorded it succeeded as `failed_continued`, and its half-written dossier walked
     on into a panel, an auto-approved spec and a build that nobody had decided should happen.
     """
-    row = connection.execute(
-        text(
-            """
+    row = _merging_update(
+        connection,
+        """
             UPDATE workflow_step_runs
             SET status='failed', last_error=:error, completed_at=clock_timestamp(),
-                output = COALESCE(output, '{}'::jsonb) || CAST(:output AS JSONB),
                 updated_at=now()
             WHERE id=:id AND project_id=:project_id AND status='waiting'
             RETURNING *
-            """
-        ),
-        {"id": step_run_id, "project_id": project_id, "error": error[:500],
-         "output": json.dumps(output or {})},
-    ).mappings().first()
+        """,
+        {"id": step_run_id, "project_id": project_id, "error": error[:500]},
+        patch=output or {})
     if not row:
         raise WorkflowNotFoundError("Waiting workflow step not found.")
     _emit_step_event(
@@ -6533,7 +6589,7 @@ def skipped_by_operator(row: Any) -> bool:
     failed, so Retry was refused (review of c8de36b)."""
     if row["status"] != "skipped":
         return False
-    output = _json(row["output"], {})
+    output = _json(row["output"], {})     # a control key: in the plaintext allowlist (sealed_payloads)
     return bool(isinstance(output, dict) and output.get("skipped_by_operator"))
 
 
@@ -6547,7 +6603,7 @@ def released_not_run(row: Any) -> bool:
     reason kept, and released like a success — never a branch the run did not take."""
     if row["status"] != "skipped":
         return False
-    output = _json(row["output"], {})
+    output = _json(row["output"], {})     # a control key: in the plaintext allowlist (sealed_payloads)
     return bool(isinstance(output, dict) and output.get(RELEASED_NOT_RUN))
 
 
@@ -6644,9 +6700,9 @@ def retry_failed_step(
     if version is not None:
         _consent.require_for_retry(
             connection, project_id=project_id, run_id=run_id,
-            spec=_json(version["spec"], {}), input_data=_json(run["input"], {}),
+            spec=_json(version["spec"], {}), input_data=_sp.value_of(run, "workflow_runs", "input", db=connection),
             title=consent_task_title(connection, project_id, run["workflow_definition_id"],
-                                     _json(run["input"], {})))
+                                     _sp.value_of(run, "workflow_runs", "input", db=connection)))
     # A PERSON'S TRY AGAIN STARTS THE WAITS AFRESH, as it does the attempts. `waiting.count`
     # bounds how often one step waits for the budget (wait_step); kept across a Retry, a step
     # stopped after MAX_STEP_WAITS failed again at its very next wait — the person raised the
@@ -6655,36 +6711,37 @@ def retry_failed_step(
     # a ready step with a decision on it reads as released — so Retry ran the work the person
     # had said no to. The answer is cleared (it stays in the step's history as
     # `refused_decision_id`), and the step opens a fresh decision when it is reached.
-    refused = bool((_json(row["output"], {}) or {}).get("rejected_by_approver"))
+    refused = bool((_sp_out(row, connection) or {}).get("rejected_by_approver"))
     # WHAT THE NEXT ATTEMPT IS TOLD. The operator's note, and which build the failed attempt
     # was — so a retried build resumes that lineage instead of starting blind from main.
-    previous = _json(row["output"], {}) or {}
+    previous = _sp_out(row, connection) or {}
     retry_marker = {"retry_note": note, "retried_by": actor,
                     "retried_from_code_task_run_id": _code_task_of(previous)}
+    # The merges once done in SQL, now in Python on the whole output (sealed_payloads).
+    _sp_merge_output(connection, row["id"],
+                     {**({"refused_decision_id": str(row["decision_id"]) if row["decision_id"] is not None
+                          else None} if refused else {}), **retry_marker},
+                     drop=("waiting",) + (("rejected_by_approver", "outcome") if refused else ()))
     connection.execute(
         # The retry is a new attempt and is timed as one: its clock starts when it is leased.
         # Keeping the first attempt's start made a deploy retried the next morning read
         # "14h 16m" for a step that ran in twenty seconds.
         text("UPDATE workflow_step_runs SET status='ready', attempt=0, last_error=NULL, "
              "started_at=NULL, completed_at=NULL, "
-             "lease_owner=NULL, lease_expires_at=NULL, run_after=now(), updated_at=now(), "
-             "output = ((COALESCE(output, '{}'::jsonb) - 'waiting'"
-             + (" - 'rejected_by_approver' - 'outcome') || jsonb_build_object("
-                "'refused_decision_id', CAST(decision_id AS text))) "
-                "|| CAST(:retry AS JSONB), decision_id = NULL "
-                if refused else ") || CAST(:retry AS JSONB)) ")
+             "lease_owner=NULL, lease_expires_at=NULL, run_after=now(), updated_at=now()"
+             + (", decision_id = NULL " if refused else " ")
              + "WHERE id=:id"),
-        {"id": row["id"], "retry": json.dumps(retry_marker)},
+        {"id": row["id"]},
     )
     if row["status"] == "skipped":
         # UN-SKIPPED: the operator's skip is kept as history (`unskipped`), never as the state of
         # a step that is about to run — a later success must not still read "skipped by …".
-        connection.execute(
-            text("UPDATE workflow_step_runs SET completed_at=NULL, output = (output "
-                 "- 'skipped_by_operator' - 'skip_reason' - 'skipped_by' - 'skipped_from' "
-                 "- 'status') || jsonb_build_object('unskipped', jsonb_build_object("
-                 "'reason', output->'skip_reason', 'by', output->'skipped_by')) WHERE id=:id"),
-            {"id": row["id"]})
+        was = _sp_out(row, connection) or {}
+        _sp_merge_output(connection, row["id"],
+                         {"unskipped": {"reason": was.get("skip_reason"), "by": was.get("skipped_by")}},
+                         drop=("skipped_by_operator", "skip_reason", "skipped_by", "skipped_from", "status"))
+        connection.execute(text("UPDATE workflow_step_runs SET completed_at=NULL WHERE id=:id"),
+                           {"id": row["id"]})
     emit_event(connection, project_id, "workflow.step_retried", actor, "workflow_run", run_id,
                {"step_id": step_id, "was": row["status"],
                 "workflow_step_run_id": row["id"],
@@ -6693,7 +6750,7 @@ def retry_failed_step(
     # operator has not decided about. See `_set_moving_again`.
     run_status = _set_moving_again(connection, run_id)
     named = _step_display(connection, run, step_id)
-    asks_again = bool((_json(row["output"], {}) or {}).get("rejected_by_approver"))
+    asks_again = bool((_sp_out(row, connection) or {}).get("rejected_by_approver"))
     return {"run_id": run_id, "step_id": step_id, "status": "ready", "was": row["status"],
             "run_status": run_status,
             # The words the console shows for it: short, never a server fragment.
@@ -6770,7 +6827,7 @@ def skip_failed_step(
     row = _latest_step_row(connection, project_id, run_id, step_id)
     if not row:
         raise WorkflowNotFoundError(f"no step '{step_id}' on run {run_id}")
-    existing = _json(row["output"], {})
+    existing = _sp_out(row, connection)
     if row["status"] == "skipped" and isinstance(existing, dict) \
             and existing.get("skipped_by_operator"):
         # Pressed twice. The first press already decided; report it rather than refuse it.
@@ -6801,20 +6858,17 @@ def skip_failed_step(
         "failure": row["last_error"],
         "note": f"skipped by {who or 'an operator'}: {reason[:300]}",
     }
-    updated = connection.execute(
-        text(
-            """
+    updated = _merging_update(
+        connection,
+        """
             UPDATE workflow_step_runs
             SET status='skipped', lease_owner=NULL, lease_expires_at=NULL, heartbeat_at=NULL,
                 completed_at=clock_timestamp(),
-                output = COALESCE(output, '{}'::jsonb) || CAST(:output AS JSONB),
                 updated_at=now()
             WHERE id=:id
             RETURNING *
-            """
-        ),
-        {"id": row["id"], "output": json.dumps(marker)},
-    ).mappings().one()
+        """,
+        {"id": row["id"]}, patch=marker)
     # The operator's act, attributed to the operator — not to whoever started the run.
     emit_event(
         connection, project_id, "workflow.step_skipped", actor, "workflow_run", run_id,
@@ -6853,23 +6907,15 @@ def repoint_waiting_step(
     different work, and the note records the substitution so the operator can see why the id
     under the step changed rather than finding a stranger there.
     """
-    row = connection.execute(
-        text(
-            """
-            UPDATE workflow_step_runs
-            SET output = COALESCE(output, '{}'::jsonb)
-                         || jsonb_build_object('await', CAST(:handle AS JSONB),
-                                               'awaited_note', CAST(:note AS TEXT),
-                                               'code_task_run_id', CAST(:new_id AS TEXT)),
-                updated_at = now()
+    row = _merging_update(
+        connection,
+        """
+            UPDATE workflow_step_runs SET updated_at = now()
             WHERE id=:id AND project_id=:project_id AND status='waiting'
             RETURNING *
-            """
-        ),
-        {"id": step_run_id, "project_id": project_id,
-         "handle": json.dumps(handle), "note": note[:500],
-         "new_id": str(handle.get("id") or "")},
-    ).mappings().first()
+        """,
+        {"id": step_run_id, "project_id": project_id},
+        patch={"await": handle, "awaited_note": note[:500], "code_task_run_id": str(handle.get("id") or "")})
     if not row:
         raise WorkflowNotFoundError("Waiting workflow step not found.")
     # The RUN moves again too. A previous attempt may have marked it failed before the retry
@@ -6898,21 +6944,17 @@ def requeue_waiting_step(
     attempt count starts afresh as a Try again's does. The run moves again, through the one
     door out of a stop, so a paused or closed run is left as it is.
     """
-    row = connection.execute(
-        text(
-            """
+    row = _merging_update(
+        connection,
+        """
             UPDATE workflow_step_runs
             SET status='ready', attempt=0, last_error=NULL, started_at=NULL, completed_at=NULL,
                 lease_owner=NULL, lease_expires_at=NULL, run_after=now(), decision_id=NULL,
-                output = (COALESCE(output, '{}'::jsonb) - 'waiting' - 'await')
-                         || CAST(:output AS JSONB),
                 updated_at=now()
             WHERE id=:id AND project_id=:project_id AND status='waiting'
             RETURNING *
-            """
-        ),
-        {"id": step_run_id, "project_id": project_id, "output": json.dumps(output)},
-    ).mappings().first()
+        """,
+        {"id": step_run_id, "project_id": project_id}, patch=output, drop=("waiting", "await"))
     if not row:
         raise WorkflowNotFoundError("Waiting workflow step not found.")
     emit_event(connection, project_id, event, "boss", "workflow_run", row["workflow_run_id"],
@@ -6940,26 +6982,20 @@ def reopen_failed_step(
     the await handle and the status change, and the note records the substitution — a step that
     silently changed which run it was watching would be worse than the stuck one.
     """
-    row = connection.execute(
-        text(
-            """
+    row = _merging_update(
+        connection,
+        """
             UPDATE workflow_step_runs
             SET status='waiting', last_error=NULL, completed_at=NULL,
                 lease_owner=NULL, lease_expires_at=NULL,
-                -- A reopened step starts its budget waits afresh, as a Try again does.
-                output = (COALESCE(output, '{}'::jsonb) - 'waiting')
-                         || jsonb_build_object('await', CAST(:handle AS JSONB),
-                                               'awaited_note', CAST(:note AS TEXT),
-                                               'code_task_run_id', CAST(:new_id AS TEXT)),
                 updated_at = now()
             WHERE id=:id AND project_id=:project_id AND status='failed'
             RETURNING *
-            """
-        ),
-        {"id": step_run_id, "project_id": project_id,
-         "handle": json.dumps(handle), "note": note[:500],
-         "new_id": str(handle.get("id") or "")},
-    ).mappings().first()
+        """,
+        {"id": step_run_id, "project_id": project_id},
+        # A reopened step starts its budget waits afresh, as a Try again does.
+        patch={"await": handle, "awaited_note": note[:500], "code_task_run_id": str(handle.get("id") or "")},
+        drop=("waiting",))
     if not row:
         raise WorkflowNotFoundError("Failed workflow step not found.")
     # The run was marked failed when the step was. It is waiting again now, and leaving it
@@ -7026,14 +7062,14 @@ def park_step_awaiting(
         text(
             """
             UPDATE workflow_step_runs
-            SET status='waiting', output=CAST(:output AS JSONB),
+            SET status='waiting', output=CAST(:output AS JSONB), output_enc=:output_enc,
                 lease_owner=NULL, lease_expires_at=NULL,
                 started_at=COALESCE(started_at, clock_timestamp()), updated_at=now()
             WHERE id=:id
             RETURNING *
             """
         ),
-        {"id": step_run_id, "output": json.dumps(output)},
+        {"id": step_run_id, **_sp_output_params(connection, row, output)},
     ).mappings().first()
     # ONLY A MOVING RUN GOES TO `waiting`. This was unconditional, so a branch that parked after
     # its run had been stopped at a failed sibling — or cancelled while the branch was still
@@ -7166,7 +7202,7 @@ def complete_step(
         text(
             """
             UPDATE workflow_step_runs
-            SET status=:status, output=CAST(:output AS JSONB),
+            SET status=:status, output=CAST(:output AS JSONB), output_enc=:output_enc,
                 evidence=CAST(:evidence AS JSONB), lease_owner=NULL,
                 lease_expires_at=NULL, heartbeat_at=NULL,
                 completed_at=clock_timestamp(), updated_at=now()
@@ -7176,22 +7212,15 @@ def complete_step(
         {
             "status": "skipped" if not_run else "succeeded",
             "id": step_run_id,
-            "output": json.dumps({**(output or {}), RELEASED_NOT_RUN: True} if not_run
-                                 else (output or {}), default=str),
+            **_sp_output_params(connection, row, json.loads(json.dumps(
+                {**(output or {}), RELEASED_NOT_RUN: True} if not_run else (output or {}), default=str))),
             "evidence": json.dumps(evidence or [], default=str),
         },
     ).mappings().one()
     if output:
-        connection.execute(
-            text(
-                """
-                UPDATE workflow_runs
-                SET context=context || CAST(:output AS JSONB), updated_at=now()
-                WHERE id=:run_id
-                """
-            ),
-            {"run_id": row["workflow_run_id"], "output": json.dumps(output, default=str)},
-        )
+        connection.execute(text("UPDATE workflow_runs SET updated_at=now() WHERE id=:run_id"),
+                           {"run_id": row["workflow_run_id"]})
+        _sp_merge_context(connection, row["workflow_run_id"], json.loads(json.dumps(output, default=str)))
     run = _run_row(connection, row["workflow_run_id"])
     _emit_step_event(
         connection,
@@ -7359,7 +7388,7 @@ def wait_step(
         raise WorkflowNotFoundError("Workflow step run not found.")
     if row["status"] not in {"leased", "running"} or row["lease_owner"] != worker_id:
         raise WorkflowLeaseError("Workflow step is not leased by this worker.")
-    earlier = (_json(row["output"], {}) or {}).get("waiting") or {}
+    earlier = (_sp_out(row, connection) or {}).get("waiting") or {}
     waits = int(earlier.get("count") or 0) + 1 if isinstance(earlier, dict) else 1
     if waits > MAX_STEP_WAITS:
         # What keeps it full decides what to do: a per-minute cap spent continuously, or other
@@ -7385,20 +7414,16 @@ def wait_step(
                 f"{reason.rstrip('.')}. It resumes by itself — nothing to do.")[:1000]
     waiting = {"kind": kind, "reason": reason, "until": wake_at.isoformat(), "count": waits,
                "sentence": sentence}
-    updated = connection.execute(
-        text(
-            """
+    updated = _merging_update(
+        connection,
+        """
             UPDATE workflow_step_runs
             SET status='ready', attempt=GREATEST(attempt - 1, 0), run_after=:wake_at,
                 lease_owner=NULL, lease_expires_at=NULL, heartbeat_at=NULL,
-                output = COALESCE(output, '{}'::jsonb) || CAST(:output AS JSONB),
                 updated_at=now()
             WHERE id=:id RETURNING *
-            """
-        ),
-        {"id": row["id"], "wake_at": wake_at,
-         "output": json.dumps({"waiting": waiting})},
-    ).mappings().one()
+        """,
+        {"id": row["id"], "wake_at": wake_at}, patch={"waiting": waiting})
     run = _run_row(connection, row["workflow_run_id"])
     connection.execute(
         text("UPDATE workflow_runs SET status='waiting', blocked_reason=:sentence, "
@@ -7527,31 +7552,27 @@ def _fail_attempt(
     # DUE ON THE DATABASE'S CLOCK: a claim compares run_after with the database's now(), so it
     # is set from that same clock — the app's clock would make a retry with no back-off "not due
     # yet" whenever the two differ (and inside one transaction, where now() stands still).
-    updated = connection.execute(
-        text(
-            """
+    # MERGED, not replaced: a step that parked and then failed keeps the await handle it was
+    # waiting on, which is how anything can be reconstructed later (merged in Python: sealed_payloads).
+    updated = _merging_update(
+        connection,
+        """
             UPDATE workflow_step_runs
             SET status=:status, last_error=:error,
                 run_after = now() + make_interval(secs => :delay),
                 lease_owner=NULL, lease_expires_at=NULL, heartbeat_at=NULL,
                 attempt_timeout_at=NULL,
                 completed_at=CASE WHEN :terminal THEN now() ELSE NULL END,
-                -- MERGED, not replaced: a step that parked and then failed keeps the await
-                -- handle it was waiting on, which is how anything can be reconstructed later.
-                output = COALESCE(output, '{}'::jsonb) || CAST(:output AS JSONB),
                 updated_at=now()
             WHERE id=:id RETURNING *
-            """
-        ),
+        """,
         {
             "id": row["id"],
             "status": status,
             "error": _clean_text(error, "error"),
             "delay": delay,
             "terminal": not can_retry,
-            "output": json.dumps(output or {}),
-        },
-    ).mappings().one()
+        }, patch=json.loads(json.dumps(output or {}, default=str)))
     run = _run_row(connection, row["workflow_run_id"])
     if error_step:
         # HANDLED, NOT HIDDEN. The step keeps its failure and its error; the run history says
@@ -7701,20 +7722,18 @@ def _complete_advisory_failure(
             "advisory_failed": True, "not_run": True, "note": note, RELEASED_NOT_RUN: True}
     # NOT RUN, NEVER "SUCCEEDED" (BOSSAPP-1331): a More tests pass that could not start was
     # recorded green; the step is `skipped`, its reason kept, and the run goes on past it.
-    updated = connection.execute(
-        text(
-            """
+    updated = _merging_update(
+        connection,
+        """
             UPDATE workflow_step_runs
             SET status='skipped', last_error=:error,
                 lease_owner=NULL, lease_expires_at=NULL, heartbeat_at=NULL,
                 completed_at=clock_timestamp(),
-                output = COALESCE(output, '{}'::jsonb) || CAST(:output AS JSONB),
                 updated_at=now()
             WHERE id=:id RETURNING *
-            """
-        ),
-        {"id": row["id"], "error": _clean_text(error, "error"), "output": json.dumps(said)},
-    ).mappings().one()
+        """,
+        {"id": row["id"], "error": _clean_text(error, "error")},
+        patch=json.loads(json.dumps(said, default=str)))
     run = _run_row(connection, row["workflow_run_id"])
     _emit_step_event(connection, run, "workflow.step_advisory_failed", updated,
                      {"error": error, "note": note})
@@ -8190,7 +8209,7 @@ def _cancel_work_this_run_started(
     rows = connection.execute(
         text(
             """
-            SELECT step_id, output FROM workflow_step_runs
+            SELECT id, project_id, workflow_run_id, step_id, output, output_enc FROM workflow_step_runs
             WHERE workflow_run_id = :run_id AND status IN ('waiting', 'running', 'leased')
             """
         ),
@@ -8198,7 +8217,7 @@ def _cancel_work_this_run_started(
     ).mappings().all()
 
     for row in rows:
-        output = _json(row["output"], {}) or {}
+        output = _sp_out(row, connection) or {}
         awaited = output.get("await") if isinstance(output.get("await"), dict) else None
         if not awaited:
             continue
@@ -8520,7 +8539,7 @@ def _serialize_compensation(row: Any) -> dict[str, Any]:
         "sequence": int(row["sequence"]),
         "status": row["status"],
         "action": _json(row["action"], {}),
-        "output": _json(row["output"], {}),
+        "output": _json(row["output"], {}),       # workflow_compensations: not a sealed column
         "dedupe_key": row["dedupe_key"],
         "attempt": int(row["attempt"]),
         "max_attempts": int(row["max_attempts"]),

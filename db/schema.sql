@@ -17720,3 +17720,14 @@ ALTER TABLE trace_payloads ADD COLUMN IF NOT EXISTS body_enc BYTEA;
 -- Why a trace payload is not sealed: the migration could not seal it (skipped until retried), or
 -- it was written while the run data key was unavailable (content not stored). A code, never content.
 ALTER TABLE trace_payloads ADD COLUMN IF NOT EXISTS seal_error TEXT;
+
+-- STEP AND RUN PAYLOADS, SEALED (BOSSAPP-1522 part 2, services/sealed_payloads.py). With run data
+-- encryption on, each of these columns keeps only its plaintext allowlist (the control keys SQL
+-- joins on, marked "_sealed": true; the run brief stays whole so search across runs keeps
+-- working) and the whole value is sealed in <column>_enc under the run's data key.
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS output_enc BYTEA;
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS input_enc BYTEA;
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS input_enc BYTEA;
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS output_enc BYTEA;
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS context_enc BYTEA;
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS pins_enc BYTEA;
