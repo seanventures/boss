@@ -671,7 +671,12 @@ def _check(ctx: AuthContext, permission: str, scope: ResolvedScope, *, db: Any =
         if p.kind == PrincipalKind.SYSTEM:                              # 2. system fixed sets
             if status is not None and status != "active":
                 return _finish(ctx, deny(meta.key, scope, DenyReason.PRINCIPAL_INACTIVE))
-            if meta.key in system_permissions(p.id, db=conn):
+            allowed_perms = system_permissions(p.id, db=conn)
+            if p.id == "sys_worker" and cred is not None and cred.kind == "worker_ephemeral":
+                from . import migration as _migration
+
+                allowed_perms = allowed_perms | (cred.scopes & _migration.WORKER_LEGACY_SET)
+            if meta.key in allowed_perms:
                 return _finish(ctx, Decision.allow(meta.key, scope, (
                     Why(role_key=f"system:{p.id}", binding_id="system", binding_scope="org"),)))
             return _finish(ctx, deny(meta.key, scope, DenyReason.MISSING_PERMISSION))

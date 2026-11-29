@@ -781,6 +781,10 @@ def presents_identity_credential(conn: HTTPConnection) -> bool:
         return authn.api_key_header({k.lower(): v for k, v in conn.headers.items()}) is not None
     if authn.parse_api_key(value) is not None:
         return True
+    from boss_engine.services.worker_credentials import is_worker_credential
+
+    if is_worker_credential(value):
+        return True
     return _is_run_token(value)
 
 

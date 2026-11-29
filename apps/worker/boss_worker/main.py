@@ -8,7 +8,7 @@ from typing import Any
 from apps.api.app.db import database_is_reachable, get_engine
 from boss_engine.services.self_observability import StallTracker
 
-from .config import get_worker_settings
+from .config import build_worker_credential_provider, get_worker_settings
 from .control_plane import ControlPlaneClient
 from . import runner
 from .runner import run_worker_cycle
@@ -687,7 +687,7 @@ def _advance_delivery_workflows(client: ControlPlaneClient, settings) -> None:
 
 
 
-def _run_background_sweeps(settings) -> None:
+def _run_background_sweeps(settings, credential_provider: Any = None) -> None:
     """Sweeps that must keep running WHILE the worker is busy, on their own thread.
 
     `run_worker_cycle` blocks for the entire duration of a job — a governed code task is
@@ -703,7 +703,12 @@ def _run_background_sweeps(settings) -> None:
     session shared across threads is a race nobody wants to debug at 2am. Daemon, so a stop
     signal does not wait on it.
     """
-    client = ControlPlaneClient(settings.control_plane_url, api_key=settings.api_key)
+    provider = credential_provider or build_worker_credential_provider(settings)
+    client = ControlPlaneClient(
+        settings.control_plane_url,
+        api_key=settings.api_key,
+        credential_provider=provider,
+    )
     try:
         while not _STOPPING:
             # Each of these keeps its own interval guard, so this loop can tick often and
@@ -781,11 +786,16 @@ def worker_slots(client, settings) -> int:
     return max(1, min(MAX_WORKER_SLOTS, value))
 
 
-def _extra_lease_loop(settings, index: int) -> None:
+def _extra_lease_loop(settings, index: int, credential_provider: Any = None) -> None:
     """A second (third, …) lease loop: its own client and worker id, jobs only — the ticks and
     sweeps stay on the main loop."""
     slot_settings = settings.model_copy(update={"worker_id": f"{settings.worker_id}-s{index}"})
-    client = ControlPlaneClient(slot_settings.control_plane_url, api_key=slot_settings.api_key)
+    provider = credential_provider or build_worker_credential_provider(slot_settings)
+    client = ControlPlaneClient(
+        slot_settings.control_plane_url,
+        api_key=slot_settings.api_key,
+        credential_provider=provider,
+    )
     try:
         checked_at, desired_slots = 0.0, 1
         while not _STOPPING:
@@ -933,7 +943,17 @@ def main() -> None:
         return
 
     _install_signal_handlers()
-    client = ControlPlaneClient(settings.control_plane_url, api_key=settings.api_key)
+    credential_provider = build_worker_credential_provider(
+        settings, db_factory=(engine.begin if db_ready else None)
+    )
+    if credential_provider is not None:
+        # Mint the initial short-lived credential at startup so vault/signing issues fail loudly.
+        credential_provider.current()
+    client = ControlPlaneClient(
+        settings.control_plane_url,
+        api_key=settings.api_key,
+        credential_provider=credential_provider,
+    )
     try:
         if args.drain_once:
             run_worker_cycle(client, settings)
@@ -942,7 +962,7 @@ def main() -> None:
         # WATCHING WORK IN FLIGHT CANNOT WAIT FOR THE WORKER TO BE IDLE. See
         # _run_background_sweeps: the main loop blocks for the whole of a job, so anything
         # sharing it only runs between jobs.
-        threading.Thread(target=_run_background_sweeps, args=(settings,),
+        threading.Thread(target=_run_background_sweeps, args=(settings, credential_provider),
                          name="boss-worker-sweeps", daemon=True).start()
 
         # MORE THAN ONE JOB AT A TIME, when the machine has room (stability spec §4b.2;

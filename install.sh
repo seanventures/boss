@@ -863,23 +863,23 @@ else
   ui_ok "Secret store: BOSS's database (no extra containers)"
 fi
 
-# Generate separate owner and worker control-plane API keys. On a rerun the
-# previous values win below, before the temporary .env replaces the live file.
+# Generate an initial pre-claim bootstrap API key. On a rerun the previous value wins below
+# (or remains absent after claim scrubbing, BOSSAPP-1536). Workers authenticate with short-lived,
+# rotating vault-backed credentials (`BOSS_WORKER_EPHEMERAL_CREDENTIALS=true`), so fresh installs
+# no longer generate a static BOSS_WORKER_API_KEY or a shared BOSS_CONSOLE_PASSWORD.
 if need_cmd openssl; then
   BOSS_API_KEY="$(openssl rand -hex 24)"
-  BOSS_WORKER_API_KEY="$(openssl rand -hex 24)"
 else
   BOSS_API_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  BOSS_WORKER_API_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 fi
+BOSS_WORKER_API_KEY=""
 BOSS_DB_PASSWORD="boss"
 if need_cmd openssl; then
   BOSS_DB_PASSWORD="$(openssl rand -hex 12)"
 fi
-# The console gate has its own credentials. The API bearer key must never be used
-# as a browser login secret; each value is random on first install and preserved
-# by restore_preserved_env.sh on reruns.
-BOSS_CONSOLE_PASSWORD="$(openssl rand -hex 24)"
+# Fresh installs use the claim / passkey / identity flow rather than a generated shared
+# BOSS_CONSOLE_PASSWORD (BOSSAPP-1536). Existing installs that already have one keep it via
+# restore_preserved_env.sh until retired.
 BOSS_CONSOLE_SESSION_SECRET="$(openssl rand -hex 32)"
 # The knowledge-graph MCP server listens on the compose network, not loopback, so it refuses to
 # start without a token (boss_engine serve-mcp). Outside agents use their own scoped keys.
@@ -1271,6 +1271,7 @@ ENV_FILE="$INSTALL_DIR/.env"
 # restore_preserved_env.sh puts those lines back. It runs on a temp file, and the live .env
 # is replaced only after that succeeds, so a failure leaves the previous credentials in place.
 _ENV_SNAPSHOT=""
+_install_claimed=""
 if [ -f "$ENV_FILE" ]; then
   if grep -qs '^BOSS_BIND_ADDRESS=0.0.0.0$' "$ENV_FILE"; then
     ui_warn "Moving this install's API and web bind back to loopback; use an SSH tunnel or HTTPS reverse proxy."
@@ -1285,7 +1286,17 @@ if [ -f "$ENV_FILE" ]; then
     printf '%s' "$value"
   }
   _keep_db="$(_required BOSS_DB_PASSWORD)" || exit 1
-  _keep_api="$(_required BOSS_API_KEY)" || exit 1
+  _install_claimed="$(_existing BOSS_INSTALL_CLAIMED || true)"
+  if [ "$_install_claimed" = "1" ]; then
+    # BOSSAPP-1536: a claimed install scrubbed its long-lived static BOSS_API_KEY from .env;
+    # keep it absent instead of regenerating a new Owner-equivalent key.
+    _keep_api="$(_existing BOSS_API_KEY || true)"
+    BOSS_API_KEY="$_keep_api"
+  else
+    _keep_api="$(_required BOSS_API_KEY)" || exit 1
+  fi
+  _keep_worker="$(_existing BOSS_WORKER_API_KEY || true)"
+  if [ -n "$_keep_worker" ]; then BOSS_WORKER_API_KEY="$_keep_worker"; fi
   _keep_kg="$(_existing BOSS_KG_MCP_HTTP_TOKEN || true)"
   if [ -n "$_keep_kg" ]; then BOSS_KG_MCP_HTTP_TOKEN="$_keep_kg"; fi
   # NEVER REPLACED once written: secrets in the database were encrypted with it.
@@ -1377,7 +1388,9 @@ if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ] && [ -f "$ENV_FILE" ]; then
   BOSS_WORKER_MEM_LIMIT="$(grep -m 1 '^BOSS_WORKER_MEM_LIMIT=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true)"
 fi
 if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ]; then
-  _docker_mem_mb="$(( $(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0) / 1048576 ))"
+  _docker_mem_bytes="$(docker info --format '{{.MemTotal}}' 2>/dev/null || true)"
+  case "$_docker_mem_bytes" in ''|*[!0-9]*) _docker_mem_bytes=0 ;; esac
+  _docker_mem_mb=$(( _docker_mem_bytes / 1048576 ))
   _worker_mb=$(( _docker_mem_mb * 35 / 100 ))
   [ "$_worker_mb" -lt 512 ] && _worker_mb=512
   [ "$_worker_mb" -gt 8192 ] && _worker_mb=8192
@@ -1433,13 +1446,14 @@ COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME}
 # Where this install's \`boss\` command lives; empty means the default (~/.local/bin).
 BOSS_BIN_DIR=${BOSS_BIN_DIR}
 BOSS_REQUIRE_API_AUTH=true
-BOSS_API_KEY=${BOSS_API_KEY}
-BOSS_WORKER_API_KEY=${BOSS_WORKER_API_KEY}
-BOSS_API_KEYS=${BOSS_API_KEY},${BOSS_WORKER_API_KEY}
-BOSS_API_KEY_PRINCIPALS=${BOSS_API_KEY}:ceo,${BOSS_WORKER_API_KEY}:system
+BOSS_WORKER_EPHEMERAL_CREDENTIALS=true
+${BOSS_API_KEY:+BOSS_API_KEY=${BOSS_API_KEY}}
+${BOSS_WORKER_API_KEY:+BOSS_WORKER_API_KEY=${BOSS_WORKER_API_KEY}}
+${BOSS_API_KEY:+BOSS_API_KEYS=${BOSS_API_KEY}${BOSS_WORKER_API_KEY:+,${BOSS_WORKER_API_KEY}}}
+${BOSS_API_KEY:+BOSS_API_KEY_PRINCIPALS=${BOSS_API_KEY}:ceo${BOSS_WORKER_API_KEY:+,${BOSS_WORKER_API_KEY}:system}}
+${_install_claimed:+BOSS_INSTALL_CLAIMED=${_install_claimed}}
 BOSS_WORKER_PRINCIPAL=system
 BOSS_DB_PASSWORD=${BOSS_DB_PASSWORD}
-BOSS_CONSOLE_PASSWORD=${BOSS_CONSOLE_PASSWORD}
 BOSS_CONSOLE_SESSION_SECRET=${BOSS_CONSOLE_SESSION_SECRET}
 BOSS_KG_MCP_HTTP_TOKEN=${BOSS_KG_MCP_HTTP_TOKEN}
 BOSS_KMS_MASTER_KEY=${BOSS_KMS_MASTER_KEY}

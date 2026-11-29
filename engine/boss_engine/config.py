@@ -1970,6 +1970,15 @@ class Settings(BaseSettings):
         default=400, alias="BOSS_IDENTITY_AUDIT_RETENTION_DAYS")
     identity_shadow_flush_seconds: int = Field(
         default=60, alias="BOSS_IDENTITY_SHADOW_FLUSH_SECONDS")
+    # BOSSAPP-1536: short-lived, rotating worker credentials and legacy bridge cutoffs.
+    worker_ephemeral_credentials: bool = Field(
+        default=True, alias="BOSS_WORKER_EPHEMERAL_CREDENTIALS")
+    worker_credential_ttl_seconds: int = Field(
+        default=3600, alias="BOSS_WORKER_CREDENTIAL_TTL_SECONDS")
+    legacy_worker_key_grace_days: Optional[int] = Field(
+        default=None, alias="BOSS_LEGACY_WORKER_KEY_GRACE_DAYS")
+    allow_legacy_console_key_grace: bool = Field(
+        default=False, alias="BOSS_ALLOW_LEGACY_CONSOLE_KEY_GRACE")
 
     @property
     def repo_root(self) -> Path:

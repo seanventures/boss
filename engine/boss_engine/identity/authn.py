@@ -286,6 +286,10 @@ def _authenticate(creds: RequestCredentials, db: Any, *, memo: bool = False) -> 
             raise AuthnError("ambiguous_credentials", 400)
         return host
     if bearer:
+        from ..services.worker_credentials import is_worker_credential
+
+        if is_worker_credential(bearer):
+            return _from_worker_credential(creds, db, bearer, ip, ua)
         parsed = parse_api_key(bearer)
         if parsed is not None:
             if not parsed.checksum_ok:
@@ -337,6 +341,42 @@ def _from_host(creds: RequestCredentials, db: Any, ip: Optional[str],
                                                 principal_id=HOST_PRINCIPAL,
                                                 scopes=frozenset({"fleet:host"})),
                        ip=ip, user_agent=ua, request_id=creds.request_id)
+
+
+def _from_worker_credential(creds: RequestCredentials, db: Any, token: str,
+                            ip: Optional[str], ua: Optional[str]) -> AuthContext:
+    """A short-lived, rotating worker credential (`boss_wkt_`, BOSSAPP-1536): verified via
+    vault-derived HMAC signature, TTL expiry, and optional DB revocation."""
+    from ..services import worker_credentials
+    from . import migration
+    from .principal import AuthMethod, CredentialRef, Principal, PrincipalKind, PrincipalStatus
+
+    try:
+        claims = worker_credentials.verify_worker_credential(token, db=db)
+    except worker_credentials.WorkerCredentialError as exc:
+        raise AuthnError(exc.code, exc.status) from exc
+    principal = Principal(
+        id=claims.sub,
+        kind=PrincipalKind.SYSTEM,
+        org_id=claims.org_id,
+        status=PrincipalStatus.ACTIVE,
+        display_name=f"BOSS worker ({claims.worker_id})",
+        legacy_member_ids=("system",),
+    )
+    return AuthContext(
+        principal=principal,
+        method=AuthMethod.SYSTEM,
+        credential=CredentialRef(
+            id=claims.jti,
+            kind="worker_ephemeral",
+            principal_id=claims.sub,
+            scopes=migration.WORKER_LEGACY_SET,
+            expires_at=claims.expires_at,
+        ),
+        ip=ip,
+        user_agent=ua,
+        request_id=creds.request_id,
+    )
 
 
 def _bridge(creds: RequestCredentials, db: Any, *, presented: bool) -> Optional[AuthContext]:

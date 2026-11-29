@@ -551,13 +551,20 @@ def test_the_two_installs_guide_lists_every_host_port_setting() -> None:
 
 def test_boss_password_refuses_to_print_outside_a_terminal(world) -> None:
     boss = _installed(world)
+    env_path = world["install"] / ".env"
+    # BOSSAPP-1536: fresh installs no longer generate a shared BOSS_CONSOLE_PASSWORD.
+    assert not any(
+        line.startswith("BOSS_CONSOLE_PASSWORD=") and line.split("=", 1)[1].strip()
+        for line in env_path.read_text().splitlines()
+    )
+    # Legacy installs that still carry BOSS_CONSOLE_PASSWORD must refuse to print it outside a TTY.
+    legacy_secret = "a" * 48
+    env_path.write_text(env_path.read_text() + f"BOSS_CONSOLE_PASSWORD={legacy_secret}\n")
+    env_path.chmod(0o600)
     result = _run(boss, "password", env=world["env"])
     assert result.returncode != 0
     assert "outside a terminal" in result.stdout + result.stderr
-    console = next(line.split("=", 1)[1] for line in
-                   (world["install"] / ".env").read_text().splitlines()
-                   if line.startswith("BOSS_CONSOLE_PASSWORD="))
-    assert console not in result.stdout + result.stderr
+    assert legacy_secret not in result.stdout + result.stderr
 
 
 def test_boss_uninstall_keeps_data_and_purge_needs_typed_confirmation(world) -> None:
