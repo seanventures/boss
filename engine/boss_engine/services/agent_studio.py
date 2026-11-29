@@ -155,13 +155,19 @@ class AgentStudioService:
             )
         return divisions
 
-    def list_agency_skills(self, *, kind: Optional[str] = None) -> list[dict[str, Any]]:
+    def list_agency_skills(
+        self,
+        *,
+        kind: Optional[str] = None,
+        query: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
         """List shipped Agency progressive-disclosure SKILL.md playbooks."""
         from . import agent_instructions
 
         root = self._agency_skills_root()
         if not root.is_dir():
             return []
+        q = str(query or "").strip().lower()
         items: list[dict[str, Any]] = []
         for path in sorted(root.rglob("SKILL.md")):
             slug = path.parent.name
@@ -171,16 +177,100 @@ class AgentStudioService:
             head, _body = agent_instructions.parse_frontmatter(
                 path.read_text(encoding="utf-8")
             )
+            name = head.get("name") or slug
+            description = head.get("description") or ""
+            if q and q not in f"{slug} {name} {description}".lower():
+                continue
             items.append(
                 {
                     "slug": slug,
-                    "name": head.get("name") or slug,
-                    "description": head.get("description") or "",
+                    "name": name,
+                    "description": description,
                     "kind": entry_kind,
                     "path": str(path.relative_to(self.settings.specpack_root)),
                 }
             )
         return items
+
+    def get_agency_skill(self, slug: str) -> Optional[dict[str, Any]]:
+        """Read one shipped Agency SKILL.md playbook by slug, or None if missing."""
+        import re
+        from . import agent_instructions
+
+        clean = re.sub(r"[^a-z0-9\-]", "", str(slug or "").strip().lower())
+        if not clean or clean != str(slug or "").strip().lower():
+            return None
+        path = self._agency_skills_root() / clean / "SKILL.md"
+        if not path.is_file():
+            return None
+        raw = path.read_text(encoding="utf-8")
+        head, body = agent_instructions.parse_frontmatter(raw)
+        entry_kind = "strategy" if clean.startswith("agency-strategy-") else "agent"
+        return {
+            "slug": clean,
+            "name": head.get("name") or clean,
+            "description": head.get("description") or "",
+            "kind": entry_kind,
+            "path": str(path.relative_to(self.settings.specpack_root)),
+            "content": raw,
+            "body": body,
+        }
+
+    def install_agency_skill(
+        self,
+        connection: Connection,
+        project_id: str,
+        slug: str,
+        actor: str,
+        *,
+        grant_to: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Install a shipped Agency SKILL.md playbook as a project guide skill (zero spend)."""
+        from . import agent_instructions
+        from .skill_definitions import SkillExistsError, assign_skill_to_role, save_skill
+
+        doc = self.get_agency_skill(slug)
+        if doc is None:
+            raise ValueError(f"Unknown Agency playbook skill '{slug}'.")
+        parsed = agent_instructions.parse_skill_md("SKILL.md", doc["content"])
+        already_existed = False
+        with connection.begin_nested():
+            try:
+                save_skill(
+                    connection,
+                    project_id=project_id,
+                    actor=actor,
+                    skill_key=parsed["skill_key"],
+                    label=parsed["label"],
+                    behaviour_kind="guide",
+                    summary=parsed["summary"],
+                    knowledge=parsed["knowledge"],
+                    risk_tier=0,
+                    mode="create",
+                    origin="person",
+                    version_note=f"specpack agency playbook {doc['slug']}"[:200],
+                )
+            except SkillExistsError:
+                already_existed = True
+            granted = False
+            if grant_to:
+                role_key = self._key(grant_to, "grant_to")
+                assign_skill_to_role(
+                    connection,
+                    project_id=project_id,
+                    actor=actor,
+                    role_key=role_key,
+                    skill_id=parsed["skill_key"],
+                )
+                granted = True
+        return {
+            "slug": doc["slug"],
+            "skill_key": parsed["skill_key"],
+            "label": parsed["label"],
+            "kind": doc["kind"],
+            "already_installed": already_existed,
+            "granted_to": grant_to if granted else None,
+        }
 
     def _template_card(self, path: Path, *, source: str) -> dict[str, Any]:
         payload = self._load_yaml(path)

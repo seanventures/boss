@@ -232,4 +232,36 @@ describe("From template: a shipped role keeps its face", () => {
     expect(body.born_from).toEqual({ kind: "template", template_key: "tpl_qa" });
     expect((body.persona as { avatar?: unknown } | undefined)?.avatar).toBeUndefined();
   });
+
+  it("filters Agency divisions and installs a rebuilt Agency agent template", async () => {
+    const { calls } = installAgentWorldApi([
+      (url, init) => (url.includes("/v1/agent-studio/templates") && (!init.method || init.method === "GET") ? Response.json({
+        items: [
+          { id: "backend_engineer", name: "Backend Engineer", description: "Core", role_key: "software_engineer", category: "engineering", source: "boss", installed: false, active: false },
+          { id: "agency_engineering_ai_engineer", name: "AI Engineer", description: "ML systems", role_key: "software_engineer", category: "engineering", source: "agency-agents", division: "engineering", division_label: "Engineering", installed: false, active: false },
+          { id: "agency_security_appsec_engineer", name: "AppSec Engineer", description: "App security", role_key: "security_reviewer", category: "trust", source: "agency-agents", division: "security", division_label: "Security", installed: false, active: false },
+        ],
+        divisions: [
+          { id: "engineering", label: "Engineering", count: 66 },
+          { id: "security", label: "Security", count: 12 },
+        ],
+      }) : undefined),
+      (url, init) => (url.includes("/v1/agent-studio/templates/agency_security_appsec_engineer/install") && init.method === "POST"
+        ? Response.json({ agent_key: "agency_security_appsec_engineer", status: "installed" }) : undefined),
+      (url, init) => (url === "/v1/agents" && init.method === "POST" ? created("security_reviewer") : undefined),
+    ]);
+    await open();
+    await click($('[data-testid="aq-tab-template"]'));
+    const select = $('[data-testid="aq-division-filter"]') as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "security");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await settle();
+    expect($('[data-testid="aq-template-agency_security_appsec_engineer"]')).not.toBeNull();
+    expect($('[data-testid="aq-template-agency_engineering_ai_engineer"]')).toBeNull();
+    await click($('[data-testid="aq-template-agency_security_appsec_engineer"] button'));
+    expect(calls.some((c) => c.method === "POST" && c.url.includes("/v1/agent-studio/templates/agency_security_appsec_engineer/install"))).toBe(true);
+  });
 });

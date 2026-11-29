@@ -84,18 +84,91 @@ def list_agent_templates(
         return result
 
 
+class AgencySkillInstallRequest(BaseModel):
+    project_id: str
+    actor: str = "vp_agents"
+    grant_to: Optional[str] = None
+
+
 @router.get("/v1/agent-studio/agency-skills")
 @permit(P.AGENT_READ, scope=Scope.project(query="project_id"))
 def list_agency_skills(
     project_id: str,
     kind: Optional[str] = None,
+    query: Optional[str] = None,
 ) -> dict[str, Any]:
     """List shipped Agency progressive-disclosure SKILL.md playbooks."""
     service = AgentStudioService(get_settings())
     with begin(get_engine()) as connection:
         _project_scope(connection, project_id)
-        items = service.list_agency_skills(kind=kind)
+        items = service.list_agency_skills(kind=kind, query=query)
         return {"project_id": project_id, "items": items, "total": len(items)}
+
+
+@router.get("/v1/agent-studio/agency-skills/{slug}")
+@permit(P.AGENT_READ, scope=Scope.project(query="project_id"))
+def get_agency_skill(slug: str, project_id: str) -> dict[str, Any]:
+    """Preview one shipped Agency progressive-disclosure SKILL.md playbook."""
+    service = AgentStudioService(get_settings())
+    with begin(get_engine()) as connection:
+        _project_scope(connection, project_id)
+        doc = service.get_agency_skill(slug)
+        if doc is None:
+            raise HTTPException(status_code=404, detail="Agency playbook skill not found.")
+        return {"project_id": project_id, **doc}
+
+
+@router.post("/v1/agent-studio/agency-skills/{slug}/install")
+@permit(P.SKILL_MANAGE, scope=Scope.project(body="project_id"))
+def install_agency_skill(
+    slug: str, payload: AgencySkillInstallRequest
+) -> dict[str, Any]:
+    """Install one shipped Agency SKILL.md playbook as a project guide skill (zero spend)."""
+    settings = get_settings()
+    service = AgentStudioService(settings)
+    receipts = ReceiptService()
+    with begin(get_engine()) as connection:
+        scope = _project_scope(connection, payload.project_id)
+        if service.get_agency_skill(slug) is None:
+            raise HTTPException(status_code=404, detail="Agency playbook skill not found.")
+        dedupe_key = f"agent-studio:agency-skill-install:{payload.project_id}:{slug}:{payload.grant_to or ''}"
+        receipt, _created = receipts.create_or_reuse(
+            connection,
+            scope["org_id"],
+            scope["workspace_id"],
+            payload.project_id,
+            dedupe_key,
+            "agent_studio.agency_skill_install",
+            {"project_id": payload.project_id, "slug": slug, "grant_to": payload.grant_to},
+            {"project_id": payload.project_id, "actor": payload.actor,
+             "external_effects": 0, "model_calls": 0, "jobs_enqueued": 0},
+        )
+        try:
+            installed = service.install_agency_skill(
+                connection,
+                payload.project_id,
+                slug,
+                payload.actor,
+                grant_to=payload.grant_to,
+            )
+        except (AgentStudioSchemaMissingError, ProgrammingError, ValueError) as error:
+            raise _schema_http_error(error) from error
+        receipts.mark_succeeded(
+            connection,
+            receipt["id"],
+            None,
+            {"skill_key": installed["skill_key"], "status": "installed",
+             "external_effects": 0, "model_calls": 0, "jobs_enqueued": 0},
+        )
+        return {
+            **installed,
+            "status": "installed",
+            "receipt_id": receipt["id"],
+            "dedupe_key": dedupe_key,
+            "external_effects": 0,
+            "model_calls": 0,
+            "jobs_enqueued": 0,
+        }
 
 
 @router.post("/v1/agent-studio/templates/{template_id}/install")
