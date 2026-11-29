@@ -22,6 +22,9 @@ BUCKETS = frozenset({
     "oidc.authorize.ip", "oidc.token.ip", "oidc.token.client", "oidc.client_auth_failure.client",
     # Customer pools (amendment AP-5): the console's sign-in limits, in the pool user's own realm.
     "oidc.signin.account", "oidc.signin.ip", "oidc.signup.ip", "oidc.mfa.user", "oidc.email_code.account",
+    # A run's public hook door (services/run_hooks.py, BOSSAPP-1516): per caller address and per
+    # token, counted before anything is looked up, so a guesser learns nothing from being slowed.
+    "run_hook.ip", "run_hook.token",
 })
 
 

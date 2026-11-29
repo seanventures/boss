@@ -81,8 +81,13 @@ WORKFLOW_KINDS = {
     # A bank's own HTTP-hosted agent, running under BOSS's contract (KG P6a, design §4.5 G6):
     # does work, like `deterministic` — never a CONTROL_KIND.
     "external_agent",
+    # A NAMED WAIT SOMETHING ELSE RESUMES WITH A PAYLOAD (BOSSAPP-1516, services/run_hooks.py):
+    # a person, a service account, a signed sender or a verified provider event, never the
+    # token alone. A control kind: it waits, it has no attempts of its own.
+    "hook",
 }
 CONTROL_KINDS = {
+    "hook",
     "condition",
     "parallel",
     "join",
@@ -1042,6 +1047,11 @@ def normalise_workflow_spec(
                                "list of them.")
                 else:
                     step[field] = [v.strip()[:400] for v in value][:5]
+        if kind == "hook":
+            from .run_hooks import step_spec_problems as hook_problems
+
+            for field, detail in hook_problems(step):
+                bad(field, detail)
         if "compensation" in step and not isinstance(step["compensation"], dict):
             bad("compensation", f"step '{step_id}' compensation must be an object.")
         normalized_steps.append(step)
@@ -3911,7 +3921,7 @@ def _published_spec(raw: Any, roster: Optional[Iterable[str]] = None, *,
 
 #: Steps that route, wait or gate rather than make anything: a reviewer is never asked about
 #: their output, so the work a gate is about is the newest step BEFORE them.
-_CONTROL_STEP_KINDS = ("condition", "timer", "bounded_loop", "for_each", "decision")
+_CONTROL_STEP_KINDS = ("condition", "timer", "bounded_loop", "for_each", "decision", "hook")
 
 
 def _producing_step(connection: Connection, run_id: str) -> Optional[dict[str, Any]]:
@@ -4835,7 +4845,7 @@ def _drain_control_steps(connection: Connection, run_id: str) -> None:
                 WHERE workflow_run_id=:run_id AND status='ready'
                   AND step_kind IN (
                     'condition', 'parallel', 'join', 'bounded_loop', 'for_each',
-                    'decision', 'timer', 'subworkflow'
+                    'decision', 'timer', 'subworkflow', 'hook'
                   )
                   AND run_after <= now()
                 ORDER BY created_at, iteration, step_id LIMIT 1
@@ -5348,6 +5358,9 @@ def _process_control_step(connection: Connection, run: Any, row: Any) -> None:
             {"decision_id": decision_id},
         )
         return
+    if kind == "hook":
+        _open_hook_step(connection, run, row, template, context)
+        return
     if kind == "subworkflow":
         binding = template["binding"]
         child = start_run(
@@ -5375,7 +5388,98 @@ def _process_control_step(connection: Connection, run: Any, row: Any) -> None:
                  "WHERE id=:id AND status IN ('running','waiting')"),
             {"id": run["id"]},
         )
+        # THE PARENT WAITS ON AN INTERNAL HOOK keyed by its child (BOSSAPP-1516, ONE_RUN_ENGINE
+        # §3.6): the child's ending resolves it in the child's own transaction
+        # (run_hooks.settle_child_run), so the parent's next step is ready the moment the child
+        # is over. The child's status, read by `advance_run`, stays the fallback. A child that
+        # ended inside start_run (nothing to do) is settled at once.
+        from . import run_hooks
+
+        if not child.get("duplicate"):
+            try:
+                with connection.begin_nested():
+                    run_hooks.create_hook(
+                        connection, run_id=run["id"], project_id=run["project_id"],
+                        step_run_id=row["id"], policy="internal", purpose="subworkflow",
+                        token=run_hooks.child_run_token(child["id"]), expires_in=None)
+            except run_hooks.HookSpecError:
+                pass   # an open hook for this child already exists: it answers
+            run_hooks.settle_child_run(connection, child["id"])
         return
+
+
+def _open_hook_step(connection: Connection, run: Any, row: Any, template: dict[str, Any],
+                    context: dict[str, Any]) -> None:
+    """A `hook` step is reached: open its hook and park the step until a caller its policy names
+    resumes it (services/run_hooks.py). `run_after` is the hook's expiry, so the advancer wakes
+    the run on time to apply `on_expiry`. A token template that does not resolve, or a token an
+    open hook already holds, fails the step with why — it never waits on a hook nobody can find."""
+    from . import run_hooks
+
+    policy = template.get("caller") or {}
+    token = None
+    if str(template.get("token") or "").strip():
+        rendered, missing = fill_template(str(template["token"]), context)
+        if missing or not rendered.strip():
+            _fail_waiting_control_step(
+                connection, run, row,
+                f"the hook's token needs {', '.join(missing) or 'a value'}, which this run "
+                "does not have")
+            return
+        token = rendered.strip()
+    try:
+        made = run_hooks.create_hook(
+            connection, run_id=run["id"], project_id=run["project_id"], step_run_id=row["id"],
+            policy=policy, token=token, schema=template.get("payload_schema") or {},
+            expires_in=timedelta(seconds=int(template.get("expires_in_seconds")
+                                             or run_hooks.DEFAULT_EXPIRES_SECONDS)),
+            retain_for=timedelta(seconds=int(template.get("retain_seconds")
+                                             or run_hooks.DEFAULT_RETAIN_SECONDS)),
+            on_expiry=str(template.get("on_expiry") or "block"),
+            default_payload=template.get("default_payload"),
+            actor=str(run.get("actor") or "system"))
+    except run_hooks.HookSpecError as error:
+        _fail_waiting_control_step(connection, run, row, str(error))
+        return
+    shown = {"hook_id": made["id"], "policy": made["policy"]["policy"],
+             "expires_at": made["expires_at"].isoformat() if made["expires_at"] else None,
+             **({"path": made["path"]} if made.get("path") else {})}
+    if made["policy"]["policy"] == "hmac":
+        # WHERE THE SENDER'S KEY COMES FROM. The hook's own secret is never stored where a run
+        # can read it: whoever wires the sender asks for it once (rotate-secret).
+        shown["signing"] = (f"the project secret {made['policy']['secret']}"
+                            if made["policy"].get("secret") else
+                            f"its own secret: POST /v1/runs/{run['id']}/hooks/{made['id']}"
+                            "/rotate-secret shows it once")
+    connection.execute(
+        text(
+            """
+            UPDATE workflow_step_runs
+            SET status='waiting', run_after=:expires, started_at=COALESCE(started_at, now()),
+                output=CAST(:output AS JSONB), updated_at=now()
+            WHERE id=:id
+            """
+        ),
+        {"id": row["id"], "expires": made["expires_at"], "output": json.dumps({"hook": shown})},
+    )
+    connection.execute(
+        text("UPDATE workflow_runs SET status='waiting', updated_at=now() "
+             "WHERE id=:id AND status IN ('running','waiting')"),
+        {"id": run["id"]},
+    )
+    _emit_step_event(
+        connection, run, "workflow.step_waiting_hook",
+        _step_row(connection, run["id"], row["step_id"], int(row["iteration"])), shown)
+
+
+def _fail_waiting_control_step(connection: Connection, run: Any, row: Any, reason: str) -> None:
+    """A control step that cannot wait as asked: parked, then failed with the sentence, so the
+    run stops at it for a person (Try again, Skip) exactly as a failed awaited step does."""
+    connection.execute(
+        text("UPDATE workflow_step_runs SET status='waiting', updated_at=now() WHERE id=:id"),
+        {"id": row["id"]})
+    force_fail_waiting_step(connection, project_id=run["project_id"], step_run_id=row["id"],
+                            error=reason[:500])
 
 
 #: How a decision step's answer ends its wait: approved releases it, the rest refuse it.
@@ -5387,8 +5491,9 @@ _DECISION_REFUSES = frozenset({"rejected", "expired"})
 _CHILD_RELEASES = frozenset({"completed"})
 _CHILD_BLOCKS = frozenset(TERMINAL_RUN_STATES) - _CHILD_RELEASES
 
-#: What `_wait_outcome` can say about a waiting step.
-WAIT_RELEASE, WAIT_REFUSE, WAIT_BLOCK = "release", "refuse", "block"
+#: What `_wait_outcome` can say about a waiting step. WAIT_EXPIRE: a hook nobody resumed in
+#: time, whose `on_expiry` (block, escalate, default) `run_hooks.expire_step` applies.
+WAIT_RELEASE, WAIT_REFUSE, WAIT_BLOCK, WAIT_EXPIRE = "release", "refuse", "block", "expire"
 
 
 def _wait_outcome(
@@ -5398,6 +5503,7 @@ def _wait_outcome(
     decision_status: Optional[str],
     child_status: Optional[str],
     now: datetime,
+    hook_due: bool = False,
 ) -> Optional[str]:
     """THE one rule for when a waiting timer, gate or "Run another workflow" step is over, and
     how: `WAIT_RELEASE` (the step succeeds), `WAIT_REFUSE` (the gate's step fails and the run is
@@ -5410,6 +5516,10 @@ def _wait_outcome(
     """
     if step_kind == "timer":
         return WAIT_RELEASE if run_after is not None and run_after <= now else None
+    if step_kind == "hook":
+        # A RECEIVED hook released its step in the delivery's own transaction; only its expiry
+        # is this rule's (`hook_due`: open, past `expires_at`, not yet escalated).
+        return WAIT_EXPIRE if hook_due else None
     if step_kind == "decision":
         if decision_status in _DECISION_RELEASES:
             return WAIT_RELEASE
@@ -5475,7 +5585,11 @@ def _waiting_steps(connection: Connection, run_id: str) -> list[dict[str, Any]]:
             text(
                 """
                 SELECT s.*, d.status AS decision_status, c.status AS child_status,
-                       c.output AS child_output
+                       c.output AS child_output,
+                       (s.step_kind = 'hook' AND EXISTS (
+                          SELECT 1 FROM run_hooks h WHERE h.step_run_id = s.id
+                            AND h.status = 'open' AND h.escalated_at IS NULL
+                            AND h.expires_at <= clock_timestamp())) AS hook_due
                 FROM workflow_step_runs s
                 LEFT JOIN decisions d ON d.id = s.decision_id
                 LEFT JOIN workflow_runs c ON c.id = s.child_workflow_run_id
@@ -5495,6 +5609,7 @@ def _outcome_of(step: dict[str, Any], now: datetime) -> Optional[str]:
         decision_status=step.get("decision_status"),
         child_status=step.get("child_status"),
         now=now,
+        hook_due=bool(step.get("hook_due")),
     )
 
 
@@ -5552,6 +5667,12 @@ def advance_run(connection: Connection, project_id: str, run_id: str) -> dict[st
             # Still waiting. Loop steps resume only when their body completes.
             continue
         step_id, iteration = step["step_id"], int(step["iteration"])
+        if outcome == WAIT_EXPIRE:
+            from .run_hooks import expire_step
+
+            if expire_step(connection, run_id, step):
+                progressed = True
+            continue
         if outcome == WAIT_RELEASE and step["step_kind"] == "decision":
             # SEPARATION OF DUTIES, HELD BY THE ENGINE: an approval recorded by any road (the
             # inbox refuses it first; a policy, a script or a direct update does not) by the
@@ -5583,6 +5704,11 @@ def advance_run(connection: Connection, project_id: str, run_id: str) -> dict[st
                     "child_workflow_run_id": step["child_workflow_run_id"],
                     "output": _json(step["child_output"], {}),
                 }
+                # The fallback released it (a run from before hooks, or a parent whose row was
+                # held when its child ended): the child's internal hook is done with too.
+                from .run_hooks import close_for_step
+
+                close_for_step(connection, str(step["id"]))
             _succeed_internal(connection, run_id, step_id, iteration, output)
             _after_success(connection, run_id, step_id, iteration)
         elif outcome == WAIT_REFUSE:
@@ -5800,6 +5926,15 @@ def _first_stopped_step(connection: Connection, run_id: str) -> Any:
     ).mappings().first()
 
 
+def _settle_parent_hook(connection: Connection, run_id: str) -> None:
+    """A RUN ENDED: if it is a child, its parent's "Run another workflow" step moves now, in this
+    transaction, through the internal hook it waits on (run_hooks.settle_child_run). Called
+    beside every write that ends a run; a no-op for a run with no parent."""
+    from .run_hooks import settle_child_run
+
+    settle_child_run(connection, str(run_id))
+
+
 def _stop_run_at(connection: Connection, run_id: str, row: Any) -> None:
     """Stop the run at a failed step, saying so in a sentence an operator can act on.
 
@@ -5837,6 +5972,7 @@ def _stop_run_at(connection: Connection, run_id: str, row: Any) -> None:
         ),
         {"id": run_id, "status": status, "error": why[:500], "sentence": sentence[:1000]},
     )
+    _settle_parent_hook(connection, run_id)
     if run["status"] != status:
         emit_event(connection, run["project_id"], "workflow.run_stopped", run["actor"],
                    "workflow_run", run_id,
@@ -6083,6 +6219,7 @@ def _maybe_finish_run(connection: Connection, run_id: str) -> None:
         ),
         {"id": run_id, "final_status": final_status},
     )
+    _settle_parent_hook(connection, run_id)
     emit_event(
         connection,
         run["project_id"],
@@ -6262,7 +6399,7 @@ def claim_step(
             WHERE workflow_run_id=:run_id
               AND step_kind NOT IN (
                 'condition','parallel','join','bounded_loop','for_each','decision','timer',
-                'subworkflow'
+                'subworkflow','hook'
               )
               AND run_after <= now()
               AND (
@@ -7980,6 +8117,10 @@ def cancel_run(
         ),
         {"id": run_id, "reason": reason},
     )
+    # ITS OPEN HOOKS GO WITH IT: a token for a cancelled run finds nothing to resume.
+    connection.execute(text("UPDATE run_hooks SET status='disposed', updated_at=now() "
+                            "WHERE run_id=:id AND status='open'"), {"id": run_id})
+    _settle_parent_hook(connection, run_id)
     emit_event(
         connection,
         project_id,
@@ -8432,6 +8573,7 @@ def complete_compensation(
             ),
             {"id": run["id"]},
         )
+        _settle_parent_hook(connection, run["id"])
         emit_event(
             connection,
             project_id,
@@ -8492,6 +8634,7 @@ def fail_compensation(
             ),
             {"id": row["workflow_run_id"], "error": f"compensation failed: {error}"},
         )
+        _settle_parent_hook(connection, row["workflow_run_id"])
         connection.execute(
             text(
                 """

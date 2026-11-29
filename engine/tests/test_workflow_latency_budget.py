@@ -9,6 +9,7 @@ end to end by whatever drives runs on this checkout:
   * decision    — a step, an Approval gate decided programmatically once it waits, a step
   * timer       — a step, a 1 s `timer`, a step
   * subworkflow — a step, a "Run another workflow" step (a one-step child run), a step
+  * hook        — a step, a `hook` step resumed by a signed delivery once it waits, a step
 
 Boundaries recorded, each as p50 / p95 / p99 in milliseconds over every sample of every round:
 
@@ -17,6 +18,7 @@ Boundaries recorded, each as p50 / p95 / p99 in milliseconds over every sample o
   decision_resume the gate's decision approved   → the step after the gate started
   timer_late      the timer was due              → the step after it started
   child_resume    the child run's last step done → the parent's next step started
+  hook_resume     the hook's delivery received   → the step after the hook started
   fanout_first    the step before the fan-out done → the first of 16 branches started
   fanout_last     the step before the fan-out done → the last of 16 branches started
 
@@ -55,6 +57,10 @@ try:  # the event-driven advancer (BOSSAPP-1508); absent on a checkout from befo
     from boss_engine.services import workflow_advancer
 except ImportError:  # pragma: no cover - the BEFORE measurement
     workflow_advancer = None  # type: ignore[assignment]
+try:  # run hooks (BOSSAPP-1516); absent on a checkout from before them
+    from boss_engine.services import run_hooks
+except ImportError:  # pragma: no cover - the BEFORE measurement
+    run_hooks = None  # type: ignore[assignment]
 
 MODE = os.environ.get("BOSS_LATENCY_MODE") or ("event" if workflow_advancer else "tick")
 ROUNDS = int(os.environ.get("BOSS_LATENCY_ROUNDS") or (5 if MODE == "event" else 1))
@@ -67,10 +73,11 @@ DEFAULT_THRESHOLDS = {
     "run_start.p50": 500,
     "timer_late.p50": 500,
     "child_resume.p50": 500,
+    "hook_resume.p50": 500,
     "fanout_last.p50": 2000,
 }
 BOUNDARIES = ("run_start", "step_boundary", "decision_resume", "timer_late", "child_resume",
-              "fanout_first", "fanout_last")
+              "hook_resume", "fanout_first", "fanout_last")
 
 
 class NoOpCosts:
@@ -120,6 +127,11 @@ def _shapes(c, project_id: str) -> dict[str, dict[str, Any]]:
                           "binding": {"workflow_version_id": child["id"]}, "next": ["b"]},
                          _noop("b", [])], "a"),
     }
+    if run_hooks is not None:
+        specs["hook"] = ([_noop("a", ["h"]),
+                          {"id": "h", "kind": "hook", "caller": {"policy": "hmac"},
+                           "next": ["b"]},
+                          _noop("b", [])], "a")
     out = {}
     for name, (steps, entry) in specs.items():
         _, version = _publish(c, project_id, f"lat_{name}", steps, entry)
@@ -221,6 +233,12 @@ def _measure(c, runs: dict[str, str], decided: dict[str, datetime],
                 "SELECT max(completed_at) FROM workflow_step_runs WHERE workflow_run_id = :r"),
                 {"r": child}).scalar()
             add("child_resume", _ms(steps["b"]["started_at"], child_done))
+        elif name == "hook":
+            received = c.execute(text(
+                "SELECT received_at FROM run_hooks WHERE step_run_id = "
+                "(SELECT id FROM workflow_step_runs WHERE workflow_run_id = :r AND step_id = 'h')"),
+                {"r": run_id}).scalar()
+            add("hook_resume", _ms(steps["b"]["started_at"], received))
 
 
 def _settled(c, run_ids: list[str]) -> bool:
@@ -244,6 +262,26 @@ def _approve_waiting_gates(c, run_ids: list[str], decided: dict[str, datetime]) 
             "approved_at = clock_timestamp(), updated_at = now() WHERE id = :d "
             "RETURNING approved_at"), {"d": row["decision_id"]}).scalar()
         decided[str(row["workflow_run_id"])] = at
+
+
+def _deliver_waiting_hooks(c, run_ids: list[str]) -> None:
+    """A sender answering: every open signed hook of these runs gets a signed delivery to the URL
+    its step shows, through the public door's own verifier (run_hooks.receive_signed)."""
+    if run_hooks is None:
+        return
+    rows = c.execute(text(
+        "SELECT h.project_id, h.secret_ref_id, s.output->'hook'->>'path' AS path "
+        "FROM run_hooks h JOIN workflow_step_runs s ON s.id = h.step_run_id "
+        "WHERE h.run_id = ANY(:ids) AND h.status = 'open' AND s.status = 'waiting' "
+        "AND h.purpose = 'hook'"), {"ids": run_ids}).mappings().all()
+    for row in rows:
+        # The budget plays the sender, who was handed the secret when the hook was made.
+        secret = run_hooks._read_secret(c, row["project_id"], row["secret_ref_id"])  # noqa: SLF001
+        body = b'{"ok": true}'
+        ts = int(time.time())
+        result = run_hooks.receive_signed(c, row["path"].rsplit("/", 1)[-1], body, {
+            "x-boss-timestamp": str(ts), "x-boss-signature": run_hooks.sign(secret, ts, body)})
+        assert result["status"] == "received", result
 
 
 def _table(stats: dict[str, dict[str, Any]]) -> str:
@@ -284,6 +322,7 @@ def test_the_engine_moves_a_run_within_its_latency_budget(eng, project, monkeypa
             while time.monotonic() < deadline:
                 with eng.begin() as c:
                     _approve_waiting_gates(c, list(runs.values()), decided)
+                    _deliver_waiting_hooks(c, list(runs.values()))
                     if _settled(c, list(runs.values())):
                         break
                 time.sleep(0.02)
@@ -303,7 +342,7 @@ def test_the_engine_moves_a_run_within_its_latency_budget(eng, project, monkeypa
     if report:
         with open(report, "w", encoding="utf-8") as handle:
             json.dump({"mode": MODE, "rounds": ROUNDS, "stats": stats}, handle, indent=2)
-    assert tool.calls >= ROUNDS * (10 + 18 + 2 + 2 + 3), tool.calls   # every no-op ran
+    assert tool.calls >= ROUNDS * (10 + 18 + 2 + 2 + 3 + (2 if run_hooks else 0)), tool.calls
     if MODE != "event" and os.environ.get("BOSS_LATENCY_ENFORCE") != "1":
         return   # the legacy cadence is measured, not judged
     over = []

@@ -915,6 +915,7 @@ from .services.toolchain_registry import (
     ToolchainRegistryService,
 )
 from .services import workflows as workflow_runtime
+from boss_engine.services import run_hooks  # BOSSAPP-1516: GitHub events resume waiting runs
 from boss_engine.services import workflow_standards
 from boss_engine.services import workflow_marketplace
 from .services.skill_registry import (
@@ -2529,6 +2530,11 @@ async def require_transport_auth_for_v1(request: Request, call_next):
         and _parts[3] == "inbound"
     )
     is_github_webhook = route_path == "/v1/webhooks/github"
+    # A RUN HOOK'S PUBLIC DOOR (routers/run_hooks.py, BOSSAPP-1516): a sender with no account
+    # here, authenticated by the HMAC signature of the hook's own secret, never by the token.
+    # Exactly `POST /v1/run-hooks/{token}`; the authenticated resume route is not under it.
+    is_run_hook = (request.method == "POST" and len(_parts) == 4 and _parts[1] == "v1"
+                   and _parts[2] == "run-hooks")
     # Plane's issue webhook is a machine callback that verifies its own X-Plane-Signature HMAC,
     # so it is exempt from transport auth exactly like the GitHub webhook.
     is_plane_webhook = route_path == "/v1/webhooks/plane"
@@ -2606,6 +2612,7 @@ async def require_transport_auth_for_v1(request: Request, call_next):
         or is_preview_capability
         or is_inbound_webhook
         or is_github_webhook
+        or is_run_hook
         or is_channel_callback
         or is_plane_webhook
         or is_ticket_public
@@ -7108,6 +7115,9 @@ async def receive_inbound_webhook(
                 connection,
                 inbound_webhook_id=result["inbound_webhook_id"],
             )
+            # A VERIFIED GitHub event resumes the runs waiting on it (BOSSAPP-1516).
+            run_hooks.route_github_event(
+                connection, inbound_webhook_id=result["inbound_webhook_id"])
     if result["status"] == "rejected":
         raise HTTPException(status_code=401, detail="Invalid webhook signature.")
     if result["status"] == "not_configured":
@@ -7138,6 +7148,8 @@ async def receive_github_webhook(request: Request):
                     connection,
                     inbound_webhook_id=result["inbound_webhook_id"],
                 )
+                run_hooks.route_github_event(
+                    connection, inbound_webhook_id=result["inbound_webhook_id"])
             return result
 
     result = await run_in_threadpool(_ingest)

@@ -110,7 +110,7 @@ MAX_LOOKUPS = 1000
 LIVE_RUNS_PAGE = 500
 #: Control-step kinds: released by a pass, never claimed.
 _CONTROL_KINDS = ("condition", "parallel", "join", "bounded_loop", "for_each", "decision",
-                  "timer", "subworkflow")
+                  "timer", "subworkflow", "hook")
 
 
 def _env_int(name: str, default: int) -> int:

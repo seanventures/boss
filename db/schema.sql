@@ -17690,3 +17690,60 @@ CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_decision
   ON workflow_step_runs(decision_id) WHERE decision_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_awaited
   ON workflow_step_runs((output->'await'->>'id')) WHERE status IN ('waiting', 'failed');
+-- ── BOSSAPP-1516: hooks and webhooks resume a waiting run (docs/design/ONE_RUN_ENGINE.md §3.4) ──
+-- A HOOK IS A NAMED WAIT that one authenticated caller resumes with a payload
+-- (services/run_hooks.py). The token only FINDS the hook — only its hash is stored, unique while
+-- the hook is open — and never authorises: `caller_policy` names who may resume it (person,
+-- service_account, hmac, github, slack, internal). An hmac hook's signing secret lives in the
+-- secret backend (`secret_ref_id`), never in a column, an event or a log. `on_expiry` is what
+-- happens when nobody answers by `expires_at` (block, escalate, default); `retain_until` is when a
+-- received or expired hook's payload and deliveries are dropped. `purpose` says what a delivery
+-- releases: a `hook` step's payload, or a "Run another workflow" step's child run (internal).
+CREATE TABLE IF NOT EXISTS run_hooks (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+  step_run_id TEXT REFERENCES workflow_step_runs(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL,
+  purpose TEXT NOT NULL DEFAULT 'hook' CHECK (purpose IN ('hook', 'subworkflow')),
+  schema JSONB NOT NULL DEFAULT '{}'::jsonb,
+  caller_policy JSONB NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open'
+    CHECK (status IN ('open', 'received', 'expired', 'disposed')),
+  secret_ref_id TEXT,
+  on_expiry TEXT NOT NULL DEFAULT 'block' CHECK (on_expiry IN ('block', 'escalate', 'default')),
+  default_payload JSONB,
+  payload JSONB,
+  received_by TEXT,
+  received_via TEXT,
+  delivery_id TEXT,
+  received_at TIMESTAMPTZ,
+  escalated_at TIMESTAMPTZ,
+  refused_count INTEGER NOT NULL DEFAULT 0,
+  last_refused_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ,
+  retain_until TIMESTAMPTZ,
+  created_by TEXT NOT NULL DEFAULT 'system',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_run_hooks_open_token
+  ON run_hooks(token_hash) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS idx_run_hooks_token ON run_hooks(token_hash, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_run_hooks_run ON run_hooks(run_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_run_hooks_step ON run_hooks(step_run_id);
+CREATE INDEX IF NOT EXISTS idx_run_hooks_due
+  ON run_hooks(project_id, expires_at) WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS idx_run_hooks_retained
+  ON run_hooks(retain_until) WHERE status IN ('received', 'expired');
+-- THE RECEIPT: one delivery per (hook, delivery id), whoever retries it. A retried delivery finds
+-- its row and is answered "duplicate"; it never resumes the run twice. Dropped with the hook's
+-- retention. The body is never stored here, only its size.
+CREATE TABLE IF NOT EXISTS run_hook_deliveries (
+  hook_id TEXT NOT NULL REFERENCES run_hooks(id) ON DELETE CASCADE,
+  delivery_id TEXT NOT NULL,
+  received_by TEXT,
+  body_bytes INTEGER,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (hook_id, delivery_id)
+);

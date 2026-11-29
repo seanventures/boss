@@ -103,7 +103,7 @@ CAPABILITY_PERMISSIONS: dict[str, frozenset[str]] = {
     "workflow_manage": frozenset({"workflow:read", "workflow:create", "workflow:publish",
                                   "workflow:install", "workflow:delete",
                                   "workflow_schedule:manage"}),
-    "workflow_execute": frozenset({"workflow_run:read", "workflow_run:start",
+    "workflow_execute": frozenset({"workflow_run:read", "workflow_run:start", "run_hook:resume",
                                    "workflow_run:control"}),
 }
 ALL_CAPABILITIES = frozenset(CAPABILITY_PERMISSIONS)
