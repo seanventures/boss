@@ -526,6 +526,12 @@ def mount_platform_routers(app: FastAPI) -> None:
 
     app.include_router(workflow_webhooks_router)
 
+    # Run hooks (BOSSAPP-1516): a waiting run resumed by a signed sender or an authenticated
+    # person or service account. Unguarded, like the above.
+    from .run_hooks import router as run_hooks_router
+
+    app.include_router(run_hooks_router)
+
     # Decide from Slack and phone (BOSSAPP-834): chat endpoints, links, the signed public door;
     # and realtime event push authorized per event (BOSSAPP-835). Unguarded, like the above.
     from .chat_channels import router as chat_channels_router

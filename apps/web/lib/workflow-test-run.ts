@@ -12,7 +12,7 @@ import type { Capability, SpecStep } from "./workflow-editor-types";
 
 /** Steps the runtime decides itself; never pinned (`workflows.CONTROL_KINDS`). */
 export const CONTROL_KINDS = new Set([
-  "condition", "parallel", "join", "bounded_loop", "decision", "timer", "subworkflow",
+  "condition", "parallel", "join", "bounded_loop", "decision", "timer", "subworkflow", "hook",
 ]);
 
 /** A pin is a step's output, not a data store (`MAX_PIN_BYTES`). */

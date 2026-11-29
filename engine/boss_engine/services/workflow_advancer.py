@@ -117,7 +117,7 @@ DURABLE_POLL_SECONDS = 5.0
 _CLOSED_RUN_STATUSES = frozenset({"cancelled", "completed", "rejected", "compensated"})
 #: Control-step kinds: released by a pass, never claimed.
 _CONTROL_KINDS = ("condition", "parallel", "join", "bounded_loop", "for_each", "decision",
-                  "timer", "subworkflow")
+                  "timer", "subworkflow", "hook")
 
 
 def _is_postgres(obj: Any) -> bool:

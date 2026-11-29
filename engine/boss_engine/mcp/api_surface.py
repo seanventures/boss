@@ -63,9 +63,13 @@ def _secret_route(path: str, path_args: dict) -> bool:
 _EXCLUDED_PREFIXES = (
     ("/v1/worker/", "worker_lease_protocol"),
     ("/v1/webhooks/", "external_webhook_ingress"),
+    # A run hook's public door (BOSSAPP-1516): a signed sender's, never an agent's.
+    ("/v1/run-hooks/", "external_webhook_ingress"),
     ("/v1/mcp-confirmations", "human_confirmation_protocol"),
 )
 _EXCLUDED_EXACT = {
+    # A signed hook's new secret is shown once, to the person wiring the sender (BOSSAPP-1516).
+    "/v1/runs/{run_id}/hooks/{hook_id}/rotate-secret": "secret_material_returned_once",
     "/v1/workers/register": "worker_registration_protocol",
     "/v1/channels/{provider}/callback": "oauth_callback",
     "/v1/bootstrap/seed": "operator_bootstrap_boundary",
