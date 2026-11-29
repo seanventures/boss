@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2562 operations.
+# 2565 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -1725,6 +1725,8 @@
 "GET /v1/policies": ["permit policy:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/policies": ["permit policy:manage @ project(body=project_id)", "OA"]
 "GET /v1/policy-evals": ["permit policy:read @ project(query=project_id)", "OAPVU"]
+"POST /v1/pr-review-loop/events": ["permit workflow_run:start @ project(body=project_id)", "OAP"]
+"GET /v1/pr-review-loop/runs": ["permit workflow_run:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/prd/decompose": ["permit code_task:create @ project(body=project_id)", "OAP"]
 "GET /v1/precheck-proposals": ["permit improvement:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/precheck-proposals/propose": ["permit improvement:manage @ project(body=project_id)", "OA"]
@@ -2093,6 +2095,7 @@
 "GET /v1/runs/{run_id}/hooks": ["permit workflow_run:read @ workflow_run(path=run_id)", "OAPVU"]
 "POST /v1/runs/{run_id}/hooks/{hook_id}/resume": ["permit run_hook:resume @ workflow_run(path=run_id)", "OAP"]
 "POST /v1/runs/{run_id}/hooks/{hook_id}/rotate-secret": ["permit workflow_run:control @ workflow_run(path=run_id)", "OAP"]
+"GET /v1/runs/{run_id}/inspect": ["permit workflow_run:read @ project(query=project_id)", "OAPVU"]
 "GET /v1/runs/{run_id}/outbound-allowlist": ["permit secret:read_metadata @ project(query=project_id)", "OAP"]
 "PUT /v1/runs/{run_id}/outbound-allowlist": ["permit secret:manage @ project(body=project_id)", "OA"]
 "GET /v1/runs/{run_id}/trace": ["permit observability:read @ project(query=project_id)", "OAPVU"]
