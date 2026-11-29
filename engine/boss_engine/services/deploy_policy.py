@@ -28,6 +28,16 @@ behaviour came from two places. Now both come from here:
     decide, and then every surface says what the policy will do (`step_answer().says`): "Ships
     automatically under your staging policy" when it will, "Ships only when you say yes" when it
     asks. A deploy nobody promised anything about (a chat or Infra deploy) follows the policy.
+
+PRODUCTION ALWAYS ASKS (BOSSAPP-1528, threat model R9). An environment policy never answers for a
+deploy whose target (or environment) resolves to production by the one resolver
+(services/production.py; an unlabelled remote is production): not for a stack deploy, a host
+deploy, a config deploy or a removal. Setting `requires_approval=false` for such an environment is
+refused, and a row set before this rule is inert. The ONE way a production deploy runs without its
+own card is a BREAK-GLASS grant (services/break_glass.py) for the person starting it, carrying
+`BREAK_GLASS_PERMISSION` exactly: granted by someone who manages members, expiring, opening a
+postmortem task, and recorded on the deployment (`deployment.approved_without_asking` with
+source `break_glass` and the grant).
 """
 from __future__ import annotations
 
@@ -43,6 +53,10 @@ from .core import emit_event, now_utc
 #: The step-level opt-in to the environment's policy (`approval.follows_policy`). Absent means
 #: the step promises a person, which is what every surface already says about a Deploy step.
 FOLLOWS_POLICY = "follows_policy"
+
+#: The break-glass permission that lets a production deploy run without its card (audited,
+#: expiring). A wildcard grant never covers it.
+BREAK_GLASS_PERMISSION = "deploy:production_without_approval"
 
 #: What a surface says about a deploy a person approves.
 PERSON_SAYS = "Ships only when you say yes"
@@ -79,6 +93,37 @@ def deploy_policy(connection: Connection, project_id: str, environment: Any) -> 
             "note": meta.get("note")}
 
 
+def production_verdict(connection: Connection, project_id: str, environment: Any,
+                       target_id: Optional[str] = None) -> Any:
+    """Is this deploy production? The target's verdict when one is named, else the project's
+    environment of that name (services/production.py: unknown means production)."""
+    from . import production
+
+    if str(target_id or "").strip():
+        return production.resolve_target(connection, target_id)
+    return production.resolve_project_environment(connection, project_id, environment)
+
+
+class ProductionAlwaysAsks(ValueError):
+    """A policy that would ship to production without asking (BOSSAPP-1528)."""
+
+
+def refuse_unasked_production(connection: Connection, project_id: str, environment: Any,
+                              requires_approval: Any) -> None:
+    """THE WRITE SIDE of "production always asks": a policy that skips the card is refused for an
+    environment that resolves to production. Both policy writers call it."""
+    if requires_approval is not False:
+        return
+    verdict = production_verdict(connection, project_id, environment)
+    if verdict.prod:
+        raise ProductionAlwaysAsks(
+            f"A deploy to {_environment(environment) or 'this environment'} always asks a person: "
+            f"it is {verdict.words}. Production deploys cannot skip their approval card. If this "
+            "environment is not production, set its target's tier in Infra › Deploys; in an "
+            f"emergency, a break-glass grant with {BREAK_GLASS_PERMISSION} lets one person "
+            "deploy without the card until it expires.")
+
+
 def set_approval_policy(connection: Connection, *, project_id: str, environment: Any,
                         requires_approval: bool, actor: str,
                         note: Optional[str] = None) -> dict[str, Any]:
@@ -89,6 +134,7 @@ def set_approval_policy(connection: Connection, *, project_id: str, environment:
         raise ValueError("environment is required")
     if not actor:
         raise ValueError("a person sets a deploy policy")
+    refuse_unasked_production(connection, project_id, env, bool(requires_approval))
     stamp = {"approval_set_by": actor, "approval_set_at": now_utc().isoformat(),
              **({"note": note.strip()[:300]} if note and note.strip() else {})}
     policy_id = f"deppol_{project_id}_{env}"
@@ -278,7 +324,10 @@ def step_answer(connection: Connection, project_id: str, spec_step: Any,
     policy: dict[str, Any] = {}
     if follows_policy(spec_step):
         try:
-            policy = deploy_policy(connection, project_id, env)
+            # PRODUCTION ALWAYS ASKS (BOSSAPP-1528): no policy answers for it, so none is read.
+            if not production_verdict(connection, project_id, env,
+                                      step_target_id(spec_step, run_input) or None).prod:
+                policy = deploy_policy(connection, project_id, env)
         except Exception:  # noqa: BLE001 — unknown means ask
             policy = {}
     ships = bool(policy.get("policy_id")) and policy.get("requires_approval") is False
@@ -296,7 +345,8 @@ def pre_approval(connection: Connection, project_id: str, environment: Any, *,
                  gate_capability: Optional[str] = None,
                  gate_run_id: Optional[str] = None,
                  target_id: Optional[str] = None,
-                 bundle_sha256: Optional[str] = None) -> Optional[dict[str, Any]]:
+                 bundle_sha256: Optional[str] = None,
+                 actor: Optional[str] = None) -> Optional[dict[str, Any]]:
     """How this deploy is already approved — {source, decision_id, approved_by, policy?} — or
     None, when a person must be asked. The gate first (it is a person's answer), then policy.
 
@@ -308,7 +358,11 @@ def pre_approval(connection: Connection, project_id: str, environment: Any, *,
     (deployment_gate_uses, with the target and bundle it shipped), and a gate the runner
     recorded a bundle for approves only that bundle. `gate_by_person` (production
     configuration): ONLY the runner's verified `released` gate counts, and only when a person
-    released it — a decision id passed as an argument is never production's answer."""
+    released it — a decision id passed as an argument is never production's answer.
+
+    PRODUCTION (BOSSAPP-1528): the environment's policy never answers for a deploy whose
+    `target_id` (else `environment`) resolves to production; only a person's gate, or a
+    break-glass grant for `actor` (the person starting the deploy), does."""
     if gate_capability is not None:
         found = None
         if released and released.get("source") == "gate" and released.get("decision_id") \
@@ -348,11 +402,36 @@ def pre_approval(connection: Connection, project_id: str, environment: Any, *,
             return {k: found[k] for k in ("source", "decision_id", "approved_by")}
     if person_required:
         return None
+    verdict = production_verdict(connection, project_id, environment, target_id)
+    if verdict.prod:
+        grant = _break_glass(connection, project_id, actor)
+        if grant is None:
+            return None
+        return {"source": "break_glass", "decision_id": None,
+                "approved_by": f"break_glass:{grant['id']}", "break_glass": grant,
+                "verdict": verdict.as_dict()}
     policy = deploy_policy(connection, project_id, environment)
     if policy["requires_approval"] or not policy["policy_id"]:
         return None
     return {"source": "policy", "decision_id": None,
             "approved_by": f"policy:{policy['policy_id']}", "policy": policy}
+
+
+def _break_glass(connection: Connection, project_id: str,
+                 actor: Optional[str]) -> Optional[dict[str, Any]]:
+    """The person's active break-glass grant for a production deploy without its card. Only a
+    PERSON starting the deploy holds one (agent_identity.is_person): an agent never does."""
+    from .agent_identity import is_person
+    from .break_glass import active_grant
+
+    who = str(actor or "").strip()
+    if not who or not is_person(who, connection, project_id):
+        return None
+    try:
+        with connection.begin_nested():
+            return active_grant(connection, project_id, who, BREAK_GLASS_PERMISSION)
+    except Exception:  # noqa: BLE001 — no grant table: no break-glass, so the card asks
+        return None
 
 
 def record_pre_approval(connection: Connection, project_id: str, approval: dict[str, Any], *,
@@ -365,4 +444,14 @@ def record_pre_approval(connection: Connection, project_id: str, approval: dict[
                 "approved_by": approval["approved_by"],
                 **({"policy_id": policy.get("policy_id"), "policy_set_by": policy.get("set_by"),
                     "policy_set_at": policy.get("set_at"), "environment": policy.get("environment")}
-                   if policy else {})})
+                   if policy else {}),
+                **({"break_glass_grant_id": approval["break_glass"]["id"],
+                    "break_glass_expires_at": approval["break_glass"].get("expires_at"),
+                    "break_glass_reason": approval["break_glass"].get("reason"),
+                    "verdict": approval.get("verdict")}
+                   if approval.get("break_glass") else {})})
+    if approval.get("break_glass"):
+        emit_event(connection, project_id, "break_glass.used", actor, "break_glass_grant",
+                   str(approval["break_glass"]["id"]),
+                   {"permission": BREAK_GLASS_PERMISSION, "entity_type": entity_type,
+                    "entity_id": entity_id, "expires_at": approval["break_glass"].get("expires_at")})

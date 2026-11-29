@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from typing import Any
+from typing import Any, Optional
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -224,3 +224,26 @@ class BreakGlassService:
         payload["scope"] = payload.get("scope") or {}
         payload["granted_permissions"] = payload.get("granted_permissions") or []
         return payload
+
+
+def active_grant(connection: Connection, project_id: str, member_id: str,
+                 permission: str) -> Optional[dict[str, Any]]:
+    """The active, unexpired break-glass grant for `member_id` carrying `permission` EXACTLY (a
+    wildcard grant never covers these: an emergency names what it opens), or None. Grants past
+    their expiry are marked expired first (BreakGlassService.expire_grants). Used where a rule a
+    person may not otherwise bypass has an audited emergency door: approving one's own request
+    (separation_of_duties) and a production deploy without its card (deploy_policy)."""
+    if not project_id or not member_id:
+        return None
+    BreakGlassService().expire_grants(connection, project_id)
+    row = connection.execute(
+        text("SELECT id, requested_by, reason, expires_at FROM break_glass_grants "
+             "WHERE project_id = :p AND target_member_id = :m AND status = 'active' "
+             "AND expires_at > now() AND granted_permissions ? :perm "
+             "ORDER BY expires_at DESC LIMIT 1"),
+        {"p": project_id, "m": member_id, "perm": permission}).mappings().first()
+    if not row:
+        return None
+    out = dict(row)
+    out["expires_at"] = out["expires_at"].isoformat() if out.get("expires_at") else None
+    return out

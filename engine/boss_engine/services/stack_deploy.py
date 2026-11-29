@@ -2568,7 +2568,8 @@ def plan_stack_deploy(engine, settings: Settings, *, project_id: str, target_id:
 
         approval = pre_approval(connection, project_id, target.get("environment"),
                                 gate_decision_id=approval_decision_id,
-                                person_required=person_required)
+                                person_required=person_required, target_id=target_id,
+                                actor=actor)
         if not approval and rollback_of and rollback_authority:
             approval = rollback_approval(connection, project_id, rollback_authority,
                                          rollback_of=rollback_of, commit=commit)

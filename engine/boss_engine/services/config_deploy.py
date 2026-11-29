@@ -833,7 +833,7 @@ def plan_config_deployment(rp: Any, connection: Connection, *, project_id: str, 
         gate_capability=("rollback_config" if rollback_of else
                          "promote_config" if promoted_from else "config_deploy"),
         gate_run_id=workflow_run_id or None, target_id=cfg.id,
-        bundle_sha256=None if rollback_of else release)
+        bundle_sha256=None if rollback_of else release, actor=actor)
     if approval is None and rollback_of and restoring_approval and not target_is_production(target):
         # PUTTING BACK WHAT WAS THERE (a staging rollback) runs on the approval the deployment it
         # undoes ran on; production is never restored on anything but a person's answer.
