@@ -879,6 +879,13 @@ def run_web_types(
 
     env = dict(os.environ)
     env.update(extra_env)
+    temp_nm_link: Path | None = None
+    if config.web_node_modules is not None and extra_env.get("NODE_PATH"):
+        target_nm = Path(extra_env["NODE_PATH"])
+        local_nm = web_dir / "node_modules"
+        if target_nm.is_dir() and not local_nm.exists() and not local_nm.is_symlink():
+            local_nm.symlink_to(target_nm)
+            temp_nm_link = local_nm
     try:
         proc = run_cmd(cmd, cwd=web_dir, env=env)
     except OSError as exc:
@@ -891,6 +898,9 @@ def run_web_types(
             detail=f"failed to run tsc: {exc}",
             output_tail=str(exc),
         )
+    finally:
+        if temp_nm_link is not None and temp_nm_link.is_symlink():
+            temp_nm_link.unlink()
 
     elapsed = time.monotonic() - t0
     combined = _combine_output(proc)
