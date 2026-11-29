@@ -36,9 +36,10 @@ function kitLabel(abilities: Ability[] | null, id: string): string {
 }
 import {
   AGENTED, APPROVABLE, STEP_ID, approvalMode, approvalOf, blockOf, declaredInputs, followsPolicy,
-  forcedApproval, formFields, instructionsOf, isAgentTask, isDeploy, producesOf, scopedMcp,
+  forcedApproval, formFields, instructionsOf, isAgentTask, isDeploy, isTypedDecision, producesOf, scopedMcp,
   scopedSkills, sourceOf, usesOf,
 } from "./step-facts";
+import { TypedDecisionBranchEditor } from "../../typed-decision-branch-editor";
 
 const TYPE_LABEL: Record<StepView["type"], string> = {
   builtin: "Built-in", agent: "Agent task", custom: "Your step", gate: "Approval gate", wait: "Wait",
@@ -103,6 +104,7 @@ export function StepInspector({ state, step, palette, dispatch, projectId, actor
   const problems = state.problems.filter((p) => p.step_id === step.id);
   const inputs = declaredInputs(step, palette);
   const agentTask = isAgentTask(step);
+  const typedDecision = isTypedDecision(step);
   const captain = typeof step.captain === "string" && step.captain && step.captain !== "human"
     ? step.captain : null;
   const named = captain ? palette.agents.find((a) => a.role_key === captain) : undefined;
@@ -127,6 +129,7 @@ export function StepInspector({ state, step, palette, dispatch, projectId, actor
   // Every declared input is drawn when it has a problem, optional or not (InputsSection).
   if (shows.inputs) inputs.forEach((i) => inline.add(i.name));
   if (shows.inputs && shows.makes) inline.add("produces");
+  if (typedDecision) inline.add("binding");
   if (shows.settings) blockFieldKeys(view, blockOf(step, palette)).forEach((f) => inline.add(f));
   const topProblems = problems.filter((p) => !p.field || !inline.has(p.field));
 
@@ -156,6 +159,11 @@ export function StepInspector({ state, step, palette, dispatch, projectId, actor
       ) : null}
 
       {agentTask ? <TaskSection step={step} problems={problems} onPatch={patch} /> : null}
+
+      {typedDecision ? (
+        <TypedDecisionBranchEditor step={step} spec={state.spec} palette={palette} dispatch={dispatch}
+                                   problems={problems} />
+      ) : null}
 
       {shows.scope ? (
         <Section label="Skills" tip="Limits what the agent may use here. Never grants." testId="wf-sec-scope">

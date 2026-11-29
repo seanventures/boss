@@ -37,6 +37,9 @@ export function blockOf(step: SpecStep, palette: Palette): BlockDef | undefined 
 
 export const isAgentTask = (step: SpecStep): boolean => Boolean(bindingOf(step).agent_work);
 
+export const isTypedDecision = (step: SpecStep): boolean =>
+  step.kind === "capability" && "typed_decision" in bindingOf(step);
+
 /** Which step types carry an approval switch: the ones that do work. A gate IS an approval. */
 export const APPROVABLE: StepView["type"][] = ["builtin", "agent", "custom"];
 
@@ -95,6 +98,8 @@ export function declaredInputs(step: SpecStep, palette: Palette): DeclaredInput[
     for (const name of cap.optional_inputs) out.push({ name, required: false });
   } else if (mine) {
     for (const input of mine.inputs) out.push({ name: input.name, required: input.required });
+  } else if (isTypedDecision(step)) {
+    out.push({ name: "state", required: true });
   }
   const wired = asObj(bindingOf(step).inputs);
   for (const name of Object.keys(wired)) {
@@ -122,6 +127,7 @@ export function sourceOf(step: SpecStep, name: string): InputSource | null {
 /** What a step makes, for wiring later steps and for the `Makes` chips. */
 export function producesOf(step: SpecStep, palette: Palette): string[] {
   if (isAgentTask(step)) return strings(bindingOf(step).produces);
+  if (isTypedDecision(step)) return ["answer", "confidence", "confident"];
   const cap = capabilityOf(step, palette);
   if (cap) return [...cap.produces];
   const mine = customStepOf(step, palette);

@@ -1,0 +1,152 @@
+# Reproducible GitHub Actions workflow template for `boss/merge-gate` (BOSSAPP-1547).
+#
+# HOW TO ACTIVATE (operator-reviewed installation):
+#   1. Review this template and adjust `runs-on` / service image if targeting a
+#      self-hosted runner or Apache AGE-enabled Postgres image.
+#   2. Copy it into `.github/workflows/boss-merge-gate.yml`:
+#        cp docs/maintainers/ci/boss-merge-gate.workflow.yaml .github/workflows/boss-merge-gate.yml
+#   3. Configure GitHub branch protection on `main` to require the status check
+#      `boss/merge-gate`.
+#
+# SELF-HOSTED RUNNER NOTES:
+#   - Replace `runs-on: ubuntu-latest` with `runs-on: [self-hosted, linux, x64]`
+#     (or your runner label set).
+#   - If your self-hosted runner does not allow Docker service containers, remove
+#     the `services:` block, point `BOSS_TEST_PG_URL` and `--database-url` at a
+#     disposable Postgres 16 + pgvector (+ optional Apache AGE) instance dedicated
+#     to CI, and ensure `psql`, Python 3.11, Node 20, and pnpm 9.15.0 are present.
+#   - For Postgres with both pgvector and Apache AGE (if running KG Cypher tiers),
+#     substitute your pinned pgvector+AGE image digest in `services.postgres.image`.
+#
+# All 5 gate checks (`schema-x2`, `markers`, `web-types`, `py3.11`, `p0-tier`) are
+# executed by the single in-repo entrypoint `./scripts/boss-merge-gate.sh`, so local
+# runs, self-hosted CI, and GitHub Actions run identical logic.
+name: boss/merge-gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "Test tier passed to scripts/test-tier.sh (P0, P1, P2, major, changed)"
+        required: false
+        default: "P0"
+      only:
+        description: "Optional comma-separated check subset (schema-x2,markers,web-types,py3.11,p0-tier)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: boss-merge-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  merge-gate:
+    name: boss/merge-gate
+    runs-on: ubuntu-latest
+    # For self-hosted runners, swap to:
+    # runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
+    services:
+      postgres:
+        # Pinned Postgres 16 + pgvector service container (matches .github/workflows/ci.yml).
+        # If your org builds an internal pg16 + pgvector + Apache AGE image, pin its tag/digest here.
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: boss
+          POSTGRES_PASSWORD: boss
+          POSTGRES_DB: boss_merge_gate
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U boss -d boss_merge_gate"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      BOSS_TEST_PG_URL: postgresql://boss:boss@localhost:5432
+      TEST_TIER_SUITES: engine,api,worker,scripts
+      TEST_TIER_RUN_TIMEOUT: "900"
+      TEST_TIER_OUT: ${{ github.workspace }}/.tier-out
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            apps/api/requirements.txt
+            engine/requirements.txt
+
+      - name: Set up pnpm 9.15.0
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+
+      - name: Ensure PostgreSQL client (psql) is installed
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+
+      - name: Tune Postgres max_locks_per_transaction for API shards
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U boss -d postgres -qc "ALTER SYSTEM SET max_locks_per_transaction = 256"
+          docker restart ${{ job.services.postgres.id }}
+          for _ in $(seq 1 60); do
+            docker exec ${{ job.services.postgres.id }} pg_isready -U boss -d boss_merge_gate -q && break
+            sleep 1
+          done
+
+      - name: Install Python dependencies
+        run: python -m pip install -r apps/api/requirements.txt -r engine/requirements.txt
+
+      - name: Install web dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Configure git identity for tests that commit
+        run: |
+          git config --global user.name "BOSS CI"
+          git config --global user.email "ci@boss.invalid"
+
+      - name: Seed engine test database (boss_test)
+        run: python scripts/ci_apply_schema.py boss_test
+
+      - name: Run boss/merge-gate
+        run: |
+          mkdir -p .merge-gate "$TEST_TIER_OUT"
+          ARGS=(
+            --database-url "postgresql://boss:boss@localhost:5432/boss_merge_gate"
+            --tier "${{ inputs.tier || 'P0' }}"
+            --json .merge-gate/report.json
+            --markdown "$GITHUB_STEP_SUMMARY"
+          )
+          if [ -n "${{ inputs.only }}" ]; then
+            ARGS+=(--only "${{ inputs.only }}")
+          fi
+          ./scripts/boss-merge-gate.sh "${ARGS[@]}"
+
+      - name: Upload merge-gate report and tier logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boss-merge-gate-artifacts
+          path: |
+            .merge-gate/report.json
+            .tier-out
+          if-no-files-found: ignore
