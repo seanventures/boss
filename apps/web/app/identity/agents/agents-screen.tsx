@@ -216,11 +216,11 @@ export function AgentsScreen({ page: initial, delegations, delegationsFailure = 
         <label className="idn-q">
           <MagnifyingGlass size={15} aria-hidden />
           <span className="idn-sr">Search agents</span>
-          <input type="search" placeholder="Search name or role" value={q} onChange={(e) => setQ(e.target.value)} data-testid="agents-search" />
+          <input type="text" inputMode="search" placeholder="Search name or role" value={q} onChange={(e) => setQ(e.target.value)} data-testid="agents-search" />
           {q ? <button type="button" onClick={() => setQ("")} aria-label="Clear search" title="Clear search"><X size={13} aria-hidden /></button> : null}
         </label>
         {page.projects.length ? (
-          <label className="idn-fsel">
+          <label className="idn-fsel idn-agents-project">
             <span className="idn-sr">Project</span>
             <select className="idn-fchip" value={project} onChange={(e) => setProject(e.target.value)} aria-label="Project" aria-pressed={project ? "true" : undefined} data-testid="agents-project">
               <option value="">Project: all</option>
