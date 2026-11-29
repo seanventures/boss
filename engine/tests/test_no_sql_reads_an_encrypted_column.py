@@ -47,6 +47,8 @@ SEALED_OWNERS = {
     # put strips the legacy keys, migrate_batch / pending_migration find legacy rows. (run_payload's
     # lean_finalize_ctx builds its SQL from WORKSPACE_KEYS at run time, for legacy rows.)
     "code_task_runs.finalize_ctx build files": {"engine/boss_engine/services/build_files.py": None},
+    # The sweep moves a legacy hot body to the cold store; migrate_batch seals legacy hot rows.
+    "trace_payloads.body": {"engine/boss_engine/services/trace_payloads.py": None},
 }
 
 #: Not yet sealed: in-SQL reads today, per file. Only ever lower these.
@@ -103,9 +105,6 @@ RATCHET: dict[str, dict[str, int]] = {
         'engine/boss_engine/services/workflows.py': 3,
         'engine/boss_engine/tools/builtin.py': 1,
         'engine/boss_engine/services/run_decisions.py': 3,   # seen since the scanner reads every SQL string (review of #404)
-    },
-    'trace_payloads.body': {
-        'engine/boss_engine/services/trace_payloads.py': 1,
     },
     'agent_conversation_turns.payload': {
         'engine/boss_engine/services/agent_converse.py': 3,
