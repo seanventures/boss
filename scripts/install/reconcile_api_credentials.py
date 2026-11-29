@@ -105,6 +105,15 @@ def reconcile(path: Path, *, ensure_worker: bool = False) -> None:
     if not values.get("BOSS_KMS_MASTER_KEY", "").strip():
         import base64
         lines = _set(lines, "BOSS_KMS_MASTER_KEY", base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii"))
+    # THE DATABASE'S APPLICATION ROLES (BOSSAPP-1535). The api and worker connect as boss_app
+    # (rows only) and self-fix's test suite as boss_selftest; the API's entrypoint creates both,
+    # as the database owner, from these passwords. Minted once, on a fresh install or the first
+    # update that knows them, and never replaced (the roles' stored verifiers follow .env on the
+    # next start, so a replaced value would still work, but nothing needs it to change). Hex, so
+    # each is safe inside a database URL.
+    for key in ("BOSS_APP_DB_PASSWORD", "BOSS_SELFTEST_DB_PASSWORD"):
+        if not values.get(key, "").strip():
+            lines = _set(lines, key, secrets.token_hex(24))
     # THE INSTALL'S ID (BOSSAPP-1157). Every container, image, volume and backup BOSS makes carries
     # `boss.install_id`, and the Infra Agent's host helper deletes ONLY what carries this id. A
     # fresh install mints it (install.sh); an archive update of an older install gets one here.

@@ -76,8 +76,11 @@ def prune(connection: Any, *, days: Optional[int] = None,
             "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
             "WHERE i.inhparent = 'run_events'::regclass")).all()]
         for name in expired_partitions(names, today=today, days=window):
-            connection.execute(text(f'DROP TABLE IF EXISTS "{name}"'))
-            out["dropped"].append(name)
+            # The owner's one door (schema.sql): the app role may not drop tables, and this
+            # function drops only a dated run_events month past the 30-day floor (BOSSAPP-1535).
+            if connection.execute(text("SELECT boss_drop_expired_partition('run_events', :n, :d)"),
+                                  {"n": name, "d": window}).scalar():
+                out["dropped"].append(name)
         connection.execute(text("SET LOCAL boss.ledger_purge = 'on'"))
         while True:
             got = connection.execute(text(

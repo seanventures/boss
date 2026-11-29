@@ -302,9 +302,11 @@ def rebuild(connection: Connection, project_id: str) -> dict[str, Any]:
     _prepare(connection)
     synced_at = now_utc()
     name = graph_name(project_id)
+    # Through the owner's functions (schema.sql): the graph is then the calling role's own, so
+    # the app role (BOSSAPP-1535), which may not create a schema, writes and indexes it.
     if _graph_exists(connection, name):
-        connection.execute(text("SELECT ag_catalog.drop_graph(:g, true)"), {"g": name})
-    connection.execute(text("SELECT ag_catalog.create_graph(:g)"), {"g": name})
+        connection.execute(text("SELECT boss_kg_drop_graph(:g)"), {"g": name})
+    connection.execute(text("SELECT boss_kg_create_graph(:g)"), {"g": name})
     connection.execute(text("DELETE FROM kg_age_vertices WHERE project_id = :p"), {"p": project_id})
     nodes = _insert_vertices(connection, project_id, name, _node_rows(connection, project_id))
     edges = _project_all_edges(connection, project_id, name)

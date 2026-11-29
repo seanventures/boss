@@ -404,6 +404,13 @@ def _add_months(d: datetime, n: int) -> datetime:
     return datetime(y, m, 1, tzinfo=timezone.utc)
 
 
+def _owner(engine: Any) -> bool:
+    """Whether this engine is the database owner (it may rewrite tables), not the app role."""
+    from ..db_roles import engine_can_run_ddl
+
+    return engine_can_run_ddl(engine)
+
+
 def _autocommit(engine: Any):
     return engine.connect().execution_options(isolation_level="AUTOCOMMIT")
 
@@ -568,6 +575,11 @@ def ensure_partitioned(engine: Any, *, now: Optional[datetime] = None) -> dict[s
                 if not _exists(c, "events"):
                     return out
                 already = is_partitioned(c, "events")
+            if not already and not _owner(engine):
+                # The conversion rewrites the table: the owner's migration does it at the next
+                # start (db_roles.migrate), never the app role (BOSSAPP-1535).
+                out["skipped"] = "conversion runs in the owner's migration"
+                return out
             if not already:
                 out.update(_convert_events(engine, now=now))
             with engine.connect() as c:
@@ -734,9 +746,11 @@ def _make_months(c: Any, *, start: datetime, until: datetime) -> list[str]:
         nxt = _add_months(month, 1)
         name = f"events_{month:%Y_%m}"
         if not _exists(c, name):
-            c.execute(text(f'CREATE TABLE "{name}" PARTITION OF events FOR VALUES '
-                           f"FROM ('{month.isoformat()}') TO ('{nxt.isoformat()}')"))
-            made.append(name)
+            # The owner's narrow door (schema.sql boss_month_partition): the app role, which the
+            # API connects as, may not create tables (BOSSAPP-1535).
+            if c.execute(text("SELECT boss_month_partition('events', CAST(:d AS date))"),
+                         {"d": month.date().isoformat()}).scalar():
+                made.append(name)
         month = nxt
     return made
 
@@ -757,7 +771,7 @@ def ensure_months(engine: Any, *, now: Optional[datetime] = None) -> list[str]:
             with engine.begin() as c:
                 c.execute(text(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"))
                 if not _exists(c, DEFAULT_PART):
-                    c.execute(text(f'CREATE TABLE "{DEFAULT_PART}" PARTITION OF events DEFAULT'))
+                    c.execute(text("SELECT boss_default_partition('events')"))
                 made += _make_months(c, start=month, until=_add_months(month, 1))
         except Exception:  # noqa: BLE001 — default holds rows of that month, or a lock wait
             _log.info("events partition for %s not made", month.date(), exc_info=True)
@@ -944,7 +958,10 @@ def _drop_partition(engine: Any, p: Policy, name: str, protect: str, cols: Seque
             protected = int(c.execute(text(f'SELECT count(*) FROM "{name}" t WHERE {protect}')).scalar() or 0)
         else:
             protected = 0
-        c.execute(text(f'DROP TABLE "{name}"'))
+        # As the owner, through its one door (schema.sql): a dated partition of this table, past
+        # both the table's floor and this policy's window — never a younger one (BOSSAPP-1535).
+        c.execute(text("SELECT boss_drop_expired_partition(:parent, :name, :days)"),
+                  {"parent": p.table, "name": name, "days": int(r.days)})
     r.partitions.append(name)
     r.rows += total - protected
     r.archived += protected
@@ -1204,12 +1221,16 @@ def run_once(engine: Any, *, now: Optional[datetime] = None, convert: bool = Tru
         if not held:
             return {"skipped": "busy"}
         with background():
-            report: dict[str, Any] = {"indexes": ensure_indexes(engine, now=now)}
+            # Index builds and compaction rewrite tables, which only the owner may: on an install
+            # whose API is the app role they run in the owner's migration at each start
+            # (db_roles.migrate); partitions and the sweep go through the owner's functions.
+            owner = _owner(engine)
+            report: dict[str, Any] = {"indexes": ensure_indexes(engine, now=now) if owner else []}
             if convert:
                 report["partitioning"] = ensure_partitioned(engine, now=now)
             report["sweep"] = sweep(engine, now=now)
             try:
-                report["compacted"] = compact(engine)
+                report["compacted"] = compact(engine) if owner else []
             except Exception:  # noqa: BLE001 — compaction never fails the sweep
                 _log.info("compaction pass skipped", exc_info=True)
                 report["compacted"] = []

@@ -1,0 +1,491 @@
+"""THE APPLICATION CONNECTS AS A ROLE THAT CANNOT CHANGE THE SCHEMA (BOSSAPP-1535, threat model R26).
+
+Before this, the api and worker connected as `boss`: the Postgres image's POSTGRES_USER and so a
+superuser. Whoever controlled the API process could `ALTER TABLE … DISABLE TRIGGER` on the
+append-only ledgers, drop them, or `SET session_replication_role = replica`, and the database
+could not say no. Now there are two roles:
+
+* the OWNER (`boss`, unchanged): owns every table, runs the schema migration and the few
+  owner-only maintenance steps (`python -m boss_engine.db_roles migrate`). The API container's
+  entrypoint runs it, as a uid of its own, before the API starts, then removes the owner's
+  credentials from the environment the API is started with (scripts/sandbox/entrypoint.sh).
+* the APP ROLE (`boss_app`): LOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOREPLICATION,
+  NOBYPASSRLS; SELECT/INSERT/UPDATE/DELETE on the tables, USAGE/SELECT/UPDATE on the sequences,
+  EXECUTE on the functions, CONNECT/TEMPORARY on the database, and nothing else: no CREATE on any
+  schema, no TRUNCATE, TRIGGER or REFERENCES. Default privileges give it the same on every table
+  the owner creates later. It cannot ALTER, DISABLE TRIGGER, DROP or TRUNCATE a table it does not
+  own, and it owns none of BOSS's tables.
+
+What used to need the owner at runtime goes through narrow SECURITY DEFINER functions the owner
+defines (db/schema.sql, "APP ROLE"): month and day partitions of the three partitioned logs and
+dropping a partition past its floor, ANALYZE, and creating or dropping a knowledge graph's AGE
+projection (the one thing the app role owns: a derived, rebuildable graph schema per project).
+
+THE GUARD. Many services still carry a lazy `CREATE TABLE IF NOT EXISTS …` / `ADD COLUMN IF NOT
+EXISTS` that runs on a request path; the migration has already applied every one of them
+(db.SERVICE_SCHEMAS). Sent as the app role, each would fail ("permission denied for schema
+public", "must be owner of table"), so `install_guard` (on the Engine class: every engine has it)
+reads the catalog first when the session cannot run DDL: a statement whose object exists is
+replaced by a no-op, one whose object is missing raises SchemaNotMigrated before it reaches the
+server (the transaction stays usable), and everything else is sent as written, for the server to
+allow (a temporary table, an object the app owns) or refuse. An owner or superuser session is
+never changed.
+
+THE SELF-TEST ROLE (`boss_selftest`). Self-fix runs BOSS's own API suite against a disposable
+database on the same server (self_fix_build._api_suite), which creates and drops scratch
+databases. That role has CREATEDB and owns `boss_selffix_test`, and has no privilege at all in
+the live database (CONNECT on it is granted to the app role only). The app role is a member WITH
+INHERIT TRUE, SET FALSE, so the storage cleanup can drop an expired scratch database the
+self-test role made, and can never become that role to create one.
+
+Credentials: BOSS_APP_DB_PASSWORD and BOSS_SELFTEST_DB_PASSWORD (install.sh and
+reconcile_api_credentials.py generate them, like BOSS_DB_PASSWORD). The password reaches Postgres
+only as a SCRAM verifier computed here, so no statement (or a server log line about one) ever
+carries it. Nothing in this module prints a URL or a password.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+from typing import Any, Optional
+
+APP_ROLE = "boss_app"
+SELFTEST_ROLE = "boss_selftest"
+SELFTEST_DATABASE = "boss_selffix_test"
+
+OWNER_URL_ENV = "BOSS_DB_OWNER_URL"
+APP_PASSWORD_ENV = "BOSS_APP_DB_PASSWORD"
+APP_ROLE_ENV = "BOSS_APP_DB_ROLE"
+SELFTEST_PASSWORD_ENV = "BOSS_SELFTEST_DB_PASSWORD"
+
+_ROLE_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+
+
+class SchemaNotMigrated(RuntimeError):
+    """A DDL statement the migration should have applied reached a session that may not run it."""
+
+
+# ── the guard ─────────────────────────────────────────────────────────────────────────────────
+
+#: The first word of a statement the guard looks at; anything else passes without a lookup.
+_HEAD = re.compile(r"\s*(?:--[^\n]*\n\s*)*(CREATE|ALTER|LOAD|ANALYZE|SET|RESET)\b", re.I)
+_ROLE_CHANGE = re.compile(r"\s*(?:SET\s+(?:SESSION\s+|LOCAL\s+)?(?:ROLE|SESSION\s+AUTHORIZATION)|"
+                          r"RESET\s+(?:ROLE|SESSION\s+AUTHORIZATION|ALL))\b", re.I)
+_IDENT = r'(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)'
+_QNAME = rf"({_IDENT}(?:\.{_IDENT})?)"
+_CREATE_TABLE = re.compile(rf"CREATE\s+(?:UNLOGGED\s+)?TABLE\s+IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
+_CREATE_INDEX = re.compile(
+    rf"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
+_CREATE_SEQUENCE = re.compile(rf"CREATE\s+SEQUENCE\s+IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
+_CREATE_VIEW = re.compile(rf"CREATE\s+OR\s+REPLACE\s+VIEW\s+{_QNAME}", re.I)
+_CREATE_FUNCTION = re.compile(rf"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+{_QNAME}\s*\(", re.I)
+_CREATE_EXTENSION = re.compile(rf"CREATE\s+EXTENSION\s+IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
+_CREATE_SCHEMA = re.compile(rf"CREATE\s+SCHEMA\s+IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
+_ALTER_TABLE = re.compile(rf"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_QNAME}\s+(.*)\Z", re.I | re.S)
+_ADD_COLUMN = re.compile(rf"\s*ADD\s+(?:COLUMN\s+)?IF\s+NOT\s+EXISTS\s+({_IDENT})", re.I)
+_LOAD_AGE = re.compile(r"LOAD\s+'age'\s*\Z", re.I)
+_ANALYZE = re.compile(rf"ANALYZE\s+{_QNAME}\s*(?:\([^)]*\))?\s*\Z", re.I)
+_NOOP = "SELECT 1 WHERE false"
+_CAPABLE = "boss_ddl_capable"
+
+
+def _unquote(name: str) -> str:
+    return ".".join(p[1:-1] if p.startswith('"') else p.lower() for p in re.findall(_IDENT, name))
+
+
+def _scalar(dbapi_connection: Any, statement: str, params: tuple = ()) -> Any:
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute(statement, params)
+        row = cursor.fetchone()
+        return row[0] if row else None
+    finally:
+        cursor.close()
+
+
+def session_can_run_ddl(dbapi_connection: Any) -> bool:
+    """A superuser, or a role that may CREATE in `public` (the owner). The app role may not."""
+    return bool(_scalar(dbapi_connection,
+                        "SELECT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) "
+                        "OR has_schema_privilege('public', 'CREATE')"))
+
+
+def _applied(dbapi_connection: Any, statement: str) -> Optional[bool]:
+    """True: the object this idempotent DDL creates is already there. False: it is missing.
+    None: not a statement the guard knows; it is sent as written."""
+    text = statement.strip()
+    for pattern, lookup in ((_CREATE_TABLE, "SELECT to_regclass(%s) IS NOT NULL"),
+                            (_CREATE_INDEX, "SELECT to_regclass(%s) IS NOT NULL"),
+                            (_CREATE_SEQUENCE, "SELECT to_regclass(%s) IS NOT NULL"),
+                            (_CREATE_VIEW, "SELECT to_regclass(%s) IS NOT NULL"),
+                            (_CREATE_SCHEMA, "SELECT to_regnamespace(%s) IS NOT NULL"),
+                            (_CREATE_EXTENSION, "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = %s)")):
+        m = pattern.match(text)
+        if m:
+            name = _unquote(m.group(1))
+            if pattern is _CREATE_SCHEMA or pattern is _CREATE_EXTENSION:
+                return bool(_scalar(dbapi_connection, lookup, (name,)))
+            return bool(_scalar(dbapi_connection, lookup, (_quoted(name),)))
+    m = _CREATE_FUNCTION.match(text)
+    if m:
+        name = _unquote(m.group(1)).split(".")[-1]
+        return bool(_scalar(dbapi_connection, "SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = %s)",
+                            (name,)))
+    m = _ALTER_TABLE.match(text)
+    if m:
+        from .db import _split_top_level_commas
+
+        clauses = _split_top_level_commas(m.group(2))
+        columns = [_ADD_COLUMN.match(c) for c in clauses]
+        if not clauses or not all(columns):
+            return None
+        table = _unquote(m.group(1)).split(".")[-1]
+        for c in columns:
+            column = _unquote(c.group(1))
+            if not _scalar(dbapi_connection,
+                           "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE "
+                           "table_schema = current_schema() AND table_name = %s AND column_name = %s)",
+                           (table, column)):
+                return False
+        return True
+    return None
+
+
+_INDEX_ON = re.compile(rf"\s+ON\s+(?:ONLY\s+)?{_QNAME}", re.I)
+
+
+def _quoted(name: str) -> str:
+    return '"' + '"."'.join(name.split(".")) + '"'
+
+
+def _permitted(dbapi_connection: Any, statement: str) -> bool:
+    """Whether this session may run a create the catalog says is still to do: CREATE in the
+    target schema, or ownership of the table an index or a column goes on."""
+    text = statement.strip()
+    owns = ("SELECT pg_has_role(current_user, c.relowner, 'USAGE') FROM pg_class c "
+            "WHERE c.oid = to_regclass(%s)")
+    m = _CREATE_INDEX.match(text)
+    if m:
+        on = _INDEX_ON.search(text, m.end())
+        return bool(on and _scalar(dbapi_connection, owns, (_quoted(_unquote(on.group(1))),)))
+    m = _ALTER_TABLE.match(text)
+    if m:
+        return bool(_scalar(dbapi_connection, owns, (_quoted(_unquote(m.group(1))),)))
+    for pattern in (_CREATE_TABLE, _CREATE_SEQUENCE, _CREATE_VIEW, _CREATE_FUNCTION):
+        m = pattern.match(text)
+        if m:
+            name = _unquote(m.group(1))
+            schema = name.split(".")[0] if "." in name else None
+            return bool(_scalar(dbapi_connection,
+                                "SELECT has_schema_privilege(COALESCE(%s, current_schema()), 'CREATE')",
+                                (schema,)))
+    return False
+
+
+def _rewrite(dbapi_connection: Any, statement: str) -> Optional[str]:
+    """The statement an app-role session sends instead of ``statement``; None: send it as is."""
+    from .db import split_statements
+
+    parts = split_statements(statement)
+    if len(parts) == 1:
+        one = parts[0]
+        if _LOAD_AGE.match(one):
+            # Preloaded by the server (shared_preload_libraries=age); LOAD itself is superuser-only.
+            return _NOOP
+        m = _ANALYZE.match(one)
+        if m:
+            name = _unquote(m.group(1))
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?", name):
+                return None
+            owned = _scalar(dbapi_connection,
+                            "SELECT pg_has_role(current_user, c.relowner, 'USAGE') FROM pg_class c "
+                            "WHERE c.oid = to_regclass(%s)", (_quoted(name),))
+            if owned or owned is None:
+                return None
+            # Validated identifier: quoted again inside boss_analyze, which ANALYZEs by regclass.
+            return f"SELECT boss_analyze('{name}')"
+    verdicts = [_applied(dbapi_connection, p) for p in parts]
+    if not parts or any(v is None for v in verdicts):
+        return None
+    if all(verdicts):
+        return _NOOP
+    missing = [p for p, v in zip(parts, verdicts) if not v]
+    if all(_permitted(dbapi_connection, p) for p in missing):
+        return None  # the role may: an index on a table it owns (a knowledge graph's label table)
+    missing = [" ".join(p.split())[:120] for p in missing]
+    raise SchemaNotMigrated(
+        "the database is missing what this statement creates, and BOSS's application role may not "
+        "change the schema: run the migration as the database owner (python -m boss_engine.db_roles "
+        f"migrate; the API's entrypoint does at every start). Missing: {missing[:3]}")
+
+
+def _before_cursor_execute(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+    if executemany or not isinstance(statement, str) or not _HEAD.match(statement):
+        return statement, parameters
+    try:
+        if conn.dialect.name != "postgresql":
+            return statement, parameters
+        info = conn.connection.info
+        raw = conn.connection.dbapi_connection
+    except Exception:  # noqa: BLE001 — not a pooled DBAPI connection we can look at
+        return statement, parameters
+    if _ROLE_CHANGE.match(statement):
+        info.pop(_CAPABLE, None)
+        return statement, parameters
+    head = _HEAD.match(statement).group(1).upper()
+    if head in ("SET", "RESET"):
+        return statement, parameters
+    try:
+        capable = info.get(_CAPABLE)
+        if capable is None:
+            capable = info[_CAPABLE] = session_can_run_ddl(raw)
+        if capable:
+            return statement, parameters
+        replacement = _rewrite(raw, statement)
+    except SchemaNotMigrated:
+        raise
+    except Exception:  # noqa: BLE001 — cannot tell (an aborted transaction): the server decides
+        return statement, parameters
+    if replacement is None:
+        return statement, parameters
+    if parameters and replacement != _NOOP:
+        return statement, parameters
+    return replacement, (type(parameters)() if isinstance(parameters, (dict, tuple, list)) else parameters)
+
+
+def install_guard() -> None:
+    """On the Engine CLASS, so every engine — the API's, the worker's, one a service builds — has it."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    if not event.contains(Engine, "before_cursor_execute", _before_cursor_execute):
+        event.listen(Engine, "before_cursor_execute", _before_cursor_execute, retval=True)
+
+
+def engine_ddl_capability(engine: Any) -> Optional[bool]:
+    """Whether ``engine`` connects as a role that may migrate (owner or superuser); None when the
+    database cannot be reached."""
+    try:
+        with engine.connect() as connection:
+            if connection.dialect.name != "postgresql":
+                return True
+            return session_can_run_ddl(connection.connection.dbapi_connection)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def engine_can_run_ddl(engine: Any) -> bool:
+    """False also when the database cannot be reached: the caller then skips owner-only work."""
+    return bool(engine_ddl_capability(engine))
+
+
+def connection_can_run_ddl(connection: Any) -> bool:
+    try:
+        if connection.dialect.name != "postgresql":
+            return True
+        return session_can_run_ddl(connection.connection.dbapi_connection)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# ── provisioning (as the owner) ───────────────────────────────────────────────────────────────
+
+def _verifier(dbapi_connection: Any, password: str, role: str) -> str:
+    """The SCRAM-SHA-256 verifier Postgres stores, computed client-side: the statement that sets
+    it carries no password."""
+    raw = dbapi_connection.pgconn.encrypt_password(password.encode("utf-8"), role.encode("utf-8"),
+                                                   b"scram-sha-256")
+    return raw.decode("ascii")
+
+
+def _login_role(cursor: Any, dbapi_connection: Any, role: str, password: str, *, createdb: bool) -> None:
+    from psycopg import sql
+
+    attrs = ("LOGIN NOSUPERUSER NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT "
+             + ("CREATEDB" if createdb else "NOCREATEDB"))
+    cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
+    verb = "ALTER" if cursor.fetchone() else "CREATE"
+    cursor.execute(sql.SQL("{} ROLE {} WITH " + attrs + " PASSWORD {}").format(
+        sql.SQL(verb), sql.Identifier(role), sql.Literal(_verifier(dbapi_connection, password, role))))
+
+
+def provision(owner_engine: Any, *, app_password: str, app_role: str = APP_ROLE,
+              selftest_password: str = "", selftest_role: str = SELFTEST_ROLE,
+              selftest_database: str = SELFTEST_DATABASE) -> dict[str, Any]:
+    """Create or update the app role (and the self-test role when its password is given), and
+    grant exactly what each may do. Idempotent; runs at every migration. Returns what it did,
+    with no credential in it."""
+    from psycopg import sql
+
+    for name in (app_role, selftest_role):
+        if not _ROLE_NAME.match(name):
+            raise ValueError("a database role name must be a lower-case identifier")
+    if not app_password:
+        raise ValueError(f"{APP_PASSWORD_ENV} is empty")
+    out: dict[str, Any] = {"app_role": app_role, "graphs": 0, "selftest": False}
+    with owner_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        raw = connection.connection.dbapi_connection
+        with raw.cursor() as cursor:
+            cursor.execute("SELECT current_user, current_database()")
+            owner, database = cursor.fetchone()
+            if owner == app_role:
+                raise ValueError("the migration must run as the database owner, not the app role")
+            _login_role(cursor, raw, app_role, app_password, createdb=False)
+            ident, db_ident, owner_ident = (sql.Identifier(app_role), sql.Identifier(database),
+                                            sql.Identifier(owner))
+            for statement in (
+                # Nobody but the owner creates in `public`; only the app role may connect.
+                "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+                sql.SQL("REVOKE CONNECT, TEMPORARY ON DATABASE {} FROM PUBLIC").format(db_ident),
+                sql.SQL("GRANT CONNECT, TEMPORARY ON DATABASE {} TO {}").format(db_ident, ident),
+                sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(ident),
+                sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}").format(ident),
+                sql.SQL("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO {}").format(ident),
+                sql.SQL("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO {}").format(ident),
+                # What the owner creates later — a migration's new table, a partition made by a
+                # SECURITY DEFINER function — is the app's to use the same way, never to alter.
+                sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT SELECT, INSERT, "
+                        "UPDATE, DELETE ON TABLES TO {}").format(owner_ident, ident),
+                sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT USAGE, SELECT, "
+                        "UPDATE ON SEQUENCES TO {}").format(owner_ident, ident),
+                sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT EXECUTE ON "
+                        "FUNCTIONS TO {}").format(owner_ident, ident),
+            ):
+                cursor.execute(statement)
+            # The security event log is narrower still: SELECT and INSERT, and its three
+            # functions (schema.sql's identity_audit_grant_app, written for exactly this role).
+            cursor.execute("SELECT to_regprocedure('identity_audit_grant_app(text)') IS NOT NULL")
+            if cursor.fetchone()[0]:
+                cursor.execute("SELECT identity_audit_grant_app(%s)", (app_role,))
+            # Apache AGE: reading its catalog, and the per-project graphs (derived, rebuilt from
+            # kg_nodes/kg_edges) belong to the app role, which writes them through cypher.
+            cursor.execute("SELECT to_regnamespace('ag_catalog') IS NOT NULL")
+            if cursor.fetchone()[0]:
+                cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA ag_catalog TO {}").format(ident))
+                cursor.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA ag_catalog TO {}").format(ident))
+                cursor.execute("SELECT to_regprocedure('boss_kg_graph_give(text)') IS NOT NULL")
+                if cursor.fetchone()[0]:
+                    cursor.execute("SELECT name::text FROM ag_catalog.ag_graph WHERE name::text ~ '^kg_[0-9a-f]{24}$'")
+                    for (graph,) in cursor.fetchall():
+                        cursor.execute("SELECT boss_kg_graph_give(%s)", (graph,))
+                        out["graphs"] += 1
+            if selftest_password:
+                if not _ROLE_NAME.match(selftest_database) or "test" not in selftest_database:
+                    raise ValueError("the self-test database must be named like a test database")
+                _login_role(cursor, raw, selftest_role, selftest_password, createdb=True)
+                cursor.execute("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = %s",
+                               (selftest_database,))
+                row = cursor.fetchone()
+                st, st_db = sql.Identifier(selftest_role), sql.Identifier(selftest_database)
+                if row and row[0] != selftest_role:
+                    # Made by the superuser before this role existed: disposable, so made again.
+                    cursor.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(st_db))
+                    row = None
+                if not row:
+                    cursor.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(st_db, st))
+                cursor.execute(sql.SQL("GRANT {} TO {} WITH INHERIT TRUE, SET FALSE").format(st, ident))
+                out["selftest"] = True
+    if selftest_password:
+        _selftest_extensions(owner_engine, selftest_database, selftest_role)
+    return out
+
+
+def _selftest_extensions(owner_engine: Any, database: str, role: str) -> None:
+    """The extensions schema.sql creates, made in the self-test database by the owner: AGE is not
+    a trusted extension, so the self-test role could not create it there itself. Best effort."""
+    from psycopg import sql
+    from sqlalchemy import create_engine
+
+    target = owner_engine.url.set(database=database)
+    engine = create_engine(target, future=True, isolation_level="AUTOCOMMIT")
+    try:
+        with engine.connect() as connection:
+            raw = connection.connection.dbapi_connection
+            with raw.cursor() as cursor:
+                for extension in ("vector", "age"):
+                    try:
+                        cursor.execute(sql.SQL("CREATE EXTENSION IF NOT EXISTS {}").format(
+                            sql.Identifier(extension)))
+                    except Exception:  # noqa: BLE001 — not on this server: those tests skip
+                        continue
+                cursor.execute("SELECT to_regnamespace('ag_catalog') IS NOT NULL")
+                if cursor.fetchone()[0]:
+                    cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA ag_catalog TO {}").format(sql.Identifier(role)))
+                    cursor.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA ag_catalog TO {}").format(
+                        sql.Identifier(role)))
+    except Exception:  # noqa: BLE001 — the self-test suite then skips what needs them
+        pass
+    finally:
+        engine.dispose()
+
+
+# ── the migration ─────────────────────────────────────────────────────────────────────────────
+
+def _owner_maintenance(engine: Any) -> dict[str, Any]:
+    """The steps that rewrite tables (they need the owner) and used to run on the API's hourly
+    thread: the events conversion and its month partitions, the CONCURRENTLY index builds, and
+    compaction. Each step reports and never fails the migration."""
+    from .services import telemetry_retention as tr
+
+    out: dict[str, Any] = {}
+    for name, step in (("events_partitioned", lambda: tr.ensure_partitioned(engine)),
+                       ("indexes", lambda: tr.ensure_indexes(engine)),
+                       ("compacted", lambda: tr.compact(engine))):
+        try:
+            out[name] = step()
+        except Exception as exc:  # noqa: BLE001
+            out[name] = f"skipped: {type(exc).__name__}"
+    return out
+
+
+def migrate(owner_url: str, *, app_password: str, app_role: str = APP_ROLE,
+            selftest_password: str = "") -> dict[str, Any]:
+    from sqlalchemy import create_engine
+
+    from .config import get_settings
+    from .db import ensure_schema, wait_for_database
+
+    engine = create_engine(owner_url, future=True, pool_pre_ping=True)
+    try:
+        if not wait_for_database(engine, timeout_s=180.0):
+            raise RuntimeError("the database did not answer within 180 s")
+        ensure_schema(engine, get_settings())
+        report = provision(engine, app_password=app_password, app_role=app_role,
+                           selftest_password=selftest_password)
+        report["maintenance"] = _owner_maintenance(engine)
+        return report
+    finally:
+        engine.dispose()
+
+
+def _main(argv: list[str]) -> int:
+    if argv[:1] != ["migrate"]:
+        sys.stderr.write("usage: python -m boss_engine.db_roles migrate\n"
+                         f"  reads {OWNER_URL_ENV}, {APP_PASSWORD_ENV} and (optional) "
+                         f"{SELFTEST_PASSWORD_ENV} from the environment\n")
+        return 2
+    owner_url = (os.environ.get(OWNER_URL_ENV) or "").strip()
+    app_password = os.environ.get(APP_PASSWORD_ENV) or ""
+    if not owner_url or not app_password:
+        sys.stderr.write(f"db_roles: {OWNER_URL_ENV} and {APP_PASSWORD_ENV} must both be set\n")
+        return 2
+    # ensure_schema and the services it imports read DATABASE_URL: in this process, the owner's.
+    os.environ["DATABASE_URL"] = owner_url
+    role = (os.environ.get(APP_ROLE_ENV) or APP_ROLE).strip()
+    try:
+        report = migrate(owner_url, app_password=app_password, app_role=role,
+                         selftest_password=os.environ.get(SELFTEST_PASSWORD_ENV) or "")
+    except Exception as exc:  # noqa: BLE001 — one line, never a URL
+        sys.stderr.write(f"db_roles: migration failed: {type(exc).__name__}: "
+                         f"{str(exc).splitlines()[0][:300] if str(exc) else ''}\n")
+        return 1
+    graphs = f"; {report['graphs']} graph(s) handed to the app role" if report["graphs"] else ""
+    selftest = "; self-test role ready" if report["selftest"] else ""
+    print(f"[db_roles] schema migrated as the owner; app role {report['app_role']} granted DML "
+          f"only{selftest}{graphs}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main(sys.argv[1:]))

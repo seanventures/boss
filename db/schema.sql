@@ -12255,14 +12255,16 @@ CREATE TABLE IF NOT EXISTS run_events_default PARTITION OF run_events DEFAULT;
 
 -- This month and the next N, made at every boot. A month whose rows already sit in the default
 -- partition cannot be split out of it: it stays there, said in a notice, never a failed boot.
+-- SECURITY DEFINER (BOSSAPP-1535): the hourly ledger retention calls it as the app role, which
+-- may not create tables; it makes only run_events_YYYY_MM months, a bounded number ahead.
 CREATE OR REPLACE FUNCTION run_events_ensure_partitions(months_ahead INT) RETURNS INT
-LANGUAGE plpgsql AS $parts$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $parts$
 DECLARE
   first_day DATE;
   part TEXT;
   made INT := 0;
 BEGIN
-  FOR i IN 0..GREATEST(months_ahead, 0) LOOP
+  FOR i IN 0..LEAST(GREATEST(months_ahead, 0), 24) LOOP
     first_day := (date_trunc('month', now()) + make_interval(months => i))::date;
     part := 'run_events_' || to_char(first_day, 'YYYY_MM');
     IF to_regclass(part) IS NULL THEN
@@ -17690,3 +17692,188 @@ CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_decision
   ON workflow_step_runs(decision_id) WHERE decision_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_awaited
   ON workflow_step_runs((output->'await'->>'id')) WHERE status IN ('waiting', 'failed');
+
+-- =================================================================================================
+-- THE APP ROLE'S NARROW DOORS (BOSSAPP-1535, threat model R26). The api and worker connect as
+-- `boss_app` (engine/boss_engine/db_roles.py): DML only, no CREATE anywhere, owner of none of
+-- these tables. The few things the running app still needs the owner for go through these
+-- SECURITY DEFINER functions, each of which does one bounded thing and checks its arguments:
+--   * a month partition of `events` / `run_events`, a day partition of `identity_egress_log`, and
+--     each one's DEFAULT partition, within a window around now;
+--   * dropping a dated partition of those three, only once its upper bound is older than the
+--     table's floor (30 days for events and run_events, 7 for the egress log) and the caller's;
+--   * ANALYZE of one table (the planner needs fresh statistics after a bulk load);
+--   * creating or dropping a project's Apache AGE graph (`kg_` + 24 hex), which is then OWNED by
+--     the calling login role: a derived projection, rebuilt from kg_nodes/kg_edges at will.
+-- They run as the owner, with a fixed search_path. EXECUTE is the app role's (db_roles.provision);
+-- PUBLIC's is revoked. The windows and floors bind a caller that is not the table's owner: the owner
+-- (or a superuser, a test's session) could drop the table outright, so it is not held to them.
+-- =================================================================================================
+CREATE OR REPLACE FUNCTION boss_caller_owns(p_table TEXT) RETURNS BOOLEAN
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+  SELECT COALESCE(pg_has_role(session_user, (SELECT relowner FROM pg_class WHERE oid = to_regclass(p_table)),
+                              'MEMBER'), false)
+$fn$;
+
+CREATE OR REPLACE FUNCTION boss_month_partition(p_parent TEXT, p_first DATE) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE
+  v_lo TIMESTAMPTZ := p_first::timestamp AT TIME ZONE 'UTC';
+  v_part TEXT := p_parent || '_' || to_char(p_first, 'YYYY_MM');
+BEGIN
+  IF p_parent NOT IN ('events', 'run_events') THEN
+    RAISE EXCEPTION 'boss_month_partition: % has no month partitions', p_parent USING ERRCODE = '42501';
+  END IF;
+  IF p_first IS NULL OR p_first <> date_trunc('month', p_first)::date
+     OR (NOT boss_caller_owns(p_parent) AND v_lo > now() + interval '25 months') THEN
+    RAISE EXCEPTION 'boss_month_partition: % is not the first day of a month, at most 25 months ahead', p_first
+      USING ERRCODE = '22023';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_partitioned_table WHERE partrelid = to_regclass(p_parent))
+     OR to_regclass(v_part) IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+  EXECUTE format('CREATE TABLE %I PARTITION OF %I FOR VALUES FROM (%L) TO (%L)', v_part, p_parent,
+                 v_lo, (p_first + interval '1 month')::timestamp AT TIME ZONE 'UTC');
+  RETURN v_part;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_day_partition(p_parent TEXT, p_day DATE) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE
+  v_lo TIMESTAMPTZ := p_day::timestamp AT TIME ZONE 'UTC';
+  v_part TEXT := p_parent || '_' || to_char(p_day, 'YYYYMMDD');
+BEGIN
+  IF p_parent <> 'identity_egress_log' THEN
+    RAISE EXCEPTION 'boss_day_partition: % has no day partitions', p_parent USING ERRCODE = '42501';
+  END IF;
+  IF p_day IS NULL OR (NOT boss_caller_owns(p_parent) AND v_lo > now() + interval '15 days') THEN
+    RAISE EXCEPTION 'boss_day_partition: % is not a day at most 15 days ahead', p_day USING ERRCODE = '22023';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_partitioned_table WHERE partrelid = to_regclass(p_parent))
+     OR to_regclass(v_part) IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+  EXECUTE format('CREATE TABLE %I PARTITION OF %I FOR VALUES FROM (%L) TO (%L)', v_part, p_parent,
+                 v_lo, (p_day + 1)::timestamp AT TIME ZONE 'UTC');
+  RETURN v_part;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_default_partition(p_parent TEXT) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE
+  v_part TEXT := p_parent || '_default';
+BEGIN
+  IF p_parent NOT IN ('events', 'run_events', 'identity_egress_log') THEN
+    RAISE EXCEPTION 'boss_default_partition: % is not a partitioned log', p_parent USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_partitioned_table WHERE partrelid = to_regclass(p_parent))
+     OR to_regclass(v_part) IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+  EXECUTE format('CREATE TABLE %I PARTITION OF %I DEFAULT', v_part, p_parent);
+  RETURN v_part;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_drop_expired_partition(p_parent TEXT, p_child TEXT, p_keep_days INT)
+RETURNS BOOLEAN LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE
+  v_floor INT := CASE p_parent WHEN 'events' THEN 30 WHEN 'run_events' THEN 30
+                               WHEN 'identity_egress_log' THEN 7 END;
+  v_child REGCLASS := to_regclass(quote_ident(p_child));
+  v_bound TEXT;
+  v_hi TIMESTAMPTZ;
+BEGIN
+  IF v_floor IS NULL THEN
+    RAISE EXCEPTION 'boss_drop_expired_partition: % is not a partitioned log', p_parent USING ERRCODE = '42501';
+  END IF;
+  IF v_child IS NULL OR NOT EXISTS (SELECT 1 FROM pg_inherits
+                                      WHERE inhrelid = v_child AND inhparent = to_regclass(p_parent)) THEN
+    RETURN false;
+  END IF;
+  SELECT pg_get_expr(relpartbound, oid) INTO v_bound FROM pg_class WHERE oid = v_child;
+  v_hi := (regexp_match(v_bound, $re$TO \('([^']+)'\)$re$))[1]::timestamptz;
+  IF v_hi IS NULL THEN
+    RAISE EXCEPTION 'boss_drop_expired_partition: % is not a dated partition (%)', p_child, v_bound
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT boss_caller_owns(p_parent)
+     AND v_hi > now() - make_interval(days => GREATEST(v_floor, COALESCE(p_keep_days, v_floor))) THEN
+    RAISE EXCEPTION 'boss_drop_expired_partition: % holds rows younger than % days', p_child,
+      GREATEST(v_floor, COALESCE(p_keep_days, v_floor)) USING ERRCODE = '42501';
+  END IF;
+  EXECUTE format('DROP TABLE %s', v_child);
+  RETURN true;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_analyze(p_table TEXT) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
+DECLARE
+  v REGCLASS := to_regclass(p_table);
+BEGIN
+  IF v IS NULL OR (SELECT relkind FROM pg_class WHERE oid = v) NOT IN ('r', 'p', 'm') THEN
+    RETURN;
+  END IF;
+  EXECUTE format('ANALYZE %s', v);
+END $fn$;
+
+-- The graph's schema and every relation in it to p_role. Called by boss_kg_create_graph (for the
+-- login role that asked) and by the migration (graphs an older install made as the owner).
+CREATE OR REPLACE FUNCTION boss_kg_graph_give(p_graph TEXT, p_role TEXT) RETURNS VOID
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+  r RECORD;
+BEGIN
+  IF p_graph !~ '^kg_[0-9a-f]{24}$' THEN
+    RAISE EXCEPTION 'boss_kg_graph_give: % is not a project graph', p_graph USING ERRCODE = '42501';
+  END IF;
+  IF to_regnamespace(p_graph) IS NULL THEN
+    RETURN;
+  END IF;
+  EXECUTE format('ALTER SCHEMA %I OWNER TO %I', p_graph, p_role);
+  FOR r IN SELECT c.relname, c.relkind FROM pg_class c
+            WHERE c.relnamespace = to_regnamespace(p_graph) AND c.relkind IN ('r', 'p', 'S') LOOP
+    BEGIN
+      EXECUTE format('ALTER %s %I.%I OWNER TO %I', CASE r.relkind WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END,
+                     p_graph, r.relname, p_role);
+    EXCEPTION WHEN feature_not_supported OR object_not_in_prerequisite_state THEN
+      NULL;  -- a sequence owned by a table moves with that table
+    END;
+  END LOOP;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_kg_create_graph(p_graph TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ag_catalog, public, pg_temp AS $fn$
+BEGIN
+  IF p_graph !~ '^kg_[0-9a-f]{24}$' THEN
+    RAISE EXCEPTION 'boss_kg_create_graph: % is not a project graph', p_graph USING ERRCODE = '42501';
+  END IF;
+  IF EXISTS (SELECT 1 FROM ag_catalog.ag_graph WHERE name::text = p_graph) THEN
+    RETURN false;
+  END IF;
+  PERFORM ag_catalog.create_graph(p_graph::name);
+  PERFORM boss_kg_graph_give(p_graph, session_user);
+  RETURN true;
+END $fn$;
+
+CREATE OR REPLACE FUNCTION boss_kg_drop_graph(p_graph TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ag_catalog, public, pg_temp AS $fn$
+BEGIN
+  IF p_graph !~ '^kg_[0-9a-f]{24}$' THEN
+    RAISE EXCEPTION 'boss_kg_drop_graph: % is not a project graph', p_graph USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_graph WHERE name::text = p_graph) THEN
+    RETURN false;
+  END IF;
+  PERFORM ag_catalog.drop_graph(p_graph::name, true);
+  RETURN true;
+END $fn$;
+
+DO $$ DECLARE f TEXT; BEGIN
+  FOREACH f IN ARRAY ARRAY['boss_month_partition(text,date)', 'boss_day_partition(text,date)',
+      'boss_default_partition(text)', 'boss_drop_expired_partition(text,text,integer)',
+      'boss_analyze(text)', 'boss_kg_graph_give(text,text)', 'boss_kg_create_graph(text)',
+      'boss_kg_drop_graph(text)', 'run_events_ensure_partitions(integer)', 'boss_caller_owns(text)'] LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
+  END LOOP;
+END $$;

@@ -457,10 +457,18 @@ services:
         condition: service_healthy
     environment:
       <<: *boss-enterprise-env
-      DATABASE_URL: postgresql+psycopg://boss:${BOSS_DB_PASSWORD:?set BOSS_DB_PASSWORD (install.sh generates it; never the old default)}@db:5432/boss
-      # Self-fix runs apps/api tests against its OWN disposable database on the same server
-      # (created on first use by self_fix_build._api_suite); never the live one.
-      BOSS_SELF_FIX_TEST_DATABASE_URL: postgresql+psycopg://boss:${BOSS_DB_PASSWORD:?set BOSS_DB_PASSWORD}@db:5432/boss_selffix_test
+      # THE APP ROLE (BOSSAPP-1535, threat model R26): the API connects as boss_app, which may
+      # read and write rows and nothing else — no DDL, no trigger changes, no DROP or TRUNCATE.
+      DATABASE_URL: postgresql+psycopg://boss_app:${BOSS_APP_DB_PASSWORD:?set BOSS_APP_DB_PASSWORD (install.sh and boss update generate it)}@db:5432/boss
+      # The database OWNER, for the migration the entrypoint runs before the API starts
+      # (scripts/sandbox/entrypoint.sh → boss_engine.db_roles migrate: the schema, boss_app and
+      # its grants, boss_selftest). Removed from the API's own environment before it starts.
+      BOSS_DB_OWNER_URL: postgresql+psycopg://boss:${BOSS_DB_PASSWORD:?set BOSS_DB_PASSWORD (install.sh generates it; never the old default)}@db:5432/boss
+      BOSS_APP_DB_PASSWORD: ${BOSS_APP_DB_PASSWORD:?set BOSS_APP_DB_PASSWORD (install.sh and boss update generate it)}
+      BOSS_SELFTEST_DB_PASSWORD: ${BOSS_SELFTEST_DB_PASSWORD:?set BOSS_SELFTEST_DB_PASSWORD (install.sh and boss update generate it)}
+      # Self-fix runs apps/api tests against its OWN disposable database on the same server, as
+      # boss_selftest (CREATEDB, no privilege in the live database); never the live one.
+      BOSS_SELF_FIX_TEST_DATABASE_URL: postgresql+psycopg://boss_selftest:${BOSS_SELFTEST_DB_PASSWORD:?set BOSS_SELFTEST_DB_PASSWORD (install.sh and boss update generate it)}@db:5432/boss_selffix_test
       BOSS_EDITION: community
       # Where this install's `boss` command lives (empty: the default): the claim page names a
       # second install's own launcher, never plain `boss`, which is the first install there.
@@ -869,10 +877,11 @@ services:
         condition: service_healthy
     environment:
       <<: *boss-enterprise-env
-      DATABASE_URL: postgresql+psycopg://boss:${BOSS_DB_PASSWORD:?set BOSS_DB_PASSWORD (install.sh generates it; never the old default)}@db:5432/boss
-      # Self-fix runs apps/api tests against its OWN disposable database on the same server
-      # (created on first use by self_fix_build._api_suite); never the live one.
-      BOSS_SELF_FIX_TEST_DATABASE_URL: postgresql+psycopg://boss:${BOSS_DB_PASSWORD:?set BOSS_DB_PASSWORD}@db:5432/boss_selffix_test
+      # THE APP ROLE (BOSSAPP-1535): rows only, like the API; never the database owner.
+      DATABASE_URL: postgresql+psycopg://boss_app:${BOSS_APP_DB_PASSWORD:?set BOSS_APP_DB_PASSWORD (install.sh and boss update generate it)}@db:5432/boss
+      # Self-fix runs apps/api tests against its OWN disposable database on the same server, as
+      # boss_selftest (CREATEDB, no privilege in the live database); never the live one.
+      BOSS_SELF_FIX_TEST_DATABASE_URL: postgresql+psycopg://boss_selftest:${BOSS_SELFTEST_DB_PASSWORD:?set BOSS_SELFTEST_DB_PASSWORD (install.sh and boss update generate it)}@db:5432/boss_selffix_test
       BOSS_EDITION: community
       # BOSS FIXES ITSELF (docs/product/BOSS_FIXES_ITSELF.md §6): the head of the local stack of
       # installed self-fixes over the release (written by the host self-installer; empty = the
@@ -1232,12 +1241,13 @@ services:
     init: true
     mem_limit: 256m
     oom_score_adj: -100
+    # After the API: its entrypoint's migration creates the boss_app role this connects as.
     depends_on:
-      db:
+      api:
         condition: service_healthy
     environment:
       <<: *boss-enterprise-env
-      DATABASE_URL: postgresql+psycopg://boss:${BOSS_DB_PASSWORD:?set BOSS_DB_PASSWORD (install.sh generates it; never the old default)}@db:5432/boss
+      DATABASE_URL: postgresql+psycopg://boss_app:${BOSS_APP_DB_PASSWORD:?set BOSS_APP_DB_PASSWORD (install.sh and boss update generate it)}@db:5432/boss
       BOSS_EDITION: community
       # Not on loopback, so the server refuses to start without it (crash-looped 210 times on
       # 2026-10-31). Outside agents authenticate with their own scoped boss_ext_ keys.
@@ -1296,10 +1306,11 @@ services:
         condition: service_healthy
     environment:
       <<: *boss-enterprise-env
-      DATABASE_URL: postgresql+psycopg://boss:${BOSS_DB_PASSWORD:?set BOSS_DB_PASSWORD (install.sh generates it; never the old default)}@db:5432/boss
-      # Self-fix runs apps/api tests against its OWN disposable database on the same server
-      # (created on first use by self_fix_build._api_suite); never the live one.
-      BOSS_SELF_FIX_TEST_DATABASE_URL: postgresql+psycopg://boss:${BOSS_DB_PASSWORD:?set BOSS_DB_PASSWORD}@db:5432/boss_selffix_test
+      # THE APP ROLE (BOSSAPP-1535): rows only, like the API; never the database owner.
+      DATABASE_URL: postgresql+psycopg://boss_app:${BOSS_APP_DB_PASSWORD:?set BOSS_APP_DB_PASSWORD (install.sh and boss update generate it)}@db:5432/boss
+      # Self-fix runs apps/api tests against its OWN disposable database on the same server, as
+      # boss_selftest (CREATEDB, no privilege in the live database); never the live one.
+      BOSS_SELF_FIX_TEST_DATABASE_URL: postgresql+psycopg://boss_selftest:${BOSS_SELFTEST_DB_PASSWORD:?set BOSS_SELFTEST_DB_PASSWORD (install.sh and boss update generate it)}@db:5432/boss_selffix_test
       BOSS_EDITION: community
       BOSS_PUBLIC_URL: ${BOSS_PUBLIC_URL:-${BOSS_CONSOLE_PUBLIC_ORIGIN:-}}
       # The console's real port, for links printed before any public origin is bound (the claim
@@ -1393,7 +1404,7 @@ services:
         condition: service_healthy
     environment:
       <<: *boss-enterprise-env
-      DATABASE_URL: postgresql+psycopg://boss:${BOSS_DB_PASSWORD:?set BOSS_DB_PASSWORD (install.sh generates it; never the old default)}@db:5432/boss
+      DATABASE_URL: postgresql+psycopg://boss_app:${BOSS_APP_DB_PASSWORD:?set BOSS_APP_DB_PASSWORD (install.sh and boss update generate it)}@db:5432/boss
       BOSS_EDITION: community
       PYTHONPATH: /app:/app/engine:/app/apps/model-gateway
       BOSS_MASTER_KEY_FILE: ${BOSS_MASTER_KEY_FILE:-/var/lib/boss/identity/master.key}

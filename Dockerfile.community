@@ -531,6 +531,11 @@ COPY --from=pydeps /opt/pydeps/usr/local /usr/local
 COPY --from=pydeps-agent /opt/pydeps-agent/usr/local /usr/local
 RUN pip check
 COPY --from=app-src /app /app
+# THE DATABASE OWNER'S MIGRATION RUNS FROM THIS COPY (BOSSAPP-1535, scripts/sandbox/entrypoint.sh):
+# root-owned, so the boss uid, which owns /app, cannot plant code the owner's credentials would run.
+COPY --from=app-src --chown=root:root /app/engine/boss_engine /opt/boss-owner/engine/boss_engine
+COPY --from=app-src --chown=root:root /app/db /opt/boss-owner/db
+COPY --from=app-src --chown=root:root /app/packages/specpack /opt/boss-owner/packages/specpack
 ARG BOSS_SOURCE_SHA=unknown
 ARG BOSS_BUILT_AT=unknown
 LABEL io.boss.recovery-guard="boss-recovery-hold/v1" \
@@ -573,6 +578,11 @@ FROM python-base AS egress
 COPY --from=toolchains /opt/toolchains/manifest.json /opt/toolchains/manifest.json
 COPY --from=pydeps /opt/pydeps/usr/local /usr/local
 COPY --from=app-src /app /app
+# THE DATABASE OWNER'S MIGRATION RUNS FROM THIS COPY (BOSSAPP-1535, scripts/sandbox/entrypoint.sh):
+# root-owned, so the boss uid, which owns /app, cannot plant code the owner's credentials would run.
+COPY --from=app-src --chown=root:root /app/engine/boss_engine /opt/boss-owner/engine/boss_engine
+COPY --from=app-src --chown=root:root /app/db /opt/boss-owner/db
+COPY --from=app-src --chown=root:root /app/packages/specpack /opt/boss-owner/packages/specpack
 ARG BOSS_SOURCE_SHA=unknown
 ARG BOSS_BUILT_AT=unknown
 LABEL io.boss.recovery-guard="boss-recovery-hold/v1" \
@@ -590,6 +600,11 @@ CMD ["python", "-m", "apps.egress.boss_egress"]
 FROM python-browser AS mcp-tools
 COPY --from=pydeps /opt/pydeps/usr/local /usr/local
 COPY --from=app-src /app /app
+# THE DATABASE OWNER'S MIGRATION RUNS FROM THIS COPY (BOSSAPP-1535, scripts/sandbox/entrypoint.sh):
+# root-owned, so the boss uid, which owns /app, cannot plant code the owner's credentials would run.
+COPY --from=app-src --chown=root:root /app/engine/boss_engine /opt/boss-owner/engine/boss_engine
+COPY --from=app-src --chown=root:root /app/db /opt/boss-owner/db
+COPY --from=app-src --chown=root:root /app/packages/specpack /opt/boss-owner/packages/specpack
 ARG BOSS_SOURCE_SHA=unknown
 ARG BOSS_BUILT_AT=unknown
 LABEL io.boss.recovery-guard="boss-recovery-hold/v1" \

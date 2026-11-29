@@ -4864,12 +4864,22 @@ def _rerun_test_cmd_on_base(root: Path, base_sha: str, failing_ids: Sequence[str
         shutil.rmtree(str(worktree_dir), ignore_errors=True)
 
 
+_BASELINE_CACHE_DDL = (
+    "CREATE TABLE IF NOT EXISTS code_task_baseline_cache_v2 ("
+    "project_id TEXT NOT NULL, base_sha TEXT NOT NULL, test_id TEXT NOT NULL, "
+    "outcome TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
+    "PRIMARY KEY (project_id, base_sha, test_id))")
+_ENVIRONMENT_SIGNATURES_DDL = (
+    "CREATE TABLE IF NOT EXISTS code_task_environment_signatures ("
+    "project_id TEXT NOT NULL, signature TEXT NOT NULL, seen_count INT NOT NULL DEFAULT 0, "
+    "last_seen TIMESTAMPTZ NOT NULL DEFAULT now(), "
+    "PRIMARY KEY (project_id, signature))")
+#: Applied by the owner's migration (db.SERVICE_SCHEMAS): the app role cannot create tables.
+CODE_TASK_CACHE_SCHEMA_SQL = f"{_BASELINE_CACHE_DDL};\n{_ENVIRONMENT_SIGNATURES_DDL}"
+
+
 def _baseline_cache_ddl(c) -> None:
-    c.execute(sql(
-        "CREATE TABLE IF NOT EXISTS code_task_baseline_cache_v2 ("
-        "project_id TEXT NOT NULL, base_sha TEXT NOT NULL, test_id TEXT NOT NULL, "
-        "outcome TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
-        "PRIMARY KEY (project_id, base_sha, test_id))"))
+    c.execute(sql(_BASELINE_CACHE_DDL))
 
 
 def _load_baseline_cache(engine, project_id: str, base_sha: str) -> dict:
@@ -4906,11 +4916,7 @@ def _save_baseline_cache(engine, project_id: str, base_sha: str, fresh: dict) ->
 
 
 def _environment_signature_ddl(c) -> None:
-    c.execute(sql(
-        "CREATE TABLE IF NOT EXISTS code_task_environment_signatures ("
-        "project_id TEXT NOT NULL, signature TEXT NOT NULL, seen_count INT NOT NULL DEFAULT 0, "
-        "last_seen TIMESTAMPTZ NOT NULL DEFAULT now(), "
-        "PRIMARY KEY (project_id, signature))"))
+    c.execute(sql(_ENVIRONMENT_SIGNATURES_DDL))
 
 
 def _record_environment_signatures(engine, project_id: str, run_id: str,
