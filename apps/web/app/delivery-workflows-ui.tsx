@@ -15,6 +15,8 @@ import { DecisionCard } from "./decision-inbox-ui";
 import { isAnswerableDecision, mapDecision, type DecisionFeedItem } from "../lib/decisions";
 import { appIdentity, identityKey, type AppRun } from "./app-identity";
 import { notifyChanged, onChanged } from "./changed";
+import { useLiveRefetch } from "./use-live";
+import { rowRun, type LiveRow } from "../lib/live-stream";
 import { Markdown } from "./markdown";
 import { AgentsOnThis } from "./agents-on-this";
 import { consoleHref, readComposeIntent } from "./url-intent";
@@ -294,6 +296,35 @@ export type RunStanding = "active" | "stopped" | "closed" | "compensating";
 /** Is anything about this run still moving, work in flight, or an undo in progress? */
 export function runIsLive(run: { standing?: RunStanding }): boolean {
   return run.standing === "active" || run.standing === "compensating";
+}
+
+/**
+ * A step's new state from the live stream (BOSSAPP-1510), folded into the runs on screen before
+ * they are read again: the step that started, waits or finished says so at once. A run or step
+ * not on screen, or a step repeated per iteration (a For each), waits for the read.
+ */
+export function applyStepRow<R extends { id: string; steps?: RunStep[] }>(runs: R[], row: LiveRow): R[] {
+  if (row.source !== "step") return runs;
+  const runId = rowRun(row);
+  const stepId = typeof row.data.step_id === "string" ? row.data.step_id : "";
+  const status = typeof row.data.status === "string" ? row.data.status : "";
+  if (!runId || !stepId || !status) return runs;
+  let changed = false;
+  const next = runs.map((r) => {
+    if (r.id !== runId || !r.steps) return r;
+    if (r.steps.filter((st) => st.step_id === stepId).length !== 1) return r;
+    return { ...r, steps: r.steps.map((st) => {
+      if (st.step_id !== stepId || st.status === status) return st;
+      changed = true;
+      const str = (v: unknown) => (typeof v === "string" ? v : null);
+      return { ...st, status,
+               attempt: typeof row.data.attempt === "number" ? row.data.attempt : st.attempt,
+               started_at: str(row.data.started_at) ?? st.started_at,
+               completed_at: str(row.data.completed_at) ?? st.completed_at,
+               error: str(row.data.last_error) ?? st.error };
+    }) };
+  });
+  return changed ? next : runs;
 }
 
 /** One thing the operator may do to a run, as the engine decided it
@@ -944,30 +975,50 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
     })();
   }, [runs, projectId, actor, load, check]);
 
-  // KEEP ASKING, EVEN WHEN NOTHING IS RUNNING. A console cannot know that work has STARTED
-  // without asking: a project kicked off from the Command Center, the Factory form, or by
-  // approving a PRD creates its run somewhere else. Fast while something is in flight, slower
-  // when idle, idle still means "watch for work appearing".
-  const anyLive = runs.some(runIsLive);
-  // OFF SCREEN, NOTHING (lib/area-shown.ts): this list polled every 8-15 s from a hidden area
-  // for as long as the console was open. Back on screen it reads at once.
+  // WORK APPEARING AND MOVING, AS IT HAPPENS (BOSSAPP-1510). A run started anywhere (the Command
+  // Center, the Factory form, an approved PRD) and every step that starts, waits or finishes is
+  // pushed on the console's live stream: a step's new state is shown at once (`applyStepRow`),
+  // and the runs are read again, coalesced, for what the state alone does not say. This list
+  // polled every 8-15 s (2 s while a run was on its way); now it polls only while the stream is
+  // down, every LIVE_FALLBACK_MS. OFF SCREEN, NOTHING (lib/area-shown.ts); back on screen it
+  // reads at once.
   const onScreen = useOnScreen();
   const wasOnScreen = useRef(onScreen);
   useEffect(() => {
     if (!onScreen) { wasOnScreen.current = false; return; }
     if (!wasOnScreen.current) { wasOnScreen.current = true; void load(); }
-    const t = window.setInterval(() => { void load(); }, anyLive ? 8000 : 15000);
-    return () => window.clearInterval(t);
-  }, [anyLive, load, onScreen]);
-
-  // A RUN THAT IS ON ITS WAY. Arriving from Build, the run may not be in the list yet. Poll
-  // fast until it shows rather than presenting an empty list, which reads as "nothing happened".
+  }, [load, onScreen]);
+  // A READ NEVER UNDOES A PUSH. A step row that arrived while the runs were being read is newer
+  // than that read's answer: it is folded in again on top of it, so a slow read cannot put a
+  // step back to the state it just left.
+  const pushed = useRef<{ at: number; row: LiveRow }[]>([]);
+  const loadRuns = useCallback(async () => {
+    const asked = Date.now();
+    // The same read as `load`'s, tag filter included (#397): a live re-read never widens the list.
+    const live = await get<{ runs: Run[] }>(showTests ? "runs_with_tests" : "runs", projectId,
+      { ...(orgScope ? { scope: "org" } : {}), tag: runTags.join("\n") });
+    if ("error" in (live as object)) return;
+    pushed.current = pushed.current.filter((p) => p.at >= asked);
+    setRuns(pushed.current.reduce((list, p) => applyStepRow(list, p.row), (live as { runs: Run[] }).runs ?? []));
+  }, [projectId, showTests, orgScope, runTags]);
+  useLiveRefetch(loadRuns, {
+    enabled: onScreen,
+    // THE ORG'S RUNS span projects the console's stream is not scoped to: they are read on the
+    // slow cadence even while the stream is up.
+    pollWhileUp: orgScope,
+    sources: ["event", "step"],
+    match: (row) => row.source === "step" || row.event_type.startsWith("workflow.")
+      || row.entity_type === "workflow_run",
+    onRow: (row) => {
+      if (row.source === "step") pushed.current = [...pushed.current.slice(-49), { at: Date.now(), row }];
+      setRuns((list) => applyStepRow(list, row));
+    },
+    debounceMs: 250,
+  });
+  // A RUN THAT IS ON ITS WAY (arriving from Build, not in the list yet): its first step's row on
+  // the stream reads the list again, so "Starting …" turns into the run without a 2 s poll.
   const awaited = openRun && !runs.some((r) => r.id === openRun) ? openRun : null;
-  useEffect(() => {
-    if (!awaited || !onScreen) return;
-    const t = window.setInterval(() => { void load(); }, 2000);
-    return () => window.clearInterval(t);
-  }, [awaited, load, onScreen]);
+
 
   // SENT HERE TO START SOMETHING — old links; the screens they opened are gone (BOSSAPP-989).
   // `?compose=add[&app=…]` (adding a feature) lands on Project › New work, which builds onto the
@@ -1018,16 +1069,22 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
     return () => window.removeEventListener("popstate", read);
   }, []);
 
-  // Poll while a preview is coming up, so the URL appears on its own. Bounded: after three
-  // minutes we stop claiming it is on its way and let the step's own state speak.
+  // While a preview is coming up, its URL appears on its own: the preview's events and the
+  // step's state on the live stream read the runs again (BOSSAPP-1510; it polled every 5 s).
+  // Bounded: after three minutes we stop claiming it is on its way and let the step speak.
+  useLiveRefetch(loadRuns, {
+    enabled: Boolean(previewStarting) && onScreen,
+    sources: ["event", "step"],
+    match: (row) => row.event_type.startsWith("preview.") || rowRun(row) === previewStarting?.runId
+      || row.entity_id === previewStarting?.runId,
+    debounceMs: 300,
+  });
   useEffect(() => {
-    if (!previewStarting || !onScreen) return;
-    const timer = window.setInterval(() => {
-      if (Date.now() - previewStarting.at > 180_000) { setPreviewStarting(null); return; }
-      void load();
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [previewStarting, load, onScreen]);
+    if (!previewStarting) return;
+    const left = 180_000 - (Date.now() - previewStarting.at);
+    const t = window.setTimeout(() => setPreviewStarting(null), Math.max(0, left));
+    return () => window.clearTimeout(t);
+  }, [previewStarting]);
 
   // ONE PRESS AT A TIME, AND A REFUSED PRESS IS SAID OUT LOUD. Every press on this panel goes
   // through `pressOn`, which holds the panel's press scope in lib/api-write's one registry

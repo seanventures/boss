@@ -136,6 +136,38 @@ SLASH_COMMANDS: tuple[tuple[str, str, str], ...] = (
 CHOICE_NUMBER = re.compile(r"[1-9][0-9]{0,2}\Z")
 
 
+class StreamUnavailable(Exception):
+    """The event stream could not be opened; the caller falls back to reading on a timer."""
+
+
+def parse_sse(lines: Any) -> Any:
+    """Server-sent events from an iterable of byte (or text) lines: one dict per message,
+    ``{"event", "id", "data"}`` with ``data`` parsed as JSON. Comments and pings are skipped."""
+    event, data, ident = "message", [], ""
+    for raw in lines:
+        line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+        line = line.rstrip("\r\n")
+        if not line:
+            if data:
+                try:
+                    body = json.loads("\n".join(data))
+                except ValueError:
+                    body = {}
+                yield {"event": event, "id": ident, "data": body if isinstance(body, dict) else {}}
+            event, data = "message", []
+            continue
+        if line.startswith(":"):
+            continue
+        field, _, value = line.partition(":")
+        value = value[1:] if value.startswith(" ") else value
+        if field == "event":
+            event = value
+        elif field == "data":
+            data.append(value)
+        elif field == "id":
+            ident = value
+
+
 class ConfigError(Exception):
     """Missing or invalid TUI configuration. Never includes the API key."""
 
@@ -1376,6 +1408,35 @@ class MetatronClient:
             return json.loads(raw)
         except json.JSONDecodeError:
             return {"status": status, "body": raw}
+
+    def events(self, *, sources: str = "event", run_id: str = "", kinds: str = "",
+               last_event_id: str = "", max_seconds: int = 600,
+               read_timeout: float = 45.0) -> Any:
+        """The event stream (GET /v1/events/stream, BOSSAPP-1510), one message at a time:
+        ``{"event": "message"|"ready"|"resync", "id": <cursor>, "data": {...}}``. The API
+        authorizes and redacts every row for this key before sending it. Ends when the server
+        closes the stream (``max_seconds``) or the connection drops; raises StreamUnavailable
+        when it cannot be opened (an older server, or the key may not read activity here)."""
+        query = {"project_id": self.project_id, "max_seconds": int(max_seconds)}
+        if sources and sources != "event":
+            query["sources"] = sources
+        if run_id:
+            query["run_id"] = run_id
+        if kinds:
+            query["kinds"] = kinds
+        headers = {"Accept": "text/event-stream", "X-Boss-Api-Key": self.config.api_key}
+        if last_event_id:
+            headers["Last-Event-ID"] = last_event_id
+        url = join_url(self.config.api_url, f"/v1/events/stream?{urlencode(query)}")
+        try:
+            response = self._opener()(Request(url, headers=headers, method="GET"),
+                                      timeout=read_timeout)
+        except HTTPError as error:
+            raise StreamUnavailable(f"HTTP {int(error.code)}") from None
+        except Exception as error:  # noqa: BLE001 — transport errors may carry the request
+            raise StreamUnavailable(type(getattr(error, "reason", error)).__name__) from None
+        with response:
+            yield from parse_sse(response)
 
     def _remember_thread(self, payload: Any) -> None:
         if isinstance(payload, dict):

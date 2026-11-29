@@ -3,18 +3,20 @@
 import { useEffect, useRef } from "react";
 
 import {
-  consoleEventsUrl,
   createEventSubscription,
   isStorageEvent,
   type RefreshCoordinator,
 } from "../lib/console-refresh";
+import { liveHub } from "../lib/live-stream";
 import { notifyChanged } from "./changed";
 
 /**
  * The shell subscribes to the realtime event stream (BOSSAPP-835) and turns a matching event into
  * ONE coalesced refresh of what is on screen (lib/console-refresh.ts createEventSubscription).
- * Polling is untouched: this only makes a change show sooner. No EventSource (an old browser, a
- * test) or a stream that never connects changes nothing.
+ * The connection is the console's one live connection (lib/live-stream.ts, BOSSAPP-1510): the
+ * shell sees its EVENTS only; the build view, the runs and the meeting room read their own rows
+ * from it. No EventSource (an old browser, a test) or a stream that never connects changes
+ * nothing.
  */
 export function useConsoleEvents(coordinator: RefreshCoordinator, projectId: string | null,
                                  activeArea: string): void {
@@ -22,9 +24,10 @@ export function useConsoleEvents(coordinator: RefreshCoordinator, projectId: str
   area.current = activeArea;
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.EventSource !== "function") return;
+    const hub = liveHub();
+    hub.setProject(projectId);
     const subscription = createEventSubscription({
-      open: () => new window.EventSource(consoleEventsUrl(projectId)) as unknown as
-        ReturnType<Parameters<typeof createEventSubscription>[0]["open"]>,
+      open: () => hub.eventsSource(),
       // "*": an event every area shows (the Infra Agent's storage strip, BOSSAPP-1156).
       watching: () => [area.current, "*"],
       // A hidden tab asks for nothing (the poll it replaces would not have run either).
