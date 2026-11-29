@@ -20,6 +20,7 @@ import json
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -169,6 +170,19 @@ def test_a_stream_gets_live_rows_only_when_it_asks_and_transcripts_only_for_name
     hub.listen(es.Interest.parse("agent.run_admitted", None), heard.append)
     hub.publish({**turn, "event_type": "agent.run_admitted"})
     assert heard == []
+
+
+def test_a_step_change_is_the_workflow_advancers_note_read_once():
+    """No second trigger on workflow_step_runs: the advancer's wake note (BOSSAPP-1508) carries
+    the step, and the listener reads it as the stream's `step` source; a run's wake is not one."""
+    note = es.step_note({"run": "wfr_1", "project_id": "p", "step": "wsr_1", "status": "running",
+                         "attempt": 2})
+    assert note == {"source": "step", "id": "step:wsr_1:running:2", "row_id": "wsr_1",
+                    "project_id": "p", "event_type": "workflow.step_state", "run_id": "wfr_1"}
+    assert es.step_note({"run": "wfr_1", "project_id": "p"}) is None
+    schema = (Path(main.__file__).resolve().parents[3] / "db" / "schema.sql").read_text()
+    assert "'step', NEW.id, 'status', NEW.status" in schema      # boss_workflow_wake_step
+    assert "boss_step_state_notify" not in schema
 
 
 # ---- payloads ------------------------------------------------------------------------------------
