@@ -763,7 +763,11 @@ class Advancer:
                 try:
                     with self._begin() as c:
                         is_pg = _is_postgres(c)
-                        for_upd = " FOR UPDATE" if is_pg else ""
+                        # OF s: the STEP's row only. A bare FOR UPDATE on this join locked the
+                        # RUN's row too, for the whole attempt, so cancel_run (which takes the
+                        # run first) waited on a step that was thinking — the executor must
+                        # only take the run's row when it records (`_hold_run`).
+                        for_upd = " FOR UPDATE OF s" if is_pg else ""
                         held = c.execute(text(
                             "SELECT s.status, s.lease_owner, s.attempt, r.status AS run_status "
                             "FROM workflow_step_runs s "
