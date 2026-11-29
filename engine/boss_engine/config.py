@@ -123,9 +123,11 @@ class Settings(BaseSettings):
     # card), else through ONE storage decision. The newest three always stay.
     backup_max_count: int = Field(default=12, alias="BOSS_BACKUP_MAX_COUNT", ge=3)
     backup_cap_gb: float = Field(default=5.0, alias="BOSS_BACKUP_SCHEDULED_CAP_GB", gt=0)
-    # Upload each verified dump to S3_BUCKET (S3_ENDPOINT for MinIO) under this prefix.
+    # Upload each verified dump to S3_BUCKET (S3_ENDPOINT for MinIO) under this prefix with SSE.
     backup_s3_upload: bool = Field(default=False, alias="BOSS_BACKUP_S3_UPLOAD")
     backup_s3_prefix: str = Field(default="boss-backups", alias="BOSS_BACKUP_S3_PREFIX")
+    backup_s3_sse: str = Field(default="AES256", alias="BOSS_BACKUP_S3_SSE")
+    backup_s3_kms_key_id: Optional[str] = Field(default=None, alias="BOSS_BACKUP_S3_KMS_KEY_ID")
     backup_pg_dump: str = Field(default="pg_dump", alias="BOSS_BACKUP_PG_DUMP")
     backup_pg_restore: str = Field(default="pg_restore", alias="BOSS_BACKUP_PG_RESTORE")
     # EXTENSIONS (BOSSAPP-861, boss_engine/extensions). Installed bundles are copied here

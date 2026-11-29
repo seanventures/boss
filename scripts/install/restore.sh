@@ -9,8 +9,19 @@ HELPER="$SCRIPT_DIR/backup_archive.py"
 RECOVERY_HELPER="$SCRIPT_DIR/recovery_compose.py"
 BACKUP=""; INSTALL_DIR=""; PROJECT=""
 OFFLINE=0
+KEY_FILE="${BOSS_BACKUP_KEY_FILE:-}"
+KEY_DIR="${BOSS_BACKUP_KEY_DIR:-}"
+AGE_IDENTITY="${BOSS_BACKUP_AGE_IDENTITY:-}"
+MASTER_KEY_ESCROW="${BOSS_BACKUP_MASTER_KEY_ESCROW:-}"
+MASTER_KEY_FILE="${BOSS_BACKUP_MASTER_KEY_FILE:-}"
+MASTER_KEY_WRAP_KEY="${BOSS_BACKUP_MASTER_KEY_WRAP_KEY_FILE:-}"
+MASTER_KEY_AGE_IDENTITY="${BOSS_BACKUP_MASTER_KEY_AGE_IDENTITY:-}"
+DECRYPT_DIR=""
 usage() {
   echo 'Usage: restore.sh --backup PRIVATE_ARCHIVE --dir FRESH_CHECKOUT --project NEW_PROJECT [--offline-data-only]'
+  echo '                  [--key-file PATH] [--key-dir PATH] [--age-identity PATH]'
+  echo '                  [--master-key-escrow PATH | --master-key-file PATH]'
+  echo '                  [--master-key-wrap-key PATH] [--master-key-age-identity PATH]'
   echo 'Requires matching guarded source/images for app recovery. Older archives require explicit DB-only offline recovery.'
 }
 while [[ $# -gt 0 ]]; do
@@ -19,6 +30,13 @@ while [[ $# -gt 0 ]]; do
     --dir) INSTALL_DIR="${2:?--dir needs a path}"; shift 2 ;;
     --project) PROJECT="${2:?--project needs a name}"; shift 2 ;;
     --offline-data-only) OFFLINE=1; shift ;;
+    --key-file) KEY_FILE="${2:?--key-file needs a path}"; shift 2 ;;
+    --key-dir) KEY_DIR="${2:?--key-dir needs a path}"; shift 2 ;;
+    --age-identity) AGE_IDENTITY="${2:?--age-identity needs a path}"; shift 2 ;;
+    --master-key-escrow) MASTER_KEY_ESCROW="${2:?--master-key-escrow needs a path}"; shift 2 ;;
+    --master-key-file) MASTER_KEY_FILE="${2:?--master-key-file needs a path}"; shift 2 ;;
+    --master-key-wrap-key) MASTER_KEY_WRAP_KEY="${2:?--master-key-wrap-key needs a path}"; shift 2 ;;
+    --master-key-age-identity) MASTER_KEY_AGE_IDENTITY="${2:?--master-key-age-identity needs a path}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -26,7 +44,35 @@ done
 [[ -n "$BACKUP" && -n "$INSTALL_DIR" && "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]+$ ]] || { usage >&2; exit 2; }
 BACKUP="$(cd "$BACKUP" && pwd -P)"
 INSTALL_DIR="$(cd "$INSTALL_DIR" && pwd -P)"
-python3 "$HELPER" validate "$BACKUP"
+PYTHON="${BOSS_PYTHON:-}"
+if [[ -z "$PYTHON" ]]; then
+  if [[ -x "$INSTALL_DIR/.venv/bin/python" ]]; then
+    PYTHON="$INSTALL_DIR/.venv/bin/python"
+  else
+    PYTHON="python3"
+  fi
+fi
+cleanup_stage() {
+  [[ -z "${DECRYPT_DIR:-}" ]] || rm -rf "$DECRYPT_DIR"
+}
+trap cleanup_stage EXIT
+"$PYTHON" "$HELPER" validate "$BACKUP"
+RESTORE_SOURCE="$BACKUP"
+IS_ENCRYPTED="$("$PYTHON" -c 'import json,sys; m=json.load(open(sys.argv[1])); print("1" if m.get("format")==2 and m.get("encrypted") else "0")' "$BACKUP/manifest.json")"
+if [[ "$IS_ENCRYPTED" == "1" ]]; then
+  DECRYPT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/boss-restore-stage.XXXXXX")"
+  chmod 700 "$DECRYPT_DIR"
+  EXTRACT_ARGS=()
+  [[ -z "$KEY_FILE" ]] || EXTRACT_ARGS+=(--key-file "$KEY_FILE")
+  [[ -z "$KEY_DIR" ]] || EXTRACT_ARGS+=(--key-dir "$KEY_DIR")
+  [[ -z "$AGE_IDENTITY" ]] || EXTRACT_ARGS+=(--age-identity "$AGE_IDENTITY")
+  [[ -z "$MASTER_KEY_ESCROW" ]] || EXTRACT_ARGS+=(--master-key-escrow "$MASTER_KEY_ESCROW")
+  [[ -z "$MASTER_KEY_FILE" ]] || EXTRACT_ARGS+=(--master-key-file "$MASTER_KEY_FILE")
+  [[ -z "$MASTER_KEY_WRAP_KEY" ]] || EXTRACT_ARGS+=(--master-key-wrap-key "$MASTER_KEY_WRAP_KEY")
+  [[ -z "$MASTER_KEY_AGE_IDENTITY" ]] || EXTRACT_ARGS+=(--master-key-age-identity "$MASTER_KEY_AGE_IDENTITY")
+  "$PYTHON" "$HELPER" extract "$BACKUP" "$DECRYPT_DIR" ${EXTRACT_ARGS[@]+"${EXTRACT_ARGS[@]}"}
+  RESTORE_SOURCE="$DECRYPT_DIR"
+fi
 COMPOSE_FILE="$INSTALL_DIR/scripts/install/community-compose.yml"
 [[ -f "$COMPOSE_FILE" ]] || { echo 'The target needs the backed-up source checkout.' >&2; exit 1; }
 for path in "$INSTALL_DIR/scripts" "$INSTALL_DIR/scripts/install" "$COMPOSE_FILE"; do
@@ -44,7 +90,7 @@ if [[ -d "$INSTALL_DIR/.git" || -f "$INSTALL_DIR/.git" ]]; then
 else
   SOURCE="$(cat "$INSTALL_DIR/.boss-shipped-commit")"
 fi
-[[ "$SOURCE" == "$(cat "$BACKUP/source-commit")" ]] || { echo 'Target source revision differs from the archive; use its exact source revision.' >&2; exit 1; }
+[[ "$SOURCE" == "$(cat "$RESTORE_SOURCE/source-commit")" ]] || { echo 'Target source revision differs from the archive; use its exact source revision.' >&2; exit 1; }
 if [[ "$OFFLINE" -eq 0 ]]; then
   python3 "$RECOVERY_HELPER" source "$INSTALL_DIR" >/dev/null
 fi
@@ -115,14 +161,15 @@ on_exit() {
     fi
   fi
   rm -rf "$LOCK"
+  [[ -z "${DECRYPT_DIR:-}" ]] || rm -rf "$DECRYPT_DIR"
   exit "$status"
 }
 trap on_exit EXIT
 # Render through the archived environment without copying it over anything in the target.
-BASE=("${DOCKER[@]}" compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$BACKUP/.env" --profile web --profile secrets)
+BASE=("${DOCKER[@]}" compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$RESTORE_SOURCE/.env" --profile web --profile secrets)
 "${BASE[@]}" config --format json > "$LOCK/config.json"
-python3 "$HELPER" layout < "$LOCK/config.json" > "$LOCK/layout.json"
-python3 - "$LOCK/layout.json" "$BACKUP/manifest.json" <<'PY'
+"$PYTHON" "$HELPER" layout < "$LOCK/config.json" > "$LOCK/layout.json"
+"$PYTHON" - "$LOCK/layout.json" "$RESTORE_SOURCE/manifest.json" <<'PY'
 import json, sys
 from pathlib import Path
 layout, manifest = [json.loads(Path(p).read_text()) for p in sys.argv[1:3]]
@@ -133,15 +180,15 @@ if 'repos.tar' in manifest['files'] and not layout.get('repos_volume'):
     raise SystemExit('The archive holds local repositories, but the target declares no repositories volume.')
 PY
 for kind in db api; do
-  image_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]+"_image_id"])' "$BACKUP/manifest.json" "$kind")"
+  image_id="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]+"_image_id"])' "$RESTORE_SOURCE/manifest.json" "$kind")"
   "${DOCKER[@]}" image inspect "$image_id" >/dev/null 2>&1 || { echo 'An archived image is unavailable locally. Restore the reviewed image before retrying.' >&2; exit 1; }
 done
-DB_IMAGE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["db_image_id"])' "$BACKUP/manifest.json")"
-API_IMAGE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["api_image_id"])' "$BACKUP/manifest.json")"
+DB_IMAGE="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["db_image_id"])' "$RESTORE_SOURCE/manifest.json")"
+API_IMAGE="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["api_image_id"])' "$RESTORE_SOURCE/manifest.json")"
 if [[ "$OFFLINE" -eq 0 ]]; then
   # Only selected public metadata is captured, never image environment values.
   "${DOCKER[@]}" image inspect --format '{{.Id}}|{{index .Config.Labels "io.boss.recovery-guard"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{json .Config.Entrypoint}}|{{.Config.User}}' "$API_IMAGE" > "$LOCK/image-metadata.txt"
-  python3 - "$LOCK/image-metadata.txt" "$LOCK/image-metadata.json" <<'PY'
+  "$PYTHON" - "$LOCK/image-metadata.txt" "$LOCK/image-metadata.json" <<'PY'
 import json, sys
 from pathlib import Path
 values = Path(sys.argv[1]).read_text().strip().split('|')
@@ -154,9 +201,9 @@ PY
   # Override the entrypoint only for an offline file-hash probe, never app startup.
   "${DOCKER[@]}" run --rm --network none --pull never --read-only --user 0:0 --entrypoint python3 "$API_IMAGE" -c \
     'import hashlib,json; from pathlib import Path; paths=["/usr/local/libexec/boss/recovery_guard.py","/usr/local/bin/boss-entrypoint"]; print(json.dumps({p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths},sort_keys=True))' > "$LOCK/image-hashes.json"
-  python3 "$RECOVERY_HELPER" image "$INSTALL_DIR" "$BACKUP/manifest.json" "$LOCK/image-metadata.json" "$LOCK/image-hashes.json"
+  "$PYTHON" "$RECOVERY_HELPER" image "$INSTALL_DIR" "$RESTORE_SOURCE/manifest.json" "$LOCK/image-metadata.json" "$LOCK/image-hashes.json"
 fi
-PREPARE=(python3 "$RECOVERY_HELPER" prepare "$LOCK/config.json" "$LOCK/layout.json" "$BACKUP/manifest.json" "$LOCK" "$PROJECT")
+PREPARE=("$PYTHON" "$RECOVERY_HELPER" prepare "$LOCK/config.json" "$LOCK/layout.json" "$RESTORE_SOURCE/manifest.json" "$LOCK" "$PROJECT")
 [[ "$OFFLINE" -eq 0 ]] || PREPARE+=(--offline-data-only)
 "${PREPARE[@]}"
 [[ -z "$("${DOCKER[@]}" ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ]] || { echo 'Target project already has containers; choose a new project name.' >&2; exit 1; }
@@ -164,21 +211,21 @@ while IFS= read -r volume; do
   if "${DOCKER[@]}" volume inspect "$volume" >/dev/null 2>&1; then
     echo 'A target volume already exists; choose a new project name. No existing volume was changed.' >&2; exit 1
   fi
-done < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["all_volumes"]))' "$LOCK/layout.json")
+done < <("$PYTHON" -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["all_volumes"]))' "$LOCK/layout.json")
 # Parse full dumps with a one-off local image before creating target resources.
-for dump in "$BACKUP/boss.dump" "$BACKUP/infisical.dump"; do
+for dump in "$RESTORE_SOURCE/boss.dump" "$RESTORE_SOURCE/infisical.dump"; do
   [[ -f "$dump" ]] || continue
   "${DOCKER[@]}" run --rm --network none --pull never -i --entrypoint pg_restore "$DB_IMAGE" --file=/dev/null < "$dump"
 done
 # Prepare privately: a usable target .env must never precede the held marker.
-cp "$BACKUP/.env" "$LOCK/recovery.env"
+cp "$RESTORE_SOURCE/.env" "$LOCK/recovery.env"
 chmod 600 "$LOCK/recovery.env"
-python3 "$RECOVERY_HELPER" env "$LOCK/recovery.env" "$BACKUP/manifest.json" "$PROJECT"
+"$PYTHON" "$RECOVERY_HELPER" env "$LOCK/recovery.env" "$RESTORE_SOURCE/manifest.json" "$PROJECT"
 PLANNED_BASE="$COMPOSE_FILE"
 [[ "$OFFLINE" -eq 0 ]] || PLANNED_BASE="$LOCK/offline-compose.json"
 # Confirm the planned base alone retains pins before creating target resources.
 "${DOCKER[@]}" compose -p "$PROJECT" -f "$PLANNED_BASE" --env-file "$LOCK/recovery.env" --profile web --profile secrets config --format json > "$LOCK/pinned-base.json"
-python3 - "$LOCK/pinned-base.json" "$BACKUP/manifest.json" "$OFFLINE" <<'PY'
+"$PYTHON" - "$LOCK/pinned-base.json" "$RESTORE_SOURCE/manifest.json" "$OFFLINE" <<'PY'
 import json, sys
 from pathlib import Path
 config, manifest = [json.loads(Path(p).read_text()) for p in sys.argv[1:3]]
@@ -190,12 +237,12 @@ elif set(config['services']) != {'db'}:
 if any(config['services'][role].get('image') != image for role, image in expected.items()):
     raise SystemExit('The base Compose does not preserve the immutable recovery image pins.')
 PY
-RECOVERY_VOLUME="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["recovery_volume"])' "$LOCK/layout.json")"
+RECOVERY_VOLUME="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["recovery_volume"])' "$LOCK/layout.json")"
 TARGET_CREATED=1
 create_owned_volume() {
   local kind="$1" logical name labels
-  logical="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]["logical"])' "$LOCK/volume-plan.json" "$kind")"
-  name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]["name"])' "$LOCK/volume-plan.json" "$kind")"
+  logical="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]["logical"])' "$LOCK/volume-plan.json" "$kind")"
+  name="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]["name"])' "$LOCK/volume-plan.json" "$kind")"
   "${DOCKER[@]}" volume create --label "com.docker.compose.project=$PROJECT" \
     --label "com.docker.compose.volume=$logical" "$name" >/dev/null
   labels="$("${DOCKER[@]}" volume inspect --format '{{index .Labels "com.docker.compose.project"}}|{{index .Labels "com.docker.compose.volume"}}' "$name")"
@@ -214,7 +261,7 @@ if [[ "$OFFLINE" -eq 1 ]]; then
   cp "$LOCK/offline-compose.json" "$COMPOSE_FILE"
 fi
 cp "$LOCK/images.json" "$INSTALL_DIR/.boss-restore-images.json"
-python3 - "$LOCK/recovery.env" "$INSTALL_DIR/.env" <<'PY'
+"$PYTHON" - "$LOCK/recovery.env" "$INSTALL_DIR/.env" <<'PY'
 import os, sys
 # Same filesystem, exclusive publication; never overwrite another target .env.
 os.link(sys.argv[1], sys.argv[2])
@@ -231,23 +278,23 @@ if [[ "$OFFLINE" -eq 0 && -f "$INSTALL_DIR/scripts/install/compose_files.sh" ]];
 fi
 COMPOSE=("${DOCKER[@]}" compose -p "$PROJECT" "${BOSS_COMPOSE_FILES[@]}" -f "$OVERRIDE" --env-file "$INSTALL_DIR/.env" --profile web --profile secrets)
 RESTORE_KINDS=(identity artifacts)
-if python3 -c 'import json,sys; sys.exit(0 if "repos.tar" in json.load(open(sys.argv[1]))["files"] else 1)' "$BACKUP/manifest.json"; then
+if "$PYTHON" -c 'import json,sys; sys.exit(0 if "repos.tar" in json.load(open(sys.argv[1]))["files"] else 1)' "$RESTORE_SOURCE/manifest.json"; then
   RESTORE_KINDS+=(repos)
 fi
 for kind in "${RESTORE_KINDS[@]}"; do
   create_owned_volume "$kind"
-  DATA_VOLUME="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]+"_volume"])' "$LOCK/layout.json" "$kind")"
+  DATA_VOLUME="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]+"_volume"])' "$LOCK/layout.json" "$kind")"
   "${DOCKER[@]}" run --rm --network none --pull never --user 0:0 -i \
     --mount "type=volume,src=$DATA_VOLUME,dst=/restore" --entrypoint tar "$API_IMAGE" \
-    -C /restore -xf - < "$BACKUP/$kind.tar"
+    -C /restore -xf - < "$RESTORE_SOURCE/$kind.tar"
 done
 # Every local repository the archive recorded is in the restored volume (BOSSAPP-915).
 if [[ " ${RESTORE_KINDS[*]} " == *" repos "* ]]; then
-  REPOS_DATA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["repos_volume"])' "$LOCK/layout.json")"
+  REPOS_DATA="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["repos_volume"])' "$LOCK/layout.json")"
   "${DOCKER[@]}" run --rm --network none --pull never --user 0:0 \
     --mount "type=volume,src=$REPOS_DATA,dst=/restore,readonly" --entrypoint tar "$API_IMAGE" \
     -C /restore -cf - . </dev/null > "$LOCK/restored-repos.tar"
-  python3 - "$HELPER" "$LOCK/restored-repos.tar" "$BACKUP/manifest.json" <<'PY'
+  "$PYTHON" - "$HELPER" "$LOCK/restored-repos.tar" "$RESTORE_SOURCE/manifest.json" <<'PY'
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location('backup_archive', sys.argv[1])
 helper = importlib.util.module_from_spec(spec)
@@ -266,11 +313,11 @@ for attempt in {1..60}; do
 done
 [[ "$ready" -eq 1 ]] || { echo 'Restored target database did not become ready.' >&2; exit 1; }
 for name in boss infisical; do
-  [[ -f "$BACKUP/$name.dump" ]] || continue
+  [[ -f "$RESTORE_SOURCE/$name.dump" ]] || continue
   if [[ "$name" == infisical && "$("${COMPOSE[@]}" exec -T db psql -U boss -d boss -Atc "SELECT 1 FROM pg_database WHERE datname='infisical'" </dev/null)" != 1 ]]; then
     "${COMPOSE[@]}" exec -T db createdb -U boss infisical </dev/null
   fi
-  "${COMPOSE[@]}" exec -T db pg_restore -U boss -d "$name" --exit-on-error --single-transaction --no-owner < "$BACKUP/$name.dump"
+  "${COMPOSE[@]}" exec -T db pg_restore -U boss -d "$name" --exit-on-error --single-transaction --no-owner < "$RESTORE_SOURCE/$name.dump"
 done
 # Recheck database key metadata after actual restore, before any application can boot.
 IDENTITY_TABLES="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U boss -d boss -Atc "SELECT to_regclass('public.identity_vault_keks') IS NOT NULL" </dev/null)"
@@ -281,7 +328,7 @@ if [[ "$IDENTITY_TABLES" == t ]]; then
 else
   printf '{"kcvs":[],"items":0}\n' > "$LOCK/restored-identity.json"
 fi
-python3 - "$LOCK/restored-identity.json" "$BACKUP/manifest.json" <<'PY'
+"$PYTHON" - "$LOCK/restored-identity.json" "$RESTORE_SOURCE/manifest.json" <<'PY'
 import json, sys
 from pathlib import Path
 actual = json.loads(Path(sys.argv[1]).read_text())

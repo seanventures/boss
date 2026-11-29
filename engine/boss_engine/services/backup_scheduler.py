@@ -208,10 +208,22 @@ def verify(path: Path, settings: Any, runner: Runner = subprocess.run) -> Option
     return None
 
 
+def s3_sse_extra_args(settings: Any) -> dict[str, str]:
+    """Server-side encryption headers for every scheduled backup S3 upload (BOSSAPP-1530 / R20)."""
+    kms_key_id = str(getattr(settings, "backup_s3_kms_key_id", None) or "").strip()
+    if kms_key_id:
+        return {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": kms_key_id}
+    sse = str(getattr(settings, "backup_s3_sse", None) or "AES256").strip() or "AES256"
+    if sse not in {"AES256", "aws:kms"}:
+        raise ValueError(f"Unsupported S3 server-side encryption mode: {sse}")
+    return {"ServerSideEncryption": sse}
+
+
 def s3_uploader(settings: Any) -> Optional[Callable[[Path, str], None]]:
     """An uploader when off-host copies are on and configured; None otherwise."""
     if not getattr(settings, "backup_s3_upload", False) or not getattr(settings, "s3_bucket", None):
         return None
+    extra_args = s3_sse_extra_args(settings)
 
     def upload(path: Path, key: str) -> None:
         import boto3
@@ -220,7 +232,7 @@ def s3_uploader(settings: Any) -> Optional[Callable[[Path, str], None]]:
                               aws_access_key_id=settings.s3_access_key_id or None,
                               aws_secret_access_key=settings.s3_secret_access_key or None,
                               region_name=settings.s3_region or None)
-        client.upload_file(str(path), settings.s3_bucket, key)
+        client.upload_file(str(path), settings.s3_bucket, key, ExtraArgs=extra_args)
 
     return upload
 
