@@ -18230,3 +18230,27 @@ CREATE TABLE IF NOT EXISTS workflow_step_output_chunks (
 CREATE INDEX IF NOT EXISTS idx_workflow_step_output_chunks_step
   ON workflow_step_output_chunks(project_id, workflow_run_id, step_id, attempt, seq);
 
+-- ── BOSSAPP-1536: Short-lived, rotating worker credentials ─────────────────────────────────────
+-- Workers mint short-lived HMAC-signed credentials from vault signing material at startup and
+-- rotate them before expiry, replacing static long-lived BOSS_WORKER_API_KEY values in .env.
+-- Only the SHA-256 hash of each issued token is stored; raw tokens are never persisted.
+CREATE TABLE IF NOT EXISTS worker_ephemeral_credentials (
+  id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL,
+  worker_id TEXT NOT NULL,
+  principal_id TEXT NOT NULL DEFAULT 'sys_worker',
+  token_hash TEXT NOT NULL UNIQUE,
+  generation INTEGER NOT NULL DEFAULT 1 CHECK (generation >= 1),
+  rotated_from_id TEXT REFERENCES worker_ephemeral_credentials(id) ON DELETE SET NULL,
+  issued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ,
+  revoked_reason TEXT,
+  last_used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_worker_ephemeral_credentials_worker
+  ON worker_ephemeral_credentials(org_id, worker_id, issued_at DESC);
+CREATE INDEX IF NOT EXISTS idx_worker_ephemeral_credentials_expires
+  ON worker_ephemeral_credentials(expires_at) WHERE revoked_at IS NULL;
+
+

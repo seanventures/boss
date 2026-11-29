@@ -115,16 +115,32 @@ if [[ "$SCHEMA_NEWER" -eq 1 && -z "$RESTORE_BACKUP" ]]; then
   } >&2
   exit 1
 fi
+RESTORE_DUMP=""
+ROLLBACK_DECRYPT_DIR=""
 if [[ -n "$RESTORE_BACKUP" ]]; then
   RESTORE_BACKUP="$(cd "$RESTORE_BACKUP" && pwd -P)"
-  [[ -f "$RESTORE_BACKUP/boss.dump" && -f "$RESTORE_BACKUP/source-commit" ]] ||
-    { echo 'That is not a BOSS backup (no boss.dump and source-commit); nothing changed.' >&2; exit 1; }
+  [[ ( -f "$RESTORE_BACKUP/boss.dump" || -f "$RESTORE_BACKUP/payload.tar.enc" ) && -f "$RESTORE_BACKUP/source-commit" ]] ||
+    { echo 'That is not a BOSS backup (no boss.dump/payload.tar.enc and source-commit); nothing changed.' >&2; exit 1; }
   if [[ -f "$INSTALL_DIR/scripts/install/backup_archive.py" ]] && command -v python3 >/dev/null 2>&1; then
     python3 "$INSTALL_DIR/scripts/install/backup_archive.py" validate "$RESTORE_BACKUP" >/dev/null ||
       { echo 'The backup does not validate; nothing changed.' >&2; exit 1; }
   fi
   [[ "$(cat "$RESTORE_BACKUP/source-commit")" == "$PREV_COMMIT" ]] ||
     { echo "That backup was taken on $(cat "$RESTORE_BACKUP/source-commit"), not on the previous release $PREV_COMMIT; nothing changed." >&2; exit 1; }
+  if [[ -f "$RESTORE_BACKUP/boss.dump" ]]; then
+    RESTORE_DUMP="$RESTORE_BACKUP/boss.dump"
+  else
+    ROLLBACK_DECRYPT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/boss-rollback-stage.XXXXXX")"
+    chmod 700 "$ROLLBACK_DECRYPT_DIR"
+    trap 'rm -rf "$ROLLBACK_DECRYPT_DIR"' EXIT
+    _rb_python="${BOSS_PYTHON:-}"
+    if [[ -z "$_rb_python" ]]; then
+      if [[ -x "$INSTALL_DIR/.venv/bin/python" ]]; then _rb_python="$INSTALL_DIR/.venv/bin/python"; else _rb_python="python3"; fi
+    fi
+    "$_rb_python" "$INSTALL_DIR/scripts/install/backup_archive.py" extract "$RESTORE_BACKUP" "$ROLLBACK_DECRYPT_DIR" --no-master-key ||
+      { echo 'Could not decrypt the backup archive; set BOSS_BACKUP_KEY_FILE / BOSS_BACKUP_AGE_IDENTITY / BOSS_BACKUP_PASSPHRASE and retry. Nothing changed.' >&2; exit 1; }
+    RESTORE_DUMP="$ROLLBACK_DECRYPT_DIR/boss.dump"
+  fi
 fi
 
 export BOSS_COMMUNITY_IMAGE_TAG="$TAG"
@@ -195,7 +211,7 @@ if [[ -n "$RESTORE_BACKUP" ]]; then
     -c 'CREATE DATABASE boss_rollback_restore OWNER boss' </dev/null >&2 ||
     restart_and_fail 'Could not create the restore database.'
   "${COMPOSE[@]}" exec -T db pg_restore -U boss -d boss_rollback_restore --exit-on-error \
-    --single-transaction --no-owner < "$RESTORE_BACKUP/boss.dump" >&2 ||
+    --single-transaction --no-owner < "$RESTORE_DUMP" >&2 ||
     restart_and_fail "The backup's database did not restore."
   "${PSQL[@]}" \
     -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'boss' AND pid <> pg_backend_pid()" \

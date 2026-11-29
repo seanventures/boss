@@ -947,10 +947,15 @@ def _seed_agents(db: Any, org_id: str, report: SeedReport) -> None:
 
 def on_claimed(org_id: str, owner_principal_id: str, *, db: Any, now: Optional[datetime] = None,
                via: Optional[str] = None, assume_member: Optional[str] = None,
-               settings: Any = None) -> datetime:
+               settings: Any = None,
+               cutoff_console_key_immediately: bool = False) -> datetime:
     """Start the legacy countdown at the first Owner's claim (D25, D27). S1's claim service calls
     this after it has created the Owner, bound `owner` and recorded `bootstrap.claimed`, in the
-    same transaction. Returns the cutoff."""
+    same transaction. Returns the cutoff.
+
+    BOSSAPP-1536: when ``cutoff_console_key_immediately=True`` (the default for real claims in
+    ``claim._on_claimed`` unless an explicit legacy grace opt-in is configured), ``BOSS_API_KEY``
+    is retired immediately at ``now`` instead of keeping a 30-day Owner-equivalent bridge tail."""
     settings = _settings(settings)
     now = _now(now)
     seed(db, settings=settings, org_id=org_id, now=now, apply_claimed=False, at_claim=True)
@@ -971,7 +976,17 @@ def on_claimed(org_id: str, owner_principal_id: str, *, db: Any, now: Optional[d
     else:
         vault.check_master_key(db=db)
         signing_keys.provision(org_id=org_id, db=db)
-    return _apply_claimed_state(db, org_id, settings, now, started=now)
+    cutoff = _apply_claimed_state(db, org_id, settings, now, started=now)
+    if cutoff_console_key_immediately:
+        retire_path(
+            org_id,
+            LegacyKind.CONSOLE_API_KEY,
+            db=db,
+            now=now,
+            actor_principal_id=owner_principal_id,
+            reason="BOSSAPP-1536: BOSS_API_KEY cut off immediately at claim",
+        )
+    return cutoff
 
 
 def _apply_claimed_state(db: Any, org_id: str, settings: Any, now: datetime,

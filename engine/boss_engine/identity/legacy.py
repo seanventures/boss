@@ -370,6 +370,14 @@ def _resolve(path: LegacyPath, *, db: Any, now: datetime, settings: Any) -> Opti
         hard = migration.hard_cutoff(db, org_id)
         if hard is not None:
             retire_after = hard if retire_after is None else min(retire_after, hard)
+    if principal.id == LEGACY_WORKER_PRINCIPAL:
+        from ..services.worker_credentials import legacy_worker_key_cutoff
+
+        worker_cutoff = legacy_worker_key_cutoff(db, org_id, settings=_settings(settings))
+        if worker_cutoff is not None:
+            retire_after = (
+                worker_cutoff if retire_after is None else min(retire_after, worker_cutoff)
+            )
     if credential is not None and credential.expires_at is not None:
         retire_after = (credential.expires_at if retire_after is None
                         else min(retire_after, credential.expires_at))

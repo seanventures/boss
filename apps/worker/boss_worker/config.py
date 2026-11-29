@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Optional
+from typing import Any, Callable, Mapping, Optional
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,6 +20,16 @@ class WorkerSettings(BaseSettings):
         default=None, validation_alias=AliasChoices("BOSS_WORKER_API_KEY", "BOSS_API_KEY")
     )
     worker_id: str = Field(default="worker-local", alias="BOSS_WORKER_ID")
+    org_id: str = Field(default="org_boss", alias="BOSS_DEFAULT_ORG_ID")
+    # BOSSAPP-1536: short-lived, rotating vault-backed worker credentials replace static
+    # BOSS_WORKER_API_KEY in .env. Falls back to legacy api_key only when vault signing
+    # material is not configured or ephemeral credentials are explicitly disabled.
+    use_ephemeral_credentials: bool = Field(
+        default=True, alias="BOSS_WORKER_EPHEMERAL_CREDENTIALS"
+    )
+    worker_credential_ttl_seconds: int = Field(
+        default=3600, alias="BOSS_WORKER_CREDENTIAL_TTL_SECONDS"
+    )
     # HOW LONG AN IDLE WORKER SLEEPS between polls when the API does NOT hold the request
     # (an older API, or BOSS_WORKER_LONG_POLL=false). With the long-poll (P9a-5, the default)
     # the API holds /v1/worker/poll up to `long_poll_wait_ms` and a queued job is claimed within
@@ -46,6 +56,62 @@ class WorkerSettings(BaseSettings):
     # from this machine's memory and cores); every lease is still admitted against free
     # memory, so an extra slot that finds no room simply waits. A number pins it.
     worker_slots: str = Field(default="auto", alias="BOSS_WORKER_SLOTS")
+
+
+def build_worker_credential_provider(
+    settings: Optional[WorkerSettings] = None,
+    *,
+    signing_key: Optional[bytes] = None,
+    db_factory: Optional[Callable[[], Any]] = None,
+    clock: Optional[Callable[[], Any]] = None,
+    environ: Optional[Mapping[str, str]] = None,
+) -> Optional[Any]:
+    """Build a ``RotatingWorkerCredential`` when vault signing material is available.
+
+    Returns ``None`` when ephemeral credentials are disabled or no signing key is configured
+    (allowing legacy static ``BOSS_WORKER_API_KEY`` fallback during migration).
+    """
+    cfg = settings or get_worker_settings()
+    if not getattr(cfg, "use_ephemeral_credentials", True):
+        return None
+    from boss_engine.services.worker_credentials import (
+        RotatingWorkerCredential,
+        signing_key_available,
+    )
+
+    if not signing_key_available(signing_key=signing_key, environ=environ):
+        return None
+    return RotatingWorkerCredential(
+        worker_id=cfg.worker_id,
+        org_id=getattr(cfg, "org_id", "org_boss") or "org_boss",
+        ttl_seconds=getattr(cfg, "worker_credential_ttl_seconds", 3600),
+        signing_key=signing_key,
+        db_factory=db_factory,
+        clock=clock,
+        environ=environ,
+    )
+
+
+def resolve_worker_auth_headers(
+    settings: Optional[WorkerSettings] = None,
+    *,
+    credential_provider: Optional[Any] = None,
+    signing_key: Optional[bytes] = None,
+    environ: Optional[Mapping[str, str]] = None,
+) -> dict[str, str]:
+    """Resolve Authorization headers for a worker request, preferring rotating credentials."""
+    if credential_provider is not None:
+        return credential_provider.headers()
+    cfg = settings or get_worker_settings()
+    provider = build_worker_credential_provider(
+        cfg, signing_key=signing_key, environ=environ
+    )
+    if provider is not None:
+        return provider.headers()
+    api_key = (getattr(cfg, "api_key", None) or "").strip()
+    if api_key:
+        return {"Authorization": f"Bearer {api_key}"}
+    return {}
 
 
 @lru_cache(maxsize=1)

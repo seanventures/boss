@@ -61,7 +61,7 @@ NEVER: frozenset[str] = frozenset({
     "DATABASE_URL", "BOSS_DATABASE_URL", "AC_DATABASE_URL", "POSTGRES_PASSWORD", "POSTGRES_USER",
     "PGPASSWORD", "PGPASSFILE",
     "BOSS_MASTER_KEY", "BOSS_MASTER_KEY_FILE",
-    "BOSS_API_KEY", "BOSS_API_KEYS", "BOSS_CONSOLE_API_KEY", "BOSS_HOST_API_KEY", "BOSS_MCP_API_KEY",
+    "BOSS_API_KEY", "BOSS_API_KEYS", "BOSS_WORKER_API_KEY", "BOSS_CONSOLE_API_KEY", "BOSS_HOST_API_KEY", "BOSS_MCP_API_KEY",
     "BOSS_CONSOLE_PASSWORD", "BOSS_SESSION_SECRET", "BOSS_CSRF_SECRET", "BOSS_SECRET_KEY",
     "BOSS_EGRESS_KEY", "BOSS_EGRESS_SERVICE_KEY", "BOSS_SETUP_TOKEN",
     "BOSS_VAULT_TOKEN", "VAULT_TOKEN", "BOSS_INFISICAL_TOKEN", "INFISICAL_TOKEN",
@@ -687,3 +687,19 @@ def require_host_credential_authority(connection: Any, project_id: str, what: st
             f"{what} is the host's or the whole organisation's credential, so it needs "
             f"integration:manage for the organisation (an Owner or an org Admin). A project's own "
             f"integration uses a secret stored for that project.")
+
+
+# BOSSAPP-1536: re-export provider key SecretRef migration and plaintext install .env scrubbing
+# helpers alongside the host-credential allowlist so callers can import them from either module.
+from .worker_credentials import (  # noqa: E402, F401
+    PLAINTEXT_INSTALL_CREDENTIAL_KEYS,
+    PROVIDER_ENV_KEYS,
+    SECRET_REF_URI_PREFIX,
+    is_secret_ref_uri,
+    migrate_provider_keys_to_secret_refs,
+    parse_secret_ref_uri,
+    resolve_provider_key,
+    resolve_provider_secret_ref,
+    scrub_plaintext_install_env,
+)
+

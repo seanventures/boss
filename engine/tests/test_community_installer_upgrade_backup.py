@@ -823,7 +823,7 @@ def test_real_compose_backup_keeps_stopped_database_image_with_drifted_tag(tmp_p
                       "--backup-dir", tmp_path / "backups", cwd=REPO)
 
         assert backup.returncode == 0, backup.stderr
-        assert (Path(backup.stdout.strip()) / "boss.dump").stat().st_size > 0
+        assert (Path(backup.stdout.strip()) / "payload.tar.enc").stat().st_size > 0
         # BOSS does not copy the provider-owned CLI session into its backup.
         # The named volume itself survives a safe stop or source upgrade.
         assert not (Path(backup.stdout.strip()) / "claude-home.tar").exists()
@@ -984,16 +984,22 @@ def test_a_local_project_repository_survives_backup_and_restore(install_pair):
     repos_at = next(i for i, line in enumerate(trace) if line.startswith("archive repos"))
     assert trace.index("stop-worker") < repos_at < trace.index("start-worker")
     manifest = json.loads((backup / "manifest.json").read_text())
+    assert manifest["encrypted"] is True and manifest["format"] == 2
     assert manifest["repos_volume"] == "fixture_repos"
     assert manifest["repositories"] == ["prj_local1/notes.git"]
-    assert "repos.tar" in manifest["files"]
-    validated = _run("python3", REPO / "scripts/install/backup_archive.py", "validate", backup, cwd=REPO)
+    assert "repos.tar" in manifest["inner_files"]
+    assert not (backup / "repos.tar").exists()
+    validated = _run("python3", REPO / "scripts/install/backup_archive.py", "validate", backup, cwd=REPO, env=env)
     assert validated.returncode == 0, validated.stderr
 
-    # Restore: what restore.sh pours into the new repos volume, then the code is all there.
+    # Restore: decrypt as restore.sh does and pour repos.tar into the new repos volume.
+    staged = tmp / "staged-decrypt"
+    extracted = _run("python3", REPO / "scripts/install/backup_archive.py", "extract",
+                     backup, staged, cwd=REPO, env=env)
+    assert extracted.returncode == 0, extracted.stderr
     restored = tmp / "restored-volume"
     restored.mkdir()
-    with tarfile.open(backup / "repos.tar") as archive:
+    with tarfile.open(staged / "repos.tar") as archive:
         archive.extractall(restored)
     clone = tmp / "restored-clone"
     _git("clone", restored / "prj_local1" / "notes.git", clone, cwd=tmp)
@@ -1015,14 +1021,15 @@ def test_an_archive_that_lost_its_repositories_is_refused(install_pair):
     manifest = json.loads((backup / "manifest.json").read_text())
 
     # Dropping repos.tar (and its checksum) from a manifest that names the volume fails closed.
-    stripped = dict(manifest, files={k: v for k, v in manifest["files"].items() if k != "repos.tar"})
+    stripped = dict(manifest, inner_files={k: v for k, v in manifest["inner_files"].items() if k != "repos.tar"})
     (backup / "manifest.json").write_text(json.dumps(stripped))
-    refused = _run("python3", REPO / "scripts/install/backup_archive.py", "validate", backup, cwd=REPO)
+    refused = _run("python3", REPO / "scripts/install/backup_archive.py", "validate", backup, cwd=REPO, env=env)
     assert refused.returncode != 0 and "repos.tar" in refused.stderr
 
-    # A manifest whose repository list disagrees with the archive fails closed too.
+    # A manifest whose repository list disagrees with the encrypted archive fails closed on verification.
     (backup / "manifest.json").write_text(json.dumps(dict(manifest, repositories=["prj_other/x.git"])))
-    refused = _run("python3", REPO / "scripts/install/backup_archive.py", "validate", backup, cwd=REPO)
+    refused = _run("python3", REPO / "scripts/install/backup_archive.py", "validate",
+                   "--verify-decrypt", backup, cwd=REPO, env=env)
     assert refused.returncode != 0 and "repositories" in refused.stderr
 
 
@@ -1039,7 +1046,7 @@ def test_an_install_without_the_repos_volume_still_backs_up(install_pair):
     assert result.returncode == 0, result.stderr
     backup = Path(result.stdout.strip())
     manifest = json.loads((backup / "manifest.json").read_text())
-    assert "repos_volume" not in manifest and "repos.tar" not in manifest["files"]
+    assert "repos_volume" not in manifest and "repos.tar" not in manifest["inner_files"]
     assert not (backup / "repos.tar").exists()
 
 

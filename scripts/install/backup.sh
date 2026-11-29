@@ -10,6 +10,20 @@ BACKUP_ROOT="${BOSS_BACKUP_DIR:-$HOME/boss-backups}"
 LEAVE_STOPPED=0
 RETENTION=1
 RETENTION_DRY_RUN=0
+AGE_RECIPIENTS=()
+GPG_RECIPIENT="${BOSS_BACKUP_GPG_RECIPIENT:-}"
+KEY_FILE="${BOSS_BACKUP_KEY_FILE:-}"
+KEY_DIR="${BOSS_BACKUP_KEY_DIR:-}"
+MASTER_KEY_OUT="${BOSS_BACKUP_MASTER_KEY_OUT:-}"
+EXCLUDE_MASTER_KEY="${BOSS_BACKUP_EXCLUDE_MASTER_KEY:-0}"
+MASTER_KEY_AGE_RECIPIENT="${BOSS_BACKUP_MASTER_KEY_AGE_RECIPIENT:-}"
+MASTER_KEY_GPG_RECIPIENT="${BOSS_BACKUP_MASTER_KEY_GPG_RECIPIENT:-}"
+MASTER_KEY_WRAP_KEY="${BOSS_BACKUP_MASTER_KEY_WRAP_KEY_FILE:-}"
+NO_ENCRYPT=0
+ALLOW_UNENCRYPTED="${BOSS_BACKUP_ALLOW_UNENCRYPTED:-0}"
+S3_URI="${BOSS_BACKUP_S3_URI:-}"
+S3_KMS_KEY_ID="${BOSS_BACKUP_S3_KMS_KEY_ID:-}"
+S3_ENDPOINT_URL="${BOSS_BACKUP_S3_ENDPOINT_URL:-}"
 SESSION_KEYS_FILE=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ARCHIVE_HELPER="$SCRIPT_DIR/backup_archive.py"
@@ -17,16 +31,32 @@ ARCHIVE_HELPER="$SCRIPT_DIR/backup_archive.py"
 usage() {
   cat <<'EOF'
 Usage: backup.sh [--dir INSTALL_DIR] [--backup-dir BACKUP_ROOT]
+                 [--age-recipient RECIPIENT] [--gpg-recipient RECIPIENT]
+                 [--key-file PATH] [--key-dir PATH]
+                 [--master-key-out PATH | --exclude-master-key]
+                 [--s3-uri s3://BUCKET/PREFIX] [--s3-kms-key-id KEY_ID]
+                 [--s3-endpoint-url URL]
+                 [--allow-unencrypted-local]
                  [--no-retention] [--retention-dry-run]
 
-Creates a private backup of .env, BOSS and optional Infisical Postgres databases,
-the BOSS artifacts and identity-key volumes, and the local repositories volume (the bare git
-repositories of local projects, their only copy until published) with a completion manifest. CLI session secrets (Claude setup token and Codex
-auth JSON) in .env are left blank; their decoded values are refused in decompressed
-database text and artifacts. Durable encrypted connection records are retained. Writers pause during the snapshot and resume on
-success or failure. If Postgres was stopped, it starts only for the snapshot
-and is stopped again before this command returns. Prints only the backup
-directory path on stdout.
+Creates an encrypted private backup of .env, BOSS and optional Infisical Postgres databases,
+the BOSS artifacts and identity volumes, and the local repositories volume (the bare git
+repositories of local projects, their only copy until published) with a completion manifest.
+Backups are encrypted by default (age, GPG, or built-in authenticated AEAD with an operator key
+kept outside the archive), and master.key is stripped from the data archive and written to a
+separate wrapped key escrow file outside the backup directory (or excluded with
+--exclude-master-key). Unencrypted local backups are refused unless --allow-unencrypted-local
+or BOSS_BACKUP_ALLOW_UNENCRYPTED=1 is explicitly set.
+
+CLI session secrets (Claude setup token and Codex auth JSON) in .env are left blank; their
+decoded values are refused in decompressed database text and artifacts. Durable encrypted
+connection records are retained. Writers pause during the snapshot and resume on success or
+failure. If Postgres was stopped, it starts only for the snapshot and is stopped again before
+this command returns. Prints only the backup directory path on stdout.
+
+When --s3-uri (or BOSS_BACKUP_S3_URI) is set, encrypted backup artifacts (never keys) are
+uploaded with mandatory server-side encryption (--sse aws:kms --sse-kms-key-id when
+--s3-kms-key-id / BOSS_BACKUP_S3_KMS_KEY_ID is set, otherwise --sse AES256).
 
 After a complete backup, older backups in BACKUP_ROOT are removed by the retention rule
 (storage hygiene layer 1): keep the newest BOSS_BACKUP_KEEP (10) and anything from the last
@@ -40,12 +70,30 @@ while [[ $# -gt 0 ]]; do
     --dir) INSTALL_DIR="${2:?--dir needs a path}"; shift 2 ;;
     --leave-stopped) LEAVE_STOPPED=1; shift ;;
     --backup-dir) BACKUP_ROOT="${2:?--backup-dir needs a path}"; shift 2 ;;
+    --age-recipient) AGE_RECIPIENTS+=("${2:?--age-recipient needs a recipient}"); shift 2 ;;
+    --gpg-recipient) GPG_RECIPIENT="${2:?--gpg-recipient needs a recipient}"; shift 2 ;;
+    --key-file) KEY_FILE="${2:?--key-file needs a path}"; shift 2 ;;
+    --key-dir) KEY_DIR="${2:?--key-dir needs a path}"; shift 2 ;;
+    --master-key-out) MASTER_KEY_OUT="${2:?--master-key-out needs a path}"; shift 2 ;;
+    --exclude-master-key) EXCLUDE_MASTER_KEY=1; shift ;;
+    --master-key-age-recipient) MASTER_KEY_AGE_RECIPIENT="${2:?--master-key-age-recipient needs a recipient}"; shift 2 ;;
+    --master-key-gpg-recipient) MASTER_KEY_GPG_RECIPIENT="${2:?--master-key-gpg-recipient needs a recipient}"; shift 2 ;;
+    --master-key-wrap-key) MASTER_KEY_WRAP_KEY="${2:?--master-key-wrap-key needs a path}"; shift 2 ;;
+    --no-encrypt) NO_ENCRYPT=1; shift ;;
+    --allow-unencrypted-local) ALLOW_UNENCRYPTED=1; shift ;;
+    --s3-uri) S3_URI="${2:?--s3-uri needs an s3:// URI}"; shift 2 ;;
+    --s3-kms-key-id) S3_KMS_KEY_ID="${2:?--s3-kms-key-id needs a key id}"; shift 2 ;;
+    --s3-endpoint-url) S3_ENDPOINT_URL="${2:?--s3-endpoint-url needs a URL}"; shift 2 ;;
     --no-retention) RETENTION=0; shift ;;
     --retention-dry-run) RETENTION_DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
+if [[ "$NO_ENCRYPT" -eq 1 && "$ALLOW_UNENCRYPTED" != "1" ]]; then
+  echo 'Unencrypted backups are refused by default. Pass --allow-unencrypted-local or set BOSS_BACKUP_ALLOW_UNENCRYPTED=1 for legacy local-only compatibility.' >&2
+  exit 2
+fi
 if [[ -z "$INSTALL_DIR" ]]; then
   [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]] || {
     echo 'A piped backup needs --dir PATH or BOSS_INSTALL_DIR.' >&2; exit 2;
@@ -67,6 +115,90 @@ BACKUP_ROOT="$(cd "$BACKUP_ROOT" && pwd -P)"
 case "$BACKUP_ROOT/" in
   "$INSTALL_DIR/"*) echo 'Backups must be outside the source checkout.' >&2; exit 1 ;;
 esac
+
+# Prefer a Python interpreter that can run built-in AES-256-GCM (BOSS_PYTHON, install venv, or python3).
+PYTHON="${BOSS_PYTHON:-}"
+if [[ -z "$PYTHON" ]]; then
+  if [[ -x "$INSTALL_DIR/.venv/bin/python" ]]; then
+    PYTHON="$INSTALL_DIR/.venv/bin/python"
+  else
+    PYTHON="python3"
+  fi
+fi
+
+# Read non-secret backup routing settings from .env only when not already set in the environment/flags.
+# Never read BOSS_BACKUP_PASSPHRASE from .env: keys must never live beside the data they protect.
+dotenv_str() {
+  local value=""
+  value="$(grep -m 1 "^$1=" "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true)"
+  value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
+  value="${value#[\"\']}"; value="${value%[\"\']}"
+  printf '%s' "$value"
+}
+if [[ ${#AGE_RECIPIENTS[@]} -eq 0 ]]; then
+  _env_age="${BOSS_BACKUP_AGE_RECIPIENT:-$(dotenv_str BOSS_BACKUP_AGE_RECIPIENT)}"
+  [[ -z "$_env_age" ]] || AGE_RECIPIENTS+=("$_env_age")
+fi
+[[ -n "$GPG_RECIPIENT" ]] || GPG_RECIPIENT="$(dotenv_str BOSS_BACKUP_GPG_RECIPIENT)"
+[[ -n "$KEY_FILE" ]] || KEY_FILE="$(dotenv_str BOSS_BACKUP_KEY_FILE)"
+[[ -n "$KEY_DIR" ]] || KEY_DIR="$(dotenv_str BOSS_BACKUP_KEY_DIR)"
+[[ -n "$S3_URI" ]] || S3_URI="$(dotenv_str BOSS_BACKUP_S3_URI)"
+[[ -n "$S3_KMS_KEY_ID" ]] || S3_KMS_KEY_ID="$(dotenv_str BOSS_BACKUP_S3_KMS_KEY_ID)"
+[[ -n "$S3_ENDPOINT_URL" ]] || S3_ENDPOINT_URL="$(dotenv_str BOSS_BACKUP_S3_ENDPOINT_URL)"
+
+# Build encryption arguments and fail closed before pausing writers or starting Postgres.
+CREATE_ARGS=()
+if [[ "$ALLOW_UNENCRYPTED" == "1" && ( "$NO_ENCRYPT" -eq 1 || ( ${#AGE_RECIPIENTS[@]} -eq 0 && -z "$GPG_RECIPIENT" && -z "$KEY_FILE" && -z "${BOSS_BACKUP_PASSPHRASE:-}" ) ) ]]; then
+  if [[ -n "$S3_URI" ]]; then
+    echo 'Refusing to upload an unencrypted backup archive to S3.' >&2
+    exit 2
+  fi
+  CREATE_ARGS+=(--allow-unencrypted-local)
+  [[ "$NO_ENCRYPT" -eq 0 ]] || CREATE_ARGS+=(--no-encrypt)
+else
+  if [[ ${#AGE_RECIPIENTS[@]} -gt 0 ]]; then
+    command -v age >/dev/null 2>&1 || { echo 'age encryption was requested, but the age binary is not installed.' >&2; exit 1; }
+    for _rcpt in "${AGE_RECIPIENTS[@]}"; do CREATE_ARGS+=(--age-recipient "$_rcpt"); done
+  elif [[ -n "$GPG_RECIPIENT" ]]; then
+    command -v gpg >/dev/null 2>&1 || { echo 'GPG encryption was requested, but the gpg binary is not installed.' >&2; exit 1; }
+    CREATE_ARGS+=(--gpg-recipient "$GPG_RECIPIENT")
+  elif [[ -n "$KEY_FILE" ]]; then
+    [[ -f "$KEY_FILE" ]] || { echo "Backup operator keyfile not found: $KEY_FILE" >&2; exit 1; }
+    CREATE_ARGS+=(--key-file "$KEY_FILE")
+  elif [[ -n "${BOSS_BACKUP_PASSPHRASE:-}" ]]; then
+    : # backup_archive.py reads BOSS_BACKUP_PASSPHRASE from environment
+  else
+    KEY_DIR="${KEY_DIR:-$HOME/.boss-backup-keys}"
+    mkdir -p -m 700 "$KEY_DIR"
+    KEY_DIR="$(cd "$KEY_DIR" && pwd -P)"
+    case "$KEY_DIR/" in
+      "$BACKUP_ROOT/"*) echo 'Backup key directory (--key-dir / BOSS_BACKUP_KEY_DIR) must be outside the backup directory.' >&2; exit 1 ;;
+    esac
+    CREATE_ARGS+=(--key-dir "$KEY_DIR")
+  fi
+  if [[ -n "$KEY_DIR" && ${#AGE_RECIPIENTS[@]} -gt 0 || -n "$KEY_DIR" && -n "$GPG_RECIPIENT" || -n "$KEY_DIR" && -n "$KEY_FILE" || -n "$KEY_DIR" && -n "${BOSS_BACKUP_PASSPHRASE:-}" ]]; then
+    mkdir -p -m 700 "$KEY_DIR"
+    KEY_DIR="$(cd "$KEY_DIR" && pwd -P)"
+    case "$KEY_DIR/" in
+      "$BACKUP_ROOT/"*) echo 'Backup key directory (--key-dir / BOSS_BACKUP_KEY_DIR) must be outside the backup directory.' >&2; exit 1 ;;
+    esac
+    CREATE_ARGS+=(--key-dir "$KEY_DIR")
+  fi
+  if [[ "$EXCLUDE_MASTER_KEY" == "1" ]]; then
+    CREATE_ARGS+=(--exclude-master-key)
+  elif [[ -n "$MASTER_KEY_OUT" ]]; then
+    _mk_parent="$(dirname "$MASTER_KEY_OUT")"
+    mkdir -p -m 700 "$_mk_parent"
+    _mk_parent="$(cd "$_mk_parent" && pwd -P)"
+    case "$_mk_parent/" in
+      "$BACKUP_ROOT/"*) echo 'Master-key escrow path (--master-key-out) must be outside the backup directory.' >&2; exit 1 ;;
+    esac
+    CREATE_ARGS+=(--master-key-out "$_mk_parent/$(basename "$MASTER_KEY_OUT")")
+  fi
+  [[ -z "$MASTER_KEY_AGE_RECIPIENT" ]] || CREATE_ARGS+=(--master-key-age-recipient "$MASTER_KEY_AGE_RECIPIENT")
+  [[ -z "$MASTER_KEY_GPG_RECIPIENT" ]] || CREATE_ARGS+=(--master-key-gpg-recipient "$MASTER_KEY_GPG_RECIPIENT")
+  [[ -z "$MASTER_KEY_WRAP_KEY" ]] || CREATE_ARGS+=(--master-key-wrap-key "$MASTER_KEY_WRAP_KEY")
+fi
 
 DOCKER=(docker)
 # ---- scoped sudo Docker fallback ------------------------------------------
@@ -351,9 +483,15 @@ metadata = json.loads(path.read_text())
 metadata['identity_state'] = json.loads(Path(sys.argv[2]).read_text())
 path.write_text(json.dumps(metadata))
 PYMETA
-python3 "$ARCHIVE_HELPER" create "$BACKUP" "$BACKUP/.metadata.json" "$SESSION_KEYS_FILE"
+"$PYTHON" "$ARCHIVE_HELPER" create "$BACKUP" "$BACKUP/.metadata.json" "$SESSION_KEYS_FILE" ${CREATE_ARGS[@]+"${CREATE_ARGS[@]}"}
 rm -f "$SESSION_KEYS_FILE" "$BACKUP/.metadata.json" "$BACKUP/.identity-state.json"
 SESSION_KEYS_FILE=""
+if [[ -n "$S3_URI" ]]; then
+  s3_args=("$BACKUP" "$S3_URI")
+  [[ -z "$S3_KMS_KEY_ID" ]] || s3_args+=(--kms-key-id "$S3_KMS_KEY_ID")
+  [[ -z "$S3_ENDPOINT_URL" ]] || s3_args+=(--endpoint-url "$S3_ENDPOINT_URL")
+  "$PYTHON" "$ARCHIVE_HELPER" upload "${s3_args[@]}" </dev/null >&2
+fi
 # RETENTION (storage hygiene layer 1, BOSSAPP-1146): this backup is complete, so older ones may
 # go. A setting comes from the environment, else from the install's .env, else the default.
 # Best effort: a retention problem is reported, never a reason to call the backup failed.

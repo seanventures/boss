@@ -80,9 +80,15 @@ def _shared_password_is_claim_credential(db: Any, candidate: str) -> bool:
 
 
 def _on_claimed(db: Any, org_id: str, owner_id: str, path: str, *, seat: Optional[str] = None) -> None:
-    """S5's migration.on_claimed starts the legacy countdown (usr_legacy_shared as Operator for
-    30 days, the network bridge as Operator) in the claim's transaction. Absent until S5 lands."""
+    """S5's migration.on_claimed starts the legacy countdown in the claim's transaction.
+
+    BOSSAPP-1536: cuts off BOSS_API_KEY immediately at claim by default (unless explicitly opted
+    into legacy grace), applies expiry cutoff to static BOSS_WORKER_API_KEY bridge auth, and
+    scrubs plaintext install credentials from BOSS_ENV_FILE when configured and writable."""
     import importlib
+    import os
+    from datetime import datetime, timedelta, timezone
+    from pathlib import Path
 
     try:
         migration = importlib.import_module("boss_engine.identity.migration")
@@ -90,22 +96,72 @@ def _on_claimed(db: Any, org_id: str, owner_id: str, path: str, *, seat: Optiona
         if exc.name != "boss_engine.identity.migration":
             raise
         return
+    from ..config import get_settings
+    from ..services import worker_credentials
+    from .legacy import LegacyKind
+    from .policy import get_policy
+
+    cfg = get_settings()
     history = install_has_history(db)
     seats = legacy_seats(db) if history else []
-    migration.on_claimed(org_id, owner_id, db=db, via=path,
-                         assume_member=seat if seat in seats else None)
-    if is_fresh_install(db, path, history=history):
+    fresh = is_fresh_install(db, path, history=history)
+    pol = get_policy(org_id, db=db)
+    keep_console_grace = bool(
+        (pol.extra or {}).get("keep_legacy_console_key")
+        or getattr(cfg, "allow_legacy_console_key_grace", False)
+    )
+    migration.on_claimed(
+        org_id,
+        owner_id,
+        db=db,
+        via=path,
+        assume_member=seat if seat in seats else None,
+        cutoff_console_key_immediately=not keep_console_grace,
+    )
+    if fresh:
         # A FRESH install never had shared-password days: nobody to bridge, so the shared
         # password does not become a 30-day Operator sign-in without MFA beside the Owner who
         # just enrolled a second factor (stranger test r2, 2026-11-17). An upgrade keeps it.
-        from .legacy import LegacyKind
-
         if migration.mapping(db, org_id, LegacyKind.SHARED_PASSWORD, "BOSS_CONSOLE_PASSWORD"):
             # Audited (legacy.path_retired) and reversible while the window would have run:
             # `boss identity legacy restore --path shared_password` (migration.restore_path).
             migration.retire_path(org_id, LegacyKind.SHARED_PASSWORD, db=db,
                                   actor_principal_id=owner_id,
                                   reason="fresh install: no shared-password history to bridge")
+    # BOSSAPP-1536: static BOSS_WORKER_API_KEY bridge auth never stays open without cutoff.
+    # Fresh installs cut it off at claim (workers use short-lived rotating vault credentials);
+    # upgrades honour an explicit migration grace window when configured (capped at 30 days).
+    worker_grace = worker_credentials.legacy_worker_key_grace_days(
+        settings=cfg, policy_extra=pol.extra
+    )
+    if worker_grace is None:
+        worker_grace = 0 if fresh else worker_credentials.LEGACY_WORKER_KEY_MAX_GRACE_DAYS
+    claim_ts = datetime.now(timezone.utc)
+    worker_credentials.expire_legacy_worker_credentials(
+        db,
+        org_id,
+        cutoff=claim_ts + timedelta(days=worker_grace),
+        now=claim_ts,
+    )
+    env_file_raw = (os.environ.get("BOSS_ENV_FILE") or "").strip()
+    if env_file_raw:
+        env_path = Path(env_file_raw)
+        if env_path.is_file() and not env_path.is_symlink() and os.access(env_path, os.W_OK):
+            try:
+                worker_credentials.scrub_plaintext_install_env(
+                    env_path,
+                    db=db,
+                    org_id=org_id,
+                    project_id=str(getattr(cfg, "default_project_id", "boss-dogfood") or "boss-dogfood"),
+                    actor=owner_id,
+                    migrate_provider_keys=True,
+                    keep_console_api_key=keep_console_grace,
+                    keep_worker_api_key=worker_grace > 0,
+                    keep_console_password=not fresh,
+                    mark_claimed=True,
+                )
+            except Exception:  # noqa: BLE001 — optional host env scrub must never fail claim
+                pass
     # §6.13: the first Owner holds every approval seat nobody holds yet (a fresh install has no
     # one else to approve a tier-2 or tier-3 decision); an Owner reassigns them later.
     from .approvals import seat_the_first_owner

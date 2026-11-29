@@ -653,6 +653,34 @@ The recovered database uses an ephemeral loopback port so the original can keep 
 
 Backups contain private `.env` and identity keys and must be protected together. The identity key must be a regular file under the Compose identity volume; custom external key locations require a separate reviewed backup procedure and are refused by the automatic backup. CLI session volumes are excluded; the archived `.env` blanks `CLAUDE_CODE_OAUTH_TOKEN` and `CODEX_AUTH_JSON`, including supported single-line quoted, whitespace and `export` forms. Interpolated, multiline or ambiguous session assignments are refused. The scan checks their decoded values and nested Codex token strings in decompressed database text and artifact contents. Encrypted durable BOSS/Infisical connection credentials are retained for recovery; this scan covers configured `.env` session values and does not claim to remove every credential from encrypted records. Unsafe archive members (including symlinks), missing volumes, incompatible keys and excluded CLI session material fail closed. If either excluded value is found in decompressed database or artifact content, backup fails and discards the incomplete archive without changing the original data. Remove the unexpected persisted session material through an appropriate reviewed data procedure, then retry. After moving machines or purging session volumes, sign in through the official provider CLI again.
 
+### Encrypted backups, separate key storage, and S3 SSE
+
+`backup.sh` creates **encrypted** Format 2 archives by default (`payload.tar.enc` + non-secret `manifest.json` + `source-commit`) and refuses unencrypted output unless `--allow-unencrypted-local` or `BOSS_BACKUP_ALLOW_UNENCRYPTED=1` is explicitly passed for legacy local-only compatibility:
+
+- **Operator encryption key**:
+  - **age** (recommended when installed): pass `--age-recipient age1...` or set `BOSS_BACKUP_AGE_RECIPIENT`.
+  - **GPG**: pass `--gpg-recipient <key-id>` or set `BOSS_BACKUP_GPG_RECIPIENT`.
+  - **Built-in authenticated AEAD (AES-256-GCM)**: pass `--key-file /path/outside/backups/operator.key` (`BOSS_BACKUP_KEY_FILE`), set `BOSS_BACKUP_PASSPHRASE` in the process environment (never in `.env`), or let `backup.sh` auto-provision a `0600` operator keyfile outside the backup directory under `${BOSS_BACKUP_KEY_DIR:-$HOME/.boss-backup-keys}/operator.key`.
+- **Separate `master.key` storage**: `master.key` is stripped from `identity.tar` before `payload.tar.enc` is encrypted, so the data archive never contains `master.key`. By default `master.key` is encrypted separately into `${BOSS_BACKUP_KEY_DIR:-$HOME/.boss-backup-keys}/<backup-name>.master.key.enc` (or `--master-key-out PATH`, optionally wrapped with a distinct key via `--master-key-age-recipient`, `--master-key-gpg-recipient`, or `--master-key-wrap-key`). Pass `--exclude-master-key` if you store `master.key` exclusively in an external KMS/Vault/HSM. Keep key files and key escrow on separate media/access control from the backup archive.
+- **S3 Server-Side Encryption (SSE)**: pass `--s3-uri s3://bucket/prefix` (or set `BOSS_BACKUP_S3_URI`) to upload only the encrypted archive files (`payload.tar.enc`, `manifest.json`, `source-commit` — never keys or key escrow). Every upload sets `--sse aws:kms --sse-kms-key-id <id>` when `--s3-kms-key-id` / `BOSS_BACKUP_S3_KMS_KEY_ID` is configured, and `--sse AES256` otherwise. Scheduled in-container S3 uploads (`services/backup_scheduler.py`) enforce the same `ServerSideEncryption` defaults (`AES256` or `aws:kms` + `SSEKMSKeyId`).
+- **Restore from an encrypted archive**:
+
+```bash
+# Built-in AEAD operator key + separate wrapped master.key escrow:
+./scripts/install/restore.sh --backup "$BOSS_BACKUP" \
+  --dir "$BOSS_FRESH" --project boss-recovered \
+  --key-file "$HOME/.boss-backup-keys/operator.key" \
+  --master-key-escrow "$HOME/.boss-backup-keys/$(basename "$BOSS_BACKUP").master.key.enc"
+
+# Or with age identity (and --master-key-file if master.key is stored out-of-band):
+./scripts/install/restore.sh --backup "$BOSS_BACKUP" \
+  --dir "$BOSS_FRESH" --project boss-recovered \
+  --age-identity "$HOME/.boss-backup-keys/age.key" \
+  --master-key-file /secure/external/master.key
+```
+
+`restore.sh` validates the manifest and checksums, decrypts `payload.tar.enc` into an ephemeral `0700` staging directory, verifies inner file digests and `master.key` KCV against the database snapshot, restores the volumes and databases, and removes the decrypted staging directory unconditionally on exit. To verify an encrypted backup without restoring it, run `python3 scripts/install/backup_archive.py validate --verify-decrypt "$BOSS_BACKUP" --key-file ... --master-key-escrow ...`.
+
 ### Remote (archive) installs
 
 A remote archive install uses `.boss-shipped-commit` rather than Git.
