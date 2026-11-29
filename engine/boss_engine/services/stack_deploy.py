@@ -2696,8 +2696,9 @@ def rollback_approval(connection: Connection, project_id: str, authority: dict[s
     decision_id = authority.get("decision_id")
     if decision_id:
         rec = connection.execute(
+            # APPROVED ONLY (#415 review): a still-pending mitigation card is nobody's answer.
             text("SELECT recommendation FROM decisions WHERE id = :d AND project_id = :p "
-                 "AND status IN ('pending', 'approved')"),
+                 "AND status = 'approved'"),
             {"d": decision_id, "p": project_id}).scalar()
         rec = rec if isinstance(rec, dict) else json.loads(rec or "null") if rec else None
         runbook_ok = bool(rec) and rec.get("kind") == "sre_runbook" \

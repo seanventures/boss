@@ -315,24 +315,34 @@ def _same_person_keys(connection: Connection, org_id: Optional[str],
 # ---- the exceptions ---------------------------------------------------------------------------
 
 def active_people(connection: Connection, project_id: str, *, identity: bool = False) -> int:
-    """How many people can approve here, counted by whichever rules decide this approval: the
-    org's active people when identity decides it (identity/approvals._active_people, the same
-    count as the two-person waiver), else the project's active human members that are not a role
-    agent (agent_identity.is_person)."""
-    org = _org_of(connection, project_id) if identity else None
+    """How many people can approve in this project's ORG — never one project's members, or a
+    person in a team org could self-approve from a project where they are alone (or after
+    removing a co-member). The larger of: the org's active identity people
+    (identity/approvals._active_people, the two-person waiver's count) and the distinct active
+    human members, not role agents, across every project of the org. `identity` is kept for the
+    caller; the count is the same whichever rules decide the approval."""
+    del identity
+    org = _org_of(connection, project_id)
+    people = 0
     if org:
+        point = connection.begin_nested()
         try:
             from ..identity import approvals
 
-            return len(approvals._active_people(connection, org))
-        except Exception:  # noqa: BLE001 — no identity tables: the members decide
-            pass
-    rows = _rows(connection,
-                 "SELECT m.member_id FROM project_members m WHERE m.project_id = :p "
-                 "AND m.member_type = 'human' AND COALESCE(m.status, 'active') = 'active' "
-                 "AND NOT EXISTS (SELECT 1 FROM roles r WHERE r.project_id = m.project_id "
-                 "AND r.role_key = m.member_id)", {"p": project_id})
-    return len(rows)
+            people = len(approvals._active_people(connection, org))
+        except Exception as error:  # noqa: BLE001 — no identity tables: the members count
+            release_failed_savepoint(point, error, connection=connection)
+        else:
+            point.commit()
+    members = _rows(connection,
+                    "SELECT DISTINCT m.member_id FROM project_members m "
+                    "JOIN projects p ON p.id = m.project_id "
+                    "JOIN workspaces w ON w.id = p.workspace_id "
+                    "WHERE (w.org_id = :o OR (CAST(:o AS TEXT) IS NULL AND m.project_id = :p)) "
+                    "AND m.member_type = 'human' AND COALESCE(m.status, 'active') = 'active' "
+                    "AND NOT EXISTS (SELECT 1 FROM roles r WHERE r.project_id = m.project_id "
+                    "AND r.role_key = m.member_id)", {"o": org, "p": project_id})
+    return max(people, len(members))
 
 
 def _card_is_production(connection: Connection, decision: Mapping[str, Any]) -> tuple[bool, str]:

@@ -45,14 +45,57 @@ def team(eng, project):
             c.execute(text(f"DELETE FROM {table} WHERE project_id = :p"), {"p": project})
 
 
+def _own_org(c):
+    """A project in an org of its own: who else is in the org decides the single-person rule."""
+    suffix = uuid.uuid4().hex[:10]
+    org, workspace, project_id = f"org_sod_{suffix}", f"ws_sod_{suffix}", f"p_sod_{suffix}"
+    c.execute(text("INSERT INTO orgs (id, name) VALUES (:o, 'sod test org')"), {"o": org})
+    c.execute(text("INSERT INTO workspaces (id, org_id, name) VALUES (:w, :o, 'sod')"),
+              {"w": workspace, "o": org})
+    c.execute(text("INSERT INTO projects (id, workspace_id, name, slug) VALUES (:p, :w, 'sod', :p)"),
+              {"p": project_id, "w": workspace})
+    return org, workspace, project_id
+
+
+def _drop_org(c, org, workspace, projects):
+    for project_id in projects:
+        for table in ("break_glass_grants", "project_members", "events", "decisions",
+                      "deployment_targets"):
+            c.execute(text(f"DELETE FROM {table} WHERE project_id = :p"), {"p": project_id})
+        c.execute(text("DELETE FROM projects WHERE id = :p"), {"p": project_id})
+    c.execute(text("DELETE FROM workspaces WHERE id = :w"), {"w": workspace})
+    c.execute(text("DELETE FROM orgs WHERE id = :o"), {"o": org})
+
+
 @pytest.fixture()
-def solo(eng, project):
+def solo(eng):
+    """The only person in their org."""
     with eng.begin() as c:
-        _member(c, project, ALICE)
-    yield project
+        org, workspace, project_id = _own_org(c)
+        _member(c, project_id, ALICE)
+    yield project_id
     with eng.begin() as c:
-        for table in ("break_glass_grants", "project_members", "events"):
-            c.execute(text(f"DELETE FROM {table} WHERE project_id = :p"), {"p": project})
+        _drop_org(c, org, workspace, [project_id])
+
+
+def test_a_person_alone_in_one_project_of_a_team_org_is_not_a_single_person_install(eng):
+    """#415 review: the count is the ORG's people, never one project's — a requester alone in a
+    new project (or after removing a co-member) of a two-person org is refused."""
+    with eng.begin() as c:
+        org, workspace, team_project = _own_org(c)
+        _member(c, team_project, ALICE)
+        _member(c, team_project, BOB)
+        alone = f"p_sod_alone_{uuid.uuid4().hex[:8]}"
+        c.execute(text("INSERT INTO projects (id, workspace_id, name, slug) VALUES "
+                       "(:p, :w, 'alone', :p)"), {"p": alone, "w": workspace})
+        _member(c, alone, ALICE)
+        try:
+            row = _decision(c, alone, {"action": "deploy_stack", "requested_by": ALICE})
+            assert sod.active_people(c, alone) == 2
+            refused = sod.refusal(c, row, [ALICE], actor=ALICE)
+            assert refused and "Separation of duties" in refused
+        finally:
+            _drop_org(c, org, workspace, [alone, team_project])
 
 
 def _decision(c, project_id, rec, *, tier=1):
