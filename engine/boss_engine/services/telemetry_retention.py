@@ -576,9 +576,9 @@ def ensure_partitioned(engine: Any, *, now: Optional[datetime] = None) -> dict[s
                     return out
                 already = is_partitioned(c, "events")
             if not already and not _owner(engine):
-                # The conversion rewrites the table: the owner's migration does it at the next
-                # start (db_roles.migrate), never the app role (BOSSAPP-1535).
-                out["skipped"] = "conversion runs in the owner's migration"
+                # The conversion rewrites the table: the owner's maintenance after each start
+                # does it (db_roles.maintain), never the app role (BOSSAPP-1535).
+                out["skipped"] = "conversion runs in the owner's maintenance"
                 return out
             if not already:
                 out.update(_convert_events(engine, now=now))
@@ -1222,8 +1222,8 @@ def run_once(engine: Any, *, now: Optional[datetime] = None, convert: bool = Tru
             return {"skipped": "busy"}
         with background():
             # Index builds and compaction rewrite tables, which only the owner may: on an install
-            # whose API is the app role they run in the owner's migration at each start
-            # (db_roles.migrate); partitions and the sweep go through the owner's functions.
+            # whose API is the app role they run in the owner's maintenance after each start
+            # (db_roles.maintain); partitions and the sweep go through the owner's functions.
             owner = _owner(engine)
             report: dict[str, Any] = {"indexes": ensure_indexes(engine, now=now) if owner else []}
             if convert:

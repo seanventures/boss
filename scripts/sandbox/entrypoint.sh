@@ -24,7 +24,8 @@
 #   3. The identity key volume and the artifacts are boss-only.
 #   4. The DATABASE MIGRATION, as the database owner (BOSSAPP-1535), when the environment names
 #      the owner (BOSS_DB_OWNER_URL, the API's only): the schema, the app role boss_app and its
-#      grants (boss_engine.db_roles migrate). It runs as a uid of its own (BOSS_MIGRATE_UID, never
+#      grants (boss_engine.db_roles migrate), then, in the background after the start and within
+#      a budget, the owner's table-rewriting maintenance (… maintain). It runs as a uid of its own (BOSS_MIGRATE_UID, never
 #      boss nor a sandbox uid), from a root-owned copy of the code (/opt/boss-owner: the boss
 #      uid owns /app and could otherwise plant code the owner would run), with Python isolated
 #      from the environment's paths. A failed migration stops the start; compose restarts it.
@@ -62,16 +63,24 @@ OWNER_ENV="BOSS_DB_OWNER_URL BOSS_APP_DB_PASSWORD BOSS_SELFTEST_DB_PASSWORD"
 MIGRATE_UID="${BOSS_MIGRATE_UID:-60990}"
 MIGRATE_CODE=/opt/boss-owner
 [ -d "$MIGRATE_CODE/engine/boss_engine" ] || MIGRATE_CODE=/app
-migrate_as_owner() {
-  [ -n "${BOSS_DB_OWNER_URL:-}" ] || return 0
-  # -I: no PYTHONPATH, no user site, no current directory on the path; only the copy below.
+as_owner() {
+  # $1: the db_roles step (migrate | maintain). -I: no PYTHONPATH, no user site, no current
+  # directory on the path; only the root-owned copy below.
+  step=$1
   set -- python3 -I -B -c "import sys; sys.path[:0] = ['$MIGRATE_CODE/engine', '$MIGRATE_CODE']; \
-from boss_engine.db_roles import _main; raise SystemExit(_main(['migrate']))"
+from boss_engine.db_roles import _main; raise SystemExit(_main(['$step']))"
   if [ "$(id -u)" = "0" ]; then
     set -- setpriv --reuid="$MIGRATE_UID" --regid="$MIGRATE_UID" --clear-groups --inh-caps=-all \
       --bounding-set=-all -- env HOME=/nonexistent BOSS_RUNTIME_USER= "$@"
   fi
-  (cd / && "$@") || { echo "boss: the database migration failed (above); not starting" >&2; exit 1; }
+  cd / && exec "$@"
+}
+migrate_as_owner() {
+  [ -n "${BOSS_DB_OWNER_URL:-}" ] || return 0
+  (as_owner migrate) || { echo "boss: the database migration failed (above); not starting" >&2; exit 1; }
+  # The table-rewriting maintenance, once, AFTER the start, within its budget, in the background
+  # (db_roles.maintain: BOSS_OWNER_MAINTENANCE_DELAY_SECONDS, BOSS_OWNER_MAINTENANCE_BUDGET_SECONDS).
+  (as_owner maintain) </dev/null &
 }
 without_owner_env() {
   set -- env

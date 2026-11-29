@@ -5,14 +5,16 @@ superuser. Whoever controlled the API process could `ALTER TABLE … DISABLE TRI
 append-only ledgers, drop them, or `SET session_replication_role = replica`, and the database
 could not say no. Now there are two roles:
 
-* the OWNER (`boss`, unchanged): owns every table, runs the schema migration and the few
-  owner-only maintenance steps (`python -m boss_engine.db_roles migrate`). The API container's
-  entrypoint runs it, as a uid of its own, before the API starts, then removes the owner's
-  credentials from the environment the API is started with (scripts/sandbox/entrypoint.sh).
+* the OWNER (`boss`, unchanged): owns every table. The API container's entrypoint runs the
+  schema migration and the grants as it (`python -m boss_engine.db_roles migrate`), as a uid of its
+  own, before the API starts, then starts the API without the owner's credentials in its
+  environment (scripts/sandbox/entrypoint.sh). The table-rewriting maintenance (the events
+  conversion, CONCURRENTLY index builds, compaction) runs once after the start, in the background,
+  within a time budget (`… maintain`), never in the start's health window.
 * the APP ROLE (`boss_app`): LOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOREPLICATION,
   NOBYPASSRLS; SELECT/INSERT/UPDATE/DELETE on the tables, USAGE/SELECT/UPDATE on the sequences,
-  EXECUTE on the functions, CONNECT/TEMPORARY on the database, read-only pg_monitor, and nothing
-  else: no CREATE on any schema, no TRUNCATE, TRIGGER or REFERENCES. Default privileges give it
+  EXECUTE on the owner's named doors (APP_FUNCTIONS), CONNECT/TEMPORARY on the database,
+  read-only pg_monitor, and nothing else: no CREATE on any schema, no TRUNCATE, TRIGGER or REFERENCES. Default privileges give it
   the same on every table the owner creates later. It cannot ALTER, DISABLE TRIGGER, DROP or TRUNCATE a table it does not
   own, and it owns none of BOSS's tables.
 
@@ -61,6 +63,13 @@ SELFTEST_PASSWORD_ENV = "BOSS_SELFTEST_DB_PASSWORD"
 
 _ROLE_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
+#: The SECURITY DEFINER doors of db/schema.sql ("THE APP ROLE'S NARROW DOORS") the app role may
+#: call; PUBLIC's EXECUTE on them is revoked. Fixed signatures (they are SQL text, not input).
+APP_FUNCTIONS = ("boss_month_partition(text,date)", "boss_day_partition(text,date)",
+                 "boss_default_partition(text)", "boss_drop_expired_partition(text,text,integer)",
+                 "boss_analyze(text)", "boss_kg_create_graph(text)", "boss_kg_drop_graph(text)",
+                 "run_events_ensure_partitions(integer)")
+
 
 class SchemaNotMigrated(RuntimeError):
     """A DDL statement the migration should have applied reached a session that may not run it."""
@@ -69,9 +78,11 @@ class SchemaNotMigrated(RuntimeError):
 # ── the guard ─────────────────────────────────────────────────────────────────────────────────
 
 #: The first word of a statement the guard looks at; anything else passes without a lookup.
-_HEAD = re.compile(r"\s*(?:--[^\n]*\n\s*)*(CREATE|ALTER|LOAD|ANALYZE|SET|RESET)\b", re.I)
-_ROLE_CHANGE = re.compile(r"\s*(?:SET\s+(?:SESSION\s+|LOCAL\s+)?(?:ROLE|SESSION\s+AUTHORIZATION)|"
-                          r"RESET\s+(?:ROLE|SESSION\s+AUTHORIZATION|ALL))\b", re.I)
+#: Leading whitespace and comments, line (--) or block (/* */), before a statement's first word.
+_LEAD = r"\s*(?:(?:--[^\n]*(?:\n|\Z)|/\*.*?\*/)\s*)*"
+_HEAD = re.compile(_LEAD + r"(CREATE|ALTER|LOAD|ANALYZE|SET|RESET)\b", re.I | re.S)
+_ROLE_CHANGE = re.compile(_LEAD + r"(?:SET\s+(?:SESSION\s+|LOCAL\s+)?(?:ROLE|SESSION\s+AUTHORIZATION)|"
+                          r"RESET\s+(?:ROLE|SESSION\s+AUTHORIZATION|ALL))\b", re.I | re.S)
 _IDENT = r'(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)'
 _QNAME = rf"({_IDENT}(?:\.{_IDENT})?)"
 _CREATE_TABLE = re.compile(rf"CREATE\s+(?:UNLOGGED\s+)?TABLE\s+IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
@@ -87,6 +98,12 @@ _ADD_COLUMN = re.compile(rf"\s*ADD\s+(?:COLUMN\s+)?IF\s+NOT\s+EXISTS\s+({_IDENT}
 _LOAD_AGE = re.compile(r"LOAD\s+'age'\s*\Z", re.I)
 _ANALYZE = re.compile(rf"ANALYZE\s+{_QNAME}\s*(?:\([^)]*\))?\s*\Z", re.I)
 _NOOP = "SELECT 1 WHERE false"
+_LEADING = re.compile(_LEAD, re.S)
+
+
+def _bare(statement: str) -> str:
+    """The statement without its leading comments and whitespace."""
+    return statement[_LEADING.match(statement).end():].strip()
 _CAPABLE = "boss_ddl_capable"
 
 
@@ -104,6 +121,10 @@ def _scalar(dbapi_connection: Any, statement: str, params: tuple = ()) -> Any:
         cursor.close()
 
 
+def session_is_superuser(dbapi_connection: Any) -> bool:
+    return bool(_scalar(dbapi_connection, "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"))
+
+
 def session_can_run_ddl(dbapi_connection: Any) -> bool:
     """A superuser, or a role that may CREATE in its schema (the owner). The app role may not."""
     return bool(_scalar(dbapi_connection,
@@ -114,7 +135,7 @@ def session_can_run_ddl(dbapi_connection: Any) -> bool:
 def _applied(dbapi_connection: Any, statement: str) -> Optional[bool]:
     """True: the object this idempotent DDL creates is already there. False: it is missing.
     None: not a statement the guard knows; it is sent as written."""
-    text = statement.strip()
+    text = _bare(statement)
     for pattern, lookup in ((_CREATE_TABLE, "SELECT to_regclass(%s) IS NOT NULL"),
                             (_CREATE_INDEX, "SELECT to_regclass(%s) IS NOT NULL"),
                             (_CREATE_SEQUENCE, "SELECT to_regclass(%s) IS NOT NULL"),
@@ -162,7 +183,7 @@ def _quoted(name: str) -> str:
 def _permitted(dbapi_connection: Any, statement: str) -> bool:
     """Whether this session may run a create the catalog says is still to do: CREATE in the
     target schema, or ownership of the table an index or a column goes on."""
-    text = statement.strip()
+    text = _bare(statement)
     owns = ("SELECT pg_has_role(current_user, c.relowner, 'USAGE') FROM pg_class c "
             "WHERE c.oid = to_regclass(%s)")
     m = _CREATE_INDEX.match(text)
@@ -189,7 +210,7 @@ def _rewrite(dbapi_connection: Any, statement: str) -> Optional[str]:
 
     parts = split_statements(statement)
     if len(parts) == 1:
-        one = parts[0]
+        one = _bare(parts[0])
         if _LOAD_AGE.match(one):
             # Preloaded by the server (shared_preload_libraries=age); LOAD itself is superuser-only.
             return _NOOP
@@ -237,10 +258,15 @@ def _before_cursor_execute(conn, cursor, statement, parameters, context, execute
     if head in ("SET", "RESET"):
         return statement, parameters
     try:
-        capable = info.get(_CAPABLE)
-        if capable is None:
-            capable = info[_CAPABLE] = session_can_run_ddl(raw)
-        if capable:
+        # Only a superuser is never looked at. Any other role, the owner included, goes through
+        # the catalog per statement: a create that is already applied is a no-op for everyone;
+        # one still to do is sent when THIS role may do it in THAT statement's schema or on that
+        # table (_permitted), and refused otherwise. No answer is cached across statements but
+        # the role's superuser bit (dropped on SET ROLE / RESET ROLE).
+        superuser = info.get(_CAPABLE)
+        if superuser is None:
+            superuser = info[_CAPABLE] = session_is_superuser(raw)
+        if superuser:
             return statement, parameters
         replacement = _rewrite(raw, statement)
     except SchemaNotMigrated:
@@ -345,17 +371,21 @@ def provision(owner_engine: Any, *, app_password: str, app_role: str = APP_ROLE,
                 sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(ns, ident),
                 sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {} TO {}").format(ns, ident),
                 sql.SQL("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {} TO {}").format(ns, ident),
-                sql.SQL("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {} TO {}").format(ns, ident),
                 # What the owner creates later — a migration's new table, a partition made by a
                 # SECURITY DEFINER function — is the app's to use the same way, never to alter.
                 sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} GRANT SELECT, INSERT, "
                         "UPDATE, DELETE ON TABLES TO {}").format(owner_ident, ns, ident),
                 sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} GRANT USAGE, SELECT, "
                         "UPDATE ON SEQUENCES TO {}").format(owner_ident, ns, ident),
-                sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} GRANT EXECUTE ON "
-                        "FUNCTIONS TO {}").format(owner_ident, ns, ident),
             ):
                 cursor.execute(statement)
+            # EXECUTE on the owner's narrow doors by name, never on every function: a later
+            # extension's or migration's function stays PUBLIC's default, not a grant of ours.
+            for signature in APP_FUNCTIONS:
+                cursor.execute("SELECT to_regprocedure(%s) IS NOT NULL", (signature,))
+                if cursor.fetchone()[0]:
+                    cursor.execute(sql.SQL("GRANT EXECUTE ON FUNCTION {} TO {}").format(
+                        sql.SQL(signature), ident))
             # Read-only monitoring (pg_monitor: every session in pg_stat_activity, the server's
             # settings, pg_ls_tmpdir): the system doctor and the storage watch read them. It holds
             # no write and no DDL.
@@ -429,12 +459,21 @@ def _selftest_extensions(owner_engine: Any, database: str, role: str) -> None:
         engine.dispose()
 
 
-# ── the migration ─────────────────────────────────────────────────────────────────────────────
+# ── the migration, then the owner's maintenance ───────────────────────────────────────────────
+
+MAINTENANCE_DELAY_ENV = "BOSS_OWNER_MAINTENANCE_DELAY_SECONDS"
+MAINTENANCE_BUDGET_ENV = "BOSS_OWNER_MAINTENANCE_BUDGET_SECONDS"
+#: After the API's start: the maintenance never competes with the boot or its health window.
+MAINTENANCE_DELAY_SECONDS = 120
+#: The whole pass, every step included; past it the process exits and the server ends its query.
+MAINTENANCE_BUDGET_SECONDS = 900
+
 
 def _owner_maintenance(engine: Any) -> dict[str, Any]:
     """The steps that rewrite tables (they need the owner) and used to run on the API's hourly
     thread: the events conversion and its month partitions, the CONCURRENTLY index builds, and
-    compaction. Each step reports and never fails the migration."""
+    compaction. Each takes its locks with a timeout, as on that thread; each reports and none
+    fails the others."""
     from .services import telemetry_retention as tr
 
     out: dict[str, Any] = {}
@@ -448,39 +487,91 @@ def _owner_maintenance(engine: Any) -> dict[str, Any]:
     return out
 
 
+def _owner_engine(owner_url: str) -> Any:
+    from sqlalchemy import create_engine, event
+
+    engine = create_engine(owner_url, future=True, pool_pre_ping=True)
+
+    @event.listens_for(engine, "connect")
+    def _check_the_client(dbapi_connection, _record):  # noqa: ANN001
+        # A maintenance process that exits at its budget leaves no statement running behind it.
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("SET client_connection_check_interval = '10s'")
+        finally:
+            cursor.close()
+        dbapi_connection.commit()
+
+    return engine
+
+
 def migrate(owner_url: str, *, app_password: str, app_role: str = APP_ROLE,
             selftest_password: str = "") -> dict[str, Any]:
-    from sqlalchemy import create_engine
-
+    """BEFORE THE API STARTS: the schema and the roles, nothing that rewrites a table. On a large
+    install a conversion or a compaction could outlast the start's health window, so those run in
+    `maintain`, after the start (review of BOSSAPP-1535)."""
     from .config import get_settings
     from .db import ensure_schema, wait_for_database
 
-    engine = create_engine(owner_url, future=True, pool_pre_ping=True)
+    engine = _owner_engine(owner_url)
     try:
         if not wait_for_database(engine, timeout_s=180.0):
             raise RuntimeError("the database did not answer within 180 s")
         ensure_schema(engine, get_settings())
-        report = provision(engine, app_password=app_password, app_role=app_role,
-                           selftest_password=selftest_password)
-        report["maintenance"] = _owner_maintenance(engine)
-        return report
+        return provision(engine, app_password=app_password, app_role=app_role,
+                         selftest_password=selftest_password)
     finally:
         engine.dispose()
 
 
+def maintain(owner_url: str, *, delay: float, budget: float, sleep=None) -> dict[str, Any]:
+    """AFTER THE START, ONCE, WITHIN A BUDGET: the owner's table-rewriting maintenance (the
+    entrypoint starts it in the background beside the API). An alarm ends the process at the
+    budget; the server then ends any statement it left (client_connection_check_interval)."""
+    import signal
+    import time as _time
+
+    (sleep or _time.sleep)(max(0.0, delay))
+    if budget > 0 and hasattr(signal, "SIGALRM"):
+        signal.alarm(int(budget))
+    engine = _owner_engine(owner_url)
+    try:
+        return _owner_maintenance(engine)
+    finally:
+        if budget > 0 and hasattr(signal, "SIGALRM"):
+            signal.alarm(0)
+        engine.dispose()
+
+
+def _seconds(name: str, default: float) -> float:
+    try:
+        return max(0.0, float(os.environ.get(name) or default))
+    except ValueError:
+        return default
+
+
 def _main(argv: list[str]) -> int:
-    if argv[:1] != ["migrate"]:
-        sys.stderr.write("usage: python -m boss_engine.db_roles migrate\n"
+    if argv[:1] not in (["migrate"], ["maintain"]):
+        sys.stderr.write("usage: python -m boss_engine.db_roles migrate|maintain\n"
                          f"  reads {OWNER_URL_ENV}, {APP_PASSWORD_ENV} and (optional) "
                          f"{SELFTEST_PASSWORD_ENV} from the environment\n")
         return 2
     owner_url = (os.environ.get(OWNER_URL_ENV) or "").strip()
     app_password = os.environ.get(APP_PASSWORD_ENV) or ""
-    if not owner_url or not app_password:
+    if not owner_url or (argv[0] == "migrate" and not app_password):
         sys.stderr.write(f"db_roles: {OWNER_URL_ENV} and {APP_PASSWORD_ENV} must both be set\n")
         return 2
     # ensure_schema and the services it imports read DATABASE_URL: in this process, the owner's.
     os.environ["DATABASE_URL"] = owner_url
+    if argv[0] == "maintain":
+        try:
+            done = maintain(owner_url, delay=_seconds(MAINTENANCE_DELAY_ENV, MAINTENANCE_DELAY_SECONDS),
+                            budget=_seconds(MAINTENANCE_BUDGET_ENV, MAINTENANCE_BUDGET_SECONDS))
+        except Exception as exc:  # noqa: BLE001 — one line, never a URL
+            sys.stderr.write(f"db_roles: owner maintenance stopped: {type(exc).__name__}\n")
+            return 1
+        print(f"[db_roles] owner maintenance done: {', '.join(sorted(done))}", flush=True)
+        return 0
     role = (os.environ.get(APP_ROLE_ENV) or APP_ROLE).strip()
     try:
         report = migrate(owner_url, app_password=app_password, app_role=role,

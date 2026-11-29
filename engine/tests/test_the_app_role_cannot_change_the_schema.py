@@ -353,6 +353,91 @@ def test_a_graph_an_older_install_made_as_the_owner_is_handed_to_the_app_role(wo
         assert c.execute(text("SELECT boss_kg_drop_graph(:g)"), {"g": graph}).scalar() is True
 
 
+# ── the doors cannot be fooled (review of BOSSAPP-1535) ─────────────────────────────────────
+
+def test_every_security_definer_function_pins_its_search_path(world):
+    """A SECURITY DEFINER function runs as its owner. Without a pinned search_path that lists
+    pg_temp LAST, the caller's temporary objects are searched FIRST, and a temporary pg_inherits
+    or pg_class answers for the catalog. Every one in schema.sql, and every one in the database."""
+    sql_text = (ROOT / "db/schema.sql").read_text()
+    loose = []
+    for m in re.finditer(r"CREATE OR REPLACE FUNCTION\s+(\w+)\s*\((.*?)\$(\w*)\$", sql_text, re.S):
+        head = m.group(2)
+        if "SECURITY DEFINER" not in head.upper():
+            continue
+        path = re.search(r"SET\s+search_path\s*=\s*([^\n]*?)\s+AS\s*$", head, re.S | re.I)
+        if not path or [p.strip() for p in path.group(1).split(",")][-1] != "pg_temp":
+            loose.append(m.group(1))
+    assert not loose, f"SECURITY DEFINER without search_path = …, pg_temp: {loose}"
+    with world["owner"].connect() as c:
+        rows = c.execute(text(
+            "SELECT p.oid::regprocedure::text, p.proconfig FROM pg_proc p WHERE p.prosecdef "
+            "AND p.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)")).all()
+    assert len(rows) >= 10, rows
+    for name, config in rows:
+        paths = [c for c in (config or []) if c.startswith("search_path=")]
+        assert paths, f"{name} has no pinned search_path"
+        assert [p.strip() for p in paths[0].split("=", 1)[1].split(",")][-1] == "pg_temp", (name, paths)
+
+
+@pytest.mark.parametrize("victim", ["identity_security_events", "agent_act_decisions"])
+def test_a_temporary_catalog_cannot_make_the_owner_drop_an_audit_table(world, victim):
+    """The reviewer's exploit: temporary pg_inherits/pg_class claim the audit table is an expired
+    partition of run_events. It must answer false (or refuse) and leave the table."""
+    with world["owner"].begin() as c:      # a real, long-expired month: its bound is the bait
+        c.execute(text("SELECT boss_month_partition('run_events', DATE '2001-01-01')"))
+    with world["app"].connect() as c:
+        c.execute(text("CREATE TEMP TABLE pg_inherits (inhrelid oid, inhparent oid, inhseqno int)"))
+        c.execute(text("INSERT INTO pg_temp.pg_inherits VALUES (CAST(:v AS regclass), 'run_events'::regclass, 1)"),
+                  {"v": victim})
+        c.execute(text("CREATE TEMP TABLE pg_class AS SELECT c.oid, c.relname, c.relnamespace, c.relkind, "
+                       "c.relowner, c.relpersistence, (SELECT b.relpartbound FROM pg_catalog.pg_class b "
+                       "WHERE b.relname = 'run_events_2001_01') AS relpartbound FROM pg_catalog.pg_class c "
+                       "WHERE c.relname IN (:v, 'run_events')"), {"v": victim})
+        try:
+            dropped = c.execute(text("SELECT boss_drop_expired_partition('run_events', :v, 30)"),
+                                {"v": victim}).scalar()
+        except DBAPIError:
+            dropped = None
+            c.rollback()
+        else:
+            c.commit()
+    assert dropped in (False, None)
+    with world["owner"].connect() as c:
+        assert c.execute(text("SELECT to_regclass(:v) IS NOT NULL"), {"v": victim}).scalar(), victim
+
+
+def test_the_app_role_executes_only_the_named_doors(world):
+    with world["owner"].connect() as c:
+        for signature in db_roles.APP_FUNCTIONS:
+            assert c.execute(text("SELECT has_function_privilege(:r, :f, 'EXECUTE')"),
+                             {"r": world["role"], "f": signature}).scalar(), signature
+        assert not c.execute(text("SELECT has_function_privilege(:r, 'boss_kg_graph_give(text,text)', "
+                                  "'EXECUTE')"), {"r": world["role"]}).scalar()
+
+
+def test_a_ddl_behind_a_block_comment_is_still_guarded(world):
+    with world["app"].begin() as c:
+        c.execute(text("/* lazy ensure */ CREATE TABLE IF NOT EXISTS orgs (id TEXT PRIMARY KEY)"))
+        with pytest.raises(db_roles.SchemaNotMigrated):
+            c.execute(text("/* a */\n-- b\nCREATE TABLE IF NOT EXISTS never_migrated_2 (id INT)"))
+
+
+def test_the_migration_runs_no_table_rewriting_maintenance(world, monkeypatch):
+    """Before the start only the schema and the grants: a conversion or a compaction on a large
+    install could outlast the health window. Those run in `maintain`, after the start."""
+    def _refuse(_engine):
+        raise AssertionError("maintenance ran inside the migration")
+
+    monkeypatch.setattr(db_roles, "_owner_maintenance", _refuse)
+    url = world["owner"].url.render_as_string(hide_password=False)
+    report = db_roles.migrate(url, app_password=world["password"], app_role=world["role"])
+    assert report["app_role"] == world["role"]
+    monkeypatch.undo()
+    done = db_roles.maintain(url, delay=0, budget=300)
+    assert set(done) == {"events_partitioned", "indexes", "compacted"}
+
+
 def test_the_posture_names_the_database_role(world):
     from boss_engine.identity.posture import database_role_check
 
