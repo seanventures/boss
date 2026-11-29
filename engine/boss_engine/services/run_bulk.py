@@ -44,6 +44,8 @@ MAX_RERUN = 20
 HOLD_TAG = "hold"
 #: How many left-out runs a plan names (with why); the count covers all of them.
 SHOWN_REFUSALS = 20
+#: How a sentence says each action was done to a run.
+_DONE_WORD = {"cancel": "stopped", "rerun": "run again", "purge": "purged"}
 #: Pages of refused runs a plan reads past before it stops looking (each page is one batch).
 MAX_PAGES = 5
 
@@ -156,11 +158,10 @@ def plan(connection: Connection, project_id: str, f: RunFilter, action: str, *,
         "refused_count": refused_count + out_of_state,
         "refused": refused,
         **({"not_applicable": {"count": out_of_state,
-                               "reason": (f"in a state {action} does not apply to; it applies "
-                                          f"to {', '.join(applicable)} runs")
+                               "reason": (f"only {', '.join(applicable)} runs can be "
+                                          f"{_DONE_WORD[action]}")
                                if applicable else
-                               f"in a state {action} does not apply to; the statuses asked for "
-                               f"include none {action} can act on"}}
+                               f"none of the statuses asked for can be {_DONE_WORD[action]}"}}
            if out_of_state else {}),
     }
 

@@ -373,3 +373,16 @@ def test_a_has_key_filter_and_the_run_page_carry_tags(client, engine, workflow):
     assert [r["id"] for r in _search(client, tag=[key])["runs"]] == [run_id]
     detail = client.get(f"/v1/workflow-runs/{run_id}", params={"project_id": PROJECT})
     assert detail.status_code == 200 and detail.json()["tags"] == {key: "a,b"}
+
+
+def test_a_rerun_refused_for_consent_says_so_in_words():
+    from fastapi import HTTPException
+
+    from apps.api.app.routers.workflow_run_bulk import _refusal_words
+
+    words = _refusal_words(HTTPException(status_code=409, detail={
+        "error": "consent_required", "agents": [{"name": "Builder"}]}))
+    assert "consent" in words and "Builder" in words and "consent_required" not in words
+    missing = _refusal_words(HTTPException(status_code=409, detail={
+        "message": "Not ready.", "missing": [{"key": "model", "label": "A model"}]}))
+    assert missing == "Not ready. Missing: A model."

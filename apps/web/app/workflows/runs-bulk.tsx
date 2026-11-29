@@ -194,6 +194,11 @@ export function BulkBar({ projectId, actor, terms, selected, onClearSelection, o
              data-action={preview.action} data-count={preview.count}>
           <p data-testid="dw-bulk-sentence">{previewSentence(preview)}</p>
           {refusedList(preview.refused, "dw-bulk-refused")}
+          {preview.not_applicable ? (
+            <p className="detail" data-testid="dw-bulk-not-applicable">
+              {preview.not_applicable.count} left out: {preview.not_applicable.reason}.
+            </p>
+          ) : null}
           {preview.action !== "rerun" && preview.count ? (
             <input value={reason} onChange={(e) => setReason(e.target.value)} className="rb-reason"
                    data-testid="dw-bulk-reason"

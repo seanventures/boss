@@ -251,6 +251,13 @@ def _refusal_words(error: HTTPException) -> str:
     detail = error.detail
     if isinstance(detail, str):
         return detail
+    if isinstance(detail, dict) and detail.get("error") == "consent_required":
+        # A person's consent is asked on a sheet, one start at a time: a bulk press cannot ask it.
+        agents = [str(a.get("name") or a.get("role_key") or a) if isinstance(a, dict) else str(a)
+                  for a in detail.get("agents") or []][:4]
+        return ("It needs your consent for the agents it runs"
+                + (f" ({', '.join(agents)})" if agents else "")
+                + ". Run it again from its own page once to give it; later bulk runs reuse it.")
     if isinstance(detail, dict):
         words = str(detail.get("message") or detail.get("detail") or detail.get("error") or "")
         missing = [str(m.get("label") or m.get("key")) for m in detail.get("missing") or []

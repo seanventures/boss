@@ -145,7 +145,7 @@ describe("bulk actions", () => {
 
   it("stops by filter: previews, confirms in the page, acts for the count shown", async () => {
     const sent = mockProxy((b) => b.action === "bulk_preview"
-      ? [200, preview(20)]
+      ? [200, preview(20, { not_applicable: { count: 3, reason: "only running runs can be stopped" } })]
       : [200, { action: "cancel", cancelled: Array.from({ length: 20 }, (_, i) => `wfr_${i}`), refused: [] }]);
     const done = vi.fn();
     await mount(<BulkBar projectId="p" actor="ceo" terms={["batch=b1"]} selected={[]}
@@ -153,6 +153,7 @@ describe("bulk actions", () => {
     await press("dw-bulk-cancel");
     await settle(() => !!by("dw-bulk-confirm"), "the confirm step");
     expect(by("dw-bulk-sentence")?.textContent).toBe("Stop 20 runs?");
+    expect(by("dw-bulk-not-applicable")?.textContent).toBe("3 left out: only running runs can be stopped.");
     expect(sent[0]).toMatchObject({ action: "bulk_preview", bulk_action: "cancel", tag: ["batch=b1"], project_id: "p" });
     await press("dw-bulk-go");
     await settle(() => done.mock.calls.length === 1, "the reload");
