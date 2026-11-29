@@ -168,20 +168,41 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     return liveUrl(project, sources, runs.slice(-LIVE_MAX_RUNS));
   };
 
+  // ROWS ARE DELIVERED ONCE. A handover (below) overlaps two connections, and a resumed one
+  // replays from its cursor: a row already given to the subscribers is not given again.
+  const delivered = new Set<string>();
+  const order: string[] = [];
+  const firstTime = (row: LiveRow): boolean => {
+    const key = `${row.source}:${row.id}`;
+    if (delivered.has(key)) return false;
+    delivered.add(key);
+    order.push(key);
+    if (order.length > 512) delivered.delete(order.shift()!);
+    return true;
+  };
+
+  let retiring: EventSourceLike | null = null;
+  const close = (es: EventSourceLike | null) => {
+    if (!es) return;
+    es.onmessage = null; es.onerror = null; es.close();
+  };
   const shut = () => {
-    if (source) { source.onmessage = null; source.onerror = null; source.close(); }
-    source = null;
+    close(source); close(retiring);
+    source = null; retiring = null;
     openUrl = null;
     setUp(false);
   };
 
-  const reconcile = () => {
+  const reconcile = (force = false) => {
     pending = null;
     if (closed) return;
     const want = desired();
-    if (want === openUrl) return;
-    shut();
-    if (!want || !options.open) return;
+    if (want === openUrl && !force) return;
+    if (!want || !options.open) { shut(); return; }
+    // HAND OVER WITHOUT A GAP. The connection that is up stays open until its replacement says
+    // `ready`; a step or a meeting moving in between still arrives (state is not replayed).
+    if (up && source) { close(retiring); retiring = source; } else { close(source); close(retiring); retiring = null; }
+    source = null;
     // RESUME WHERE THE LAST CONNECTION WAS: its last id (a cursor, or an event id) rides the URL,
     // since a new EventSource cannot send Last-Event-ID itself.
     const url = lastId ? `${want}${want.includes("?") ? "&" : "?"}last_event_id=${encodeURIComponent(
@@ -190,15 +211,17 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     try { es = options.open(url); } catch { return; }
     source = es;
     openUrl = want;
+    const mine = () => source === es || retiring === es;
     es.onmessage = (msg) => {
-      if (source !== es) return;
-      if (msg.lastEventId) lastId = msg.lastEventId;
+      if (!mine()) return;
+      if (msg.lastEventId && source === es) lastId = msg.lastEventId;
       const row = parseRow(msg.data);
-      if (!row) return;
+      if (!row || !firstTime(row)) return;
       for (const s of [...subs]) if (wants(s, row)) s.onRow?.(row);
     };
     es.addEventListener("ready", () => {
       if (source !== es) return;
+      close(retiring); retiring = null;
       setUp(true);
       for (const s of [...subs]) s.onReady?.("ready");
     });
@@ -206,14 +229,20 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
       if (source !== es) return;
       for (const s of [...subs]) s.onReady?.("resync");
     });
+    // The server ends a stream at its max_seconds and says so first: open the next one now,
+    // overlapping, instead of a reconnect that would leave a gap.
+    es.addEventListener("bye", () => { if (source === es) reconcile(true); });
     // EventSource reconnects by itself (with Last-Event-ID); until it says `ready` again the
     // subscribers poll slowly.
-    es.onerror = () => { if (source === es) setUp(false); };
+    es.onerror = () => {
+      if (retiring === es) { close(es); retiring = null; return; }
+      if (source === es) setUp(false);
+    };
   };
 
   const schedule = () => {
     if (pending !== null || closed) return;
-    pending = setTimer(reconcile, settleMs);
+    pending = setTimer(() => reconcile(), settleMs);
   };
 
   const hub: LiveHub = {

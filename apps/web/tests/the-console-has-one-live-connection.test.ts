@@ -117,6 +117,35 @@ describe("the console's live connection", () => {
     expect(ready).toEqual(["ready", "ready", "resync"]);
   });
 
+  it("hands a connection over without a gap, and gives each row once", () => {
+    const w = world();
+    const rows: string[] = [];
+    w.hub.subscribe({ sources: ["step"], onRow: (r) => rows.push(r.id) });
+    w.settle();
+    const first = w.last();
+    first.emit("ready");
+    const step = (id: string) => ({ source: "step", id, event_type: "workflow.step_state", data: { run_id: "w1" } });
+    // The union changes: the new connection opens, the old one stays until the new is ready.
+    w.hub.subscribe({ sources: ["turn"], runIds: ["r1"] });
+    w.settle();
+    const second = w.last();
+    expect(second).not.toBe(first);
+    expect(first.closed).toBe(false);
+    expect(w.hub.connected()).toBe(true);
+    first.send(step("s1"));          // still delivered while the new one connects
+    second.send(step("s1"));         // the same row on the new connection: not again
+    second.emit("ready");
+    expect(first.closed).toBe(true);
+    second.send(step("s2"));
+    expect(rows).toEqual(["s1", "s2"]);
+    // The server says it is ending this stream: the next one opens now, overlapping.
+    second.emit("bye");
+    expect(w.last()).not.toBe(second);
+    expect(second.closed).toBe(false);
+    w.last().emit("ready");
+    expect(second.closed).toBe(true);
+  });
+
   it("never connects without EventSource, so every subscriber keeps its fallback", () => {
     const hub = createLiveHub({ open: null, setTimer: (fn) => { fn(); return 0; }, clearTimer: () => {} });
     hub.subscribe({ sources: ["turn"], runIds: ["r1"] });
