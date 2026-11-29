@@ -90,18 +90,7 @@ def person_live(db: Any, person: Principal, project_id: Optional[str]) -> frozen
 # ---- read --------------------------------------------------------------------------------------------
 
 def _from_row(db: Any, row: Mapping[str, Any]) -> DelegationGrant:
-    from sqlalchemy import text
-
-    perms = frozenset(db.execute(text("SELECT permission_key FROM identity_delegation_grant_permissions "
-                                      "WHERE grant_id = :g"), {"g": row["id"]}).scalars().all())
-    return DelegationGrant(
-        id=row["id"], org_id=row["org_id"], user_principal_id=row["user_principal_id"],
-        agent_ids=tuple(row["agent_ids"] or ()), permissions=perms, project_ids=tuple(row["project_ids"] or ()),
-        resources=row["resources"] or {}, allow_subdelegation=row["allow_subdelegation"],
-        allowed_children=tuple(row["allowed_children"] or ()), max_depth=row["max_depth"],
-        status=GrantStatus(row["status"]), created_at=row["created_at"], expires_at=row["expires_at"],
-        task_run_id=row["task_run_id"], parent_grant_id=row["parent_grant_id"], purpose=row["purpose"] or "",
-        authority_kind=row.get("authority_kind"))
+    return _from_rows(db, [row])[0]
 
 
 #: identity_delegation_grants.authority_kind of the project's Captain authority (captain_authority.py).
@@ -138,7 +127,39 @@ def for_person(person_id: str, *, db: Any) -> list[DelegationGrant]:
 
     rows = db.execute(text("SELECT * FROM identity_delegation_grants WHERE user_principal_id = :u "
                            "ORDER BY created_at DESC"), {"u": person_id}).mappings().all()
-    return [_from_row(db, r) for r in rows]
+    return _from_rows(db, rows)
+
+
+def load_many(grant_ids: list[str], *, db: Any) -> list[DelegationGrant]:
+    """`load` for a list, in the order given: two statements whatever the count (BOSSAPP-1538)."""
+    from sqlalchemy import text
+
+    if not grant_ids:
+        return []
+    rows = db.execute(text("SELECT * FROM identity_delegation_grants WHERE id = ANY(:i)"),
+                      {"i": list(grant_ids)}).mappings().all()
+    by_id = {r["id"]: r for r in rows}
+    return _from_rows(db, [by_id[i] for i in grant_ids if i in by_id])
+
+
+def _from_rows(db: Any, rows: list[Mapping[str, Any]]) -> list[DelegationGrant]:
+    """_from_row for many rows: their permissions in one statement, not one per grant."""
+    from sqlalchemy import text
+
+    if not rows:
+        return []
+    perms: dict[str, set[str]] = {r["id"]: set() for r in rows}
+    for g, k in db.execute(text("SELECT grant_id, permission_key FROM identity_delegation_grant_permissions "
+                                "WHERE grant_id = ANY(:i)"), {"i": list(perms)}).all():
+        perms[g].add(k)
+    return [DelegationGrant(
+        id=row["id"], org_id=row["org_id"], user_principal_id=row["user_principal_id"],
+        agent_ids=tuple(row["agent_ids"] or ()), permissions=frozenset(perms[row["id"]]),
+        project_ids=tuple(row["project_ids"] or ()), resources=row["resources"] or {},
+        allow_subdelegation=row["allow_subdelegation"], allowed_children=tuple(row["allowed_children"] or ()),
+        max_depth=row["max_depth"], status=GrantStatus(row["status"]), created_at=row["created_at"],
+        expires_at=row["expires_at"], task_run_id=row["task_run_id"], parent_grant_id=row["parent_grant_id"],
+        purpose=row["purpose"] or "", authority_kind=row.get("authority_kind")) for row in rows]
 
 
 def is_live(grant: Optional[DelegationGrant], *, now: Optional[datetime] = None) -> bool:

@@ -1,23 +1,27 @@
 "use client";
 
 /**
- * IDENTITY › AGENTS (IDENTITY.md §9.6): each Passport with its sponsor, ceiling preset, status,
- * active grants and last run, an agent without a sponsor is flagged, and every delegation
- * grant (person → agents), each opening the lineage view.
+ * IDENTITY › AGENTS (IDENTITY.md §9.6): one card per agent IDENTITY (BOSSAPP-1538) — a role's
+ * per-project copies are one identity that "works in N projects" — with its sponsor, status,
+ * active grants and last run; search, filters and paging read the API's page (never the whole
+ * org); a role with several identities (a customised copy) folds into one group to expand. Every
+ * delegation grant (person → agents) opens the lineage view.
  */
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { presetName } from "../../../lib/identity/words";
-import { ArrowRight, LinkSimple, LockSimple, Robot, Warning } from "@phosphor-icons/react";
+import { ArrowRight, CaretDown, CaretRight, FolderSimple, LinkSimple, LockSimple, MagnifyingGlass, Robot, Warning, X } from "@phosphor-icons/react";
 
 import { AgentAvatar } from "../../agent-avatar";
 import { Ago, Face, Perm, Pill, daysUntil, useNow } from "../../../components/identity/kit";
 import { EmptyState, ErrorState, type ReadFailure } from "../../../components/identity/states";
-import type { Delegation, Passport } from "../../../lib/identity/types";
+import { idGet } from "../../../lib/identity/api";
+import type { AgentsPage, Delegation, Passport } from "../../../lib/identity/types";
 
-type Filter = "all" | "active" | "suspended" | "revoked" | "unsponsored";
-const FILTERS: { id: Filter; label: string }[] = [
-  { id: "all", label: "All" }, { id: "active", label: "Active" }, { id: "suspended", label: "Suspended" },
-  { id: "revoked", label: "Revoked" }, { id: "unsponsored", label: "No sponsor" },
+type Filter = "all" | "active" | "suspended" | "revoked" | "never_used" | "unsponsored";
+const FILTERS: { id: Filter; label: string; count: keyof AgentsPage["counts"] | null }[] = [
+  { id: "all", label: "All", count: null }, { id: "active", label: "Active", count: null },
+  { id: "suspended", label: "Suspended", count: "suspended" }, { id: "revoked", label: "Revoked", count: "revoked" },
+  { id: "never_used", label: "Never used", count: "never_used" }, { id: "unsponsored", label: "No sponsor", count: "unsponsored" },
 ];
 
 export function statusTone(s: Passport["status"]): "ok" | "warn" | "bad" {
@@ -37,57 +41,214 @@ export function kindWords(k: Delegation["kind"]): string {
   return k === "task" ? "One build" : k === "schedule" ? "Scheduled" : "Standing";
 }
 
-export function AgentsScreen({ agents, delegations, delegationsFailure = null }: {
-  agents: Passport[]; delegations: Delegation[] | null; delegationsFailure?: ReadFailure | null;
+/** "Works in 29 projects", "Works in Billing", "No project". */
+export function worksIn(a: Passport): string {
+  const n = a.projects?.count ?? 0;
+  if (!n) return "No project";
+  if (n === 1) return `Works in ${a.project?.name ?? a.projects?.first[0]?.name ?? "1 project"}`;
+  return `Works in ${n} projects`;
+}
+
+/** The page's agents in order, one entry per role: a role with several identities is one group. */
+export function groupByRole(agents: Passport[], byRole: AgentsPage["by_role"]): { role_key: string; name: string; total: number; agents: Passport[] }[] {
+  const totals = new Map(byRole.map((r) => [r.role_key, r]));
+  const out = new Map<string, { role_key: string; name: string; total: number; agents: Passport[] }>();
+  for (const a of agents) {
+    const g = out.get(a.role_key) ?? { role_key: a.role_key, name: totals.get(a.role_key)?.name ?? a.name, total: totals.get(a.role_key)?.agents ?? 0, agents: [] };
+    g.agents.push(a);
+    g.total = Math.max(g.total, g.agents.length);
+    out.set(a.role_key, g);
+  }
+  return [...out.values()];
+}
+
+/** A whole list as one page (a caller that already holds every agent, e.g. a fixture). */
+export function pageOf(agents: Passport[]): AgentsPage {
+  const roles = new Map<string, AgentsPage["by_role"][number]>();
+  for (const a of agents) {
+    const r = roles.get(a.role_key) ?? { role_key: a.role_key, name: a.name, agents: 0, projects: 0, active: 0 };
+    r.agents += 1; r.projects += a.projects?.count ?? 0; r.active += a.status === "active" ? 1 : 0;
+    roles.set(a.role_key, r);
+  }
+  const live = agents.filter((a) => a.status !== "revoked");
+  return {
+    agents, total: agents.length, limit: Math.max(agents.length, 1), next_cursor: null,
+    counts: { all: live.length, active: agents.filter((a) => a.status === "active").length,
+      suspended: agents.filter((a) => a.status === "suspended").length, revoked: agents.length - live.length,
+      never_used: live.filter((a) => !a.last_run_at).length, unsponsored: agents.filter((a) => !a.sponsor).length },
+    by_role: [...roles.values()], projects: [],
+  };
+}
+
+/** The query string for a page of the list. */
+export function agentsQuery(f: { q: string; filter: Filter; project: string; role?: string; cursor?: string | null; limit?: number }): string {
+  const p = new URLSearchParams();
+  if (f.q.trim()) p.set("q", f.q.trim());
+  if (f.filter !== "all") p.set("status", f.filter);
+  if (f.project) p.set("project", f.project);
+  if (f.role) p.set("role", f.role);
+  if (f.cursor) p.set("cursor", f.cursor);
+  if (f.limit) p.set("limit", String(f.limit));
+  const s = p.toString();
+  return `/v1/identity/agents${s ? `?${s}` : ""}`;
+}
+
+function AgentCard({ a }: { a: Passport }) {
+  const projects = a.projects?.first.map((p) => p.name).join(", ");
+  return (
+    <a className="idn-agent-card" href={`/identity/agents/${a.id}`} data-status={a.status} data-testid={`passport-${a.role_key}`}>
+      <AgentAvatar agent={a.role_key} size={44} state={a.status === "active" ? "idle" : a.status === "suspended" ? "paused" : "retired"} tip={a.name} />
+      <span className="idn-agent-main">
+        <b>{a.name}</b>
+        <small>{a.title}</small>
+        <span className="idn-agent-meta">
+          {a.sponsor
+            ? <span className="idn-row" title={a.sponsor.owner ? "Sponsor: the person accountable for this agent. This one is an Owner, the default sponsor when the Passport was made. Open the agent to change it." : "Sponsor: the person accountable for this agent"}>
+                <Face name={a.sponsor.name} tone={a.sponsor.hue} size={22} /> {a.sponsor.name}{a.sponsor.owner ? <span className="idn-chip">Owner</span> : null}
+              </span>
+            : <span className="idn-warn idn-row"><Warning size={13} aria-hidden /> No sponsor</span>}
+          {/* The limit's preset, unless the title already says it ("Builder" over "builder"). */}
+          {a.ceiling_preset && presetName(a.ceiling_preset).toLowerCase() !== a.title.toLowerCase()
+            ? <span className="idn-chip" title="Access limit: the most anyone may delegate to it">{presetName(a.ceiling_preset)} limit</span> : null}
+        </span>
+        {a.projects ? <small className="idn-row" title={projects ? `${projects}${(a.projects.count ?? 0) > 3 ? ", …" : ""}` : undefined} data-testid="works-in"><FolderSimple size={13} aria-hidden /> {worksIn(a)}</small> : null}
+        <small>{a.active_grants} {a.active_grants === 1 ? "grant" : "grants"}, last run <Ago iso={a.last_run_at} /></small>
+      </span>
+      <Pill tone={statusTone(a.status)}>{a.status}</Pill>
+    </a>
+  );
+}
+
+/** Several identities of one role (a customised copy kept its own): folded, opened on demand. */
+function RoleGroup({ g, query }: { g: { role_key: string; name: string; total: number; agents: Passport[] }; query: (role: string) => string }) {
+  const [open, setOpen] = useState(false);
+  const [all, setAll] = useState<Passport[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const shown = all ?? g.agents;
+  const toggle = async () => {
+    const next = !open;
+    setOpen(next);
+    if (next && !all && g.total > g.agents.length) {
+      try { setAll((await idGet<AgentsPage>(query(g.role_key))).agents); setFailed(false); } catch { setFailed(true); }
+    }
+  };
+  return (
+    <div className="idn-agent-card idn-role-group" data-testid={`role-group-${g.role_key}`} data-open={open || undefined}>
+      <AgentAvatar agent={g.role_key} size={44} state="idle" tip={g.name} />
+      <span className="idn-agent-main">
+        <b>{g.name}</b>
+        <small>{g.total} identities of this role: a customised copy keeps its own</small>
+        {open ? (
+          <div className="idn-agent-grid" data-testid={`role-group-${g.role_key}-agents`}>
+            {shown.map((a) => <AgentCard key={a.id} a={a} />)}
+            {failed ? <span className="idn-warn">Could not load the rest of this role</span> : null}
+          </div>
+        ) : null}
+      </span>
+      <button type="button" className="idn-btn sm ghost" aria-expanded={open} onClick={toggle} data-testid={`role-group-${g.role_key}-toggle`}>
+        {open ? <CaretDown size={14} aria-hidden /> : <CaretRight size={14} aria-hidden />} {open ? "Fold" : `Show ${g.total}`}
+      </button>
+    </div>
+  );
+}
+
+export function AgentsScreen({ page: initial, delegations, delegationsFailure = null }: {
+  page: AgentsPage; delegations: Delegation[] | null; delegationsFailure?: ReadFailure | null;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
+  const [q, setQ] = useState("");
+  const [project, setProject] = useState("");
+  const [page, setPage] = useState<AgentsPage>(initial);
+  const [extra, setExtra] = useState<Passport[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const now = useNow();
-  const shown = useMemo(() => agents.filter((a) => filter === "all" ? true : filter === "unsponsored" ? !a.sponsor : a.status === filter), [agents, filter]);
-  const unsponsored = agents.filter((a) => !a.sponsor).length;
+  const first = useRef(true);
+
+  // A filter or search reads the API's page again (debounced), never the whole org.
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    const ctl = new AbortController();
+    const t = setTimeout(async () => {
+      setBusy(true);
+      try {
+        setPage(await idGet<AgentsPage>(agentsQuery({ q, filter, project }), { signal: ctl.signal }));
+        setExtra([]); setFailed(false);
+      } catch (e) { if (!ctl.signal.aborted) setFailed(true); } finally { if (!ctl.signal.aborted) setBusy(false); }
+    }, 250);
+    return () => { clearTimeout(t); ctl.abort(); };
+  }, [q, filter, project]);
+
+  const more = async () => {
+    if (!page.next_cursor) return;
+    setBusy(true);
+    try {
+      const next = await idGet<AgentsPage>(agentsQuery({ q, filter, project, cursor: page.next_cursor }));
+      setExtra((x) => [...x, ...next.agents]);
+      setPage((p) => ({ ...p, next_cursor: next.next_cursor }));
+      setFailed(false);
+    } catch { setFailed(true); } finally { setBusy(false); }
+  };
+
+  const agents = useMemo(() => [...page.agents, ...extra], [page.agents, extra]);
+  const groups = useMemo(() => groupByRole(agents, page.by_role), [agents, page.by_role]);
+  const { counts } = page;
+  const roleQuery = (role: string) => agentsQuery({ q, filter, project, role, limit: 200 });
+  const filtered = Boolean(q.trim() || project || filter !== "all");
 
   return (
     <>
       <div className="idn-sec-h">
         <h1 className="idn-h1">Agents</h1>
-        <span className="idn-sub" title="Each agent carries a Passport: what it may be given, and who sponsors it">{agents.filter((a) => a.status !== "revoked").length} agents, {agents.filter((a) => a.status === "suspended").length} suspended</span>
+        <span className="idn-sub" title="Each agent carries a Passport: what it may be given, and who sponsors it. One agent per role works in every project that has the role.">
+          {counts.all} agents, {counts.suspended} suspended{counts.never_used ? `, ${counts.never_used} never used` : ""}
+        </span>
         <span className="idn-spacer" />
         <div className="idn-segs" role="group" aria-label="Show">
-          {FILTERS.map((f) => (
-            <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
-              {f.label}{f.id === "unsponsored" && unsponsored ? `, ${unsponsored}` : ""}
+          {FILTERS.filter((f) => f.id !== "unsponsored" || counts.unsponsored).map((f) => (
+            <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)} data-testid={`filter-${f.id}`}>
+              {f.label}{f.count && counts[f.count] ? `, ${counts[f.count]}` : ""}
             </button>
           ))}
         </div>
       </div>
-      {unsponsored ? (
+      <div className="idn-fb" role="search">
+        <label className="idn-q">
+          <MagnifyingGlass size={15} aria-hidden />
+          <span className="idn-sr">Search agents</span>
+          <input type="search" placeholder="Search name or role" value={q} onChange={(e) => setQ(e.target.value)} data-testid="agents-search" />
+          {q ? <button type="button" onClick={() => setQ("")} aria-label="Clear search" title="Clear search"><X size={13} aria-hidden /></button> : null}
+        </label>
+        {page.projects.length ? (
+          <label className="idn-fsel">
+            <span className="idn-sr">Project</span>
+            <select className="idn-fchip" value={project} onChange={(e) => setProject(e.target.value)} aria-label="Project" aria-pressed={project ? "true" : undefined} data-testid="agents-project">
+              <option value="">Project: all</option>
+              {page.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+        ) : null}
+        <span className="idn-dim idn-small" aria-live="polite" data-testid="agents-total">{busy ? "Loading…" : `${page.total} ${page.total === 1 ? "agent" : "agents"}${filtered ? " match" : ""}`}</span>
+      </div>
+      {counts.unsponsored ? (
         <div className="idn-note" role="status" data-copy="prose">
-          <Warning size={15} aria-hidden /> {unsponsored} {unsponsored === 1 ? "agent has" : "agents have"} no sponsor. Open one to assign an accountable person.
+          <Warning size={15} aria-hidden /> {counts.unsponsored} {counts.unsponsored === 1 ? "agent has" : "agents have"} no sponsor. Open one to assign an accountable person.
         </div>
       ) : null}
-      <div className="idn-agent-grid" data-testid="passports">
-        {shown.map((a) => (
-          <a key={a.id} className="idn-agent-card" href={`/identity/agents/${a.id}`} data-status={a.status} data-testid={`passport-${a.role_key}`}>
-            <AgentAvatar agent={a.role_key} size={44} state={a.status === "active" ? "idle" : a.status === "suspended" ? "paused" : "retired"} tip={a.name} />
-            <span className="idn-agent-main">
-              <b>{a.name}</b>
-              <small>{a.title}</small>
-              <span className="idn-agent-meta">
-                {a.sponsor
-                  ? <span className="idn-row" title="Accountable person"><Face name={a.sponsor.name} tone={a.sponsor.hue} size={22} /> {a.sponsor.name}</span>
-                  : <span className="idn-warn idn-row"><Warning size={13} aria-hidden /> No sponsor</span>}
-                {/* The limit's preset, unless the title already says it ("Builder" over "builder"). */}
-                {a.ceiling_preset && presetName(a.ceiling_preset).toLowerCase() !== a.title.toLowerCase()
-                  ? <span className="idn-chip" title="Access limit: the most anyone may delegate to it">{presetName(a.ceiling_preset)} limit</span> : null}
-              </span>
-              <small>{a.active_grants} {a.active_grants === 1 ? "grant" : "grants"}, last run <Ago iso={a.last_run_at} /></small>
-            </span>
-            <Pill tone={statusTone(a.status)}>{a.status}</Pill>
-          </a>
-        ))}
-        {!shown.length ? (agents.length
+      {failed ? <div className="idn-warn idn-row" role="alert"><Warning size={14} aria-hidden /> Could not load agents. Try again.</div> : null}
+      <div className="idn-agent-grid" data-testid="passports" aria-busy={busy || undefined}>
+        {groups.map((g) => (g.total > 1 ? <RoleGroup key={g.role_key} g={g} query={roleQuery} /> : <AgentCard key={g.agents[0].id} a={g.agents[0]} />))}
+        {!agents.length ? (counts.all || counts.revoked
           ? <span className="idn-dim">None match this filter</span>
           : <EmptyState icon={<Robot size={20} />} title="No agents yet" testId="agents-empty">Each agent gets a Passport when it is created in Agent Studio.</EmptyState>) : null}
       </div>
+      {page.next_cursor ? (
+        <div className="idn-row">
+          <button type="button" className="idn-btn sm" onClick={more} disabled={busy} data-testid="agents-more">
+            <CaretDown size={14} aria-hidden /> Show more ({page.total - agents.length} left)
+          </button>
+        </div>
+      ) : null}
 
       <section className="idn-card" id="delegations" aria-labelledby="idn-dlg-h">
         <div className="idn-card-h">

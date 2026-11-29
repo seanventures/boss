@@ -16,6 +16,9 @@
 .idn-agent-card[data-status="revoked"] { opacity: 0.6; }
 .idn-agent-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .idn-agent-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.63158rem; color: var(--muted); }
+/* one role with several identities (a customised copy kept its own): folded; open, it takes the row */
+.idn-role-group[data-open="true"] { grid-column: 1 / -1; }
+.idn-role-group .idn-agent-grid { margin-top: 8px; }
 
 /* the delegation chain */
 .idn-funnel .stop-c { stop-color: var(--green); stop-opacity: 0.7; }

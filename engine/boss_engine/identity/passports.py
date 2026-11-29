@@ -664,11 +664,21 @@ def upgrade_from_roles(*, org_id: str, db: Any, default_sponsor: Optional[str] =
     out: dict[str, str] = {}
     if not db.execute(text("SELECT to_regclass('roles') IS NOT NULL")).scalar():
         return out
+    from . import agent_merge
+
     rows = db.execute(text("SELECT r.agent_id, r.role_key, r.display_name, r.sponsor, w.org_id, "
-                           "r.spec->'persona'->>'callsign' AS callsign FROM roles r "
+                           "r.spec->'persona'->>'callsign' AS callsign, r.born_by, r.born_from->>'kind' AS born_kind, "
+                           "p.name AS project_name, "
+                           "EXISTS (SELECT 1 FROM identity_agent_aliases x WHERE x.agent_id = r.agent_id) AS aliased "
+                           "FROM roles r "
                            "JOIN projects p ON p.id = r.project_id JOIN workspaces w ON w.id = p.workspace_id "
-                           "WHERE r.agent_id IS NOT NULL AND w.org_id = :o"), {"o": org_id}).mappings().all()
+                           "WHERE r.agent_id IS NOT NULL AND w.org_id = :o ORDER BY r.agent_id"),
+                      {"o": org_id}).mappings().all()
     for r in rows:
+        if r["aliased"]:
+            # One identity per role per org (BOSSAPP-1538): this seat acts as its role's identity.
+            out[r["agent_id"]] = "acts as its role's identity"
+            continue
         # The presets name agents by their persona callsign (Forge, Helm, Juno...), not by the
         # role key (software_engineer, engineering_captain): match either, callsign first.
         preset = (preset_for_role(r["callsign"] or "") or preset_for_role(r["role_key"])
@@ -699,9 +709,22 @@ def upgrade_from_roles(*, org_id: str, db: Any, default_sponsor: Optional[str] =
         if not sponsor:
             out[r["agent_id"]] = "skipped: no accountable person"
             continue
+        # A default seat of a role the org already has an identity for joins it: no new principal.
+        canonical = agent_merge.attach_seat(db, org_id=org_id, agent_id=r["agent_id"], role_key=r["role_key"],
+                                            born_by=r["born_by"], born_kind=r["born_kind"])
+        if canonical:
+            out[r["agent_id"]] = f"acts as {canonical}"
+            continue
+        name = r["display_name"] or r["role_key"]
+        if not agent_merge.is_default_seat(r["born_by"], r["born_kind"]) and db.execute(text(
+                "SELECT 1 FROM identity_principals p JOIN identity_agent_passports a ON a.agent_id = p.id "
+                "WHERE p.org_id = :o AND a.role_key = :r AND p.status <> 'revoked' LIMIT 1"),
+                {"o": org_id, "r": r["role_key"]}).first():
+            # A customised agent is its own identity, and says which one it is.
+            name = f"{name} ({r['project_name']})" if r["project_name"] else name
         try:
             ensure_passport(org_id=org_id, agent_id=r["agent_id"], role_key=r["role_key"],
-                            display_name=r["display_name"] or r["role_key"], sponsor_principal_id=sponsor, db=db,
+                            display_name=name, sponsor_principal_id=sponsor, db=db,
                             created_by="sys_migration", preset=preset)
             out[r["agent_id"]] = "created"
         except PassportError as exc:

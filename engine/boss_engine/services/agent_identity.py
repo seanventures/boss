@@ -310,10 +310,11 @@ def _seal(connection: Connection, project_id: str, role_key: str, change_kind: s
 
 def _passport_sealed(connection: Connection, agent_id: str, actor: Optional[str], version: int,
                      fingerprint: str, previous: Optional[str], change_kind: str) -> None:
-    from ..identity import passports
+    from ..identity import agent_merge, passports
     from ..identity.lineage import passport_event
 
-    passport = passports.get(agent_id, db=connection)
+    # a merged seat's change is sealed on its role's identity (BOSSAPP-1538)
+    passport = passports.get(agent_merge.identity_of(connection, agent_id), db=connection)
     if passport is None:
         return
     passport_event(connection, passport, "agent.passport.sealed", actor_id=actor or "system",

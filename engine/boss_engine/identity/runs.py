@@ -626,9 +626,19 @@ def subject_for(acting: Any, *, db: Any) -> AuthContext:
 
 
 def agent_for_role(db: Any, project_id: Optional[str], role_key: Optional[str]) -> Optional[str]:
-    """The Passport id for an agent role (`roles.agent_id`), by its role key — or by its persona
-    callsign, which is how BOSS names its own agents in code (DEFAULT_BUILDER 'forge' is the
-    shipped software_engineer; the Passport presets list callsigns too). A role key wins."""
+    """The Passport id for an agent role, by its role key — or by its persona callsign, which is
+    how BOSS names its own agents in code (DEFAULT_BUILDER 'forge' is the shipped
+    software_engineer; the Passport presets list callsigns too). A role key wins.
+
+    The project's seat (`roles.agent_id`) resolves to its role's ONE identity in the org when it
+    was merged (identity_agent_aliases, BOSSAPP-1538): every token, grant and chain names that."""
+    from . import agent_merge
+
+    return agent_merge.identity_of(db, seat_for_role(db, project_id, role_key))
+
+
+def seat_for_role(db: Any, project_id: Optional[str], role_key: Optional[str]) -> Optional[str]:
+    """The project's seat for a role (`roles.agent_id`), unresolved: agent_for_role's lookup."""
     from sqlalchemy import text
 
     if not role_key:
