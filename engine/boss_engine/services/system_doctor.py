@@ -113,6 +113,8 @@ class Signals:
     claude_login: dict[str, Any] = field(default_factory=dict)
     #: codex_login.status(): the Codex ChatGPT login's expiry and its last refresh (no secret).
     codex_login: dict[str, Any] = field(default_factory=dict)
+    #: Run data encryption (BOSSAPP-1522): rows the background migration could not seal.
+    run_data_unsealed: list[dict[str, Any]] = field(default_factory=list)
     #: backup_scheduler.health(): the scheduled self-backups' state (BOSSAPP-838).
     backup: dict[str, Any] = field(default_factory=dict)
     #: agent_health.failing_bots(): triggers whose runs failed three times in a row (AP-P3).
@@ -261,6 +263,13 @@ def collect(engine: Any) -> Signals:
                 sig.backup = backup_scheduler.health(c)
         except Exception:  # noqa: BLE001 — an install before BOSSAPP-838 has no backups table
             sig.backup = {}
+        try:
+            from . import build_files
+
+            with c.begin_nested():
+                sig.run_data_unsealed = build_files.migration_errors(c)
+        except Exception:  # noqa: BLE001 — an install before BOSSAPP-1522 has no such column
+            sig.run_data_unsealed = []
         try:
             from . import agent_health
 
@@ -635,11 +644,24 @@ def diagnose(sig: Signals) -> list[dict[str, Any]]:
                                                          "failure_streak", "last_run_id")},
                     "options": [], "needs_choice": False, "target": bot["trigger_id"],
                     "auto": ["pause_failing_bot"] if bot.get("auto_pause") else []})
+    out.extend(run_data_findings(sig.run_data_unsealed))
     if sig.intake_health:
         from . import intake_doctor
 
         out.extend(intake_doctor.diagnose(sig.intake_health))
     return out
+
+
+def run_data_findings(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Builds whose saved files the run data migration could not seal (build_files.migrate_batch)."""
+    if not rows:
+        return []
+    return [{"kind": "run_data_unsealed", "severity": "warn",
+             "title": f"{len(rows)} build{'s' if len(rows) != 1 else ''}' saved files could not be sealed",
+             "detail": ("Run data encryption skipped them; they stay as they were (plaintext) until "
+                        f"retried (boss identity run-data-keys rewrap --retry-errors). First reason: "
+                        f"{rows[0].get('reason')}."),
+             "evidence": {"builds": rows[:20]}, "options": [], "needs_choice": False, "auto": []}]
 
 
 def target_level(sig: Signals, previous: dict[str, Any], now: float) -> dict[str, Any]:

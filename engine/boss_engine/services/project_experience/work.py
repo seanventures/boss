@@ -26,6 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from .. import checks_failing, merge_failures
+from ..run_payload import run_columns
 from . import work_outcome, work_stages
 from .new_work import issue_of
 from .titles import prd_title, short_title
@@ -1471,7 +1472,7 @@ def _with_why(connection: Connection, found: list[dict[str, Any]]) -> None:
         return
     ids = [str(w["build_id"]) for w in open_rows]
     rows = {str(r["id"]): dict(r) for r in connection.execute(text(
-        "SELECT * FROM code_task_runs WHERE id = ANY(:ids)"), {"ids": ids}).mappings().all()}
+        "SELECT " + run_columns() + " FROM code_task_runs WHERE id = ANY(:ids)"), {"ids": ids}).mappings().all()}
     reasons = stuck_work.wait_reasons(connection, list(rows.values()))
     for w in open_rows:
         run = rows.get(str(w["build_id"]))

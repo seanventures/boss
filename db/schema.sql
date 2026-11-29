@@ -18262,3 +18262,6 @@ CREATE INDEX IF NOT EXISTS idx_worker_ephemeral_credentials_expires
 -- the sealed column (run_payload.run_columns / lean_finalize_ctx).
 ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_enc BYTEA;
 ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_meta JSONB;
+-- Why the background migration could not seal a build's files (build_files.migrate_batch): the row
+-- is skipped until retried, and the system doctor shows it. A reason code, never content.
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_error TEXT;

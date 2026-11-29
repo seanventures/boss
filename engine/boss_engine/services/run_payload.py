@@ -27,7 +27,7 @@ RUN_COLUMNS = ("id", "project_id", "task_id", "status", "phase", "title", "spec"
                "finalize_ctx", "reservation_id", "pull_request_url", "pull_request_number",
                "decision_id", "error", "created_at", "updated_at", "owner_token", "state_version",
                "fence_epoch", "work_item_id", "execution_policy", "finalize_files_enc",
-               "finalize_files_meta")
+               "finalize_files_meta", "finalize_files_error")
 
 #: Columns a multi-row read never selects: the sealed files (services/build_files.py), and their
 #: summary, which lean_finalize_ctx already folds into `finalize_ctx`.

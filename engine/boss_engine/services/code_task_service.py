@@ -2150,13 +2150,18 @@ def attempt_kept_work(run: Optional[dict]) -> bool:
     template build checkpoints nothing (its pushes wait for its gates): crun_ced396a4 had a
     design and four completed stages, kept no file, and its Retry (crun_3933d79d) was told "the
     previous attempt's code is ALREADY PRESENT" on a tree holding none of it."""
+    from .build_files import BuildFilesUnavailable
     from .governed_code_task_service import saved_workspace_files
 
     if run is None:
         return False
     fc = run.get("finalize_ctx") or {}
+    try:
+        saved = bool(saved_workspace_files(run))
+    except BuildFilesUnavailable:
+        saved = True      # sealed files exist; they just cannot be opened right now
     return bool(run.get("status") == "completed" or run.get("pull_request_url")
-                or fc.get("work_branch") or saved_workspace_files(run)
+                or fc.get("work_branch") or saved
                 # A finished build whose push failed holds its files for redelivery.
                 or fc.get("pending_delivery")
                 # Before stage commits were recorded: a micro-VM build commits each stage to the
@@ -2853,9 +2858,13 @@ def override_code_task(engine, settings: Settings, jobs, run_id: str, *,
         return {"status": "completed", "pull_request_url": run["pull_request_url"], "already_open": True}
     fctx = run.get("finalize_ctx") or {}
     failing = fctx.get("failing_gates") or []
-    from .build_files import files_of
+    from .build_files import files_of, unavailable
 
-    pending = files_of(run).get("pending_diff")
+    kept = files_of(run)
+    if unavailable(kept):
+        raise ValueError(f"The preserved diff is sealed at rest and cannot be opened right now "
+                         f"({unavailable(kept)}). Try again once the run data key service answers.")
+    pending = kept.get("pending_diff")
     if not pending:
         raise ValueError("no preserved diff — only runs blocked at 'awaiting_gate_override' can be overridden.")
     waive = list(waive_gates or [])
@@ -2998,9 +3007,13 @@ def open_parked_with_checks_failing(engine, settings: Settings, jobs, run_id: st
     fctx = dict(run.get("finalize_ctx") or {})
     evidence = dict(run.get("state") or {})
     failing = [str(g) for g in fctx.get("failing_gates") or [] if g]
-    from .build_files import files_of
+    from .build_files import files_of, unavailable
 
-    pending = files_of(run).get("pending_diff") or []
+    kept = files_of(run)
+    if unavailable(kept):
+        return {"status": "refused", "why": f"the preserved diff is sealed and cannot be opened right now "
+                f"({unavailable(kept)}); try again once the run data key service answers"}
+    pending = kept.get("pending_diff") or []
     # A PARKED BUILD USUALLY HAS ITS PR ALREADY: the exit rescue opened it as `[partial]`
     # (governed_code_task_service._rescue_pr), with an ordinary merge card. That PR is the one
     # this build delivers; its card is told the checks are failing below.

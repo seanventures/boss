@@ -67,10 +67,12 @@ RATCHET: dict[str, dict[str, int]] = {
         'engine/boss_engine/services/self_fix.py': 3,
         'engine/boss_engine/services/start_project.py': 2,
         'engine/boss_engine/services/workflow_advancer.py': 3,
-        'engine/boss_engine/services/workflow_capability_runner.py': 22,
+        'engine/boss_engine/services/workflow_capability_runner.py': 23,
         'engine/boss_engine/services/workflow_costs.py': 6,
         'engine/boss_engine/services/workflow_precheck.py': 2,
         'engine/boss_engine/services/workflows.py': 9,
+        'engine/boss_engine/services/run_decisions.py': 3,   # seen since the scanner reads every SQL string (review of #404)
+        'engine/boss_engine/tools/builtin.py': 2,   # seen since the scanner reads every SQL string (review of #404)
     },
     'workflow_runs.input/output/context': {
         'db/schema.sql': 2,
@@ -100,6 +102,7 @@ RATCHET: dict[str, dict[str, int]] = {
         'engine/boss_engine/services/workflow_test_runs.py': 1,
         'engine/boss_engine/services/workflows.py': 3,
         'engine/boss_engine/tools/builtin.py': 1,
+        'engine/boss_engine/services/run_decisions.py': 3,   # seen since the scanner reads every SQL string (review of #404)
     },
     'trace_payloads.body': {
         'engine/boss_engine/services/trace_payloads.py': 1,
@@ -123,18 +126,44 @@ def _strings(node: ast.AST) -> str:
     return " ".join(parts)
 
 
+#: Calls whose first argument is SQL, whatever a module imported them as.
+_SQL_CALLS = {"text", "sql", "_sql", "_text", "_t", "sa_text", "sql_text", "exec_driver_sql", "execute"}
+_LOOKS_SQL = re.compile(r"\b(?:SELECT|UPDATE|INSERT|DELETE)\b", re.I)
+
+
 def _statements_py(path: Path) -> list[str]:
+    """Every SQL text in a module: the first argument of any call to text()/sql()/_text()/… (and
+    of `.execute(…)` / `exec_driver_sql(…)` with a literal), any alias `from sqlalchemy import
+    text as X`, any name ending in `text`/`sql`, and any string held in ANY variable that reads
+    like SQL — f-string parts included (a key written as `{k}` is still an in-SQL read)."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    calls = set(_SQL_CALLS)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("sqlalchemy"):
+            calls |= {a.asname for a in node.names if a.name == "text" and a.asname}
     out: list[str] = []
+    seen: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             func = node.func
             name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            if name in ("text", "sql", "_sql", "sa_text") and node.args:
-                out.append(_strings(node.args[0]))
-        elif isinstance(node, ast.Assign) and any(
-                isinstance(t, ast.Name) and "SQL" in t.id.upper() for t in node.targets):
-            out.append(_strings(node.value))
+            low = str(name).lower()
+            if not node.args or id(node.args[0]) in seen:
+                continue
+            arg = node.args[0]
+            if name in ("execute", "exec_driver_sql"):
+                # Only a literal handed straight in: `execute(text(...))` is counted at text().
+                if isinstance(arg, (ast.Constant, ast.JoinedStr, ast.BinOp)):
+                    out.append(_strings(arg))
+                    seen.add(id(arg))
+            elif name in calls or low.endswith("text") or low.endswith("sql"):
+                out.append(_strings(arg))
+                seen.add(id(arg))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (
+                ast.Constant, ast.JoinedStr, ast.BinOp)) and id(node.value) not in seen:
+            held = _strings(node.value)
+            if _LOOKS_SQL.search(held):
+                out.append(held)
     return out
 
 
@@ -178,6 +207,22 @@ def test_columns_not_yet_sealed_only_lose_in_sql_readers():
         assert not grew, (f"{name} will be sealed (design §5): new in-SQL reads of it. Read the "
                           f"plaintext *_meta sidecar, or the column whole and the key in Python. "
                           f"(file: (now, allowed)) {grew}")
+
+
+def test_the_scanner_sees_reads_hidden_behind_another_name(tmp_path):
+    src = tmp_path / "mod.py"
+    src.write_text(
+        "from sqlalchemy import text as T\n"
+        "def a(c):\n"
+        "    return c.execute(_text(\"SELECT output->>'x' FROM workflow_step_runs\"))\n"
+        "def b(c):\n"
+        "    return c.execute(T(\"SELECT s.input->'y' FROM workflow_step_runs s\"))\n"
+        "def d(c, k):\n"
+        "    q = f\"SELECT output->>'{k}' FROM workflow_step_runs WHERE id = :i\"\n"
+        "    return c.execute(q)\n")
+    stmts = _statements_py(src)
+    table, pattern = COLUMNS["workflow_step_runs.output/input"]
+    assert sum(len(re.findall(pattern, st, re.I)) for st in stmts if re.search(table, st)) == 3
 
 
 def test_the_scanner_sees_an_in_sql_read():

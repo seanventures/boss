@@ -127,12 +127,35 @@ def _real(db: Any) -> bool:
     return db is not None and hasattr(db, "execute") and not hasattr(db, "get_run")
 
 
+#: The key files_of adds when sealed files exist but cannot be opened right now (the key provider
+#: did not answer, the key is gone, the row is damaged). Its value is the reason code. A caller
+#: never reads it as "nothing saved": `unavailable(files)` says it, and each caller handles it
+#: (design §12: reads say content unavailable).
+UNAVAILABLE = "_content_unavailable"
+
+
+class BuildFilesUnavailable(RuntimeError):
+    """A run's sealed files exist and could not be opened. `code` is the reason, `transient`
+    whether asking again later may work. Never carries content."""
+
+    def __init__(self, code: str, *, transient: bool = False):
+        super().__init__(f"the build's saved files are sealed and cannot be opened right now ({code})")
+        self.code = code
+        self.transient = transient
+
+
+def unavailable(files: Mapping[str, Any]) -> Optional[str]:
+    """The reason code when `files` stands for sealed files that could not be opened, else None."""
+    reason = files.get(UNAVAILABLE) if isinstance(files, Mapping) else None
+    return str(reason) if reason else None
+
+
 def files_of(run: Optional[Mapping[str, Any]], db: Any = None) -> dict[str, Any]:
-    """The three file keys of ONE run: sealed ones (decrypted) over any legacy plaintext ones.
-    Reads the sealed column by the run's id when the row has one (or may: encryption on and the
-    run was loaded without its meta). `db` is the caller's connection; without one a short
-    transaction of its own is used. Every failure to open is a RunDataKeyError — never an empty
-    result that a resume would read as 'nothing saved'."""
+    """The three file keys of ONE run. A SEALED row is read from its sealed column only (it is
+    the current copy whatever the switch says now); a row never sealed from finalize_ctx. Sealed
+    files that cannot be opened come back as {UNAVAILABLE: code} — never an empty result a resume
+    would read as 'nothing saved'. `db` is the caller's connection; without one a short
+    transaction of its own is used."""
     run = run or {}
     fctx = _j(run.get("finalize_ctx")) or {}
     legacy = _legacy(fctx)
@@ -146,21 +169,25 @@ def files_of(run: Optional[Mapping[str, Any]], db: Any = None) -> dict[str, Any]
         return legacy
     # Never cached on the run dict: a run dict crosses the API boundary, and decrypted files must
     # not ride along to a browser (the data key is cached; opening again is ~0.2 ms).
-    sealed = _fetch(db, run_id) if db is not None else _fetch_own(run_id)
-    return {**legacy, **sealed}
+    try:
+        sealed = _fetch(db, run_id) if db is not None else _fetch_own(run_id)
+    except Exception as exc:  # noqa: BLE001 — RunDataKeyError, a damaged row: said, never raised
+        return {UNAVAILABLE: getattr(exc, "code", type(exc).__name__)}
+    return legacy if sealed is None else sealed
 
 
-def _fetch(db: Any, run_id: str) -> dict[str, Any]:
+def _fetch(db: Any, run_id: str) -> Optional[dict[str, Any]]:
+    """The sealed files of a sealed row, else None (the row's files are plaintext, if any)."""
     from sqlalchemy import text
 
     row = db.execute(text("SELECT project_id, finalize_files_enc FROM code_task_runs WHERE id = :id"),
                      {"id": run_id}).mappings().first()
     if row is None or row["finalize_files_enc"] is None:
-        return {}
+        return None
     return _open(db, run_id, row["project_id"], row["finalize_files_enc"])
 
 
-def _fetch_own(run_id: str) -> dict[str, Any]:
+def _fetch_own(run_id: str) -> Optional[dict[str, Any]]:
     from ..db import begin
 
     with begin() as db:
@@ -169,8 +196,8 @@ def _fetch_own(run_id: str) -> dict[str, Any]:
 
 def hold_out(fctx: Optional[Mapping[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     """(finalize_ctx without the file keys, the file keys) when encryption is on, for a ctx about
-    to be INSERTed or rewritten whole: write the first, then `put` the second. With encryption
-    off, (fctx unchanged, {}): the keys stay in finalize_ctx as before."""
+    to be INSERTed: write the first, then `put` the second. With encryption off, (fctx unchanged,
+    {}): the keys stay in finalize_ctx as before."""
     base = dict(fctx or {})
     if not encryption_on():
         return base, {}
@@ -178,66 +205,141 @@ def hold_out(fctx: Optional[Mapping[str, Any]]) -> tuple[dict[str, Any], dict[st
     return base, held
 
 
-def put(db: Any, run_id: str, updates: Mapping[str, Any], *, project_id: Optional[str] = None) -> None:
-    """Write some file keys of one run (a value of None removes that key). Encryption on: the row
-    is locked, its sealed files and any legacy plaintext keys are merged with `updates`, sealed
-    again, and the plaintext keys leave finalize_ctx — in one UPDATE. Off: merged into
-    finalize_ctx, as before."""
+def put(db: Any, run_id: str, updates: Mapping[str, Any], *,
+        project_id: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Write some file keys of one run (a value of None removes that key), in the caller's
+    transaction, the row locked. ONE copy of the files ever exists after it:
+      * encryption on, or the row already sealed and still openable: the sealed files and any
+        legacy plaintext keys are merged with `updates`, sealed again, the seal is OPENED back
+        before anything is removed, and the plaintext keys leave finalize_ctx;
+      * encryption off and the row sealed: the files are opened, merged and written back to
+        finalize_ctx as plaintext, and the sealed copy is cleared (turning encryption off means
+        new writes are plaintext; a stale sealed copy must never win over them);
+      * encryption off, never sealed: merged into finalize_ctx, as before.
+    Returns None when the files are sealed now, else the file keys now plaintext in finalize_ctx
+    (a caller about to rewrite finalize_ctx whole carries them). Raises BuildFilesUnavailable when
+    a sealed copy exists and cannot be opened, or there is no key to seal with: the caller must
+    not lose what it was about to write, so it decides (retry, record, say so)."""
     from sqlalchemy import text
 
     unknown = set(updates) - set(WORKSPACE_KEYS)
     if unknown:
         raise ValueError(f"not a build file key: {sorted(unknown)}")
-    if not encryption_on():
+    row = db.execute(text("SELECT project_id, finalize_ctx, finalize_files_enc FROM code_task_runs "
+                          "WHERE id = :id FOR UPDATE"), {"id": run_id}).mappings().first()
+    if row is None:
+        raise ValueError(f"no build {run_id}")
+    sealed_now = row["finalize_files_enc"] is not None
+    if not encryption_on() and not sealed_now:
         keep = {k: v for k, v in updates.items() if v is not None}
         drop = [k for k, v in updates.items() if v is None]
         db.execute(text("UPDATE code_task_runs SET finalize_ctx = (COALESCE(finalize_ctx, '{}'::jsonb) "
                         + "".join(f" - '{k}'" for k in drop) + ") || CAST(:p AS JSONB), updated_at = now() "
                         "WHERE id = :id"), {"p": json.dumps(keep), "id": run_id})
-        return
-    row = db.execute(text("SELECT project_id, finalize_ctx, finalize_files_enc FROM code_task_runs "
-                          "WHERE id = :id FOR UPDATE"), {"id": run_id}).mappings().first()
-    if row is None:
-        raise ValueError(f"no build {run_id}")
+        merged = _legacy(row["finalize_ctx"])
+        merged.update(keep)
+        for k in drop:
+            merged.pop(k, None)
+        return merged
     project = project_id or row["project_id"]
     current = _legacy(row["finalize_ctx"])
-    if row["finalize_files_enc"] is not None:
-        current.update(_open(db, run_id, project, row["finalize_files_enc"]))
+    if sealed_now:
+        try:
+            current.update(_open(db, run_id, project, row["finalize_files_enc"]))
+        except Exception as exc:  # noqa: BLE001 — the sealed copy is the current one: never overwrite it blind
+            raise BuildFilesUnavailable(getattr(exc, "code", type(exc).__name__),
+                                        transient=bool(getattr(exc, "transient", False))) from None
     for k, v in updates.items():
         if v is None:
             current.pop(k, None)
         else:
             current[k] = v
-    enc = _seal(db, run_id, project, current) if current else None
+    strip = "COALESCE(finalize_ctx, '{}'::jsonb) - 'saved_workspace' - 'pending_diff' - 'inherited_design'"
+    if not encryption_on():
+        db.execute(text(f"UPDATE code_task_runs SET finalize_ctx = ({strip}) || CAST(:p AS JSONB), "
+                        "finalize_files_enc = NULL, finalize_files_meta = CAST(:m AS JSONB), updated_at = now() "
+                        "WHERE id = :id"), {"p": json.dumps(current), "m": json.dumps({"sealed": False}),
+                                            "id": run_id})
+        return current
+    enc = None
+    if current:
+        try:
+            enc = _seal(db, run_id, project, current)
+            if _open(db, run_id, project, enc) != json.loads(json.dumps(current)):
+                raise BuildFilesUnavailable("seal_did_not_round_trip")
+        except BuildFilesUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 — RunDataKeyError: no key to seal with right now
+            raise BuildFilesUnavailable(getattr(exc, "code", type(exc).__name__),
+                                        transient=bool(getattr(exc, "transient", False))) from None
     meta = meta_of(current) if current else {"sealed": False}
-    db.execute(text("UPDATE code_task_runs SET finalize_files_enc = :e, finalize_files_meta = CAST(:m AS JSONB), "
-                    "finalize_ctx = COALESCE(finalize_ctx, '{}'::jsonb) - 'saved_workspace' - 'pending_diff' "
-                    "- 'inherited_design', updated_at = now() WHERE id = :id"),
+    db.execute(text(f"UPDATE code_task_runs SET finalize_files_enc = :e, finalize_files_meta = CAST(:m AS JSONB), "
+                    f"finalize_files_error = NULL, finalize_ctx = {strip}, updated_at = now() WHERE id = :id"),
                {"e": enc, "m": json.dumps(meta), "id": run_id})
+    return None
+
+
+_LEGACY_ROWS = ("finalize_ctx ?| array['saved_workspace', 'pending_diff', 'inherited_design'] "
+                "AND finalize_files_error IS NULL")
 
 
 def migrate_batch(db: Any, *, limit: int = 200) -> int:
     """Seal up to `limit` legacy rows (file keys still plaintext in finalize_ctx), each with its
-    own run's data key; returns how many. SKIP LOCKED, ordered by id: resumable and safe beside
-    live writers, which already write sealed rows. Does nothing with encryption off."""
+    own run's data key and its OWN savepoint; returns how many were sealed. A row that cannot be
+    sealed is rolled back alone, marked `finalize_files_error` (skipped from then on, shown by the
+    system doctor) and logged as a warning; the batch goes on. A key provider that does not answer
+    stops the batch with nothing marked (it is not the rows' fault). SKIP LOCKED, ordered by id:
+    resumable, and safe beside live writers. Does nothing with encryption off."""
+    import logging
+
     from sqlalchemy import text
 
     if not encryption_on():
         return 0
-    ids = db.execute(text(
-        "SELECT id FROM code_task_runs WHERE finalize_ctx ?| array['saved_workspace', 'pending_diff', "
-        "'inherited_design'] ORDER BY id LIMIT :n FOR UPDATE SKIP LOCKED"), {"n": int(limit)}).scalars().all()
+    ids = db.execute(text(f"SELECT id FROM code_task_runs WHERE {_LEGACY_ROWS} ORDER BY id "
+                          "LIMIT :n FOR UPDATE SKIP LOCKED"), {"n": int(limit)}).scalars().all()
+    done = 0
     for run_id in ids:
-        put(db, run_id, {})
-    return len(ids)
+        try:
+            with db.begin_nested():
+                put(db, run_id, {})
+            done += 1
+        except BuildFilesUnavailable as exc:
+            if exc.transient:
+                logging.getLogger(__name__).warning("[run-data] build files migration paused: %s", exc.code)
+                break
+            _mark(db, run_id, exc.code)
+        except Exception as exc:  # noqa: BLE001 — one bad row never stalls the migration forever
+            _mark(db, run_id, type(exc).__name__)
+    return done
+
+
+def _mark(db: Any, run_id: str, code: str) -> None:
+    import logging
+
+    from sqlalchemy import text
+
+    db.execute(text("UPDATE code_task_runs SET finalize_files_error = :e WHERE id = :id"),
+               {"e": str(code)[:120], "id": run_id})
+    logging.getLogger(__name__).warning("[run-data] build %s: its files could not be sealed (%s); "
+                                        "skipped until `boss identity run-data-keys` retries it", run_id, code)
+
+
+def migration_errors(db: Any, *, limit: int = 20) -> list[dict[str, Any]]:
+    """Rows the migration could not seal (id, project, reason): what the system doctor shows."""
+    from sqlalchemy import text
+
+    return [dict(r) for r in db.execute(text(
+        "SELECT id, project_id, finalize_files_error AS reason FROM code_task_runs "
+        "WHERE finalize_files_error IS NOT NULL ORDER BY id LIMIT :n"), {"n": int(limit)}).mappings().all()]
 
 
 def pending_migration(db: Any) -> int:
     from sqlalchemy import text
 
-    return int(db.execute(text("SELECT count(*) FROM code_task_runs WHERE finalize_ctx ?| "
-                               "array['saved_workspace', 'pending_diff', 'inherited_design']")).scalar_one())
+    return int(db.execute(text(f"SELECT count(*) FROM code_task_runs WHERE {_LEGACY_ROWS}")).scalar_one())
 
 
-__all__ = ["COLUMN", "ENCRYPTION_ENV", "MAX_PATHS", "encryption_on", "files_of", "hold_out", "meta_of",
-           "migrate_batch", "pending_migration", "put"]
+__all__ = ["COLUMN", "ENCRYPTION_ENV", "MAX_PATHS", "UNAVAILABLE", "BuildFilesUnavailable", "encryption_on",
+           "files_of", "hold_out", "meta_of", "migrate_batch", "migration_errors", "pending_migration", "put",
+           "unavailable"]
