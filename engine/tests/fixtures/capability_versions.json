@@ -1,4 +1,8 @@
 {
+  "acceptance": {
+    "fingerprint": "4a743a8708c76e4e",
+    "version": 1
+  },
   "aml_analysis": {
     "fingerprint": "a71785f6c48fa163",
     "version": 1
@@ -12,7 +16,7 @@
     "version": 1
   },
   "build": {
-    "fingerprint": "7f5cc907d59b1c41",
+    "fingerprint": "df9ebfa201fd8bb2",
     "version": 1
   },
   "clause_intake": {
@@ -32,11 +36,11 @@
     "version": 1
   },
   "config_deploy": {
-    "fingerprint": "c6d9764bd70775b1",
+    "fingerprint": "87a1d61ce1cfc98c",
     "version": 1
   },
   "contract_test": {
-    "fingerprint": "a821ce0182c4a370",
+    "fingerprint": "8d7d1df0644b46a1",
     "version": 1
   },
   "cost_check": {
@@ -104,7 +108,7 @@
     "version": 1
   },
   "fix_pr": {
-    "fingerprint": "18d6b9b808b29fec",
+    "fingerprint": "f7d4e613f889f5e5",
     "version": 1
   },
   "github_comment": {
@@ -156,7 +160,7 @@
     "version": 1
   },
   "promote_config": {
-    "fingerprint": "0a79efe7974b62df",
+    "fingerprint": "d1a02aaf2132da9e",
     "version": 1
   },
   "redeploy": {
@@ -212,7 +216,7 @@
     "version": 1
   },
   "security_fix": {
-    "fingerprint": "ec8de0dbdc7bedf4",
+    "fingerprint": "29ea6e12310cb11e",
     "version": 1
   },
   "security_panel": {
@@ -236,7 +240,7 @@
     "version": 1
   },
   "smoke_test": {
-    "fingerprint": "7f0d6956df511b94",
+    "fingerprint": "d21bf9485c847bc4",
     "version": 1
   },
   "social_publish": {
