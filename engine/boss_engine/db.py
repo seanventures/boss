@@ -648,7 +648,7 @@ def ensure_service_schema(connection, schema_sql: str) -> bool:
     return True
 
 
-def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> None:
+def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> Optional[bool]:
     """Converge the database to schema.sql. Every deploy runs this; nothing else migrates.
 
     STATEMENT BY STATEMENT, EACH IN ITS OWN SAVEPOINT — not one `cursor.execute(script)`.
@@ -661,6 +661,8 @@ def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> None:
     That combination is why "did the schema migrate?" was unanswerable without asking an agent
     to query the database. A failing statement is now isolated and NAMED, the ones after it
     still run, and the outcome of every apply is recorded in `schema_apply_runs`.
+
+    Returns False, having done nothing, when the engine is the application role (BOSSAPP-1535).
     """
     resolved = settings or get_settings()
     # THE APP ROLE DOES NOT MIGRATE (BOSSAPP-1535). A compose install's API, worker and seed step
@@ -669,10 +671,11 @@ def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> None:
     # every statement here would fail and be recorded as a broken apply.
     from .db_roles import engine_ddl_capability
 
-    if engine.dialect.name == "postgresql" and engine_ddl_capability(engine) is False:
+    if getattr(getattr(engine, "dialect", None), "name", "") == "postgresql" \
+            and engine_ddl_capability(engine) is False:
         print("[ensure_schema] connected as the application role: the database owner's migration "
               "applies the schema (python -m boss_engine.db_roles migrate)")
-        return
+        return False
     sql = resolved.schema_path.read_text(encoding="utf-8")
     raw_connection = engine.raw_connection()
     try:

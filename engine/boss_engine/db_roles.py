@@ -11,9 +11,9 @@ could not say no. Now there are two roles:
   credentials from the environment the API is started with (scripts/sandbox/entrypoint.sh).
 * the APP ROLE (`boss_app`): LOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOREPLICATION,
   NOBYPASSRLS; SELECT/INSERT/UPDATE/DELETE on the tables, USAGE/SELECT/UPDATE on the sequences,
-  EXECUTE on the functions, CONNECT/TEMPORARY on the database, and nothing else: no CREATE on any
-  schema, no TRUNCATE, TRIGGER or REFERENCES. Default privileges give it the same on every table
-  the owner creates later. It cannot ALTER, DISABLE TRIGGER, DROP or TRUNCATE a table it does not
+  EXECUTE on the functions, CONNECT/TEMPORARY on the database, read-only pg_monitor, and nothing
+  else: no CREATE on any schema, no TRUNCATE, TRIGGER or REFERENCES. Default privileges give it
+  the same on every table the owner creates later. It cannot ALTER, DISABLE TRIGGER, DROP or TRUNCATE a table it does not
   own, and it owns none of BOSS's tables.
 
 What used to need the owner at runtime goes through narrow SECURITY DEFINER functions the owner
@@ -356,6 +356,10 @@ def provision(owner_engine: Any, *, app_password: str, app_role: str = APP_ROLE,
                         "FUNCTIONS TO {}").format(owner_ident, ns, ident),
             ):
                 cursor.execute(statement)
+            # Read-only monitoring (pg_monitor: every session in pg_stat_activity, the server's
+            # settings, pg_ls_tmpdir): the system doctor and the storage watch read them. It holds
+            # no write and no DDL.
+            cursor.execute(sql.SQL("GRANT pg_monitor TO {}").format(ident))
             # The security event log is narrower still: SELECT and INSERT, and its three
             # functions (schema.sql's identity_audit_grant_app, written for exactly this role).
             cursor.execute("SELECT to_regprocedure('identity_audit_grant_app(text)') IS NOT NULL")
