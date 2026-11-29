@@ -414,6 +414,33 @@ def test_the_stream_refuses_an_unscoped_transcript_and_reads_output_like_its_get
     assert SECRET not in json.dumps(row, default=str) and row["data"]["step_id"] == "deploy"
 
 
+def test_a_secret_posted_with_the_run_token_never_reaches_get_or_the_stream(engine, world):
+    """The run-token POST (BOSSAPP-1541) stores what GET .../output and every live subscriber
+    read: it is redacted where every writer goes through (append_step_output_chunk), before it
+    is stored (review of #419)."""
+    from boss_engine.services import step_output_auth as auth
+
+    _running_step(engine, world, "echo")
+    token = auth.mint_step_output_token(auth.default_step_output_secret(), run_id=world.wf_a,
+                                        step_id="echo", attempt=1, principal="step-runner")
+    client = TestClient(main.app, raise_server_exceptions=False)
+    url = f"/v1/workflow-runs/{world.wf_a}/steps/echo/output"
+    with world.acting_as(world.ctx(world.owner)):
+        wrote = client.post(url, headers={auth.STEP_RUN_TOKEN_HEADER: token},
+                            json={"project_id": world.project_a, "attempt": 1,
+                                  "content": f"$ echo $GITHUB_TOKEN\n{SECRET}\n"})
+        read = client.get(url, params={"project_id": world.project_a})
+    assert wrote.status_code == 201, wrote.text
+    assert read.status_code == 200 and SECRET not in read.text and SECRET[:12] not in read.text
+    with engine.connect() as c:
+        stored = c.execute(text("SELECT content FROM workflow_step_output_chunks "
+                                "WHERE workflow_run_id = :r AND step_id = 'echo'"),
+                           {"r": world.wf_a}).scalar()
+    assert SECRET not in stored and "echo $GITHUB_TOKEN" in stored
+    pushed = es.fetch_output(engine, _chunk_id(engine, world.wf_a, "echo"))
+    assert SECRET not in json.dumps(pushed, default=str)
+
+
 def _chunk_id(engine, run, step):
     with engine.connect() as c:
         return c.execute(text("SELECT id FROM workflow_step_output_chunks WHERE workflow_run_id = :r "

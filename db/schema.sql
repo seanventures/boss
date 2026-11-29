@@ -18406,6 +18406,11 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+-- #399's own step_output_chunks table (its insert trigger goes with it) is superseded by
+-- workflow_step_output_chunks below; an install built from main between #413 and this change has
+-- it, and nothing writes to it any more.
+DROP TABLE IF EXISTS step_output_chunks CASCADE;
+
 -- A STEP'S OUTPUT CHUNKS, LIVE (workflow_step_output_chunks, BOSSAPP-1541, written through
 -- services/step_output_auth with the step's run token or in-process writer): each insert is
 -- announced so an authorized viewer reads it as it is written (source `output`) and resumes with
