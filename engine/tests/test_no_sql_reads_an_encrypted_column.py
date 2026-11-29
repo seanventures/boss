@@ -52,7 +52,7 @@ SEALED_OWNERS = {
 #: Not yet sealed: in-SQL reads today, per file. Only ever lower these.
 RATCHET: dict[str, dict[str, int]] = {
     'workflow_step_runs.output/input': {
-        'db/schema.sql': 2,
+        'db/schema.sql': 3,   # +1 main's migration block, visible since #412 closed its DO $$
         'engine/boss_engine/services/agent_acts.py': 5,
         'engine/boss_engine/services/approved_prd_design.py': 2,
         'engine/boss_engine/services/cleared_causes.py': 2,
@@ -75,7 +75,7 @@ RATCHET: dict[str, dict[str, int]] = {
         'engine/boss_engine/tools/builtin.py': 2,   # seen since the scanner reads every SQL string (review of #404)
     },
     'workflow_runs.input/output/context': {
-        'db/schema.sql': 2,
+        'db/schema.sql': 3,   # +1 main's migration block, visible since #412 closed its DO $$
         'engine/boss_engine/services/build_failure.py': 1,
         'engine/boss_engine/services/decisions.py': 1,
         'engine/boss_engine/services/deploy_repair.py': 3,
