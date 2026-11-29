@@ -1487,6 +1487,9 @@ class ClaudeCodeAgent:
                     env=self._child_env(),
                 )
                 register_seat(child.pid, seat)
+                from . import start_profile
+
+                start_profile.engine_started()
                 if stdin_prompt is not None and child.stdin is not None:
                     # Written and closed before draining: the CLI reads its prompt to EOF, and
                     # leaving the pipe open would deadlock both sides waiting on each other.

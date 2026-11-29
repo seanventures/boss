@@ -53,6 +53,7 @@ from ..templates import run_env as _run_env
 from . import agent_acts, baseline_verify, ci_gate, design_prompts, plane_sync, review_comments, verification_target
 from . import red_first, repair_review_scope, review_input, review_panel, review_tools
 from . import approved_prd_design
+from . import start_profile as _start_profile
 from .checks_failing import wait_for_person as _checks_failing_wait
 from . import quality_bar as _quality_bar
 from . import plan_coverage as _plan_coverage
@@ -97,7 +98,6 @@ from .factory_quality_loop import (
 )
 from .pipeline_profiles import (
     apply_budget_pressure,
-    infer_risk_tier,
     materialize_route,
     plan_gate_explanation,
     route_for_step,
@@ -5731,6 +5731,22 @@ def _run_flaky_reruns(
     return again, again_output, again_command, again_cwd
 
 
+def _leased_at(connection, run_id: str, project_id: Optional[str]):
+    """When this attempt's job was last leased (its `job.leased` event), or None."""
+    if not project_id:
+        return None
+    try:
+        with connection.begin_nested():
+            return connection.execute(sql(
+                "SELECT max(e.created_at) FROM jobs j JOIN events e ON e.project_id = j.project_id "
+                "AND e.entity_id = j.id AND e.event_type = 'job.leased' WHERE j.project_id = :p "
+                "AND j.kind = 'code.task' AND j.payload->>'run_id' = :r "
+                "AND j.status IN ('leased', 'running')"),
+                {"p": project_id, "r": str(run_id)}).scalar()
+    except Exception:  # noqa: BLE001 — measured from the attempt's entry instead
+        return None
+
+
 def run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                            *, fencing_token: Optional[str] = None) -> dict:
     """One governed attempt, with the MCP servers of the agent it runs as (skills-mcp E6).
@@ -5743,6 +5759,8 @@ def run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     mcp = None
     with _transaction(engine) as c:
         run = load_code_task_run(c, run_id)
+        # THE START PATH IS MEASURED FROM THE JOB'S LEASE (start_profile, BOSSAPP-1513).
+        _start_profile.begin(run_id, leased_at=_leased_at(c, run_id, (run or {}).get("project_id")))
         role = str(((run or {}).get("spec") or {}).get("role_key") or "").strip()
         if run is not None and role:
             mcp = prepare(c, settings, run["project_id"], role)
@@ -5773,6 +5791,7 @@ def run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                              fencing_token=fencing_token, mcp=mcp)
         return _hold_for_github(engine, run_id, result)
     finally:
+        _start_profile.finish(engine, run_id, (run or {}).get("project_id"))
         if mcp is not None:
             mcp.cleanup()
         # Its runtime services' teardown runs while they are still up (BOSSAPP-856); a build that
@@ -5987,28 +6006,15 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     # decisions backend every other typed decision rides) existed and nothing called it. Its
     # own fallback keeps the keyword answer when the model cannot answer, an explicit spec tier
     # still wins inside it, and any failure here degrades to the old call outright.
-    try:
-        from .pipeline_profiles import model_risk_tier
-        from .typed_decisions import make_decider
+    # DECIDED BESIDE THE WORKSPACE (risk_decision, BOSSAPP-1513): the model call runs while the
+    # checkout is cloned and its services start, once per lineage, and not at all when its
+    # answer cannot change the tier. `risk_tier` is set from it once the sandbox is ready;
+    # nothing before that reads it (the allowance check asks `_risk` itself).
+    from . import risk_decision as _risk_decision
 
-        _rt = model_risk_tier({**spec, "title": title}, profile, make_decider(settings))
-        risk_tier = int(_rt["tier"])
-        with _transaction(engine) as c:
-            emit_event(c, project_id, "code_task.risk_tier_decided", "boss", "code_task_run",
-                       run_id, {"tier": risk_tier, "sensitive": bool(_rt.get("sensitive")),
-                                "by": "model" if _rt.get("ok") else "keyword_fallback"})
-    except Exception:  # noqa: BLE001 — the keyword tier is the floor this never falls below
-        _log_caught(logger)
-        risk_tier = infer_risk_tier({**spec, "title": title}, profile)
-    # WEB-APP TIER: a scaffolded marketing/web build carries innocent words ("design tokens",
-    # "deployability", "no auth/secret handling") that the substring-based sensitive-marker check
-    # false-positives on, forcing tier 2 (strict review + mutation gates) and blocking the PR. For
-    # web_app builds, honor the caller's intended tier instead (review=False -> 0, review=True ->
-    # 2); if none was passed (decomposed slices), cap rigor at tier 1. `npm run build` is the gate.
-    if fctx.get("web_app_build"):
-        _intended = spec.get("risk_tier")
-        risk_tier = (_intended if isinstance(_intended, int) and 0 <= _intended <= 3
-                     else min(risk_tier, 1))
+    _risk = _risk_decision.start(engine, settings, project_id=project_id, run_id=run_id,
+                                 spec={**spec, "title": title}, profile=profile, fctx=fctx)
+    risk_tier: Optional[int] = None
     # Resume support (Wire-Phase 2b): if this run already passed plan approval, its design was
     # persisted — reuse it and skip the design phase + the gate.
     prior_state = run.get("state") or {}
@@ -6305,7 +6311,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         its money spent and the tightest period cap's headroom."""
         money = _money_billed(agent)
         out = {"list_spent_micros": 0, "money": money, "build_money_spent_micros": 0,
-               "period_headroom_micros": None, "risk_tier": risk_tier,
+               "period_headroom_micros": None,
+               "risk_tier": risk_tier if risk_tier is not None else _risk.peek(),
                "repo_files": _repo_file_count()}
         try:
             with _transaction(engine) as c:
@@ -6397,7 +6404,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         transaction=lambda: _transaction(engine), settings=settings, project_id=project_id,
         run_id=run_id, spec=spec, title=title, profile=profile, build_engine=build_engine,
         review_engine=review_engine, budget_state=_budget_state, fctx=fctx,
-        risk_tier=risk_tier)
+        risk_tier=_risk.peek())
 
     def _take(step: str, decision) -> tuple:
         if decision.refused:
@@ -6915,6 +6922,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # write_tests and implement, so a build stopped during its checks ran on through review
         # and opened its PR. Reads only (MVCC): it never waits on the row `c` may hold.
         _abort_if_cancelled(f"phase->{name}", spends=name not in _DELIVERY_PHASES)
+        _start_profile.mark(f"phase:{name}", run_id)
         from .run_fencing import guarded_update
         guarded_update(
             c, run_id, _fence,
@@ -7077,11 +7085,18 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             inputs = _ceiling_inputs(next(iter(agents.values()), None))
             with _transaction(engine) as c:
                 override = _build_budget.override_money(c, project_id, run_id)
-            used = _build_budget.allowance_reached(
-                settings, list_spent_micros=inputs["list_spent_micros"], money=inputs["money"],
-                build_money_spent_micros=inputs["build_money_spent_micros"],
-                override_micros=override, risk_tier=inputs["risk_tier"],
-                repo_files=inputs["repo_files"])
+            def _used(tier):
+                return _build_budget.allowance_reached(
+                    settings, list_spent_micros=inputs["list_spent_micros"], money=inputs["money"],
+                    build_money_spent_micros=inputs["build_money_spent_micros"],
+                    override_micros=override, risk_tier=tier, repo_files=inputs["repo_files"])
+
+            if inputs["risk_tier"] is None:
+                # THE TIER IS STILL BEING DECIDED (risk_decision): the allowance stops nothing
+                # under ANY tier the decision can return, or the build waits for it.
+                used = (_used(_risk.tier()) if any(_used(t) for t in (0, 1, 2, 3)) else None)
+            else:
+                used = _used(inputs["risk_tier"])
         except Exception:  # noqa: BLE001 — never let the check itself break a run
             _log_caught(logger)
             return
@@ -7429,6 +7444,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # brief names a stack this install cannot build, the repository is cloned (no model, no
         # agent) and judged by the languages it actually uses; an empty one keeps the refusal.
         _brief_refused = not _stack_ctx["verdict"].ok
+        _start_profile.mark("sandbox_acquire", run_id)
         sandbox = provider.acquire(task_id=run_id, tenant_id=project_id)
         with _transaction(engine) as c:
             _phase(c, "provisioning")
@@ -7486,6 +7502,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                            {"brief_said": _stack_ctx["verdict"].message[:300],
                             "repository_ok": True})
         root = sandbox.path
+        _start_profile.mark("workspace_ready", run_id)
         submitted_paths = []
         document_route = None
         reviewed_document_head = None
@@ -7738,6 +7755,12 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             use_microvm=use_microvm)
         if _runtime is not None:
             instructions = f"{instructions}\n\n{_runtime.brief()}"
+        # Commands can run in the checkout now: its services are up (start_profile).
+        _start_profile.mark("sandbox_ready", run_id)
+        # THE RISK TIER, decided while the workspace was prepared (risk_decision).
+        risk_tier = _risk.tier()
+        stage_router.risk_tier = risk_tier
+        _start_profile.mark("risk_tier_ready", run_id)
         # INPUT FIDELITY (input_fidelity): a build that remediates an input file is held to a
         # minimal, evidenced edit of THAT file. The contract and its base snapshot (the input,
         # the output as it stood, the answer files) are taken here, before any agent runs; every
@@ -8728,17 +8751,23 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 d2 = {"summary": parts["spec"], "cost_usd_micros": 0}
                 d3 = {"summary": parts["plan"], "cost_usd_micros": 0}
                 d4 = {"summary": parts["plan_review"], "cost_usd_micros": 0}
+                # A PART THE JOINT SESSION LEFT OUT is asked of that same session where the engine
+                # can continue it (it has read the repository already; BOSSAPP-1513), else of a
+                # fresh session, as before.
+                _joint_sid = joint.get("session_id")
                 if not parts["standards"]:
                     set_llm_context(stage="standards")
                     a, m = _route("standards")
-                    d1 = a.run_role(_standards_prompt(), root, read_only=True, model=m)
+                    d1 = a.run_role(_standards_prompt(), root, read_only=True, model=m,
+                                    resume_session_id=_joint_sid, resume_fallback="fresh")
                     d1["cost_usd_micros"] = int(d1.get("cost_usd_micros") or 0) + int(
                         joint.get("cost_usd_micros") or 0)
                 if not parts["spec"]:
                     set_llm_context(stage="spec")
                     a, m = _route("spec")
                     d2 = a.run_role(_spec_prompt(title, _design_brief, criteria), root,
-                                    read_only=True, model=m)
+                                    read_only=True, model=m, resume_session_id=_joint_sid,
+                                    resume_fallback="fresh")
                 if not parts["plan"]:
                     # The plan's own session self-checks too; its sections replace the joint
                     # answer's (which had no plan to review).
@@ -8746,7 +8775,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     a, m = _route("plan")
                     d3 = a.run_role(_plan_prompt(title, d2.get("summary", ""),
                                                 instructions=instructions, criteria=criteria), root,
-                                    read_only=True, model=m)
+                                    read_only=True, model=m, resume_session_id=_joint_sid,
+                                    resume_fallback="fresh")
                     plan_parts = _split_design(d3.get("summary", ""))
                     if plan_parts["plan"]:
                         d3 = {**d3, "summary": plan_parts["plan"]}
@@ -10252,10 +10282,16 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 else:
                     set_llm_context(stage="quality")
                     qa, qm = _route("implement")
-                    qa.run_role(q_prompt, root, model=qm)
+                    # THE IMPLEMENTER'S OWN SESSION GOES ON (BOSSAPP-1513): it already holds the
+                    # tree it wrote, so it improves it without re-reading it. An engine with no
+                    # sessions starts the pass fresh, on the same complete prompt, as before.
+                    _qr = qa.run_role(q_prompt, root, model=qm, resume_session_id=impl_session_id,
+                                      resume_fallback="fresh")
                     q_test = _run_verify()
                     q_ok = bool(q_test.ok)
                     if q_ok:
+                        # Only a kept pass carries on: a reverted one's edits are not the tree.
+                        impl_session_id = (_qr or {}).get("session_id") or impl_session_id
                         tests_passed = True
                         test_exit_code = q_test.exit_code
                         official_tests_passed = True

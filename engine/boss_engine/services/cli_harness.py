@@ -2184,6 +2184,10 @@ class GenericCliCodeAgent:
 
         turn = dict(session_key=runner_dispatch.turn_key(self.spec.name, model or "", read_only, prompt),
                     collect_files=[final_path] if final_path else [])
+        from . import start_profile
+
+        # Run to completion: the spawn is the nearest observable start (start_profile).
+        start_profile.engine_started()
         try:
             proc = runner_dispatch.run(
                 low_priority(argv),

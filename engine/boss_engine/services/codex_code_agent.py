@@ -339,6 +339,9 @@ class CodexCodeAgent(GenericCliCodeAgent):
                 low_priority(argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, cwd=str(cwd), env=env)
             register_seat(child.pid, "review" if read_only else "agent")
+            from . import start_profile
+
+            start_profile.engine_started()
             try:
                 if child.stdin is not None:
                     try:
