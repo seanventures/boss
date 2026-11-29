@@ -58,16 +58,17 @@ def test_job_slots_are_their_own_setting_not_one_because_one_build_fits(monkeypa
     monkeypatch.setattr(admission, "current_level", lambda *_a, **_k: admission.L0)
     snap = admission.snapshot(_Conn(), cap=SMALL_HOST)
     assert snap["builds_at_once"]["value"] == 1
-    # Unsaved, job slots are measured (derived_worker_slots): builds give their heavy slot
-    # back while they think (heavy_slot), so one heavy build still leaves room for three more
-    # thinking builds on this 8 GB box — the heavy work stays at one.
-    assert snap["worker_slots"] == 4 and snap["worker_slots_auto"]
+    # Unsaved, job slots are measured (derived_worker_slots): the heavy build plus the agents
+    # that only think (BOSSAPP-1512) — two per core on this 4-core box, memory allowing — so
+    # one heavy build still leaves room for eight thinking agents; the heavy work stays at one.
+    assert snap["worker_slots"] == 9 and snap["worker_slots_auto"]
     assert "thinking" in snap["worker_slots_why"]
+    assert snap["agents_at_once"]["value"] == 8
     state["agent_capacity"] = {"worker_slots": 3}
     snap = admission.snapshot(_Conn(), cap=SMALL_HOST)
     assert snap["worker_slots"] == 3 and snap["builds_at_once"]["value"] == 1
-    state["agent_capacity"] = {"worker_slots": 12}       # clamped, never unbounded
-    assert admission.snapshot(_Conn(), cap=SMALL_HOST)["worker_slots"] == 4
+    state["agent_capacity"] = {"worker_slots": 40}       # clamped, never unbounded
+    assert admission.snapshot(_Conn(), cap=SMALL_HOST)["worker_slots"] == admission.MAX_JOB_SLOTS
 
 
 def test_heavy_builds_back_off_under_memory_pressure_and_say_why():

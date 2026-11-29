@@ -1358,6 +1358,23 @@ BOSS_DOCKER_CONTEXT="${BOSS_DOCKER_CONTEXT:-${DOCKER_CONTEXT:-}}"
 # install that set it to narrow the fence keeps that fence: enterprise_network.py finalize (below,
 # and in remote.sh update) writes BOSS_EGRESS_CONNECT_DEFAULTS=off from the previous .env.
 
+# THE WORKER'S MEMORY FOLLOWS "AGENTS AT ONCE" (BOSSAPP-1512). A workflow's parallel agent steps
+# run in the worker container, and a CLI brain is ~300 MB there, so a fixed 512m held about one.
+# 35% of the Docker engine's memory (16 GB → room for 16 CLI-sized agents), between 512 MiB
+# and 8 GiB; light admission counts agents
+# against this cap (what the worker reports on each poll). An operator's value, exported or
+# already in .env, is kept.
+if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ] && [ -f "$ENV_FILE" ]; then
+  BOSS_WORKER_MEM_LIMIT="$(grep -m 1 '^BOSS_WORKER_MEM_LIMIT=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true)"
+fi
+if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ]; then
+  _docker_mem_mb="$(( $(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0) / 1048576 ))"
+  _worker_mb=$(( _docker_mem_mb * 35 / 100 ))
+  [ "$_worker_mb" -lt 512 ] && _worker_mb=512
+  [ "$_worker_mb" -gt 8192 ] && _worker_mb=8192
+  BOSS_WORKER_MEM_LIMIT="${_worker_mb}m"
+fi
+
 _new_env="$INSTALL_DIR/.env.writing.$$"
 if [ "$INSTALL_TIER_EXPLICIT" != "1" ] && [ -z "$INSTALL_TIER" ]; then
   INSTALL_TIER="$(default_install_tier "$CONSOLE_ORIGIN" "$(uname -s 2>/dev/null || echo unknown)")"
@@ -1435,6 +1452,8 @@ BOSS_BIND_ADDRESS=${BIND_ADDRESS}
 BOSS_CONSOLE_PUBLIC_ORIGIN=${CONSOLE_ORIGIN}
 # dev | prod (BOSSAPP-1441): development acts and logs; production asks before deploys and merges.
 BOSS_INSTALL_TIER=${INSTALL_TIER}
+# The worker container's memory cap; its thinking agents are admitted against it (BOSSAPP-1512).
+BOSS_WORKER_MEM_LIMIT=${BOSS_WORKER_MEM_LIMIT}
 NEXT_PUBLIC_BOSS_API_URL=${PUBLIC_API_URL}
 NEXT_PUBLIC_BOSS_PROJECT_ID=boss-dogfood
 

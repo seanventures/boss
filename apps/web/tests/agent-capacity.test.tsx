@@ -74,3 +74,30 @@ it("says why the machine runs that many builds, and what the doctor added", asyn
     host.remove();
   }
 });
+
+it("offers Auto job slots up to sixteen and saves Auto as auto (BOSSAPP-1512)", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const state = { worker_slots: 16, worker_slots_auto: true,
+    worker_slots_why: "4 heavy at 1.2 GB each, plus 16 agents thinking at once",
+    builds_at_once: { value: 4, auto: true, pinned: null, warning: null },
+    next_build: { admitted: true, shortfall: null } };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ admission: state }) }));
+  write.mockClear();
+  write.mockResolvedValue(state);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<AgentCapacityRow />));
+    const slots = host.querySelectorAll("select")[0] as HTMLSelectElement;
+    expect(slots.value).toBe("auto");
+    expect(slots.options[0].textContent).toBe("Auto (16)");
+    expect(Array.from(slots.options).map(option => option.value).at(-1)).toBe("16");
+    await act(async () => host.querySelector("button")!.click());
+    expect(write).toHaveBeenCalledWith("local-project", "agent_capacity", { value: "auto", worker_slots: "auto" },
+      { label: "Save agent capacity" });
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

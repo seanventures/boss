@@ -42,9 +42,12 @@ def test_job_slots_are_measured_until_the_operator_saves_them(monkeypatch):
             return type("R", (), {"scalar": lambda self: 0})()
 
     cap = admission.Capacity(8192, 4096, cores=4)
-    # Unsaved: measured (2 heavy at 1 GB leave ~4.8 GB for thinking builds), at most 4.
-    assert admission.snapshot(Conn(), cap=cap)["worker_slots"] == 4
+    # Unsaved: measured — 2 heavy at 1 GB, plus the agents that fit the ~4.8 GB left (at this
+    # stub's 1 GB an agent: 4; BOSSAPP-1512), at most admission.MAX_JOB_SLOTS.
+    assert admission.snapshot(Conn(), cap=cap)["worker_slots"] == 6
     small = admission.Capacity(3072, 2048, cores=2)
-    assert admission.snapshot(Conn(), cap=small)["worker_slots"] == 2   # never below the heavy
+    # No room past the heavy builds: still one thinking agent beside them (light admission
+    # holds it at lease when memory is short), never below the heavy.
+    assert admission.snapshot(Conn(), cap=small)["worker_slots"] == 3
     state["agent_capacity"] = {"worker_slots": 4}
     assert admission.snapshot(Conn(), cap=cap)["worker_slots"] == 4

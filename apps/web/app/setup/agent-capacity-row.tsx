@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * AGENT CAPACITY (Setup › Advanced): total job slots (1-4, what the worker leases at once)
+ * AGENT CAPACITY (Setup › Advanced): total job slots (Auto or 1-16, what the worker leases at once:
+ * heavy builds plus agents that only think, BOSSAPP-1512)
  * apart from the heavy-build ceiling (admission's "builds at once", never above what the host
  * measures). Install-wide: projects share the workers and the host. Short labels, the why in
  * tooltips (the board's copy budget).
@@ -15,11 +16,14 @@ import { toast, useBoard } from "./parts";
 import { Tip } from "./pill";
 
 const TIP = "Install-wide. Heavy builds wait while CPU, memory or disk is short.";
-const SLOTS_TIP = "Jobs at once. Lowering it lets running jobs finish; none is stopped.";
+const SLOTS_TIP = "Jobs at once: heavy builds plus thinking agents. Auto measures this machine. Lowering it lets running jobs finish; none is stopped.";
+/** The most job slots a worker leases (admission.MAX_JOB_SLOTS). */
+const MAX_JOB_SLOTS = 16;
 const BUILDS_TIP = "Heavy builds at once. Never above what this machine measures it can run.";
 
 type Capacity = {
   worker_slots: number;
+  worker_slots_auto?: boolean;
   worker_slots_why?: string;
   builds_at_once: { value: number; auto: boolean; pinned: number | null; warning: string | null; why?: string; boost?: number };
   next_build: { admitted: boolean; shortfall: string | null };
@@ -41,7 +45,7 @@ export function capacityReadError(status: number): string {
 export function AgentCapacityRow() {
   const { projectId } = useBoard();
   const [state, setState] = useState<Capacity | null>(null);
-  const [workers, setWorkers] = useState(3);
+  const [workers, setWorkers] = useState("3");
   const [builds, setBuilds] = useState("1");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -54,7 +58,7 @@ export function AgentCapacityRow() {
         const body = await response.json();
         if (active && body.admission) {
           setState(body.admission);
-          setWorkers(body.admission.worker_slots ?? 3);
+          setWorkers(body.admission.worker_slots_auto ? "auto" : String(body.admission.worker_slots ?? 3));
           setBuilds(body.admission.builds_at_once.auto ? "auto" : String(body.admission.builds_at_once.pinned));
         }
       } catch (cause) {
@@ -68,7 +72,7 @@ export function AgentCapacityRow() {
     setBusy(true);
     try {
       const result = await setupWrite<Capacity>(projectId, "agent_capacity", {
-        value: builds === "auto" ? "auto" : Number(builds), worker_slots: workers,
+        value: builds === "auto" ? "auto" : Number(builds), worker_slots: workers === "auto" ? "auto" : Number(workers),
       }, { label: "Save agent capacity" });
       setState(previous => previous ? { ...previous, ...result } : previous);
       toast("Agent capacity saved; active jobs finish without interruption");
@@ -83,8 +87,9 @@ export function AgentCapacityRow() {
     <div className="su-row-body su-stack">
       {error ? <Tip tip={error} className="su-faint" testid="su-capacity-error"><span role="alert">Couldn&apos;t read capacity</span></Tip> : null}
       <div className="su-line">
-        <Tip tip={SLOTS_TIP}><label>Job slots <select value={workers} onChange={event => setWorkers(Number(event.target.value))} disabled={busy || !state}>
-          {[1, 2, 3, 4].map(value => <option key={value} value={value}>{value}</option>)}
+        <Tip tip={SLOTS_TIP}><label>Job slots <select value={workers} onChange={event => setWorkers(event.target.value)} disabled={busy || !state}>
+          <option value="auto">{state?.worker_slots_auto ? `Auto (${state.worker_slots})` : "Auto"}</option>
+          {Array.from({ length: MAX_JOB_SLOTS }, (_, i) => i + 1).map(value => <option key={value} value={value}>{value}</option>)}
         </select></label></Tip>
         <Tip tip={BUILDS_TIP}><label>Heavy builds <select value={builds} onChange={event => setBuilds(event.target.value)} disabled={busy || !state}>
           <option value="auto">Auto</option>

@@ -752,9 +752,12 @@ def _prune_activity_log(client: ControlPlaneClient) -> None:
         LOGGER.debug("activity_retention_failed", exc_info=True)
 
 
-#: Never more lease threads than this, whatever admission measures: the control plane runs
-#: every build in its own process and is the thing being protected.
-MAX_WORKER_SLOTS = 4
+#: Never more lease threads than this, whatever admission measures (admission.MAX_JOB_SLOTS).
+#: It was 4, so a workflow's sixteen parallel agent steps ran four at a time on any machine
+#: (BOSSAPP-1512). Heavy builds stay bounded by "Builds at once" and the heavy slot at lease;
+#: agents that only think by "Agents at once" (memory, pressure, cores); the job slots only
+#: carry them. The extra lease threads start when the slots first need them, not up front.
+MAX_WORKER_SLOTS = 16
 #: How often an extra lease slot re-reads the saved job slots (Setup › Agent capacity).
 SLOTS_RECHECK_SECONDS = 60.0
 
@@ -806,6 +809,22 @@ def _extra_lease_loop(settings, index: int) -> None:
         client.close()
 
 
+def ensure_lease_threads(started: list, settings, wanted: int, *,
+                         target=None) -> list:
+    """Start the extra lease threads `wanted` slots need (slot 0 is the main loop), never more
+    than MAX_WORKER_SLOTS. Threads already started stay: one above the wanted count idles
+    (_extra_lease_loop drains it), so lowering the slots never cuts a job."""
+    run = target or _extra_lease_loop
+    wanted = max(1, min(MAX_WORKER_SLOTS, int(wanted or 1)))
+    while len(started) + 1 < wanted:
+        index = len(started) + 1
+        thread = threading.Thread(target=run, args=(settings, index),
+                                  name=f"boss-worker-slot-{index}", daemon=True)
+        started.append(thread)
+        thread.start()
+    return started
+
+
 def idle_seconds(client: Any, settings: Any) -> float:
     """How long an idle cycle sleeps: nothing after a long-poll the API honoured (the request
     itself was the wait, P9a-5), else the poll interval (an older API, or the long-poll off)."""
@@ -855,6 +874,13 @@ def main() -> None:
 
     settings = get_worker_settings()
     configure_logging()
+    # EVERY SLOT CAN HOLD A DATABASE CONNECTION: an agent run on this worker keeps one for its
+    # whole drive (agent_run_worker commits at each checkpoint), so sixteen slots on the pool's
+    # 5 + 10 left the sixteenth agent waiting on the pool. Overflow connections close when
+    # returned; an operator's own BOSS_DB_MAX_OVERFLOW wins.
+    import os
+
+    os.environ.setdefault("BOSS_DB_MAX_OVERFLOW", str(10 + MAX_WORKER_SLOTS))
 
     engine = get_engine(settings)
     # BOSS'S OWN TELEMETRY (BOSSAPP-867): off unless OTEL_EXPORTER_OTLP_ENDPOINT, SENTRY_DSN or
@@ -919,16 +945,13 @@ def main() -> None:
         threading.Thread(target=_run_background_sweeps, args=(settings,),
                          name="boss-worker-sweeps", daemon=True).start()
 
-        # MORE THAN ONE BUILD AT A TIME, when the machine has room (stability spec §4b.2).
+        # MORE THAN ONE JOB AT A TIME, when the machine has room (stability spec §4b.2;
+        # BOSSAPP-1512). A lease thread per slot the API measures, started when first needed
+        # (ensure_lease_threads): an idle install never holds sixteen threads it does not use.
         total_slots = worker_slots(client, settings)
         _SLOTS["total"] = total_slots
-        extra_slots = [
-            threading.Thread(target=_extra_lease_loop, args=(settings, i),
-                             name=f"boss-worker-slot-{i}", daemon=True)
-            for i in range(1, MAX_WORKER_SLOTS)
-        ]
-        for t in extra_slots:
-            t.start()
+        extra_slots: list[threading.Thread] = []
+        ensure_lease_threads(extra_slots, settings, total_slots)
 
         # WAS BOSS ABLE TO RUN? Measured over the IDLE WAIT ONLY (stability spec C5).
         #
@@ -940,6 +963,7 @@ def main() -> None:
         # Host advice and retrospectives then blamed an idle machine. Only the sleep has a
         # known length; only its lateness is the host's.
         _stalls = StallTracker()
+        slots_checked_at = time.monotonic()
         while not _STOPPING:
             try:
                 ran_job = run_worker_cycle(client, settings)
@@ -951,6 +975,12 @@ def main() -> None:
                 )
                 idle_wait(max(1, settings.poll_interval_seconds))
                 continue
+            # Slots raised since start (Setup › Agent capacity, or more room measured): the
+            # extra slots re-read the count each minute; start the threads they now need.
+            if time.monotonic() - slots_checked_at >= SLOTS_RECHECK_SECONDS:
+                # The main loop re-reads too: with one slot there is no extra thread to do it.
+                _SLOTS["total"], slots_checked_at = worker_slots(client, settings), time.monotonic()
+            ensure_lease_threads(extra_slots, settings, int(_SLOTS["total"]))
             _tick_metatron_watch(client, settings)
             _tick_focused_agents(client, settings)
             _tick_workflow_schedules(client, settings)

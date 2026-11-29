@@ -23,7 +23,9 @@ class BuildsAtOnceBody(BaseModel):
 
     value: Optional[Union[int, str]] = Field(default="auto",
                                              description='"auto" or 1-8 builds at once')
-    worker_slots: Optional[int] = Field(default=None, ge=1, le=4)
+    #: Job slots: a number (1-16, admission.MAX_JOB_SLOTS) or "auto" (measured on this
+    #: machine: heavy builds + agents at once); left out, unchanged.
+    worker_slots: Optional[Union[int, str]] = Field(default=None)
 
 
 @router.get("/v1/system/deploy-readiness")
@@ -73,14 +75,27 @@ def put_builds_at_once(project_id: str, payload: BuildsAtOnceBody) -> dict[str, 
         if not 1 <= value <= admission.MAX_SLOTS:
             raise HTTPException(status_code=422,
                                 detail=f"value must be between 1 and {admission.MAX_SLOTS}")
+    slots: Any = payload.worker_slots
+    if isinstance(slots, str):
+        if slots.strip().lower() != "auto":
+            try:
+                slots = int(slots)
+            except ValueError:
+                raise HTTPException(status_code=422, detail="worker_slots must be 'auto' or a number")
+    if isinstance(slots, int) and not 1 <= slots <= admission.MAX_JOB_SLOTS:
+        raise HTTPException(status_code=422,
+                            detail=f"worker_slots must be between 1 and {admission.MAX_JOB_SLOTS}")
     cap = admission.sample()
     with begin(get_engine()) as connection:
-        if payload.worker_slots is not None:
-            admission.set_state(connection, "agent_capacity", {"worker_slots": payload.worker_slots})
+        if slots is not None:
+            # "auto" clears the saved number: job slots are measured again (snapshot).
+            admission.set_state(connection, "agent_capacity",
+                                {"worker_slots": slots if isinstance(slots, int) else None})
         admission.set_state(connection, "builds_at_once",
                             {"value": value, "set_for_project": project_id})
         state = admission.snapshot(connection, cap=cap)
-    return {"worker_slots": state["worker_slots"], "builds_at_once": state["builds_at_once"], "label": state["label"]}
+    return {"worker_slots": state["worker_slots"], "worker_slots_auto": state["worker_slots_auto"],
+            "builds_at_once": state["builds_at_once"], "label": state["label"]}
 
 
 class FindingActBody(BaseModel):

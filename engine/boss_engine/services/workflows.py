@@ -8000,6 +8000,9 @@ _WORK_TABLES: dict[str, str] = {
     # Verify recovery parks on an incident_recovery_checks row that ticks on BOSS's own monitor
     # like a CI wait; cancelling the run stops that watch so nothing keeps polling for it.
     "recovery_check": "incident_recovery_checks",
+    # An agent step's run on a worker (AP-P2): a cancelled run's parallel agent branches stop
+    # with it, not only their step rows (BOSSAPP-1512; thread_runs.stop_run).
+    "agent_run": "agent_runs",
 }
 
 #: How a table records "this was stopped", where it differs from status='cancelled' and
@@ -8164,6 +8167,17 @@ def _cancel_work_this_run_started(
                 )
         except Exception:  # noqa: BLE001 — a job that will not stop must not block the cancel
             logger.exception("could not cancel jobs for %s %s", kind, work_id)
+
+        if kind == "agent_run":
+            # The agent's thread too: a run a worker is driving stops at its next step boundary,
+            # a queued one never starts, and the thread is free again.
+            try:
+                from .thread_runs import stop_run
+
+                with connection.begin_nested():
+                    stop_run(connection, work_id)
+            except Exception:  # noqa: BLE001 — the job cancel above is what matters
+                logger.exception("could not stop agent run %s", work_id)
 
         # Then the record, so the console and every resume path agree it is over.
         table = _WORK_TABLES[kind]

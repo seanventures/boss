@@ -1134,6 +1134,15 @@ class Settings(BaseSettings):
     #   rate_backoff_secs = default backoff after a rate/usage-limit signal (Retry-After wins).
     model_burst_mode: bool = Field(default=False, alias="BOSS_MODEL_BURST_MODE")
     model_max_concurrency: int = Field(default=3, alias="BOSS_MODEL_MAX_CONCURRENCY")
+    #   shared_concurrency = short calls in flight per lane (provider + subscription/API key)
+    #                        ACROSS every BOSS process (API and
+    #                        workers; services/model_call_slots.py, BOSSAPP-1512): the parallel
+    #                        agents of a workflow share it, and a 429 anywhere halves it for all.
+    #                        0 = not counted across processes.
+    model_shared_concurrency: int = Field(default=16, alias="BOSS_MODEL_SHARED_CONCURRENCY")
+    #   shared_sessions    = long sessions (a coding CLI's whole stage) per provider, on a lane of
+    #                        their own, so a build never holds a slot a short turn waits for.
+    model_shared_sessions: int = Field(default=6, alias="BOSS_MODEL_SHARED_SESSIONS")
     model_min_interval_ms: int = Field(default=0, alias="BOSS_MODEL_MIN_INTERVAL_MS")
     model_rate_backoff_seconds: int = Field(default=30, alias="BOSS_MODEL_RATE_BACKOFF_SECONDS")
     # Concurrency & scheduling governance (BOSS-100): VM-pool density ceiling,
