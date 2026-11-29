@@ -334,6 +334,14 @@ def test_the_engine_moves_a_run_within_its_latency_budget(eng, project, monkeypa
                 _measure(c, runs, decided, samples)
     finally:
         driver.stop()
+        if run_hooks is not None:
+            # The signed hooks' secrets are project secrets; the project fixture's teardown
+            # deletes the project, which a secret reference would hold on to.
+            with eng.begin() as c:
+                c.execute(text("DELETE FROM secret_versions WHERE secret_ref_id IN "
+                               "(SELECT id FROM secret_refs WHERE project_id = :p)"),
+                          {"p": project})
+                c.execute(text("DELETE FROM secret_refs WHERE project_id = :p"), {"p": project})
 
     stats = {name: {"n": len(v), "p50": _pct(v, 0.5), "p95": _pct(v, 0.95), "p99": _pct(v, 0.99)}
              for name, v in samples.items()}
