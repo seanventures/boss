@@ -62,6 +62,9 @@ WORK_STARVED = 18
 # answered HTTP" and was filed UNKNOWN and escalated, although the app had said why on stderr.
 # The app's own error is the evidence (services.app_start), and the fix is the build's.
 APP_START_FAILED = 19
+# BOSSAPP-777: a build-blocking harness/login/sandbox failure (including errors carrying a "fix:"
+# hint such as "Not logged in"). Retrying never clears it; it always escalates immediately.
+HARNESS_BLOCKED = 20
 
 CLASS_NAMES = {
     SPEND_CAP: "provider spend/rate cap",
@@ -83,6 +86,7 @@ CLASS_NAMES = {
     PREVIEW_FAILED: "preview failed to start",
     WORK_STARVED: "work queued but never claimed",
     APP_START_FAILED: "app exited at start",
+    HARNESS_BLOCKED: "build harness or login blocked",
 }
 
 # Exact phrases the engine itself writes. Deliberately NOT loose tokens: a bare "timeout"
@@ -117,6 +121,15 @@ _SIGNATURES: list[tuple[int, tuple[str, ...]]] = [
     # that exited is a property of the build (its own stderr says why), never a platform retry.
     (APP_START_FAILED, ("before it answered http", "before serving http",
                         "the app did not start", "the app exited at start")),
+    # BOSSAPP-777: build-blocking login/sandbox harness errors (including those carrying a "fix:"
+    # hint) MUST escalate rather than fall into INFRASTRUCTURE retry.
+    (HARNESS_BLOCKED, ("not logged in", "please run /login", "claude sign-in needed",
+                       "oauth token has expired", "token has expired", "invalid bearer token",
+                       "failed to authenticate", "login was rejected",
+                       "sandbox is required but failed", "failed to initialize sandbox",
+                       "sandbox failed to initialize", "sandbox dependencies not available",
+                       "bwrap: no permissions", "bwrap: creating new namespace failed",
+                       "boss could not run ")),
     (SPEND_CAP, ("spend limit", "usage limit", "rate limit exceeded", "quota exceeded",
                  "too many requests")),
     (TURN_CAP, ("error_max_turns", "max_turns_exhausted", "ran out of turns")),
@@ -350,6 +363,7 @@ REMEDIES: dict[int, tuple[Remedy, ...]] = {
         ESCALATE,
     ),
     UNKNOWN: (ESCALATE,),
+    HARNESS_BLOCKED: (ESCALATE,),
     APP_START_FAILED: (
         # The repair round reads the verify output, which now carries the app's own error lines
         # and the variables BOSS set by name (app_start) — a retry is a fix with evidence, not a

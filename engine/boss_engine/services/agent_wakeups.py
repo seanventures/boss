@@ -115,11 +115,14 @@ def arm_monitor(
     max_cycles: int = DEFAULT_MAX_CYCLES,
     deadline_seconds: Optional[int] = None,
     backoff_max_factor: int = 1,
+    watched_entity_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Keep one conversation checking something until a condition is met.
 
     `backoff_max_factor` > 1 turns on the no-progress back-off (BOSSAPP-857): each wake that
-    reports nothing new doubles the wait, up to that many intervals; one that does resets it."""
+    reports nothing new doubles the wait, up to that many intervals; one that does resets it.
+    `watched_entity_id`: optional run/step/code_task/self_fix id to watch so status changes or
+    Shepherd escalations naming that entity wake this monitor early (BOSSAPP-777)."""
     from . import projects_archive
 
     projects_archive.refuse_new_work(connection, project_id, "new watches")
@@ -134,6 +137,10 @@ def arm_monitor(
             "a monitor needs an exit condition — the thing that means it can stop "
             "(\"when the PR is approved\", \"when the deploy reports healthy\")")
     interval = max(MIN_INTERVAL_SECONDS, int(interval_seconds or 0))
+    clean_prompt = prompt.strip()
+    entity_tag = str(watched_entity_id or "").strip()
+    if entity_tag and entity_tag not in clean_prompt and entity_tag not in exit_condition:
+        clean_prompt = f"{clean_prompt} [watching: {entity_tag}]"
 
     existing = connection.execute(
         text("SELECT id FROM agent_wakeups "
@@ -158,12 +165,13 @@ def arm_monitor(
                     CASE WHEN :dl > 0 THEN now() + (:dl || ' seconds')::interval END, :a)
             """
         ),
-        {"id": wake_id, "p": project_id, "t": thread_id, "a": actor, "pr": prompt.strip(),
+        {"id": wake_id, "p": project_id, "t": thread_id, "a": actor, "pr": clean_prompt,
          "ec": exit_condition.strip(), "iv": interval, "mc": max(0, int(max_cycles)),
          "dl": int(deadline_seconds or 0)},
     )
     emit_event(connection, project_id, "wakeup.armed", actor, "agent_wakeup", wake_id,
-               {"kind": "monitor", "interval_seconds": interval, "max_cycles": max_cycles})
+               {"kind": "monitor", "interval_seconds": interval, "max_cycles": max_cycles,
+                **({"watched_entity_id": entity_tag} if entity_tag else {})})
     if int(backoff_max_factor or 1) > 1:
         set_backoff(connection, wakeup_id=wake_id, max_factor=backoff_max_factor)
     return describe(connection, wakeup_id=wake_id)
@@ -262,6 +270,72 @@ def list_wakeups(
         {"p": project_id, "active": active_only},
     ).mappings().all()
     return [dict(r) for r in rows]
+
+
+def wake_early_for_entity(
+    connection: Any,
+    *,
+    project_id: str,
+    entity_id: str,
+    reason: str = "",
+    event_type: str = "",
+) -> list[str]:
+    """Pull `next_wake_at` forward to now for any active monitor watching `entity_id` (BOSSAPP-777).
+
+    Matches monitors in `project_id` whose prompt or exit_condition names `entity_id`
+    (run/step/code_task/self_fix/job/escalation id) and whose next scheduled wake is still
+    in the future. Works on both Postgres and SQLite; returns the woken monitor ids."""
+    target = str(entity_id or "").strip()
+    if not project_id or not target or len(target) < 4:
+        return []
+    now = _now()
+    pat = f"%{target}%"
+    rows = connection.execute(
+        text(
+            "SELECT id, next_wake_at FROM agent_wakeups "
+            "WHERE project_id = :p AND kind = 'monitor' AND status = 'active' "
+            "  AND (prompt LIKE :pat OR COALESCE(exit_condition, '') LIKE :pat)"
+        ),
+        {"p": project_id, "pat": pat},
+    ).mappings().all()
+    woken: list[str] = []
+    for row in rows:
+        nwa = row["next_wake_at"]
+        if isinstance(nwa, str):
+            try:
+                nwa = datetime.fromisoformat(nwa.replace("Z", "+00:00"))
+            except ValueError:
+                nwa = None
+        if nwa is not None and nwa.tzinfo is None:
+            nwa = nwa.replace(tzinfo=timezone.utc)
+        if nwa is not None and nwa <= now:
+            continue  # already due
+        wid = str(row["id"])
+        connection.execute(
+            text(
+                "UPDATE agent_wakeups SET next_wake_at = :now, updated_at = :now "
+                "WHERE id = :id AND status = 'active'"
+            ),
+            {"id": wid, "now": now},
+        )
+        woken.append(wid)
+        try:
+            emit_event(
+                connection,
+                project_id,
+                "wakeup.woken_early",
+                "system",
+                "agent_wakeup",
+                wid,
+                {
+                    "watched_entity_id": target,
+                    "reason": (reason or "")[:300],
+                    "event_type": event_type,
+                },
+            )
+        except Exception:  # noqa: BLE001 — events table may be absent in minimal fixtures
+            pass
+    return woken
 
 
 def stop(
