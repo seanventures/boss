@@ -994,12 +994,13 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
   const pushed = useRef<{ at: number; row: LiveRow }[]>([]);
   const loadRuns = useCallback(async () => {
     const asked = Date.now();
+    // The same read as `load`'s, tag filter included (#397): a live re-read never widens the list.
     const live = await get<{ runs: Run[] }>(showTests ? "runs_with_tests" : "runs", projectId,
-      orgScope ? { scope: "org" } : undefined);
+      { ...(orgScope ? { scope: "org" } : {}), tag: runTags.join("\n") });
     if ("error" in (live as object)) return;
     pushed.current = pushed.current.filter((p) => p.at >= asked);
     setRuns(pushed.current.reduce((list, p) => applyStepRow(list, p.row), (live as { runs: Run[] }).runs ?? []));
-  }, [projectId, showTests, orgScope]);
+  }, [projectId, showTests, orgScope, runTags]);
   useLiveRefetch(loadRuns, {
     enabled: onScreen,
     // THE ORG'S RUNS span projects the console's stream is not scoped to: they are read on the
