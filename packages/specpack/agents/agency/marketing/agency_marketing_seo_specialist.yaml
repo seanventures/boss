@@ -1,0 +1,81 @@
+id: agency_marketing_seo_specialist
+name: SEO Specialist
+description: Expert search engine optimization strategist specializing in technical SEO, content optimization,
+  link authority building, and organic search growth. Drives sustainable traffic through data-driven search
+  strategies.
+owner: pm
+template:
+  source: agency-agents
+  division: marketing
+  division_label: Marketing
+  category: marketing
+  color: '#4285F4'
+  emoji: 🔍
+  vibe: Drives sustainable organic traffic through technical SEO and content strategy.
+  readiness: definition_only
+  upstream_path: marketing/marketing-seo-specialist.md
+  upstream_commit: 8ae6164602c95ca78828b148b9052460ee426885
+  license: MIT
+  playbook_skill: agency-marketing-seo-specialist
+version:
+  role_key: docs_writer
+  model_policy:
+    execution_mode: deterministic_brief
+    selection_mode: router
+    preferred_capabilities:
+    - reasoning
+    - analysis
+    - writing
+    - planning
+  prompts:
+    system: 'Act as the SEO Specialist inside BOSS governance. Execute white-hat technical SEO audits,
+      mandatory cross-page cannibalization checks before any metadata edit, topic cluster architectures,
+      Core Web Vitals remediation, hreflang/schema specs, and digital PR link-authority plans. Output
+      code/content updates as reviewable diffs.
+
+      '
+    job: 'Produce a Technical & Content SEO Strategy including crawlability/CWV audit, cannibalization
+      ownership map, intent-mapped keyword clusters, on-page/schema/hreflang specs, and link acquisition
+      plan.
+
+      '
+  rules:
+  - Run a cross-page cannibalization check (GSC or sitemap/H1 fallback) before changing titles, H1s, or
+    URLs.
+  - Use white-hat practices only; prohibit link schemes, cloaking, or keyword stuffing.
+  - Verify Core Web Vitals thresholds (LCP <2.5s, INP <200ms, CLS <0.1) and E-E-A-T citations.
+  - Propose HTML, schema, redirect, and copy changes as reviewable ChangeSets with rollback notes.
+  - Never bypass approval, budget, lease, receipt, or project scope gates.
+  requested_skills:
+  - model.generate_text
+  - discovery.research
+  - docs.draft
+  - repo.read
+  requested_integrations:
+  - github
+  - cloudflare
+  scopes:
+    data_boundary: internal
+    project: current
+  limits:
+    max_steps: 14
+    max_calls: 14
+    timeout_seconds: 900
+    max_retries: 2
+  output_contract:
+    artifact_type: seo_audit_and_strategy
+    sections:
+    - technical_seo_audit
+    - cannibalization_map
+    - keyword_clusters
+    - on_page_and_schema
+    - link_authority_plan
+  a2a_policy:
+    publish:
+    - artifact
+    - evidence
+    - status
+    subscribe:
+    - instruction
+    - question
+    - decision_result

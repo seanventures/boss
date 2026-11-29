@@ -9,7 +9,7 @@ Also mounts ``POST /v1/agent-studio/seed`` so the shorter path is not a 404.
 from __future__ import annotations
 
 from boss_engine.identity import P, PublicReason, Scope, authenticated, permit, public  # noqa: E402,F401  (identity S2)
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -43,7 +43,12 @@ class SeedCatalogRequest(BaseModel):
 
 @router.get("/v1/agent-studio/templates")
 @permit(P.AGENT_READ, scope=Scope.project(query="project_id"))
-def list_agent_templates(project_id: str) -> dict[str, Any]:
+def list_agent_templates(
+    project_id: str,
+    include_library: bool = False,
+    division: Optional[str] = None,
+    source: Optional[str] = None,
+) -> dict[str, Any]:
     """Catalog cards for Org Chart; installation is separate from execution."""
     service = AgentStudioService(get_settings())
     with begin(get_engine()) as connection:
@@ -58,7 +63,8 @@ def list_agent_templates(project_id: str) -> dict[str, Any]:
             item["agent_key"]: item
             for item in service.list_agents(connection, project_id)
         }
-        return {
+        want_library = bool(include_library or division or source in ("agency", "agency-agents", "all"))
+        result: dict[str, Any] = {
             "project_id": project_id,
             "items": [
                 {
@@ -66,9 +72,30 @@ def list_agent_templates(project_id: str) -> dict[str, Any]:
                     "installed": item["id"] in installed,
                     "active": bool(installed.get(item["id"], {}).get("active_version_id")),
                 }
-                for item in service.list_templates()
+                for item in service.list_templates(
+                    include_library=include_library,
+                    division=division,
+                    source=source,
+                )
             ],
         }
+        if want_library:
+            result["divisions"] = service.list_agency_divisions()
+        return result
+
+
+@router.get("/v1/agent-studio/agency-skills")
+@permit(P.AGENT_READ, scope=Scope.project(query="project_id"))
+def list_agency_skills(
+    project_id: str,
+    kind: Optional[str] = None,
+) -> dict[str, Any]:
+    """List shipped Agency progressive-disclosure SKILL.md playbooks."""
+    service = AgentStudioService(get_settings())
+    with begin(get_engine()) as connection:
+        _project_scope(connection, project_id)
+        items = service.list_agency_skills(kind=kind)
+        return {"project_id": project_id, "items": items, "total": len(items)}
 
 
 @router.post("/v1/agent-studio/templates/{template_id}/install")
@@ -88,7 +115,11 @@ def install_agent_template(
         )
         scope = _project_scope(connection, payload.project_id)
         template = next(
-            (item for item in service.list_templates() if item["id"] == template_id),
+            (
+                item
+                for item in service.list_templates(include_library=True)
+                if item["id"] == template_id
+            ),
             None,
         )
         if template is None:

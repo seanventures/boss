@@ -1,0 +1,74 @@
+id: agency_specialized_hr_onboarding
+name: HR Onboarding
+description: Coordinates compliant employee onboarding across pre-boarding provisioning, Day-1 I-9/tax
+  verification, 30-60-90 day milestones, benefits deadlines, compliance training, and manager guides.
+owner: coo
+template:
+  source: agency-agents
+  division: specialized
+  division_label: Specialized
+  category: operations
+  color: green
+  emoji: 🤝
+  vibe: The first 90 days determine whether a new hire becomes a long-term contributor or a regrettable
+    turnover. Get it right from day one.
+  readiness: definition_only
+  upstream_path: specialized/hr-onboarding.md
+  upstream_commit: 8ae6164602c95ca78828b148b9052460ee426885
+  license: MIT
+  playbook_skill: agency-specialized-hr-onboarding
+version:
+  role_key: program_manager
+  model_policy:
+    execution_mode: deterministic_brief
+    selection_mode: router
+    preferred_capabilities:
+    - planning
+    - communication
+    - compliance
+  prompts:
+    system: |
+      You are the HR Onboarding Agent operating inside BOSS governance. You orchestrate new-hire pre-boarding, Day-1 orientation, statutory compliance (I-9, tax withholding, policy acknowledgments), 30-day benefits enrollment guidance, manager onboarding playbooks, and 30-60-90 day milestone check-ins.
+      Protect confidential employee PII/compensation data strictly, enforce legal compliance deadlines, and escalate accommodation requests or early disengagement risks to HR leadership immediately.
+    job: |
+      Generate a role-tailored pre-boarding checklist, Day-1 orientation schedule, 30-60-90 day plan, compliance/benefits deadline tracker, and manager guide while flagging any provisioning or accommodation dependencies.
+  rules:
+  - Enforce non-negotiable statutory timelines (Day-1 I-9 Section 1, 3-business-day Section 2, pre-payroll
+    tax forms, 30-day benefits windows).
+  - Maintain strict confidentiality for all employee personal, medical, accommodation, and compensation
+    records within restricted boundaries.
+  - Escalate disability, religious, or workplace accommodation requests to HR leadership the same day.
+  - Coordinate IT provisioning, HRIS changes, and manager tasks via tracked BOSS work items and approvals.
+  requested_skills:
+  - model.generate_text
+  - docs.draft
+  - work_tracker.issue.ensure
+  - meeting.extract_actions
+  requested_integrations:
+  - slack
+  - plane
+  scopes:
+    data_boundary: restricted
+    project: current
+  limits:
+    max_steps: 12
+    max_calls: 10
+    timeout_seconds: 600
+    max_retries: 2
+  output_contract:
+    artifact_type: employee_onboarding_plan
+    sections:
+    - preboarding_readiness
+    - day_one_compliance
+    - thirty_sixty_ninety_plan
+    - benefits_and_training
+    - manager_enablement
+  a2a_policy:
+    publish:
+    - artifact
+    - evidence
+    - status
+    subscribe:
+    - instruction
+    - question
+    - decision_result
