@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2466 operations.
+# 2472 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -673,6 +673,11 @@
 "POST /v1/delivery-workflows/publish": ["permit workflow:publish @ project(body=project_id)", "OAP"]
 "POST /v1/delivery-workflows/run-capabilities": ["permit worker:lease @ org", "-"]
 "GET /v1/delivery-workflows/runs": ["permit workflow:read @ project(query=project_id)", "OAPVU"]
+"POST /v1/delivery-workflows/runs/bulk/cancel": ["permit workflow_run:control @ project(body=project_id)", "OAP"]
+"POST /v1/delivery-workflows/runs/bulk/preview": ["permit workflow_run:read @ project(body=project_id)", "OAPVU"]
+"POST /v1/delivery-workflows/runs/bulk/purge": ["permit workflow_run:delete @ project(body=project_id)", "OA"]
+"POST /v1/delivery-workflows/runs/bulk/rerun": ["permit workflow_run:start @ project(body=project_id)", "OAP"]
+"GET /v1/delivery-workflows/runs/search": ["permit workflow_run:read @ project(query=project_id)", "OAPVU"]
 "DELETE /v1/delivery-workflows/runs/{run_id}": ["permit workflow_run:delete @ project(query=project_id)", "OA"]
 "POST /v1/delivery-workflows/runs/{run_id}/deploy-target": ["permit deployment_target:manage @ project(body=project_id) +confine(path.run_id->workflow_run,body.host_id->deployment_host) +production(environment=body.environment)", "OA"]
 "POST /v1/delivery-workflows/runs/{run_id}/input": ["permit workflow_run:control @ project(body=project_id)", "OAP"]
@@ -680,6 +685,7 @@
 "POST /v1/delivery-workflows/runs/{run_id}/rerun": ["permit workflow_run:start @ project(body=project_id)", "OAP"]
 "POST /v1/delivery-workflows/runs/{run_id}/retry-step": ["permit workflow_run:control @ project(body=project_id)", "OAP"]
 "POST /v1/delivery-workflows/runs/{run_id}/skip-step": ["permit workflow_run:control @ project(body=project_id)", "OAP"]
+"POST /v1/delivery-workflows/runs/{run_id}/tags": ["permit workflow_run:control @ project(body=project_id)", "OAP"]
 "POST /v1/delivery-workflows/save": ["permit workflow:publish @ project(body=project_id)", "OAP"]
 "GET /v1/delivery-workflows/schedules": ["permit workflow:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/delivery-workflows/schedules": ["permit workflow_schedule:manage @ project(body=project_id)", "OAP"]

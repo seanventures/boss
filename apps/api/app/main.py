@@ -26959,8 +26959,15 @@ def list_delivery_runs(
     limit: int = 25,
     include_test: bool = False,
     scope: str = "project",
+    tag: Optional[list[str]] = Query(default=None),
+    status: Optional[list[str]] = Query(default=None),
+    workflow: Optional[list[str]] = Query(default=None),
 ) -> dict:
     """Live and recent delivery runs, each with where it has got to.
+
+    FILTERS (BOSSAPP-1519): `tag` (repeatable `k=v`, or a bare `k` for "has k"), `status` and
+    `workflow` narrow the list with the same RunFilter the bulk actions and `boss runs` use, so
+    the console's chips and a bulk preview select the same runs. Each run carries its `tags`.
 
     TEST RUNS (workflow_test_runs) are left out unless `include_test`; each run says its `mode`
     and, for a run started from a step of another, `rerun_of`. When `scope == "org"`, returns
@@ -26991,13 +26998,22 @@ def list_delivery_runs(
             scoped_ids = [project_id]
         project_ids = scoped_ids
 
+    from boss_engine.services import run_tags as _run_tags
+
+    try:
+        # include_test stays the query's own clause below; the filter adds only what was asked.
+        run_filter = _run_tags.parse_filter(tag=tag, status=status, workflow=workflow,
+                                            include_test=True)
+    except _run_tags.RunTagError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    filter_sql, filter_params = _run_tags.where_sql(run_filter)
     with begin(engine) as connection:
         runs = connection.execute(
             text(
                 """
                 SELECT r.id, r.project_id, p.name AS project_name,
                        r.dedupe_key, r.status, r.actor, r.input, r.blocked_reason, r.error,
-                       r.created_at, r.updated_at, r.completed_at, r.mode, r.rerun_of,
+                       r.created_at, r.updated_at, r.completed_at, r.mode, r.rerun_of, r.tags,
                        d.workflow_key, d.name AS workflow_name, v.version, v.spec
                 FROM workflow_runs r
                 JOIN projects p ON p.id = r.project_id
@@ -27006,12 +27022,13 @@ def list_delivery_runs(
                 WHERE r.project_id = ANY(:project_ids)
                   AND COALESCE(d.namespace, 'system') = 'product'
                   AND (CAST(:include_test AS BOOLEAN) OR r.mode <> 'test')
+                  AND """ + filter_sql + """
                 ORDER BY r.updated_at DESC
                 LIMIT :limit
                 """
             ),
             {"project_ids": project_ids, "limit": max(1, min(100, limit)),
-             "include_test": bool(include_test)},
+             "include_test": bool(include_test), **filter_params},
         ).mappings().all()
         if not runs:
             return {"project_id": project_id, "runs": []}
@@ -27300,6 +27317,7 @@ def list_delivery_runs(
             # A TEST RUN says so, and a re-run says where it came from (workflow_test_runs).
             "mode": run["mode"] or "normal",
             "rerun_of": run["rerun_of"],
+            "tags": _run_tags.tags_of(run["tags"]),
             "workflow_key": run["workflow_key"],
             "workflow_name": run["workflow_name"],
             "version": run["version"],
@@ -28316,6 +28334,14 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
     actor = _delivery_workflow_actor(payload)
     if not project_id:
         raise HTTPException(status_code=400, detail="project_id is required")
+    # THE RUN'S LABELS (BOSSAPP-1519), refused before anything is spent when they break the
+    # rules; written on the run below, in the transaction that starts it.
+    from boss_engine.services import run_tags as _run_tags
+
+    try:
+        start_tags = _run_tags.clean_tags(payload.get("tags"))
+    except _run_tags.RunTagError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     if payload.get("agreement_content_hash") or payload.get("agreement_binding_token"):
         if any(payload.get(key) for key in ("from_run", "from_discovery", "replaces_run", "rerun_of", "sample")):
             raise HTTPException(409, "This agreement is for new work. Review a separate intent before adopting or replacing work.")
@@ -28740,6 +28766,10 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
 
             _tickets.bind_run(connection, project_id=project_id, run_id=str(run.get("id") or ""),
                               ticket=ticket, actor=actor)
+        if start_tags and not run.get("duplicate"):
+            _run_tags.set_tags(connection, project_id, str(run.get("id") or ""), actor=actor,
+                               tags=start_tags)
+            run["tags"] = start_tags
         if not run.get("duplicate"):
             from boss_engine.services.workflow_precheck import record_on_run
 

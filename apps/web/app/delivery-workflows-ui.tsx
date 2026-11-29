@@ -59,6 +59,8 @@ import { MeetingCompact } from "./meeting-room-ui";
 import { ArchitecturePanel } from "./architecture-ui";
 import { readComposerPrefill } from "../lib/research-panels";
 import { isTestRun, pinnedOutput, rerunNote } from "../lib/workflow-test-run";
+import { BulkBar, RunTagChips, TagFilter } from "./workflows/runs-bulk";
+import { addTerm } from "../lib/run-tags";
 // The Runs composer moved to app/workflows/; its helpers are re-exported so imports hold.
 export {
   blockingReason, briefFrom, composerFields, criteriaFrom, linksFrom, repositoryHint,
@@ -256,6 +258,8 @@ type Run = {
   mode?: string | null;
   /** Set when this run was started from a step of another (`Run again from here`). */
   rerun_of?: { run_id: string; from_step: string } | null;
+  /** key=value labels (BOSSAPP-1519): set at start and by steps, filtered on by the chips. */
+  tags?: Record<string, string> | null;
   workflow_key: string;
   workflow_name: string;
   version: number;
@@ -859,6 +863,9 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   // TEST RUNS ARE LEFT OUT OF THE LIST unless asked for (#512): a test is not production work.
   const [showTests, setShowTests] = useState(false);
+  // THE TAG CHIPS (BOSSAPP-1519): the list is asked for by tag, so a chip finds every run that
+  // carries it, not only the ones already on the page.
+  const [runTags, setRunTags] = useState<string[]>([]);
 
   const orgScope = Boolean(homeProjectId && projectId === homeProjectId);
   const load = useCallback(async () => {
@@ -867,7 +874,8 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
         "capabilities", projectId),
       get<{ items: CatalogueEntry[] }>("catalogue", projectId),
       get<{ items: Installed[] }>("installed", projectId),
-      get<{ runs: Run[] }>(showTests ? "runs_with_tests" : "runs", projectId, orgScope ? { scope: "org" } : undefined),
+      get<{ runs: Run[] }>(showTests ? "runs_with_tests" : "runs", projectId,
+                           { ...(orgScope ? { scope: "org" } : {}), tag: runTags.join("\n") }),
       get<{ steps: CustomStep[] }>("custom_steps", projectId),
       get<{ schedules: Schedule[] }>("schedules", projectId),
     ]);
@@ -890,7 +898,7 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
     setCustomSteps((mine as { steps?: CustomStep[] }).steps ?? []);
     setState("ready");
     setError(null);
-  }, [projectId, showTests]);
+  }, [projectId, showTests, runTags]);
 
   useEffect(() => { void load(); }, [load]);
   // A target set on a Factory card, or an action BOSS ran in the dock, changes what this screen
@@ -1373,6 +1381,7 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
             onRerunFrom={(run, stepId) => act("Run again from here", "rerun_from",
               { run_id: run.id, from_step: stepId }, `rerun:${run.id}:${stepId}`)}
             showTests={showTests} onShowTests={setShowTests}
+            tagFilter={runTags} onTagFilter={setRunTags}
             // SKIP AND PROCEED. Going on without a failed step is a decision, so the step asks
             // why and the reason is kept on the step and in the run's history.
             onSkipStep={(runId, stepId, reason) =>
@@ -1641,8 +1650,13 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
                    onBound, projectId, actor, roles,
                    previewStarting, onOpenWorkflow,
                    targets, hosts, highlightRun, onNewProject,
-                   onRerunFrom, showTests, onShowTests, fullPageRun, onFullPage }: {
+                   onRerunFrom, showTests, onShowTests, fullPageRun, onFullPage,
+                   tagFilter, onTagFilter }: {
   projectId: string;
+  /** The tag chips the list is filtered by, and how to change them (BOSSAPP-1519). Absent: no
+   *  chips, no bulk actions. */
+  tagFilter?: string[];
+  onTagFilter?: (terms: string[]) => void;
   /** The run shown with the whole window (`wfr=<id>&page=full`), or null for the list. */
   fullPageRun?: string | null;
   /** Open one run full page, or (null) leave it for the list. Absent: no full page offered. */
@@ -1692,6 +1706,8 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
   // operator is staring at the screen wondering why it is slow.
   const hostAdvice = useHostAdvice(projectId);
   const [bucket, setBucket] = useState<Bucket | "all">("all");
+  // TICKED RUNS for a bulk action; none ticked means every run the chips select.
+  const [ticked, setTicked] = useState<string[]>([]);
   // A NEW RUN IS SHOWN WHEREVER THE FILTER WAS: a filter that hid it would read as "Start did
   // nothing". Scrolled into view once, when it first appears in the list (it may arrive a poll
   // after Start answers).
@@ -1709,6 +1725,26 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
     scrolledTo.current = highlightRun;
     try { el.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch { /* old browser */ }
   }, [highlightRun, highlightShown, bucket]);
+  const tagged = !!onTagFilter && !!tagFilter?.length;
+  const pickTag = onTagFilter ? (term: string) => onTagFilter(addTerm(tagFilter ?? [], term)) : undefined;
+  // THE CHIPS AND THE BULK BAR, kept on screen even when a filter matches nothing, so the
+  // chip that emptied the list can be taken off again.
+  const bulkTools = onTagFilter ? (
+    <>
+      <TagFilter terms={tagFilter ?? []} onChange={(terms) => { setTicked([]); onTagFilter(terms); }} />
+      <BulkBar projectId={projectId} actor={actor} terms={tagFilter ?? []}
+               selected={ticked.filter((id) => runs.some((r) => r.id === id))}
+               onClearSelection={() => setTicked([])} onDone={onBound} />
+    </>
+  ) : null;
+  if (runs.length === 0 && tagged) {
+    return (
+      <div className="dw-runs" ref={listRef}>
+        {bulkTools}
+        <p className="dw-empty detail" data-testid="dw-no-tagged-runs">No run has these tags.</p>
+      </div>
+    );
+  }
   if (runs.length === 0) {
     return (
       <div className="dw-empty" data-testid="dw-no-runs">
@@ -1901,6 +1937,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
           </label>
         ) : null}
       </div>
+      {bulkTools}
       {shown.length === 0 ? (
         <p className="dw-empty detail" data-testid="dw-none-in-bucket">
           Nothing {BUCKET_LABEL[bucket].toLowerCase()}.
@@ -1919,6 +1956,14 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
           <article key={run.id} className="dw-run" data-status={run.status} data-run-id={run.id}
                    data-open={open ? "true" : undefined} data-testid="dw-run"
                    data-just-started={run.id === highlightRun ? "true" : undefined}>
+            {onTagFilter ? (
+              <label className="dw-run-select" title="Tick to stop, run again or purge with others">
+                <input type="checkbox" checked={ticked.includes(run.id)} data-testid="dw-run-tick"
+                       aria-label={`Select ${runSubject(run) ?? run.workflow_name}`}
+                       onChange={(e) => setTicked((now) => e.target.checked
+                         ? [...now, run.id] : now.filter((id) => id !== run.id))} />
+              </label>
+            ) : null}
             {/* WHY THIS RUN IS SLOW, NEXT TO THE NUMBER THAT MISLEADS. The elapsed time is
                 what gets read as "BOSS is regressing"; if the machine took that time, it has
                 to say so in the same place. Renders nothing on a healthy host. */}
@@ -1971,6 +2016,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
                 </span>
               ) : null}
             </button>
+            <RunTagChips tags={run.tags} onPick={pickTag} />
             {noticeFor(run)}
             {open ? <LearnedStrip people projectId={runProject(run, projectId)} actor={actor} runId={run.id} live={!/^(succeeded|completed|failed|cancelled|canceled|deadlettered)$/.test(run.status)} /> : null}
             {open ? pathFor(run) : null}

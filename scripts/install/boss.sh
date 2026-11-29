@@ -151,6 +151,13 @@ Commands:
                       Run inside a working copy (the project is read from its remote) or
                       pass --project PROJECT. Signed by a person: the token boss clone or
                       boss login stored (or BOSS_TOKEN); refused without one.
+  runs list|show|follow|tag|cancel|purge [--tag k=v] [--status S] [--workflow KEY] [--json]
+                      Workflow runs from the terminal (scripts/install/boss_runs.py): find by
+                      tag, status and workflow (--limit, --cursor, --all), show or follow one
+                      run, tag one, and stop or purge every run a filter selects. cancel/purge
+                      preview first and act for the count shown (asked, or --yes; --dry-run
+                      only previews); purge needs --reason and is kept in the audit log.
+                      --json prints the API's JSON for scripts. Signed by a person, like review
   qa fault CASE --project P [--app A]
                       The test plan's fault cases, one command each (scripts/install/qa_fault.py):
                       clone a LOCAL test project, break its app the way ENT-CASE describes
@@ -2049,6 +2056,24 @@ cmd_qa() {
     python3 "$SELF_DIR/qa_fault.py" "$what" "$@"
 }
 
+# ---- boss runs (scripts/install/boss_runs.py) -------------------------------------------------
+# Signed by a person: their token reaches the helper on stdin, never an argument. The project is
+# --project, else the working copy's remote, else BOSS_PROJECT.
+cmd_runs() {
+  need_install
+  local project="${BOSS_PROJECT:-}" args=() token
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --project) project="${2:?--project needs an id}"; shift 2 ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  [[ -n "$project" ]] || project="$(project_from_remote)"
+  token="$(person_token)" || exit 1
+  printf '%s\n' "$token" | BOSS_RUNS_API="$(api_url)" BOSS_RUNS_PROJECT="$project" \
+    python3 "$SELF_DIR/boss_runs.py" "${args[@]+"${args[@]}"}"
+}
+
 case "$COMMAND" in
   clone) cmd_clone "$@" ;;
   login) cmd_login "$@" ;;
@@ -2074,6 +2099,7 @@ case "$COMMAND" in
   toolchains) cmd_toolchains "$@" ;;
   self-fix) cmd_self_fix "$@" ;;
   qa) cmd_qa "$@" ;;
+  runs) cmd_runs "$@" ;;
   version|--version) cmd_version ;;
   *) printf 'boss: unknown command %s\n\n' "$COMMAND" >&2; usage >&2; exit 2 ;;
 esac

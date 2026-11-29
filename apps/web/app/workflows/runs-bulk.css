@@ -1,0 +1,42 @@
+/* THE RUNS LIST'S TAG CHIPS AND BULK BAR (runs-bulk.tsx). Tokens only, light and dark; wraps on
+   a phone. */
+.rb-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rb-chip, .rb-tag {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--border-strong, var(--border)); background: var(--surface, transparent);
+  color: var(--ink); font-family: var(--mono); font-size: var(--fs-meta);
+}
+.rb-tag { cursor: pointer; color: var(--muted); }
+.rb-tag:hover, .rb-tag:focus-visible { color: var(--ink); border-color: var(--accent); }
+.rb-chip-x {
+  display: inline-flex; border: 0; background: transparent; color: var(--muted); padding: 0;
+  cursor: pointer;
+}
+.rb-chip-x:hover, .rb-chip-x:focus-visible { color: var(--ink); }
+.rb-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.rb-add { display: inline-flex; gap: 4px; align-items: center; }
+.rb-add input, .rb-reason {
+  min-width: 0; width: 13rem; max-width: 100%; padding: 4px 8px; border-radius: 6px;
+  border: 1px solid var(--border-strong, var(--border)); background: var(--surface, transparent);
+  color: var(--ink); font-size: var(--fs-meta);
+}
+.rb-add input[aria-invalid="true"] { border-color: var(--red); }
+.rb-error { color: var(--red); font-size: var(--fs-meta); }
+.rb-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 10px;
+}
+.rb-scope { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; }
+.rb-confirm {
+  flex-basis: 100%; display: grid; gap: 6px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--amber, var(--border-strong)); background: var(--surface, transparent);
+}
+.rb-confirm[data-action="rerun"] { border-color: var(--accent); }
+.rb-confirm p { margin: 0; color: var(--ink); font-weight: 600; }
+.rb-refused { margin: 0; padding-left: 18px; }
+.rb-confirm-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.rb-notice { flex-basis: 100%; }
+/* The tick sits left of the run's head (a flex box, so it flows beside the float). */
+.dw-run-select { float: left; display: inline-flex; align-items: center; margin: 6px 8px 0 0; }
+@media (max-width: 640px) {
+  .rb-add, .rb-add input, .rb-reason { width: 100%; }
+}
