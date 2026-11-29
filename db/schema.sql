@@ -17690,3 +17690,141 @@ CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_decision
   ON workflow_step_runs(decision_id) WHERE decision_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_awaited
   ON workflow_step_runs((output->'await'->>'id')) WHERE status IN ('waiting', 'failed');
+
+-- ── BOSSAPP-1521: Concurrency limits per workflow and per key ──────────────────────────────────
+-- Business concurrency limits (`concurrency: {limit: N, key: "<expr>"}`) on workflow definitions
+-- and individual steps (ONE_RUN_ENGINE §3.11). Excess runs/steps queue with an explicit
+-- `waiting_reason = 'concurrency_limit'` and structured `waiting_detail` — never failing — and
+-- start in FIFO order as slots free, without blocking other keys.
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS waiting_reason TEXT;
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS waiting_detail JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS concurrency_key TEXT;
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_concurrency_queue
+  ON workflow_runs(project_id, status, created_at) WHERE status = 'queued';
+
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS waiting_reason TEXT;
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS waiting_detail JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS concurrency_key TEXT;
+
+CREATE TABLE IF NOT EXISTS workflow_concurrency_buckets (
+  project_id   TEXT NOT NULL,
+  scope_key    TEXT NOT NULL,
+  resolved_key TEXT NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, scope_key, resolved_key)
+);
+
+CREATE TABLE IF NOT EXISTS workflow_concurrency_leases (
+  id                 TEXT PRIMARY KEY,
+  project_id         TEXT NOT NULL,
+  scope_kind         TEXT NOT NULL CHECK (scope_kind IN ('workflow', 'step')),
+  scope_key          TEXT NOT NULL,
+  resolved_key       TEXT NOT NULL,
+  holder_run_id      TEXT NOT NULL,
+  holder_step_run_id TEXT,
+  limit_value        INTEGER NOT NULL CHECK (limit_value >= 1),
+  status             TEXT NOT NULL CHECK (status IN ('active', 'queued', 'released')),
+  queued_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  admitted_at        TIMESTAMPTZ,
+  released_at        TIMESTAMPTZ,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_wf_conc_leases_active
+  ON workflow_concurrency_leases(project_id, scope_key, resolved_key, status, queued_at);
+CREATE INDEX IF NOT EXISTS idx_wf_conc_leases_holder_run
+  ON workflow_concurrency_leases(holder_run_id, status);
+CREATE INDEX IF NOT EXISTS idx_wf_conc_leases_holder_step
+  ON workflow_concurrency_leases(holder_step_run_id, status)
+  WHERE holder_step_run_id IS NOT NULL;
+
+-- ── BOSSAPP-1539: Workflow advancer restart safety, reclaim windows & durable advance_requested_at
+-- 1) Durable `advance_requested_at` flag (ONE_RUN_ENGINE §4.2): source of truth for pending
+--    advances so missed NOTIFYs or process restarts never wait for the 60 s safety sweep.
+-- 2) Durable executing ownership & advancer liveness (`executing_owner`, `executing_heartbeat_at`,
+--    `workflow_advancers`) so multi-process `reclaim_dead` never steals a live executor's step in
+--    the claim→execute or rollback→hand-back windows, and never revives steps of cancelled runs.
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS advance_requested_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_advance_requested
+  ON workflow_runs(advance_requested_at) WHERE advance_requested_at IS NOT NULL;
+
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS executing_owner TEXT;
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS executing_heartbeat_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS workflow_advancers (
+  worker_id    TEXT PRIMARY KEY,
+  hostname     TEXT,
+  pid          INTEGER,
+  started_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  heartbeat_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  stopped_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_advancers_live
+  ON workflow_advancers(heartbeat_at) WHERE stopped_at IS NULL;
+
+CREATE OR REPLACE FUNCTION boss_workflow_wake_step() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status THEN
+    UPDATE workflow_runs
+       SET advance_requested_at = clock_timestamp()
+     WHERE id = NEW.workflow_run_id
+       AND status IN ('queued', 'running', 'waiting', 'failed');
+    PERFORM pg_notify('boss_workflow_wake', json_build_object(
+      'run', NEW.workflow_run_id, 'project_id', NEW.project_id)::text);
+  END IF;
+  RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION boss_workflow_wake_run() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status THEN
+    IF NEW.status IN ('queued', 'running', 'waiting') THEN
+      UPDATE workflow_runs
+         SET advance_requested_at = clock_timestamp()
+       WHERE id = NEW.id;
+    END IF;
+    PERFORM pg_notify('boss_workflow_wake', json_build_object(
+      'run', NEW.id, 'project_id', NEW.project_id)::text);
+    IF NEW.parent_run_id IS NOT NULL THEN
+      UPDATE workflow_runs
+         SET advance_requested_at = clock_timestamp()
+       WHERE id = NEW.parent_run_id
+         AND status IN ('running', 'waiting');
+      PERFORM pg_notify('boss_workflow_wake', json_build_object(
+        'run', NEW.parent_run_id, 'project_id', NEW.project_id)::text);
+    END IF;
+  END IF;
+  RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION boss_workflow_wake_awaited() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE workflow_runs
+     SET advance_requested_at = clock_timestamp()
+   WHERE id IN (
+     SELECT DISTINCT workflow_run_id
+       FROM workflow_step_runs
+      WHERE (decision_id = NEW.id AND decision_id IS NOT NULL)
+         OR (status IN ('waiting', 'failed') AND output->'await'->>'id' = NEW.id)
+   );
+  PERFORM pg_notify('boss_workflow_wake', json_build_object(
+    'awaited', TG_TABLE_NAME, 'id', NEW.id)::text);
+  RETURN NULL;
+END $$;
+
+DO $$ DECLARE t text; c text; BEGIN
+  FOR t, c IN SELECT * FROM (VALUES
+      ('acceptance_checks', 'status')) AS v(t, c) LOOP
+    IF to_regclass(t) IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM pg_trigger WHERE tgname = t || '_wake_workflows'
+          AND tgrelid = to_regclass(t)) THEN
+      EXECUTE format('CREATE TRIGGER %I AFTER UPDATE OF %I ON %I FOR EACH ROW '
+                     'WHEN (OLD.%I IS DISTINCT FROM NEW.%I) '
+                     'EXECUTE FUNCTION boss_workflow_wake_awaited()',
+                     t || '_wake_workflows', c, t, c, c);
+    END IF;
+  END LOOP;
+END $$;

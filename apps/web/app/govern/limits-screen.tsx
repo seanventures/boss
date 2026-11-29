@@ -22,6 +22,7 @@ import { showToast } from "../client-forms";
 import { FailureLine, failureOf, type Failure } from "./control-board";
 import { resetDay } from "./spend-home";
 import { ScopedBudgetsCard } from "./scoped-budgets";
+import { WorkflowConcurrencyLimitsCard } from "./workflow-concurrency-limits";
 
 export const AT_LIMIT_CHOICES: { key: AtLimit; label: string; hint: string }[] = [
   { key: "pause", label: "Pause new work and ask me", hint: "Running builds stop at next step" },
@@ -370,6 +371,8 @@ export function LimitsScreen({ view, projectId, actor, unreachable, focus, onSav
     </form>
     {/* BOSSAPP-863: budgets by org, project, agent or workflow, checked mid-stage. */}
     <ScopedBudgetsCard projectId={projectId} actor={actor} />
+    {/* BOSSAPP-1521: configured workflow and step concurrency limits with live usage. */}
+    <WorkflowConcurrencyLimitsCard projectId={projectId} />
     </>
   );
 }

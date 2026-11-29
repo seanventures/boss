@@ -29408,6 +29408,13 @@ def create_workflow_definition(
             raise_workflow_error(error)
 
 
+# BOSSAPP-1521: list workflow & step concurrency limits before `/v1/workflows/{definition_id}`
+# so the static path is never captured as a definition_id.
+from .routers.concurrency import workflow_concurrency_router as _wf_concurrency_router  # noqa: E402
+
+app.include_router(_wf_concurrency_router)
+
+
 @app.get("/v1/workflows/{definition_id}", response_model=WorkflowDefinitionDetail)
 @permit(P.WORKFLOW_READ, scope=Scope.project(query="project_id"))
 def get_workflow_definition(
