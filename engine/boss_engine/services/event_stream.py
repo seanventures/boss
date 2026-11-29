@@ -36,7 +36,9 @@ invalidations (idempotent), and polling stays on as the fallback.
 
 LIVE SOURCES (BOSSAPP-1510). The same channel also announces rows that are not events, each with
 a `source` the stream reads its row by: `turn` (an agent_turns row: the transcript and its tool
-calls), `step` (a workflow step's state changed), `meeting` (a panel's phase or state changed)
+calls), `step` (a workflow step's state changed: read from the workflow advancer's own
+`boss_workflow_wake` note, which this listener also hears, so a change is announced once),
+`meeting` (a panel's phase or state changed)
 and `output` (a step's own output stream, services/step_output.py). A connection gets them only
 when it asks (`?sources=`), so an events-only stream and every callback listener are untouched.
 They come WITH THEIR PAYLOAD, built by the same projection the polling read uses (the tool log's
@@ -398,6 +400,8 @@ class PgListener(threading.Thread):
             try:
                 with psycopg.connect(self.dsn, autocommit=True) as conn:
                     conn.execute(f"LISTEN {self.channel}")
+                    if self.channel == CHANNEL:
+                        conn.execute(f"LISTEN {WAKE_CHANNEL}")
                     if not first:
                         self.hub.resync_all()
                     first = False
@@ -409,6 +413,8 @@ class PgListener(threading.Thread):
                                 note = json.loads(n.payload)
                             except ValueError:
                                 continue
+                            if isinstance(note, dict) and n.channel == WAKE_CHANNEL:
+                                note = step_note(note)
                             if isinstance(note, dict):
                                 self.hub.publish(note)
                             if self._stop.is_set():
@@ -418,6 +424,22 @@ class PgListener(threading.Thread):
                 self.ready.clear()
                 self._stop.wait(backoff)
                 backoff = min(backoff * 2, 30.0)
+
+
+#: A step's state change is announced once, for the workflow advancer (BOSSAPP-1508,
+#: db/schema.sql boss_workflow_wake_step); the listener reads it here too, as the `step` source.
+WAKE_CHANNEL = "boss_workflow_wake"
+
+
+def step_note(wake: dict) -> Optional[dict]:
+    """A `boss_workflow_wake` note of a step, as the stream's `step` notification; None for a
+    run's or an awaited thing's wake (those are not step state)."""
+    step = wake.get("step")
+    if not step or not wake.get("status"):
+        return None
+    return {"source": "step", "id": f"step:{step}:{wake['status']}:{wake.get('attempt') or 0}",
+            "row_id": step, "project_id": wake.get("project_id"),
+            "event_type": "workflow.step_state", "run_id": wake.get("run")}
 
 
 _HUB: Optional[Hub] = None

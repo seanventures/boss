@@ -16958,8 +16958,11 @@ CREATE OR REPLACE FUNCTION boss_workflow_wake_step() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status THEN
+    -- `step`/`status`/`attempt` (BOSSAPP-1510): the same note is the live stream's step state
+    -- (services/event_stream.PgListener listens here too); the advancer reads only `run`.
     PERFORM pg_notify('boss_workflow_wake', json_build_object(
-      'run', NEW.workflow_run_id, 'project_id', NEW.project_id)::text);
+      'run', NEW.workflow_run_id, 'project_id', NEW.project_id,
+      'step', NEW.id, 'status', NEW.status, 'attempt', NEW.attempt)::text);
   END IF;
   RETURN NULL;
 END $$;
@@ -17057,26 +17060,8 @@ DO $$ BEGIN
   END IF;
 END $$;
 
--- A step's state, announced when it CHANGES (never on a heartbeat): the runs view and `/follow`
--- see a step start, wait and finish as it happens, not on their next read.
-CREATE OR REPLACE FUNCTION boss_step_state_notify() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-  PERFORM pg_notify('boss_events', json_build_object(
-    'source', 'step', 'id', 'step:' || NEW.id || ':' || NEW.status || ':' || NEW.attempt,
-    'row_id', NEW.id, 'project_id', NEW.project_id, 'event_type', 'workflow.step_state',
-    'run_id', NEW.workflow_run_id)::text);
-  RETURN NULL;
-END $$;
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'workflow_step_runs_notify_boss_events'
-                 AND tgrelid = 'workflow_step_runs'::regclass) THEN
-    CREATE TRIGGER workflow_step_runs_notify_boss_events
-      AFTER INSERT OR UPDATE OF status ON workflow_step_runs
-      FOR EACH ROW WHEN (NEW.status IS NOT NULL)
-      EXECUTE FUNCTION boss_step_state_notify();
-  END IF;
-END $$;
+-- A step's state rides `boss_workflow_wake` (boss_workflow_wake_step above, BOSSAPP-1508): the
+-- stream's listener turns each step note into a `step` row, so a step change is announced once.
 
 -- A panel's progress (a round saved, the meeting finished), announced when its phase or status
 -- changes: the meeting room shows a seat's turn as it lands.
