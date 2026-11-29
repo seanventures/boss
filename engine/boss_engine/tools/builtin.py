@@ -4118,6 +4118,7 @@ def _register_operations_tools(reg: ToolRegistry) -> None:
         exposure=Exposure(tags=("jobs", "queue")))
     def set_job_priority(ctx, *, project_id, actor, args):
         from ..ports import sql as _s
+        from ..services.core import emit_event, now_utc
         from ..services.jobs import (
             JOB_PRIORITY_BACKGROUND, JOB_PRIORITY_BULK, JOB_PRIORITY_INTERACTIVE,
             JOB_PRIORITY_REQUESTED, JOB_PRIORITY_URGENT,
@@ -4126,16 +4127,32 @@ def _register_operations_tools(reg: ToolRegistry) -> None:
                  "requested": JOB_PRIORITY_REQUESTED, "background": JOB_PRIORITY_BACKGROUND,
                  "bulk": JOB_PRIORITY_BULK}
         band = str(args["band"])
+        job_id = str(args["job_id"])
+        reason = str(args["reason"])
+        now = now_utc()
         with ctx.begin() as c:
-            n = c.execute(_s(
-                "UPDATE jobs SET priority = :p, priority_score = NULL, updated_at = now() "
-                "WHERE id = :i AND project_id = :proj"),
-                {"p": bands[band], "i": str(args["job_id"]), "proj": project_id}).rowcount
+            if band in ("urgent", "interactive"):
+                # Raising a job to urgent/interactive also clears any budget-hold run_after
+                # deferral so the worker can claim it immediately (BOSSAPP-777).
+                n = c.execute(_s(
+                    "UPDATE jobs SET priority = :p, priority_score = NULL, "
+                    "run_after = CASE WHEN run_after > :now THEN :now ELSE run_after END, "
+                    "updated_at = :now "
+                    "WHERE id = :i AND project_id = :proj"),
+                    {"p": bands[band], "i": job_id, "proj": project_id, "now": now}).rowcount
+            else:
+                n = c.execute(_s(
+                    "UPDATE jobs SET priority = :p, priority_score = NULL, updated_at = :now "
+                    "WHERE id = :i AND project_id = :proj"),
+                    {"p": bands[band], "i": job_id, "proj": project_id, "now": now}).rowcount
+            if n:
+                emit_event(c, project_id, "job.priority_changed", str(actor), "job", job_id,
+                           {"band": band, "priority": bands[band], "reason": reason[:500]})
         if not n:
             return {"ok": False, "error": "no such job in this project"}
-        return {"ok": True, "job_id": args["job_id"], "band": band,
+        return {"ok": True, "job_id": job_id, "band": band,
                 "priority": bands[band], "priority_score": None,
-                "reason": str(args["reason"]), "actor": actor}
+                "reason": reason, "actor": actor}
 
     @reg.tool(
         "find_starved_work",
@@ -4635,6 +4652,101 @@ def _register_work_item_tools(reg: ToolRegistry) -> None:
         except (RequestError, LookupError, ValueError) as refused:
             return {"ok": False, "error": str(refused)}
         return {"ok": True, **_json_safe(asked)}
+
+    @reg.tool(
+        "propose_pace_change",
+        "Propose a Pace (operational_intensity) or daily-cap limit change for this project as a "
+        "one-click decision card for the operator. Nothing changes until a person approves; "
+        "delegates cannot approve spend/cap changes.",
+        _obj({"daily_cap_usd": {"type": "number", "minimum": 0.01, "maximum": 1000000,
+                                "description": "proposed new daily spend cap in US dollars"},
+              "operational_intensity": {
+                  "type": "string",
+                  "enum": ["conservative", "balanced", "aggressive"],
+                  "description": "proposed Pace / operational intensity"},
+              "reason": {"type": "string",
+                         "description": "why this cap or Pace change is needed (shown on card)"},
+              "project_id": {"type": "string"}},
+             required=["reason"]),
+        kind="write", reversibility="safe", permission="skill:invoke",
+        exposure=Exposure(tags=("budget", "decisions")))
+    def propose_pace_change(ctx, *, project_id, actor, args):
+        import json as _json
+        from datetime import timedelta as _td
+        from ..services.core import emit_event, make_id, now_utc
+
+        pid = args.get("project_id") or project_id
+        reason = str(args.get("reason") or "").strip()
+        if not reason:
+            return {"ok": False, "error": "reason is required"}
+        daily_usd = args.get("daily_cap_usd")
+        intensity = str(args.get("operational_intensity") or "").strip().lower() or None
+        if daily_usd is None and intensity is None:
+            return {"ok": False,
+                    "error": "specify daily_cap_usd, operational_intensity, or both"}
+        daily_micros = int(round(float(daily_usd) * 1_000_000)) if daily_usd is not None else None
+        parts = []
+        if daily_micros is not None:
+            parts.append(f"daily cap to ${float(daily_usd):,.2f}")
+        if intensity:
+            parts.append(f"Pace to {intensity}")
+        change_desc = " and ".join(parts)
+        decision_id = make_id("dec")
+        rec = {
+            "action": "update_pace_or_daily_cap",
+            "daily_cap_usd_micros": daily_micros,
+            "operational_intensity": intensity,
+            "reason": reason[:500],
+            "reason_code": "pace_or_daily_cap_change",
+            "proposed_by": str(actor),
+            "recommended": f"Raise {change_desc} so held work can proceed.",
+            "why_a_person": "Changing a project's budget cap or Pace is a person's call.",
+        }
+        options = [
+            {"action": "approve", "label": f"Approve ({change_desc})"},
+            {"action": "reject", "label": "Keep current limits"},
+        ]
+        now = now_utc()
+        with ctx.begin() as c:
+            is_pg = getattr(getattr(c, "dialect", None), "name", "") == "postgresql"
+            r_expr = "CAST(:r AS JSONB)" if is_pg else ":r"
+            o_expr = "CAST(:o AS JSONB)" if is_pg else ":o"
+            c_expr = "CAST(:c AS JSONB)" if is_pg else ":c"
+            c.execute(
+                _text(
+                    "INSERT INTO decisions "
+                    "(id, project_id, task_id, question, recommendation, options, risk_tier, "
+                    " cost_summary, deadline_at, default_action, status) "
+                    f"VALUES (:id, :p, NULL, :q, {r_expr}, {o_expr}, 2, "
+                    f"        {c_expr}, :d, 'hold', 'pending')"
+                ),
+                {
+                    "id": decision_id,
+                    "p": pid,
+                    "q": f"Change {change_desc}? {reason[:240]}",
+                    "r": _json.dumps(rec),
+                    "o": _json.dumps(options),
+                    "c": _json.dumps({"daily_cap_usd": daily_usd,
+                                      "operational_intensity": intensity}),
+                    "d": now + _td(hours=48),
+                },
+            )
+            try:
+                with c.begin_nested():
+                    emit_event(c, pid, "decision.created", str(actor), "decision", decision_id,
+                               {"reason": "pace_or_daily_cap_change", "daily_cap_usd_micros": daily_micros,
+                                "operational_intensity": intensity, "risk_tier": 2})
+            except Exception:  # noqa: BLE001
+                pass
+        return {
+            "ok": True,
+            "decision_id": decision_id,
+            "project_id": pid,
+            "daily_cap_usd_micros": daily_micros,
+            "operational_intensity": intensity,
+            "change": change_desc,
+            "status": "pending",
+        }
 
     @reg.tool(
         "propose_secret",
@@ -7261,6 +7373,10 @@ def _register_debug_session_tools(reg: ToolRegistry) -> None:
               "until": {"type": "string",
                         "description": "REQUIRED. The condition that means it can stop — "
                                        "'the PR is approved', 'the deploy reports healthy'"},
+              "entity_id": {"type": "string",
+                            "description": "optional run/step/code_task/self_fix id to watch "
+                                           "so status changes or Shepherd escalations wake this "
+                                           "monitor early"},
               "interval_seconds": {"type": "integer",
                                    "description": "default 300; minimum 60"},
               "max_cycles": {"type": "integer",
@@ -7289,7 +7405,8 @@ def _register_debug_session_tools(reg: ToolRegistry) -> None:
                     thread_id=thread_id, prompt=str(args.get("check") or ""),
                     exit_condition=str(args.get("until") or ""),
                     interval_seconds=int(args.get("interval_seconds") or 300),
-                    max_cycles=int(args.get("max_cycles", 24) or 0))
+                    max_cycles=int(args.get("max_cycles", 24) or 0),
+                    watched_entity_id=str(args.get("entity_id") or "").strip() or None)
         except WakeupError as error:
             return {"ok": False, "error": str(error)}
         return {"ok": True, **_json_safe(row),
@@ -7658,6 +7775,201 @@ def _register_debug_session_tools(reg: ToolRegistry) -> None:
             return {"ok": False, "error": str(error)}
         return {"ok": True, **_json_safe(row),
                 "note": "recorded; this is re-read at the start of later turns in this thread"}
+
+    @reg.tool(
+        "cancel_workflow_run",
+        "Cancel an in-flight or failed workflow run (wfr_...) and every build/step it started. "
+        "Governed and logged: use when a run is stuck on a dead branch or superseded by a fresh "
+        "build.",
+        _obj({"run_id": {"type": "string", "description": "the wfr_... to cancel"},
+              "reason": {"type": "string", "description": "why this run is being cancelled"},
+              "project_id": {"type": "string"}},
+             ["run_id", "reason"]),
+        kind="write",
+        reversibility="safe", permission="workflow_run:control",
+        exposure=Exposure(tags=("workflows", "recovery")))
+    def cancel_workflow_run(ctx, *, project_id, actor, args):
+        from ..services import workflows as _workflows
+
+        pid = args.get("project_id") or project_id
+        run_id = str(args.get("run_id") or "").strip()
+        reason = str(args.get("reason") or "").strip()
+        if not run_id or not reason:
+            return {"ok": False, "error": "run_id and reason are required"}
+        with ctx.begin() as c:
+            try:
+                out = _workflows.cancel_run(c, pid, run_id, str(actor), reason=reason)
+            except _workflows.WorkflowError as error:
+                return {"ok": False, "error": str(error)}
+        return {"ok": True, "run_id": run_id, "status": out.get("status", "cancelled"),
+                "reason": reason, "actor": actor}
+
+    @reg.tool(
+        "start_fresh_build",
+        "Start a FRESH code build for the same brief on the project's repository and default "
+        "branch — NEVER extending or 'adding a feature' onto an unpushed or broken work branch. "
+        "Pass `from_run_id` (a failed crun_...) to copy its brief/repo onto the project's "
+        "default branch and cancel the old run if still open.",
+        _obj({"from_run_id": {"type": "string",
+                              "description": "the failed crun_... whose brief should be rebuilt fresh"},
+              "note": {"type": "string",
+                       "description": "optional recovery guidance appended to the fresh brief"},
+              "project_id": {"type": "string"}},
+             ["from_run_id"]),
+        kind="write",
+        reversibility="costs_money", permission="code_task:create",
+        exposure=Exposure(tags=("builds", "recovery")))
+    def start_fresh_build(ctx, *, project_id, actor, args):
+        import json as _json
+        from ..services.core import emit_event
+
+        pid = args.get("project_id") or project_id
+        from_run_id = str(args.get("from_run_id") or "").strip()
+        note = str(args.get("note") or "").strip()
+        if not from_run_id:
+            return {"ok": False, "error": "from_run_id is required"}
+        cts = services_module("code_task_service")
+        with ctx.begin() as c:
+            prev = c.execute(
+                _text("SELECT id, project_id, task_id, title, status, spec "
+                      "FROM code_task_runs WHERE id = :id AND project_id = :p"),
+                {"id": from_run_id, "p": pid},
+            ).mappings().first()
+            if prev is None:
+                return {"ok": False, "error": f"no code task run {from_run_id!r} in project {pid!r}"}
+            spec = prev["spec"] or {}
+            if isinstance(spec, str):
+                try:
+                    spec = _json.loads(spec)
+                except ValueError:
+                    spec = {}
+            # Resolve project default branch — NEVER reuse an unpushed work branch.
+            binding = c.execute(
+                _text("SELECT owner, repo, default_branch FROM github_repository_bindings "
+                      "WHERE project_id = :p AND status = 'active' "
+                      "ORDER BY updated_at DESC LIMIT 1"),
+                {"p": pid},
+            ).mappings().first()
+            owner = (spec.get("owner") or (binding or {}).get("owner")
+                     or getattr(ctx.settings, "target_github_owner", "") or "")
+            repo = (spec.get("repo") or (binding or {}).get("repo")
+                    or getattr(ctx.settings, "target_github_repo", "") or "")
+            default_branch = str(
+                (binding or {}).get("default_branch")
+                or spec.get("base_branch")
+                or "main"
+            ).strip() or "main"
+            # Never inherit a dead feature/work branch as base_branch.
+            if default_branch.startswith(("boss/", "ai/", "fix/", "feat/")):
+                default_branch = str((binding or {}).get("default_branch") or "main").strip() or "main"
+            if str(prev["status"] or "") in ("running", "queued", "blocked"):
+                c.execute(
+                    _text("UPDATE code_task_runs SET status = 'cancelled', phase = 'cancelled', "
+                          "error = :e, updated_at = now() WHERE id = :id"),
+                    {"id": from_run_id,
+                     "e": f"cancelled by {actor}: replaced by fresh build on {default_branch}"},
+                )
+                c.execute(
+                    _text("UPDATE jobs SET status = 'cancelled', updated_at = now() "
+                          "WHERE payload->>'run_id' = :id AND status IN ('queued', 'running')"),
+                    {"id": from_run_id},
+                )
+            instructions = str(spec.get("instructions") or prev["title"] or "").strip()
+            if note:
+                instructions = f"{instructions}\n\nRecovery note ({actor}): {note}"
+            new_run_id = cts.start_code_task(
+                c,
+                project_id=pid,
+                task_id=prev["task_id"],
+                title=str(prev["title"] or f"Fresh build ({from_run_id})"),
+                instructions=instructions,
+                acceptance_criteria=list(spec.get("acceptance_criteria") or []),
+                test_commands=list(spec.get("test_commands") or []),
+                owner=owner,
+                repo=repo,
+                base_branch=default_branch,
+                finalize_ctx={
+                    "fresh_build_from": from_run_id,
+                    "fresh_base_branch": default_branch,
+                    "recovery_actor": str(actor),
+                    "new_app": True,
+                },
+                jobs=ctx.jobs,
+                open_pr=True,
+            )
+            emit_event(
+                c, pid, "code_task.fresh_build_started", str(actor), "code_task_run",
+                str(new_run_id),
+                {
+                    "from_run_id": from_run_id,
+                    "new_run_id": str(new_run_id),
+                    "owner": owner,
+                    "repo": repo,
+                    "base_branch": default_branch,
+                    "extends_run_id": None,
+                },
+            )
+        return {
+            "ok": True,
+            "run_id": str(new_run_id),
+            "from_run_id": from_run_id,
+            "owner": owner,
+            "repo": repo,
+            "base_branch": default_branch,
+            "extends_run_id": None,
+        }
+
+    @reg.tool(
+        "verify_and_close_escalation",
+        "Close a Shepherd escalation ONLY after re-running or re-checking the exact failed item "
+        "and recording the passing verification result in the thread and on the escalation.",
+        _obj({"escalation_id": {"type": "string", "description": "the shesc_... id to close"},
+              "check_kind": {"type": "string",
+                             "description": "what check proved recovery (e.g. rerun_code_task, "
+                                            "self_fix_verified, fresh_build_passed, job_claimed)"},
+              "target_id": {"type": "string",
+                            "description": "the exact entity id re-run or re-checked"},
+              "for_task_ref": {"type": "string",
+                               "description": "optional original task_ref when target_id is a "
+                                              "successor run"},
+              "passed": {"type": "boolean",
+                         "description": "must be true to close; false records failed check and "
+                                        "leaves escalation open"},
+              "result_summary": {"type": "string",
+                                 "description": "concise verified result recorded on escalation "
+                                                "and in the thread"},
+              "project_id": {"type": "string"}},
+             ["escalation_id", "check_kind", "target_id", "passed", "result_summary"]),
+        kind="write",
+        reversibility="safe", permission="autopilot:operate",
+        exposure=Exposure(tags=("recovery", "shepherd")))
+    def verify_and_close_escalation(ctx, *, project_id, actor, args):
+        from ..services.self_healing import (
+            VerificationRequiredError,
+            verify_and_close_escalation as _verify_close,
+        )
+
+        pid = args.get("project_id") or project_id
+        thread_id = str(args.get("_thread_id") or "").strip() or None
+        try:
+            with ctx.begin() as c:
+                out = _verify_close(
+                    c,
+                    project_id=pid,
+                    escalation_id=str(args.get("escalation_id") or "").strip(),
+                    actor=str(actor),
+                    verification_check={
+                        "check_kind": str(args.get("check_kind") or "").strip(),
+                        "target_id": str(args.get("target_id") or "").strip(),
+                        "for_task_ref": str(args.get("for_task_ref") or "").strip(),
+                        "passed": bool(args.get("passed")),
+                    },
+                    result_summary=str(args.get("result_summary") or "").strip(),
+                    thread_id=thread_id,
+                )
+        except (VerificationRequiredError, LookupError) as error:
+            return {"ok": False, "error": str(error)}
+        return out
 
     @reg.tool(
         "retry_workflow_step",

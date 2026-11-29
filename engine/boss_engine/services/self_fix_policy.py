@@ -551,8 +551,32 @@ def area_of(paths: Iterable[str]) -> str:
     return "engine"
 
 
+def classify_for_tier3_pr(
+    changes: Iterable[FileChange],
+    policy: Optional[Policy] = None,
+) -> PathVerdict:
+    """BOSSAPP-777: classify a self-fix patch when protected paths (sandbox boundary, gates,
+    governance) are prepared as a tier-3 PR for a person to approve instead of refusing.
+
+    `classify()` stays unchanged (never self-installable). This returns a PathVerdict with
+    `tier=3` and flag `'protected_path_pr'` whenever `never` rules were hit so the PR builder
+    can open a tier-3 person-only review PR (never auto-installed, never delegable)."""
+    verdict = classify(changes, policy)
+    if verdict.ok:
+        return verdict
+    flags = sorted(set(verdict.flags) | {"protected_path_pr"})
+    return PathVerdict(
+        tier=3,
+        never=list(verdict.never),
+        tier3=list(verdict.tier3) + list(verdict.never),
+        flags=flags,
+        flag_detail=dict(verdict.flag_detail),
+        paths=list(verdict.paths),
+    )
+
+
 __all__ = ["FileChange", "HOST_EFFECT", "NEVER", "PROTECTED_ADJACENT", "PathVerdict", "Policy",
            "PolicyError", "TIER3", "adjacent_imports", "area_of", "area_words", "changed_lines",
-           "classify", "diagnosis_refusal", "diff_size", "host_effects", "is_shell_line",
-           "is_test_path", "load", "matches", "norm", "protected_symbols", "symbol_spans",
-           "symbol_words"]
+           "classify", "classify_for_tier3_pr", "diagnosis_refusal", "diff_size", "host_effects",
+           "is_shell_line", "is_test_path", "load", "matches", "norm", "protected_symbols",
+           "symbol_spans", "symbol_words"]

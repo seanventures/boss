@@ -98,8 +98,78 @@ def emit_event(
             data,
         )
     _after_event(connection, event_type, entity_type, entity_id, data)
+    _wakeup_event_hook(connection, project_id, event_type, entity_type, entity_id, data)
     _ticket_sync_hook(connection, project_id, event_id, event_type, entity_type, entity_id, data)
     return event_id
+
+
+#: Event prefixes that can wake an active monitor early (BOSSAPP-777): status changes on a
+#: watched run, step, code task, self-fix, or Shepherd escalation. Never re-entered on wakeup.*.
+_WAKEUP_EVENT_PREFIXES = (
+    "workflow.run_",
+    "workflow.step_",
+    "code_task.",
+    "self_fix.",
+    "shepherd.",
+)
+_WAKEUP_SKIP_EVENTS = frozenset({
+    "code_task.build_profile",
+    "code_task.swallowed_error",
+    "code_task.quiet",
+})
+
+
+def _wakeup_event_hook(
+    connection: Any,
+    project_id: str,
+    event_type: str,
+    entity_type: str,
+    entity_id: str,
+    data: dict,
+) -> None:
+    """Wake active monitors early when a watched run/step/code_task/self_fix changes or escalates."""
+    if not event_type or event_type.startswith("wakeup."):
+        return
+    if event_type in _WAKEUP_SKIP_EVENTS or not event_type.startswith(_WAKEUP_EVENT_PREFIXES):
+        return
+    if not project_id or connection is None:
+        return
+    candidates: list[str] = []
+    for raw in (
+        entity_id,
+        (data or {}).get("run_id"),
+        (data or {}).get("task_ref"),
+        (data or {}).get("self_fix_id"),
+        (data or {}).get("workflow_run_id"),
+        (data or {}).get("code_task_run_id"),
+        (data or {}).get("escalation_id"),
+    ):
+        val = str(raw or "").strip()
+        if val and val not in candidates:
+            candidates.append(val)
+    if not candidates:
+        return
+    nested = None
+    try:
+        from . import agent_wakeups
+
+        if hasattr(connection, "begin_nested"):
+            nested = connection.begin_nested()
+        for cid in candidates:
+            agent_wakeups.wake_early_for_entity(
+                connection,
+                project_id=project_id,
+                entity_id=cid,
+                reason=f"event {event_type} on {entity_type}:{cid}",
+                event_type=event_type,
+            )
+        if nested is not None:
+            nested.commit()
+    except Exception as error:  # noqa: BLE001 — never fail the event write
+        if nested is not None:
+            from ..db import release_failed_savepoint
+
+            release_failed_savepoint(nested, error, connection=connection)
 
 
 #: The event families a ticket write-back can follow (services/ticket_sync.HOOKED_EVENTS is
@@ -291,16 +361,18 @@ def _write_event(
     data: dict,
 ) -> str:
     event_id = make_id("evt")
+    is_pg = getattr(getattr(connection, "dialect", None), "name", "") == "postgresql"
+    data_expr = "CAST(:data AS JSONB)" if is_pg else ":data"
     connection.execute(
         sql(
-            """
+            f"""
             INSERT INTO events (
                 id, project_id, event_type, actor, entity_type, entity_id,
                 data, created_at
             )
             VALUES (
                 :id, :project_id, :event_type, :actor, :entity_type, :entity_id,
-                CAST(:data AS JSONB), clock_timestamp()
+                {data_expr}, clock_timestamp()
             )
             """
         ),

@@ -686,7 +686,7 @@ def claude_login_state(state: str, *, provider: str, kind: str,
     live = str((login or {}).get("state") or "")
     left = (login or {}).get("seconds_left")
     minutes = None if left is None else max(0, int(left) // 60)
-    if live == "expired":
+    if (login or {}).get("loggedIn") is False or live in ("expired", "signed_out", "logged_out"):
         return "login_expired", 0
     if live == "refresh_failed":
         return "login_refresh_failed", minutes

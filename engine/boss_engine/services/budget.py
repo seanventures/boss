@@ -1278,8 +1278,25 @@ class BudgetGovernor:
         category: str,
         amount_usd_micros: int,
         reason: str,
+        *,
+        included_in_subscription: bool = False,
     ) -> dict[str, Any]:
         snapshot = self.status_for_project(connection, project_id)
+        if included_in_subscription:
+            return {
+                "allowed": True,
+                "category": category,
+                "reason": reason,
+                "refusal": None,
+                "requested_usd_micros": 0,
+                "equivalent_usd_micros": int(amount_usd_micros or 0),
+                "included_in_subscription": True,
+                "budget_state": snapshot["budget_state"],
+                "post_reservation_budget_state": snapshot["budget_state"],
+                "cap_usd_micros": snapshot["cap_usd_micros"],
+                "available_usd_micros": snapshot["available_usd_micros"],
+                "post_reservation_available_usd_micros": snapshot["available_usd_micros"],
+            }
         check = self.money_check(connection, project_id, amount_usd_micros, snapshot)
         # The post-reservation numbers are those of the cap the request leaves nearest: a
         # period of the policy, the monthly limit, or the tightest hard scoped budget.
@@ -1466,7 +1483,71 @@ class BudgetGovernor:
         allocation_id: Optional[str] = None,
         risk_tier: Optional[int] = None,
         member_id: Optional[str] = None,
+        *,
+        included_in_subscription: bool = False,
     ) -> dict:
+        # BOSSAPP-777: included_in_subscription=True runs NEVER count against a money cap and
+        # NEVER hold money headroom. Still record a $0 BudgetReservation for auditability.
+        if included_in_subscription:
+            equivalent_usd_micros = int(amount_usd_micros or 0)
+            reservation_id = make_id("res")
+            now = now_utc()
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO budget_reservations (
+                        id, allocation_id, project_id, job_id, category, amount_usd_micros,
+                        status, reason, expires_at, created_at
+                    )
+                    VALUES (
+                        :id, :allocation_id, :project_id, :job_id, :category, 0,
+                        'active', :reason, :expires_at, :created_at
+                    )
+                    """
+                ),
+                {
+                    "id": reservation_id,
+                    "allocation_id": allocation_id,
+                    "project_id": project_id,
+                    "job_id": job_id,
+                    "category": category,
+                    "reason": reason,
+                    "expires_at": expires_at(expires_in_minutes),
+                    "created_at": now,
+                },
+            )
+            emit_event(
+                connection,
+                project_id,
+                "budget.reservation_created",
+                "budget_governor",
+                "budget_reservation",
+                reservation_id,
+                {
+                    "category": category,
+                    "amount_usd_micros": 0,
+                    "equivalent_usd_micros": equivalent_usd_micros,
+                    "included_in_subscription": True,
+                    "job_id": job_id,
+                    "allocation_id": allocation_id,
+                },
+            )
+            record_policy_eval(
+                connection, project_id, "budget.reserve", "allow",
+                action=category, reason="included_in_subscription holds $0 money headroom",
+                detail={"amount_usd_micros": 0, "equivalent_usd_micros": equivalent_usd_micros,
+                        "included_in_subscription": True, "reservation_id": reservation_id})
+            fresh = self.status_for_project(connection, project_id)
+            return {
+                "status": "reserved",
+                "reservation_id": reservation_id,
+                "decision_id": None,
+                "included_in_subscription": True,
+                "amount_usd_micros": 0,
+                "equivalent_usd_micros": equivalent_usd_micros,
+                "budget_state": fresh["budget_state"],
+                "message": "Subscription reservation created ($0 money headroom held).",
+            }
         # Covers every allocation and allocation-free caller. Try rather than wait: some
         # callers retain their transaction across work or already own source/allocation
         # locks. Contention must not form a lock-order cycle or queue behind provider I/O.

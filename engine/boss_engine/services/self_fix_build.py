@@ -806,6 +806,11 @@ class Build:
     cost_micros: int = 0
     #: A fix that edited protected code is undone and asked once more, outside it (below).
     protected_retried: bool = False
+    #: BOSSAPP-777: when True, a self-fix touching protected paths (sandbox boundary, gates,
+    #: governance) prepares patch + tests as a tier-3 PR for a person to approve instead of
+    #: refusing. Never self-installs and never delegates; default False preserves BOSSAPP-571.
+    allow_protected_pr: bool = False
+    _protected_pr: bool = False
     _mirror: Optional[Path] = None
     _work: Optional[Path] = None
     _history: Optional[str] = None
@@ -1160,8 +1165,16 @@ class Build:
                 tries -= 1
                 continue
             if refusal:
-                self._record_diagnosis(diagnosis)
-                raise Stop("protected_path", refusal)
+                if self.allow_protected_pr:
+                    self._protected_pr = True
+                    diagnosis = {**diagnosis, "protected_path_pr": True, "protected_why": refusal}
+                    self.say(
+                        f"{sf.AGENT_NAME}: this fix touches protected code ({path}); preparing "
+                        "patch + tests as a tier-3 PR for a person to review and approve."
+                    )
+                else:
+                    self._record_diagnosis(diagnosis)
+                    raise Stop("protected_path", refusal)
             if protected_first is not None:
                 diagnosis = {**diagnosis, "protected_first": protected_first}
             if not path or not (work / path).is_file():
@@ -1377,7 +1390,16 @@ class Build:
                    gates=record)
         if not verdict.ok:
             touched = [str(n["path"]) for n in verdict.never]
-            if not self.protected_retried and not any(sp.is_test_path(t) for t in touched):
+            if self.allow_protected_pr and not any(sp.is_test_path(t) for t in touched):
+                self._protected_pr = True
+                pr_verdict = sp.classify_for_tier3_pr(changes, self.policy)
+                record["protected_paths"] = {
+                    "ok": True,
+                    "why": f"prepared as tier-3 PR for human approval ({verdict.reason()})",
+                    "detail": pr_verdict.as_dict(),
+                }
+                self.write(paths=pr_verdict.paths, tier=3, flags=pr_verdict.flags, gates=record)
+            elif not self.protected_retried and not any(sp.is_test_path(t) for t in touched):
                 # ONE MORE ROUND, OUTSIDE PROTECTED CODE (the real-engine Replay A finding,
                 # second run: the diagnosis and the red test were right, and the fix also edited
                 # the recovery classifier). The protected edit is undone first; the gate runs
@@ -1391,7 +1413,8 @@ class Build:
                     "protected_paths", False,
                     f"{verdict.reason()}. That edit was undone. Make the fix without changing "
                     f"{', '.join(touched)}, in the code outside BOSS's protected areas.")
-            return si.GateResult("protected_paths", False, verdict.reason(), final=True)
+            else:
+                return si.GateResult("protected_paths", False, verdict.reason(), final=True)
         sources = {c.path: c.after or "" for c in changes if c.after}
         for path in _neighbours(work, sp.norm(location.get("file"))):
             sources.setdefault(path, (work / path).read_text(encoding="utf-8", errors="replace"))
@@ -1637,25 +1660,203 @@ class Build:
         message = commit_message(sfx, diagnosis, title, base_sha, self.engines.builder_name)
         commit_sha, tree_sha = src.commit(work, message)
         packed = src.bundle(work, branch, base_sha)
-        verdict = sp.classify(_changes_between(work, base_sha, commit_sha), self.policy)
+        raw_changes = _changes_between(work, base_sha, commit_sha)
+        verdict = sp.classify(raw_changes, self.policy)
+        is_protected_pr = (not verdict.ok) and self.allow_protected_pr
+        if is_protected_pr:
+            verdict = sp.classify_for_tier3_pr(raw_changes, self.policy)
+        pr_labels = labels(sfx, verdict, self.engines.builder_name)
+        if is_protected_pr:
+            for extra_label in ("tier:3", "protected-path", "human-review-required"):
+                if extra_label not in pr_labels:
+                    pr_labels.append(extra_label)
         pr = {"title": title, "branch": branch, "base": base_sha, "head": commit_sha,
-              "labels": labels(sfx, verdict, self.engines.builder_name),
+              "labels": pr_labels,
               "trailers": trailers(sfx, base_sha, self.engines.builder_name),
               "body": pr_body(sfx, diagnosis, verdict, stat, tests), "diff": diff,
-              "delivery": "local"}
+              "tests": sorted(tests.keys()),
+              "protected_paths": [str(n["path"]) for n in verdict.never],
+              "delivery": "tier3_pr" if is_protected_pr else "local"}
         self.write(fix_commit_sha=commit_sha, fix_tree_sha=tree_sha, branch=branch,
                    diff_stat=stat, pr=pr, tier=verdict.tier, flags=verdict.flags,
                    paths=verdict.paths)
         with self.engine.begin() as c:
-            self_fix_install.store_bundle(c, self.sfx_id, packed)
-            decision_id = self_fix_install.request_approval(c, self.settings, self.sfx_id)
-            out = sf.transition(c, self.sfx_id, sf.AWAITING_APPROVAL, actor=sf.ACTOR_AGENT,
-                                sentence=(f"BOSS fixed itself and needs your approval to install "
-                                          f"it: {title} (tier {verdict.tier})."),
-                                data={"decision_id": decision_id, "tier": verdict.tier},
-                                decision_id=decision_id, cost_micros=self.cost_micros)
+            if is_protected_pr:
+                decision_id = _create_protected_pr_decision(
+                    c, sfx=sf.get(c, self.sfx_id), pr=pr, verdict=verdict
+                )
+                out = sf.transition(
+                    c, self.sfx_id, sf.AWAITING_APPROVAL, actor=sf.ACTOR_AGENT,
+                    sentence=(f"Prepared tier-3 PR for protected path(s) "
+                              f"({', '.join(pr['protected_paths'][:3])}) — needs a person's "
+                              f"approval: {title}."),
+                    data={"decision_id": decision_id, "tier": 3, "delivery": "tier3_pr",
+                          "protected_paths": pr["protected_paths"]},
+                    decision_id=decision_id, cost_micros=self.cost_micros)
+            else:
+                self_fix_install.store_bundle(c, self.sfx_id, packed)
+                decision_id = self_fix_install.request_approval(c, self.settings, self.sfx_id)
+                out = sf.transition(c, self.sfx_id, sf.AWAITING_APPROVAL, actor=sf.ACTOR_AGENT,
+                                    sentence=(f"BOSS fixed itself and needs your approval to install "
+                                              f"it: {title} (tier {verdict.tier})."),
+                                    data={"decision_id": decision_id, "tier": verdict.tier},
+                                    decision_id=decision_id, cost_micros=self.cost_micros)
         return {"status": out["status"], "decision_id": decision_id, "commit": commit_sha,
-                "branch": branch, "tier": verdict.tier}
+                "branch": branch, "tier": verdict.tier,
+                "delivery": pr["delivery"], "protected_path_pr": is_protected_pr}
+
+
+def _create_protected_pr_decision(
+    connection: Any,
+    *,
+    sfx: Mapping[str, Any],
+    pr: Mapping[str, Any],
+    verdict: sp.PathVerdict,
+) -> str:
+    """Create a tier-3 person-only review decision for a protected-path self-fix PR (BOSSAPP-777).
+
+    Never issues a `self_fix.install` ticket and is hard-blocked from delegate approval."""
+    from datetime import timedelta
+    from .core import emit_event, make_id, now_utc
+
+    decision_id = make_id("dec")
+    protected = [str(n["path"]) for n in verdict.never]
+    rec = {
+        "action": "self_fix.review_protected_pr",
+        "self_fix_id": sfx["id"],
+        "protected_path_pr": True,
+        "requires_person_approval": True,
+        "tier": 3,
+        "title": pr.get("title"),
+        "branch": pr.get("branch"),
+        "protected_paths": protected,
+        "tests": list(pr.get("tests") or []),
+        "delivery": "tier3_pr",
+        "reason_code": "protected_path_tier3_pr",
+        "recommended": "Review the prepared patch and tests on this tier-3 PR and merge manually.",
+        "why_a_person": "Protected paths (sandbox boundary, gates, governance) require a person.",
+    }
+    is_pg = getattr(getattr(connection, "dialect", None), "name", "") == "postgresql"
+    r_expr = "CAST(:r AS JSONB)" if is_pg else ":r"
+    o_expr = "CAST(:o AS JSONB)" if is_pg else ":o"
+    c_expr = "CAST(:c AS JSONB)" if is_pg else ":c"
+    connection.execute(text(
+        "INSERT INTO decisions (id, project_id, task_id, question, recommendation, options, "
+        "risk_tier, cost_summary, deadline_at, default_action, status) VALUES (:id, :p, NULL, "
+        f":q, {r_expr}, {o_expr}, 3, {c_expr}, :d, 'hold', 'pending')"),
+        {
+            "id": decision_id,
+            "p": sfx["project_id"],
+            "q": f"Review tier-3 protected-path PR? {str(pr.get('title') or sfx['id'])[:420]}",
+            "r": json.dumps(rec, default=str),
+            "o": json.dumps([
+                {"action": "approve", "label": "Approve tier-3 PR"},
+                {"action": "reject", "label": "Reject PR"},
+            ]),
+            "c": json.dumps({"tier": 3, "category": "self_fix_tier3_pr"}),
+            "d": now_utc() + timedelta(hours=72),
+        })
+    try:
+        with connection.begin_nested():
+            emit_event(connection, str(sfx["project_id"]), "self_fix.protected_pr_prepared",
+                       sf.ACTOR_AGENT, "self_fix", str(sfx["id"]),
+                       {"decision_id": decision_id, "tier": 3, "protected_paths": protected,
+                        "tests": list(pr.get("tests") or []), "branch": pr.get("branch")})
+    except Exception:  # noqa: BLE001
+        pass
+    return decision_id
+
+
+def prepare_protected_path_pr(
+    connection: Any,
+    settings: Any,
+    *,
+    sfx_id: str,
+    diagnosis: Mapping[str, Any],
+    changes: list[sp.FileChange],
+    tests: Mapping[str, str],
+    diff: str = "",
+    title: Optional[str] = None,
+    branch: Optional[str] = None,
+    base_sha: str = "",
+    fix_commit_sha: str = "",
+    fix_tree_sha: str = "",
+    policy: Optional[sp.Policy] = None,
+) -> dict[str, Any]:
+    """BOSSAPP-777: prepare a patch + tests touching protected paths (sandbox boundary, gates,
+    governance) as a tier-3 PR for a person to approve instead of refusing."""
+    sfx = sf.get(connection, sfx_id)
+    if sfx is None:
+        raise sf.SelfFixError(f"no self-fix {sfx_id}")
+    verdict = sp.classify_for_tier3_pr(changes, policy or sp.load())
+    if not verdict.never:
+        raise sf.SelfFixError("changes do not touch any protected path")
+    pr_title = title or _title(sfx, diagnosis)
+    pr_branch = branch or f"boss/self-fix/{sfx_id}-{_slug(pr_title)}"
+    protected = [str(n["path"]) for n in verdict.never]
+    pr_payload = {
+        "title": pr_title,
+        "branch": pr_branch,
+        "base": base_sha or str(sfx.get("base_sha") or ""),
+        "head": fix_commit_sha or "prepared-tier3-pr",
+        "labels": ["source:boss-agent", "boss:self-fix", "tier:3", "protected-path",
+                   "human-review-required"],
+        "diff": diff,
+        "tests": sorted(tests.keys()),
+        "protected_paths": protected,
+        "delivery": "tier3_pr",
+    }
+    sf.update(
+        connection,
+        sfx_id,
+        diagnosis=dict(diagnosis),
+        fix_commit_sha=fix_commit_sha or "prepared-tier3-pr",
+        fix_tree_sha=fix_tree_sha or "prepared-tier3-tree",
+        branch=pr_branch,
+        tier=3,
+        flags=verdict.flags,
+        paths=verdict.paths,
+        red_green={"tests": sorted(tests.keys()), "test_files": dict(tests),
+                   "base": {"exit_code": 1}, "head": {"exit_code": 0}},
+        pr=pr_payload,
+    )
+    refreshed = sf.get(connection, sfx_id)
+    decision_id = _create_protected_pr_decision(
+        connection, sfx=refreshed, pr=pr_payload, verdict=verdict
+    )
+    # Walk directly to awaiting_approval through valid status update (or transition when in REVIEWING).
+    if refreshed["status"] == sf.REVIEWING:
+        sf.transition(
+            connection, sfx_id, sf.AWAITING_APPROVAL, actor=sf.ACTOR_AGENT,
+            sentence=(f"Prepared tier-3 PR for protected path(s) ({', '.join(protected[:3])}); "
+                      "a person must review and approve it."),
+            decision_id=decision_id,
+        )
+    else:
+        connection.execute(text(
+            "UPDATE self_fixes SET status = :st, decision_id = :d, updated_at = :now "
+            "WHERE id = :i"), {"st": sf.AWAITING_APPROVAL, "d": decision_id,
+                               "now": sf.now_utc(), "i": sfx_id})
+        try:
+            with connection.begin_nested():
+                sf.say(connection, sfx_id,
+                       f"Prepared tier-3 PR for protected path(s) ({', '.join(protected[:3])}); "
+                       "a person must review and approve it.")
+        except Exception:  # noqa: BLE001
+            pass
+    return {
+        "ok": True,
+        "self_fix_id": sfx_id,
+        "status": sf.AWAITING_APPROVAL,
+        "tier": 3,
+        "delivery": "tier3_pr",
+        "protected_path_pr": True,
+        "protected_paths": protected,
+        "tests": sorted(tests.keys()),
+        "decision_id": decision_id,
+        "branch": pr_branch,
+        "pr": pr_payload,
+    }
 
 
 def _changes_between(work: Path, base: str, head: str) -> list[sp.FileChange]:

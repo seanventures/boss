@@ -374,7 +374,23 @@ def on_approved(connection: Connection, settings: Any, row: Mapping[str, Any], a
     sf.transition(connection, sfx["id"], sf.APPROVED, actor=actor,
                   sentence=f"Approved by {actor}: BOSS installs its fix next.",
                   data={"decision_id": row.get("id"), "approved_by": actor})
-    return issue_ticket(connection, settings, sfx["id"], kind="install", approved_by=actor)
+    ticket = issue_ticket(connection, settings, sfx["id"], kind="install", approved_by=actor)
+    # BOSSAPP-777: always expose one clear "Install now" action alongside the signed ticket so
+    # an approved self-fix executes via the host installer when watching OR gives the operator
+    # one unambiguous action when the host watcher is not running.
+    watching = installer_seen(connection)["watching"]
+    command = ticket.get("command") or MANUAL_COMMAND.format(sfx=sfx["id"])
+    install_now = {
+        "label": "Install now",
+        "command": command,
+        "ticket_id": ticket.get("ticket_id"),
+        "installer_watching": watching,
+        "mode": "automatic_host_installer" if watching else "manual_install_now",
+    }
+    if not watching:
+        sf.say(connection, sfx["id"],
+               f"Approved by {actor}. Host installer is not watching — Install now: `{command}`.")
+    return {**ticket, "install_now": install_now}
 
 
 def on_rejected(connection: Connection, row: Mapping[str, Any], actor: str,
@@ -662,6 +678,48 @@ def _install_phase(connection: Connection, settings: Any, sfx: dict[str, Any], t
                       installed_stack_head=head, installed_at=now_utc(), stack_state="on_stack")
         _stack(connection, sf.get(connection, sfx_id))
         _finish(connection, ticket_id, "done")
+        # BOSSAPP-777: wake any Engineering Captain / monitor watching this self-fix or its run
+        # so recovery continues immediately after install completes.
+        _wake_captain_on_install_complete(connection, sfx, head=str(head or ""))
+
+
+def _wake_captain_on_install_complete(
+    connection: Connection,
+    sfx: Mapping[str, Any],
+    *,
+    head: str = "",
+) -> None:
+    """Wake monitors and the Engineering Captain thread when a self-fix finishes installing."""
+    from . import agent_wakeups
+
+    project_id = str(sfx.get("project_id") or "")
+    sfx_id = str(sfx.get("id") or "")
+    run_id = str(sfx.get("run_id") or "")
+    if not project_id or not sfx_id:
+        return
+    try:
+        with connection.begin_nested():
+            for entity_id in [e for e in (sfx_id, run_id) if e]:
+                agent_wakeups.wake_early_for_entity(
+                    connection,
+                    project_id=project_id,
+                    entity_id=entity_id,
+                    reason=f"self-fix {sfx_id} installed (stack {head[:12]}); ready to verify",
+                    event_type="self_fix.installed",
+                )
+            # Also wake the Engineering Captain's active self-healing monitor if one exists.
+            now = now_utc()
+            rows = connection.execute(text(
+                "SELECT id FROM agent_wakeups "
+                "WHERE project_id = :p AND actor = 'engineering_captain' "
+                "  AND kind = 'monitor' AND status = 'active' AND next_wake_at > :now"),
+                {"p": project_id, "now": now}).all()
+            for r in rows:
+                connection.execute(text(
+                    "UPDATE agent_wakeups SET next_wake_at = :now, updated_at = :now "
+                    "WHERE id = :id"), {"id": r[0], "now": now})
+    except Exception:  # noqa: BLE001 — wake is best-effort, never rolls back an install
+        log.debug("self_fix_install: captain wake skipped for %s", sfx_id, exc_info=True)
 
 
 def _rollback_phase(connection: Connection, sfx: dict[str, Any], ticket_id: str, phase: str,

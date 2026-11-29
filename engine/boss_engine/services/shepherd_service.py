@@ -63,20 +63,42 @@ def open_question(c: Any, *, project_id: str, task_ref: str, question: str,
     """THE ONE WAY SHEPHERD ASKS (independent re-check R4). Never about a build that waits on a
     person (build_waits.build_waits_on_person: a plan, a merge, any open decision); never a
     second open question about the same build; never the same words twice in a project.
-    Returns the new question's id, or None when it was not asked."""
-    from .build_waits import build_waits_on_person
+    Returns the new question's id, or None when it was not asked.
 
-    if task_ref and build_waits_on_person(c, task_ref):
-        return None
+    BOSSAPP-777: every newly inserted escalation routes to the owning agent's thread as an
+    immediate wake (code/build/self-fix -> Engineering Captain; deploy -> Deployment Manager;
+    otherwise creator) and wakes any active monitor watching `task_ref`."""
+    from .build_waits import build_waits_on_person
+    from .self_healing import route_escalation_to_owner
+
+    if task_ref:
+        try:
+            with c.begin_nested():
+                if build_waits_on_person(c, task_ref):
+                    return None
+        except Exception:  # noqa: BLE001 — minimal fixtures without code_task_runs
+            pass
     if c.execute(sql("SELECT 1 FROM shepherd_escalations WHERE status = 'open' AND "
                      "(task_ref = :t OR (project_id = :p AND question = :q)) LIMIT 1"),
                  {"t": task_ref, "p": project_id, "q": question}).first():
         return None
     esc_id = make_id("shesc")
-    c.execute(sql("INSERT INTO shepherd_escalations (id, project_id, task_ref, question, options, "
-                  "evidence) VALUES (:id, :p, :t, :q, CAST(:o AS JSONB), CAST(:e AS JSONB))"),
+    is_pg = getattr(getattr(c, "dialect", None), "name", "") == "postgresql"
+    o_expr = "CAST(:o AS JSONB)" if is_pg else ":o"
+    e_expr = "CAST(:e AS JSONB)" if is_pg else ":e"
+    c.execute(sql(f"INSERT INTO shepherd_escalations (id, project_id, task_ref, question, options, "
+                  f"evidence) VALUES (:id, :p, :t, :q, {o_expr}, {e_expr})"),
               {"id": esc_id, "p": project_id, "t": task_ref, "q": question,
                "o": json.dumps(options), "e": json.dumps(evidence, default=str)})
+    route_escalation_to_owner(
+        c,
+        project_id=project_id,
+        escalation_id=esc_id,
+        task_ref=task_ref,
+        question=question,
+        evidence=evidence if isinstance(evidence, dict) else {"detail": evidence},
+        options=options,
+    )
     return esc_id
 
 def signals(connection, run_id: str) -> dict[str, Any]:
@@ -357,10 +379,11 @@ def propose(engine, settings: Settings, run_id: str, *,
              "sb": verdict.stopped_because})
 
         esc_id = None
-        # Escalate when a human is required, when the spend is large enough to deserve assent,
+        # Escalate when a human is required, when a deterministic failure loop is detected
+        # (BOSSAPP-777: "retry is pointless"), when the spend is large enough to deserve assent,
         # or when the check did NOT corroborate an expensive action. An unconfirmed hypothesis
         # must not be acted on with money.
-        if verdict.stopped_because == "human" or confirm_needed or (
+        if verdict.stopped_because in ("human", "loop") or confirm_needed or (
                 not confirmed and est > 0):
             payload = escalation(run_id, cls, evidence={
                 "observed": observe, "check": check_note, "confirmed": confirmed,
@@ -368,9 +391,15 @@ def propose(engine, settings: Settings, run_id: str, *,
                             ("phase", "age_min", "spent_usd", "repeated_stages",
                              "checkpointed", "has_pr") if k in sig},
                 "error": sig["error"][:400],
+                **({"reason": "retry_is_pointless"} if verdict.stopped_because == "loop" else {}),
             }, costs=({verdict.remedy.id: est} if verdict.remedy and est else None))
+            question_text = (
+                f"{payload['question']} Same deterministic failure repeated — retry is pointless."
+                if verdict.stopped_because == "loop"
+                else payload["question"]
+            )
             esc_id = open_question(c, project_id=project_id, task_ref=run_id,
-                                   question=payload["question"], options=payload["options"],
+                                   question=question_text, options=payload["options"],
                                    evidence=payload["evidence"])
 
         # Phase 1 records what it WOULD do. The ledger row is marked available, never used —
@@ -473,6 +502,146 @@ AUTONOMOUS_CLASSES = frozenset({_SPEND, _TURN, _INFRA, _PRSTEP})
 
 #: A job queued longer than this, with other work being claimed, is starved.
 STARVED_AFTER_MINUTES = 12
+
+#: BOSSAPP-777 blind spot (b): a job queued under budget_hold longer than this escalates as
+#: starved work (so a task-less P0 self-fix or build is never silently deferred forever).
+BUDGET_HOLD_STARVED_MINUTES = 10
+
+#: Markers in jobs.last_error indicating a budget hold deferral.
+BUDGET_HOLD_ERROR_MARKERS = (
+    "budget_hold",
+    "orange_defers_non_critical_work",
+    "red_halts_non_p0_work",
+    "red_freezes_infra_provisioning",
+    "red_freezes_tier2_effects",
+    "held — the budget is",
+)
+
+
+def _is_budget_hold_error(raw: Any) -> bool:
+    if isinstance(raw, dict):
+        text_val = " ".join(str(v or "") for v in raw.values())
+    else:
+        text_val = str(raw or "")
+    low = text_val.lower()
+    return any(m in low for m in BUDGET_HOLD_ERROR_MARKERS)
+
+
+def escalate_budget_held_jobs(
+    connection: Any,
+    project_id: str,
+    *,
+    min_minutes: int = BUDGET_HOLD_STARVED_MINUTES,
+) -> list[dict[str, Any]]:
+    """BOSSAPP-777 blind spot (b): find jobs queued under budget_hold > `min_minutes` and
+    escalate each as starved work (routed to the owning agent via `open_question`)."""
+    from .core import now_utc
+    from datetime import timedelta
+
+    cutoff = now_utc() - timedelta(minutes=int(min_minutes))
+    rows = connection.execute(
+        sql(
+            "SELECT id, kind, priority, payload, last_error, created_at, run_after "
+            "FROM jobs WHERE project_id = :p AND status = 'queued' "
+            "  AND created_at < :cutoff "
+            "ORDER BY priority ASC, created_at ASC LIMIT 20"
+        ),
+        {"p": project_id, "cutoff": cutoff},
+    ).mappings().all()
+
+    escalated: list[dict[str, Any]] = []
+    now = now_utc()
+    for row in rows:
+        if not _is_budget_hold_error(row["last_error"]):
+            continue
+        payload = _json_dict(row["payload"])
+        task_ref = str(
+            payload.get("self_fix_id")
+            or payload.get("run_id")
+            or row["id"]
+        )
+        created_at = row["created_at"]
+        if isinstance(created_at, str):
+            from datetime import datetime, timezone
+
+            try:
+                created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            except ValueError:
+                created_at = now
+        if created_at.tzinfo is None:
+            from datetime import timezone
+
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        waited_min = round(max(0.0, (now - created_at).total_seconds() / 60.0), 1)
+        last_err = (
+            row["last_error"].get("message")
+            if isinstance(row["last_error"], dict)
+            else str(row["last_error"] or "")
+        )
+        evidence = {
+            "reason": "budget_hold_starved",
+            "job_id": str(row["id"]),
+            "job_kind": str(row["kind"]),
+            "priority": int(row["priority"] or 0),
+            "waited_min": waited_min,
+            "last_error": str(last_err or "")[:400],
+            **({"self_fix_id": str(payload["self_fix_id"])} if payload.get("self_fix_id") else {}),
+            **({"run_id": str(payload["run_id"])} if payload.get("run_id") else {}),
+        }
+        esc_id = open_question(
+            connection,
+            project_id=project_id,
+            task_ref=task_ref,
+            question=(
+                f"Starved work: job {row['id']} ({row['kind']}, priority {row['priority']}) "
+                f"has been queued under budget_hold for {waited_min:.0f} minutes. "
+                f"Raise its priority or propose a Pace/daily-cap change?"
+            ),
+            options=["raise priority", "propose pace/cap change", "wait"],
+            evidence=evidence,
+        )
+        if esc_id:
+            escalated.append({
+                "escalation_id": esc_id,
+                "job_id": str(row["id"]),
+                "task_ref": task_ref,
+                "kind": str(row["kind"]),
+                "waited_min": waited_min,
+            })
+    return escalated
+
+
+def escalate_if_deterministic_repeat(
+    connection: Any,
+    *,
+    project_id: str,
+    task_ref: str,
+    error: str,
+    identical_count: int,
+    threshold: int = 3,
+    evidence: Optional[dict[str, Any]] = None,
+) -> Optional[str]:
+    """BOSSAPP-777 blind spot (c): same deterministic failure >= 3x escalates as 'retry is pointless'."""
+    if int(identical_count or 0) < int(threshold):
+        return None
+    ev = dict(evidence or {})
+    ev.update({
+        "reason": "retry_is_pointless",
+        "identical_failures": int(identical_count),
+        "error": str(error or "")[:400],
+    })
+    return open_question(
+        connection,
+        project_id=project_id,
+        task_ref=task_ref,
+        question=(
+            f"Retry is pointless: {task_ref} failed {identical_count} times with the same "
+            f"deterministic error ({str(error or '')[:160]}). Cancel this run and start a "
+            f"fresh build on the default branch, or change approach?"
+        ),
+        options=["cancel and start fresh build", "diagnose", "abandon"],
+        evidence=ev,
+    )
 
 #: A job holding a worker slot longer than this is wedged, not busy. Deliberately generous —
 #: a real code task legitimately runs for over an hour.
@@ -1072,6 +1241,9 @@ def sweep_starved_work(engine, settings: Settings, project_id: str, *,
     from .jobs import JOB_PRIORITY_BACKGROUND, JobLeaseService
 
     with begin(engine) as c:
+        budget_held_escalated = escalate_budget_held_jobs(
+            c, project_id, min_minutes=BUDGET_HOLD_STARVED_MINUTES
+        )
         starved = c.execute(
             sql("SELECT id, kind, priority, priority_score, "
                 "       EXTRACT(EPOCH FROM (now() - created_at))/60 AS waited_min "
@@ -1087,8 +1259,10 @@ def sweep_starved_work(engine, settings: Settings, project_id: str, *,
                 "LIMIT 20"), {"p": project_id}).mappings().all()
 
     if not starved:
-        return {"project_id": project_id, "starved": 0, "acted": [],
-                "note": "nothing has been waiting long enough to call starved"}
+        return {"project_id": project_id, "starved": len(budget_held_escalated), "acted": [],
+                "budget_held_escalated": budget_held_escalated,
+                "note": ("budget-held starved jobs escalated" if budget_held_escalated
+                         else "nothing has been waiting long enough to call starved")}
 
     best_waiting = min(int(r["priority"] or 999) for r in starved)
     acted: list[dict[str, Any]] = []
@@ -1131,9 +1305,10 @@ def sweep_starved_work(engine, settings: Settings, project_id: str, *,
         with begin(engine) as c:
             emit_event(c, project_id, "shepherd.unstarved", actor, "project", project_id,
                        {"starved": len(starved), "acted": acted})
-    return {"project_id": project_id, "starved": len(starved),
+    return {"project_id": project_id, "starved": len(starved) + len(budget_held_escalated),
             "waiting": [dict(r) | {"waited_min": round(float(r["waited_min"]), 1)}
                         for r in starved[:5]],
+            "budget_held_escalated": budget_held_escalated,
             "acted": acted}
 
 
@@ -1815,10 +1990,21 @@ def _inflight_snapshots(connection, project_id: str, limit: int = 50, *,
             WHERE project_id = :p AND status = 'failed'
             GROUP BY 1"""), {"p": project_id}).all()
     }
+    identical_failures = {
+        (str(r[0]), str(r[1])): int(r[2]) for r in connection.execute(sql("""
+            SELECT COALESCE(finalize_ctx->>'root_run_id', id) AS root,
+                   left(lower(trim(coalesce(error, ''))), 120) AS sig,
+                   count(*) AS n
+            FROM code_task_runs
+            WHERE project_id = :p AND status = 'failed'
+              AND trim(coalesce(error, '')) <> ''
+            GROUP BY 1, 2"""), {"p": project_id}).all()
+    }
     snaps = []
     for row in rows:
         fp = fps.get(row["id"])
         keeper = first_by_fp.get(fp) if fp else None
+        err_sig = (row["run_error"] or "").strip().lower()[:120]
         snaps.append(RunSnapshot(
             run_id=row["id"], project_id=row["project_id"], status=row["status"],
             phase=row["phase"] or "", title=row["title"] or "",
@@ -1848,6 +2034,8 @@ def _inflight_snapshots(connection, project_id: str, limit: int = 50, *,
             # the LINEAGE, not the row: each retry is a new run, so counting per-run would
             # always read zero and the cap would never bind.
             platform_retries=platform_retries.get(row["root_run"], 0),
+            identical_failures=identical_failures.get((str(row["root_run"]), err_sig), 0)
+            if err_sig else 0,
             was_leased=bool(row["ever_leased"]),
             minutes_since_any_lease=since_lease,
             median_minutes=median, sample_size=samples,
