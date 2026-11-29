@@ -495,7 +495,18 @@ def test_c_promoting_v8_leaves_the_in_flight_v7_run_on_v7(client, engine, parts)
     with engine.connect() as c:
         assert agent_deployments.get(c, PROJECT, key, "prod")["version"] == 7, \
             "nothing moves before the approval"
-    ok = client.post(f"/v1/decisions/{decision}/approve", json={"actor": "ceo", "note": "ship"})
+    # SEPARATION OF DUTIES (BOSSAPP-1527): the person who asked for the promotion never also
+    # approves it — a production release has no single-person exception.
+    own = client.post(f"/v1/decisions/{decision}/approve", json={"actor": "ceo", "note": "ship"})
+    assert own.status_code == 409 and "Separation of duties" in own.text, own.text
+    with engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO project_members (id, project_id, member_id, display_name, member_type, "
+            "role_keys, permissions) VALUES ('pm_p3_second', :p, 'second_approver', 'Second "
+            "Approver', 'human', '[\"ceo\"]'::jsonb, '[\"decision_resolve\"]'::jsonb) "
+            "ON CONFLICT (project_id, member_id) DO NOTHING"), {"p": PROJECT})
+    ok = client.post(f"/v1/decisions/{decision}/approve",
+                     json={"actor": "second_approver", "note": "ship"})
     assert ok.status_code == 200, ok.text
     with engine.connect() as c:
         prod = agent_deployments.get(c, PROJECT, key, "prod")
