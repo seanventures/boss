@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2549 operations.
+# 2551 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -2508,6 +2508,7 @@
 "GET /v1/workers": ["permit infra:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/workers/register": ["permit worker:lease @ org", "-"]
 "GET /v1/workers/scaling": ["permit infra:read @ project(query=project_id)", "OAPVU"]
+"GET /v1/workflow-code/receipt": ["permit workflow_run:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/workflow-compensation-runs/{compensation_id}/complete": ["permit worker:lease @ org", "-"]
 "POST /v1/workflow-compensation-runs/{compensation_id}/fail": ["permit worker:lease @ org", "-"]
 "GET /v1/workflow-mappings": ["permit workflow:read @ project(query=project_id)", "OAPVU"]
@@ -2522,6 +2523,7 @@
 "POST /v1/workflow-runs/{run_id}/cancel": ["permit workflow_run:control @ project(body=project_id)", "OAP"]
 "GET /v1/workflow-runs/{run_id}/chain": ["permit workflow_run:read @ project(query=project_id) +writes_on_get", "OAPVU"]
 "POST /v1/workflow-runs/{run_id}/chain/load": ["permit workflow_run:read @ project(query=project_id) +writes_on_get", "OAPVU"]
+"POST /v1/workflow-runs/{run_id}/code-hold/accept": ["permit workflow_run:compensate @ project(body=project_id)", "OA"]
 "POST /v1/workflow-runs/{run_id}/compensate": ["permit workflow_run:compensate @ project(body=project_id)", "OA"]
 "POST /v1/workflow-runs/{run_id}/compensations/claim": ["permit worker:lease @ org", "-"]
 "GET /v1/workflow-runs/{run_id}/context-trace": ["permit workflow_run:read @ project(query=project_id)", "OAPVU"]

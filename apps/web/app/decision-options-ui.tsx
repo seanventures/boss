@@ -14,7 +14,7 @@ import { GatedButton } from "../components/gated";
 import type { DecisionActionOffer, DecisionFeedItem } from "../lib/decisions";
 import { obsWrite } from "./observability/obs-write";
 
-type Effect = { type?: string; target?: string; title?: string; status?: string; assignee?: string; body?: string };
+type Effect = { type?: string; target?: string; title?: string; status?: string; assignee?: string; body?: string; choice?: string };
 type Option = { id: string; label: string; detail: string; effects: Effect[] };
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {});
@@ -38,6 +38,10 @@ export function effectWords(e: Effect): string {
     case "update_status": return `Set ${e.target} to ${e.status}`;
     case "assign": return `Assign ${e.target} to ${e.assignee}`;
     case "cancel_tree": return `Cancel ${e.target} and its open children`;
+    // A run held for a BOSS code change (engine run_code_pins): BOSS carries the answer out.
+    case "workflow_code_hold":
+      return e.choice === "accept" ? "Resume the run on the new code"
+        : e.choice === "migrate" ? "Migrate the run to the running BOSS code" : "Cancel the run";
     default: return String(e.type ?? "");
   }
 }

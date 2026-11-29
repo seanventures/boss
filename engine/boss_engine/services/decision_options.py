@@ -48,6 +48,11 @@ ACTION = "choose_option"
 MAX_OPTIONS = 8
 MAX_EFFECTS = 10
 EFFECT_TYPES = ("comment", "create", "update_status", "assign", "cancel_tree")
+#: Effects only BOSS itself may offer (never an agent's offer_options): what a person may do
+#: with a workflow run held because BOSS changed the code it started on (run_code_pins,
+#: BOSSAPP-1518). Its chooser also needs the run-migration permission (`precheck`).
+SYSTEM_EFFECT_TYPES = ("workflow_code_hold",)
+CODE_HOLD_CHOICES = ("accept", "migrate", "cancel")
 #: The signature scheme (BOSSAPP-816's): HMAC-SHA256 under the identity server key.
 SIGNATURE_SCHEME = "hs1"
 _LABEL = "decision-option"
@@ -69,12 +74,22 @@ def _target_ids(effect: Mapping[str, Any]) -> list[str]:
     return ids
 
 
-def normalize_effect(connection: Connection, project_id: str, raw: Any) -> dict[str, Any]:
+def normalize_effect(connection: Connection, project_id: str, raw: Any, *,
+                     system: bool = False) -> dict[str, Any]:
     from . import work_items
 
     if not isinstance(raw, Mapping):
         raise OptionError("each effect is an object with a type")
     kind = str(raw.get("type") or "").strip()
+    if system and kind in SYSTEM_EFFECT_TYPES:
+        run_id = str(raw.get("run_id") or "").strip()
+        choice = str(raw.get("choice") or "").strip()
+        if choice not in CODE_HOLD_CHOICES or connection.execute(text(
+                "SELECT 1 FROM workflow_runs WHERE id = :r AND project_id = :p"),
+                {"r": run_id, "p": project_id}).first() is None:
+            raise OptionError("a workflow_code_hold effect names a run of this project and a "
+                              f"choice of {', '.join(CODE_HOLD_CHOICES)}")
+        return {"type": kind, "run_id": run_id, "choice": choice}
     if kind not in EFFECT_TYPES:
         raise OptionError(f"effect type must be one of {', '.join(EFFECT_TYPES)}")
     effect: dict[str, Any] = {"type": kind}
@@ -115,7 +130,8 @@ def normalize_effect(connection: Connection, project_id: str, raw: Any) -> dict[
     return effect
 
 
-def normalize_options(connection: Connection, project_id: str, raw: Any) -> list[dict[str, Any]]:
+def normalize_options(connection: Connection, project_id: str, raw: Any, *,
+                      system: bool = False) -> list[dict[str, Any]]:
     if not isinstance(raw, list) or not raw:
         raise OptionError("offer at least one option")
     if len(raw) > MAX_OPTIONS:
@@ -137,7 +153,8 @@ def normalize_options(connection: Connection, project_id: str, raw: Any) -> list
             raise OptionError(f"an option has at most {MAX_EFFECTS} effects")
         out.append({"id": oid, "label": label[:120],
                     "detail": str(option.get("detail") or "").strip()[:500],
-                    "effects": [normalize_effect(connection, project_id, e) for e in effects]})
+                    "effects": [normalize_effect(connection, project_id, e, system=system)
+                                for e in effects]})
     return out
 
 
@@ -188,12 +205,16 @@ def signature_valid(decision_id: str, option: Mapping[str, Any]) -> bool:
 
 def offer(connection: Connection, *, project_id: str, question: str, options: Any, asker: str,
           work_item_id: Optional[str] = None, context: str = "", risk_tier: int = 1,
-          task_id: Optional[str] = None) -> dict[str, Any]:
-    """Raise a choose-one decision whose options carry signed effects. Returns the card."""
+          task_id: Optional[str] = None, system: bool = False,
+          extra: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """Raise a choose-one decision whose options carry signed effects. Returns the card.
+
+    `system` (BOSS's own cards only, never an agent's tool call) allows SYSTEM_EFFECT_TYPES;
+    `extra` adds recommendation keys that say what the card is about (e.g. `held_run_id`)."""
     question = str(question or "").strip()
     if not question:
         raise OptionError("ask a question")
-    shaped = normalize_options(connection, project_id, options)
+    shaped = normalize_options(connection, project_id, options, system=system)
     if work_item_id and connection.execute(text(
             "SELECT 1 FROM work_items WHERE id = :w AND project_id = :p"),
             {"w": work_item_id, "p": project_id}).first() is None:
@@ -201,6 +222,9 @@ def offer(connection: Connection, *, project_id: str, question: str, options: An
     for option in shaped:
         option["target_snapshot"] = snapshot(connection, project_id, option["effects"])
     recommendation = {
+        # What the card is about (`extra`) FIRST: never a key below, which say what it does.
+        **{k: v for k, v in dict(extra or {}).items()
+           if k not in ("action", "effect_options", "binding_version")},
         "action": "choose_option",
         "asker": asker,
         "about_work_item_id": work_item_id,
@@ -260,6 +284,24 @@ def chosen(decision: Mapping[str, Any], choose: Optional[str]) -> dict[str, Any]
     return option
 
 
+def precheck(connection: Connection, decision: Mapping[str, Any], choose: Optional[str],
+             actor: str) -> None:
+    """What the chosen option needs beyond the card's own approval, checked BEFORE the approval
+    is recorded (DecisionService.transition): a held run's answer re-pins what code the run
+    executes, so its chooser needs the run-migration permission and the run must still be held
+    by this card. Raises OptionError (the approval is refused, nothing recorded)."""
+    option = chosen(decision, choose)
+    for effect in option.get("effects") or []:
+        if effect.get("type") == "workflow_code_hold":
+            from . import run_code_pins
+
+            why = run_code_pins.refusal_to_choose(connection, str(decision["project_id"]),
+                                                  str(effect.get("run_id") or ""), actor,
+                                                  decision_id=str(decision["id"]))
+            if why:
+                raise OptionError(why)
+
+
 def _stale(connection: Connection, project_id: str, option: Mapping[str, Any]) -> set[str]:
     then = option.get("target_snapshot") or {}
     now = snapshot(connection, project_id, list(option.get("effects") or []))
@@ -278,6 +320,12 @@ def _run_effect(connection: Connection, settings: Any, project_id: str, effect: 
     from . import work_items as wi
 
     kind = effect["type"]
+    if kind == "workflow_code_hold":
+        from . import run_code_pins
+
+        return run_code_pins.carry_out_choice(connection, project_id=project_id,
+                                              run_id=effect["run_id"], choice=effect["choice"],
+                                              actor=actor, decision_id=decision_id)
     if kind == "comment":
         emit_event(connection, project_id, "work_item.commented", actor, "work_item",
                    effect["target"], {"body": effect["body"], "decision_id": decision_id})
@@ -371,9 +419,13 @@ def describe_effect(effect: Mapping[str, Any]) -> str:
         return f"Assign {effect.get('target')} to {effect.get('assignee')}"
     if kind == "cancel_tree":
         return f"Cancel {effect.get('target')} and its open children"
+    if kind == "workflow_code_hold":
+        return {"accept": "Resume the run on the new code",
+                "migrate": "Migrate the run to the running BOSS code",
+                "cancel": "Cancel the run"}.get(str(effect.get("choice")), "Answer the hold")
     return str(kind)
 
 
-__all__ = ["ACTION", "EFFECT_TYPES", "MAX_OPTIONS", "OptionError", "carry_out", "chosen",
+__all__ = ["ACTION", "CODE_HOLD_CHOICES", "SYSTEM_EFFECT_TYPES", "precheck", "EFFECT_TYPES", "MAX_OPTIONS", "OptionError", "carry_out", "chosen",
            "describe_effect", "effect_runs", "is_option_decision", "offer", "options_of",
            "sign_option", "signature_valid"]

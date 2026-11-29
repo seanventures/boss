@@ -7131,9 +7131,11 @@ def follow_authority_park(connection, *, project_id: str, run_id: str, step) -> 
             if recorded is not None else None)
     if recorded is None or live is None:
         return {"run_id": run_id, "step_id": step_id, "outcome": "parked", "error": message}
+    # A run held for a BOSS code change stays held: a person answers it (run_code_pins).
     connection.execute(text(
         "UPDATE workflow_runs SET status='running', paused_at=NULL, blocked_reason=NULL, "
-        "updated_at=now() WHERE id=:id AND status IN ('paused','waiting','running')"),
+        "updated_at=now() WHERE id=:id AND status IN ('paused','waiting','running') "
+        "AND code_hold IS NULL"),
         {"id": run_id})
     workflows.requeue_waiting_step(
         connection, project_id=project_id, step_run_id=step["id"],

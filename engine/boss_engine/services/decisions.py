@@ -949,6 +949,9 @@ class DecisionService:
                         "this decision has no options to choose from")
                 try:
                     decision_options.chosen(row, choose)
+                    # What the option itself needs (a held run's answer: its chooser may
+                    # migrate runs, and the run is still held by this card), before approving.
+                    decision_options.precheck(connection, row, choose, actor)
                 except decision_options.OptionError as refused:
                     raise InvalidDecisionTransitionError(str(refused)) from refused
             connection.execute(

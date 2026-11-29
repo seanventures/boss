@@ -18422,3 +18422,17 @@ DO $$ BEGIN
       FOR EACH ROW EXECUTE FUNCTION boss_step_output_notify();
   END IF;
 END $$;
+-- ── BOSSAPP-1518: an in-flight run stays on the BOSS code it started on ────────────────────────
+-- `code_version` on a run: the release ({boss, commit}) and the version of every handler its
+-- definition names, recorded at start ('{}' = a run from before this record; pinned on its first
+-- claim). On a step: the handler and version it was claimed with, and the versions of what
+-- pinning does not cover (kernel, prompts, model routing, unversioned capability code). A step
+-- whose handler changed incompatibly is never claimed: the run is paused with `code_hold`, the
+-- card (services/run_code_pins.py). GET /v1/workflow-code/receipt lists them.
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS code_version JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS code_hold JSONB;
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS handler TEXT;
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS handler_version INTEGER;
+ALTER TABLE workflow_step_runs ADD COLUMN IF NOT EXISTS code_version JSONB;
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_code_hold
+  ON workflow_runs (project_id) WHERE code_hold IS NOT NULL;

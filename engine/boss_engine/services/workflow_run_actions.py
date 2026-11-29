@@ -116,7 +116,9 @@ BUILD_WORKFLOW_KEY = "standard_product_delivery"
 
 #: Every action key this module can produce. The console holds an explanation per key and a
 #: test holds the two lists equal, so a new action cannot ship without its help text.
-RUN_ACTION_KEYS = ("recheck", "stop", "stop_and_rerun", "rerun", "remove", "build_on_research")
+#: The last two: a run held because BOSS changed the code it started on (run_code_pins).
+RUN_ACTION_KEYS = ("recheck", "stop", "stop_and_rerun", "rerun", "remove", "build_on_research",
+                   "accept_code_change", "migrate_to_running_code")
 STEP_ACTION_KEYS = ("retry_step", "skip_step")
 
 #: A verdict's three states. Only the first two reach the console; all three reach `require`.
@@ -473,6 +475,23 @@ def _verdicts(
         out.append(_verdict("build_on_research", build, state, why_not,
                             **({"discovery_id": found} if found else {})))
 
+    # HELD FOR A BOSS CODE CHANGE (run_code_pins, BOSSAPP-1518): the two ways on, besides Stop.
+    # Only on a held run; the card in Needs you offers the same answers.
+    hold = run.get("code_hold")
+    if isinstance(hold, dict) and hold and status == "paused":
+        first = (hold.get("changes") or [{}])[0]
+        change = (f"{first.get('handler')} v{first.get('from_version')} → "
+                  f"v{first.get('to_version')}")
+        out.append(_verdict("accept_code_change", "Resume on the new behaviour", ENABLED,
+                            title=f"Review {change}, then go on with it"))
+        out.append(_verdict("migrate_to_running_code", "Migrate to the running code", ENABLED,
+                            title=f"Move the whole run to {hold.get('running') or 'this release'}"))
+    else:
+        why = "this run is not held for a BOSS code change"
+        out.append(_verdict("accept_code_change", "Resume on the new behaviour", ABSENT, why))
+        out.append(_verdict("migrate_to_running_code", "Migrate to the running code", ABSENT,
+                            why))
+
     # PER STEP: Try again, and Skip and proceed — on the latest attempt of each step.
     for step in current:
         step_status = str(step.get("status") or "")
@@ -697,7 +716,7 @@ def load_runs(
     if not wanted:
         return {}
     runs = connection.execute(
-        text("SELECT r.id, r.status, r.input, v.spec FROM workflow_runs r "
+        text("SELECT r.id, r.status, r.input, r.code_hold, v.spec FROM workflow_runs r "
              "JOIN workflow_versions v ON v.id = r.workflow_version_id "
              "WHERE r.id = ANY(:ids) AND r.project_id = :p"),
         {"ids": wanted, "p": project_id},
@@ -733,7 +752,8 @@ def load_runs(
             "last_error": row.get("last_error"),
         })
     return {
-        r["id"]: ({"id": r["id"], "status": r["status"], "input": _json(r["input"], {}) or {}},
+        r["id"]: ({"id": r["id"], "status": r["status"], "input": _json(r["input"], {}) or {},
+                   "code_hold": _json(r.get("code_hold"), None)},
                   by_run[r["id"]])
         for r in runs
     }
