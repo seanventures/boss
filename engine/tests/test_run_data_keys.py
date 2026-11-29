@@ -94,28 +94,44 @@ class FakeAwsError(Exception):
         self.response = {"Error": {"Code": code, "Message": "secret detail"}}
 
 
+ARN_A = "arn:aws:kms:eu-west-1:000000000000:key/aaaa"
+ARN_B = "arn:aws:kms:eu-west-1:000000000000:key/bbbb"
+
+
 class FakeKms:
+    """Encrypt/Decrypt/DescribeKey, with aliases resolving to key ARNs."""
+
     def __init__(self) -> None:
-        self.store: dict[bytes, tuple[bytes, dict]] = {}
+        self.store: dict[bytes, tuple[bytes, dict, str]] = {}
+        self.aliases = {"alias/boss": ARN_A}
         self.fail: Optional[str] = None
+        self.calls: list[str] = []
+
+    def _arn(self, key: str) -> str:
+        return self.aliases.get(key, key)
 
     def encrypt(self, *, KeyId, Plaintext, EncryptionContext):
+        self.calls.append(f"encrypt {KeyId}")
         if self.fail:
             raise FakeAwsError(self.fail)
         blob = os.urandom(24)
-        self.store[blob] = (Plaintext, dict(EncryptionContext))
-        return {"CiphertextBlob": blob, "KeyId": KeyId}
+        self.store[blob] = (Plaintext, dict(EncryptionContext), self._arn(KeyId))
+        return {"CiphertextBlob": blob, "KeyId": self._arn(KeyId)}
 
     def decrypt(self, *, KeyId, CiphertextBlob, EncryptionContext):
+        self.calls.append(f"decrypt {KeyId}")
         if self.fail:
             raise FakeAwsError(self.fail)
-        plain, ctx = self.store.get(CiphertextBlob, (None, None))
+        plain, ctx, arn = self.store.get(CiphertextBlob, (None, None, None))
         if plain is None or ctx != EncryptionContext:
             raise FakeAwsError("InvalidCiphertextException")
+        if arn != self._arn(KeyId):
+            raise FakeAwsError("IncorrectKeyException")
         return {"Plaintext": plain}
 
     def describe_key(self, *, KeyId):
-        return {"KeyMetadata": {"KeyId": KeyId}}
+        self.calls.append(f"describe {KeyId}")
+        return {"KeyMetadata": {"KeyId": KeyId, "Arn": self._arn(KeyId)}}
 
 
 class FakeRest:
@@ -124,8 +140,10 @@ class FakeRest:
     def __init__(self) -> None:
         self.store: dict[str, tuple[bytes, Any]] = {}
         self.token_calls = 0
+        self.urls: list[str] = []
 
     def __call__(self, method: str, url: str, headers: dict, body: Optional[bytes], timeout: float):
+        self.urls.append(url)
         if "metadata" in url or "169.254.169.254" in url:
             self.token_calls += 1
             return 200, json.dumps({"access_token": "platform-token", "expires_in": 3600}).encode()
@@ -146,6 +164,8 @@ class FakeRest:
             handle = base64.urlsafe_b64encode(os.urandom(16)).decode().rstrip("=")
             self.store[handle] = (base64.urlsafe_b64decode(payload["value"] + "=="), None)
             return 200, json.dumps({"kid": "https://kv.vault.azure.net/keys/boss/v7", "value": handle}).encode()
+        if method == "GET" and "/keys/" in url:
+            return 200, json.dumps({"key": {"kid": url.split("?")[0]}, "attributes": {"enabled": True}}).encode()
         if "/unwrapkey" in url:
             plain, _ = self.store.get(payload["value"], (None, None))
             if plain is None:
@@ -199,11 +219,11 @@ def test_vault_transit_binds_the_aad_maps_failures_and_keeps_the_token_out_of_er
 
 def test_aws_kms_uses_a_digest_context_and_maps_errors_without_their_message():
     kms = FakeKms()
-    provider = kp.AwsKmsProvider("arn:aws:kms:eu-west-1:000000000000:key/test", client=kms)
+    provider = kp.AwsKmsProvider(ARN_A, client=kms)
     dek = os.urandom(32)
     wrapped = provider.wrap(dek, AAD)
     assert provider.unwrap(wrapped, AAD) == dek
-    (_, ctx), = kms.store.values()
+    (_, ctx, _), = kms.store.values()
     assert ctx == {"boss-aad-sha256": kp.aad_digest(AAD)} and b"wfr_1" not in json.dumps(ctx).encode()
     with pytest.raises(kp.KeyUnwrapRefused):
         provider.unwrap(wrapped, b"another run")
@@ -211,8 +231,12 @@ def test_aws_kms_uses_a_digest_context_and_maps_errors_without_their_message():
     with pytest.raises(kp.KeyProviderUnavailable) as slow:
         provider.wrap(dek, AAD)
     kms.fail = "AccessDeniedException"
-    with pytest.raises(kp.KeyUnwrapRefused) as denied:
+    with pytest.raises(kp.KeyProviderDenied) as denied:     # every key, not this row
         provider.wrap(dek, AAD)
+    for code in ("DisabledException", "KMSInvalidStateException", "NotFoundException"):
+        kms.fail = code
+        with pytest.raises(kp.KeyProviderDenied):
+            provider.unwrap(wrapped, AAD)
     assert "secret detail" not in str(slow.value) + str(denied.value)
 
 
@@ -229,6 +253,7 @@ def test_gcp_and_azure_round_trip_with_the_platform_token_cached():
     assert wrapped.master_key_id == "azure-keyvault:https://kv.vault.azure.net/keys/boss/v7"
     assert azure.unwrap(wrapped, AAD) == dek
     assert rest.token_calls == 2      # one per provider, then cached
+    assert azure.health()["ok"] and any(u.startswith("https://kv.vault.azure.net/keys/boss?") for u in rest.urls)
 
 
 def test_build_provider_reads_config_and_refuses_unknown_kinds(tmp_path):
@@ -240,6 +265,120 @@ def test_build_provider_reads_config_and_refuses_unknown_kinds(tmp_path):
         kp.configured_provider_kind({kp.PROVIDER_ENV: "rot13"})
     with pytest.raises(kp.KeyProviderMisconfigured):
         kp.build_provider("aws-kms", None, environ={})
+
+
+def test_no_credential_goes_to_a_key_or_url_the_configuration_does_not_name():
+    """A row in the database (a registry key_ref, a master_key_id) cannot point a credential
+    anywhere: Azure's bearer, Vault's token, AWS's signed calls and GCP's token go only to the
+    configured key, and anything else is refused BEFORE a request is made."""
+    rest = FakeRest()
+    azure = kp.AzureKeyVaultProvider("https://kv.vault.azure.net/keys/boss", transport=rest)
+    for kid in ("https://attacker.example/keys/boss/v1", "https://kv.vault.azure.net/keys/other/v1",
+                "https://kv.vault.azure.net.attacker.example/keys/boss/v1", "http://kv.vault.azure.net/keys/boss/v1"):
+        before = len(rest.urls)
+        with pytest.raises(kp.KeyProviderDenied):
+            azure.unwrap(kp.WrappedKey("azure-keyvault", f"azure-keyvault:{kid}", b"x"), AAD)
+        assert len(rest.urls) == before, kid                   # nothing sent, not even a token fetch
+    env = {"BOSS_RUN_DATA_AZURE_KEY_ID": "https://kv.vault.azure.net/keys/boss",
+           "BOSS_RUN_DATA_VAULT_ADDR": "https://vault.test:8200", "BOSS_RUN_DATA_VAULT_TOKEN": TOKEN,
+           "BOSS_RUN_DATA_AWS_KMS_KEY_ID": ARN_A, "BOSS_RUN_DATA_GCP_KMS_KEY": "projects/p/locations/l/keyRings/r/cryptoKeys/k"}
+    for kind, ref in (("azure-keyvault", "https://attacker.example/keys/boss"),
+                      ("vault-transit", "transit/other"), ("vault-transit", "../sys/raw"),
+                      ("aws-kms", "arn:aws:kms:eu-west-1:999999999999:key/theirs"),
+                      ("gcp-kms", "projects/other/locations/l/keyRings/r/cryptoKeys/k")):
+        with pytest.raises(kp.KeyProviderDenied):
+            kp.build_provider(kind, ref, environ=env, transport=rest, aws_client=FakeKms())
+    assert kp.build_provider("azure-keyvault", "https://kv.vault.azure.net/keys/boss/v7", environ=env,
+                             transport=rest).key_ref() == "https://kv.vault.azure.net/keys/boss"
+    kms = FakeKms()
+    aws = kp.AwsKmsProvider(ARN_A, client=kms)
+    with pytest.raises(kp.KeyProviderDenied):
+        aws.unwrap(kp.WrappedKey("aws-kms", "aws-kms:arn:aws:kms:eu-west-1:999999999999:key/theirs", b"x"), AAD)
+    assert not any(c.startswith("decrypt") for c in kms.calls)
+    fake = FakeTransit()
+    with pytest.raises(kp.KeyProviderDenied):
+        transit(fake).unwrap(kp.WrappedKey("vault-transit", "vault-transit:other/key:v1", b"vault:v1:x"), AAD)
+    assert not any("decrypt" in c for c in fake.calls)
+
+
+def test_aws_names_the_key_arn_and_follows_a_retargeted_alias():
+    kms = FakeKms()
+    provider = kp.AwsKmsProvider("alias/boss", client=kms, allowed=["alias/boss", ARN_A])
+    assert provider.current_key_id() == f"aws-kms:{ARN_A}"          # DescribeKey resolves the alias
+    old = provider.wrap(os.urandom(32), AAD)
+    assert old.master_key_id == f"aws-kms:{ARN_A}"
+    kms.aliases["alias/boss"] = ARN_B                                   # retargeted in AWS
+    fresh = kp.AwsKmsProvider("alias/boss", client=kms, allowed=["alias/boss", ARN_A])
+    assert fresh.wrap(os.urandom(32), AAD).master_key_id == f"aws-kms:{ARN_B}"
+    assert len(fresh.unwrap(old, AAD)) == 32                            # the old ARN is still allowed
+    narrow = kp.AwsKmsProvider("alias/boss", client=kms)
+    with pytest.raises(kp.KeyProviderDenied):                           # …only while it is configured
+        narrow.unwrap(old, AAD)
+
+
+def test_the_file_keyring_refuses_loose_permissions_and_drops_deleted_keys(tmp_path, monkeypatch):
+    directory = tmp_path / "keys"
+    key_id = kp.create_file_key(directory)
+    path = next(directory.glob("*.key"))
+    os.chmod(path, 0o644)
+    with pytest.raises(kp.KeyProviderMisconfigured):
+        kp.FileKeyProvider(directory)
+    os.chmod(path, 0o600)
+    os.chmod(directory, 0o777)
+    with pytest.raises(kp.KeyProviderMisconfigured):
+        kp.FileKeyProvider(directory)
+    os.chmod(directory, 0o700)
+    provider = kp.FileKeyProvider(directory)
+    wrapped = provider.wrap(os.urandom(32), AAD)
+    monkeypatch.setattr(kp, "_RELOAD_S", -1.0)
+    path.unlink()
+    with pytest.raises(kp.KeyProviderDenied) as gone:                   # provider-wide, not this row
+        provider.unwrap(wrapped, AAD)
+    assert not gone.value.row_specific and key_id not in provider.key_ids()
+    assert kp.keyring_in_backed_up_volume("/var/lib/boss/identity/run-data-keys")
+    assert not kp.keyring_in_backed_up_volume("/var/lib/boss/run-data-keys")
+
+
+def test_the_keyring_backup_is_0600_never_overwrites_and_holds_the_keys(tmp_path):
+    import tarfile
+
+    directory = tmp_path / "keys"
+    kp.create_file_key(directory)
+    kp.create_file_key(directory)
+    out = tmp_path / "keyring.tar"
+    assert kp.export_keyring(directory, out) == 2
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    with tarfile.open(out) as tar:
+        assert sorted(tar.getnames()) == sorted(p.name for p in directory.glob("*.key"))
+    with pytest.raises(FileExistsError):
+        kp.export_keyring(directory, out)
+    with pytest.raises(kp.KeyProviderMisconfigured):
+        kp.export_keyring(directory, directory / "inside.tar")
+
+
+class _IgnoresAad:
+    """A provider that unwraps whatever AAD it is given: the canary's negative probe refuses it."""
+
+    kind = "file"
+    binds_aad = True
+
+    def wrap(self, dek, aad):
+        return kp.WrappedKey("file", "file:loose", dek)
+
+    def unwrap(self, wrapped, aad):
+        return bytes(wrapped.blob)
+
+    def current_key_id(self):
+        return "file:loose"
+
+    def key_ref(self):
+        return "file:loose"
+
+
+def test_the_canary_refuses_a_provider_that_ignores_the_aad():
+    with pytest.raises(rdk.RunDataKeyError) as refused:
+        rdk._canary(_IgnoresAad())   # noqa: SLF001
+    assert refused.value.code == "canary_aad_not_bound"
 
 
 # ---- with the database -------------------------------------------------------------------------------
@@ -254,11 +393,13 @@ def world(db, tmp_path):  # noqa: F811
     db.execute(text("DELETE FROM run_data_master_keys"))
     rdk.forget()
     fake = FakeTransit()
+    rest = FakeRest()
     env = {kp.KEYRING_DIR_ENV: str(tmp_path / "keys"), "BOSS_RUN_DATA_VAULT_ADDR": "https://vault.test:8200",
-           "BOSS_RUN_DATA_VAULT_TOKEN": TOKEN}
+           "BOSS_RUN_DATA_VAULT_TOKEN": TOKEN,
+           "BOSS_RUN_DATA_GCP_KMS_KEY": "projects/p/locations/l/keyRings/r/cryptoKeys/k"}
 
     def factory(kind, key_ref, *, environ=None):
-        return kp.build_provider(kind, key_ref, environ=environ, transport=fake)
+        return kp.build_provider(kind, key_ref, environ=environ, transport=rest if kind == "gcp-kms" else fake)
 
     keyring = rdk.Keyring(environ=env, factory=factory)
     yield db, keyring, fake, env
@@ -322,15 +463,15 @@ def test_rotation_needs_no_downtime_rewraps_and_retires_the_old_key(world):
     keys = {s: _key(conn, keyring, scope=s) for s in ("wfr_1", "wfr_2", "wfr_3")}
     sealed = rdk.seal(keys["wfr_1"], b"before", table="t", column="c", row_id="r")
     new = rdk.rotate(conn, mint=True, keyring=keyring)
-    assert new != old and rdk.status(conn)["to_rewrap"] == 3
+    assert new != old and rdk.status(conn, keyring)["to_rewrap"] == 3
     rdk.forget()
     assert _key(conn, keyring, scope="wfr_1").id == keys["wfr_1"].id       # still opens mid-rotation
     assert _key(conn, keyring, scope="wfr_new").master_key_id == new       # new runs: new key
     assert rdk.retire_drained(conn) == []                                  # not drained yet
     first = rdk.rewrap_batch(conn, limit=2, keyring=keyring)
-    assert first.rewrapped == 2 and rdk.status(conn)["to_rewrap"] == 1     # resumable in batches
+    assert first.rewrapped == 2 and rdk.status(conn, keyring)["to_rewrap"] == 1     # resumable in batches
     rest = rdk.rewrap_all(_begin(conn), keyring=keyring)
-    assert rest.rewrapped == 1 and rdk.status(conn)["to_rewrap"] == 0
+    assert rest.rewrapped == 1 and rdk.status(conn, keyring)["to_rewrap"] == 0
     assert rdk.retire_drained(conn) == [old]
     for path in Path(env[kp.KEYRING_DIR_ENV]).glob(f"{old.split(':')[1]}.key"):
         path.unlink()                                                    # the old key is gone…
@@ -353,9 +494,12 @@ def test_rotation_to_another_provider_and_a_provider_side_version_change(world):
     fake.versions[2] = os.urandom(32)                       # rotated in Vault, not from BOSS
     rdk.forget()
     assert _key(conn, keyring, scope="wfr_2").master_key_id.endswith(":v2")
-    st = rdk.status(conn)
-    assert st["active"].endswith(":v2") and st["to_rewrap"] == 1
-    assert rdk.rewrap_all(_begin(conn), keyring=keyring).rewrapped == 1
+    st = rdk.status(conn, keyring)                          # met by a writer: pending, not switched
+    assert st["active"] == v1 and st["rotation_in_progress"]
+    assert {k["master_key_id"]: k["status"] for k in st["master_keys"]}[v1[:-1] + "2"] == "pending"
+    assert rdk.rewrap_all(_begin(conn), keyring=keyring).rewrapped == 1     # promotes, then moves v1's
+    st = rdk.status(conn, keyring)
+    assert st["active"].endswith(":v2") and st["to_rewrap"] == 0
     assert v1 in rdk.retire_drained(conn)
     assert rdk.rotate(conn, mint=True, keyring=keyring).endswith(":v3")   # Transit rotate from BOSS
 
@@ -365,12 +509,12 @@ def test_an_unreachable_provider_stalls_the_rewrap_and_a_bad_row_is_marked_not_r
     rdk.ensure_active_master_key(conn, keyring)
     for s in ("wfr_1", "wfr_2", "wfr_3"):
         _key(conn, keyring, scope=s)
-    old = rdk.status(conn)["active"]
+    old = rdk.status(conn, keyring)["active"]
     rdk.rotate(conn, to_provider="vault-transit", keyring=keyring)
     fake.down = True
     stalled = rdk.rewrap_batch(conn, keyring=keyring)
     assert stalled.stalled and stalled.rewrapped == 0 and stalled.failed == 0
-    assert rdk.status(conn)["to_rewrap"] == 3                 # nothing lost, nothing marked
+    assert rdk.status(conn, keyring)["to_rewrap"] == 3                 # nothing lost, nothing marked
     fake.down = False
     conn.execute(text("UPDATE run_data_keys SET binding = '\\x00'::bytea WHERE scope_id = 'wfr_2'"))
     done = rdk.rewrap_all(_begin(conn), keyring=keyring)
@@ -378,7 +522,7 @@ def test_an_unreachable_provider_stalls_the_rewrap_and_a_bad_row_is_marked_not_r
     assert rdk.rewrap_all(_begin(conn), keyring=keyring).failed == 0      # never retried in a loop
     assert rdk.retire_drained(conn) == []                     # the bad row still names the old key
     assert [e["details"]["reason"] for e in events(conn, "run_data.decrypt_failed")] == ["binding_mismatch"]
-    assert old in [k["master_key_id"] for k in rdk.status(conn)["master_keys"] if k["status"] == "retiring"]
+    assert old in [k["master_key_id"] for k in rdk.status(conn, keyring)["master_keys"] if k["status"] == "retiring"]
 
 
 def test_a_target_that_cannot_unwrap_is_refused_before_it_becomes_active(world):
@@ -387,7 +531,7 @@ def test_a_target_that_cannot_unwrap_is_refused_before_it_becomes_active(world):
     fake.down = True
     with pytest.raises(rdk.RunDataKeyError) as refused:
         rdk.rotate(conn, to_provider="vault-transit", keyring=keyring)
-    assert refused.value.transient and rdk.status(conn)["active"] == active
+    assert refused.value.transient and rdk.status(conn, keyring)["active"] == active
     with pytest.raises(rdk.RunDataKeyError):
         rdk.rotate(conn, to_provider="aws-kms", mint=True, keyring=keyring)
 
@@ -402,6 +546,153 @@ def test_the_data_key_cache_is_bounded_and_expires(world, monkeypatch):
     rdk.forget()
     _key(conn, keyring, scope="wfr_0")
     assert rdk._cache_get(("workflow_run", "wfr_0")) is None   # noqa: SLF001 — expired at once
+
+
+def test_a_provider_wide_refusal_stalls_marks_no_row_and_marked_rows_can_be_retried(world, monkeypatch):
+    conn, keyring, fake, env = world
+    rdk.ensure_active_master_key(conn, keyring)
+    for scope in ("wfr_1", "wfr_2"):
+        _key(conn, keyring, scope=scope)
+    rdk.rotate(conn, to_provider="vault-transit", keyring=keyring)
+    env["BOSS_RUN_DATA_VAULT_TOKEN"] = "revoked"                 # Vault now answers 403 to BOSS
+    revoked = rdk.rewrap_batch(conn, keyring=keyring)
+    assert revoked.stalled and (revoked.rewrapped, revoked.failed) == (0, 0)
+    env["BOSS_RUN_DATA_VAULT_TOKEN"] = TOKEN
+    monkeypatch.setattr(kp, "_RELOAD_S", -1.0)
+    for path in Path(env[kp.KEYRING_DIR_ENV]).glob("*.key"):
+        path.unlink()                                            # the old key file is gone
+    gone = rdk.rewrap_batch(conn, keyring=keyring)
+    assert gone.stalled and "key_not_in_keyring" in gone.stalled and gone.failed == 0
+    assert rdk.status(conn, keyring)["rewrap_errors"] == 0
+    assert events(conn, "run_data.decrypt_failed") == []         # no critical event per row
+    conn.execute(text("UPDATE run_data_keys SET rewrap_error = 'binding_mismatch' WHERE scope_id = 'wfr_1'"))
+    assert rdk.retry_rewrap_errors(conn) == 1 and rdk.status(conn, keyring)["rewrap_errors"] == 0
+    assert [e["details"]["rows"] for e in events(conn, "run_data.rewrap_retried")] == [1]
+
+
+def test_a_registry_key_the_configuration_does_not_allow_is_a_provider_failure_not_a_crash(world):
+    conn, keyring, _, env = world
+    rdk.ensure_active_master_key(conn, keyring)
+    _key(conn, keyring, scope="wfr_1")
+    rdk.rotate(conn, to_provider="vault-transit", keyring=keyring)
+    _key(conn, keyring, scope="wfr_2")
+    conn.execute(text("UPDATE run_data_master_keys SET key_ref = 'transit/elsewhere' WHERE provider = 'vault-transit'"))
+    rdk.forget()
+    fresh = rdk.Keyring(environ=env, factory=keyring._factory)   # noqa: SLF001
+    with pytest.raises(rdk.RunDataKeyError) as refused:
+        _key(conn, fresh, scope="wfr_2")
+    assert not refused.value.row_specific and "key_not_allowed" in refused.value.code
+    stalled = rdk.rewrap_batch(conn, keyring=fresh)
+    assert stalled.stalled and stalled.failed == 0
+
+
+def test_every_org_audits_a_master_key_and_one_registered_before_any_org_is_audited_late(world, monkeypatch):
+    conn, keyring, _, _ = world
+    conn.execute(text("INSERT INTO orgs (id, name) VALUES ('org_rdk_second', 'Second') ON CONFLICT DO NOTHING"))
+    real = rdk._orgs   # noqa: SLF001
+    monkeypatch.setattr(rdk, "_orgs", lambda _conn: [])
+    active = rdk.ensure_active_master_key(conn, keyring)
+    assert events(conn, "run_data.master_key_registered") == []
+    assert conn.execute(text("SELECT registration_audited FROM run_data_master_keys")).scalar_one() is False
+    monkeypatch.setattr(rdk, "_orgs", real)
+    rdk.ensure_active_master_key(conn, keyring)
+    (late,) = events(conn, "run_data.master_key_registered")
+    assert late["target_id"] == active and late["details"]["late"] is True
+    assert conn.execute(text("SELECT count(*) FROM identity_security_events WHERE org_id = 'org_rdk_second' "
+                             "AND event_type = 'run_data.master_key_registered'")).scalar_one() == 1
+    rdk.ensure_active_master_key(conn, keyring)                  # once, not at every boot
+    assert len(events(conn, "run_data.master_key_registered")) == 1
+
+
+def test_a_versioned_provider_registers_the_version_it_wrapped_with_no_phantom_key(world):
+    conn, keyring, _, env = world
+    env[kp.PROVIDER_ENV] = "gcp-kms"
+    gcp = rdk.Keyring(environ=env, factory=keyring._factory)   # noqa: SLF001
+    active = rdk.ensure_active_master_key(conn, gcp)
+    assert active.endswith("/cryptoKeys/k/cryptoKeyVersions/3")
+    _key(conn, gcp, scope="wfr_1")
+    assert [k["status"] for k in rdk.status(conn, gcp)["master_keys"]] == ["active"]
+
+
+def test_the_status_always_warns_when_the_keyring_is_backed_up_with_the_database(world, monkeypatch):
+    conn, keyring, _, env = world
+    rdk.ensure_active_master_key(conn, keyring)
+    assert rdk.status(conn, keyring)["warnings"] == []
+    monkeypatch.setattr(kp, "IDENTITY_VOLUME", str(Path(env[kp.KEYRING_DIR_ENV]).parent))
+    assert rdk.status(conn, keyring)["warnings"] == ["keyring_stored_with_backups"]
+
+
+class _Gated:
+    """A file provider whose wrap waits, so a test can hold a writer mid-creation."""
+
+    def __init__(self, inner, started, release):
+        self._inner, self._started, self._release = inner, started, release
+        self.kind, self.binds_aad = inner.kind, True
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def wrap(self, dek, aad):
+        self._started.set()
+        assert self._release.wait(10)
+        return self._inner.wrap(dek, aad)
+
+
+def test_a_key_is_never_retired_while_a_row_is_being_written_under_it(s5_engine, tmp_path):  # noqa: F811
+    """Two connections, committed: a writer holds the active master row FOR SHARE while it
+    wraps, so a rotation cannot mark that key retiring (and retire cannot drop it) until the
+    writer's row is committed — then the re-wrap moves it, and only then does it retire."""
+    import threading
+
+    from sqlalchemy.exc import DBAPIError
+
+    env = {kp.KEYRING_DIR_ENV: str(tmp_path / "keys")}
+    plain = rdk.Keyring(environ=env)
+    started, release = threading.Event(), threading.Event()
+    gated = rdk.Keyring(environ=env, factory=lambda kind, ref, environ=None: _Gated(
+        kp.build_provider(kind, ref, environ=environ), started, release))
+    scope = "wfr_race_" + os.urandom(4).hex()
+    with s5_engine.begin() as c:
+        c.execute(text("DELETE FROM run_data_keys"))
+        c.execute(text("DELETE FROM run_data_master_keys"))
+    rdk.forget()
+    try:
+        with s5_engine.begin() as c:
+            first = rdk.ensure_active_master_key(c, plain)
+        errors: list[BaseException] = []
+
+        def writer():
+            try:
+                with s5_engine.begin() as a:
+                    rdk.data_key(a, scope_kind="workflow_run", scope_id=scope, project_id=PROJECT, keyring=gated)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        thread = threading.Thread(target=writer)
+        thread.start()
+        assert started.wait(10)
+        with s5_engine.connect() as b:
+            with b.begin():
+                b.execute(text("SET LOCAL lock_timeout = '300ms'"))
+                with pytest.raises(DBAPIError):
+                    rdk.rotate(b, mint=True, keyring=plain)       # blocked by the writer's FOR SHARE
+        release.set()
+        thread.join(10)
+        assert not errors
+        with s5_engine.begin() as b:
+            rdk.rotate(b, mint=True, keyring=plain)
+        with s5_engine.begin() as b:
+            assert rdk.retire_drained(b) == []                    # the writer's row needs the old key
+        rdk.forget()
+        assert rdk.rewrap_all(s5_engine.begin, keyring=plain).rewrapped == 1
+        with s5_engine.begin() as b:
+            assert rdk.retire_drained(b) == [first]
+    finally:
+        release.set()
+        rdk.forget()
+        with s5_engine.begin() as c:
+            c.execute(text("DELETE FROM run_data_keys"))
+            c.execute(text("DELETE FROM run_data_master_keys"))
 
 
 # ---- structure ---------------------------------------------------------------------------------------

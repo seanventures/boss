@@ -16890,7 +16890,9 @@ CREATE TABLE IF NOT EXISTS run_data_master_keys (
   provider      TEXT NOT NULL
     CHECK (provider IN ('file', 'vault-transit', 'aws-kms', 'gcp-kms', 'azure-keyvault')),
   key_ref       TEXT NOT NULL,                   -- which key at the provider (an id, not a secret)
-  status        TEXT NOT NULL CHECK (status IN ('active', 'retiring', 'retired')),
+  -- pending: a newer version a writer met at the provider, promoted by the next registry change
+  status        TEXT NOT NULL CHECK (status IN ('pending', 'active', 'retiring', 'retired')),
+  registration_audited BOOLEAN NOT NULL DEFAULT false,  -- false until an org's audit log has it
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   retired_at    TIMESTAMPTZ
 );

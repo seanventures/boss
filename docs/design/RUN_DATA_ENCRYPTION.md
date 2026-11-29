@@ -2,7 +2,8 @@
 
 Ticket: BOSSAPP-1522. Status: **Part 1 (this design, plus key management) is in review.** Part 2
 (encrypting the columns, the decrypt permission, the audit of reads and the migration) is built
-after this design is approved.
+after this design is approved. The first security review's findings are folded in (§16), and
+the reviewer's answers to the open questions are adopted (§14).
 
 ## 1. The problem
 
@@ -76,8 +77,9 @@ master key (provider)  ── wraps ──>  data key (one per scope)  ── se
 - `agent_run`: transcripts and traces of runs outside a workflow.
 - `conversation`
 
-One key per run means one KMS call per run, not one per value. Deleting the key removes every
-copy of the run's data at once, backups included (§10).
+One key per run means one KMS call per run, not one per value. Deleting the key makes the run's
+data unreadable in the live database at once. A backup taken earlier still holds a copy of the
+key row, so its copy of the data becomes unreadable only once that backup has aged out (§10).
 
 **Data key wrap.** The provider wraps the data key with
 `key_aad = "rdk" ‖ scope_kind ‖ scope_id ‖ project_id`. The parts are joined by `0x1F`, a byte
@@ -138,7 +140,7 @@ Part 2 encrypts in this order: highest value first, smallest blast radius first.
 | 2 | `agent_turns.content` | `content` becomes `content_enc` | `direction`, `tool_name`, `content_bytes`, `tokens`, `level`, `ok`, `error` (already redacted, short) |
 | 3 | `workflow_step_runs.output`, `.input` | The bulk of the output moves to `output_enc`. `input` moves to `input_enc` | A new `output_meta JSONB` holds the control keys the scheduler joins on (list in §5.1) |
 | 4 | `workflow_runs.input`, `.output`, `.context` | `input_enc`, `output_enc`, `context_enc` | `title` (already de facto plaintext) and an `input_meta` with routing keys: `incident_id`, `app_key`, `exception_group_id`, `adopt_*`, whether a `ticket` is present |
-| 5 | `trace_payloads.body` | `body_enc`. Cold storage receives the ciphertext as it is | `bytes`, `sha256` (of the plaintext; see §14, question 4), `redactions`, `clipped` |
+| 5 | `trace_payloads.body` | `body_enc`. Cold storage receives the ciphertext as it is | `bytes`, `sha256`, which becomes an HMAC (§14, question 4), `redactions`, `clipped` |
 | 6 | `agent_conversation_turns.content`, `.payload`; `agent_chat_turns.result` | `content_enc`, `payload_enc`, `result_enc` | New plaintext columns `proposal_id` and `proposal_status` |
 
 **Why `finalize_ctx` uses a sibling column.** The three file keys are about 94% of the column's
@@ -146,16 +148,46 @@ bytes. Taking them out of `finalize_ctx` keeps every other in-SQL reader and mer
 unchanged. It also finishes what BOSSAPP-1506 started: list reads no longer even skip over the
 files.
 
-**Open point on `inherited_design.plan`.** The plan is real content, and the build list shows it
-today. The proposal is that the plan is encrypted, and the list shows `plan_ok` and `source`.
-The build page decrypts the plan for one run (§14, question 1).
+**`inherited_design.plan` is encrypted.** The plan is real content. Build lists show `plan_ok` and
+`source`; the build page decrypts the plan for one run (§14, question 1, decided).
+
+### 4.1 What plaintext metadata may hold
+
+The plaintext columns that stay, and the new `*_meta` columns, must not become a second copy of
+the content. The rules:
+
+- **Ids, enums, booleans, counts and timestamps** stay as they are. These are the keys the
+  scheduler joins on.
+- **Free text is capped and redacted.** These fields are cut to 200 characters and passed
+  through the redactor before they are written:
+  - `output_meta.note` and `output_meta.skip_reason`;
+  - `agent_turns.error`;
+  - `workflow_runs.title`.
+- **Anything that can carry content is sealed, not kept.** `output_meta.deploy_fixes` keeps
+  only a count; the fixes themselves stay in the sealed output.
+- **Paths are capped.** `finalize_files_meta` keeps paths and sizes, which list views need.
+  It keeps at most 500 paths, each cut to 300 characters. The rest are counted
+  (`more_files: N`) and readable only in the sealed column.
+- **Enforced by one function per table.** `step_output_meta(output)` and its siblings are the
+  only writers of a meta column. Each has an allowlist of keys with a type and a cap, and a
+  test holds each column to its allowlist.
+
+**Accepted leakage.** Sizes and lengths are not hidden. `content_bytes`, `bytes`, the file sizes
+in `finalize_files_meta` and the ciphertext length all show roughly how much a run wrote. They
+do not show what it wrote. Padding to size buckets is not done in v1.
 
 ## 5. Queries that filter or search on these columns
 
 Postgres never sees plaintext again, so every statement that reads inside these columns in SQL
 has to change. An inventory of `engine/` and `apps/api/` (tests excluded) and `db/schema.sql`
-found the following. Each class has one plan. Part 2 adds an enforcing test that greps for
-`output->`, `input->`, `content` in `to_tsvector`, and the rest, against the encrypted tables.
+found the following. Each class has one plan.
+
+**The enforcing test comes first.** Before the first column moves, Part 2 adds a test that
+scans every SQL string in `engine/` and `apps/api/` for in-SQL reads of a column being
+encrypted: `output->`, `output ?`, `output ||`, `input->`, `context ||`, `content` inside
+`to_tsvector`/`left()`/`strpos`, `body::text`, `payload->`. It starts with today's list of
+known sites as an allowlist, and each column's PR empties its part of the list. A new in-SQL
+read of an encrypted column then fails CI instead of silently matching ciphertext.
 
 ### 5.1 `workflow_step_runs.output` and `.input`
 
@@ -225,8 +257,14 @@ only writer.
 - About 10 readers select `->>'title'` or `->>'directive'`. The title becomes a plaintext
   `title` column, filled at the INSERT (`workflows.py:3642`, `failure_replay.py:98`).
 - `work_search.py:76`, the run search, runs ILIKE over the title and the directive. It searches
-  `title` only. Searching the directive moves to Python, over the page of candidates the other
-  filters return (§14, question 2).
+  `title` only. Searching the directive moves to Python, under three limits:
+  - it looks only at a bounded set of candidates, at most 200 runs that the other filters (project,
+    time, status) return;
+  - it needs `run_content:read` (§13);
+  - it is audited as one `run_data.decrypted` event per search, naming how many runs were
+    opened.
+
+  Cross-run search inside content is gone in v1 (§14, question 2).
 - These keys go to `input_meta`:
   - `incident_response.py:288`
   - `security_review_steps.py:316`
@@ -259,8 +297,9 @@ re-seals with `column = output`, because the AAD names the column.
 - The `strpos` fallback haystack `activity_sql.py:341` stops including `t.content`.
 - **Plan for activity search.** It matches the plaintext metadata: tool name, role, stage,
   error. Searching inside the text of turns becomes a run-scoped search: one run's turns are
-  decrypted in Python (bounded, §6) and matched there. The old index searched every project's
-  turns at once. There is no plaintext-free way to keep that (§14, question 2).
+  decrypted in Python (bounded, §6) and matched there. It needs `run_content:read` and is
+  audited. The old index searched every project's turns at once. There is no plaintext-free way
+  to keep that (§14, question 2).
 - The in-SQL `left(content, n)` calls select the sealed value and truncate after opening:
   - `tools/builtin.py:7976, 7986, 8287, 8292`
   - `improve_boss.py:1240`
@@ -316,8 +355,9 @@ merge at `governed_code_task_service.py:7139`, `|| jsonb_build_object('saved_wor
   in about 0.2 ms. A transcript page of 200 turns at 4 KB each takes about 0.5 ms.
 - **Storage.** Each value grows by 29 bytes. `BYTEA` is TOAST-compressed by Postgres, but
   ciphertext does not compress, so the file columns grow by their current compression ratio:
-  JSONB TOAST is about 2–3× on code. Part 2 compresses with zlib before sealing, level 1, inside
-  the seal format version. That keeps the size at or under today's (§14, question 3).
+  JSONB TOAST is about 2–3× on code. Part 2 compresses `finalize_files_enc` only with zlib
+  before sealing, level 1, inside the seal format version. That keeps the build files at or
+  under today's size. Trace payloads are not compressed (§14, question 3).
 
 **Memory, bounded by construction**
 
@@ -333,6 +373,11 @@ merge at `governed_code_task_service.py:7139`, `|| jsonb_build_object('saved_wor
   transaction. It never holds a table in memory.
 - Part 2 adds the new code paths to `scripts/memory-budget.sh`. No new threads: re-wrap and
   migration run as ticks of the existing worker.
+- **Python bytes cannot be zeroed.** A data key, or a decrypted value, is an immutable `bytes`
+  object. It stays in the process's memory until the cache drops it and the garbage collector
+  frees it, and its pages may stay mapped until they are reused. A memory dump of a running API
+  or worker can therefore hold recent data keys and plaintext. This is accepted: encryption at
+  rest protects the stored bytes, not the live process (§2).
 
 **Latency.** The step boundary target (BOSSAPP-1507: p50 < 250 ms) is not at risk:
 
@@ -350,18 +395,39 @@ There is one interface (`key_providers.MasterKeyProvider`) with the methods `cur
 
 | Provider | Config (environment only; credentials read at use, never stored) | `master_key_id` | Mint a new key from BOSS |
 | --- | --- | --- | --- |
-| `file` (default) | `BOSS_RUN_DATA_KEYRING_DIR` (default `/var/lib/boss/identity/run-data-keys`, on the identity volume). Files `<kcv>.key`, 0600 | `file:<kcv hex>` | yes: a new file, O_EXCL |
-| `vault-transit` | `BOSS_RUN_DATA_VAULT_ADDR` (falls back to `BOSS_VAULT_ADDR`); `BOSS_RUN_DATA_VAULT_TOKEN_FILE` (preferred) or `_TOKEN`; `_TRANSIT_MOUNT` (`transit`); `_KEY` (`boss-run-data`); `_NAMESPACE` | `vault-transit:<mount>/<name>:vN` (from the `vault:vN:` prefix) | yes: Transit `keys/<name>/rotate` |
-| `aws-kms` | `BOSS_RUN_DATA_AWS_KMS_KEY_ID` (an ARN or alias); `AWS_REGION`; the default credential chain (instance role or IRSA) | `aws-kms:<key>`. AWS's automatic rotation is transparent | no: create a key in AWS, then rotate with `--key-ref` |
-| `gcp-kms` | `BOSS_RUN_DATA_GCP_KMS_KEY` (`projects/…/cryptoKeys/K`); metadata-server identity | `gcp-kms:<…/cryptoKeyVersions/N>` | no: the primary version is set in GCP, and BOSS follows it |
-| `azure-keyvault` | `BOSS_RUN_DATA_AZURE_KEY_ID` (`https://<vault>.vault.azure.net/keys/<name>`); managed identity (IMDS) | `azure-keyvault:<kid with version>` | no: a new version is created in Azure, and BOSS follows it |
+| `file` (default) | `BOSS_RUN_DATA_KEYRING_DIR` (default `/var/lib/boss/identity/run-data-keys`, on the identity volume; a separate volume is recommended, §10). Files `<kcv>.key`, 0600, in a directory not writable by group or others; anything looser is refused | `file:<kcv hex>` | yes: a new file, O_EXCL |
+| `vault-transit` | `BOSS_RUN_DATA_VAULT_ADDR` (falls back to `BOSS_VAULT_ADDR`); `BOSS_RUN_DATA_VAULT_TOKEN_FILE` (preferred) or `_TOKEN`; `_KEYS` (`mount/name`, a list) or `_TRANSIT_MOUNT` (`transit`) + `_KEY` (`boss-run-data`); `_NAMESPACE` | `vault-transit:<mount>/<name>:vN` (from the `vault:vN:` prefix) | yes: Transit `keys/<name>/rotate` |
+| `aws-kms` | `BOSS_RUN_DATA_AWS_KMS_KEY_ID` (ARNs or aliases, a list); `AWS_REGION`; the default credential chain (instance role or IRSA) | `aws-kms:<key ARN>`: from DescribeKey at registration and rotation, from Encrypt's `KeyId` at each wrap. AWS's automatic rotation is transparent; a retargeted alias shows up as a new ARN and is re-wrapped | no: create a key in AWS, then rotate with `--key-ref` |
+| `gcp-kms` | `BOSS_RUN_DATA_GCP_KMS_KEY` (`projects/…/cryptoKeys/K`, a list); metadata-server identity | `gcp-kms:<…/cryptoKeyVersions/N>`, the version the canary's wrap used | no: the primary version is set in GCP, and BOSS follows it |
+| `azure-keyvault` | `BOSS_RUN_DATA_AZURE_KEY_ID` (`https://<vault>.vault.azure.net/keys/<name>`, a list); managed identity (IMDS) | `azure-keyvault:<kid with version>`, the version the canary's wrap used | no: a new version is created in Azure, and BOSS follows it |
+
+**Where credentials may go.** The configuration decides; the database never does.
+
+- Each key setting is a comma-separated list. The first entry is the key that new data keys use.
+  The others stay allowed for unwrapping until a rotation has drained them.
+- A registry row's `key_ref`, and a row's `master_key_id`, are used only when they match a
+  configured key. Anything else is refused (`key_not_allowed`) before any request is made, so
+  no token is fetched and nothing is sent:
+  - **Azure:** the `kid` must have the configured vault host, `https`, and the configured key
+    name; only the version may differ.
+  - **Vault:** a key ref is one `mount/name` pair of safe path segments, and the token goes only
+    to the configured address.
+  - **AWS:** the ARN must be one that the configured keys resolve to.
+  - **GCP:** the key must be configured; the token only ever goes to `cloudkms.googleapis.com`.
+- HTTP redirects are never followed, so a server cannot forward the bearer.
 
 - The cloud providers use REST: GCP and Azure through urllib with an injectable transport, and
   AWS through boto3, which is already a dependency.
 - A version that changes on the provider's side is followed automatically: Transit `rotate`, a
-  new GCP primary version or a new Azure version. On the next wrap the provider names a newer
-  version, and `run_data_keys._follow_provider_version` registers it as active and the old one
-  as retiring. The re-wrap then moves the old rows.
+  new GCP primary version, a new Azure version or a retargeted AWS alias. On the next wrap the
+  provider names a newer version. The writer registers it as `pending`; it never switches the
+  registry inside its own transaction (§9, lock order). The next registry change (a re-wrap
+  batch, boot, or a rotation) promotes it to active and the old key to retiring, and the re-wrap
+  then moves the old rows.
+- **The canary.** Before a key is registered or rotated to, BOSS wraps and unwraps a throwaway
+  key. It also checks that an unwrap under a different AAD is refused, on every provider that
+  binds an AAD. The id registered is the one that wrap really used, so a versioned provider
+  never leaves an unversioned phantom row.
 - **Testing.** The file provider and the Transit provider are tested end to end, with Transit
   against a faithful fake of its API. The cloud providers are tested against fakes of their
   APIs only. No cloud calls are made and nothing is spent.
@@ -369,13 +435,16 @@ There is one interface (`key_providers.MasterKeyProvider`) with the methods `cur
 ## 8. Errors and what never leaks
 
 - Errors carry a stable `code`: `unwrap_failed:http_400`, `binding_mismatch`,
-  `canary_failed:unreachable:…` and so on. They also carry the provider kind and whether the
-  failure is transient. They never carry a key, a token, a request or response body, or a cloud
+  `canary_failed:unreachable:…` and so on. They also carry the provider kind, whether the
+  failure is transient, and whether it is **row-specific** (§12). They never carry a key, a token, a request or response body, or a cloud
   error message. The AWS mapping drops botocore's message on purpose.
 - Every provider class defines `__repr__` without material. `WrappedKey.blob` and `DataKey._key`
   are `repr=False`.
-- `key_providers.py` has no logging at all, enforced by a test. `run_data_keys.py` logs once, at
-  first use, and names the keyring directory, never a key.
+- `key_providers.py` has no logging at all, enforced by a test. `run_data_keys.py` logs at first
+  use, and at every boot while the keyring sits on the backed-up volume (§10). It names the
+  keyring directory or a key's id, never a key.
+- Every module outside the two key modules sees provider failures only as `RunDataKeyError`,
+  including a provider the configuration cannot build.
 - Credentials are never read from the database or written to it. They are not cached, except a
   metadata-server access token, which is kept in memory until a minute before it expires.
 - Key material never goes into env dumps. The file provider reads from a file, not from the
@@ -399,15 +468,38 @@ transaction.
 2. **`boss identity run-data-keys rewrap`** works in batches (default 200), each in its own
    transaction, with `FOR UPDATE SKIP LOCKED`.
    - **Resumable:** the rows still under an old key are the state.
-   - **Unreachable provider:** the batch stops (`stalled`) and loses nothing. Run it again.
-   - **A row the old key cannot open:** the row gets `rewrap_error`, `run_data.decrypt_failed`
-     is audited, and the row is not retried in a loop.
+   - **Unreachable or refusing provider:** the batch stops (`stalled`), marks nothing and loses
+     nothing. Fix the provider, then run it again. A provider-wide refusal is not a row's fault:
+     no permission, a disabled key, a key file gone, or a key the configuration does not allow.
+   - **A row the old key cannot open:** this means a row-specific failure: the binding does not
+     match, or the provider refuses this blob under this AAD. The row gets `rewrap_error`,
+     `run_data.decrypt_failed` is audited, and the row is not retried in a loop.
+   - **`rewrap --retry-errors`** clears the marks and tries those rows again, for example after
+     a key file is restored. It is audited as `run_data.rewrap_retried`.
 
    Part 2 also runs it as a worker tick while a rotation is in progress.
 3. **`boss identity run-data-keys retire`** marks a retiring key `retired` once no row needs it,
    and audits `run_data.master_key_retired`.
-4. **`boss identity run-data-keys status`** shows each key's provider, state, data key count and
-   error count, and how many rows are still to re-wrap. It shows ids only.
+4. **`boss identity run-data-keys status`** shows each key's provider, state (`pending`, `active`,
+   `retiring` or `retired`), data key count and error count. It also shows how many rows are
+   still to re-wrap, and its warnings. It shows ids only.
+5. **`boss identity run-data-keys backup-keyring --out F`** writes the file keyring to a tar
+   (0600, never overwritten) for the keyring's own backup step (§10). It is audited as
+   `run_data.keyring_exported`.
+
+**Lock order.** One order everywhere, so nothing deadlocks and nothing is retired under a
+writer:
+
+- A writer of data keys (creating one, or re-wrapping one) holds the **active master row FOR
+  SHARE**.
+- A registry change (rotate, promote) takes the advisory lock, then the **active row FOR
+  UPDATE**, then the others.
+- Retire takes the advisory lock, then the **retiring rows FOR UPDATE**, and checks in a new
+  statement.
+
+So a rotation waits for in-flight writers, and a key cannot become retiring, or retired, while a
+row is being written under it. `test_a_key_is_never_retired_while_a_row_is_being_written_under_it`
+holds this with two connections.
 
 **Runbook**
 
@@ -438,11 +530,17 @@ follow-up (§14, question 6).
 
 ## 10. Backup and restore
 
-- **The file keyring.** It lives on the identity volume, next to the vault's `master.key`.
-  `scripts/install/backup.sh` already archives that volume with the database, so a default
-  backup restores cleanly. The flip side is that a stolen backup holds both the key and the data.
-  Separating them is exactly what a KMS provider is for. Part 2 adds a posture warning, "Run data
-  key is stored with the data", for file-keyring installs that have more than one person.
+- **The file keyring.** By default it lives on the identity volume, next to the vault's
+  `master.key`. `scripts/install/backup.sh` already archives that volume with the database, so
+  a default backup restores cleanly. The flip side is that a stolen backup holds both the key and
+  the data.
+  - **R20:** BOSS warns about this always, at every boot and in every `status`
+    (`keyring_stored_with_backups`), not only for installs with several people.
+  - **The fix:** set `BOSS_RUN_DATA_KEYRING_DIR` to a separate volume. That volume is not part of
+    the database backup. It has its own backup step, `run-data-keys backup-keyring --out F`,
+    whose output is stored apart from the database backups.
+  - Part 2 makes the installer create that separate volume by default, and excludes it from
+    `backup.sh`. Separating key and data completely is what a KMS provider is for.
 - **A KMS provider.** The backup holds only wrapped keys. Restoring needs the same KMS key, or a
   version of it that is not destroyed. `restore.sh` checks that the restored
   `run_data_master_keys` are reachable (a `health()` and canary of the active key) before the API
@@ -452,8 +550,8 @@ follow-up (§14, question 6).
   BOSS does not destroy it. The runbook says to keep it, or not to destroy the KMS version, for
   the backup retention window. `status` lists retired keys with their `retired_at` for this.
 - **Crypto-shredding.** Deleting a run's or a project's `run_data_keys` rows makes their data
-  unreadable everywhere, including in older backups, once those backups' copies of the key rows
-  expire. Project delete does this already, because the table has `project_id`. Part 2 makes
+  unreadable in the live database at once. A backup taken before the delete still holds the key
+  rows, so the data stays readable from that backup until it ages out of the retention window. Project delete does this already, because the table has `project_id`. Part 2 makes
   "delete a run" shred its key.
 
 ## 11. Migrating existing plaintext rows
@@ -482,9 +580,9 @@ table at a time, in the order of §4.
 | --- | --- | --- |
 | KMS unreachable, data key cached (an active run) | Continue: the seal needs only the cached key | Continue |
 | KMS unreachable, new run | The run's first sealed write fails with `wrap_failed:unreachable` (transient). The step is retried with its normal backoff, and the run shows **Waiting: key service unreachable**. It never writes plaintext | Metadata pages work. Opening content shows "Content unavailable: the key service is unreachable" with `boss doctor` as the fix, not a 500 |
-| KMS refuses (key disabled, permission removed) | As unreachable, but not transient: the run is blocked, and `vault`-style refusal text names the fix | Content refused, with the reason. Audited `run_data.decrypt_failed` (critical) |
-| Key file missing (file keyring) | `ensure_active_master_key` refuses at boot (`master_key_file_missing`), like the vault's A53 | Same: the API does not start rather than serve unreadable runs. The decision to refuse boot outright is in §14, question 5 |
-| A row whose wrap or binding fails | n/a | That run's content is refused and audited. Other runs are unaffected |
+| KMS refuses (key disabled, permission removed, a key not allowed) | As unreachable, but not transient: the run is blocked, and `vault`-style refusal text names the fix. Provider-wide: a re-wrap stalls and marks no row | Content refused, with the reason. One `run_data.decrypt_failed` per refusal kind, not one per row |
+| Key file missing (file keyring) | `ensure_active_master_key` refuses at boot (`master_key_file_missing`), like the vault's A53 | Same: the API does not start rather than serve unreadable runs. The recovery flag `--metadata-only` starts it with content reads refused, so an operator can see the runs while restoring the key (§14, question 5) |
+| A row whose binding fails, or a blob the provider refuses under this AAD | n/a | Row-specific: that run's content is refused and audited, and a re-wrap marks the row. Other runs are unaffected |
 | Rotation halfway | Unaffected: new runs use the new key | Unaffected: each row names its key |
 
 The rule everywhere: **no plaintext fallback, and no silent empty content.** A refusal is
@@ -510,48 +608,77 @@ visible, explained and audited.
 - **Export and support bundles** include only metadata unless the exporter holds
   `run_content:read`. That export is audited too.
 
-## 14. Open questions for review
+## 14. Decisions on the review questions
 
-1. **`inherited_design.plan` in list views.** Should it be encrypted, with lists showing
-   `plan_ok` and `source` only? This is proposed. The alternative is to keep it plaintext as
-   metadata.
-2. **Search inside content.** Full-text search across all runs' transcripts and directives goes
-   away; search inside one run stays, in Python. Is that acceptable? A blind index (HMAC of
-   normalised tokens) would keep cross-run keyword search, but it leaks token frequencies. The
-   proposal is no blind index in v1.
-3. **Compression before encryption.** Compressing before sealing keeps storage flat. In theory it
-   enables CRIME-style length leaks when attacker-controlled and secret data share one value.
-   BOSS seals at rest and does not serve the ciphertext, so the proposal is zlib level 1 for
-   `finalize_files_enc` and `trace_payloads` only.
-4. **`trace_payloads.sha256`.** This is a plaintext digest of the content. It allows confirming a
-   guess of a small payload. Should it become an HMAC under a derived key? The proposal is yes.
-5. **Boot refusal.** Should a missing file key refuse boot (as the vault does) or start in
-   metadata-only mode? Refusal is proposed, for parity with A53.
-6. **One key hierarchy.** Should the identity vault's KEK also move behind these providers, so
-   that there is one customer-managed key for everything? This is proposed as a follow-up ticket.
-   Its boot check and single-transaction rotation would need the same batch re-wrap.
-7. **Per-project keys.** Should a project be able to name its own master key, for multiple
-   customers on one install? The schema allows it: a master key per scope is one column. It is
-   out of scope for v1.
+The security review answered the seven questions. These answers are adopted; one item stays
+open for the operator.
+
+1. **`inherited_design.plan` is encrypted.** Lists show `plan_ok` and `source`; the build page
+   decrypts the plan for one run.
+2. **No blind index in v1.** Search inside content is run-scoped only (§5.2, §5.3). A blind
+   index (HMAC of normalised tokens) would keep cross-run keyword search, but it leaks token
+   frequencies.
+   - **Open for the operator:** confirm that losing cross-run search inside transcripts and
+     directives is acceptable. Title and metadata search across runs stays.
+3. **Compress `finalize_files_enc` only.** It is zlib level 1 before sealing, inside the seal
+   format version. Trace payloads are not compressed. Compressing them would let the
+   ciphertext length show how well attacker-influenced and secret data compress together
+   (CRIME-style); padding them to size buckets instead is a later option.
+4. **`trace_payloads.sha256` becomes an HMAC.** The key is a per-install key derived with HKDF
+   (label `BOSS-RUNDATA-TRACE-DIGEST-v1`) from the active master key's provider. On the file
+   keyring it is derived from the key. On a KMS it is a data key of its own, wrapped like any
+   other with scope `install`. A plaintext digest would let anyone confirm a guess of a small
+   payload.
+5. **A missing key refuses boot**, for parity with the vault's A53. There is an explicit
+   recovery flag, `--metadata-only` (`BOSS_RUN_DATA_METADATA_ONLY=1` for the API). It starts the API with every content read and
+   sealed write refused, and a banner, so an operator can see runs while restoring the key. It
+   never decrypts and never writes plaintext.
+6. **The vault's master key moves behind these providers as a follow-up**, after questions 2
+   and 4 are built. Its boot check and its single-transaction rotation then need the same batch
+   re-wrap.
+7. **No per-project master keys in v1.** If they come later, the master key id joins `key_aad`,
+   so a data key cannot be moved between master keys.
 
 ## 15. Part 1 deliverables (this PR)
 
 - This design.
-- `identity/key_providers.py`: the interface and the five providers. The file keyring and Vault
-  Transit are complete. AWS, GCP and Azure are complete against their APIs and tested with fakes.
+- `identity/key_providers.py`: the interface and the five providers.
+  - The file keyring and Vault Transit are complete. AWS, GCP and Azure are complete against
+    their APIs and tested with fakes.
+  - Credentials go only to configured keys (§7).
+  - The failure taxonomy: unavailable, provider-wide denied, or row-specific refused.
+  - The file keyring checks permissions and reloads.
+  - `export_keyring`.
 - `identity/run_data_keys.py`:
   - per-scope data keys
   - the binding tag
   - seal and open
   - the bounded cache
-  - first-use registration
-  - rotation (`rotate`, `rewrap_batch`, `rewrap_all`, `retire_drained`)
-  - `status`
-  - following provider-side versions
-- The tables `run_data_master_keys` and `run_data_keys`. The audit events
-  `run_data.master_key_registered`, `.master_key_rotated`, `.master_key_retired` and
-  `.decrypt_failed`.
-- `boss identity run-data-keys status|rotate|rewrap|retire`.
+  - first-use registration, from the canary's versioned id
+  - the canary, with a negative AAD probe
+  - rotation (`rotate`, `rewrap_batch`, `rewrap_all`, `retry_rewrap_errors`, `retire_drained`)
+  - `pending` provider-side versions and their promotion
+  - the lock order of §9
+  - an audit in every org, and late audit of a registration made before any org existed
+  - `status` with warnings
+- The tables `run_data_master_keys` and `run_data_keys`.
+- The audit events `run_data.master_key_registered`, `.master_key_rotated`,
+  `.master_key_retired`, `.decrypt_failed`, `.rewrap_retried` and `.keyring_exported`.
+- `boss identity run-data-keys status|rotate|rewrap [--retry-errors]|retire|backup-keyring`.
 - `engine/tests/test_run_data_keys.py`.
 
-Nothing reads or writes run data through these yet. Part 2 wires the columns in the order of §4.
+Nothing reads or writes run data through these yet. Part 2 wires the columns in the order of §4,
+starting with the enforcing grep test of §5.
+
+## 16. Security review findings (part 1) and what changed
+
+| # | Finding | Change |
+| --- | --- | --- |
+| 1 | High: Azure unwrap sent the managed-identity bearer to any `kid` URL in the database | A `kid` must match the configured https host and key name. Every provider's database-supplied key or URL must match the configuration (§7). No redirects |
+| 2 | High: provider-wide refusals marked every row `rewrap_error`, with a critical event per row | Row-specific failures are told apart from provider-wide ones. Only row-specific failures mark a row; provider-wide failures stall the batch. Added `rewrap --retry-errors` |
+| 3 | Medium: AWS stored an alias, not the key ARN | `master_key_id` is the key ARN, from DescribeKey and from Encrypt's `KeyId`. A retargeted alias is followed |
+| 4 | Medium: a key could be retired while a row was written under it | Writers hold the active master row FOR SHARE, and retire locks retiring rows FOR UPDATE. Provider-side versions go `pending`. There is a two-connection test |
+| 5 | Medium: `KeyProviderMisconfigured` escaped the error contract | Every provider failure maps to `RunDataKeyError`, building the provider included. A re-wrap stalls instead of crashing |
+| 6 | Low: only the first org audited | Every org is audited. A registration made before any org exists is audited late, once |
+| 7 | Low: phantom unversioned rows on GCP and Azure; Azure `health()` checked nothing | Registration uses the id of the canary's wrap. Azure `health()` reads the key |
+| 8 | Low: file keyring modes, deleted keys, no negative canary, R20 | Loose modes are refused and the keyring reloads every 30 s. The canary has a negative AAD probe. R20 warns always, and there is a separate keyring volume with its own backup step |
