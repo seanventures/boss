@@ -418,6 +418,80 @@ def test_only_someone_who_may_migrate_runs_answers_the_card(eng, project, tool, 
     assert not tool.calls
 
 
+def test_migrate_is_refused_while_a_sibling_step_still_runs_and_the_card_stays_open(
+        eng, project, tool, monkeypatch):
+    """A parallel run: one branch is held, a sibling still executes (a live lease). Choosing
+    Migrate must be refused BEFORE the approval is recorded — never "approved, effect failed",
+    the card closed and the run left held with nobody told."""
+    from boss_engine.services.decisions import InvalidDecisionTransitionError
+
+    with eng.begin() as c:
+        _member(c, project, "ceo", ["decision_resolve", "workflow_manage"])
+        run = _held(c, eng, project, monkeypatch, "pin_card_sibling")
+        did = _cards(c, run["id"])[0]["id"]
+        c.execute(text("UPDATE workflow_step_runs SET status = 'running', lease_owner = 'w', "
+                       "lease_expires_at = now() + interval '1 hour' "
+                       "WHERE workflow_run_id = :r AND step_id = 'b'"), {"r": run["id"]})
+        with pytest.raises(InvalidDecisionTransitionError, match="still executing"):
+            with c.begin_nested():
+                _svc().transition(c, did, action="approve", actor="ceo", note=None,
+                                  choose="migrate")
+        card = _cards(c, run["id"])[0]
+        effects = c.execute(text("SELECT count(*) FROM decision_effect_runs WHERE decision_id = "
+                                 ":d"), {"d": did}).scalar()
+        held = _run(c, run["id"])
+        # The sibling finishes: the same card now migrates the run.
+        c.execute(text("UPDATE workflow_step_runs SET status = 'ready', lease_owner = NULL, "
+                       "lease_expires_at = NULL WHERE workflow_run_id = :r AND step_id = 'b'"),
+                  {"r": run["id"]})
+        _svc().transition(c, did, action="approve", actor="ceo", note=None, choose="migrate")
+        moved = _run(c, run["id"])
+
+    assert card["status"] == "pending" and effects == 0
+    assert held["status"] == "paused" and held["code_hold"]
+    assert moved["code_hold"] is None and moved["code_version"]["handlers"] == {"cost_check": 2}
+
+
+def test_an_answer_that_fails_refuses_the_approval_and_keeps_the_card(
+        eng, project, tool, monkeypatch):
+    from boss_engine.services.decisions import InvalidDecisionTransitionError
+
+    def broken(*_a, **_k):
+        raise RuntimeError("the store is read-only")
+
+    with eng.begin() as c:
+        _member(c, project, "ceo", ["decision_resolve", "workflow_manage"])
+        run = _held(c, eng, project, monkeypatch, "pin_card_fails")
+        did = _cards(c, run["id"])[0]["id"]
+        monkeypatch.setattr(pins, "accept_code_change", broken)
+        with pytest.raises(InvalidDecisionTransitionError,
+                           match="could not be carried out.*read-only"):
+            with c.begin_nested():
+                _svc().transition(c, did, action="approve", actor="ceo", note=None,
+                                  choose="accept")
+        card = _cards(c, run["id"])[0]
+        state = _run(c, run["id"])
+
+    assert card["status"] == "pending"
+    assert state["status"] == "paused" and state["code_hold"]["decision_id"] == did
+
+
+def test_boot_repair_withdraws_a_card_whose_held_run_ended_elsewhere(
+        eng, project, tool, monkeypatch):
+    from boss_engine.services import run_decisions
+
+    with eng.begin() as c:
+        run = _held(c, eng, project, monkeypatch, "pin_card_orphan")
+        did = _cards(c, run["id"])[0]["id"]
+        # Ended by a path that did not withdraw it (a run from before this rule, a raw write).
+        c.execute(text("UPDATE workflow_runs SET status = 'cancelled' WHERE id = :r"),
+                  {"r": run["id"]})
+        withdrawn = run_decisions.withdraw_orphaned(c, project)
+        status = _cards(c, run["id"])[0]["status"]
+
+    assert did in withdrawn and status == "withdrawn"
+
+
 def test_answering_on_the_run_page_closes_the_card_and_cancel_withdraws_it(
         eng, project, tool, monkeypatch):
     with eng.begin() as c:
