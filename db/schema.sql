@@ -16880,3 +16880,37 @@ ALTER TABLE agent_wakeups ADD COLUMN IF NOT EXISTS purpose TEXT;
 -- One daily journeys wake per install (service.arm_daily also takes an advisory lock).
 CREATE UNIQUE INDEX IF NOT EXISTS agent_wakeups_one_golden_journeys
   ON agent_wakeups ((1)) WHERE purpose = 'golden_journeys' AND status = 'active';
+
+-- RUN DATA ENCRYPTION (BOSSAPP-1522, docs/design/RUN_DATA_ENCRYPTION.md). One data key per run
+-- (scope), wrapped by a master key a provider holds (file keyring, Vault Transit, AWS KMS, GCP KMS,
+-- Azure Key Vault). Only boss_engine/identity/run_data_keys.py unwraps. A master key row names a
+-- key VERSION, never material; exactly one is active. Rotation re-wraps run_data_keys rows only.
+CREATE TABLE IF NOT EXISTS run_data_master_keys (
+  master_key_id TEXT PRIMARY KEY,                -- file:<kcv> | vault-transit:<mount>/<name>:vN | aws-kms:<arn> | …
+  provider      TEXT NOT NULL
+    CHECK (provider IN ('file', 'vault-transit', 'aws-kms', 'gcp-kms', 'azure-keyvault')),
+  key_ref       TEXT NOT NULL,                   -- which key at the provider (an id, not a secret)
+  -- pending: a newer version a writer met at the provider, promoted by the next registry change
+  status        TEXT NOT NULL CHECK (status IN ('pending', 'active', 'retiring', 'retired')),
+  registration_audited BOOLEAN NOT NULL DEFAULT false,  -- false until an org's audit log has it
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  retired_at    TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS run_data_master_keys_one_active
+  ON run_data_master_keys ((1)) WHERE status = 'active';
+CREATE TABLE IF NOT EXISTS run_data_keys (
+  id            TEXT PRIMARY KEY,                -- rdk_
+  project_id    TEXT NOT NULL,                   -- project delete removes these: crypto-shredding
+  scope_kind    TEXT NOT NULL
+    CHECK (scope_kind IN ('workflow_run', 'code_task_run', 'agent_run', 'conversation')),
+  scope_id      TEXT NOT NULL,
+  master_key_id TEXT NOT NULL REFERENCES run_data_master_keys(master_key_id),
+  wrapped       BYTEA NOT NULL,                  -- the data key, wrapped (AAD = rdk|kind|id|project)
+  binding       BYTEA NOT NULL,                  -- HMAC(data key, AAD)[:16], checked after unwrap
+  rewrap_error  TEXT,                            -- a re-wrap that could not open this key; audited
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  rewrapped_at  TIMESTAMPTZ,
+  UNIQUE (scope_kind, scope_id)
+);
+CREATE INDEX IF NOT EXISTS run_data_keys_by_master ON run_data_keys (master_key_id);
+CREATE INDEX IF NOT EXISTS run_data_keys_by_project ON run_data_keys (project_id);
