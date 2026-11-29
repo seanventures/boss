@@ -393,12 +393,18 @@ class LocalFencedSandbox:
             raise
 
     # ---- running -----------------------------------------------------------------------------
-    def run(self, command: str, *, timeout: int = 300, path_prefix: Any = ()) -> Any:
+    def run(self, command: str, *, timeout: int = 300, path_prefix: Any = (),
+            env: Optional[Mapping[str, str]] = None) -> Any:
         """Run `command` through /bin/sh as the leased uid, cwd = the workdir. Returns an object
         with exit_code, stdout, stderr (tails, capped), timed_out and truncated.
-        `path_prefix`: directories put ahead of PATH (a skill's checked local CLIs)."""
+        `path_prefix`: directories put ahead of PATH (a skill's checked local CLIs).
+        `env`: values BOSS chose for this command (a workflow step's BOSS_* attempt ids,
+        step_attempt.StepAttempt.env), never a credential: a model- or secret-shaped name is
+        dropped."""
         timeout = max(1, int(timeout or 300))
+        chosen = strip_model_env(env or {})
         env = skill_environment()
+        env.update({str(k): str(v) for k, v in chosen.items()})
         extra = [str(p) for p in (path_prefix or ()) if str(p or "").startswith("/")]
         if extra:
             env["PATH"] = ":".join(extra + [env.get("PATH") or "/usr/local/bin:/usr/bin:/bin"])

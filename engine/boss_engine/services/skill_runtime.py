@@ -104,6 +104,12 @@ class SkillRuntimeService:
         allowed_callers = permissions.get("allowed_callers") or []
         retry = skill.get("retry") or {}
         max_attempts = max(int(retry.get("max_attempts") or 1), 1)
+        if executor_context is not None and getattr(executor_context, "step_attempt", None):
+            # ONE RETRY POLICY (BOSSAPP-1520, ONE_RUN_ENGINE.md §3.9): a workflow step retries on
+            # its own policy, with the attempt number the tool is told. Retrying here as well ran
+            # a 3-attempt step's tool six times, twice under the same attempt number, and
+            # without the wait a `retryable(after=N)` asked for.
+            max_attempts = 1
         cost = skill.get("cost") or {}
         category = cost.get("category") or "skill"
         estimate = self._estimate_cost(cost)

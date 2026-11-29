@@ -433,7 +433,8 @@ def test_an_agent_the_project_made_can_be_named_on_a_custom_step(eng, project, m
     seen = {}
 
     def fake_invoke(connection, settings, project_id, skill_id, caller, args, *, actor,
-                    skill_spec=None, approved_by=None, approval_about=None):
+                    skill_spec=None, approved_by=None, approval_about=None,
+                    step_attempt=None):
         seen.update(caller=caller, actor=actor, spec=skill_spec)
         return {"status": "succeeded", "result": {"ok": True}}
 

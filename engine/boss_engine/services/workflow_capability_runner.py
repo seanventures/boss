@@ -42,7 +42,7 @@ from .deploy_policy import promises_a_person
 from .decisions import SYSTEM_ACTOR as DECISION_SYSTEM_ACTOR
 from .run_decisions import open_step_decision
 from . import release_scope, security_review_steps, workflow_capabilities, workflow_outcomes
-from . import start_from_file
+from . import start_from_file, step_attempt
 from .workflow_capabilities import (CAPABILITY_KEYS, TARGET_GATED, approval_mode_for,
                                      get as get_capability)
 
@@ -240,6 +240,10 @@ def _as_wait(error: CapabilityExecutionError) -> Optional[CapabilityWaitError]:
     if isinstance(error, CapabilityWaitError):
         return error
     if isinstance(error, SettledCapabilityError):
+        return None
+    if getattr(error, "retry_after_seconds", None) is not None:
+        # The step itself said `retryable(after=N)`: an attempt, on its own retry policy —
+        # never re-read from its words as a wait that spends no attempt.
         return None
     from .model_failures import waiting_for
 
@@ -3039,6 +3043,8 @@ def _execute_step(
                 # checks it is APPROVED before an unreviewed server's tool runs.
                 approved_by=context.get("approval_decision_id"),
                 ran_as=ran_as,
+                # WHICH ATTEMPT, and the key that stays the same across attempts (BOSSAPP-1520).
+                attempt=step_attempt.from_context(context.get("run_id"), step, context),
             )
         except step_agents.StepAgentError as error:
             raise CapabilityExecutionError(str(error)) from error
@@ -3055,6 +3061,8 @@ def _execute_step(
             # The evidence travels with the sentence: a command's exit code and log tail are
             # kept on the failed step run, not only summarised in `last_error`.
             translated.output = getattr(error, "output", None)
+            # `retryable(after=N)`: the retry waits at least N (fail_step's retry_delay_seconds).
+            translated.retry_after_seconds = getattr(error, "retry_after_seconds", None)
             raise translated from error
 
     key = str(binding.get("capability") or "")
@@ -9516,6 +9524,9 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
                             # The item, when a for_each started this step run.
                             **item_context(claimed),
                             "step_attempt": int(claimed.get("attempt") or 1),
+                            # With the attempt, what a custom step is told (step_attempt).
+                            "step_iteration": int(claimed.get("iteration") or 0),
+                            "step_max_attempts": int(claimed.get("max_attempts") or 1),
                             "worker_id": worker_id,
                             # Set only on a step a gate released (_resume_answered_gates
                             # keeps decision_id on the row); read by a custom step's MCP
@@ -9665,6 +9676,8 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
                     # A settled verdict fails once and says so. Retrying it spends ticks and
                     # minutes to arrive at the same sentence.
                     retryable=not isinstance(error, SettledCapabilityError),
+                    # A step that said `retryable(after=N)` is not claimed again before N.
+                    retry_delay_seconds=int(getattr(error, "retry_after_seconds", None) or 0),
                     # What the work returned before it was judged (a command's exit_code and
                     # log_tail, BOSSAPP-1139), when the error carries it. None keeps the old path.
                     output=(getattr(error, "output", None)

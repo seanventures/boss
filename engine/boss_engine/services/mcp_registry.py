@@ -1902,6 +1902,10 @@ def call_tool_with_receipt(
     # BOSSAPP-847: whose CREDENTIAL the call carries (an identity object for
     # auth_headers) — distinct from `principal`, the audit row's acting-identity string.
     credential_principal: Any = None,
+    # BOSSAPP-1520: the workflow step attempt this call serves (step_attempt.StepAttempt), or
+    # None. Sent as the call's MCP `_meta` and as X-BOSS-Step-Id / X-BOSS-Attempt /
+    # Idempotency-Key headers, so the tool can deduplicate a retried step on its own side.
+    step_attempt: Any = None,
 ) -> dict[str, Any]:
     """The one EFFECT of calling an MCP tool: a receipt, the call, and the receipt settled.
 
@@ -2081,13 +2085,21 @@ def call_tool_with_receipt(
         # tracing is off); a forwarded traceparent names this span.
         with tool_span(str(server.get("name") or ""), tool_name, run_id=run_ref,
                        agent=agent_ref):
-            forwarded = hp.call_headers(hp.read(connection, project_id,
-                                                str(server.get("id") or "")),
-                                        run_id=run_ref, agent=agent_ref)
+            server_policy = hp.read(connection, project_id, str(server.get("id") or ""))
+            forwarded = hp.call_headers(server_policy, run_id=run_ref, agent=agent_ref)
+            # A STEP'S ATTEMPT, UNDER THE SAME POLICY. The idempotency key is always sent — it
+            # is opaque (step_attempt.opaque_key) and the one thing a tool needs to deduplicate
+            # a retried step. BOSS's run and step ids, as headers or `_meta`, only where the
+            # server opted into run metadata (`forward: [run_id]`), like X-BOSS-Run-Id above.
+            step_meta: dict[str, Any] = {}
+            if step_attempt is not None:
+                ids = "run_id" in (server_policy.get("forward") or [])
+                forwarded = {**forwarded, **step_attempt.headers(forward_ids=ids)}
+                step_meta = {"meta": step_attempt.meta(forward_ids=ids)}
             try:
                 output = MCPClient(settings).call_tool(
                     server["url"], tool_name, inputs, headers=headers,
-                    **({"call_headers": forwarded} if forwarded else {}))
+                    **({"call_headers": forwarded} if forwarded else {}), **step_meta)
             except Exception as refused:  # noqa: BLE001 — only a 401 on OAuth is retried
                 # AN OAUTH TOKEN THE SERVER REFUSED EARLY (revoked, rotated, clock skew) is
                 # refreshed once and the call made again: a 401 means it did not run. The
@@ -2101,7 +2113,7 @@ def call_tool_with_receipt(
                 try:
                     output = MCPClient(settings).call_tool(
                         server["url"], tool_name, inputs, headers=headers,
-                        **({"call_headers": forwarded} if forwarded else {}))
+                        **({"call_headers": forwarded} if forwarded else {}), **step_meta)
                 except Exception as again:  # noqa: BLE001
                     if not _oauth_refused(again, connection, project_id, server):
                         raise
