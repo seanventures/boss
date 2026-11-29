@@ -10,8 +10,9 @@
   * every row is authorized per viewer at its own project for its OWN read permission: a viewer
     of one project never sees another's transcript, and activity:read alone is not code_task:read;
   * Last-Event-ID (a cursor over events, turns and output) resumes each from where it was;
-  * a step's output stream is redacted, clipped and capped on the way in and never raises;
-    GET/POST .../output read and append it, and the route refuses an unscoped transcript.
+  * a step's writable (over BOSSAPP-1541's chunks) is redacted, clipped and capped per step on
+    the way in, admits only the running attempt, and never raises; the stream refuses an
+    unscoped transcript.
 """
 from __future__ import annotations
 
@@ -29,10 +30,9 @@ from sqlalchemy import text
 from apps.api.app import main
 from apps.api.tests import log_seed
 from apps.api.tests.identity_fixtures import IdentityWorld
-from apps.api.tests.test_event_stream import _collect, _sse_events
+from apps.api.tests.test_event_stream import _collect
 from boss_engine.services import event_stream as es
 from boss_engine.services import step_output
-from boss_engine.services.core import emit_event
 
 SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 
@@ -133,9 +133,7 @@ def test_each_live_source_is_announced_at_commit_with_its_run(engine, world):
         with engine.begin() as c:
             log_seed.step(c, workflow_run_id=world.wf_a, step_id="pull", status="running",
                           project=world.project_a, created_at=datetime.now(timezone.utc))
-        with step_output.writable(engine, project_id=world.project_a, run_id=world.wf_a,
-                                  step_id="pull") as out:
-            assert out.write("pulling image")
+        assert _writer(engine, world, "pull").write("pulling image")
         return [lambda n: n.get("source") == "output"]
 
     got = _listen(engine, 10, write)
@@ -148,7 +146,7 @@ def test_each_live_source_is_announced_at_commit_with_its_run(engine, world):
     assert all(n["run_id"] == world.wf_a and n["row_id"] == ids["step"] for n in steps)
     assert [n["row_id"] for n in got if n.get("source") == "meeting"] == [ids["meeting"]]
     outputs = [n for n in got if n.get("source") == "output"]
-    assert len(outputs) == 2 and all(n["run_id"] == world.wf_a for n in outputs)  # chunk + end
+    assert len(outputs) == 1 and outputs[0]["run_id"] == world.wf_a
 
 
 # ---- interest ------------------------------------------------------------------------------------
@@ -239,30 +237,32 @@ def test_a_transcript_reaches_only_a_viewer_who_may_read_that_build(engine, worl
 
 def test_last_event_id_resumes_turns_and_output_where_they_were(engine, world):
     first = _turn(engine, world.project_a, world.build_a, content={"command": "one"})
-    step_output.writable(engine, project_id=world.project_a, run_id=world.build_a,
-                         step_id="build", run_kind="code_task").write("chunk one")
-    interest = es.Interest.parse(None, world.project_a, "event,turn,output", world.build_a)
+    _running_step(engine, world, "build")
+    _writer(engine, world, "build").write("chunk one")
+    interest = es.Interest.parse(None, world.project_a, "event,turn,output",
+                                 f"{world.build_a},{world.wf_a}")
     owner = _viewer(engine, world.owner)
     hub = es.Hub()
     row = es.fetch_turn(engine, first)
     with engine.connect() as c:
-        first_seq = max(i["seq"] for i in step_output.read(
-            c, run_id=world.build_a, step_id="build")["items"])
-    cur = es.Cursor(turn=(row["_cursor_at"].isoformat(), first), output=first_seq)
+        out = c.execute(text("SELECT id, created_at FROM workflow_step_output_chunks "
+                             "WHERE workflow_run_id = :r"), {"r": world.wf_a}).mappings().one()
+    cur = es.Cursor(turn=(row["_cursor_at"].isoformat(), first),
+                    output=(out["created_at"].isoformat(), out["id"]))
     later_turn = _turn(engine, world.project_a, world.build_a, content={"command": "two"})
-    step_output.writable(engine, project_id=world.project_a, run_id=world.build_a,
-                         step_id="build", run_kind="code_task").write("chunk two")
+    _writer(engine, world, "build").write("chunk two")
     seen = asyncio.run(_collect(engine, hub, owner, interest, lambda: None,
                                 last_event_id=cur.encode(), seconds=0.3))
     body = asyncio.run(_raw(engine, hub, owner, interest, cur.encode()))
     msgs = [e for e in seen if e["kind"] == "message"]
     assert [m["id"] for m in msgs if m["source"] == "turn"] == [later_turn]
     assert [m["data"]["chunk"] for m in msgs if m["source"] == "output"] == ["chunk two"]
+    assert [m["data"]["writer"] for m in msgs if m["source"] == "output"] == ["tester:step:build#1"]
     # Every live message's id is the cursor, and `ready` follows the replay.
     assert "id: c1:" in body and body.index("event: ready") > body.index("chunk two")
-    assert es.Cursor.decode(es.Cursor(event="evt_1", turn=("2026-01-01T00:00:00+00:00", "t"),
-                                      output=7).encode()) == es.Cursor(
-        "evt_1", ("2026-01-01T00:00:00+00:00", "t"), 7)
+    at = ("2026-01-01T00:00:00+00:00", "x")
+    assert es.Cursor.decode(es.Cursor(event="evt_1", turn=at, output=at).encode()) == es.Cursor(
+        "evt_1", at, at)
     assert es.Cursor.decode("evt_9") == es.Cursor(event="evt_9")
 
 
@@ -283,61 +283,58 @@ def _running_step(engine, world, step_id, attempt=1, status="running"):
                              created_at=datetime.now(timezone.utc))
 
 
+def _writer(engine, world, step_id, attempt=1, stream="stdout"):
+    return step_output.writable(engine, project_id=world.project_a, run_id=world.wf_a,
+                                step_id=step_id, attempt=attempt, principal="tester",
+                                stream=stream)
+
+
 def _chunks(engine, run, step):
     with engine.connect() as c:
-        return step_output.read(c, run_id=run, step_id=step)["items"]
+        return [dict(r) for r in c.execute(text(
+            "SELECT stream, content, writer_provenance FROM workflow_step_output_chunks "
+            "WHERE workflow_run_id = :r AND step_id = :s ORDER BY created_at, id"),
+            {"r": run, "s": step}).mappings()]
 
 
-def test_a_step_output_stream_is_redacted_clipped_capped_per_step_and_never_raises(
+def test_a_steps_writable_is_redacted_clipped_capped_per_step_and_never_raises(
         engine, world, monkeypatch):
+    """getWritable() over BOSSAPP-1541's chunks: the cap is the STEP's, counted from the rows
+    across writers and streams; once its one marker is written nothing more is kept."""
     run = world.wf_a
     _running_step(engine, world, "capped")
-    out = step_output.writable(engine, project_id=world.project_a, run_id=run, step_id="capped")
+    out = _writer(engine, world, "capped")
     assert out.write(f"token {SECRET}") and out.write({"progress": 0.5})
     assert out.write("z" * (step_output.MAX_CHUNK_CHARS + 50))
     monkeypatch.setattr(step_output, "MAX_CHUNKS", 6)
-    # THE CAP IS THE STEP'S, FROM THE ROWS: a second writer on another stream adds to the same
-    # count, and once the marker is written no writer and no stream name gets past it.
-    other = step_output.writable(engine, project_id=world.project_a, run_id=run,
-                                 step_id="capped", stream="stderr")
+    other = _writer(engine, world, "capped", stream="stderr")
     assert other.write("four") is True
     assert out.write("five") is True
     assert other.write("six") is False                   # reaches the cap: one marker instead
-    fresh = step_output.writable(engine, project_id=world.project_a, run_id=run,
-                                 step_id="capped", stream="progress")
-    assert fresh.write("seven") is False and out.write("eight") is False
+    assert _writer(engine, world, "capped").write("seven") is False
     got = _chunks(engine, run, "capped")
-    assert [i["kind"] for i in got] == ["text", "json", "text", "text", "text", "truncated"]
-    assert SECRET not in json.dumps(got) and got[1]["chunk"] == '{"progress": 0.5}'
-    assert len(got[2]["chunk"]) <= step_output.MAX_CHUNK_CHARS + 1
-    with pytest.raises(ValueError):
-        step_output.writable(engine, project_id=world.project_a, run_id=run, step_id="capped",
-                             stream="any-name-i-like")
+    assert [g["stream"] for g in got] == ["stdout", "stdout", "stdout", "stderr", "stdout", "event"]
+    assert got[-1]["content"].startswith("[output stopped here:")
+    assert SECRET not in json.dumps(got) and got[1]["content"] == '{"progress": 0.5}'
+    assert len(got[2]["content"]) <= step_output.MAX_CHUNK_CHARS + 1
+    assert {g["writer_provenance"] for g in got} == {"tester:step:capped#1"}
     _running_step(engine, world, "broken")
-    broken = step_output.writable(engine, project_id=world.project_a, run_id=run,
-                                  step_id="broken")
-    monkeypatch.setattr(step_output, "append",
+    from boss_engine.services import step_output_auth
+
+    monkeypatch.setattr(step_output_auth, "append_step_output_chunk",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db")))
-    assert broken.write("anything") is False             # observability never fails the step
+    assert _writer(engine, world, "broken").write("anything") is False   # never fails the step
 
 
-def test_an_ended_stream_and_a_finished_step_take_nothing_more(engine, world):
+def test_a_finished_step_and_a_stale_attempt_take_nothing(engine, world):
     run = world.wf_a
-    _running_step(engine, world, "ends")
-    out = step_output.writable(engine, project_id=world.project_a, run_id=run, step_id="ends",
-                               writer="tester")
-    assert out.write("one") and out.close()
-    again = step_output.writable(engine, project_id=world.project_a, run_id=run, step_id="ends")
-    assert again.write("after the end") is False and "ended" in again.refused
-    assert [i["kind"] for i in _chunks(engine, run, "ends")] == ["text", "end"]
     _running_step(engine, world, "done", status="succeeded")
-    late = step_output.writable(engine, project_id=world.project_a, run_id=run, step_id="done")
-    assert late.write("too late") is False and "not running" in late.refused
-    with engine.connect() as c:
-        writers = {r[0] for r in c.execute(text(
-            "SELECT writer FROM step_output_chunks WHERE run_id = :r AND step_id = 'ends'"),
-            {"r": run})}
-    assert writers == {"tester"}
+    late = _writer(engine, world, "done")
+    assert late.write("too late") is False and "finished" in late.refused
+    _running_step(engine, world, "retried", attempt=2)
+    stale = _writer(engine, world, "retried", attempt=1)
+    assert stale.write("old attempt") is False and stale.refused
+    assert _chunks(engine, run, "done") == [] and _chunks(engine, run, "retried") == []
 
 
 def test_a_credential_straddling_a_limit_is_redacted_whole_before_the_cut():
@@ -397,46 +394,32 @@ def test_the_advancers_listener_gets_its_wake_note_unchanged(engine, world):
     assert mine and mine[0]["run"] == world.wf_a and "source" not in mine[0]
 
 
-def test_the_output_routes_read_and_append_as_the_running_attempt(engine, world):
+def test_the_stream_refuses_an_unscoped_transcript_and_reads_output_like_its_get(
+        engine, world):
     client = TestClient(main.app, raise_server_exceptions=False)
-    _running_step(engine, world, "deploy", attempt=2)
-    url = f"/v1/workflow-runs/{world.wf_a}/steps/deploy/output"
+    _running_step(engine, world, "deploy")
+    _writer(engine, world, "deploy").write(f"pushed with {SECRET}")
     with world.acting_as(world.ctx(world.owner)):
-        wrote = client.post(url, json={"attempt": 2, "chunk": f"pushed with {SECRET}"})
-        no_attempt = client.post(url, json={"chunk": "x"})
-        old_attempt = client.post(url, json={"attempt": 1, "chunk": "x"})
-        made_up_stream = client.post(url, json={"attempt": 2, "stream": "fresh", "chunk": "x"})
-        ended = client.post(url, json={"attempt": 2, "end": True})
-        after_end = client.post(url, json={"attempt": 2, "chunk": "x"})
-        nostep = client.post(f"/v1/workflow-runs/{world.wf_a}/steps/nope/output",
-                             json={"attempt": 1, "chunk": "x"})
-        read = client.get(url)
         unscoped = client.get("/v1/events/stream", params={
             "project_id": world.project_a, "sources": "turn", "max_seconds": 1})
         scoped = client.get("/v1/events/stream", params={
             "project_id": world.project_a, "sources": "event,step,output", "run_id": world.wf_a,
             "max_seconds": 1})
-    with world.acting_as(world.ctx(world.viewer_a)):
-        refused_write = client.post(url, json={"attempt": 2, "chunk": "x"})
-    assert wrote.status_code == 200 and wrote.json()["kept"] is True, wrote.text
-    assert no_attempt.status_code == 422
-    assert old_attempt.status_code == 409 and made_up_stream.status_code == 409
-    assert ended.status_code == 200 and after_end.status_code == 409
-    assert nostep.status_code == 409
-    items = read.json()["items"]
-    assert [i["kind"] for i in items] == ["text", "end"] and SECRET not in read.text
-    with engine.connect() as c:
-        writer = c.execute(text("SELECT writer FROM step_output_chunks WHERE run_id = :r "
-                                "AND step_id = 'deploy' ORDER BY seq LIMIT 1"),
-                           {"r": world.wf_a}).scalar()
-    assert writer.endswith(":step:deploy#2") and writer.split(":")[0]
     assert unscoped.status_code == 400
     assert scoped.status_code == 200 and "event: ready" in scoped.text
-    assert refused_write.status_code in (401, 403)
+    row = es.fetch_output(engine, _chunk_id(engine, world.wf_a, "deploy"))
+    assert es.permission_for_row(row) == "workflow:read"
+    assert SECRET not in json.dumps(row, default=str) and row["data"]["step_id"] == "deploy"
+
+
+def _chunk_id(engine, run, step):
+    with engine.connect() as c:
+        return c.execute(text("SELECT id FROM workflow_step_output_chunks WHERE workflow_run_id = :r "
+                              "AND step_id = :s LIMIT 1"), {"r": run, "s": step}).scalar()
 
 
 def test_cleanup(engine, world):
     with engine.begin() as c:
-        for table in ("agent_turns", "step_output_chunks", "events", "meeting_runs"):
+        for table in ("agent_turns", "workflow_step_output_chunks", "events", "meeting_runs"):
             c.execute(text(f"DELETE FROM {table} WHERE project_id IN (:a, :b)"),
                       {"a": world.project_a, "b": world.project_b})

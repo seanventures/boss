@@ -19,17 +19,15 @@ of it is written to the connection.
 Overflow (a slow reader) and a listener gap send ``event: resync``: refetch what you show.
 ``event: ready`` says the stream is subscribed and caught up: read your snapshot now.
 
-GET/POST /v1/workflow-runs/{run_id}/steps/{step_id}/output — a step's own output stream
-(services/step_output.py): read it from a cursor, or append a chunk to it.
+A step's output chunks (routers/step_output.py, BOSSAPP-1541) arrive live here with
+`sources=output&run_id=<run>`; GET .../output reads them back.
 """
 from __future__ import annotations
 
-import json
-from typing import Any, Optional
+from typing import Optional
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import text
 
 from boss_engine.identity import P, Scope, permit
 from boss_engine.services import event_stream as es
@@ -81,81 +79,4 @@ async def stream_events(
         headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
 
-def _workflow_run_project(connection, run_id: str) -> str:
-    from apps.api.app.main import require_project_reader
-
-    project = connection.execute(text("SELECT project_id FROM workflow_runs WHERE id = :r"),
-                                 {"r": run_id}).scalar()
-    if project is None:
-        raise HTTPException(status_code=404, detail="workflow run not found")
-    require_project_reader(connection, project)
-    return str(project)
-
-
-@router.get("/v1/workflow-runs/{run_id}/steps/{step_id}/output")
-@permit(P.WORKFLOW_RUN_READ, scope=Scope.of("workflow_run", path="run_id"))
-def read_step_output(run_id: str, step_id: str, after: int = Query(default=0, ge=0),
-                     limit: int = Query(default=200, ge=1, le=500)) -> dict:
-    """A step's output stream from `after` (a seq), oldest first. Live chunks after the last one
-    arrive on GET /v1/events/stream?sources=output&run_id=<run>."""
-    from boss_engine.services import step_output
-
-    with get_engine().begin() as connection:
-        _workflow_run_project(connection, run_id)
-        return step_output.read(connection, run_id=run_id, step_id=step_id, after=after,
-                                limit=limit)
-
-
-@router.post("/v1/workflow-runs/{run_id}/steps/{step_id}/output")
-@permit(P.WORKFLOW_RUN_CONTROL, scope=Scope.of("workflow_run", path="run_id"))
-def write_step_output(run_id: str, step_id: str, request: Request,
-                      payload: dict[str, Any] = Body(...)) -> dict:
-    """Append to a step's output stream, as THAT STEP'S RUNNING ATTEMPT:
-    `{"attempt": <the step's current attempt>, "chunk": "text" | {...}, "stream": "default",
-    "end": false}`. Refused (409) unless the step is working and `attempt` is its current one,
-    the stream is one of step_output.STREAMS and not ended, and the step's output is under its
-    cap. Redacted, then clipped; the writer (this principal, and the attempt) is recorded."""
-    from boss_engine.services import step_output
-
-    try:
-        attempt = int(payload.get("attempt"))
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=422,
-                            detail="attempt: the step's current attempt is required") from None
-    stream = str(payload.get("stream") or "default")
-    chunk = payload.get("chunk")
-    engine = get_engine()
-    kept = False
-    try:
-        with engine.begin() as connection:
-            project = _workflow_run_project(connection, run_id)
-            writer = f"{_principal_of(request)}:step:{step_id}#{attempt}"
-            if chunk is not None:
-                kind = "text" if isinstance(chunk, str) else "json"
-                raw = chunk if kind == "text" else json.dumps(chunk, default=str)
-                kept = step_output.append(
-                    connection, project_id=project, run_kind="workflow_run", run_id=run_id,
-                    step_id=step_id, stream=stream, kind=kind,
-                    chunk=step_output.redact_chunk(raw), writer=writer, attempt=attempt) is not None
-            if payload.get("end"):
-                step_output.append(connection, project_id=project, run_kind="workflow_run",
-                                   run_id=run_id, step_id=step_id, stream=stream, kind="end",
-                                   chunk="", writer=writer, attempt=attempt)
-    except step_output.StepOutputRefused as refused:
-        raise HTTPException(status_code=409, detail=str(refused)) from None
-    return {"kept": kept, "run_id": run_id, "step_id": step_id, "stream": stream}
-
-
-def _principal_of(request: Request) -> str:
-    """Who is writing: the verified identity's principal, else the legacy key's principal."""
-    from boss_engine.identity import lineage
-
-    ctx = getattr(request.state, "identity", None) or lineage.current_context()
-    if ctx is not None:
-        return str(ctx.principal.id)
-    from apps.api.app.main import current_api_principal
-
-    return str(current_api_principal.get() or "local")
-
-
-__all__ = ["read_step_output", "router", "viewer_for", "write_step_output"]
+__all__ = ["router", "viewer_for"]

@@ -231,10 +231,6 @@ POLICIES: tuple[Policy, ...] = (
     # that it proves nothing.
     Policy("identity_egress_credentials", "identity_egress_credentials", "expires_at", 7,
            DIAGNOSTIC_FLOOR_DAYS, False, "Expired egress credentials"),
-    # BOSSAPP-1510: a step's live output (services/step_output.py) is for watching it run; the
-    # step's own result is kept with the run.
-    Policy("step_output_chunks", "step_output_chunks", "created_at", 14, DIAGNOSTIC_FLOOR_DAYS,
-           False, "Step output"),
 )
 POLICY_BY_KEY = {p.key: p for p in POLICIES}
 
@@ -251,7 +247,6 @@ TS_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("idx_a2a_transport_attempts_created", "a2a_transport_attempts", "created_at"),
     ("idx_policy_eval_log_created", "policy_eval_log", "created_at"),
     ("idx_identity_egress_credentials_expires", "identity_egress_credentials", "expires_at"),
-    ("idx_step_output_chunks_created", "step_output_chunks", "created_at"),
 )
 
 #: EVERY APPEND-ONLY TABLE HAS AN OWNER (BOSSAPP-1459). A table that only grows — an event log, a

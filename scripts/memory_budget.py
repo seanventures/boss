@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
     callers = [threading.Thread(target=caller, args=(MIX if i == 0 else console,), daemon=True)
                for i in range(args.callers)]
     # THE LIVE STREAM IS LONG-LIVED (BOSSAPP-1510): tabs that hold it, with every live source,
-    # for a build whose transcript and output a writer keeps growing; each tab reconnects every
+    # for a build whose transcript a writer keeps growing; each tab reconnects every
     # minute with its Last-Event-ID, as EventSource does at max_seconds.
     live_run = "ctr_budget00000"
 
@@ -142,14 +142,8 @@ def main(argv: list[str] | None = None) -> int:
         from sqlalchemy import text as sql_text
 
         from boss_engine.db import get_engine
-        from boss_engine.services import step_output
 
         engine, n = get_engine(), 0
-        with engine.begin() as c:      # output is written only to a running build
-            c.execute(sql_text("UPDATE code_task_runs SET status = 'running' WHERE id = :r"),
-                      {"r": live_run})
-        out = step_output.writable(engine, project_id=PROJECT, run_id=live_run, step_id="build",
-                                   run_kind="code_task")
         while time.monotonic() < stop:
             n += 1
             with engine.begin() as c:
@@ -158,7 +152,6 @@ def main(argv: list[str] | None = None) -> int:
                     "tool_name, content) VALUES (:i, :p, :r, 'implement', 'tool_call', 'Bash', :c)"),
                     {"i": f"turn_budget_{n}_{random.randrange(1 << 30)}", "p": PROJECT,
                      "r": live_run, "c": json.dumps({"command": f"echo {n} " + "x" * 400})})
-            out.write(f"line {n} " + "y" * 400)
             time.sleep(0.2)
 
     def stream_tab() -> None:

@@ -18324,43 +18324,25 @@ DO $$ BEGIN
   END IF;
 END $$;
 
--- A STEP'S OWN OUTPUT STREAM (getWritable-style; services/step_output.py). A workflow step or
--- an agent writes chunks while it works; an authorized viewer reads them live over the event
--- stream and resumes with Last-Event-ID (the id is the row's sequence). Redacted and clipped on
--- the way in, capped per step from these rows (step_output.MAX_CHUNKS / MAX_BYTES; a capped or
--- ended stream takes nothing more), written only while the step runs, kept 14 days
--- (telemetry_retention `step_output_chunks`).
-CREATE TABLE IF NOT EXISTS step_output_chunks (
-  id TEXT PRIMARY KEY,
-  -- The stream's order and its Last-Event-ID (event_stream.Cursor.output).
-  seq BIGSERIAL NOT NULL UNIQUE,
-  project_id TEXT NOT NULL,
-  run_kind TEXT NOT NULL DEFAULT 'workflow_run' CHECK (run_kind IN ('workflow_run', 'code_task')),
-  run_id TEXT NOT NULL,
-  step_id TEXT NOT NULL,
-  stream TEXT NOT NULL DEFAULT 'default'
-    CHECK (stream IN ('default', 'stdout', 'stderr', 'progress')),
-  kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'json', 'end', 'truncated')),
-  chunk TEXT NOT NULL DEFAULT '',
-  bytes INTEGER NOT NULL DEFAULT 0,
-  -- Who wrote it: the step's attempt (`step:<step_run_id>#<attempt>`) and the principal.
-  writer TEXT NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS idx_step_output_chunks_run ON step_output_chunks (run_id, step_id, seq);
-CREATE INDEX IF NOT EXISTS idx_step_output_chunks_created ON step_output_chunks (created_at);
+-- A STEP'S OUTPUT CHUNKS, LIVE (workflow_step_output_chunks, BOSSAPP-1541, written through
+-- services/step_output_auth with the step's run token or in-process writer): each insert is
+-- announced so an authorized viewer reads it as it is written (source `output`) and resumes with
+-- Last-Event-ID (its (created_at, id)). services/step_output.writable() is the in-process
+-- getWritable() over the same table.
+CREATE INDEX IF NOT EXISTS idx_workflow_step_output_chunks_run_time
+  ON workflow_step_output_chunks (workflow_run_id, created_at, id);
 CREATE OR REPLACE FUNCTION boss_step_output_notify() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM pg_notify('boss_events', json_build_object(
-    'source', 'output', 'id', NEW.seq::text, 'project_id', NEW.project_id,
-    'event_type', 'workflow.step_output', 'run_id', NEW.run_id)::text);
+    'source', 'output', 'id', NEW.id, 'project_id', NEW.project_id,
+    'event_type', 'workflow.step_output', 'run_id', NEW.workflow_run_id)::text);
   RETURN NULL;
 END $$;
 DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'step_output_chunks_notify_boss_events'
-                 AND tgrelid = 'step_output_chunks'::regclass) THEN
-    CREATE TRIGGER step_output_chunks_notify_boss_events AFTER INSERT ON step_output_chunks
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'workflow_step_output_chunks_notify'
+                 AND tgrelid = 'workflow_step_output_chunks'::regclass) THEN
+    CREATE TRIGGER workflow_step_output_chunks_notify AFTER INSERT ON workflow_step_output_chunks
       FOR EACH ROW EXECUTE FUNCTION boss_step_output_notify();
   END IF;
 END $$;
