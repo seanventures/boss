@@ -17690,3 +17690,11 @@ CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_decision
   ON workflow_step_runs(decision_id) WHERE decision_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_awaited
   ON workflow_step_runs((output->'await'->>'id')) WHERE status IN ('waiting', 'failed');
+
+-- A BUILD'S FILES, SEALED (BOSSAPP-1522 part 2, services/build_files.py). With run data
+-- encryption on, finalize_ctx's saved_workspace / pending_diff / inherited_design live here:
+-- AES-256-GCM under the run's data key (run_data_keys), zlib first; the meta is the capped
+-- summary a list shows (paths and sizes, has_plan), never content. Multi-row reads never select
+-- the sealed column (run_payload.run_columns / lean_finalize_ctx).
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_enc BYTEA;
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_meta JSONB;

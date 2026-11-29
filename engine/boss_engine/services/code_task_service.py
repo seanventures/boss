@@ -100,6 +100,8 @@ def _row_to_run(r) -> dict:
         "status": r["status"], "phase": r["phase"], "title": r["title"],
         "spec": _j(r["spec"]), "state": _j(r["state"]), "usage": _j(r["usage"]),
         "finalize_ctx": _j(r["finalize_ctx"]), "reservation_id": r["reservation_id"],
+        # Whether the build's files are sealed (build_files.files_of reads them on demand).
+        "finalize_files_meta": _j(_get(r, "finalize_files_meta")) or None,
         "pull_request_url": r["pull_request_url"], "pull_request_number": r["pull_request_number"],
         "decision_id": r["decision_id"], "error": r["error"],
         # When it started and last moved (factory spec §6.4): additive, for every reader.
@@ -126,8 +128,8 @@ def load_code_task_run(connection, run_id: str) -> Optional[dict]:
         return connection.get_run(run_id)
     r = connection.execute(
         sql("SELECT id, project_id, task_id, status, phase, title, spec, state, usage, "
-             "finalize_ctx, reservation_id, pull_request_url, pull_request_number, decision_id, error, "
-             "created_at, updated_at "
+             "finalize_ctx, finalize_files_meta, reservation_id, pull_request_url, "
+             "pull_request_number, decision_id, error, created_at, updated_at "
              "FROM code_task_runs WHERE id = :id"),
         {"id": run_id},
     ).mappings().first()
@@ -1005,6 +1007,11 @@ def start_code_task(
             },
         )
     else:
+        # A BUILD'S FILES (an inherited design) are sealed at rest with run data encryption on:
+        # held out of the INSERT and written once the row exists (build_files).
+        from .build_files import hold_out, put as put_build_files
+
+        run_finalize, held_files = hold_out(run_finalize)
         connection.execute(
             sql(
                 """
@@ -1032,6 +1039,8 @@ def start_code_task(
                 "fc": json.dumps(run_finalize),
             },
         )
+        if held_files:
+            put_build_files(connection, run_id, held_files, project_id=project_id)
         # THE BUILD'S WORK ITEM (BOSSAPP-830): started for an item it joins it; a workflow's
         # build, a retry or a repair child joins the item of the work that spawned it; a direct
         # build gets its own. Never fails the start (work_items.link_run).
@@ -2844,7 +2853,9 @@ def override_code_task(engine, settings: Settings, jobs, run_id: str, *,
         return {"status": "completed", "pull_request_url": run["pull_request_url"], "already_open": True}
     fctx = run.get("finalize_ctx") or {}
     failing = fctx.get("failing_gates") or []
-    pending = fctx.get("pending_diff")
+    from .build_files import files_of
+
+    pending = files_of(run).get("pending_diff")
     if not pending:
         raise ValueError("no preserved diff — only runs blocked at 'awaiting_gate_override' can be overridden.")
     waive = list(waive_gates or [])
@@ -2987,7 +2998,9 @@ def open_parked_with_checks_failing(engine, settings: Settings, jobs, run_id: st
     fctx = dict(run.get("finalize_ctx") or {})
     evidence = dict(run.get("state") or {})
     failing = [str(g) for g in fctx.get("failing_gates") or [] if g]
-    pending = fctx.get("pending_diff") or []
+    from .build_files import files_of
+
+    pending = files_of(run).get("pending_diff") or []
     # A PARKED BUILD USUALLY HAS ITS PR ALREADY: the exit rescue opened it as `[partial]`
     # (governed_code_task_service._rescue_pr), with an ordinary merge card. That PR is the one
     # this build delivers; its card is told the checks are failing below.
