@@ -9,7 +9,7 @@ Also mounts ``POST /v1/agent-studio/seed`` so the shorter path is not a 404.
 from __future__ import annotations
 
 from boss_engine.identity import P, PublicReason, Scope, authenticated, permit, public  # noqa: E402,F401  (identity S2)
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -43,7 +43,12 @@ class SeedCatalogRequest(BaseModel):
 
 @router.get("/v1/agent-studio/templates")
 @permit(P.AGENT_READ, scope=Scope.project(query="project_id"))
-def list_agent_templates(project_id: str) -> dict[str, Any]:
+def list_agent_templates(
+    project_id: str,
+    include_library: bool = False,
+    division: Optional[str] = None,
+    source: Optional[str] = None,
+) -> dict[str, Any]:
     """Catalog cards for Org Chart; installation is separate from execution."""
     service = AgentStudioService(get_settings())
     with begin(get_engine()) as connection:
@@ -58,7 +63,8 @@ def list_agent_templates(project_id: str) -> dict[str, Any]:
             item["agent_key"]: item
             for item in service.list_agents(connection, project_id)
         }
-        return {
+        want_library = bool(include_library or division or source in ("agency", "agency-agents", "all"))
+        result: dict[str, Any] = {
             "project_id": project_id,
             "items": [
                 {
@@ -66,8 +72,102 @@ def list_agent_templates(project_id: str) -> dict[str, Any]:
                     "installed": item["id"] in installed,
                     "active": bool(installed.get(item["id"], {}).get("active_version_id")),
                 }
-                for item in service.list_templates()
+                for item in service.list_templates(
+                    include_library=include_library,
+                    division=division,
+                    source=source,
+                )
             ],
+        }
+        if want_library:
+            result["divisions"] = service.list_agency_divisions()
+        return result
+
+
+class AgencySkillInstallRequest(BaseModel):
+    project_id: str
+    actor: str = "vp_agents"
+    grant_to: Optional[str] = None
+
+
+@router.get("/v1/agent-studio/agency-skills")
+@permit(P.AGENT_READ, scope=Scope.project(query="project_id"))
+def list_agency_skills(
+    project_id: str,
+    kind: Optional[str] = None,
+    query: Optional[str] = None,
+) -> dict[str, Any]:
+    """List shipped Agency progressive-disclosure SKILL.md playbooks."""
+    service = AgentStudioService(get_settings())
+    with begin(get_engine()) as connection:
+        _project_scope(connection, project_id)
+        items = service.list_agency_skills(kind=kind, query=query)
+        return {"project_id": project_id, "items": items, "total": len(items)}
+
+
+@router.get("/v1/agent-studio/agency-skills/{slug}")
+@permit(P.AGENT_READ, scope=Scope.project(query="project_id"))
+def get_agency_skill(slug: str, project_id: str) -> dict[str, Any]:
+    """Preview one shipped Agency progressive-disclosure SKILL.md playbook."""
+    service = AgentStudioService(get_settings())
+    with begin(get_engine()) as connection:
+        _project_scope(connection, project_id)
+        doc = service.get_agency_skill(slug)
+        if doc is None:
+            raise HTTPException(status_code=404, detail="Agency playbook skill not found.")
+        return {"project_id": project_id, **doc}
+
+
+@router.post("/v1/agent-studio/agency-skills/{slug}/install")
+@permit(P.SKILL_MANAGE, scope=Scope.project(body="project_id"))
+def install_agency_skill(
+    slug: str, payload: AgencySkillInstallRequest
+) -> dict[str, Any]:
+    """Install one shipped Agency SKILL.md playbook as a project guide skill (zero spend)."""
+    settings = get_settings()
+    service = AgentStudioService(settings)
+    receipts = ReceiptService()
+    with begin(get_engine()) as connection:
+        scope = _project_scope(connection, payload.project_id)
+        if service.get_agency_skill(slug) is None:
+            raise HTTPException(status_code=404, detail="Agency playbook skill not found.")
+        dedupe_key = f"agent-studio:agency-skill-install:{payload.project_id}:{slug}:{payload.grant_to or ''}"
+        receipt, _created = receipts.create_or_reuse(
+            connection,
+            scope["org_id"],
+            scope["workspace_id"],
+            payload.project_id,
+            dedupe_key,
+            "agent_studio.agency_skill_install",
+            {"project_id": payload.project_id, "slug": slug, "grant_to": payload.grant_to},
+            {"project_id": payload.project_id, "actor": payload.actor,
+             "external_effects": 0, "model_calls": 0, "jobs_enqueued": 0},
+        )
+        try:
+            installed = service.install_agency_skill(
+                connection,
+                payload.project_id,
+                slug,
+                payload.actor,
+                grant_to=payload.grant_to,
+            )
+        except (AgentStudioSchemaMissingError, ProgrammingError, ValueError) as error:
+            raise _schema_http_error(error) from error
+        receipts.mark_succeeded(
+            connection,
+            receipt["id"],
+            None,
+            {"skill_key": installed["skill_key"], "status": "installed",
+             "external_effects": 0, "model_calls": 0, "jobs_enqueued": 0},
+        )
+        return {
+            **installed,
+            "status": "installed",
+            "receipt_id": receipt["id"],
+            "dedupe_key": dedupe_key,
+            "external_effects": 0,
+            "model_calls": 0,
+            "jobs_enqueued": 0,
         }
 
 
@@ -88,7 +188,11 @@ def install_agent_template(
         )
         scope = _project_scope(connection, payload.project_id)
         template = next(
-            (item for item in service.list_templates() if item["id"] == template_id),
+            (
+                item
+                for item in service.list_templates(include_library=True)
+                if item["id"] == template_id
+            ),
             None,
         )
         if template is None:

@@ -282,3 +282,76 @@ def test_catalog_get_fails_closed_503_when_tables_missing(client, monkeypatch):
     assert response.status_code == 503, response.text
     assert response.status_code != 500
     assert "agent_definitions" in response.json()["detail"]
+
+
+def test_agency_catalog_templates_and_skills_install_end_to_end(client, engine):
+    """End-to-end BOSSAPP-1543 check: list 317 templates + 18 divisions, install an Agency
+    template (with Receipt, zero spend/jobs, and guide SKILL.md attached), and list/preview/install
+    an Agency strategy playbook skill."""
+    settings = get_settings()
+    pid = settings.default_project_id
+
+    # 1. Library listing includes 34 starter + 283 Agency templates and all 18 divisions
+    lib = client.get(
+        "/v1/agent-studio/templates",
+        params={"project_id": pid, "include_library": "true"},
+    )
+    assert lib.status_code == 200, lib.text
+    lib_body = lib.json()
+    assert len(lib_body["items"]) == 34 + 283
+    assert len(lib_body["divisions"]) == 18
+
+    eng = client.get(
+        "/v1/agent-studio/templates",
+        params={"project_id": pid, "division": "engineering"},
+    )
+    assert eng.status_code == 200, eng.text
+    assert len(eng.json()["items"]) == 66
+
+    # 2. Install one rebuilt Agency agent template (zero spend, zero jobs, receipted)
+    with begin(engine) as connection:
+        jobs_before = connection.execute(text("SELECT count(*) FROM jobs")).scalar_one()
+    inst = client.post(
+        "/v1/agent-studio/templates/agency_engineering_ai_engineer/install",
+        json={"project_id": pid, "actor": "ceo"},
+    )
+    assert inst.status_code == 200, inst.text
+    inst_body = inst.json()
+    assert inst_body["agent_key"] == "agency_engineering_ai_engineer"
+    assert inst_body["status"] == "installed"
+    assert inst_body["receipt_id"]
+    assert inst_body["model_calls"] == inst_body["jobs_enqueued"] == inst_body["external_effects"] == 0
+    assert inst_body["launched_live_agent"] is False
+    with begin(engine) as connection:
+        jobs_after = connection.execute(text("SELECT count(*) FROM jobs")).scalar_one()
+    assert jobs_after == jobs_before
+
+    # 3. List, preview, and install one Agency strategy SKILL.md playbook
+    skills = client.get("/v1/agent-studio/agency-skills", params={"project_id": pid})
+    assert skills.status_code == 200, skills.text
+    assert skills.json()["total"] == 299
+
+    strat_skills = client.get(
+        "/v1/agent-studio/agency-skills",
+        params={"project_id": pid, "kind": "strategy"},
+    )
+    assert strat_skills.status_code == 200, strat_skills.text
+    assert strat_skills.json()["total"] == 16
+
+    preview = client.get(
+        "/v1/agent-studio/agency-skills/agency-strategy-nexus-strategy",
+        params={"project_id": pid},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["kind"] == "strategy"
+    assert len(preview.json()["body"]) > 200
+
+    skill_inst = client.post(
+        "/v1/agent-studio/agency-skills/agency-strategy-nexus-strategy/install",
+        json={"project_id": pid, "actor": "ceo"},
+    )
+    assert skill_inst.status_code == 200, skill_inst.text
+    sbody = skill_inst.json()
+    assert sbody["status"] == "installed"
+    assert sbody["receipt_id"]
+    assert sbody["model_calls"] == sbody["jobs_enqueued"] == sbody["external_effects"] == 0

@@ -473,6 +473,7 @@ export const INLINE_WRITES: Readonly<Record<string, readonly WriteGate[]>> = {
   "app/sandboxes-ui.tsx": ["sandbox:exec"],                        // POST /v1/sandboxes/{id}/exec
   "app/settings/residency-pin.tsx": ["project:update"],            // PUT/DELETE /v1/projects/{id}/residency-pins/{app}
   "app/setup/capacity-row.tsx": ["entitlement:manage"],            // /v1/entitlements/…
+  "app/skills/import-sheet.tsx": ["skill:manage"],                 // POST /v1/agent-studio/agency-skills/{slug}/install
   "app/skills/skill-drawer.tsx": ["skill:manage", "agent_ability:assign"], // /api/skills enable/disable/delete, assign
   "app/skills/skill-history.tsx": ["skill:manage", "skill:invoke"], // /api/skill-supply restore/publish/cases/grade, run_tests
   "app/skills/skill-source-import.tsx": ["skill:manage"],         // /api/skill-supply preview_source/import_source

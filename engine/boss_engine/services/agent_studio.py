@@ -101,30 +101,299 @@ class AgentStudioService:
     # ------------------------------------------------------------------
     # Seed catalog
     # ------------------------------------------------------------------
-    def list_templates(self) -> list[dict[str, Any]]:
-        """Describe installable SpecPack agents without implying they can run tools."""
-        templates: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for path in sorted((self.settings.specpack_root / "agents").glob("*.yaml")):
-            payload = self._load_yaml(path)
-            key = self._key(payload.get("id"), f"{path}: id")
-            if key != path.stem or key in seen:
-                raise ValueError(f"Invalid or duplicate agent template id in {path.name}.")
-            seen.add(key)
-            version = dict(payload.get("version") or {})
-            meta = dict(payload.get("template") or {})
-            templates.append(
+    def _agency_root(self) -> Path:
+        return self.settings.specpack_root / "agents" / "agency"
+
+    def _agency_skills_root(self) -> Path:
+        return self.settings.specpack_root / "skills" / "agency"
+
+    def _agency_template_paths(self) -> list[Path]:
+        root = self._agency_root()
+        if not root.is_dir():
+            return []
+        return sorted(root.rglob("*.yaml"))
+
+    def _find_template_path(self, template_id: str) -> Optional[Path]:
+        direct = self.settings.specpack_root / "agents" / f"{template_id}.yaml"
+        if direct.is_file():
+            return direct
+        root = self._agency_root()
+        if root.is_dir():
+            for path in sorted(root.rglob(f"{template_id}.yaml")):
+                if path.is_file():
+                    return path
+        return None
+
+    def list_agency_divisions(self) -> list[dict[str, Any]]:
+        """Return division metadata for the rebuilt Agency Agents core catalog."""
+        meta_path = self._agency_root() / "divisions.json"
+        raw_divs: dict[str, Any] = {}
+        if meta_path.is_file():
+            try:
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                raw_divs = dict(loaded.get("divisions") or {})
+            except ValueError:
+                raw_divs = {}
+        counts: dict[str, int] = {}
+        for path in self._agency_template_paths():
+            div = path.parent.name
+            counts[div] = counts.get(div, 0) + 1
+        divisions: list[dict[str, Any]] = []
+        for div_id in sorted(set(raw_divs) | set(counts)):
+            info = dict(raw_divs.get(div_id) or {})
+            count = counts.get(div_id, 0)
+            if count == 0:
+                continue
+            divisions.append(
                 {
-                    "id": key,
-                    "name": self._required_text(payload.get("name"), f"{path}: name"),
-                    "description": str(payload.get("description") or ""),
-                    "role_key": self._key(version.get("role_key"), f"{path}: role_key"),
-                    "category": str(meta.get("category") or "general"),
-                    "readiness": str(meta.get("readiness") or "definition_only"),
-                    "mobile": meta.get("mobile") if key == "mobile_app_operator" else None,
+                    "id": div_id,
+                    "label": str(info.get("label") or div_id.replace("-", " ").title()),
+                    "icon": str(info.get("icon") or "Sparkles"),
+                    "color": str(info.get("color") or "#6366F1"),
+                    "count": count,
                 }
             )
+        return divisions
+
+    def list_agency_skills(
+        self,
+        *,
+        kind: Optional[str] = None,
+        query: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """List shipped Agency progressive-disclosure SKILL.md playbooks."""
+        from . import agent_instructions
+
+        root = self._agency_skills_root()
+        if not root.is_dir():
+            return []
+        q = str(query or "").strip().lower()
+        items: list[dict[str, Any]] = []
+        for path in sorted(root.rglob("SKILL.md")):
+            slug = path.parent.name
+            entry_kind = "strategy" if slug.startswith("agency-strategy-") else "agent"
+            if kind and entry_kind != kind:
+                continue
+            head, _body = agent_instructions.parse_frontmatter(
+                path.read_text(encoding="utf-8")
+            )
+            name = head.get("name") or slug
+            description = head.get("description") or ""
+            if q and q not in f"{slug} {name} {description}".lower():
+                continue
+            items.append(
+                {
+                    "slug": slug,
+                    "name": name,
+                    "description": description,
+                    "kind": entry_kind,
+                    "path": str(path.relative_to(self.settings.specpack_root)),
+                }
+            )
+        return items
+
+    def get_agency_skill(self, slug: str) -> Optional[dict[str, Any]]:
+        """Read one shipped Agency SKILL.md playbook by slug, or None if missing."""
+        import re
+        from . import agent_instructions
+
+        clean = re.sub(r"[^a-z0-9\-]", "", str(slug or "").strip().lower())
+        if not clean or clean != str(slug or "").strip().lower():
+            return None
+        path = self._agency_skills_root() / clean / "SKILL.md"
+        if not path.is_file():
+            return None
+        raw = path.read_text(encoding="utf-8")
+        head, body = agent_instructions.parse_frontmatter(raw)
+        entry_kind = "strategy" if clean.startswith("agency-strategy-") else "agent"
+        return {
+            "slug": clean,
+            "name": head.get("name") or clean,
+            "description": head.get("description") or "",
+            "kind": entry_kind,
+            "path": str(path.relative_to(self.settings.specpack_root)),
+            "content": raw,
+            "body": body,
+        }
+
+    def install_agency_skill(
+        self,
+        connection: Connection,
+        project_id: str,
+        slug: str,
+        actor: str,
+        *,
+        grant_to: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Install a shipped Agency SKILL.md playbook as a project guide skill (zero spend)."""
+        from . import agent_instructions
+        from .skill_definitions import SkillExistsError, assign_skill_to_role, save_skill
+
+        doc = self.get_agency_skill(slug)
+        if doc is None:
+            raise ValueError(f"Unknown Agency playbook skill '{slug}'.")
+        parsed = agent_instructions.parse_skill_md("SKILL.md", doc["content"])
+        already_existed = False
+        with connection.begin_nested():
+            try:
+                save_skill(
+                    connection,
+                    project_id=project_id,
+                    actor=actor,
+                    skill_key=parsed["skill_key"],
+                    label=parsed["label"],
+                    behaviour_kind="guide",
+                    summary=parsed["summary"],
+                    knowledge=parsed["knowledge"],
+                    risk_tier=0,
+                    mode="create",
+                    origin="person",
+                    version_note=f"specpack agency playbook {doc['slug']}"[:200],
+                )
+            except SkillExistsError:
+                already_existed = True
+            granted = False
+            if grant_to:
+                role_key = self._key(grant_to, "grant_to")
+                assign_skill_to_role(
+                    connection,
+                    project_id=project_id,
+                    actor=actor,
+                    role_key=role_key,
+                    skill_id=parsed["skill_key"],
+                )
+                granted = True
+        return {
+            "slug": doc["slug"],
+            "skill_key": parsed["skill_key"],
+            "label": parsed["label"],
+            "kind": doc["kind"],
+            "already_installed": already_existed,
+            "granted_to": grant_to if granted else None,
+        }
+
+    def _template_card(self, path: Path, *, source: str) -> dict[str, Any]:
+        payload = self._load_yaml(path)
+        key = self._key(payload.get("id"), f"{path}: id")
+        if key != path.stem:
+            raise ValueError(f"Invalid or mismatched agent template id in {path.name}.")
+        version = dict(payload.get("version") or {})
+        meta = dict(payload.get("template") or {})
+        card: dict[str, Any] = {
+            "id": key,
+            "name": self._required_text(payload.get("name"), f"{path}: name"),
+            "description": str(payload.get("description") or ""),
+            "role_key": self._key(version.get("role_key"), f"{path}: role_key"),
+            "category": str(meta.get("category") or "general"),
+            "readiness": str(meta.get("readiness") or "definition_only"),
+            "mobile": meta.get("mobile") if key == "mobile_app_operator" else None,
+        }
+        if source == "agency":
+            card.update(
+                {
+                    "source": "agency-agents",
+                    "division": str(meta.get("division") or path.parent.name),
+                    "division_label": str(
+                        meta.get("division_label")
+                        or path.parent.name.replace("-", " ").title()
+                    ),
+                    "color": str(meta.get("color") or ""),
+                    "emoji": str(meta.get("emoji") or ""),
+                    "vibe": str(meta.get("vibe") or ""),
+                    "playbook_skill": str(meta.get("playbook_skill") or ""),
+                    "license": str(meta.get("license") or "MIT"),
+                }
+            )
+        return card
+
+    def list_templates(
+        self,
+        *,
+        include_library: bool = False,
+        division: Optional[str] = None,
+        source: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Describe installable SpecPack agents without implying they can run tools.
+
+        Default (``include_library=False``) returns the 34 bundled starter templates.
+        Set ``include_library=True`` (or filter by ``division`` / ``source='agency'``)
+        to include the rebuilt Agency Agents core library.
+        """
+        want_agency = bool(include_library or division or source in ("agency", "agency-agents", "all"))
+        want_core = source not in ("agency", "agency-agents") and not division
+        templates: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        if want_core:
+            for path in sorted((self.settings.specpack_root / "agents").glob("*.yaml")):
+                card = self._template_card(path, source="boss")
+                if card["id"] in seen:
+                    raise ValueError(f"Duplicate agent template id in {path.name}.")
+                seen.add(card["id"])
+                if want_agency:
+                    card["source"] = "boss"
+                templates.append(card)
+        if want_agency:
+            for path in self._agency_template_paths():
+                if division and path.parent.name != division:
+                    continue
+                card = self._template_card(path, source="agency")
+                if card["id"] in seen:
+                    raise ValueError(f"Duplicate agent template id in {path.name}.")
+                seen.add(card["id"])
+                templates.append(card)
         return templates
+
+    def _attach_template_playbook(
+        self,
+        connection: Connection,
+        project_id: str,
+        role_key: str,
+        payload: dict[str, Any],
+        actor: str,
+    ) -> Optional[str]:
+        """Attach a template's shipped SKILL.md guide playbook if present (no spend, idempotent)."""
+        meta = dict(payload.get("template") or {})
+        slug = str(meta.get("playbook_skill") or "").strip()
+        if not slug:
+            return None
+        skill_path = self._agency_skills_root() / slug / "SKILL.md"
+        if not skill_path.is_file():
+            return None
+        try:
+            from . import agent_instructions
+            from .skill_definitions import SkillExistsError, assign_skill_to_role, save_skill
+
+            parsed = agent_instructions.parse_skill_md(
+                "SKILL.md", skill_path.read_text(encoding="utf-8")
+            )
+            with connection.begin_nested():
+                try:
+                    save_skill(
+                        connection,
+                        project_id=project_id,
+                        actor=actor,
+                        skill_key=parsed["skill_key"],
+                        label=parsed["label"],
+                        behaviour_kind="guide",
+                        summary=parsed["summary"],
+                        knowledge=parsed["knowledge"],
+                        risk_tier=0,
+                        mode="create",
+                        origin="person",
+                        version_note=f"specpack agency playbook {slug}"[:200],
+                    )
+                except SkillExistsError:
+                    pass
+                assign_skill_to_role(
+                    connection,
+                    project_id=project_id,
+                    actor=actor,
+                    role_key=role_key,
+                    skill_id=parsed["skill_key"],
+                )
+            return parsed["skill_key"]
+        except Exception:  # noqa: BLE001 — playbook attachment never blocks governed template install
+            return None
 
     def seed_template(
         self,
@@ -135,8 +404,8 @@ class AgentStudioService:
     ) -> dict[str, Any]:
         """Install one governed definition. Never dispatch or acquire a tool."""
         template_id = self._key(template_id, "template_id")
-        path = self.settings.specpack_root / "agents" / f"{template_id}.yaml"
-        if not path.is_file():
+        path = self._find_template_path(template_id)
+        if path is None:
             raise ValueError(f"Unknown agent template '{template_id}'.")
         payload = self._load_yaml(path)
         if payload.get("id") != template_id:
@@ -144,7 +413,16 @@ class AgentStudioService:
         ready, missing = self._catalog_tables_ready(connection)
         if not ready:
             raise AgentStudioSchemaMissingError(missing)
-        return self._seed_agent(connection, project_id, payload, actor, path)
+        seeded = self._seed_agent(connection, project_id, payload, actor, path)
+        role_key = self._key(
+            (payload.get("version") or {}).get("role_key"), f"{path}: role_key"
+        )
+        attached = self._attach_template_playbook(
+            connection, project_id, role_key, payload, actor
+        )
+        if attached:
+            seeded["playbook_skill_key"] = attached
+        return seeded
 
     def seed_catalog(
         self,
