@@ -18281,3 +18281,6 @@ END $$;
 -- is NULL; a cold one is the same ciphertext in the payload store. `sha256` then holds
 -- 'hmac-sha256:<hex>', keyed by the install's trace-digest key, not a plaintext digest.
 ALTER TABLE trace_payloads ADD COLUMN IF NOT EXISTS body_enc BYTEA;
+-- Why a trace payload is not sealed: the migration could not seal it (skipped until retried), or
+-- it was written while the run data key was unavailable (content not stored). A code, never content.
+ALTER TABLE trace_payloads ADD COLUMN IF NOT EXISTS seal_error TEXT;

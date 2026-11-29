@@ -251,20 +251,30 @@ def store(connection: Any, *, project_id: str, run_id: str, span_id: str, direct
     raw = body.encode("utf-8")
     payload_id = make_id("tpl")
     sealing = encryption_on()
-    tier, stored_body, key, clipped, sealed = "hot", body, None, False, None
-    if len(raw) > MAX_HOT_BYTES:
-        if backend is not None:
-            key = object_key(project_id, run_id, payload_id)
-            backend.put(key, SEALED_MARKER + _seal(connection, project_id, run_id, payload_id, raw)
-                        if sealing else raw)
-            tier, stored_body = "cold", None
-        else:
-            clipped = True
-            stored_body = json.dumps({"_clipped": True, "bytes": len(raw),
-                                      "preview": body[:PREVIEW_BYTES]})
-    if sealing and stored_body is not None:
-        sealed = _seal(connection, project_id, run_id, payload_id, stored_body.encode("utf-8"))
-        stored_body = None
+    tier, stored_body, key, clipped, sealed, seal_error = "hot", body, None, False, None, None
+    try:
+        sha = digest(connection, raw)
+        if len(raw) > MAX_HOT_BYTES:
+            if backend is not None:
+                key = object_key(project_id, run_id, payload_id)
+                backend.put(key, SEALED_MARKER + _seal(connection, project_id, run_id, payload_id, raw)
+                            if sealing else raw)
+                tier, stored_body = "cold", None
+            else:
+                clipped = True
+                stored_body = json.dumps({"_clipped": True, "bytes": len(raw),
+                                          "preview": body[:PREVIEW_BYTES]})
+        if sealing and stored_body is not None:
+            sealed = _seal(connection, project_id, run_id, payload_id, stored_body.encode("utf-8"))
+            stored_body = None
+    except Exception as exc:  # noqa: BLE001 — RunDataKeyError: no key to seal with right now
+        # A TRACE NEVER STOPS THE WORK, AND NEVER FALLS BACK TO PLAINTEXT: the span keeps its
+        # metadata, the payload's content is not stored, and the row says why (design §12).
+        if not sealing:
+            raise
+        tier, stored_body, key, sealed, sha = "hot", None, None, None, "unavailable"
+        seal_error = str(getattr(exc, "code", type(exc).__name__))[:120]
+        log.warning("trace payload %s not stored: %s", payload_id, seal_error)
     extended = bool(connection.execute(text(
         "SELECT 1 FROM trace_payloads WHERE run_id = :r AND extended LIMIT 1"),
         {"r": run_id}).first())
@@ -272,12 +282,12 @@ def store(connection: Any, *, project_id: str, run_id: str, span_id: str, direct
     connection.execute(text("""
         INSERT INTO trace_payloads (id, project_id, run_id, span_id, direction, tier, body,
             body_enc, object_key, bytes, sha256, redactions, clipped, extended, retain_until,
-            created_at, moved_at)
+            created_at, moved_at, seal_error)
         VALUES (:id, :p, :r, :s, :d, :tier, CAST(:body AS jsonb), :enc, :key, :bytes, :sha,
-            CAST(:red AS jsonb), :clipped, :ext, :until, :at, :moved)
+            CAST(:red AS jsonb), :clipped, :ext, :until, :at, :moved, :serr)
     """), {"id": payload_id, "p": project_id, "r": run_id, "s": span_id, "d": direction,
            "tier": tier, "body": stored_body, "enc": sealed, "key": key, "bytes": len(raw),
-           "sha": digest(connection, raw), "red": json.dumps(counts),
+           "sha": sha, "serr": seal_error, "red": json.dumps(counts),
            "clipped": clipped, "ext": extended, "until": when + timedelta(days=days),
            "at": when, "moved": when if tier == "cold" else None})
     return payload_id
@@ -301,7 +311,8 @@ def load(connection: Any, payload_id: str, *, backend: Optional[PayloadBackend] 
     the backend, an expired one is None with the reason."""
     row = connection.execute(text(
         "SELECT id, project_id, run_id, tier, body, body_enc, object_key, bytes, redactions, clipped, "
-        "extended, retain_until FROM trace_payloads WHERE id = :i"), {"i": payload_id}).mappings().first()
+        "extended, retain_until, seal_error FROM trace_payloads WHERE id = :i"),
+        {"i": payload_id}).mappings().first()
     if row is None:
         return {"id": payload_id, "tier": "missing", "body": None}
     out = {"id": row["id"], "tier": row["tier"], "bytes": row["bytes"],
@@ -309,6 +320,8 @@ def load(connection: Any, payload_id: str, *, backend: Optional[PayloadBackend] 
            "extended": bool(row["extended"]),
            "retain_until": row["retain_until"].isoformat() if row["retain_until"] else None,
            "body": row["body"], "sealed": False}
+    if row["seal_error"] and row["body"] is None and row["body_enc"] is None and row["tier"] == "hot":
+        out["note"] = f"content not stored: the run data key was unavailable ({row['seal_error']})"
     if row["body_enc"] is not None:
         out["sealed"] = True
         try:
@@ -396,18 +409,36 @@ def migrate_batch(connection: Any, *, limit: int = 200) -> int:
         return 0
     rows = connection.execute(text(
         "SELECT id, project_id, run_id, body::text AS body FROM trace_payloads WHERE tier = 'hot' "
-        "AND body IS NOT NULL AND body_enc IS NULL ORDER BY id LIMIT :n FOR UPDATE SKIP LOCKED"),
-        {"n": int(limit)}).mappings().all()
+        "AND body IS NOT NULL AND body_enc IS NULL AND seal_error IS NULL ORDER BY id LIMIT :n "
+        "FOR UPDATE SKIP LOCKED"), {"n": int(limit)}).mappings().all()
+    done = 0
     for row in rows:
-        sealed = _seal(connection, row["project_id"], row["run_id"], row["id"], str(row["body"]).encode("utf-8"))
-        connection.execute(text("UPDATE trace_payloads SET body = NULL, body_enc = :e WHERE id = :i"),
-                           {"e": sealed, "i": row["id"]})
-    return len(rows)
+        plain = str(row["body"]).encode("utf-8")
+        try:
+            with connection.begin_nested():   # one row's failure never rolls back the batch
+                sealed = _seal(connection, row["project_id"], row["run_id"], row["id"], plain)
+                # Opened back BEFORE the plaintext goes: a seal that does not round-trip removes nothing.
+                if json.dumps(_open(connection, row["project_id"], row["run_id"], row["id"], sealed),
+                              sort_keys=True) != json.dumps(json.loads(plain), sort_keys=True):
+                    raise ValueError("seal_did_not_round_trip")
+                connection.execute(text("UPDATE trace_payloads SET body = NULL, body_enc = :e WHERE id = :i"),
+                                   {"e": sealed, "i": row["id"]})
+            done += 1
+        except Exception as exc:  # noqa: BLE001
+            code = str(getattr(exc, "code", None) or exc or type(exc).__name__)[:120]
+            if getattr(exc, "transient", False):
+                log.warning("trace payloads migration paused: %s", code)
+                break
+            connection.execute(text("UPDATE trace_payloads SET seal_error = :e WHERE id = :i"),
+                               {"e": code, "i": row["id"]})
+            log.warning("trace payload %s could not be sealed (%s); skipped until retried", row["id"], code)
+    return done
 
 
 def pending_migration(connection: Any) -> int:
     return int(connection.execute(text("SELECT count(*) FROM trace_payloads WHERE tier = 'hot' "
-                                       "AND body IS NOT NULL AND body_enc IS NULL")).scalar_one())
+                                       "AND body IS NOT NULL AND body_enc IS NULL AND seal_error IS NULL")
+                                  ).scalar_one())
 
 
 __all__ = ["BASE_DAYS", "EXTENDED_DAYS", "HOT_DAYS", "LocalFileBackend", "MAX_HOT_BYTES",
