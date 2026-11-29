@@ -18038,6 +18038,8 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN
     RAISE NOTICE 'BOSSAPP-1544: ledger purge function privileges not changed (insufficient privilege)';
   END;
+END $$;
+
 -- ── BOSSAPP-1521: Concurrency limits per workflow and per key ──────────────────────────────────
 -- Business concurrency limits (`concurrency: {limit: N, key: "<expr>"}`) on workflow definitions
 -- and individual steps (ONE_RUN_ENGINE §3.11). Excess runs/steps queue with an explicit
