@@ -163,3 +163,16 @@ def test_a_rerun_keeps_the_role_passwords(tmp_path):
                    check=True, capture_output=True, timeout=30)
     text = new.read_text()
     assert "BOSS_APP_DB_PASSWORD=from-old\n" in text and "BOSS_SELFTEST_DB_PASSWORD=from-old-2\n" in text
+
+
+def test_the_owner_copy_is_readable_by_the_migration_uid_whatever_the_checkout_umask():
+    """install.sh runs under umask 077, so its checkout's files are 0600: copied as they are, the
+    root-owned /opt/boss-owner could not be imported by uid 60990 and the API never started
+    (2026-11-29). Every stage that makes the copy opens it to all uids, write to root only."""
+    docker = (ROOT / "Dockerfile.community").read_text()
+    stages = docker.split("\nFROM ")
+    copying = [s for s in stages if "/opt/boss-owner/engine/boss_engine" in s]
+    assert copying
+    for stage in copying:
+        assert "RUN chmod -R a+rX,go-w /opt/boss-owner" in stage, stage.splitlines()[0]
+    assert "chmod -R a+rX,go-w /app" in docker

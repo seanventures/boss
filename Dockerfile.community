@@ -527,7 +527,8 @@ RUN python -m compileall -q -j 0 apps engine/boss_engine tools scripts > /tmp/co
 COPY docs/product/V1_FEATURE_LOCK.md ./docs/product/V1_FEATURE_LOCK.md
 COPY docs/product/TRACEABILITY.md ./docs/product/TRACEABILITY.md
 # The code a sandboxed build reads (it runs BOSS's own verify on BOSS's tree) but never writes.
-RUN chown -R boss:boss /app && chmod -R go-w /app
+# a+rX: sandbox uids read this tree, and an installer checkout (umask 077) arrives 0600/0700.
+RUN chown -R boss:boss /app && chmod -R a+rX,go-w /app
 
 # THE FULL IMAGE: the runtime and the code.
 FROM python-runtime AS python-app
@@ -540,6 +541,9 @@ COPY --from=app-src /app /app
 COPY --from=app-src --chown=root:root /app/engine/boss_engine /opt/boss-owner/engine/boss_engine
 COPY --from=app-src --chown=root:root /app/db /opt/boss-owner/db
 COPY --from=app-src --chown=root:root /app/packages/specpack /opt/boss-owner/packages/specpack
+# READABLE BY EVERY UID, WRITABLE BY ROOT ONLY: the migration runs as uid 60990, and a checkout
+# made under the installer's umask 077 is copied 0600/0700 (it failed to import, 2026-11-29).
+RUN chmod -R a+rX,go-w /opt/boss-owner
 ARG BOSS_SOURCE_SHA=unknown
 ARG BOSS_BUILT_AT=unknown
 LABEL io.boss.recovery-guard="boss-recovery-hold/v1" \
@@ -587,6 +591,9 @@ COPY --from=app-src /app /app
 COPY --from=app-src --chown=root:root /app/engine/boss_engine /opt/boss-owner/engine/boss_engine
 COPY --from=app-src --chown=root:root /app/db /opt/boss-owner/db
 COPY --from=app-src --chown=root:root /app/packages/specpack /opt/boss-owner/packages/specpack
+# READABLE BY EVERY UID, WRITABLE BY ROOT ONLY: the migration runs as uid 60990, and a checkout
+# made under the installer's umask 077 is copied 0600/0700 (it failed to import, 2026-11-29).
+RUN chmod -R a+rX,go-w /opt/boss-owner
 ARG BOSS_SOURCE_SHA=unknown
 ARG BOSS_BUILT_AT=unknown
 LABEL io.boss.recovery-guard="boss-recovery-hold/v1" \
@@ -609,6 +616,9 @@ COPY --from=app-src /app /app
 COPY --from=app-src --chown=root:root /app/engine/boss_engine /opt/boss-owner/engine/boss_engine
 COPY --from=app-src --chown=root:root /app/db /opt/boss-owner/db
 COPY --from=app-src --chown=root:root /app/packages/specpack /opt/boss-owner/packages/specpack
+# READABLE BY EVERY UID, WRITABLE BY ROOT ONLY: the migration runs as uid 60990, and a checkout
+# made under the installer's umask 077 is copied 0600/0700 (it failed to import, 2026-11-29).
+RUN chmod -R a+rX,go-w /opt/boss-owner
 ARG BOSS_SOURCE_SHA=unknown
 ARG BOSS_BUILT_AT=unknown
 LABEL io.boss.recovery-guard="boss-recovery-hold/v1" \
