@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowSquareOut, ArrowsClockwise, CheckCircle, Copy, Desktop, LinkSimple, Plug, ShieldCheck, Power, SlidersHorizontal } from "@phosphor-icons/react";
+import { ArrowSquareOut, ArrowsClockwise, CheckCircle, Copy, Desktop, LinkSimple, ListBullets, Plug, Power, SlidersHorizontal } from "@phosphor-icons/react";
 import { GatedButton } from "../../components/gated";
 import { mcpApi, type McpInventoryEntry, type CrewMember, type McpServer } from "../../lib/kit-api";
 import { McpConnectionRow, McpConnectionView, sourceName, transport } from "./mcp-connection-view";
@@ -18,7 +18,7 @@ const stateInfo: Record<string, [string, string]> = {
   disabled: ["Disabled", "Enable this connector in the source client and sync again to import it."],
 };
 
-export function ImportDrawer({ row, servers, projectId, actor, onClose, onConnected }: {
+export function ImportDrawer({ row, crew, servers, projectId, actor, onClose, onConnected }: {
   row: McpInventoryEntry; crew?: CrewMember[]; servers: McpServer[]; projectId: string; actor: string;
   onClose: () => void; onConnected: (id: string) => void;
 }) {
@@ -34,11 +34,9 @@ export function ImportDrawer({ row, servers, projectId, actor, onClose, onConnec
     setBusy(true); setError("");
     try {
       if (row.state === "available" && !target && url === row.properties?.url) {
-        const sync = await mcpApi.syncWorkstation(projectId, actor, hasPublishedReads(row) ? [row] : []);
+        const sync = await mcpApi.syncWorkstation(projectId, actor);
         if (!mounted.current) return;
         if (!sync.ok) { setError(sync.error); return; }
-        const issue = sync.data.agent_access?.find(access => access.error);
-        if (issue) { setError(issue.error!); return; }
         const registered = sync.data.items.find(r => r.name === row.name && r.source === row.source);
         if (registered?.server_id) onConnected(registered.server_id);
         else setError("Registration needs attention. Refresh to see the current setup status.");
@@ -73,7 +71,7 @@ export function ImportDrawer({ row, servers, projectId, actor, onClose, onConnec
       </>}
     </>}
     tools={row.properties?.runtime_tools?.length ? <div>Published tools · sign-in verifies discovery<ul>{row.properties.runtime_tools.map(t => <li key={t}><code>{t}</code></li>)}</ul></div> : <span className="kit-faint">{disabled ? "Tool discovery is off." : "Connect the server to discover its tools."}</span>}
-    agents={hasPublishedReads(row) ? <McpAgentSetup row={row} actor={actor} projectId={projectId} onEnabled={onConnected}/>
+    agents={hasPublishedReads(row) ? <McpAgentSetup row={row} actor={actor} projectId={projectId} crew={crew} onEnabled={onConnected}/>
       : <span className="kit-faint">{disabled ? "Enable the source before assigning agents." : "Connect a server to assign agents."}</span>}
     usage={<span className="kit-faint">Not in any workflow</span>}
   />;
@@ -89,12 +87,14 @@ export function McpSync({ projectId, actor, onSynced, onOpen, onInspect, onInven
   const [message, setMessage] = useState("");
   const [view, setView] = useState<"All" | "Registered" | "Needs setup">("All");
   const [copyMessage, setCopyMessage] = useState("");
+  const [companion, setCompanion] = useState<string | null>(null);
   const sequence = useRef(0);
   useEffect(() => {
     const id = ++sequence.current;
     void mcpApi.inventory(projectId).then(r => {
       if (id !== sequence.current) return;
-      if (r.ok) { setItems(r.data.items); onInventory?.(r.data.items); } else setMessage(r.error);
+      if (r.ok) { setItems(r.data.items); setCompanion(r.data.companion_url ?? null); onInventory?.(r.data.items); }
+      else setMessage(r.error);
     });
     return () => { sequence.current++; };
   }, [projectId, revision, refresh, onInventory]);
@@ -102,21 +102,17 @@ export function McpSync({ projectId, actor, onSynced, onOpen, onInspect, onInven
     const id = ++sequence.current;
     setBusy(true); setMessage("");
     try {
-      const r = await mcpApi.syncWorkstation(projectId, actor, available);
+      const r = await mcpApi.syncWorkstation(projectId, actor);
       if (sequence.current !== id) return;
       if (r.ok) {
         setItems(r.data.items);
         onInventory?.(r.data.items);
-        const outcomes = r.data.agent_access ?? [];
-        const applied = outcomes.filter(item => !item.error).length;
-        const issues = outcomes.filter(item => item.error).map(item => item.name + " — " + item.error);
-        setMessage(["Inventory updated.", applied ? `Agent access applied to ${applied} connector(s).` : "", ...issues].filter(Boolean).join(" "));
+        setMessage("Inventory updated. Open a connector to grant its reads to an agent.");
         onSynced();
       }
       else setMessage(r.error);
     } finally { setBusy(false); }
   }
-  const available = items.filter(hasPublishedReads);
   const matching = items.filter(i => [i.name, sourceName(i.source), servers.find(s => s.id === i.server_id)?.name].join(" ").toLowerCase().includes(query.toLowerCase()));
   const filtered = matching.filter(row => view === "All" || (view === "Registered" ? Boolean(row.server_id) : !row.server_id && row.state !== "disabled"));
   return <section className="mcp-import" aria-label="Workstation MCP inventory">
@@ -132,15 +128,11 @@ export function McpSync({ projectId, actor, onSynced, onOpen, onInspect, onInven
           try { await navigator.clipboard.writeText("boss mcp pair --copy"); setCopyMessage("Command copied."); }
           catch { setCopyMessage("Select and copy the command."); }
         }}><Copy size={15} aria-hidden="true"/>Copy command</button>
-        <a className="kit-btn" href="https://localhost:8796/" target="_blank" rel="noreferrer" title="Opens the workstation companion on this computer">
-          <ArrowSquareOut size={15} aria-hidden="true"/>Open companion</a></div>
+        {companion ? <a className="kit-btn" href={companion} target="_blank" rel="noreferrer" title="Opens the workstation companion on this computer">
+          <ArrowSquareOut size={15} aria-hidden="true"/>Open companion</a> : null}</div>
       <div role="status">{copyMessage || "Paste the code in the companion."}</div>
       <small>Direct HTTPS? Use Add MCP.</small>
     </details>
-    {available.length > 0 && <details className="mcp-inventory-setup"><summary><ShieldCheck size={16} aria-hidden/> Agent access on sync</summary>
-      <small>Sync enables these reads for project agents. Each person connects their account. Agents you disabled stay off.</small>
-      <ul>{available.map(row => <li key={row.source + "/" + row.name}><strong>{row.name}</strong> · {row.properties?.runtime_tools?.join(", ")}</li>)}</ul>
-    </details>}
     {message && <div role="status" className="mcp-import-message">{message}</div>}
     {items.length === 0 && <details className="mcp-import-message"><summary>Link a workstation</summary>
       {(["macOS", "Linux"] as const).map(os => <label key={os} className="kit-field"><span>{os}</span>
@@ -148,8 +140,11 @@ export function McpSync({ projectId, actor, onSynced, onOpen, onInspect, onInven
       </label>)}
     </details>}
     {items.length > 0 && <div className="mcp-inventory-filter" role="group" aria-label="Filter workstation connectors">
-      {(["All", "Registered", "Needs setup"] as const).map(label => <button type="button" key={label}
-        aria-pressed={view === label} onClick={() => setView(label)}>{label}</button>)}
+      {(["All", "Registered", "Needs setup"] as const).map(label => {
+        const Icon = label === "All" ? ListBullets : label === "Registered" ? CheckCircle : SlidersHorizontal;
+        return <button type="button" key={label} aria-pressed={view === label} onClick={() => setView(label)}>
+          <Icon size={13} aria-hidden="true"/>{label}</button>;
+      })}
     </div>}
     {items.length > 0 && !filtered.length && <p className="mcp-import-message">No matching workstation connectors.</p>}
     <ul>{filtered.map(i => {

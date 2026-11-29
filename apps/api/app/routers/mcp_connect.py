@@ -62,8 +62,14 @@ class PublishedReads(BaseModel):
     tools: list[str] = Field(min_length=1, max_length=256)
 
 
+class AgentReads(PublishedReads):
+    """Reads to review and grant on sync: to ONE named agent, or to every agent only when said."""
+    role: str | None = Field(default=None, pattern=inventory.NAME)
+    all_agents: bool = False
+
+
 class WorkstationSync(_Body):
-    agent_reads: list[PublishedReads] = Field(default_factory=list, max_length=256)
+    agent_reads: list[AgentReads] = Field(default_factory=list, max_length=256)
 
 
 class EnableImportedReads(_Body, PublishedReads):
@@ -108,6 +114,21 @@ class McpUrlAllowlistBody(BaseModel):
     actor: Optional[str] = None
 
 
+def _person_or_none(request: Request) -> Optional[str]:
+    """The verified PERSON (usr_) behind this request, or None (no identity, a key, a run)."""
+    from boss_engine.identity.principal import PrincipalKind
+
+    from ..identity_guard import request_auth
+
+    try:
+        ctx = getattr(request.state, "identity", None) or request_auth(request)
+    except Exception:  # noqa: BLE001 — no verified person
+        return None
+    if ctx is None or ctx.principal.kind != PrincipalKind.USER or ctx.run_token is not None:
+        return None
+    return str(ctx.principal.id)
+
+
 def build_mcp_connect_router(
     *,
     engine,
@@ -148,16 +169,21 @@ def build_mcp_connect_router(
             require_reader(connection, project_id)
             try:
                 items = inventory.workstation_view(connection, project_id) if workstation else inventory.history(connection, project_id)
+                companion = next((b.companion_url for b in inventory.published(project_id) if b.companion_url),
+                                 None) if workstation else None
             except (OSError, ValueError) as err:
                 raise HTTPException(422, "Cannot read the linked workstation inventory.") from err
-            return {"items": items}
+            return {"items": items, **({"companion_url": companion} if workstation else {})}
 
     @router.post("/v1/mcp/sync")
     @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
-    def sync_export(body: SyncBody):
+    def sync_export(body: SyncBody, request: Request):
         with begin(engine) as connection:
             actor = require_write_actor(connection, body.project_id, body.actor, "pack_manage")
-            return {"items": inventory.sync(connection, settings(), body.project_id, actor, [body])}
+            # `boss mcp sync --apply` runs ON the workstation as its person: they are its owner
+            # unless the published inventory names one.
+            return {"items": inventory.sync(connection, settings(), body.project_id, actor, [body],
+                                            owner=_person_or_none(request))}
 
     @router.post("/v1/mcp/sync/workstation")
     @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
@@ -174,6 +200,8 @@ def build_mcp_connect_router(
             if not batches:
                 raise HTTPException(409, "Link a workstation inventory to this project first.")
             config = settings()
+            # The owner of a workstation endpoint is the person its workstation published
+            # (Inventory.owner), never whoever presses Sync here.
             items = inventory.sync(connection, config, body.project_id, actor, batches)
             if not body.agent_reads:
                 return {"items": items}
@@ -183,7 +211,8 @@ def build_mcp_connect_router(
                 try:
                     with connection.begin_nested():
                         sid = inventory.enable_workstation_reads(connection, config, body.project_id, actor,
-                            profile.source, profile.name, profile.url, profile.tools, all_agents=True)
+                            profile.source, profile.name, profile.url, profile.tools, profile.role,
+                            all_agents=profile.all_agents)
                     outcomes.append({"source": profile.source, "name": profile.name, "server_id": sid})
                 except ValueError as err:
                     outcomes.append({"source": profile.source, "name": profile.name, "error": str(err)})

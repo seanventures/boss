@@ -485,7 +485,9 @@ def test_background_companion_refresh_preserves_personal_read(eng, project, monk
                                              auth={"type": "oauth"}, risk_tier=0)
             sid = server["id"]
             creds.set_policy(db, project, sid, "per_user", actor="operator")
-            db.execute(text("UPDATE mcp_servers SET provenance=jsonb_build_object('trusted', true) WHERE id=:id"), {"id": sid})
+            # A companion endpoint signs in only its owner (review of #420): this one is usr_test's.
+            db.execute(text("UPDATE mcp_servers SET provenance=jsonb_build_object('trusted', true, "
+                            "'owner_principal', 'usr_test') WHERE id=:id"), {"id": sid})
         started = mcp_oauth.begin_sign_in(eng.begin, None, project, sid, subject_kind="user",
                                           subject_id="usr_test", started_by="usr_test", actor="operator",
                                           redirect_uri=CALLBACK)
@@ -995,3 +997,65 @@ def test_a_sign_in_completes_only_for_whoever_started_it(eng, project, fake, peo
         assert creds.list_credentials(c, project, server_id=shared) == []
     done, _ = _sign_in(eng, project, fake, shared, started_by=PERSON, completed_by=PERSON)
     assert done["credential"]["subject_kind"] == "org"
+
+
+def test_a_workstation_server_signs_in_only_its_owner(eng, project, fake):
+    # Review of #409: a companion serves its owner's upstream session behind one grant, so a
+    # credential for it held by anyone else reads as the owner. Only the owner may sign in —
+    # refused when a sign-in starts and again at the callback; the owner's start names them.
+    sid = _oauth_server(eng, project, fake, name="workstation-wiki", policy="per_user")
+    with eng.begin() as c:
+        c.execute(text("UPDATE mcp_servers SET provenance = provenance || "
+                       "jsonb_build_object('owner_principal', 'usr_owner_409') WHERE id = :id"), {"id": sid})
+    for kind, subject in (("user", "usr_other_409"), ("org", None), ("agent", "pm")):
+        with pytest.raises(mcp_oauth.McpOAuthError) as refused:
+            _sign_in(eng, project, fake, sid, subject_kind=kind, subject_id=subject)
+        assert refused.value.code == "not_the_owner"
+    _, started = _sign_in(eng, project, fake, sid, subject_kind="user", subject_id="usr_owner_409")
+    assert "login_hint=usr_owner_409" in started["redirect"]
+    # A sign-in started while it was still the owner's is refused if the owner changed since.
+    redirect = "https://boss.example.test" + mcp_oauth.CALLBACK_PATH
+    again = mcp_oauth.begin_sign_in(eng.begin, None, project, sid, subject_kind="user",
+                                    subject_id="usr_owner_409", redirect_uri=redirect, actor="operator")
+    code, state = fake.issue_code(again["redirect"])
+    with eng.begin() as c:
+        c.execute(text("UPDATE mcp_servers SET provenance = provenance || "
+                       "jsonb_build_object('owner_principal', 'usr_new_owner_409') WHERE id = :id"), {"id": sid})
+    with pytest.raises(mcp_oauth.McpOAuthError) as refused:
+        mcp_oauth.complete(eng.begin, None, state=state, code=code, completed_by="usr_owner_409")
+    assert refused.value.code == "not_the_owner"
+
+
+def test_a_companion_endpoint_with_no_owner_signs_in_nobody(eng, project, fake):
+    # Review of #420: an owner was recorded only on servers sync created. A companion endpoint
+    # (known by the companion's fixed client id) added by hand, linked, or synced before owners
+    # existed fails closed until its workstation publishes its owner.
+    sid = _oauth_server(eng, project, fake, name="hand-added-companion", policy="per_user")
+    redirect = "https://boss.example.test" + mcp_oauth.CALLBACK_PATH
+    mcp_oauth.prepare(eng.begin, None, project, sid, redirect_uri=redirect, actor="operator")
+    with eng.begin() as c:
+        c.execute(text("UPDATE mcp_servers SET auth = jsonb_set(auth, '{oauth,client_id}', "
+                       "to_jsonb(CAST(:cid AS TEXT))) WHERE id = :id"),
+                  {"cid": mcp_oauth.COMPANION_CLIENT_ID, "id": sid})
+    for who in ("usr_anyone_420", "usr_owner_420"):
+        with eng.begin() as c, pytest.raises(mcp_oauth.McpOAuthError) as refused:
+            mcp_oauth.start(c, None, project, sid, subject_kind="user", subject_id=who,
+                            redirect_uri=redirect, actor="operator")
+        assert refused.value.code == "no_owner"
+    with eng.begin() as c:
+        c.execute(text("UPDATE mcp_servers SET provenance = provenance || "
+                       "jsonb_build_object('owner_principal', 'usr_owner_420') WHERE id = :id"), {"id": sid})
+        started = mcp_oauth.start(c, None, project, sid, subject_kind="user", subject_id="usr_owner_420",
+                                  redirect_uri=redirect, actor="operator")
+    assert "login_hint=usr_owner_420" in started["redirect"]
+
+
+def test_a_personal_read_never_waits_past_the_idle_transaction_limit():
+    # Review of #420: the wait (and a late 401's retry, which gets only what is left) stays under
+    # the database's 300 s idle-in-transaction limit whatever the setting says.
+    from types import SimpleNamespace
+
+    server = {"credential_policy": "per_user", "risk_tier": 0, "tools": [{"name": "search"}]}
+    assert reg._personal_read_timeout(SimpleNamespace(mcp_personal_read_timeout_seconds=600), server,
+                                      "search") == reg.PERSONAL_READ_CEILING_SECONDS < 300
+    assert reg._personal_read_timeout(SimpleNamespace(mcp_personal_read_timeout_seconds=60), server, "search") == 60

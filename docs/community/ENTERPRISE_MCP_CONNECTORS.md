@@ -103,10 +103,15 @@ row opens account settings, discovered tools, reviews and agent assignments.
 Configured tool names describe the host profile. Discovery and authorization
 determine which tools BOSS can use. Each connector's own upstream grants apply.
 
-Expand **Sync enables listed reads for all project agents** to inspect the named tools.
-**Sync MCP** registers the displayed personal endpoints and applies these reads to the current project crew.
-An operator needs both server review and agent assignment rights. The console reports any connector whose
-profile changed or whose existing policy blocks access. Inventory-only CLI sync does not grant agent access.
+**Sync MCP** registers the displayed personal endpoints and grants no agent. Open a connector and use
+**Agent access** to mark its published reads read-only and grant them to one named agent, or to every
+agent only when you pick **Every agent (N)**. That needs both server review and agent assignment rights,
+and a tool whose MCP annotations say it is not read-only is refused.
+
+A workstation endpoint belongs to the person the workstation publishes as `boss_user` (your BOSS sign-in
+email), not to whoever presses Sync: only that person can sign in to it, and the companion serves only them
+(shown on its consent page). A companion endpoint with no known owner (added by hand, or synced before
+owners were recorded) signs in nobody until its workstation publishes `boss_user` and it is synced again.
 
 In a connector’s **Agents** section, the avatar switches show the saved assignments. Switch any agent off to
 revoke its grant. Later syncs preserve that choice and any existing per-agent tool restrictions.
@@ -139,6 +144,7 @@ the local adapter format in `HOST_COMPANION_SIGN_IN.md`.
 ```json
 {
   "pair_port": 8796,
+  "boss_user": "you@example.com",
   "callback": "https://boss.example/v1/mcp/oauth/callback",
   "tls_cert": "/path/to/workstation-cert.pem",
   "tls_key": "/path/to/workstation-key.pem",
