@@ -249,7 +249,7 @@ function FlightRow({ m, now, orgId }: { m: Mission; now: number | null; orgId?: 
     <a className="cc-fly" href={runHref(m.runId, orgId)} data-testid="cc-flight-row" data-state={m.state}
        onClick={(e) => { if (plainClick(e)) { e.preventDefault(); navigate(runPatch(m.runId)); } }}>
       {role ? <span className="cc-fly-face"><AgentAvatar agent={role} size={30} aiBadge={false}
-                                                       state={m.state === "waiting_you" ? "needs_you" : "working"} /></span>
+                                                       state={m.state === "waiting_you" ? "needs_you" : m.state === "queued" ? "idle" : "working"} /></span>
             : <span className="cc-need-icon sm" aria-hidden>{m.state === "waiting_you" ? "!" : "·"}</span>}
       <span className="cc-fly-text">
         <b data-user-text>{m.subject}</b>

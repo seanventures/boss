@@ -8515,8 +8515,10 @@ def run_code_task_step_endpoint(payload: open_bodies.CodeTaskStepBody):
                 )
         from .services.code_task_service import run_code_task
         try:
+            job_id = str(payload.get("job_id") or "")
             return run_code_task(engine, settings, jobs, run_id,
-                                 fencing_token=payload.get("fencing_token"))
+                                 fencing_token=payload.get("fencing_token"),
+                                 **({"job_id": job_id} if job_id else {}))
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -8972,6 +8974,16 @@ def code_task_redelivered_endpoint(run_id: str, payload: open_bodies.CodeTaskRed
                 ),
                 {"run_id": run_id, "attempt": attempt},
             )
+            # WHO PICKED IT UP, AND WHEN (REC-34): after a worker restart the run's records must
+            # show the restarted worker taking the same job back, and whether the attempt was
+            # still executing here (its redelivery then joins it, never starts it twice).
+            from boss_engine.services import run_liveness
+
+            emit_event(connection, run_project, "code_task.picked_up", "boss",
+                       "code_task_run", run_id,
+                       {"worker_id": worker_id, "job_id": job_id, "attempt": attempt,
+                        "redelivered": True,
+                        "still_executing": run_liveness.executing_here(run_id)})
     return {"run_id": run_id, "attempt": attempt, "recorded": True}
 
 

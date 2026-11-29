@@ -482,8 +482,11 @@ def delivery_metrics(connection, project_id: str, *, days: int = _METRIC_WINDOW_
     # Only 23 of 187 tasks carry an owner_role_id at all, so it read 0/21 while four runs were
     # genuinely executing — honest arithmetic over a field nothing populates, which reads as
     # broken. These count the work, which is what the operator is actually asking about.
+    from .run_liveness import executing_sql
+
+    # OBS-02: executing, not merely status running (a build no worker holds yet is queued).
     runs_running = scalar(
-        "SELECT count(*) FROM code_task_runs WHERE project_id = :p AND status = 'running'")
+        f"SELECT count(*) FROM code_task_runs c WHERE c.project_id = :p AND {executing_sql('c')}")
     jobs_queued = scalar(
         "SELECT count(*) FROM jobs WHERE project_id = :p AND status IN ('queued','leased')")
     deploys = scalar(f"SELECT count(*) FROM deployment_runs WHERE project_id = :p AND {since}")
@@ -549,6 +552,8 @@ def in_flight(connection, project_id: str, *, limit: int = 8) -> list[dict]:
     """
     from sqlalchemy import text as _sql
 
+    from .run_liveness import executing_sql
+
     rows = connection.execute(
         _sql(
             """
@@ -561,7 +566,7 @@ def in_flight(connection, project_id: str, *, limit: int = 8) -> list[dict]:
                    (CASE WHEN t.title LIKE 'PRD meeting:%' THEN 1 ELSE 0 END)        AS meetings,
                    (SELECT count(*) FROM code_task_runs r WHERE r.task_id = t.id)    AS runs,
                    (SELECT count(*) FROM code_task_runs r
-                     WHERE r.task_id = t.id AND r.status = 'running')                AS runs_active,
+                     WHERE r.task_id = t.id AND """ + executing_sql("r") + """)    AS runs_active,
                    0                                                             AS deploys
             FROM tasks t
             WHERE t.project_id = :p

@@ -80,6 +80,10 @@ CA_MAX_BYTES = 500 * 1024
 CA_CONTAINER_PATH = "/etc/boss/extra-ca.pem"
 #: The install's copy the containers mount, relative to the directory that holds .env.
 CA_INSTALL_COPY = os.path.join(".boss", "extra-ca.pem")
+#: A URL's host as registries are really named: labels of letters, digits, `-` and `_` (an
+#: internal `nexus_int.corp`), an optional trailing dot (`mirror.corp.`). Never `%`, `;`, `@`.
+_URL_HOST_RE = re.compile(r"^(?=.{1,254}$)[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
+                          r"(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*\.?$")
 _HOST_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
 _GO_PATTERN_RE = re.compile(r"^[A-Za-z0-9._~*/-]+$")
 _PEM_CERT = re.compile(rb"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----")
@@ -108,6 +112,11 @@ def check_url(name: str, value: str, *, allow_http: bool = False) -> None:
         raise SettingError(f"{name} ({what}) must start with {' or '.join(s + '://' for s in schemes)}")
     if not parts.hostname:
         raise SettingError(f"{name} ({what}) has no host name")
+    # THE HOST IS A HOST NAME OR AN ADDRESS, nothing else: `mirror%40TOKEN` or `mirror;TOKEN`
+    # is a token riding in the host part (review of #387).
+    host = parts.hostname.strip("[]")
+    if not (_URL_HOST_RE.match(host) or _is_ip(host)):
+        raise SettingError(f"{name} ({what}) has an invalid host name")
     if _is_loopback(parts.hostname):
         raise SettingError(
             f"{name} ({what}) points at this machine's loopback address, which no BOSS container can "
@@ -126,6 +135,27 @@ def check_url(name: str, value: str, *, allow_http: bool = False) -> None:
 
 def _split(value: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
+
+
+#: GOPROXY's own words besides a URL (go help goproxy).
+GO_PROXY_LITERALS = ("direct", "off")
+
+
+def go_proxy_entries(value: str) -> list[str]:
+    """GOPROXY's list: entries separated by `,` (next on 404/410) or `|` (next on any error).
+    Every reader splits on BOTH, so a `|` can never carry an unchecked URL past validation."""
+    return [item.strip() for item in re.split(r"[,|]", value) if item.strip()]
+
+
+def check_go_proxy(value: str) -> None:
+    """Raise SettingError unless every GOPROXY entry is `direct`, `off` or a URL check_url takes."""
+    entries = go_proxy_entries(value)
+    if not entries:
+        raise SettingError("BOSS_GOPROXY (the Go module proxy) has no entries")
+    for entry in entries:
+        if entry.lower() in GO_PROXY_LITERALS:
+            continue
+        check_url("BOSS_GOPROXY", entry)
 
 
 def parse_host_port(entry: str, *, default_port: int = 443) -> tuple[str, int]:
@@ -235,7 +265,7 @@ def problems(env: Mapping[str, str]) -> list[str]:
         value = _clean(env.get(name))
         if value:
             try:
-                check_url(name, value)
+                check_go_proxy(value) if name == "BOSS_GOPROXY" else check_url(name, value)
             except SettingError as exc:
                 out.append(str(exc))
     for name in PROXY_SETTINGS:
@@ -262,7 +292,9 @@ def problems(env: Mapping[str, str]) -> list[str]:
     gosumdb = _clean(env.get("BOSS_GOSUMDB"))
     if gosumdb:
         words = gosumdb.split()
-        if words[0].lower() == "off" or len(words) > 2 or not re.match(r"^[A-Za-z0-9.+/-]+$", words[0]):
+        if (words[0].lower() == "off" or len(words) > 2
+                or not re.match(r"^[A-Za-z0-9.+/-]+$", words[0])
+                or not _URL_HOST_RE.match(words[0].split("+")[0].lower())):
             out.append("BOSS_GOSUMDB must name a checksum database (`sum.golang.org`, optionally "
                        "followed by its https mirror URL); it cannot turn checking off")
         elif len(words) == 2:
@@ -351,7 +383,9 @@ def registry_endpoints(env: Mapping[str, str]) -> list[tuple[str, int]]:
     """(host, port) of every configured registry or mirror: the fence allows these without the
     operator listing them again. Invalid values contribute nothing (the fence fails closed)."""
     out: list[tuple[str, int]] = []
-    candidates = [_clean(env.get(n)) for n in URL_SETTINGS]
+    candidates = [_clean(env.get(n)) for n in URL_SETTINGS if n != "BOSS_GOPROXY"]
+    candidates += [e for e in go_proxy_entries(_clean(env.get("BOSS_GOPROXY")))
+                   if e.lower() not in GO_PROXY_LITERALS]
     sumdb = _clean(env.get("BOSS_GOSUMDB")).split()
     if len(sumdb) == 2:
         candidates.append(sumdb[1])
@@ -391,6 +425,118 @@ def upstream_proxy(env: Mapping[str, str]) -> Optional[tuple[str, int]]:
     check_url("BOSS_UPSTREAM_PROXY", value, allow_http=True)
     parts = urlsplit(value)
     return parts.hostname.lower(), parts.port or (443 if parts.scheme == "https" else 80)  # type: ignore[union-attr]
+
+
+#: What the evidence records for a setting BOSS refuses: never the value, which may hold a token.
+REFUSED_ORIGIN = "refused (invalid setting)"
+
+
+def _origin(name: str, url: str, *, allow_http: bool = False) -> Optional[str]:
+    """scheme://host[:port] of a URL that passes check_url, else None. Only a value check_url
+    takes ever gets an origin (no user info, no query); nothing after the host is kept (a path
+    can name a private repository)."""
+    try:
+        check_url(name, url, allow_http=allow_http)
+    except SettingError:
+        return None
+    parts = urlsplit(url)
+    host = f"[{parts.hostname}]" if ":" in str(parts.hostname) else parts.hostname
+    return f"{parts.scheme}://{host}" + (f":{parts.port}" if parts.port else "")
+
+
+def ca_evidence(path: str = CA_CONTAINER_PATH,
+                trust_env: Optional[Mapping[str, str]] = None) -> dict:
+    """Which extra CA this container trusts: the certificates' SHA-256 fingerprints (public), and
+    which trust variables point at the file. Never the certificates themselves."""
+    import hashlib
+
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(CA_MAX_BYTES + 1)
+    except OSError:
+        return {"configured": False}
+    prints = []
+    for block in _PEM_CERT.findall(data):
+        try:
+            der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        prints.append("sha256:" + hashlib.sha256(der).hexdigest()[:16])
+    env = os.environ if trust_env is None else trust_env
+    return {"configured": True, "path": path, "certificates": len(prints), "sha256": prints[:8],
+            "trusted_by": [k for k in CA_ENV_KEYS if env.get(k) == path]}
+
+
+def package_sources(env: Mapping[str, str], *, ca_path: str = CA_CONTAINER_PATH,
+                    trust_env: Optional[Mapping[str, str]] = None) -> dict:
+    """THE EVIDENCE of where a build's package managers fetch from (enterprise validation
+    BUILD-03): for npm, pip, Go and Maven the index origin each is pointed at and whether it is
+    the operator's mirror or the public default, the outbound proxy, and the CA they trust. Hosts
+    and fingerprints only: no path, no credential (check_url refuses one in these settings)."""
+    def one(name: str, default: str) -> dict:
+        value = _clean(env.get(name))
+        if not value:
+            return {"origin": default, "from": "public default"}
+        return {"origin": _origin(name, value) or REFUSED_ORIGIN, "from": name}
+
+    def go() -> dict:
+        value = _clean(env.get("BOSS_GOPROXY"))
+        if not value:
+            return {"origin": "https://proxy.golang.org", "from": "public default"}
+        try:
+            check_go_proxy(value)
+        except SettingError:
+            return {"origin": REFUSED_ORIGIN, "from": "BOSS_GOPROXY"}
+        return {"origin": ",".join(e.lower() if e.lower() in GO_PROXY_LITERALS
+                                   else str(_origin("BOSS_GOPROXY", e))
+                                   for e in go_proxy_entries(value)), "from": "BOSS_GOPROXY"}
+
+    def sumdb() -> str:
+        value = _clean(env.get("BOSS_GOSUMDB"))
+        if not value:
+            return "sum.golang.org"
+        if any(p.startswith("BOSS_GOSUMDB") for p in problems({"BOSS_GOSUMDB": value})):
+            return REFUSED_ORIGIN
+        return value.split()[0].split("+")[0]
+
+    def proxy() -> Optional[str]:
+        value = _clean(env.get("BOSS_UPSTREAM_PROXY"))
+        if not value:
+            return None
+        origin = _origin("BOSS_UPSTREAM_PROXY", value, allow_http=True)
+        if origin is None:
+            return REFUSED_ORIGIN
+        parts = urlsplit(value)
+        return f"{parts.hostname}:{parts.port or (443 if parts.scheme == 'https' else 80)}"
+
+    return {
+        "npm": one("BOSS_NPM_REGISTRY", "https://registry.npmjs.org"),
+        "pip": one("BOSS_PIP_INDEX_URL", "https://pypi.org"),
+        "go": {**go(), "sumdb": sumdb()},
+        "maven": one("BOSS_MAVEN_MIRROR", "https://repo.maven.apache.org"),
+        "proxy": proxy(),
+        "ca": ca_evidence(ca_path, trust_env),
+    }
+
+
+def package_sources_words(found: Mapping[str, object]) -> list[str]:
+    """The evidence in lines a person reads in a build's diagnostics."""
+    lines = []
+    for key, label in (("npm", "npm, pnpm, yarn"), ("pip", "pip"), ("go", "Go modules"),
+                       ("maven", "Maven")):
+        item = found.get(key) or {}
+        if isinstance(item, dict):
+            extra = f", checksums {item['sumdb']}" if item.get("sumdb") else ""
+            lines.append(f"{label}: {item.get('origin')} ({item.get('from')}){extra}")
+    lines.append(f"outbound proxy: {found.get('proxy') or 'none'}")
+    ca = found.get("ca") or {}
+    if isinstance(ca, dict) and ca.get("configured"):
+        lines.append(f"extra CA: {ca.get('certificates')} certificate(s) "
+                     f"{' '.join(ca.get('sha256') or [])}; trusted through "
+                     f"{', '.join(ca.get('trusted_by') or []) or 'no trust variable (check with-extra-ca)'}")
+    else:
+        lines.append("extra CA: none (the image's public roots only)")
+    return lines
 
 
 def bypasses_proxy(host: str, env: Mapping[str, str]) -> bool:

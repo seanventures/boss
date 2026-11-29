@@ -47,16 +47,21 @@ def live_work(connection: Connection, project_ids: Iterable[str]) -> dict[str, d
     run already counts — and, for each, the agent on it: the one with an open act, else the last
     one that acted on it. The card's Running count, its Working pill, its "N building" line and
     the Running tile's faces all read this, so a count is never drawn without its faces.
-    {project_id: {"count": n, "agents": [face, …]}}"""
+    QUEUED IS NOT RUNNING (OBS-02): a build no worker holds yet (run_liveness.
+    waiting_for_worker_sql) and a run still queued count in `queued`, never in `count`.
+    {project_id: {"count": n, "queued": n, "agents": [face, …]}}"""
+    from ..run_liveness import waiting_for_worker_sql, workflow_waits_for_worker_sql
     from .common import LIVE_RUN
 
     ids = list(dict.fromkeys(str(p) for p in project_ids))
-    out: dict[str, dict[str, Any]] = {pid: {"count": 0, "agents": []} for pid in ids}
+    out: dict[str, dict[str, Any]] = {pid: {"count": 0, "queued": 0, "agents": []} for pid in ids}
     if not ids:
         return out
     rows = connection.execute(text(
         "WITH lw AS ("
-        " SELECT r.project_id, r.id AS run_id, NULL::text AS build_id FROM workflow_runs r "
+        " SELECT r.project_id, r.id AS run_id, NULL::text AS build_id, "
+        f" (r.status = 'queued' OR {workflow_waits_for_worker_sql('r.id')}) AS waiting "
+        " FROM workflow_runs r "
         " JOIN workflow_definitions d ON d.id = r.workflow_definition_id "
         " WHERE r.project_id = ANY(:ids) AND d.namespace = 'product' "
         " AND COALESCE(r.mode, 'normal') <> 'test' AND r.status = ANY(:live) "
@@ -64,10 +69,11 @@ def live_work(connection: Connection, project_ids: Iterable[str]) -> dict[str, d
         "  WHERE ws.workflow_run_id = r.id AND ws.status = 'waiting' "
         "  AND ws.output ? 'waiting_on_person') "
         " UNION ALL "
-        " SELECT c.project_id, NULL::text, c.id FROM code_task_runs c WHERE c.project_id = ANY(:ids) "
-        " AND c.status IN ('running', 'queued') AND NOT EXISTS (SELECT 1 FROM workflow_runs w "
+        f" SELECT c.project_id, NULL::text, c.id, {waiting_for_worker_sql('c')} FROM code_task_runs c "
+        " WHERE c.project_id = ANY(:ids) "
+        " AND c.status IN ('running', 'queued', 'repairing') AND NOT EXISTS (SELECT 1 FROM workflow_runs w "
         " WHERE w.id = c.finalize_ctx->>'workflow_run_id' AND w.status = ANY(:live))) "
-        "SELECT lw.project_id, lw.run_id, lw.build_id, who.role_key, who.open, ro.display_name, "
+        "SELECT lw.project_id, lw.run_id, lw.build_id, lw.waiting, who.role_key, who.open, ro.display_name, "
         "ro.spec FROM lw LEFT JOIN LATERAL (SELECT a.role_key, a.ended_at IS NULL AS open "
         " FROM agent_acts a WHERE a.project_id = lw.project_id AND a.role_key IS NOT NULL AND ("
         " (lw.run_id IS NOT NULL AND (a.workflow_run_id = lw.run_id OR a.code_task_run_id IN ("
@@ -81,7 +87,10 @@ def live_work(connection: Connection, project_ids: Iterable[str]) -> dict[str, d
     roster: dict[tuple[str, str], Mapping[str, Any]] = {}
     for r in rows:
         pid = str(r["project_id"])
-        slot = out.setdefault(pid, {"count": 0, "agents": []})
+        slot = out.setdefault(pid, {"count": 0, "queued": 0, "agents": []})
+        if r["waiting"]:
+            slot["queued"] += 1
+            continue
         slot["count"] += 1
         key = r["role_key"] or (on_step.get(str(r["run_id"])) if r["run_id"] else
                                 "software_engineer")

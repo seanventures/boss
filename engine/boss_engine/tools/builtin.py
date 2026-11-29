@@ -154,8 +154,15 @@ def _register_read_tools(reg: ToolRegistry) -> None:
             def n(sql: str) -> int:
                 return int(c.execute(_text(sql), {"p": pid}).scalar() or 0)
 
+            from ..services.run_liveness import executing_sql, waiting_for_worker_sql
+
+            # OBS-02: running = executing; a build no worker holds yet is queued.
             running_code = n(
-                "SELECT count(*) FROM code_task_runs WHERE project_id=:p AND status='running'"
+                f"SELECT count(*) FROM code_task_runs c WHERE c.project_id=:p AND {executing_sql('c')}"
+            )
+            queued_code = n(
+                "SELECT count(*) FROM code_task_runs c WHERE c.project_id=:p AND "
+                f"{waiting_for_worker_sql('c')}"
             )
             running_disc = n(
                 "SELECT count(*) FROM discovery_runs WHERE project_id=:p AND status='running'"
@@ -172,6 +179,7 @@ def _register_read_tools(reg: ToolRegistry) -> None:
         return {
             "project_id": pid,
             "running_code_tasks": running_code,
+            "queued_code_tasks": queued_code,
             "running_discovery": running_disc,
             "running_meetings": running_meet,
             "active_jobs": len(active_jobs),
@@ -652,23 +660,39 @@ def _register_read_tools(reg: ToolRegistry) -> None:
         _obj({"project_id": {"type": "string"}}), permission="job:read",
         exposure=Exposure(tags=("builds", "runs"), core_for=("chat",)))
     def list_running_work(ctx, *, project_id, actor, args):
+        from ..services.run_liveness import executing_sql, waiting_for_worker_sql
+
         pid = args.get("project_id") or project_id
         with ctx.begin() as c:
+            # OBS-02: one definition of running vs queued (run_liveness), as every screen uses.
             runs = c.execute(
                 _text(
-                    "SELECT id,title,phase,created_at FROM code_task_runs "
-                    "WHERE project_id=:p AND status='running' ORDER BY created_at DESC"
+                    "SELECT c.id,c.title,c.phase,c.created_at FROM code_task_runs c "
+                    f"WHERE c.project_id=:p AND {executing_sql('c')} ORDER BY c.created_at DESC"
+                ),
+                {"p": pid},
+            ).mappings().all()
+            queued = c.execute(
+                _text(
+                    "SELECT c.id,c.title,c.phase,c.created_at FROM code_task_runs c "
+                    f"WHERE c.project_id=:p AND {waiting_for_worker_sql('c')} "
+                    "ORDER BY c.created_at"
                 ),
                 {"p": pid},
             ).mappings().all()
             jobs = ctx.jobs.list_jobs(c, pid, include_terminal=False, limit=200)
+        # A build's own job is the build (listed above), not a second piece of work.
+        others = [j for j in jobs if j.get("kind") != "code.task"]
+        running_jobs = [j for j in others if j.get("status") in ("leased", "running")]
         return {
             "running_code_tasks": [_json_safe(dict(r)) for r in runs],
+            "queued_code_tasks": [_json_safe(dict(r)) for r in queued],
             "active_jobs": [
                 {"id": j.get("id"), "kind": j.get("kind"), "status": j.get("status")}
-                for j in jobs
+                for j in others
             ],
-            "count": len(runs) + len(jobs),
+            "count": len(runs) + len(running_jobs),
+            "queued": len(queued) + len(others) - len(running_jobs),
         }
 
     @reg.tool(

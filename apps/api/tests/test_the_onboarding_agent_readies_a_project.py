@@ -192,7 +192,8 @@ def test_without_a_repository_it_asks_only_for_the_repository(world, client, eng
                              probes=StubProbes(checkout), requeue=False)
     assert out["state"] == "needs_you"
     run = _view(engine, pid)
-    assert [i["key"] for i in run["only_you"]] == ["repo_access", "deploy_target"]
+    # The staging host is a later step (SETUP-04): it never joins "only you".
+    assert [i["key"] for i in run["only_you"]] == ["repo_access"]
     repo = run["only_you"][0]
     assert repo["owner"] == "you" and repo["action"]["label"] == "Add repository"
     assert "onboarding continues by itself" in repo["detail"]
@@ -216,10 +217,10 @@ def test_it_readies_the_project_and_proposes_the_backlog_and_first_work(world, c
     # "6 failing → backlog"); the red default branch is the Baseline build's failure.
     assert items["tests"]["state"] == "done" and items["tests"]["sub"] == "1 failing → backlog"
     assert items["baseline_build"]["state"] == "failed"
-    assert items["deploy_target"]["owner"] == "you"
+    assert items["deploy_target"]["owner"] == "you" and items["deploy_target"]["state"] == "skipped"
     assert items["secrets"]["owner"] == "you" and "STRIPE_KEY" in items["secrets"]["detail"]
     assert all(len(i["sub"].split()) <= 6 for i in run["checklist"])
-    assert {i["key"] for i in run["only_you"]} == {"deploy_target", "secrets"}
+    assert {i["key"] for i in run["only_you"]} == {"secrets"}
     # The backlog: failing CI first (Chief of Staff scoring), then the bug, the issues, the PR.
     backlog = run["backlog"]
     assert backlog[0]["source"] == "ci" and backlog[0]["label"] == "Fix 1 failing check"
@@ -262,8 +263,8 @@ def test_it_readies_the_project_and_proposes_the_backlog_and_first_work(world, c
     assert dossier == "checkout"
 
 
-def test_green_ci_and_a_verified_shared_host_leave_only_the_deploy_confirmation(world, client,
-                                                                               engine, checkout):
+def test_green_ci_and_a_verified_shared_host_are_ready_with_the_host_offered(world, client,
+                                                                           engine, checkout):
     pid = _project(world, client, engine)
     _mapped(engine, pid)
     (checkout / "boss.deploy.yaml").write_text(
@@ -280,8 +281,59 @@ def test_green_ci_and_a_verified_shared_host_leave_only_the_deploy_confirmation(
     assert items["secrets"]["state"] == "done"
     deploy = items["deploy_target"]
     assert deploy["owner"] == "you" and "203.0.113.20" in deploy["detail"] and "shared" in deploy["detail"]
-    assert deploy["action"]["label"] == "Use for staging"
-    assert run["state"] == "needs_you" and [i["key"] for i in run["only_you"]] == ["deploy_target"]
+    assert deploy["action"]["label"] == "Use for staging" and deploy["state"] == "skipped"
+    # Ready for work without the host (SETUP-04): the offer stays on the row, nothing waits on it.
+    assert run["state"] == "ready" and run["only_you"] == []
+    assert {s["key"]: s["state"] for s in run["stages"]}["ready"] == "done"
+
+
+def test_a_local_only_install_with_no_server_is_ready_for_work(world, client, engine, checkout):
+    """SETUP-04 (enterprise validation): a folder imported on a local-only install, with no
+    deployment host anywhere, sat at Ready for work · needs you with one "Staging host" row.
+    Deploy is a later step: the run is ready, Ready is done, the row says "Add a server" as an
+    option, and Needs you is empty. Breaks if a missing staging host holds Ready again."""
+    pid = _project(world, client, engine)
+    _mapped(engine, pid)
+    (checkout / "boss.deploy.yaml").write_text(
+        "version: 1\nname: helpdesk\nkind: commands\ninstall: [{name: up, run: npm start}]\n")
+    out = onboarding.advance(engine, get_settings(), _run_id(engine, pid),
+                             probes=StubProbes(checkout, ci="passed"), requeue=False)
+    run = _view(engine, pid)
+    deploy = {i["key"]: i for i in run["checklist"]}["deploy_target"]
+    assert deploy["state"] == "skipped" and deploy["action"]["label"] == "Add a server"
+    assert out["state"] == "ready" and run["state"] == "ready" and run["only_you"] == []
+    stages = {s["key"]: s["state"] for s in run["stages"]}
+    assert stages["ready"] == "done" and stages["deploy"] == "todo"
+    assert not run["now"].startswith("Waiting on you")
+    from boss_engine.services.project_experience import needs
+    with engine.connect() as db:
+        assert not [c for c in needs.setup_cards(db, pid, production_waits=False)
+                    if c["id"] == "onb:deploy_target"]
+
+
+def test_a_run_recorded_before_the_rule_reads_as_ready(world, client, engine, checkout):
+    """A run stored as needs_you on "Staging host · todo · you" (rc10.35) reads as ready now,
+    with no re-read; any other open item still holds it."""
+    pid = _project(world, client, engine)
+    _mapped(engine, pid)
+    (checkout / "boss.deploy.yaml").write_text(
+        "version: 1\nname: helpdesk\nkind: commands\ninstall: [{name: up, run: npm start}]\n")
+    run_id = _run_id(engine, pid)
+    onboarding.advance(engine, get_settings(), run_id, probes=StubProbes(checkout, ci="passed"),
+                       requeue=False)
+    with engine.begin() as db:
+        db.execute(text(
+            "UPDATE project_onboarding_runs SET state = 'needs_you', checklist = jsonb_set("
+            "checklist, '{deploy_target,state}', '\"todo\"') WHERE id = :i"), {"i": run_id})
+    run = _view(engine, pid)
+    assert run["state"] == "ready" and run["only_you"] == []
+    with engine.begin() as db:
+        db.execute(text(
+            "UPDATE project_onboarding_runs SET checklist = jsonb_set(jsonb_set(checklist, "
+            "'{secrets,state}', '\"todo\"'), '{secrets,owner}', '\"you\"') WHERE id = :i"),
+            {"i": run_id})
+    run = _view(engine, pid)
+    assert run["state"] == "needs_you" and [i["key"] for i in run["only_you"]] == ["secrets"]
 
 
 def test_it_waits_for_the_code_graph_then_carries_on_from_githubs_file_list(world, client,

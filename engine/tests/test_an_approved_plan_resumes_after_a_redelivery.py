@@ -307,3 +307,145 @@ def test_clean_up_never_cancels_an_approved_plan(eng, project):  # noqa: F811
         assert status == "running"
     finally:
         _cleanup(eng, project)
+
+
+def test_an_approval_while_the_parked_attempt_still_executes_still_queues_the_resume(
+        eng, project, monkeypatch):  # noqa: F811
+    """Review of #387: the plan gate does not poll. An approval landing while the parked attempt
+    is still ending must still queue the resume (a moment later), never leave the run running
+    with no job, and say so."""
+    from boss_engine.services import run_liveness
+
+    with eng.begin() as c:
+        _ceo(c, project)
+        rid = _run(c, project)
+    try:
+        dec = _park_on_plan(eng, project, rid)
+        monkeypatch.setattr(run_liveness, "executing_here", lambda r: str(r) == rid)
+        _approve(eng, dec)
+        jid = _resume_job(eng, project, rid)
+        with eng.begin() as c:
+            later = c.execute(text("SELECT run_after > now() FROM jobs WHERE id = :j"),
+                              {"j": jid}).scalar()
+            said = c.execute(text(
+                "SELECT data FROM events WHERE entity_id = :r AND event_type = "
+                "'code_task.resume_queued'"), {"r": rid}).scalar()
+            status = c.execute(text("SELECT status FROM code_task_runs WHERE id = :r"),
+                               {"r": rid}).scalar()
+        assert later and said["behind_live_attempt"] is True and status == "running"
+    finally:
+        _cleanup(eng, project)
+
+
+def test_a_redelivery_that_joins_a_parked_attempt_runs_the_approved_resume(eng, project, monkeypatch):  # noqa: F811
+    """A job claimed while the parked attempt is live joins it (run_once); the parked attempt's
+    "blocked" answer is history once the person approved, so the joiner runs the resume."""
+    import threading
+
+    from boss_engine.services import code_task_service as cts
+
+    with eng.begin() as c:
+        rid = _run(c, project)
+    started, release = threading.Event(), threading.Event()
+    calls: list[str] = []
+
+    def fake_once(engine, settings, jobs, run_id, *, fencing_token=None):
+        calls.append("run")
+        if len(calls) == 1:                       # the attempt that parks on the plan
+            started.set()
+            release.wait(5)
+            return {"status": "blocked", "done": True, "awaiting_plan_approval": True}
+        return {"status": "completed", "done": True}
+
+    monkeypatch.setattr(cts, "_run_code_task_once", fake_once)
+    try:
+        first: dict = {}
+        t = threading.Thread(target=lambda: first.update(cts.run_code_task(eng, get_settings(), None, rid)))
+        t.start()
+        assert started.wait(5)
+        joined: dict = {}
+        t2 = threading.Thread(target=lambda: joined.update(cts.run_code_task(eng, get_settings(), None, rid)))
+        t2.start()
+        with eng.begin() as c:                    # the person approved: the run runs again
+            c.execute(text("UPDATE code_task_runs SET status = 'running' WHERE id = :r"), {"r": rid})
+        release.set()
+        t.join(5)
+        t2.join(5)
+        assert first["status"] == "blocked"
+        assert joined["status"] == "completed" and calls == ["run", "run"]
+    finally:
+        _cleanup(eng, project)
+
+
+def test_a_step_whose_job_was_replaced_stands_down(eng, project):  # noqa: F811
+    """Review of #387: the step endpoint checks its job under a shared lock once the run counts
+    as executing; a job run_liveness.end_build_jobs ended never starts the attempt."""
+    from boss_engine.services import code_task_service as cts
+
+    with eng.begin() as c:
+        rid = _run(c, project)
+        jid = enqueue_job(c, project, "code.task", {"run_id": rid}, priority=20)["id"]
+    try:
+        leased = _lease(eng, project, jid, "worker-a")
+        token = leased["lease_token"]
+        assert cts._job_still_ours(eng, jid, token) is True
+        assert cts._job_still_ours(eng, jid, "lease_other") is False
+        with eng.begin() as c:
+            c.execute(text("UPDATE jobs SET status = 'cancelled' WHERE id = :j"), {"j": jid})
+        out = cts.run_code_task(eng, get_settings(), None, rid, fencing_token=token, job_id=jid)
+        assert out == {"status": "cancelled", "done": True, "reason": "job_replaced"}
+    finally:
+        _cleanup(eng, project)
+
+
+def test_a_redelivery_that_joins_a_stood_down_attempt_runs_the_build(eng, project, monkeypatch):  # noqa: F811
+    """Review of #387: an attempt that stood down (its job was replaced) answers job_replaced;
+    a redelivery that joined it runs the build itself instead of returning that answer."""
+    import threading
+
+    from boss_engine.services import code_task_service as cts
+
+    with eng.begin() as c:
+        rid = _run(c, project)
+    started, release = threading.Event(), threading.Event()
+    calls: list[str] = []
+
+    def fake_once(engine, settings, jobs, run_id, *, fencing_token=None):
+        calls.append("run")
+        if len(calls) == 1:
+            started.set()
+            release.wait(5)
+            return {"status": "cancelled", "done": True, "reason": "job_replaced"}
+        return {"status": "completed", "done": True}
+
+    monkeypatch.setattr(cts, "_run_code_task_once", fake_once)
+    from boss_engine.services import run_liveness
+
+    joined_live = threading.Event()
+    real_run_once = run_liveness.run_once
+
+    def run_once(run_id, execute, *, on_join=None):
+        def noted():
+            joined_live.set()
+            if on_join:
+                on_join()
+        return real_run_once(run_id, execute, on_join=noted)
+
+    monkeypatch.setattr(run_liveness, "run_once", run_once)
+    try:
+        first: dict = {}
+        t = threading.Thread(target=lambda: first.update(cts.run_code_task(eng, get_settings(), None, rid)))
+        t.start()
+        assert started.wait(5)
+        joined: dict = {}
+        t2 = threading.Thread(target=lambda: joined.update(cts.run_code_task(eng, get_settings(), None, rid)))
+        t2.start()
+        assert joined_live.wait(5), "the redelivery did not join the live attempt"
+        release.set()
+        t.join(5)
+        t2.join(5)
+        assert first["reason"] == "job_replaced"
+        assert joined["status"] == "completed" and calls == ["run", "run"]
+    finally:
+        _cleanup(eng, project)
+

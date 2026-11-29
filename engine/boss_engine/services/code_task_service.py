@@ -3596,7 +3596,7 @@ def _clone_token(engine, settings: Settings, *, owner: str, repo: str, project_i
 
 
 def run_code_task(engine, settings: Settings, jobs, run_id: str,
-                  *, fencing_token: Optional[str] = None) -> dict:
+                  *, fencing_token: Optional[str] = None, job_id: Optional[str] = None) -> dict:
     """Execute one full code-task attempt. Safe to re-run after a crash.
 
     ONCE PER PROCESS. A redelivered job for a run this api is STILL executing (its lease lapsed
@@ -3606,7 +3606,10 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
     minutes, "claude code agent exited 143" (run_liveness)."""
     from . import run_liveness
 
+    joined: list[bool] = []
+
     def _joined() -> None:
+        joined.append(True)
         logger.warning("code_task_redelivery_joined run_id=%s — this run is already executing "
                        "here; the redelivery waits for it instead of starting it again", run_id)
         with _transaction(engine) as c:
@@ -3616,10 +3619,73 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
                            "code_task_run", run_id,
                            {"reason": "already executing in this process; not started twice"})
 
-    return run_liveness.run_once(
-        run_id,
-        lambda: _run_code_task_once(engine, settings, jobs, run_id, fencing_token=fencing_token),
-        on_join=_joined)
+    def execute() -> dict:
+        # THE JOB IS STILL THIS EXECUTION'S (review of #387): checked once this process counts
+        # the run as executing (run_once registered it), under a shared lock on the job row.
+        # run_liveness.end_build_jobs locks the same row for update and then asks whether the
+        # run executes: whichever comes first, a live execution never loses its job and a
+        # replaced job never starts.
+        if job_id and fencing_token and not _job_still_ours(engine, job_id, fencing_token):
+            logger.warning("code_task_step_stood_down run_id=%s job_id=%s — its job was replaced",
+                           run_id, job_id)
+            return {"status": "cancelled", "done": True, "reason": "job_replaced"}
+        return _run_code_task_once(engine, settings, jobs, run_id, fencing_token=fencing_token)
+
+    result = run_liveness.run_once(run_id, execute, on_join=_joined)
+    if joined and _resumed_after_park(engine, run_id, result):
+        # A JOINED PARK OR STAND-DOWN IS NOT THIS JOB'S ANSWER (review of #387): the attempt this
+        # redelivery joined parked on a person (the plan gate) and the person approved while it
+        # ended, or it stood down because its own job was replaced. The run is running; this
+        # job runs it.
+        return run_liveness.run_once(run_id, execute, on_join=_joined)
+    return result
+
+
+def _job_still_ours(engine, job_id: str, fencing_token: str) -> bool:
+    """The worker's job is live and still holds this lease (FOR SHARE: a replacement waits)."""
+    import hashlib
+
+    with _transaction(engine) as c:
+        row = c.execute(sql(
+            "SELECT status, lease_token_hash FROM jobs WHERE id = :j FOR SHARE"),
+            {"j": job_id}).mappings().first()
+    if row is None:
+        return True     # an unknown id is not evidence of a replacement (dev and direct paths)
+    return (row["status"] in ("leased", "running") and row["lease_token_hash"] ==
+            hashlib.sha256(fencing_token.encode("utf-8")).hexdigest())
+
+
+def _resumed_after_park(engine, run_id: str, result: Any) -> bool:
+    """The joined attempt's answer is not this job's: it parked the run on a person yet the run
+    is running now (the person answered while that attempt was ending), or it stood down because
+    its own job was replaced (job_replaced) while the run still runs."""
+    if not isinstance(result, dict):
+        return False
+    stood_down = result.get("status") == "cancelled" and result.get("reason") == "job_replaced"
+    if not stood_down and result.get("status") not in ("blocked", "waiting_on_person"):
+        return False
+    with _transaction(engine) as c:
+        run = load_code_task_run(c, run_id)
+    return bool(run) and run.get("status") == "running"
+
+
+def _record_package_sources(engine, run_id: str) -> None:
+    """BUILD-03 (enterprise validation): where this attempt's npm, pip, Go and Maven fetch from,
+    the proxy and the CA they trust, on the run (finalize_ctx.package_sources) for its
+    diagnostics. Hosts and fingerprints only. Never stops a build."""
+    try:
+        import os
+
+        from .enterprise_network import package_sources
+
+        found = package_sources(os.environ)
+        with _transaction(engine) as c:
+            c.execute(sql(
+                "UPDATE code_task_runs SET finalize_ctx = COALESCE(finalize_ctx, '{}'::jsonb) || "
+                "jsonb_build_object('package_sources', CAST(:f AS jsonb)) WHERE id = :id"),
+                {"f": json.dumps(found), "id": run_id})
+    except Exception:  # noqa: BLE001 — evidence, never a reason a build fails
+        logger.debug("package_sources_not_recorded run_id=%s", run_id, exc_info=True)
 
 
 def _run_code_task_once(engine, settings: Settings, jobs, run_id: str,
@@ -3641,6 +3707,7 @@ def _run_code_task_once(engine, settings: Settings, jobs, run_id: str,
                 owned_process.owner_scope("code_run", run_id, fresh=True), _sandbox_bind(run_id), \
                 _link_env(engine, run_id, _run_project(engine, run_id)), \
                 _transient_retry.reporting(_transient_retry_recorder(engine, run_id)):
+            _record_package_sources(engine, run_id)
             return _run_code_task(engine, settings, jobs, run_id, fencing_token=fencing_token)
     except GitHubNotConnected as exc:
         # ONLY "no credential anywhere" -- a token-issue 5xx, a missing private key or a missing

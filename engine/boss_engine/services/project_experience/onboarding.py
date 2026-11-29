@@ -78,6 +78,17 @@ ITEM_AGENT = {"repo_access": "engineering_captain", "models": "engineering_capta
               "workflow": "engineering_captain", "deploy_target": "sre", "secrets": "sre"}
 _DISCOVER_KEYS = ("repo_access", "knowledge", "tests")
 _READY_KEYS = ("models", "baseline_build", "deploy_target", "secrets")
+#: Items a project is ready for work without (enterprise validation SETUP-04): a staging host is
+#: the Deploy stage's, a later step. A local-only install with no server reaches Ready; the row
+#: stays "skipped · on first deploy" with its offer, and the first deploy still asks a person.
+LATER_STEPS = frozenset({"deploy_target"})
+
+
+def waits_on_you(item: Mapping[str, Any]) -> bool:
+    """THE ONE TEST of an item that holds onboarding for a person: theirs, and neither done nor
+    skipped (a later step). The run's state, the Ready stage, Needs you and the "now" line all
+    read it, so none of them waits on something another does not."""
+    return item.get("owner") == "you" and item.get("state") not in ("done", "skipped")
 
 
 # ── the outside world, behind one seam (tests replace it; nothing here calls a model) ─────────
@@ -361,8 +372,7 @@ def advance(engine: Any, settings: Any, run_id: str, *, pass_no: int = 1,
 
 def _final_state(row: Mapping[str, Any]) -> str:
     checklist = as_json(row["checklist"], {}) or {}
-    open_you = [i for i in checklist.values() if i.get("owner") == "you" and i["state"] != "done"]
-    if open_you:
+    if any(waits_on_you(i) for i in checklist.values()):
         return "needs_you"
     if any(i["state"] == "failed" for i in checklist.values()):
         return "needs_you"
@@ -812,17 +822,18 @@ def _deploy_item(engine: Any, project_id: str) -> dict[str, Any]:
         # IN PLACE (2026-11-07): the action is a confirm sheet on the onboarding page that POSTs
         # `post` (use_for_staging), never a trip to Infra's generic App target sheet; `href` stays
         # as the way to Infra for a client that does not know `do`.
-        return _item("deploy_target", "todo", owner="you",
-                     detail=f"Use the verified{' shared' if shared else ''} host {where} for "
-                            "staging. Adding a deploy target needs your confirmation.",
+        return _item("deploy_target", "skipped", owner="you",
+                     detail=f"Optional: use the verified{' shared' if shared else ''} host {where} "
+                            "for staging. Adding a deploy target needs your confirmation.",
                      sub=f"Use {where}",
                      action={"label": "Use for staging", "do": "staging_target",
                              "host_id": host["id"],
                              "post": f"/v1/projects/{project_id}/onboarding/deploy-target",
                              "href": href(project_id, area="infra", add="target",
                                           host=host["id"], env="staging")})
-    return _item("deploy_target", "todo", owner="you",
-                 detail="No verified server yet: add one and BOSS deploys staging there.",
+    return _item("deploy_target", "skipped", owner="you",
+                 detail="Optional: no verified server yet. Add one when you want BOSS to deploy "
+                        "staging there.",
                  sub="Needs a server", action={"label": "Add a server",
                                                "href": href(project_id, area="infra",
                                                             add="server")})
@@ -1539,7 +1550,7 @@ def _discover_nodes(engine: Any, run_id: str, stack: Mapping[str, Any], ci: Mapp
     def state(key: str) -> str:
         item = checklist.get(key) or {}
         st = item.get("state") or "todo"
-        return "waiting" if item.get("owner") == "you" and st != "done" else st
+        return "waiting" if waits_on_you(item) else st
 
     files = int(facts.get("files") or 0)
     stack_words = "+".join(w for w in (stack.get("framework"), stack.get("language")) if w)
@@ -1655,7 +1666,7 @@ def now_of(items: list[dict[str, Any]], *, running: bool, run_state: str = "runn
         return {"agent": "engineering_captain",
                 "text": "Helm stopped reading the repository · Try again restarts it",
                 "live": False}
-    yours = [i for i in items if i.get("owner") == "you" and i.get("state") != "done"]
+    yours = [i for i in items if waits_on_you(i)]
     if yours:
         what = CARD_LABELS.get(yours[0]["key"], yours[0].get("label") or "a setting")
         sub = (yours[0].get("sub") or "").strip()
@@ -1818,6 +1829,13 @@ def view(connection: Connection, project_id: str) -> dict[str, Any]:
         made = _target_item(connection, project_id)
         if made:
             dep.update({k: v for k, v in made.items() if k not in ("label", "at")}, action=None)
+    # A LATER STEP NEVER HOLDS READY (SETUP-04): a run recorded before LATER_STEPS stored the
+    # staging host as "todo · you"; it reads as skipped, and a run that waited only on it is ready.
+    for i in items:
+        if i["key"] in LATER_STEPS and i.get("state") == "todo":
+            i["state"] = "skipped"
+    if row["state"] == "needs_you":
+        row = {**row, "state": _final_state({"checklist": by_key})}
     truth = _tests_truth(connection, project_id, by_key.get("tests") or {})
     if truth:
         by_key["tests"]["sub"] = truth["line"]
@@ -1828,7 +1846,7 @@ def view(connection: Connection, project_id: str) -> dict[str, Any]:
     # (a missing model) so nothing that waits on you is hidden.
     ready_rows = [{**by_key[k], "label": CARD_LABELS[k]} for k in READY_CARD if k in by_key]
     ready_rows += [{**i, "label": CARD_LABELS.get(i["key"], i["label"])} for i in items
-                   if i["key"] not in READY_CARD and i["owner"] == "you" and i["state"] != "done"]
+                   if i["key"] not in READY_CARD and waits_on_you(i)]
     backlog = as_json(row["backlog"], []) or []
     first = as_json(row["first_work"], None)
     # ONE SOURCE: each candidate's state is its Roadmap recommendation's (accepted there, on
@@ -1859,8 +1877,7 @@ def view(connection: Connection, project_id: str) -> dict[str, Any]:
     ready_items = [by_key[k] for k in _READY_KEYS]
     discover_state = _stage_state(discover_items)
     ready_state = _stage_state(ready_items)
-    if ready_state != "failed" and any(i["owner"] == "you" and i["state"] != "done"
-                                       for i in ready_items):
+    if ready_state != "failed" and any(waits_on_you(i) for i in ready_items):
         ready_state = "now" if ready_state != "done" else ready_state
     running = row["state"] == "running"
     started = row["started_at"]
@@ -1901,7 +1918,7 @@ def view(connection: Connection, project_id: str) -> dict[str, Any]:
     nodes = as_json(row["discover"], []) or []
     if truth:
         nodes = [{**n, "label": truth["label"]} if n.get("key") == "tests" else n for n in nodes]
-    only_you = [i for i in items if i["owner"] == "you" and i["state"] != "done"]
+    only_you = [i for i in items if waits_on_you(i)]
     # THE LIVE DIAGRAM (screen 00b): what Helm is doing while it reads — the stack it found, the
     # code being mapped (118 / 214 files), the tests (142 / 148 pass), then the Ready check.
     stack = ((as_json(row["facts"], {}) or {}).get("stack") or {})

@@ -34,8 +34,16 @@ if [ ! -d "$SECFS" ]; then
 fi
 case "$MODE" in
   --check)
-    if loaded; then echo "loaded: $NAME"; exit 0; fi
-    echo "not loaded: $NAME. Load it: sudo $0"; exit 1 ;;
+    if ! loaded; then echo "not loaded: $NAME. Load it: sudo $0"; exit 1; fi
+    # STALE IS NOT LOADED (rc10.31 workstation, enterprise validation): a profile from an older
+    # release stays loaded across an upgrade and refuses the build launcher's exec ("no new
+    # privs"). The installed file must be this release's profile, full or its AppArmor 3 variant.
+    if [ -f "$DEST" ] && { cmp -s "$SRC" "$DEST" || variant3 | cmp -s - "$DEST"; }; then
+      echo "loaded: $NAME (this release's profile)"; exit 0
+    fi
+    echo "stale: the loaded $NAME is not this release's profile ($DEST differs from $SRC)."
+    echo "Reload it: sudo $0 (Colima: colima --profile <your VM> ssh -- sudo \"\$PWD/scripts/sandbox/load_apparmor.sh\"), then boss start."
+    exit 1 ;;
   --remove)
     [ "$(id -u)" = 0 ] || { echo "run as root (sudo $0 --remove)" >&2; exit 2; }
     if [ -f "$DEST" ]; then apparmor_parser -R "$DEST" 2>/dev/null || true; rm -f "$DEST"; fi

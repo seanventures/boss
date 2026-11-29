@@ -148,6 +148,48 @@ def progressing(connection, settings: Any, run_id: str) -> bool:
                           runner_alive=runner_alive(connection, run_id))
 
 
+def executing_now(connection, run_id: str) -> bool:
+    """The run's attempt is executing right now: in this BOSS's own process, or in a boss-runner
+    that reports its turn alive. A worker restart drops only the worker's request; the attempt
+    goes on here and the next worker's redelivery joins it (REC-34)."""
+    if executing_here(run_id):
+        return True
+    try:
+        return bool(runner_alive(connection, run_id))
+    except Exception:  # noqa: BLE001 — no registry answer is not proof of life
+        return False
+
+
+class StillExecuting(RuntimeError):
+    """A remedy asked to replace the job of an attempt that is executing right now."""
+
+
+def end_build_jobs(connection, run_id: str, *, reason: str,
+                   detail: Optional[dict] = None) -> int:
+    """THE ONE WAY a remedy ends a build's code.task jobs so a fresh one can take over (the
+    Shepherd's restart, a retry on a new version, a manager's takeover, an approved resume).
+    Raises StillExecuting, and ends nothing, while the attempt executes (executing_now):
+    replacing a live execution's job is how REC-34 cancelled a build twice. The jobs are locked
+    first, in id order (two remedies on one run never deadlock), and the check made under that
+    lock, so a worker cannot claim one between the check and the cancel. Returns how many jobs were ended."""
+    import json
+
+    run_id = str(run_id)
+    ids = [r[0] for r in connection.execute(sql(
+        "SELECT id FROM jobs WHERE kind = 'code.task' AND payload->>'run_id' = :r AND status IN "
+        "('queued', 'leased', 'running', 'failed_retryable') ORDER BY id FOR UPDATE"),
+        {"r": run_id}).all()]
+    if executing_now(connection, run_id):
+        raise StillExecuting(run_id)
+    if not ids:
+        return 0
+    return int(connection.execute(sql(
+        "UPDATE jobs SET status = 'cancelled', lease_owner = NULL, lease_token_hash = NULL, "
+        "lease_expires_at = NULL, updated_at = now(), last_error = CAST(:e AS jsonb) "
+        "WHERE id = ANY(:ids) AND status IN ('queued', 'leased', 'running', 'failed_retryable')"),
+        {"ids": ids, "e": json.dumps({"message": reason, **(detail or {})})}).rowcount or 0)
+
+
 def runner_alive(connection, run_id: str) -> bool:
     """THE RECLAIM PATH ASKS THE RUNNER REGISTRY FIRST (BOSSAPP-828): a run whose turn a boss-runner
     still owns and reports alive is not dead, however long the API that started it has been gone.
@@ -176,6 +218,40 @@ def live_job_sql(alias: str = "c") -> str:
 
     return (f"EXISTS (SELECT 1 FROM jobs j WHERE {run_job_match_sql('code_task_runs', alias + '.id')} "
             "AND j.status IN ('queued','running','leased'))")
+
+
+def waiting_for_worker_sql(alias: str = "c") -> str:
+    """SQL (alias = code_task_runs): THE ONE "queued, not running" (enterprise validation OBS-02).
+    True for a build that is queued, or in flight but not started (phase queued) while no worker
+    holds its job: it has a queued job and none leased or running. Every surface that labels or
+    counts running work reads this, so a build waiting for the heavy slot or a worker is never
+    "Running" on one screen and "Queued" on another. A build that has started (any later phase)
+    keeps its own state: its job handed back for a moment is a pause, not a queue."""
+    from .jobs import run_job_match_sql
+
+    match = run_job_match_sql("code_task_runs", f"{alias}.id")
+    return (f"({alias}.status = 'queued' OR ({alias}.status IN ('running', 'repairing') AND "
+            f"COALESCE({alias}.phase, '') IN ('queued', '') AND "
+            f"EXISTS (SELECT 1 FROM jobs j WHERE {match} AND j.status IN ('queued', "
+            "'failed_retryable')) AND "
+            f"NOT EXISTS (SELECT 1 FROM jobs j WHERE {match} AND j.status IN ('leased', "
+            "'running'))))")
+
+
+def workflow_waits_for_worker_sql(run_ref: str) -> str:
+    """SQL: the workflow run `run_ref` (an id expression) has live builds and every one of them
+    waits for a worker (waiting_for_worker_sql). The Live board and the project card read this
+    one rule, so a run whose only build is queued is never Running on either."""
+    live = ("cw.finalize_ctx->>'workflow_run_id' = " + run_ref +
+            " AND cw.status IN ('running', 'queued', 'repairing')")
+    return (f"(EXISTS (SELECT 1 FROM code_task_runs cw WHERE {live}) AND NOT EXISTS ("
+            f"SELECT 1 FROM code_task_runs cw WHERE {live} AND NOT {waiting_for_worker_sql('cw')}))")
+
+
+def executing_sql(alias: str = "c") -> str:
+    """SQL (alias = code_task_runs): the build is working (running or repairing) and not waiting
+    for a worker (waiting_for_worker_sql). The Running count of every surface."""
+    return f"({alias}.status IN ('running', 'repairing') AND NOT {waiting_for_worker_sql(alias)})"
 
 
 def stalled_since(*, status: Optional[str], phase: Optional[str], last_activity: Any,
