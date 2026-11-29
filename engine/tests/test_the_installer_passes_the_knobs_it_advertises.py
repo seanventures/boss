@@ -106,6 +106,7 @@ def test_the_container_specific_values_are_set_explicitly_not_passed_through(ser
     environment = _environment(service)
     for variable in ("BOSS_ARTIFACTS_DIR", "DATABASE_URL"):
         assert variable in environment, f"{service} must set {variable} itself"
-        assert "${" not in str(environment[variable]) or "BOSS_DB_PASSWORD" in str(
-            environment[variable]
+        # The only interpolation allowed is the database role's password (BOSSAPP-1535: boss_app).
+        assert "${" not in str(environment[variable]) or any(
+            p in str(environment[variable]) for p in ("BOSS_DB_PASSWORD", "BOSS_APP_DB_PASSWORD")
         ), f"{service}'s {variable} must not be taken from the host's .env"

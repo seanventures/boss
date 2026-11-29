@@ -148,7 +148,7 @@ CSA STAR registration or penetration-test letter exists for BOSS or for the vend
 | ID | Question (topic) | Answer | Owner | Evidence / note |
 |---|---|---|---|---|
 | LOG-a | Security events logged | Yes | BOSS | LG-1, LG-3. |
-| LOG-b | Log integrity / tamper evidence | Partial | Shared | Tamper-evident against people without database-owner or control-plane access. The application's database role can disable the triggers and holds the chain key. Forward to a SIEM, or export off-host, for integrity against a compromised host (LG-1, R26). |
+| LOG-b | Log integrity / tamper evidence | Partial | Shared | Tamper-evident against people without the database owner's password or control-plane access. The application's database role reads and appends only and cannot disable the triggers; the API holds the chain key. Forward to a SIEM, or export off-host, for integrity against a compromised host (LG-1, R26). |
 | LOG-c | Forward to SIEM | Yes | BOSS (configure) | LG-5. |
 | LOG-d | Log retention | Yes | BOSS (configure) | LG-8. |
 | LOG-e | Secrets kept out of logs | Yes | BOSS | LG-7. |

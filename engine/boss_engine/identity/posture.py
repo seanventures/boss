@@ -218,12 +218,41 @@ def posture(org_id: str, *, db: Any, now: Optional[datetime] = None) -> dict[str
     # 9. how builds reach GitHub (Setup › Repo): the App is ok, the org token is a warning, a
     #    person-only setup or nothing at all is critical (builds cannot clone or push)
     checks.append(github_check(org_id, db=db))
+    # 10. the database role BOSS connects as (BOSSAPP-1535, R26): the append-only audit tables
+    #     hold only if that role cannot change the schema or disable their triggers
+    checks.append(database_role_check(db=db))
 
     claimed = migration.claimed_at(db, org_id)
     return {"org_id": org_id, "generated_at": now.isoformat(), "claimed_at": _iso(claimed),
             "status": "critical" if any(c["status"] == "critical" for c in checks) else (
                 "warn" if any(c["status"] == "warn" for c in checks) else "ok"),
             "checks": checks}
+
+
+def database_role_check(*, db: Any) -> dict[str, Any]:
+    """OK when BOSS connects as a role that may not change the schema (boss_app: rows only).
+    A superuser or the tables' owner could disable the append-only triggers or drop the logs."""
+    try:
+        with db.begin_nested():
+            row = db.execute(_sql(
+                "SELECT current_user, r.rolsuper, has_schema_privilege('public', 'CREATE') "
+                "FROM pg_roles r WHERE r.rolname = current_user")).first()
+    except Exception:  # noqa: BLE001 — not Postgres (a unit test's SQLite): nothing to say
+        row = None
+    if row is None:
+        return _check("database_role", "ok", "Database role not checked", 0, "")
+    user, superuser, can_create = str(row[0]), bool(row[1]), bool(row[2])
+    if superuser or can_create:
+        return {**_check(
+            "database_role", "warn",
+            f"BOSS connects to its database as {user}, "
+            + ("a superuser" if superuser else "a role that may change the schema")
+            + ": it could disable the audit log's append-only triggers", 1,
+            "Update BOSS (boss update): the API then connects as boss_app, which reads and writes "
+            "rows only. An external database: see docs/enterprise/THREAT_MODEL.md R26."),
+            "role": user}
+    return {**_check("database_role", "ok", f"BOSS connects as {user}: rows only, no schema changes",
+                     0, ""), "role": user}
 
 
 def breach_check(org_id: str, *, db: Any) -> dict[str, Any]:

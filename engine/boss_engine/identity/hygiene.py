@@ -192,10 +192,10 @@ def egress_partitions(db: Any, *, now: Optional[datetime] = None) -> dict[str, i
             continue
         try:
             with db.begin_nested():
-                db.execute(_sql(
-                    f"CREATE TABLE IF NOT EXISTS {name} PARTITION OF identity_egress_log FOR VALUES "
-                    f"FROM ('{day.isoformat()}') TO ('{(day + timedelta(days=1)).isoformat()}')"))
-            out["created"] += 1
+                # The owner's narrow door (schema.sql): the app role may not create tables.
+                made = db.execute(_sql("SELECT boss_day_partition('identity_egress_log', CAST(:d AS date))"),
+                                  {"d": day.date().isoformat()}).scalar()
+            out["created"] += 1 if made else 0
         except Exception as exc:  # noqa: BLE001 — rows then land in the default partition
             log.info("egress partition %s not created: %s", name, type(exc).__name__)
     cutoff = today - timedelta(days=EGRESS_RETENTION_DAYS)
@@ -206,8 +206,10 @@ def egress_partitions(db: Any, *, now: Optional[datetime] = None) -> dict[str, i
         day = datetime.strptime(child[-8:], "%Y%m%d").replace(tzinfo=timezone.utc)
         if day + timedelta(days=1) <= cutoff:
             with db.begin_nested():
-                db.execute(_sql(f"DROP TABLE IF EXISTS {child}"))
-            out["dropped"] += 1
+                dropped = db.execute(_sql(
+                    "SELECT boss_drop_expired_partition('identity_egress_log', :c, :d)"),
+                    {"c": child, "d": EGRESS_RETENTION_DAYS}).scalar()
+            out["dropped"] += 1 if dropped else 0
     out["purged"] = db.execute(_sql("DELETE FROM identity_egress_log WHERE ts < :c"),
                                {"c": cutoff}).rowcount or 0
     return out

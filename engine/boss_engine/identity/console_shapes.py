@@ -170,6 +170,8 @@ _CHECK = {  # my check key -> (S4 id, label, fix label, href)
     "github": ("github", "GitHub for builds", "Connect GitHub", "/?area=setup&focus=repository"),
     # §4.2: the optional HIBP breach check is on but could not reach HIBP
     "breach_check": ("breach", "Breach check", "Open the security policy", "/identity/sign-in#policy"),
+    # BOSSAPP-1535 (R26): the audit log holds only if BOSS's database role cannot change the schema
+    "database_role": ("database", "Database role", "Update BOSS (boss update)", "/identity/audit"),
 }
 _LEGACY_LABEL = {
     "shared_password": ("legacy_password", "Shared console password"),
