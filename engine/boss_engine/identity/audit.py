@@ -85,6 +85,10 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # vault
     "vault.connection.linked", "vault.connection.refreshed", "vault.connection.needs_reauth",
     "vault.connection.revoked", "vault.decrypt_failed", "vault.master_key_rotated",
+    # run data encryption (BOSSAPP-1522, identity/run_data_keys.py): a master key registered,
+    # rotated (by BOSS or by the provider), retired once drained, and a data key that would not open
+    "run_data.master_key_registered", "run_data.master_key_rotated", "run_data.master_key_retired",
+    "run_data.decrypt_failed",
     # authorization
     "authz.denied", "authz.shadow_deny", "authz.allowed_critical", "authz.mode_changed",
     "access.requested", "access.request_granted", "access.request_declined",

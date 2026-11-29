@@ -1,0 +1,557 @@
+# Run data encryption at rest, with a customer-managed key
+
+Ticket: BOSSAPP-1522. Status: **Part 1 (this design, plus key management) is in review.** Part 2
+(encrypting the columns, the decrypt permission, the audit of reads and the migration) is built
+after this design is approved.
+
+## 1. The problem
+
+BOSS already envelope-encrypts the secrets it owns: authenticator secrets, connected accounts and
+app secrets live in `identity_vault_items` (`engine/boss_engine/identity/vault.py`): AES-256-GCM,
+a data key per row, AAD bound to the row. Run data does not get the same protection. It is
+redacted, but it is stored as plaintext JSONB or TEXT. It holds the customer's code, prompts and
+model answers:
+
+| What | Where | What it holds |
+| --- | --- | --- |
+| Step outputs and inputs | `workflow_step_runs.output`, `.input` | agent results, diffs, review text, deploy facts |
+| Run inputs and outputs | `workflow_runs.input`, `.output`, `.context` | the brief, the directive, the ticket, each step's merged output |
+| Agent transcripts | `agent_turns.content` | every prompt, completion, tool call and tool result |
+| Saved build files | `code_task_runs.finalize_ctx` → `saved_workspace`, `pending_diff`, `inherited_design` | every file a build wrote, the diff, the design (about 300 KB a run) |
+| Trace payloads | `trace_payloads.body` | span inputs and outputs |
+| Conversations | `agent_conversation_turns.content`, `.payload`; `agent_chat_turns.result` | room messages and proposals |
+
+The vault's master key is a file on the identity volume (`/var/lib/boss/identity/master.key`;
+`docs/community/IDENTITY_UPGRADE.md`, "Back up the encryption key"). No external KMS can hold it,
+and the only rotation is `boss identity rotate-master-key`, which does all its work in one
+transaction. So a database dump, a stolen backup or a read-only SQL credential exposes every
+customer's code and transcripts. An enterprise buyer will ask three things:
+
+- whose key protects the data;
+- can that key be revoked;
+- can it be rotated.
+
+Today the answer to all three is "a file next to the database".
+
+## 2. Goals and non-goals
+
+**Goals**
+
+- The high-value run data is ciphertext in Postgres, in its WAL, in `pg_dump` output and in
+  backups.
+- The master key can live in the customer's KMS: HashiCorp Vault Transit, AWS KMS, GCP Cloud
+  KMS or Azure Key Vault. The file keyring stays the default, so a laptop install needs nothing.
+- Rotation runs with no downtime and is resumable. There is a runbook for it.
+- Reading decrypted content needs its own permission, separate from seeing a run's metadata.
+  Every decrypting read is audited.
+- Existing plaintext rows are encrypted in the background, resumably.
+- Failure modes are explicit. Nothing ever falls back to plaintext.
+- Memory and latency are bounded. This matters on 16 GB laptops, after the `finalize_ctx`
+  memory leak (BOSSAPP-1506).
+
+**Non-goals**
+
+- **Searchable encryption.** Postgres never searches ciphertext (§5).
+- **Encrypting metadata.** Status, timings, ids, costs, titles and the small "control" keys that
+  the scheduler joins on stay plaintext (§4).
+- **Protecting against a compromised running API.** The process that serves the console must be
+  able to decrypt. Encryption at rest protects the stored bytes, not the live process.
+- **Replacing redaction.** Redaction still runs first. Secrets are never stored, encrypted or not.
+- **Encrypting the vault's own items.** The vault keeps its own key. Moving the vault's KEK behind
+  the same providers is a follow-up (§14, question 6).
+
+## 3. The envelope scheme
+
+```
+master key (provider)  ── wraps ──>  data key (one per scope)  ── seals ──>  each value
+  file keyring / Transit /              run_data_keys.wrapped                0x01 ‖ nonce ‖ AES-256-GCM
+  AWS KMS / GCP KMS / Azure KV          + binding tag
+```
+
+**Scope.** One data key per run, not per row. The scopes are:
+
+- `workflow_run`: the root workflow run. Its steps and child runs use the root's key, so a
+  run's data is one unit to shred.
+- `code_task_run`
+- `agent_run`: transcripts and traces of runs outside a workflow.
+- `conversation`
+
+One key per run means one KMS call per run, not one per value. Deleting the key removes every
+copy of the run's data at once, backups included (§10).
+
+**Data key wrap.** The provider wraps the data key with
+`key_aad = "rdk" ‖ scope_kind ‖ scope_id ‖ project_id`. The parts are joined by `0x1F`, a byte
+that is refused inside any part. How the AAD reaches each provider:
+
+- **Vault Transit:** as `associated_data`.
+- **AWS KMS:** as the encryption context `{"boss-aad-sha256": hex}`, a digest. Cloud audit logs
+  record the context in the clear, and run ids are not the provider's to log.
+- **GCP Cloud KMS:** as `additionalAuthenticatedData`, also the digest.
+- **Azure Key Vault:** `wrapkey` takes no AAD.
+
+**Binding tag.** For every provider, BOSS also stores
+`binding = HMAC-SHA256(data key, label ‖ key_aad)[:16]` and checks it after every unwrap. A
+wrapped key copied to another run, or to another project, is refused even on Azure.
+
+**Value seal.** Each value is sealed as `0x01 ‖ nonce(12) ‖ AES-256-GCM(data key, value, aad)`,
+where `aad = table ‖ column ‖ row_id ‖ project_id`. A ciphertext moved to another row, another
+column or another project fails to open. A fresh 96-bit nonce is drawn for each seal. Even a
+long run that seals 2^32 values keeps the nonce-collision risk far below 2^-32, well within
+GCM's limits.
+
+**Where the code lives.**
+
+- `engine/boss_engine/identity/key_providers.py` holds the provider interface and its five
+  implementations.
+- `engine/boss_engine/identity/run_data_keys.py` holds the data keys, the binding, seal and
+  open, and rotation.
+- It is the only module that unwraps, enforced by
+  `engine/tests/test_run_data_keys.py::test_only_run_data_keys_unwraps_a_run_data_key`. This is
+  the same rule as the vault's R9.
+
+**Tables** (`db/schema.sql`, at the end):
+
+- `run_data_master_keys(master_key_id, provider, key_ref, status active|retiring|retired)`. One
+  row per key version. At most one row is `active`, enforced by a unique partial index. The
+  table names keys and never holds material.
+- `run_data_keys(id, project_id, scope_kind, scope_id, master_key_id, wrapped, binding,
+  rewrap_error)`. Its key is `UNIQUE (scope_kind, scope_id)`. The table has a `project_id`, so
+  `services/projects_delete.py` removes these rows with the project.
+
+**Ciphertext columns (Part 2).**
+
+- Each encrypted column gets a sibling `BYTEA` (`output_enc`, `content_enc` and so on) and keeps
+  its plaintext column for metadata or a placeholder.
+- A row is in one of three states:
+  - plaintext and not yet migrated;
+  - sealed, where the `_enc` column is set and the plaintext column is reduced to its metadata;
+  - shredded, where the key is gone.
+- Readers go through one function per table (§4), never `SELECT output`.
+
+## 4. Which columns, and what stays plaintext
+
+Part 2 encrypts in this order: highest value first, smallest blast radius first.
+
+| # | Column | What gets encrypted | What stays plaintext, and why |
+| --- | --- | --- | --- |
+| 1 | `code_task_runs.finalize_ctx` | The three file keys `saved_workspace`, `pending_diff` and `inherited_design` move to `finalize_files_enc BYTEA` | `finalize_ctx` keeps every other key, all ~110 facts that SQL reads (`root_run_id`, `workflow_run_id`, `app_id`, `merge`, …). It also keeps the trigger key `no_pull_request` and the 93 in-SQL `finalize_ctx \|\|` merges. A new `finalize_files_meta JSONB` holds what list views show: `pending_diff [{path, bytes}]`, `saved_workspace {file_count, files[{path}]}`, `inherited_design {plan_ok, source, prd_decision_id}` |
+| 2 | `agent_turns.content` | `content` becomes `content_enc` | `direction`, `tool_name`, `content_bytes`, `tokens`, `level`, `ok`, `error` (already redacted, short) |
+| 3 | `workflow_step_runs.output`, `.input` | The bulk of the output moves to `output_enc`. `input` moves to `input_enc` | A new `output_meta JSONB` holds the control keys the scheduler joins on (list in §5.1) |
+| 4 | `workflow_runs.input`, `.output`, `.context` | `input_enc`, `output_enc`, `context_enc` | `title` (already de facto plaintext) and an `input_meta` with routing keys: `incident_id`, `app_key`, `exception_group_id`, `adopt_*`, whether a `ticket` is present |
+| 5 | `trace_payloads.body` | `body_enc`. Cold storage receives the ciphertext as it is | `bytes`, `sha256` (of the plaintext; see §14, question 4), `redactions`, `clipped` |
+| 6 | `agent_conversation_turns.content`, `.payload`; `agent_chat_turns.result` | `content_enc`, `payload_enc`, `result_enc` | New plaintext columns `proposal_id` and `proposal_status` |
+
+**Why `finalize_ctx` uses a sibling column.** The three file keys are about 94% of the column's
+bytes. Taking them out of `finalize_ctx` keeps every other in-SQL reader and merge working
+unchanged. It also finishes what BOSSAPP-1506 started: list reads no longer even skip over the
+files.
+
+**Open point on `inherited_design.plan`.** The plan is real content, and the build list shows it
+today. The proposal is that the plan is encrypted, and the list shows `plan_ok` and `source`.
+The build page decrypts the plan for one run (§14, question 1).
+
+## 5. Queries that filter or search on these columns
+
+Postgres never sees plaintext again, so every statement that reads inside these columns in SQL
+has to change. An inventory of `engine/` and `apps/api/` (tests excluded) and `db/schema.sql`
+found the following. Each class has one plan. Part 2 adds an enforcing test that greps for
+`output->`, `input->`, `content` in `to_tsvector`, and the rest, against the encrypted tables.
+
+### 5.1 `workflow_step_runs.output` and `.input`
+
+There are about 75 in-SQL uses. All of them read a small, fixed set of control keys:
+
+- **ids:** `code_task_run_id`, `launched_code_task_run_id`, `run_id`, `build_run_id`,
+  `meeting_run_id`, `discovery_id`, `base_run_id`, and the sha keys bound as `:k`.
+- **the await handle:** `await {kind, id, decision_id}`.
+- **flags:** `waiting_on_person`, `recovery_resume_on_update`, `tolerated_by_join`,
+  `error_path_taken`, `for_each_failed`, `status`, `note`, `self_fix.id`, `ran_as`,
+  `skip_reason`, `skipped_by`.
+- **deploy facts:** `pull_request_url`, `capability`, `deploy_failure.{target_id, commit}`,
+  `stack_target_id`, `stack_deployment_id`, `deploy_fixes`.
+
+**Plan.** Add a plaintext `output_meta JSONB`. It holds exactly these keys, picked by one
+function, `step_output_meta(output)`, with the keys listed in code and checked by a test. That
+function runs at every write. The SQL readers and in-SQL merges move from `output` to
+`output_meta` in one mechanical pass. The bulk of the output is sealed.
+
+The readers that move:
+
+- `identity/maintenance.py:57`, the live-run fragment
+- `tools/builtin.py:6142`
+- `turn_subject.py:857`
+- `debug_session.py:595`
+- `quality_bar.py:243`
+- `start_project.py:363`
+- `decisions.py:238, 2291`
+- `cleared_causes.py:379`
+- `approved_prd_design.py:92`
+- `deploy_repair.py:482`
+- `deploy_truth.py:336–352`
+- `workflow_precheck.py:2757`
+- `workflow_precheck_behaviour.py:279`
+- `workflow_capability_runner.py:453, 1960, 2179–2193, 2367, 2577, 9050, 9105`
+- `workflows.py:5683, 5742, 5821`
+- `workflow_costs.py:103`, the lateral join over six id paths
+- `project_experience/add_project.py:884`
+- `project_experience/cards.py:70`
+- `agent_acts.py:1196`
+
+Three cases that need more than the move:
+
+- **A substring scan.** `project_experience/knowledge.py:667` runs `m.output::text LIKE
+  '%meeting_id%'` over the whole output. It becomes an equality on
+  `output_meta->>'meeting_run_id'` or `->'await'->>'id'`.
+- **Merges that carry the bulk result.** These are the step-completion paths:
+  - `workflows.py:5027, 6050, 6408, 6726, 7303, 7450, 7616, 6823`
+  - `workflow_capability_runner.py:5249, 5374, 5651, 5678, 5943, 7102, 7183, 7404, 7666, 7714`
+
+  Today they run `output = output || :o`. They become a Python read-modify-write: open the
+  output, merge, re-seal, and recompute `output_meta`. The step's lease or `FOR UPDATE` lock is
+  held for this; every one of these paths already holds one.
+- **Merges of control keys only.** Examples are `- 'waiting_on_person'`,
+  `- 'recovery_resume_on_update'`, `|| jsonb_build_object('await', …)`, `agent_acts.py:967`
+  `ran_as`, and `self_fix.py:1001` with its `WHERE output->'self_fix'->>'id'`. These move to
+  `output_meta`.
+
+One write also moves to Python. `input` is merged in SQL only for the `for_each` fan-out
+(`workflows.py:4966`). That merge moves into the step INSERT (`workflows.py:3791`), which is the
+only writer.
+
+### 5.2 `workflow_runs.input`, `.output` and `.context`
+
+**`input`**
+
+- About 10 readers select `->>'title'` or `->>'directive'`. The title becomes a plaintext
+  `title` column, filled at the INSERT (`workflows.py:3642`, `failure_replay.py:98`).
+- `work_search.py:76`, the run search, runs ILIKE over the title and the directive. It searches
+  `title` only. Searching the directive moves to Python, over the page of candidates the other
+  filters return (§14, question 2).
+- These keys go to `input_meta`:
+  - `incident_response.py:288`
+  - `security_review_steps.py:316`
+  - `knowledge/dq_platform.py:491`
+  - `dq_incident_pipeline.py:1854`
+  - `run_decisions.py:461`, the `adopt_*` join
+  - `ticket_sync.py:856`, `? 'ticket'`
+- The in-SQL merges become a Python read-modify-write under the run row's lock:
+  - `ticket_sync.py:1481`, `jsonb_set(input,'{ticket}',…)`
+  - `apps/api/app/main.py:28218`, `apps/api/app/main.py:28276`, `input || :v`
+- The one-off migration at `schema.sql:11105` (`kg_nodes` from `r.input->>'title'`) runs before
+  the cutover. It is idempotent, so it is marked done.
+
+**`context`**
+
+The four `context = context || :output` merges are the hottest path: each step's output merges
+into the run.
+
+- `workflows.py:4695, 6366, 7105`
+- `workflow_test_runs.py:391`
+
+They become a Python read-modify-write under the run row lock, which the step-completion path
+already takes. `workflows.py:6000` runs `SET output = context`. It becomes a Python copy that
+re-seals with `column = output`, because the AAD names the column.
+
+### 5.3 `agent_turns.content`
+
+- The GIN full-text index `schema.sql:4258` (`to_tsvector(… content …)`) is dropped. So is its
+  predicate in `activity_sql.py:345`.
+- The `strpos` fallback haystack `activity_sql.py:341` stops including `t.content`.
+- **Plan for activity search.** It matches the plaintext metadata: tool name, role, stage,
+  error. Searching inside the text of turns becomes a run-scoped search: one run's turns are
+  decrypted in Python (bounded, §6) and matched there. The old index searched every project's
+  turns at once. There is no plaintext-free way to keep that (§14, question 2).
+- The in-SQL `left(content, n)` calls select the sealed value and truncate after opening:
+  - `tools/builtin.py:7976, 7986, 8287, 8292`
+  - `improve_boss.py:1240`
+- `content_bytes` is already a separate column, so the size aggregates are unaffected.
+
+### 5.4 `code_task_runs.finalize_ctx`
+
+The only SQL that reads inside the three file keys is `run_payload.lean_finalize_ctx`, plus one
+merge at `governed_code_task_service.py:7139`, `|| jsonb_build_object('saved_workspace', …)`.
+
+- `lean_finalize_ctx` becomes `finalize_ctx || finalize_files_meta`. That is cheaper than today's
+  `jsonb_array_elements` over the bodies.
+- The 18 multi-row readers that use it are unchanged.
+- The merge writes `finalize_files_enc` and the meta instead.
+- The Python writers become `put_build_files(run_id, files)`:
+  - `governed_code_task_service.py:12900`, with its write at `:12919`
+  - `code_task_service.py:1505, 2704`
+- The single-run readers call `build_files(run_id)`:
+  - resume and repair: `governed_code_task_service.py:1026`
+  - the verifier ratchet
+  - `build_detail.py:103`
+  - `apps/api/app/main.py:12744`
+  - `app_root`
+  - `benchmark_apps`
+  - `apply`
+
+### 5.5 Trace payloads and conversations
+
+- **Trace payloads.** The hot→cold sweep `trace_payloads.py:287` selects `body::text` and
+  uploads it. It uploads `body_enc` as it is, so cold storage holds ciphertext too, under the
+  same key.
+- **Conversations: proposals.** `agent_converse.py:1671` (`_supersede`, `jsonb_set … WHERE
+  payload->>'status'`) and `:1685` (`_find_proposal`, `WHERE payload->>'proposal_id'`) move to
+  the plaintext `proposal_status` and `proposal_id` columns.
+- **Conversations: spend.** `conversation_spend.py:102` (`payload || :p`) becomes a Python
+  read-modify-write. The row is already guarded by `status = 'streaming'`.
+
+### 5.6 What is not affected
+
+- No view reads these columns: `run_ledger`, `inbox_items`, `agent_decisions` and the others
+  were checked.
+- The only trigger involved is `code_task_runs_no_silent_completion`. It reads
+  `finalize_ctx->'no_pull_request'`, which stays plaintext.
+
+## 6. Performance and memory
+
+**Cost per read and write**
+
+- **KMS calls.** There is one wrap per new run, and one unwrap per run per API process every
+  `CACHE_TTL_S` (300 s) while the run is read. It is never once per value. A Transit or KMS call
+  is 2–20 ms on a LAN and 20–80 ms across regions. The file keyring takes microseconds.
+- **AES-GCM.** About 1–2 GB/s on one core with AES-NI. A 300 KB saved workspace seals or opens
+  in about 0.2 ms. A transcript page of 200 turns at 4 KB each takes about 0.5 ms.
+- **Storage.** Each value grows by 29 bytes. `BYTEA` is TOAST-compressed by Postgres, but
+  ciphertext does not compress, so the file columns grow by their current compression ratio:
+  JSONB TOAST is about 2–3× on code. Part 2 compresses with zlib before sealing, level 1, inside
+  the seal format version. That keeps the size at or under today's (§14, question 3).
+
+**Memory, bounded by construction**
+
+- The data key cache is an LRU of at most `CACHE_MAX` = 512 entries, about 100 KB. Entries expire
+  after `CACHE_TTL_S`. It is the only long-lived state, and
+  `test_the_data_key_cache_is_bounded_and_expires` holds it to the bound.
+- Multi-row reads never open sealed columns. A list returns metadata only: `lean_finalize_ctx`
+  and `output_meta`. This is BOSSAPP-1506's rule, now structural. A list query cannot decrypt
+  files, because the ciphertext is a different column it does not select.
+- Decryption happens one row at a time, in the request that needs it. A transcript is opened page
+  by page (the existing `LIMIT` and `OFFSET`), never as a whole run.
+- The migration (§11) streams batches of N rows (default 200), each batch in its own
+  transaction. It never holds a table in memory.
+- Part 2 adds the new code paths to `scripts/memory-budget.sh`. No new threads: re-wrap and
+  migration run as ticks of the existing worker.
+
+**Latency.** The step boundary target (BOSSAPP-1507: p50 < 250 ms) is not at risk:
+
+- A step write costs one seal, about 0.1 ms.
+- The run's data key is cached after the first step.
+- A provider call happens only on a cache miss, and at most once per run per process.
+
+Part 2's PR carries before and after numbers from the latency budget script.
+
+## 7. Master key providers
+
+There is one interface (`key_providers.MasterKeyProvider`) with the methods `current_key_id()`,
+`key_ref()`, `wrap(dek, aad)`, `unwrap(wrapped, aad)` and `health()`. The provider is chosen by
+`BOSS_RUN_DATA_KMS`.
+
+| Provider | Config (environment only; credentials read at use, never stored) | `master_key_id` | Mint a new key from BOSS |
+| --- | --- | --- | --- |
+| `file` (default) | `BOSS_RUN_DATA_KEYRING_DIR` (default `/var/lib/boss/identity/run-data-keys`, on the identity volume). Files `<kcv>.key`, 0600 | `file:<kcv hex>` | yes: a new file, O_EXCL |
+| `vault-transit` | `BOSS_RUN_DATA_VAULT_ADDR` (falls back to `BOSS_VAULT_ADDR`); `BOSS_RUN_DATA_VAULT_TOKEN_FILE` (preferred) or `_TOKEN`; `_TRANSIT_MOUNT` (`transit`); `_KEY` (`boss-run-data`); `_NAMESPACE` | `vault-transit:<mount>/<name>:vN` (from the `vault:vN:` prefix) | yes: Transit `keys/<name>/rotate` |
+| `aws-kms` | `BOSS_RUN_DATA_AWS_KMS_KEY_ID` (an ARN or alias); `AWS_REGION`; the default credential chain (instance role or IRSA) | `aws-kms:<key>`. AWS's automatic rotation is transparent | no: create a key in AWS, then rotate with `--key-ref` |
+| `gcp-kms` | `BOSS_RUN_DATA_GCP_KMS_KEY` (`projects/…/cryptoKeys/K`); metadata-server identity | `gcp-kms:<…/cryptoKeyVersions/N>` | no: the primary version is set in GCP, and BOSS follows it |
+| `azure-keyvault` | `BOSS_RUN_DATA_AZURE_KEY_ID` (`https://<vault>.vault.azure.net/keys/<name>`); managed identity (IMDS) | `azure-keyvault:<kid with version>` | no: a new version is created in Azure, and BOSS follows it |
+
+- The cloud providers use REST: GCP and Azure through urllib with an injectable transport, and
+  AWS through boto3, which is already a dependency.
+- A version that changes on the provider's side is followed automatically: Transit `rotate`, a
+  new GCP primary version or a new Azure version. On the next wrap the provider names a newer
+  version, and `run_data_keys._follow_provider_version` registers it as active and the old one
+  as retiring. The re-wrap then moves the old rows.
+- **Testing.** The file provider and the Transit provider are tested end to end, with Transit
+  against a faithful fake of its API. The cloud providers are tested against fakes of their
+  APIs only. No cloud calls are made and nothing is spent.
+
+## 8. Errors and what never leaks
+
+- Errors carry a stable `code`: `unwrap_failed:http_400`, `binding_mismatch`,
+  `canary_failed:unreachable:…` and so on. They also carry the provider kind and whether the
+  failure is transient. They never carry a key, a token, a request or response body, or a cloud
+  error message. The AWS mapping drops botocore's message on purpose.
+- Every provider class defines `__repr__` without material. `WrappedKey.blob` and `DataKey._key`
+  are `repr=False`.
+- `key_providers.py` has no logging at all, enforced by a test. `run_data_keys.py` logs once, at
+  first use, and names the keyring directory, never a key.
+- Credentials are never read from the database or written to it. They are not cached, except a
+  metadata-server access token, which is kept in memory until a minute before it expires.
+- Key material never goes into env dumps. The file provider reads from a file, not from the
+  environment. Part 2 adds `BOSS_RUN_DATA_*TOKEN` to the redaction list of `boss doctor` and the
+  support bundle.
+
+## 9. Rotation and the runbook
+
+Rotation re-wraps **data keys**, not data. A run's values are never re-encrypted. There is one
+small row per run, so rotating an install with 100,000 runs is 100,000 unwrap/wrap pairs, about
+2 minutes on the file keyring and a few minutes against a KMS. It never holds a long
+transaction.
+
+1. **`boss identity run-data-keys rotate [--to <provider>] [--key-ref <id>] [--mint]`**
+   - Checks the target with a wrap/unwrap canary. A target that cannot unwrap what it wraps is
+     refused before it becomes active.
+   - Marks the old key `retiring` and the new one `active` under an advisory lock, and audits
+     `run_data.master_key_rotated`. This takes milliseconds.
+   - From this moment, new runs are wrapped under the new key. Old rows keep unwrapping under
+     theirs, because each row names its version.
+2. **`boss identity run-data-keys rewrap`** works in batches (default 200), each in its own
+   transaction, with `FOR UPDATE SKIP LOCKED`.
+   - **Resumable:** the rows still under an old key are the state.
+   - **Unreachable provider:** the batch stops (`stalled`) and loses nothing. Run it again.
+   - **A row the old key cannot open:** the row gets `rewrap_error`, `run_data.decrypt_failed`
+     is audited, and the row is not retried in a loop.
+
+   Part 2 also runs it as a worker tick while a rotation is in progress.
+3. **`boss identity run-data-keys retire`** marks a retiring key `retired` once no row needs it,
+   and audits `run_data.master_key_retired`.
+4. **`boss identity run-data-keys status`** shows each key's provider, state, data key count and
+   error count, and how many rows are still to re-wrap. It shows ids only.
+
+**Runbook**
+
+- **Routine, file keyring, yearly or on staff change:**
+  1. `rotate --mint`
+  2. `rewrap`
+  3. `status`, until `to_rewrap` is 0
+  4. `retire`
+  5. Keep the old key file until the last backup taken before the retirement has expired (§10).
+     Then delete it.
+- **Moving to a KMS:**
+  1. Configure the provider's credentials.
+  2. `rotate --to aws-kms --key-ref arn:…`
+  3. `rewrap`
+  4. `retire`
+
+  The file keyring is needed only until the retirement, plus the backup window.
+- **Suspected key compromise:**
+  1. `rotate`, then `rewrap` at once.
+  2. Revoke or disable the old key at the provider as soon as `status` shows it drained.
+  3. If the data itself may have been read, rotation does not help: a stolen data key stays valid
+     for its run. The response is to shred the affected runs' data keys (§10).
+- **Revocation by the customer** (they disable the KMS key): all run data becomes unreadable.
+  This is the intended kill switch (§12).
+
+The vault's own `rotate-master-key` is unchanged. Moving the vault KEK onto these providers is a
+follow-up (§14, question 6).
+
+## 10. Backup and restore
+
+- **The file keyring.** It lives on the identity volume, next to the vault's `master.key`.
+  `scripts/install/backup.sh` already archives that volume with the database, so a default
+  backup restores cleanly. The flip side is that a stolen backup holds both the key and the data.
+  Separating them is exactly what a KMS provider is for. Part 2 adds a posture warning, "Run data
+  key is stored with the data", for file-keyring installs that have more than one person.
+- **A KMS provider.** The backup holds only wrapped keys. Restoring needs the same KMS key, or a
+  version of it that is not destroyed. `restore.sh` checks that the restored
+  `run_data_master_keys` are reachable (a `health()` and canary of the active key) before the API
+  starts, as it already does for the vault's KCVs. The backup manifest records the provider and
+  the `master_key_id`s, never material.
+- **Rotation and backups.** A backup taken before a rotation needs the old key. Retiring a key in
+  BOSS does not destroy it. The runbook says to keep it, or not to destroy the KMS version, for
+  the backup retention window. `status` lists retired keys with their `retired_at` for this.
+- **Crypto-shredding.** Deleting a run's or a project's `run_data_keys` rows makes their data
+  unreadable everywhere, including in older backups, once those backups' copies of the key rows
+  expire. Project delete does this already, because the table has `project_id`. Part 2 makes
+  "delete a run" shred its key.
+
+## 11. Migrating existing plaintext rows
+
+This is a worker tick, `run_data_migrate`, gated by `BOSS_RUN_DATA_ENCRYPTION=on`. It works one
+table at a time, in the order of §4.
+
+1. Select up to N rows (default 200) where `<col>_enc IS NULL` and the plaintext column is not
+   reduced, ordered by id, `FOR UPDATE SKIP LOCKED`.
+2. For each row: get or create the scope's data key, seal, write `_enc` and the meta, and reduce
+   the plaintext column to its metadata, all in the same `UPDATE`. One batch is one transaction.
+3. It is resumable: the state is the rows. It is restartable at any time and safe to run beside
+   live traffic, because the live writers already write sealed values once encryption is on.
+4. **Progress:** `status` shows rows left per table, and the tick runs below the heavy slot's
+   priority.
+5. **The window of mixed reads:** a reader opens `_enc` when it is set, and otherwise reads the
+   plaintext column. This dual read is removed after a release in which the migration has
+   completed. A test then asserts that no plaintext remains.
+6. **Space:** the old plaintext bytes are freed by autovacuum. `VACUUM FULL` is never needed
+   online. Part 2's notes say that the WAL and old backups still hold plaintext until they
+   expire.
+
+## 12. Failure modes
+
+| Situation | Writes | Reads |
+| --- | --- | --- |
+| KMS unreachable, data key cached (an active run) | Continue: the seal needs only the cached key | Continue |
+| KMS unreachable, new run | The run's first sealed write fails with `wrap_failed:unreachable` (transient). The step is retried with its normal backoff, and the run shows **Waiting: key service unreachable**. It never writes plaintext | Metadata pages work. Opening content shows "Content unavailable: the key service is unreachable" with `boss doctor` as the fix, not a 500 |
+| KMS refuses (key disabled, permission removed) | As unreachable, but not transient: the run is blocked, and `vault`-style refusal text names the fix | Content refused, with the reason. Audited `run_data.decrypt_failed` (critical) |
+| Key file missing (file keyring) | `ensure_active_master_key` refuses at boot (`master_key_file_missing`), like the vault's A53 | Same: the API does not start rather than serve unreadable runs. The decision to refuse boot outright is in §14, question 5 |
+| A row whose wrap or binding fails | n/a | That run's content is refused and audited. Other runs are unaffected |
+| Rotation halfway | Unaffected: new runs use the new key | Unaffected: each row names its key |
+
+The rule everywhere: **no plaintext fallback, and no silent empty content.** A refusal is
+visible, explained and audited.
+
+## 13. Permission and audit for decrypted reads (Part 2)
+
+- **A new permission, `run_content:read`.** It is separate from `run:read`, which keeps the run
+  list, status, timings, costs and metadata.
+  - It is granted by default to Owner, Admin and Operator, and to the agents' own run tokens for
+    their own run, through their passports.
+  - It is not granted to Viewer, to a read-only service account, or to the monitoring keys.
+  - It goes through `identity/authz.py` and the generated permission catalogue, like every other
+    permission.
+- **Every decrypting read is audited.** The event is `run_data.decrypted`, in the security stream
+  of the audit log, which is append-only and HMAC-chained. It records the actor, the scope, the
+  table and column, and the request id. It never records the content.
+  - **Volume control:** one event per actor, scope and column per 10 minutes, coalesced with a
+    count. A transcript page view does not write 200 rows.
+- **Agents.** A run decrypting its own data inside the worker is not audited per value, which
+  would be write amplification. Decrypting another run's data is: a reviewer reading a build's
+  diff, or a recovery agent.
+- **Export and support bundles** include only metadata unless the exporter holds
+  `run_content:read`. That export is audited too.
+
+## 14. Open questions for review
+
+1. **`inherited_design.plan` in list views.** Should it be encrypted, with lists showing
+   `plan_ok` and `source` only? This is proposed. The alternative is to keep it plaintext as
+   metadata.
+2. **Search inside content.** Full-text search across all runs' transcripts and directives goes
+   away; search inside one run stays, in Python. Is that acceptable? A blind index (HMAC of
+   normalised tokens) would keep cross-run keyword search, but it leaks token frequencies. The
+   proposal is no blind index in v1.
+3. **Compression before encryption.** Compressing before sealing keeps storage flat. In theory it
+   enables CRIME-style length leaks when attacker-controlled and secret data share one value.
+   BOSS seals at rest and does not serve the ciphertext, so the proposal is zlib level 1 for
+   `finalize_files_enc` and `trace_payloads` only.
+4. **`trace_payloads.sha256`.** This is a plaintext digest of the content. It allows confirming a
+   guess of a small payload. Should it become an HMAC under a derived key? The proposal is yes.
+5. **Boot refusal.** Should a missing file key refuse boot (as the vault does) or start in
+   metadata-only mode? Refusal is proposed, for parity with A53.
+6. **One key hierarchy.** Should the identity vault's KEK also move behind these providers, so
+   that there is one customer-managed key for everything? This is proposed as a follow-up ticket.
+   Its boot check and single-transaction rotation would need the same batch re-wrap.
+7. **Per-project keys.** Should a project be able to name its own master key, for multiple
+   customers on one install? The schema allows it: a master key per scope is one column. It is
+   out of scope for v1.
+
+## 15. Part 1 deliverables (this PR)
+
+- This design.
+- `identity/key_providers.py`: the interface and the five providers. The file keyring and Vault
+  Transit are complete. AWS, GCP and Azure are complete against their APIs and tested with fakes.
+- `identity/run_data_keys.py`:
+  - per-scope data keys
+  - the binding tag
+  - seal and open
+  - the bounded cache
+  - first-use registration
+  - rotation (`rotate`, `rewrap_batch`, `rewrap_all`, `retire_drained`)
+  - `status`
+  - following provider-side versions
+- The tables `run_data_master_keys` and `run_data_keys`. The audit events
+  `run_data.master_key_registered`, `.master_key_rotated`, `.master_key_retired` and
+  `.decrypt_failed`.
+- `boss identity run-data-keys status|rotate|rewrap|retire`.
+- `engine/tests/test_run_data_keys.py`.
+
+Nothing reads or writes run data through these yet. Part 2 wires the columns in the order of §4.
