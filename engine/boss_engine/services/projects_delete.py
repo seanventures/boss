@@ -712,17 +712,27 @@ def _identity_scopes(connection: Any, cat: Catalog, project_id: str, actor: str)
     return out
 
 
+#: Append-only ledger tables whose rows are deleted through the SECURITY DEFINER helper
+#: `boss_purge_project_ledger(project_id)` (BOSSAPP-1544) rather than raw DELETE under `boss_app`.
+_LEDGER_PURGE_TABLES: frozenset[str] = frozenset({
+    "agent_act_decisions",
+    "run_events",
+    "llm_calls",
+})
+
+
 def purge(connection: Any, settings: Any, project_id: str, *, actor: str,
           auth: Any = None, extra: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """THE ONE TRANSACTION: every row of the project, its AGE graph, its identity scopes, then the
     project row and the audit entry. Runs in the caller's transaction; raises on any failure so
     the caller's rollback takes it all back."""
+    import json
+
     project = _project(connection, project_id)
     if project is None:
         raise LookupError(f"There is no project {project_id}.")
     # Nothing else writes this project while it goes.
     connection.execute(text("SELECT id FROM projects WHERE id = :p FOR UPDATE"), {"p": project_id})
-    connection.execute(text("SET LOCAL boss.ledger_purge = 'on'"))
     # Subscription pools (BOSSAPP-1343, BOSSAPP-1483): the org's pool anchored here moves to the
     # org's model home (or another project of the org); stored logins for deleted project pools
     # are returned in pending_pool_logins and deleted ONLY after the purge commits.
@@ -746,8 +756,21 @@ def purge(connection: Any, settings: Any, project_id: str, *, actor: str,
         sets = ", ".join(f"{_q(c)} = NULL" for c in fk.cols)
         connection.execute(text(f"UPDATE {_q(fk.child)} SET {sets} WHERE {preds.of(fk.child)}"),
                            {"p": project_id})
+    # Append-only ledger tables (BOSSAPP-1544): purge via SECURITY DEFINER helper owned by the
+    # schema owner before parent rows (such as agent_acts) are removed.
+    ledger_counts = connection.execute(
+        text("SELECT boss_purge_project_ledger(:p)"), {"p": project_id}
+    ).scalar()
+    if isinstance(ledger_counts, str):
+        ledger_counts = json.loads(ledger_counts)
+    if isinstance(ledger_counts, dict):
+        for tbl, cnt in ledger_counts.items():
+            if cnt:
+                per_table[str(tbl)] = int(cnt)
     # Children first: a child's rows are picked through its parents, which are still there.
     for t in order:
+        if t in _LEDGER_PURGE_TABLES:
+            continue
         n = connection.execute(text(f"DELETE FROM {_q(t)} WHERE {preds.of(t)}"),
                                {"p": project_id}).rowcount
         if n:

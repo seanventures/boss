@@ -6,8 +6,10 @@ It is append-only (a trigger refuses UPDATE and DELETE) and range-partitioned by
 every row is older than the window, and it makes next months' partitions ahead of time (the
 schema made them only at boot, so a host that ran past them wrote into the default partition).
 
-Rows that did land in `run_events_default` past the window are removed with the purge switch
-the trigger honours (SET LOCAL boss.ledger_purge = 'on'), in bounded batches.
+Rows that did land in `run_events_default` past the window are removed through the
+owner-owned SECURITY DEFINER helper `boss_prune_ledger_default_partition` (BOSSAPP-1544),
+in bounded batches, while expired monthly partitions are dropped via
+`boss_drop_expired_run_events_partition`.
 
 The window is metadata retention (D6: 400 days). `llm_calls` and `tool_call_audit` keep their
 own retention; this module never touches them. A floor of 30 days holds whatever is asked.
@@ -17,7 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from sqlalchemy import text
@@ -75,20 +77,23 @@ def prune(connection: Any, *, days: Optional[int] = None,
         names = [r[0] for r in connection.execute(text(
             "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
             "WHERE i.inhparent = 'run_events'::regclass")).all()]
+        cutoff_date = today - timedelta(days=window)
+        cutoff_ts = datetime(cutoff_date.year, cutoff_date.month, cutoff_date.day, tzinfo=timezone.utc)
         for name in expired_partitions(names, today=today, days=window):
-            connection.execute(text(f'DROP TABLE IF EXISTS "{name}"'))
-            out["dropped"].append(name)
-        connection.execute(text("SET LOCAL boss.ledger_purge = 'on'"))
+            dropped = bool(connection.execute(
+                text("SELECT boss_drop_expired_run_events_partition(:n, :c)"),
+                {"n": name, "c": cutoff_date},
+            ).scalar())
+            if dropped:
+                out["dropped"].append(name)
         while True:
-            got = connection.execute(text(
-                "DELETE FROM run_events_default WHERE ctid IN (SELECT ctid FROM "
-                "run_events_default WHERE recorded_at < CAST(:today AS date) - :d "
-                "LIMIT :b)"), {"today": today.isoformat(), "d": window, "b": BATCH})
-            n = int(got.rowcount or 0)
+            n = int(connection.execute(
+                text("SELECT boss_prune_ledger_default_partition(:t, :cutoff, :b)"),
+                {"t": "run_events_default", "cutoff": cutoff_ts, "b": BATCH},
+            ).scalar() or 0)
             out["default_rows"] += n
             if n < BATCH:
                 break
-        connection.execute(text("SET LOCAL boss.ledger_purge = 'off'"))
     except Exception:  # noqa: BLE001
         log.debug("ledger_retention_failed", exc_info=True)
         out["error"] = True

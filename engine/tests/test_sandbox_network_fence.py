@@ -72,11 +72,13 @@ printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
     ('', '', True),
     ('-L', '', False),
     ('-N BOSS_SANDBOX', '-F BOSS_SANDBOX', False),
-    ('-A BOSS_SANDBOX -o lo -d ::1/128 -j ACCEPT', '', False),
+    ('-A BOSS_SANDBOX -o lo -d ::1/128 -j BOSS_SANDBOX_LO', '', False),
     ('-A BOSS_SANDBOX -j REJECT', '', False),
+    ('-A OUTPUT -o lo -j BOSS_SANDBOX_LO_REPLY', '', False),
     ('-A OUTPUT -m owner --uid-owner 61000-61999 -j BOSS_SANDBOX', '', False),
-    ('-C BOSS_SANDBOX -o lo -d ::1/128 -j ACCEPT', '', False),
+    ('-C BOSS_SANDBOX -o lo -d ::1/128 -j BOSS_SANDBOX_LO', '', False),
     ('-C BOSS_SANDBOX -j REJECT', '', False),
+    ('-C OUTPUT -o lo -j BOSS_SANDBOX_LO_REPLY', '', False),
     ('-C OUTPUT -m owner --uid-owner 61000-61999 -j BOSS_SANDBOX', '', False),
 ])
 def test_every_ipv6_failure_holds_builds_and_removes_old_fenced_marker(tmp_path, fail, fail2, missing):

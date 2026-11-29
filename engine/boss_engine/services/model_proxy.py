@@ -262,9 +262,12 @@ class ModelProxy:
     """The loopback proxy and its grants. One per process (`get`); tests build their own."""
 
     def __init__(self, *, upstream: Optional[Upstream] = None, host: str = HOST,
+                 port: Optional[int] = None, port_range: Optional[tuple[int, int]] = None,
                  poll_interval: float = 0.5) -> None:
         self.upstream = upstream or _httpx_upstream
         self.host = host
+        self._port = port
+        self._port_range = port_range
         self.poll_interval = poll_interval
         self._grants: dict[str, Grant] = {}
         self._lock = threading.Lock()
@@ -281,11 +284,25 @@ class ModelProxy:
         with self._lock:
             if self._server is not None:
                 return
-            try:
-                server = ThreadingHTTPServer((self.host, 0), _handler_for(self))
-            except OSError as exc:
+            server: Optional[ThreadingHTTPServer] = None
+            last_exc: Optional[OSError] = None
+            if self._port is not None:
+                candidates = [int(self._port)]
+            elif self._port_range is not None:
+                lo, hi = self._port_range
+                candidates = list(range(int(lo), int(hi) + 1))
+            else:
+                candidates = [0]
+            for candidate in candidates:
+                try:
+                    server = ThreadingHTTPServer((self.host, candidate), _handler_for(self))
+                    break
+                except OSError as exc:
+                    last_exc = exc
+            if server is None:
+                detail = (last_exc.strerror or str(last_exc)) if last_exc else "no free port"
                 raise ProxyUnavailable(
-                    f"the model proxy could not listen on {self.host}: {exc.strerror or exc}"
+                    f"the model proxy could not listen on {self.host}: {detail}"
                 ) from None
             server.daemon_threads = True
             threading.Thread(target=server.serve_forever, args=(self.poll_interval,),
@@ -604,7 +621,20 @@ def get() -> ModelProxy:
     global _PROXY
     with _PROXY_LOCK:
         if _PROXY is None:
-            _PROXY = ModelProxy()
+            import os
+
+            raw_port = (os.environ.get("BOSS_MODEL_PROXY_PORT") or "").strip()
+            if raw_port:
+                _PROXY = ModelProxy(port=int(raw_port))
+            else:
+                from . import sandbox_identity as si
+
+                if os.environ.get(si.MODEL_PROXY_PORTS_ENV) or (
+                    os.path.exists(os.path.join(si.SHIM_ROOT, si.NETWORK_MARKER))
+                ):
+                    _PROXY = ModelProxy(port_range=si.model_proxy_port_range())
+                else:
+                    _PROXY = ModelProxy()
         return _PROXY
 
 

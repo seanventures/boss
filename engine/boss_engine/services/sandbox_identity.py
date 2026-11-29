@@ -60,6 +60,15 @@ SEALED_MARKER = ".network-sealed"
 #: What a sandboxed process gets for its proxies: boss-egress's CONNECT proxy (the model gateway
 #: and package route). Loopback and the API stay direct.
 EGRESS_CONNECT_ENV = "BOSS_EGRESS_CONNECT_PROXY"
+#: Per-run-uid loopback port allocation (BOSSAPP-1537, matching scripts/sandbox/entrypoint.sh):
+#: each pool uid 61000+i owns the disjoint loopback slice [low + i*stride, low + (i+1)*stride - 1].
+LOOPBACK_PORTS_ENV = "BOSS_SANDBOX_LOOPBACK_PORTS"
+LOOPBACK_PORTS_DEFAULT = "21000-30999"
+LOOPBACK_PORT_STRIDE_ENV = "BOSS_SANDBOX_LOOPBACK_PORT_STRIDE"
+LOOPBACK_PORT_STRIDE_DEFAULT = 10
+#: Explicit loopback ports reserved for the BOSS model-credential proxy (model_proxy.py).
+MODEL_PROXY_PORTS_ENV = "BOSS_MODEL_PROXY_PORTS"
+MODEL_PROXY_PORTS_DEFAULT = "18300-18331"
 
 
 class SandboxUnavailable(RuntimeError):
@@ -199,6 +208,11 @@ class SandboxIdentity:
     def tmp(self) -> Path:
         return self.run_dir / "tmp"
 
+    @property
+    def loopback_port_range(self) -> Optional[tuple[int, int]]:
+        """This run uid's allocated loopback TCP port slice (inclusive), matching entrypoint.sh."""
+        return loopback_port_range_for_uid(self.uid)
+
     def _helper(self, *args: str, check: bool = True) -> Any:
         helper = helper_path()
         if helper is None:
@@ -240,6 +254,10 @@ class SandboxIdentity:
                     "LOGNAME": f"sbx{self.uid}", "XDG_CONFIG_HOME": f"{home}/.config",
                     "XDG_CACHE_HOME": f"{home}/.cache", "CLAUDE_CONFIG_DIR": f"{home}/.claude",
                     "npm_config_cache": f"{home}/.npm", "BOSS_SANDBOX_UID": str(self.uid)})
+        lo_range = None if self.sealed else self.loopback_port_range
+        if lo_range is not None:
+            out["BOSS_SANDBOX_LOOPBACK_PORT_START"] = str(lo_range[0])
+            out["BOSS_SANDBOX_LOOPBACK_PORT_END"] = str(lo_range[1])
         # Opt-in toolchains' own settings (Go: its module proxy and checksum database through
         # boss-egress, its caches under this HOME so they persist per project).
         try:
@@ -605,6 +623,44 @@ def preview_port_for_uid(uid: int) -> Optional[int]:
     pool = preview_ports()
     port = pool.low + (int(uid) - UID_BASE)
     return port if UID_BASE <= int(uid) < UID_BASE + UID_COUNT and pool.low <= port <= pool.high else None
+
+
+def _parse_port_range(raw: Optional[str], default: str) -> tuple[int, int]:
+    text = (raw or "").strip() or default
+    sep = ":" if ":" in text else "-"
+    if sep in text:
+        lo_s, hi_s = text.split(sep, 1)
+        lo, hi = int(lo_s.strip()), int(hi_s.strip())
+    else:
+        lo = hi = int(text)
+    if lo < 1 or hi > 65535 or lo > hi:
+        raise ValueError(f"invalid port range: {text!r}")
+    return lo, hi
+
+
+def loopback_port_range_for_uid(uid: int) -> Optional[tuple[int, int]]:
+    """The disjoint loopback port slice [start, end] (inclusive) that pool uid `uid` owns
+    (BOSSAPP-1537, matching scripts/sandbox/entrypoint.sh BOSS_SANDBOX_LO). Returns None when
+    `uid` is outside the sandbox pool or the configured range has no slice for it."""
+    uid_int = int(uid)
+    if not (UID_BASE <= uid_int < UID_BASE + UID_COUNT):
+        return None
+    low, high = _parse_port_range(os.environ.get(LOOPBACK_PORTS_ENV), LOOPBACK_PORTS_DEFAULT)
+    raw_stride = (os.environ.get(LOOPBACK_PORT_STRIDE_ENV) or "").strip()
+    stride = int(raw_stride) if raw_stride else LOOPBACK_PORT_STRIDE_DEFAULT
+    if stride < 1:
+        raise ValueError(f"invalid loopback port stride: {stride}")
+    idx = uid_int - UID_BASE
+    start = low + idx * stride
+    if start > high:
+        return None
+    end = min(start + stride - 1, high)
+    return start, end
+
+
+def model_proxy_port_range() -> tuple[int, int]:
+    """The loopback port range reserved for the BOSS model-credential proxy (BOSSAPP-1537)."""
+    return _parse_port_range(os.environ.get(MODEL_PROXY_PORTS_ENV), MODEL_PROXY_PORTS_DEFAULT)
 
 
 def held(owner_id: str) -> Optional[SandboxIdentity]:

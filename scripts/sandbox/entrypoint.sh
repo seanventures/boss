@@ -2,10 +2,15 @@
 # The api/worker entrypoint (IDENTITY.md §7.6). Starts as root ONLY to fence the sandbox uids,
 # then becomes `boss` for good and execs the service.
 #
-#   1. Network: processes of the sandbox uid pool (61000-61999) may reach loopback, and on the
-#      container's own networks ONLY the BOSS API (8000) and boss-egress (8090 git/API proxy,
-#      8091 the allowlisted CONNECT proxy that is the model gateway and package mirror route,
-#      and the link gateway's ports BOSS_LINK_PORTS, 18100-18199: one per cross-app link, F5).
+#   1. Network: processes of the sandbox uid pool (61000-61999) may reach on loopback ONLY their
+#      own per-uid allocated port range (BOSS_SANDBOX_LOOPBACK_PORTS, 21000-30999, 10 ports per
+#      uid, owner-matched via CONNMARK so another uid squatting on the port cannot answer),
+#      explicitly allowed loopback services (Docker DNS 127.0.0.11:53 and the BOSS model proxy on
+#      BOSS_MODEL_PROXY_PORTS, 18300-18331), and on the container's own networks ONLY the BOSS API
+#      (8000) and boss-egress (8090 git/API proxy, 8091 the allowlisted CONNECT proxy that is the
+#      model gateway and package mirror route, and the link gateway's ports BOSS_LINK_PORTS,
+#      18100-18199: one per cross-app link, F5). Other concurrent runs' loopback listeners and
+#      control-plane loopback services (e.g. 5432, 6379, 8000, 8080, 8099) are rejected.
 #      App previews listen in BOSS_PREVIEW_PORTS (19000-19999), refused to the pool even on
 #      loopback: a build reaches another app's preview only through the link gateway, which
 #      checks the build's link pass. Previews themselves run as a pool uid too (preview_service),
@@ -35,6 +40,10 @@ SHIM_ROOT="/run/boss-shim"
 PORTS="${BOSS_SANDBOX_ALLOWED_PORTS:-8000,8090,8091}"
 LINK_PORTS="$(echo "${BOSS_LINK_PORTS:-18100-18199}" | tr '-' ':')"
 PREVIEW_PORTS="$(echo "${BOSS_PREVIEW_PORTS:-19000-19999}" | tr '-' ':')"
+MODEL_PROXY_PORTS="$(echo "${BOSS_MODEL_PROXY_PORTS:-18300-18331}" | tr '-' ':')"
+LOOPBACK_PORTS="$(echo "${BOSS_SANDBOX_LOOPBACK_PORTS:-21000-30999}" | tr '-' ':')"
+LOOPBACK_PORT_STRIDE="${BOSS_SANDBOX_LOOPBACK_PORT_STRIDE:-10}"
+LOOPBACK_ALLOWED_PORTS="${BOSS_SANDBOX_LOOPBACK_ALLOWED_PORTS:-}"
 # Build services (build_services.py): the per-run Postgres server's port, never the BOSS
 # database's 5432. A run reaches only its own database there (its own role; CONNECT revoked).
 BSVC_PORT="${BOSS_BUILD_SERVICES_SANDBOX_PORT:-}"
@@ -79,31 +88,47 @@ fence_ipv6() {
   command -v ip6tables >/dev/null 2>&1 || return 1
   ip6tables -L >/dev/null 2>&1 || return 1
   ip6tables -N BOSS_SANDBOX 2>/dev/null || ip6tables -F BOSS_SANDBOX || return 1
+  ip6tables -D OUTPUT -o lo -j BOSS_SANDBOX_LO_REPLY 2>/dev/null || true
   ip6tables -D OUTPUT -m owner --uid-owner "$UID_RANGE" -j BOSS_SANDBOX 2>/dev/null || true
-  # The same preview rules on ::1 (a Node app listening on `::` is reachable there too).
-  # preview_self_rules is defined by fence_network, which runs first.
+  # The same preview and per-uid loopback isolation rules on ::1 (a Node/Python app listening on
+  # `::` is reachable there too). preview_self_rules and sandbox_loopback_rules are defined by
+  # fence_network, which runs first.
   # A missing or failed ip6tables-restore must not be skipped: IPv4 success is not a fence.
   preview_self_rules | ip6tables-restore --noflush || return 1
+  sandbox_loopback_rules ipv6 | ip6tables-restore --noflush || return 1
   ip6tables -A BOSS_SANDBOX -p tcp --dport "$PREVIEW_PORTS" -j BOSS_PREVIEW_SELF || return 1
   ip6tables -A BOSS_SANDBOX -p tcp --dport "$PREVIEW_PORTS" -j REJECT || return 1
-  ip6tables -A BOSS_SANDBOX -o lo -d ::1/128 -j ACCEPT || return 1
+  ip6tables -A BOSS_SANDBOX -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
+  ip6tables -A BOSS_SANDBOX -o lo -d ::1/128 -j BOSS_SANDBOX_LO || return 1
   ip6tables -A BOSS_SANDBOX -j REJECT || return 1
+  ip6tables -A OUTPUT -o lo -j BOSS_SANDBOX_LO_REPLY || return 1
   ip6tables -A OUTPUT -m owner --uid-owner "$UID_RANGE" -j BOSS_SANDBOX || return 1
   # Do not issue the fenced marker unless the required rules can also be read back.
-  ip6tables -C BOSS_SANDBOX -o lo -d ::1/128 -j ACCEPT || return 1
+  ip6tables -C BOSS_SANDBOX -o lo -d ::1/128 -j BOSS_SANDBOX_LO || return 1
   ip6tables -C BOSS_SANDBOX -j REJECT || return 1
+  ip6tables -C OUTPUT -o lo -j BOSS_SANDBOX_LO_REPLY || return 1
   ip6tables -C OUTPUT -m owner --uid-owner "$UID_RANGE" -j BOSS_SANDBOX || return 1
 }
 
 fence_network() {
   command -v iptables >/dev/null 2>&1 || return 1
   iptables -N BOSS_SANDBOX 2>/dev/null || iptables -F BOSS_SANDBOX || return 1
+  iptables -D OUTPUT -o lo -j BOSS_SANDBOX_LO_REPLY 2>/dev/null || true
   iptables -D OUTPUT -m owner --uid-owner "$UID_RANGE" -j BOSS_SANDBOX 2>/dev/null || true
-  # Loopback ADDRESSES only (127/8: the API on this container, Docker's DNS, the build's own dev
-  # servers). Traffic to this container's own network address also rides `lo`, and is held to the
-  # same port rules as any other address below.
-  # Previews first: no build or preview reaches an app's preview directly, on any address
-  # (F5 §5.4), except a preview its own port on loopback (BOSS_PREVIEW_SELF, one rule per uid).
+  lo_proxy_ports="${MODEL_PROXY_PORTS:-${BOSS_MODEL_PROXY_PORTS:-18300-18331}}"
+  case "$lo_proxy_ports" in *-*) lo_proxy_ports="${lo_proxy_ports%%-*}:${lo_proxy_ports#*-}" ;; esac
+  lo_ports="${LOOPBACK_PORTS:-${BOSS_SANDBOX_LOOPBACK_PORTS:-21000-30999}}"
+  case "$lo_ports" in *-*) lo_ports="${lo_ports%%-*}:${lo_ports#*-}" ;; esac
+  lo_stride="${LOOPBACK_PORT_STRIDE:-${BOSS_SANDBOX_LOOPBACK_PORT_STRIDE:-10}}"
+  lo_extra_ports="${LOOPBACK_ALLOWED_PORTS:-${BOSS_SANDBOX_LOOPBACK_ALLOWED_PORTS:-}}"
+  # Loopback isolation (BOSSAPP-1537): concurrent builds share the api/worker container, so a
+  # blanket `-o lo -d 127.0.0.0/8 -j ACCEPT` would expose other runs' loopback listeners and
+  # control-plane loopback services (DB, Redis, API, admin ports). Previews first: no build or
+  # preview reaches an app's preview directly, on any address (F5 §5.4), except a preview its own
+  # port on loopback (BOSS_PREVIEW_SELF, one rule per uid). Then loopback traffic is routed
+  # through BOSS_SANDBOX_LO, which permits only explicitly allowed loopback services (Docker DNS
+  # 127.0.0.11:53, the model proxy ports, and any explicit operator allowlist) plus each uid's
+  # own disjoint loopback port slice with CONNMARK owner-match reply enforcement.
   preview_self_rules() {
     uid_low=${UID_RANGE%%-*}; uid_high=${UID_RANGE##*-}
     port_low=${PREVIEW_PORTS%%:*}; port_high=${PREVIEW_PORTS##*:}
@@ -116,11 +141,51 @@ fence_network() {
     done
     echo "COMMIT"
   }
+  sandbox_loopback_rules() {
+    family="${1:-ipv4}"
+    uid_low=${UID_RANGE%%-*}; uid_high=${UID_RANGE##*-}
+    port_low=${lo_ports%%:*}; port_high=${lo_ports##*:}
+    stride="${lo_stride:-10}"
+    if [ "$family" = "ipv6" ]; then
+      lo_dst="::1/128"
+    else
+      lo_dst="127.0.0.1/32"
+    fi
+    echo "*filter"
+    echo ":BOSS_SANDBOX_LO - [0:0]"
+    echo ":BOSS_SANDBOX_LO_REPLY - [0:0]"
+    if [ "$family" = "ipv4" ]; then
+      echo "-A BOSS_SANDBOX_LO -o lo -d 127.0.0.11/32 -p udp --dport 53 -j ACCEPT"
+      echo "-A BOSS_SANDBOX_LO -o lo -d 127.0.0.11/32 -p tcp --dport 53 -j ACCEPT"
+    fi
+    if [ -n "$lo_proxy_ports" ]; then
+      echo "-A BOSS_SANDBOX_LO -o lo -d $lo_dst -p tcp --dport $lo_proxy_ports -j ACCEPT"
+    fi
+    if [ -n "$lo_extra_ports" ]; then
+      echo "-A BOSS_SANDBOX_LO -o lo -d $lo_dst -p tcp -m multiport --dports $lo_extra_ports -j ACCEPT"
+    fi
+    i=0
+    while [ $((uid_low + i)) -le "$uid_high" ]; do
+      u=$((uid_low + i))
+      p_start=$((port_low + i * stride))
+      p_end=$((p_start + stride - 1))
+      [ "$p_start" -gt "$port_high" ] && break
+      [ "$p_end" -gt "$port_high" ] && p_end="$port_high"
+      mark=$((0x5B000000 + i))
+      echo "-A BOSS_SANDBOX_LO -o lo -d $lo_dst -p tcp -m owner --uid-owner $u --dport $p_start:$p_end -m conntrack --ctstate NEW -j CONNMARK --set-xmark $mark/0xffffffff"
+      echo "-A BOSS_SANDBOX_LO -o lo -d $lo_dst -p tcp -m owner --uid-owner $u --dport $p_start:$p_end -j ACCEPT"
+      echo "-A BOSS_SANDBOX_LO_REPLY -m connmark --mark $mark/0xffffffff -m owner ! --uid-owner $u -j REJECT"
+      i=$((i + 1))
+    done
+    echo "-A BOSS_SANDBOX_LO -j REJECT"
+    echo "COMMIT"
+  }
   preview_self_rules | iptables-restore --noflush || return 1
+  sandbox_loopback_rules ipv4 | iptables-restore --noflush || return 1
   iptables -A BOSS_SANDBOX -p tcp --dport "$PREVIEW_PORTS" -j BOSS_PREVIEW_SELF || return 1
   iptables -A BOSS_SANDBOX -p tcp --dport "$PREVIEW_PORTS" -j REJECT || return 1
-  iptables -A BOSS_SANDBOX -o lo -d 127.0.0.0/8 -j ACCEPT || return 1
   iptables -A BOSS_SANDBOX -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
+  iptables -A BOSS_SANDBOX -o lo -d 127.0.0.0/8 -j BOSS_SANDBOX_LO || return 1
   # The container's own (non-default-route) networks: the compose network, by subnet.
   for net in $(python3 - <<'PY'
 import socket, struct
@@ -137,7 +202,10 @@ PY
     iptables -A BOSS_SANDBOX -d "$net" -p tcp -m multiport --dports "$PORTS,$LINK_PORTS" -j ACCEPT || return 1
   done
   iptables -A BOSS_SANDBOX -j REJECT || return 1
+  iptables -A OUTPUT -o lo -j BOSS_SANDBOX_LO_REPLY || return 1
   iptables -A OUTPUT -m owner --uid-owner "$UID_RANGE" -j BOSS_SANDBOX || return 1
+  iptables -C BOSS_SANDBOX -o lo -d 127.0.0.0/8 -j BOSS_SANDBOX_LO || return 1
+  iptables -C OUTPUT -o lo -j BOSS_SANDBOX_LO_REPLY || return 1
   fence_ipv6 || return 1
 }
 
