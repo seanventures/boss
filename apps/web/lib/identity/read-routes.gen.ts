@@ -909,6 +909,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["workflow-runs/{}/chain", "workflow_run:read"],
   ["workflow-runs/{}/context-trace", "workflow_run:read"],
   ["workflow-runs/{}/report", "workflow_run:read"],
+  ["workflow-runs/{}/steps/{}/output", "workflow_run:read"],
   ["workflows", "workflow:read"],
   ["workflows/{}", "workflow:read"],
   ["workspaces/{}/design-system", "org:read"],
