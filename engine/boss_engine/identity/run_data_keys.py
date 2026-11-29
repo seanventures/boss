@@ -69,6 +69,31 @@ INSTALL_PROJECT = "_install"
 _BIND_LABEL = b"BOSS-RUNDATA-BIND-v1"
 _SEALED_VERSION = b"\x01"
 
+#: Seal the columns that are wired (services/build_files.py, trace_payloads.py) and run the
+#: background migration. Off: nothing is sealed; a row sealed earlier stays readable.
+ENCRYPTION_ENV = "BOSS_RUN_DATA_ENCRYPTION"
+#: The recovery flag (design §14 Q5): start without the run data key — every content read and
+#: every sealed write is refused, never answered from plaintext — so an operator can see the runs
+#: while restoring the key. Set it only for that.
+METADATA_ONLY_ENV = "BOSS_RUN_DATA_METADATA_ONLY"
+
+
+def _truthy(value: Optional[str]) -> bool:
+    return (value or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def encryption_on(environ: Optional[Mapping[str, str]] = None) -> bool:
+    import os
+
+    return _truthy((os.environ if environ is None else environ).get(ENCRYPTION_ENV))
+
+
+def metadata_only(environ: Optional[Mapping[str, str]] = None) -> bool:
+    import os
+
+    return _truthy((os.environ if environ is None else environ).get(METADATA_ONLY_ENV))
+
+
 CACHE_MAX = 512          # 512 × ~200 bytes: a bounded few hundred KB at most
 CACHE_TTL_S = 300.0
 REWRAP_BATCH = 200
@@ -352,6 +377,37 @@ def _unwrap(provider: kp.MasterKeyProvider, wrapped: kp.WrappedKey, aad: bytes) 
     return provider.unwrap(wrapped, aad)
 
 
+class BootRefused(RunDataKeyError):
+    """The API must not start: run data is sealed under a key this install cannot use."""
+
+
+def boot(db: Any, keyring: Optional[Keyring] = None) -> str:
+    """The API's boot step for run data. Returns what it found: "off" (encryption off and nothing
+    ever sealed), "metadata_only" (the recovery flag: no key check, every content read refused), or
+    the active master key id. REFUSES (BootRefused) — the caller stops the process, never serves
+    on — when sealed data exists and its key is gone or unusable for good: a key file missing, a
+    keyring with loose permissions, data keys with no master key, a provider BOSS is not
+    configured for. A provider that is only unreachable is NOT a refusal: runs wait on it
+    (design §12)."""
+    from sqlalchemy import text
+
+    if metadata_only():
+        log.warning("[run-data] METADATA-ONLY RECOVERY MODE (%s): run content cannot be opened or "
+                    "written until the key is restored and this is unset", METADATA_ONLY_ENV)
+        return "metadata_only"
+    registered = db.execute(text("SELECT count(*) FROM run_data_master_keys")).scalar_one()
+    if not encryption_on() and not registered:
+        return "off"
+    try:
+        return ensure_active_master_key(db, keyring)
+    except RunDataKeyError as exc:
+        if exc.transient:
+            log.warning("[run-data] the key provider did not answer at boot (%s); runs that need "
+                        "their content wait until it does", exc.code)
+            return "unreachable"
+        raise BootRefused(exc.code) from None
+
+
 def keyring_warnings(keyring: Keyring, provider_kind: str) -> list[str]:
     """R20: a file keyring on the volume backed up with the database means a stolen backup holds
     the key and the data together. Always said, at every boot and in every status."""
@@ -374,7 +430,12 @@ def ensure_active_master_key(db: Any, keyring: Optional[Keyring] = None) -> str:
         _lock_registry(db)
         active = _active(db, lock="update")
     if active is not None:
-        provider = keyring.provider(active["provider"], active["key_ref"])
+        try:
+            provider = keyring.provider(active["provider"], active["key_ref"])
+        except RunDataKeyError as exc:
+            if active["provider"] == "file" and "key_not_in_keyring" in exc.code:
+                raise RunDataKeyError("master_key_file_missing") from None
+            raise
         if active["provider"] == "file" and active["master_key_id"] not in provider.key_ids():  # type: ignore[attr-defined]
             raise RunDataKeyError("master_key_file_missing")
         for warning in keyring_warnings(keyring, active["provider"]):
@@ -471,6 +532,8 @@ def data_key(db: Any, *, scope_kind: str, scope_id: str, project_id: str, create
 
     keyring = keyring or default_keyring()
     aad = key_aad(scope_kind, scope_id, project_id)
+    if metadata_only():
+        raise RunDataKeyError("metadata_only")
     cached = _cache_get((scope_kind, scope_id))
     if cached is not None and cached.project_id == project_id:
         return cached
@@ -724,6 +787,7 @@ def status(db: Any, keyring: Optional[Keyring] = None) -> dict[str, Any]:
     active = next((k for k in keys if k["status"] == "active"), None)
     pending = sum(k["data_keys"] for k in keys if not active or k["master_key_id"] != active["master_key_id"])
     return {"active": active["master_key_id"] if active else None, "master_keys": keys, "to_rewrap": pending,
+            "encryption": encryption_on(), "metadata_only": metadata_only(),
             "rewrap_errors": sum(k["errors"] for k in keys),
             "rotation_in_progress": any(k["status"] in ("retiring", "pending") for k in keys),
             "warnings": keyring_warnings(keyring, active["provider"]) if active else []}

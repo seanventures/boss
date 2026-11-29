@@ -30,7 +30,6 @@ meta says it is sealed); only new writes stay plaintext.
 from __future__ import annotations
 
 import json
-import os
 import zlib
 from typing import Any, Mapping, Optional
 
@@ -51,8 +50,10 @@ _CODEC_ZLIB = b"z"
 
 
 def encryption_on(environ: Optional[Mapping[str, str]] = None) -> bool:
-    env = os.environ if environ is None else environ
-    return (env.get(ENCRYPTION_ENV) or "").strip().lower() in ("1", "on", "true", "yes")
+    """The one switch (identity/run_data_keys.ENCRYPTION_ENV)."""
+    from ..identity.run_data_keys import encryption_on as _on
+
+    return _on(environ)
 
 
 def _j(value: Any) -> Any:
