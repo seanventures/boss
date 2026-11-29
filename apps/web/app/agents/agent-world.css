@@ -852,7 +852,7 @@
 .ag-talk > *, .ag-talk .ag-text { min-width: 0; max-width: 100%; box-sizing: border-box; }
 .ag-talk .ag-text pre, .ag-talk .ag-text table { max-width: 100%; overflow-x: auto; }
 .ag-talk .ag-text a { overflow-wrap: anywhere; }
-.ag-talk-tools-note { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 0.73684rem; color: var(--muted); }
+.ag-talk-tools-note { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; font-size: var(--fs-body); color: var(--muted); }
 .ag-talk-tools-note .ag-btn { align-self: flex-start; white-space: normal; }
 
 /* Start card */

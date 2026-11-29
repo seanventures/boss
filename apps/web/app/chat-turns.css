@@ -21,7 +21,7 @@
   border: 1px solid color-mix(in srgb, var(--chat-tone) 24%, var(--chat-paper));
   background: color-mix(in srgb, var(--chat-tone) var(--chat-tint), var(--chat-paper));
   color: var(--chat-ink);
-  font-size: max(.75rem, 14px);
+  font-size: var(--fs-body);
   line-height: 1.55;
   text-align: start;
   overflow-wrap: anywhere;

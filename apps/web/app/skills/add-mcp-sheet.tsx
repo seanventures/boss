@@ -83,6 +83,8 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
   // Giving a server to agents is agent_ability:assign: a viewer who may add servers but not
   // grant sees the chips greyed with the reason, and nothing is granted.
   const assignGate = useGate("agent_ability:assign");
+  // "Each person signs in" opens the adder's own sign-in, which is theirs to have.
+  const ownGate = useGate("connection:use_own", projectId);
   const [everyone, setEveryone] = useState(false);
 
   useEffect(() => {
@@ -156,7 +158,8 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
     if (form.auth === "oauth") {
       // OAUTH (BOSSAPP-846): nothing to test before someone signs in. Store, then open the
       // provider's sign-in in a new tab; the server's row says when it is connected.
-      const consent = window.open("about:blank", "_blank");
+      const signsInNow = !personal || ownGate.allowed;
+      const consent = signsInNow ? window.open("about:blank", "_blank") : null;
       if (consent) consent.opener = null;
       const oauth: McpAuthInput = { type: "oauth", ...(form.clientId.trim() ? { oauth: { client_id: form.clientId.trim() } } : {}),
                                     ...(form.clientSecret ? { secret: form.clientSecret } : {}) };
@@ -168,6 +171,12 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
                                                           provenance: connector ? connector.prefill.provenance : { source: "custom" } });
       if (!r.ok) { consent?.close(); setBusy(false); setError({ field: r.field ?? "name", message: r.error }); showToast("error", shortError(r.error)); return; }
       await grantAll(r.data.id, name);
+      if (!signsInNow) {
+        setBusy(false);
+        showToast("success", `Added ${name}; ${ownGate.reason || "you cannot connect your own account here"}`);
+        onAdded(r.data.id, name);
+        return;
+      }
       const s = personal ? await mcpApi.signInMine(projectId, actor, r.data.id) : await mcpApi.signIn(projectId, actor, r.data.id, "org");
       setBusy(false);
       if (s.ok && consent && !consent.closed) {

@@ -8,8 +8,8 @@
 .mcp-heading { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
 .mcp-heading > svg { flex: 0 0 auto; color: var(--accent); margin-top: 4px; }
 .mcp-heading > div { min-width: 0; }
-.mcp-eyebrow { display: block; color: var(--muted); font-size: 0.75rem; margin-bottom: 6px; }
-[data-testid="kit-mcp-drawer"] .kit-drawer-title { font-size: 1.25rem; line-height: 1.4; }
+.mcp-eyebrow { display: block; color: var(--muted); font-size: var(--fs-meta); margin-bottom: 6px; }
+[data-testid="kit-mcp-drawer"] .kit-drawer-title { font-size: var(--fs-page); line-height: 1.4; }
 .mcp-close { grid-column: 3; }
 .mcp-source-properties { margin-top: 16px; }
 .mcp-heading-status { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -28,7 +28,7 @@
 .mcp-description { margin: 0; line-height: 1.5; }
 .mcp-server-actions { justify-content: flex-end; }
 .mcp-advanced { border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
-.mcp-advanced > summary { cursor: pointer; font-size: 0.875rem; color: var(--muted); }
+.mcp-advanced > summary { cursor: pointer; font-size: var(--fs-title); color: var(--muted); }
 .mcp-advanced > summary svg { vertical-align: middle; margin-right: 8px; }
 .mcp-advanced[open] > summary { margin-bottom: 12px; }
 [data-testid="kit-mcp-drawer"] .kit-tool { flex-wrap: wrap; gap: 10px; }
@@ -50,14 +50,14 @@
 .mcp-setting-group > summary svg:last-child { margin-inline-start:auto; color:var(--muted); }
 .mcp-setting-group[open] > summary svg:last-child { transform:rotate(90deg); }
 .mcp-setting-content { display:grid; gap:12px; padding:14px; border-top:1px solid var(--border); min-width:0; }
-.mcp-account-policy > summary { color:var(--muted); cursor:pointer; font-size:.88rem; }
+.mcp-account-policy > summary { color:var(--muted); cursor:pointer; font-size:var(--fs-title); }
 .mcp-account-policy[open] > summary { margin-bottom:10px; }
 .mcp-setting-group > summary:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
 
 .mcp-connect-accounts { margin:8px 0 14px; padding:12px 16px; border:1px solid var(--border); border-radius:10px; background:var(--surface); }
 .mcp-connect-accounts summary { cursor:pointer; color:var(--accent); font-weight:600; }
 .mcp-connect-accounts summary svg { vertical-align:middle; margin-inline:4px 8px; }
-.mcp-connect-accounts p,.mcp-connect-accounts legend { color:var(--muted); font-size:.88rem; }
+.mcp-connect-accounts p,.mcp-connect-accounts legend { color:var(--muted); font-size:var(--fs-body); }
 .mcp-connect-accounts fieldset { display:flex; flex-wrap:wrap; gap:8px; padding:0; border:0; }
 .mcp-connect-accounts legend { padding:0 0 6px; }
 .mcp-connect-accounts label { display:flex; align-items:center; gap:6px; padding:6px 10px; border:1px solid var(--border); border-radius:6px; }
