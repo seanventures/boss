@@ -19,17 +19,15 @@ of it is written to the connection.
 Overflow (a slow reader) and a listener gap send ``event: resync``: refetch what you show.
 ``event: ready`` says the stream is subscribed and caught up: read your snapshot now.
 
-GET/POST /v1/workflow-runs/{run_id}/steps/{step_id}/output — a step's own output stream
-(services/step_output.py): read it from a cursor, or append a chunk to it.
+A step's output chunks (routers/step_output.py, BOSSAPP-1541) arrive live here with
+`sources=output&run_id=<run>`; GET .../output reads them back.
 """
 from __future__ import annotations
 
-import json
-from typing import Any, Optional
+from typing import Optional
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import text
 
 from boss_engine.identity import P, Scope, permit
 from boss_engine.services import event_stream as es
@@ -79,32 +77,6 @@ async def stream_events(
                   max_seconds=float(max_seconds)),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
-
-
-def _workflow_run_project(connection, run_id: str) -> str:
-    from apps.api.app.main import require_project_reader
-
-    project = connection.execute(text("SELECT project_id FROM workflow_runs WHERE id = :r"),
-                                 {"r": run_id}).scalar()
-    if project is None:
-        raise HTTPException(status_code=404, detail="workflow run not found")
-    require_project_reader(connection, project)
-    return str(project)
-
-
-# Step output GET/POST /v1/workflow-runs/{run_id}/steps/{step_id}/output are served by
-# apps/api/app/routers/step_output.py (BOSSAPP-1541) with X-Step-Run-Token enforcement.
-
-def _principal_of(request: Request) -> str:
-    """Who is writing: the verified identity's principal, else the legacy key's principal."""
-    from boss_engine.identity import lineage
-
-    ctx = getattr(request.state, "identity", None) or lineage.current_context()
-    if ctx is not None:
-        return str(ctx.principal.id)
-    from apps.api.app.main import current_api_principal
-
-    return str(current_api_principal.get() or "local")
 
 
 __all__ = ["router", "viewer_for"]

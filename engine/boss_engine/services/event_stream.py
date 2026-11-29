@@ -38,14 +38,15 @@ LIVE SOURCES (BOSSAPP-1510). The same channel also announces rows that are not e
 a `source` the stream reads its row by: `turn` (an agent_turns row: the transcript and its tool
 calls), `step` (a workflow step's state changed: read from the workflow advancer's own
 `boss_workflow_wake` note, which this listener also hears, so a change is announced once),
-`meeting` (a panel's phase or state changed)
-and `output` (a step's own output stream, services/step_output.py). A connection gets them only
+`meeting` (a panel's phase or state changed) and `output` (a step's output chunk,
+workflow_step_output_chunks, BOSSAPP-1541). A connection gets them only
 when it asks (`?sources=`), so an events-only stream and every callback listener are untouched.
 They come WITH THEIR PAYLOAD, built by the same projection the polling read uses (the tool log's
 clipped, credential-redacted argument and output; a step's state; a meeting's phase), bounded in
 size, and authorized per row exactly as that read is: a transcript needs code_task:read (or
-workflow_run:read / meeting:read for a step's or a seat's agent), a step's state and output
-workflow_run:read, a meeting meeting:read, each at the row's own project. The high-volume ones
+workflow_run:read / meeting:read for a step's or a seat's agent), a step's state
+workflow_run:read, a step's output workflow:read (as GET .../output), a meeting meeting:read, each
+at the row's own project. The high-volume ones
 (`turn`, `output`) are only streamed for named runs (`?run_id=`), never project-wide; step and
 meeting state is small and comes for the whole project (or org) the stream is for.
 
@@ -632,26 +633,26 @@ def fetch_meeting(engine: Any, meeting_run_id: str) -> Optional[dict]:
                      "meeting_id": r["meeting_id"]}}
 
 
-_OUTPUT_COLUMNS = "seq, project_id, run_kind, run_id, step_id, stream, kind, chunk, created_at"
+_OUTPUT_COLUMNS = ("id, project_id, workflow_run_id, step_id, attempt, seq, stream, content, "
+                   "writer_provenance, created_at")
 
 
 def _output_out(r: Any) -> dict:
-    return {"source": "output", "id": str(r["seq"]), "project_id": r["project_id"],
-            "event_type": "workflow.step_output", "entity_type": r["run_kind"],
-            "entity_id": r["run_id"], "created_at": _iso(r["created_at"]),
-            "data": {"run_id": r["run_id"], "step_id": r["step_id"], "stream": r["stream"],
-                     "kind": r["kind"], "seq": int(r["seq"]),
-                     "chunk": _clip(r["chunk"], 8_000)}}
+    """One workflow_step_output_chunks row (BOSSAPP-1541) as GET .../output shows it, its text
+    redacted then clipped."""
+    return {"source": "output", "id": str(r["id"]), "project_id": r["project_id"],
+            "event_type": "workflow.step_output", "entity_type": "workflow_run",
+            "entity_id": r["workflow_run_id"], "created_at": _iso(r["created_at"]),
+            "_cursor_at": r["created_at"],
+            "data": {"run_id": r["workflow_run_id"], "step_id": r["step_id"],
+                     "attempt": int(r["attempt"]), "seq": int(r["seq"]), "stream": r["stream"],
+                     "chunk": _clip(r["content"], 8_000), "writer": r["writer_provenance"]}}
 
 
-def fetch_output(engine: Any, seq: str) -> Optional[dict]:
-    try:
-        n = int(seq)
-    except (TypeError, ValueError):
-        return None
+def fetch_output(engine: Any, chunk_id: str) -> Optional[dict]:
     with engine.connect() as conn:
-        r = conn.execute(sql(f"SELECT {_OUTPUT_COLUMNS} FROM step_output_chunks WHERE seq = :n"),
-                         {"n": n}).mappings().first()
+        r = conn.execute(sql(f"SELECT {_OUTPUT_COLUMNS} FROM workflow_step_output_chunks "
+                             "WHERE id = :i"), {"i": chunk_id}).mappings().first()
     return _output_out(r) if r else None
 
 
@@ -669,6 +670,8 @@ def permission_for_row(row: dict) -> str:
         return "meeting:read"
     if source == "step":
         return "workflow_run:read"
+    if source == "output":
+        return "workflow:read"          # GET .../output (routers/step_output.py, BOSSAPP-1541)
     kind = row.get("entity_type")
     if kind == "workflow_run":
         return "workflow_run:read"
@@ -725,11 +728,11 @@ def fetch_row(engine: Any, note: dict) -> Optional[dict]:
 
 @dataclass
 class Cursor:
-    """Where a live stream is in each replayable source: the last event id, the last turn's
-    (created_at, id), the last output seq. Sent as every live message's SSE id."""
+    """Where a live stream is in each replayable source: the last event id, the last turn's and
+    the last output chunk's (created_at, id). Sent as every live message's SSE id."""
     event: Optional[str] = None
     turn: Optional[tuple[str, str]] = None
-    output: Optional[int] = None
+    output: Optional[tuple[str, str]] = None
     #: The id the client sent could not be read (the stream answers `resync`).
     bad: bool = False
 
@@ -737,7 +740,8 @@ class Cursor:
 
     def encode(self) -> str:
         turn = f"{self.turn[0]}~{self.turn[1]}" if self.turn else ""
-        return f"{self.PREFIX}{self.event or ''}|{turn}|{'' if self.output is None else self.output}"
+        output = f"{self.output[0]}~{self.output[1]}" if self.output else ""
+        return f"{self.PREFIX}{self.event or ''}|{turn}|{output}"
 
     @classmethod
     def decode(cls, raw: Optional[str]) -> "Cursor":
@@ -747,13 +751,15 @@ class Cursor:
         if not raw.startswith(cls.PREFIX):
             return cls(event=raw)              # an events-only stream's id
         parts = (raw[len(cls.PREFIX):].split("|") + ["", "", ""])[:3]
+        def at_id(part: str) -> Optional[tuple[str, str]]:
+            if not part:
+                return None
+            at, row_id = part.split("~", 1)
+            datetime.fromisoformat(at)               # never reaches SQL unless it is a time
+            return (at, row_id)
+
         try:
-            turn = None
-            if parts[1]:
-                at, turn_id = parts[1].split("~", 1)
-                datetime.fromisoformat(at)           # never reaches SQL unless it is a time
-                turn = (at, turn_id)
-            output = int(parts[2]) if parts[2] else None
+            turn, output = at_id(parts[1]), at_id(parts[2])
         except ValueError:
             return cls(bad=True)
         return cls(event=parts[0] or None, turn=turn, output=output)
@@ -762,12 +768,14 @@ class Cursor:
         source = row.get("source") or "event"
         if source == "event":
             self.event = str(row["id"])
-        elif source == "turn":
+        elif source in ("turn", "output"):
             at = row.get("_cursor_at")
-            self.turn = (at.isoformat() if isinstance(at, datetime) else str(row.get("created_at")),
-                         str(row["id"]))
-        elif source == "output":
-            self.output = int(row["data"]["seq"])
+            mark = (at.isoformat() if isinstance(at, datetime) else str(row.get("created_at")),
+                    str(row["id"]))
+            if source == "turn":
+                self.turn = mark
+            else:
+                self.output = mark
 
 
 def replay_turns(engine: Any, after: tuple[str, str], interest: Interest,
@@ -797,17 +805,18 @@ def replay_turns(engine: Any, after: tuple[str, str], interest: Interest,
     return [_turn_out(r) for r in rows]
 
 
-def replay_output(engine: Any, after: int, interest: Interest,
+def replay_output(engine: Any, after: tuple[str, str], interest: Interest,
                   limit: int = REPLAY_MAX) -> list[dict]:
-    """The named runs' output chunks after seq `after`, oldest first, at most limit + 1."""
+    """The named runs' output chunks after (created_at, id), oldest first, at most limit + 1."""
     runs = sorted(interest.run_ids)
     if not runs:
         return []
     with engine.connect() as conn:
         rows = conn.execute(sql(
-            f"SELECT {_OUTPUT_COLUMNS} FROM step_output_chunks WHERE run_id = ANY(:runs) "
-            "AND seq > :s ORDER BY seq LIMIT :n"),
-            {"runs": runs, "s": int(after), "n": limit + 1}).mappings().all()
+            f"SELECT {_OUTPUT_COLUMNS} FROM workflow_step_output_chunks "
+            "WHERE workflow_run_id = ANY(:runs) "
+            "AND (created_at, id) > (CAST(:c AS timestamptz), :i) ORDER BY created_at, id LIMIT :n"),
+            {"runs": runs, "c": after[0], "i": after[1], "n": limit + 1}).mappings().all()
     return [_output_out(r) for r in rows]
 
 
@@ -885,9 +894,9 @@ async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
         if cursor.turn and "turn" in interest.sources:
             after = cursor.turn
             replays.append(("turn", lambda: replay_turns(engine, after, interest)))
-        if cursor.output is not None and "output" in interest.sources:
-            after_seq = cursor.output
-            replays.append(("output", lambda: replay_output(engine, after_seq, interest)))
+        if cursor.output and "output" in interest.sources:
+            after_out = cursor.output
+            replays.append(("output", lambda: replay_output(engine, after_out, interest)))
         for source, read in replays:
             try:
                 rows = await run(read)

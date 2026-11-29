@@ -231,10 +231,13 @@ POLICIES: tuple[Policy, ...] = (
     # that it proves nothing.
     Policy("identity_egress_credentials", "identity_egress_credentials", "expires_at", 7,
            DIAGNOSTIC_FLOOR_DAYS, False, "Expired egress credentials"),
-    # BOSSAPP-1510: a step's live output (services/step_output.py) is for watching it run; the
-    # step's own result is kept with the run.
-    Policy("step_output_chunks", "step_output_chunks", "created_at", 14, DIAGNOSTIC_FLOOR_DAYS,
-           False, "Step output"),
+    # BOSSAPP-1510: a step's output chunks (BOSSAPP-1541) are for watching it run and are streamed
+    # live; the step's own result is kept with the run.
+    Policy("workflow_step_output_chunks", "workflow_step_output_chunks", "created_at", 14,
+           DIAGNOSTIC_FLOOR_DAYS, False, "Step output"),
+    # 1.0.1's area agents beat every few minutes; a beat says the agent was alive, nothing more.
+    Policy("area_agent_heartbeats", "area_agent_heartbeats", "created_at", 14,
+           DIAGNOSTIC_FLOOR_DAYS, False, "Area agent heartbeats"),
 )
 POLICY_BY_KEY = {p.key: p for p in POLICIES}
 
@@ -251,7 +254,8 @@ TS_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("idx_a2a_transport_attempts_created", "a2a_transport_attempts", "created_at"),
     ("idx_policy_eval_log_created", "policy_eval_log", "created_at"),
     ("idx_identity_egress_credentials_expires", "identity_egress_credentials", "expires_at"),
-    ("idx_step_output_chunks_created", "step_output_chunks", "created_at"),
+    ("idx_workflow_step_output_chunks_created", "workflow_step_output_chunks", "created_at"),
+    ("idx_area_agent_heartbeats_created", "area_agent_heartbeats", "created_at"),
 )
 
 #: EVERY APPEND-ONLY TABLE HAS AN OWNER (BOSSAPP-1459). A table that only grows — an event log, a
@@ -286,6 +290,9 @@ RETENTION_OWNERS: dict[str, str] = {
     "github_reconciliation_signals": "kept: the reconciliation ledger of provider events",
     "regression_signals": "kept: incident evidence",
     "agent_chat_turns": "kept: people's conversations",
+    "metatron_turns": "kept: people's conversations (Metatron, like agent_chat_turns)",
+    "metatron_turn_events": "kept: with its turn (metatron_turns ON DELETE CASCADE)",
+    "metatron_audit_events": "kept: who did what in Metatron (audit)",
     "agent_conversation_turns": "kept: people's conversations",
     "builder_turns": "kept: people's conversations",
     "agent_deployment_history": "kept: which agent version ran when (records)",
