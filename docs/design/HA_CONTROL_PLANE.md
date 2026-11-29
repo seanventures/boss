@@ -16,8 +16,9 @@
 3. **One scheduler at a time.** The periodic ticks (today every worker runs every tick, W/main.py:684) run under a database lease per tick family, so two replicas never double-run a sweep.
 4. **A node registry.** Every process registers a node row with a heartbeat. Anything that owns a local process, port, container or directory records its node, and reapers act only on rows of nodes that are dead.
 5. **Shared state goes through Postgres** (limits, caches, capacity), with Redis optional, never required.
-6. **A Helm chart** with external Postgres (and optional Redis), API autoscaling on CPU, executor autoscaling on queue depth, and **one executor pool per BOSS version** so in-flight runs finish on the code they started on.
-7. **A failover test in the release gate** for the HA profile: kill an API replica, an executor and the scheduler mid-build; the work finishes with no lost or repeated step and no doubled spend.
+6. **Work survives the node and a lost node stops itself.** Completed build stages are checkpointed off the node (a BOSS git ref or the object store), so a reclaimed build redoes only the stage that was in flight. An executor that cannot renew its leases for 30 s stops all its work, because database fencing alone does not stop a `git push` (§3.10, §3.11).
+7. **A Helm chart** with external Postgres (and optional Redis), API autoscaling on CPU, executor autoscaling on queue depth, and **one executor pool per BOSS version** so in-flight runs finish on the code they started on.
+8. **A failover test in the release gate** for the HA profile: kill an API replica, an executor and the scheduler mid-build; the work finishes with no lost or repeated step and no doubled spend.
 
 The core is already multi-instance safe: job claim uses `FOR UPDATE SKIP LOCKED` with reclaim in the same query, heartbeats and completion are token-fenced (S/jobs.py:1170-1247), runs carry `fence_epoch` with owner-token writes (S/run_fencing.py:80-160), sessions and auth challenges are in Postgres (`identity_sessions`, schema :8309; ID/authn_support.py:385), NOTIFY is cluster-wide, and SSE replay reads the database (S/event_stream.py:418-467). The work is the long list of single-instance assumptions around that core (section 2).
 
@@ -126,7 +127,11 @@ Each executor samples its own host (the code in S/admission.py:99-130 moves into
 ### 3.7 Postgres and Redis
 
 - **External Postgres** (managed, or Patroni / CloudNativePG) with synchronous replication for the HA profile. The app reconnects with `pool_pre_ping`; listeners reconnect and the 5 s sweep backstops (S/worker_longpoll.py) cover NOTIFYs lost during a failover.
-- **Connection pooling:** LISTEN needs session connections. Listeners connect directly; ordinary traffic may go through PgBouncer in transaction mode because the code uses `SET LOCAL` only (the multi-org design relies on this too).
+- **Connection pooling.** LISTEN needs session connections, so listeners always connect directly. **PgBouncer in transaction mode is not supported today**, because the code relies on session state in two places:
+  - **session advisory locks** (`pg_advisory_lock`, held across transactions) in six files: S/governed_code_task_service.py:2033 (the auto-retry cap), S/stack_deploy.py, S/telemetry_retention.py, S/ambient/owners.py, S/knowledge/repo_index.py and S/golden_journeys/service.py;
+  - **connect-time `SET statement_timeout` and `idle_in_transaction_session_timeout`** (engine/boss_engine/db.py:350-354), which transaction pooling would apply to whichever client next gets that server connection.
+
+  PgBouncer in **session** mode works. Transaction mode becomes possible only after the session locks become transaction-scoped locks or lease rows, and the connect-time settings become `SET LOCAL` per transaction. That is listed as an optional step (§6), not assumed.
 - **Redis: optional.** Used for the agent bus and, when present, the model-limiter semaphore. BOSS stays Postgres-only by default.
 - Connection budget: per replica `pool_size` (engine/boss_engine/db.py:323) plus listeners; the chart computes `max_connections` needs from replica counts.
 
@@ -135,7 +140,7 @@ Each executor samples its own host (the code in S/admission.py:99-130 moves into
 | Failure | What happens | Time to recover (HA profile) |
 |---|---|---|
 | API replica dies | LB health check removes it; SSE clients reconnect with Last-Event-ID to another replica (replay from DB) | under 10 s |
-| Executor dies mid-build | Job lease expires (HA profile: TTL 60 s, heartbeat 15 s, from today's 300/60, W/config.py:33); another executor reclaims with a new `fence_epoch`; the build resumes at its last completed stage (at its last step after BOSSAPP-1515); the dead node's processes are gone with it, and its rows are released by the dead-node rule | about 75 s |
+| Executor dies mid-build | Job lease expires (HA profile: TTL 60 s, heartbeat 15 s, from today's 300/60, W/config.py:33). Another executor reclaims it with a new `fence_epoch`. It restores the workspace from the last stage checkpoint (§3.10) and **redoes the stage that was in flight**. The dead node's processes are gone with it, and its rows are released by the dead-node rule. | detection about 75 s, **plus** workspace restore (seconds to a minute), **plus** redoing the in-flight stage (minutes; up to the stage's budget, for example 25 min for implement). After BOSSAPP-1515 the redo shrinks to the in-flight step. |
 | Scheduler holder dies | Lease expires; another node takes the family | under 30 s |
 | Postgres primary fails over | Connections drop and reconnect; in-flight transactions retry where they are idempotent; listeners resubscribe | per Postgres (typically under 30 s) |
 | Rolling upgrade | Old executors drain (S/drain.py) and hand back jobs; new-version executors claim only runs pinned to their version (§4.2) | no loss |
@@ -152,6 +157,25 @@ Each executor samples its own host (the code in S/admission.py:99-130 moves into
 | Review gates | Unchanged; gate steps are database state |
 | Audit | Hash chain writes take an advisory lock per org (ID/audit.py:476), which is cross-process; every node writes into the same chain |
 | Memory admission | Per node, from that node's own capacity |
+
+
+### 3.10 Work in progress lives on the node that dies
+
+A build's workspace (checkout, edits, test caches) is node-local (§2.3), so a reclaimed build on another executor starts with nothing. **Completed stages must therefore be checkpointed off the node:**
+
+- At the end of every stage that changed files, the executor commits the workspace to a BOSS-owned ref, `refs/boss/checkpoints/<run_id>/<stage>`, and pushes it through the egress fence to the run's repo. That uses the same fenced GitHub access the build already has. Where pushing is not allowed, it uploads a `git bundle` to the object store instead. The checkpoint's sha is recorded on the stage's result.
+- On reclaim, the new executor fetches the last checkpoint, re-creates the sandbox and continues from the next stage. Untracked caches (dependencies, toolchains) are rebuilt or come from the shared toolchain cache.
+- Checkpoint refs are deleted when the run ends. A reaper removes refs of runs that ended without cleanup.
+- Recovery time is honest: detection, plus restore, plus **redoing the in-flight stage**. The release notes report all three, measured by the failover gate.
+
+### 3.11 Split brain: a node that thinks it is alive but is not
+
+Database fencing (`fence_epoch`, owner-token writes) stops a stale owner's **database** writes. It does not stop a `git push`, a PR comment, a preview start or a deploy apply from a node that lost its lease but is still running, for example after a network partition from Postgres. So:
+
+- **Self-fencing.** An executor that has failed to renew its leases for 30 s stops all its work: it SIGTERMs its process trees, refuses new side effects and exits. 30 s is below both the 45 s dead-node threshold and the 60 s job TTL. Other nodes therefore never act on its work while it might still be acting, because it stops first.
+- **Fence check before every external side effect.** The narrow set of irreversible actions (push, PR open or merge, deploy apply, preview start, a provider-billed model call) re-reads the job's `fence_epoch` right before acting and aborts if it has moved. Pushes to branches use `--force-with-lease` against the sha the step expects.
+- **Scheduler tick writes carry the lease fence** in their `WHERE` clause (`... AND (SELECT fence FROM scheduler_leases WHERE family = :f) = :my_fence`), so a tick from a holder that lost its lease commits nothing.
+- The failover gate includes a partition case: Postgres is blocked for one executor while the executor keeps running. It must stop within 30 s, and no push or PR from it may land after the reclaim.
 
 ---
 
@@ -179,13 +203,33 @@ SELECT count(*) FROM jobs j JOIN workflow_runs r ON r.id = j.payload->>'run_id'
    AND j.workload_class = 'heavy' AND r.code_version = :version
 ```
 
-(the join shape is final once the run engine stamps `code_version`, ONE_RUN_ENGINE.md §3.10; until then the pool for the current version takes all jobs). On upgrade the chart adds `executor-<new>` and keeps `executor-<old>` running until no unfinished run is pinned to `<old>`, then scales it to zero and a cleanup Job removes it. This is the same shape as Vercel's Postgres World chart (a worker Deployment per version, scaled to zero by KEDA).
+This query is a sketch. The real one counts two things for the version:
+- **heavy jobs whose code task or run is pinned to the version**: `code_task_runs` queued or running joined through the job's `code_task_run_id`, plus `workflow_runs.code_version`;
+- **heavy jobs that have no run at all** (for example KG index or docs jobs). `jobs` gains `code_version`, stamped at enqueue, so these can be counted too.
+
+The join shape becomes final once the run engine stamps `code_version` (ONE_RUN_ENGINE.md §3.10). Until then the pool for the current version takes all jobs.
+
+**Schema rules for two versions on one database (expand, then contract).** Two executor pools of different versions share one schema. So:
+- release N's migrations only **expand**: add tables, nullable columns, indexes and new enum words. Old code keeps working against them;
+- readers tolerate columns and statuses they do not know;
+- **contracting** (drop, rename, `NOT NULL` on an existing column, removing a status word) waits until no pool older than N is running.
+
+The house style is already additive (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`). A test diffs the schema between releases and fails on a contraction that is not marked for a release at least two versions later. On upgrade the chart adds `executor-<new>` and keeps `executor-<old>` running until no unfinished run is pinned to `<old>`, then scales it to zero and a cleanup Job removes it. This is the same shape as Vercel's Postgres World chart (a worker Deployment per version, scaled to zero by KEDA).
 
 Executors scale down only through drain: KEDA's cooldown triggers SIGTERM, drain hands back jobs, the pod exits.
 
 ### 4.3 What the chart does not support at first
 
 Docker-mode previews (no Docker socket in Kubernetes; process and microVM previews only), the laptop's local supervisor, and multi-region.
+
+### 4.4 Builds that need Docker on Kubernetes
+
+Some builds need a Docker daemon: compose-based tests, image builds, deploy rehearsals. On the single host they get it through the host helper (S/host_jobs.py), never through a mounted socket. On Kubernetes there are three options. **We recommend the first, with the second as the fallback:**
+1. **MicroVM sandboxes** (sandbox-service) on nodes with KVM: each build gets its own VM with its own Docker. Strong isolation and no privileged pods. It needs KVM-capable node pools.
+2. **An enrolled build host**: a VM outside the cluster, enrolled as an agent host. Docker-needing stages are routed there by the run plane (S/run_plane.py).
+3. **Privileged Docker-in-Docker or a rootless BuildKit sidecar** per executor: easiest, but a privileged pod weakens the sandbox. It is off by default and allowed only with an explicit chart value and a warning in Govern.
+
+The executor advertises whether it can run Docker. Stages that need it are admitted only on a node that can, and are otherwise held with a reason.
 
 ---
 
@@ -215,7 +259,9 @@ Each step is useful on a single host too and changes nothing for laptops.
 8. **Preview origin routes by node**; transcripts as run streams (BOSSAPP-1510).
 9. **Compose HA profile** for two hosts (two API, two executors, external Postgres), used by the failover test.
 10. **Helm chart** with KEDA, per-version pools (after BOSSAPP-1518 stamps `code_version`), sizing docs.
-11. **Failover test in the release gate** for the HA profile.
+11. **Stage checkpoints and self-fencing** (§3.10, §3.11): checkpoint refs per stage, the lease-loss stop, and fence checks before external effects.
+12. **Failover test in the release gate** for the HA profile.
+13. *(Optional)* **Transaction-pooling readiness**: session advisory locks become transaction locks or lease rows, and connect-time settings become `SET LOCAL`. Then PgBouncer transaction mode is supported.
 
 ---
 
@@ -229,7 +275,8 @@ Each step is useful on a single host too and changes nothing for laptops.
 - **Two-process tests on one machine** (cheap, in the normal suites): two API processes and two worker processes on the test database; assert one wakeup turn per wakeup, one run of each singleton tick per interval, no double model slot, a cache change visible on the other process within 1 s, a second delivery of a build exits without starting a pipeline.
 - **The HA failover gate** (`scripts/ha-failover-gate.sh`, a new tier in scripts/e2e-gate.sh, built on scripts/soak_concurrent_builds.sh): on the compose HA profile with the scripted engine (no model spend), start six builds and a workflow with a waiting hook, then in turn:
   1. kill one API replica mid-build: the console stream reconnects with no lost event; all builds finish;
-  2. kill one executor mid-build: its builds resume on the other executor within 90 s, with no completed stage (step) repeated;
+  2. kill one executor mid-build: its builds are reclaimed by the other executor within 90 s and restored from their last stage checkpoint. Only the in-flight stage is redone, and no completed stage (step) is repeated. The gate reports detection, restore and redo time separately;
+  2b. partition one executor from Postgres while it keeps running: it self-fences within 30 s, and none of its pushes or PRs land after the reclaim;
   3. kill the scheduler holder: a singleton tick resumes within 30 s, with no tick run twice;
   4. restart Postgres (primary failover where the profile has a replica): everything reconnects and finishes.
 
@@ -245,6 +292,8 @@ Each step is useful on a single host too and changes nothing for laptops.
 |---|---|
 | The executor split moves the heaviest code path (builds) | It is the same move as BOSSAPP-1515; interim routing to the executor's local API keeps the code unchanged at first. |
 | Shorter lease TTLs reclaim a slow but healthy build | Heartbeat every 15 s, TTL 60 s only in the HA profile; reclaim is fenced, so a late heartbeat from the old owner cannot write. |
+| Split brain: a partitioned node keeps pushing | Self-fencing at 30 s without renewal, fence re-check before every external effect, `--force-with-lease` (§3.11). |
+| A reclaimed build has lost its workspace | Stage checkpoints to a BOSS ref or object store (§3.10). |
 | Postgres becomes the single point of failure | That is the explicit trade: external HA Postgres is required for the HA profile and documented. |
 | More connections (listeners per replica) | Connection budget in the chart; listeners share one connection per process per channel group. |
 | Two-host compose profile drifts from the chart | The failover gate runs on the compose profile; the chart runs the plumbing tier; both use the same images and env. |
@@ -256,7 +305,10 @@ Each step is useful on a single host too and changes nothing for laptops.
 
 1. **Edition:** is the HA profile and Helm chart Community or Enterprise? (FEATURES.md:187 lists HA as "planned Enterprise"; the standing rule is no Community gating.)
 2. **Minimum supported topology:** two API + two executors on external Postgres, or also an active-passive option for small customers?
-3. **Recovery target:** is about 75 s to resume a build after an executor dies acceptable, or should we aim lower (shorter TTLs cost more heartbeats)?
+3. **Recovery target:** what total recovery time is acceptable after an executor dies, **including redoing the in-flight stage**? The proposal is about 75 s to detect, under 1 min to restore, then the stage redo. Builds as recorded steps (BOSSAPP-1515) shrink the redo.
+8. **PgBouncer:** should transaction-mode pooling be supported (that needs the optional step 13), or is session mode or direct connections enough?
+9. **Docker-needing builds on Kubernetes:** microVM node pools (recommended), an enrolled build host, or allow privileged Docker-in-Docker behind a flag?
+10. **Sweep floor:** agree the workflow tick stays at 20 s, not 60 s, until every wait is a hook (ONE_RUN_ENGINE.md §4)?
 4. **Redis:** stay optional (recommended), or allow a customer to make it required for faster limits?
 5. **Previews in Kubernetes:** is process/microVM-only acceptable, with Docker-mode previews unsupported on the chart?
 6. **Multi-region:** out of scope for this ticket (recommended), or should the design leave a region column now?

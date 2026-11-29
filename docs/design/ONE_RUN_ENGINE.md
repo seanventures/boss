@@ -15,7 +15,7 @@
 2. **Every engine becomes a run kind.** A preview, a deploy, a meeting, a build and the rest each become a *system workflow* (namespace `system`, the same as the 32 YAML workflows seeded at S/workflows.py:8651) whose steps are Python **step handlers** registered by name. Their own tables (`app_previews`, `deployment_runs`, `meeting_runs`, `code_task_runs`, ...) become read models the engine writes, and then go read-only.
 3. **Record results, never replay code.** A finished step's result is stored on its step row, as today (S/workflows.py:6176-6190 never re-claims a succeeded step). A resumed run starts at the first step without a recorded result. We do not adopt event-sourced replay of user code.
 4. **One log, one timeline.** Every engine transition is appended to `run_events` (db/schema.sql:12114, the kernel ledger that already exists) in the *same transaction* as the state change. One timeline API reads it for every kind of work.
-5. **Event-driven advance is the core loop.** The `advance_run(run_id)` function being built on `perf/workflow-advance-on-event` becomes the engine's only orchestrator. Every state change that can unblock a run (step done, job done, decision made, hook received, timer due, child run done) asks for an advance of that run. The 20 s tick (W/main.py:58) shrinks to a 60 s safety sweep that should find nothing.
+5. **Event-driven advance is the core loop.** A new orchestrator, built out from today's `advance_run` (S/workflows.py:5491, which only resolves waiting steps), becomes the engine's only orchestrator. This is new design. The `perf/workflow-advance-on-event` and `perf/parallel-agents` branches have no commits beyond `main` yet, so nothing here describes merged or pushed code. Every state change that can unblock a run (step done, job done, decision made, hook received, timer due, child run done) asks for an advance of that run. The 20 s tick (W/main.py:58) **keeps its 20 s floor until every wait is a hook** (phase 1, step 5). Only then does it shrink to a 60 s safety sweep that should find nothing.
 6. **Governance is engine policy, not engine code.** Approvals are hooks that only a qualified person can resume. Spend caps, identity, sandbox, heavy slot and admission are checked when a step is claimed. Review gates are steps the engine refuses to skip. Audit is the log plus the existing hash chain.
 
 **Target:** one engine and one timeline for all work by the end of phase 3 (section 8). Previews and deploys move first, then meetings, then builds as recorded steps (BOSSAPP-1515).
@@ -135,7 +135,8 @@ Route: `POST /v1/run-hooks/{token}` (public, signature-checked, 202 or a configu
 `parallel` + `join(all|any)`, `for_each` (≤1,000 items, concurrency ≤20) and `bounded_loop` exist (S/workflows.py:506, :957). The contract adds:
 
 - `join: race`: the first branch to finish wins, the others are **cancelled** (cooperatively, section 3.7). Today `any` lets the losers keep running.
-- **One write per fan-out.** All branch step rows and their `step.ready` events are inserted in one statement, and one `run.step` job per branch is enqueued in the same transaction, so 16 branches start in parallel off one NOTIFY (target: last of 16 branches started under 2 s).
+- **One write per fan-out.** All branch step rows and their `step.ready` events are inserted in one statement, and one `run.step` job per branch is enqueued in the same transaction, so 16 branches start in parallel off one NOTIFY.
+- **What "started" means for the 16-way target** (last of 16 branches started under 2 s): the branch's step row is `running`, meaning its handler has been entered. Enqueued alone does not count. The target applies to **light** steps only: inline steps, and `run.step` jobs that need no heavy slot. A heavy branch (a build stage) counts as started when host admission accepts it. Its wait for a free slot is reported on its own as queue time and is not part of the engine's 2 s budget, because it is bounded by capacity (S/admission.py), not by the engine.
 
 ### 3.6 Child runs
 
@@ -167,7 +168,19 @@ Each run records `code_version = boss_engine.__version__` (engine/boss_engine/__
 - the handler was bumped compatibly (declared `compatible_with=[1]`): continue on the new code, and note it on the timeline.
 - incompatible: hold the run with a card: *resume on the old behaviour* (only where the old handler is still shipped), *migrate* (extend `migrate_run`, S/workflows.py:8417, to platform versions) or *cancel*. Never change behaviour silently.
 
-Handlers keep their previous major version in the code base for one release, so a run waiting days on an approval resumes on what it started on. The upgrade receipt lists runs held this way. In an HA install, per-version worker pools claim only their own `code_version` (docs/design/HA_CONTROL_PLANE.md §4.2).
+Handlers keep their previous major version in the code base for one release, so a run waiting days on an approval resumes on what it started on.
+
+**What pinning covers, and what it does not.** It is honest about scope, so nobody reads "pinned" as "frozen":
+
+| Covered (versioned per handler) | Not covered (changes under a running run, recorded on the timeline) |
+|---|---|
+| The step handler's own code and its declared input and output shape | The agent kernel (K/), its loop and its recovery policy |
+| Which handler a step names, and the handler's retry and timeout defaults | Prompts and agent instructions, unless a handler pins a prompt version itself |
+| The definition version (already, `workflow_version_id`) | Model routing and the model router (S/model_router/) |
+| | Capability code that is not yet a handler (everything in `_perform_capability` until it is migrated) |
+| | Shared libraries the handlers call (git, sandbox, egress) |
+
+Because an agent run is one step (section 5), pinning an agent run pins only the step that wraps the kernel, not the kernel. Every uncovered component writes its version into each step's `policy` field in `run_events` (the column exists, schema :12136), so a changed behaviour can always be traced to the version that caused it. The upgrade receipt lists runs held this way. In an HA install, per-version worker pools claim only their own `code_version` (docs/design/HA_CONTROL_PLANE.md §4.2).
 
 ### 3.11 Concurrency limits (BOSSAPP-1521)
 
@@ -184,26 +197,51 @@ Handlers keep their previous major version in the code base for one release, so 
 - columns `run_kind TEXT` and `step_run_id TEXT` (additive, `ADD COLUMN IF NOT EXISTS`);
 - event kinds `run.started|completed|failed|cancelled|held|deadline`, `step.ready|claimed|started|completed|failed|retrying|skipped`, `wait.created|completed`, `hook.created|received|expired|disposed`, `stream.opened|closed`, `concurrency.queued|admitted`, `policy.refused` (budget, identity, sandbox, gate), all added to `EventKind` (K/types.py:37);
 - **engine events are written in the same transaction as the state change**, not best-effort. The ledger's legacy dual-writes (llm_calls, tool_call_audit, agent_turns) stay best-effort as today.
+- **Governance events also go to the hash-chained audit log, appended at commit.** The append happens at the end of the transaction, not at the start, so the per-org chain lock (ID/audit.py:476) is held only for the append. Holding that lock across a whole step transaction is the bug BOSSAPP-1456 fixed, and the engine must not bring it back. A test asserts the chain lock is never held for longer than the append.
 
 State still lives on the run and step rows: the log is the history, not the source of truth, so nothing replays it. One timeline API serves every kind of work:
 
 - `GET /v1/runs/{id}/timeline?after_seq=` (JSON, cursor by `seq`), and the same over SSE.
-- `GET /v1/runs?kind=&status=&tag=&q=` (one runs list, the base for BOSSAPP's run tags, bulk cancel and `boss runs` CLI).
+- `GET /v1/runs?kind=&status=&tag=&q=` (one runs list, the base for the epic's run tags, bulk cancel and `boss runs` CLI).
+- **Authorisation is per project, on every row.** The timeline and the runs list are `@permit` routes scoped to a project. The phase-0 projection over the 14 old tables applies the same project filter to each source table: it never unions across projects and filters afterwards. A run of one project never appears in another project's list. This is enforced by the identity route matrix (apps/api/tests/identity_matrix.py) like every other route.
 - The console gets one `RunTimeline` component; the build Line/Story/Logs view (apps/web/app/factory/cockpit.tsx:160), the workflow StepPath (apps/web/app/delivery-workflows-ui.tsx:2158) and the meeting room become views of it.
 
 ---
 
 ## 4. Event-driven advance becomes the engine's core
 
-The branch `perf/workflow-advance-on-event` (the "steps advance on the event, not the 20 s tick" ticket) is building `advance_run(run_id)`: when a step's dependency settles, advance that run at once and advance every ready step in one pass. The engine adopts it as its orchestrator, with three rules:
+**What exists today, and what is new.** `advance_run` (S/workflows.py:5491) exists, but it only settles *waiting* steps (timers, decisions, child runs). It claims nothing and runs nothing. The ticket "steps advance on the event, not the 20 s tick" describes the target. Its branch, `perf/workflow-advance-on-event`, and the fan-out branch `perf/parallel-agents` have no commits beyond `main` yet. So the orchestrator below is **new design**: it grows today's `advance_run` and absorbs the per-run part of `tick_per_step` (runner :9167). It must stay compatible with whatever those two branches land first. Whichever lands first becomes the code this section is reconciled against.
 
-1. **One orchestrator per run at a time.** An advance is a `run.advance` job with `dedupe_key = "advance:" + run_id`, so a burst of settles coalesces into one queued advance (the unique index `uq_jobs_project_dedupe`, schema :978). The job's `fence_epoch` (schema :990) fences the orchestrator's writes, so a stale orchestrator commits nothing. This is the single-writer rule Vercel enforces with its in-band fence, built from parts BOSS already has.
-2. **Every settle asks for an advance, in the same transaction.** Step completed, job completed, decision decided, hook received, child run terminal, timer due, concurrency slot freed. The insert fires `boss_jobs_notify` (schema :15405), the worker's long-poll claims it in about 150 ms, and the advance runs.
-3. **Loop until nothing is ready.** `advance_run` processes control steps inline, runs `inline` handlers, enqueues `run.step` jobs for the rest, and returns when nothing more is ready. It does not stop after one step per run (today `tick_per_step`, runner :9167, claims at most one step per run per tick).
+The orchestrator follows five rules.
 
-**Linger.** After enqueueing background steps, the orchestrator may linger up to 2 s on the event hub for a result before returning; a step that finishes inside that window continues without a new job hop. This is an optimisation, measured before it is kept.
+1. **One orchestrator per run at a time, without deduping forever.** The obvious key, `dedupe_key = "advance:" + run_id` on the existing unique index, is wrong. `uq_jobs_project_dedupe` (schema :981) has no status filter, and `enqueue_job` is `ON CONFLICT DO NOTHING` that returns the old row (S/jobs.py:318-362). After the first advance finished, every later request would be swallowed and the run would never advance again. The design uses two parts instead:
+   - a **new partial unique index** `uq_jobs_run_advance ON jobs (project_id, dedupe_key) WHERE kind = 'run.advance' AND status IN ('queued','failed_retryable')`. At most one advance is *waiting* per run, and a new one can be queued while one is *running*. The existing index keeps covering every other kind; `run.advance` jobs use a key namespace it does not cover (the general index gains `AND kind <> 'run.advance'` in the same migration);
+   - a **re-advance flag** `workflow_runs.advance_requested_at`. Every settle sets it in its own transaction. Before it exits, the orchestrator re-reads the flag under the run's row lock: if a settle happened after it started, it loops again instead of exiting. A settle that lands while an advance is running is therefore never lost, even if it could not queue a second job.
 
-**The tick becomes a safety sweep** every 60 s. It looks for runs with a ready step and no queued advance, advances them, and counts each one as `engine.sweep_found_work`. A non-zero count is a bug and raises a system finding (S/system_doctor.py).
+   The job's `fence_epoch` (schema :989) fences the orchestrator's writes, so a stale orchestrator commits nothing. This is the single-writer rule Vercel enforces with its in-band fence, built from parts BOSS already has. A test covers the case: run A advances, finishes, and a later settle must advance it again. That is exactly the case the naive key breaks.
+2. **Every settle asks for an advance, in the same transaction.** The trigger can be any of these:
+   - a step completed;
+   - a job completed;
+   - a decision decided;
+   - a hook received;
+   - a child run reached a terminal state;
+   - a timer came due;
+   - a concurrency slot was freed.
+3. **One hop at most, so the 250 ms target is reachable.** Two job hops per step (settle → `run.advance` job → `run.step` job) cost about 2 × 150 ms of claim latency plus the commits, which leaves no room under a 250 ms p50. So:
+   - **Inline advance after commit.** The process that commits a settle runs `advance_run` itself straight after the commit. This uses an after-commit hook, as S/agent_run_worker.py `_after_commit` (:123) already does. The queued `run.advance` job is only the crash backstop: if the inline advance ran, the backstop finds nothing to do and exits.
+   - **Light steps run inline in the advance.** Control steps, deterministic transforms and handlers declared `inline=True` (expected to finish under 1 s, with no heavy slot and no sandbox) execute inside the orchestrator's loop, with up to 4 at once in parallel.
+   - **Only heavy or long steps take a job hop** (`run.step`, one hop: about 150 ms claim, already measured).
+
+   So a light step boundary costs one commit plus the inline advance, with no queue hop. A heavy step boundary costs one hop. The step-to-step target (p50 < 250 ms, p99 < 1 s) is stated for light steps. Heavy steps are measured from "ready" to "admitted".
+4. **Loop until nothing is ready.** `advance_run` processes control steps and inline handlers and enqueues `run.step` jobs for the rest. It returns only when nothing more is ready and the re-advance flag is clear. Today `tick_per_step` claims at most one step per run per tick.
+5. **Linger (optional).** After enqueueing background steps, the orchestrator may linger up to 2 s on the event hub for a result. A step that finishes inside that window then continues without a new hop. This is an optimisation, and it is kept only if measurement shows it helps.
+
+**The tick keeps its 20 s floor until every wait is a hook.** Until phase 1 step 5 lands, async capabilities (builds, previews, deploys, CI, meetings) are noticed only by polling `_AWAIT_TABLES` (runner :6180) on the tick. Stretching the tick to 60 s before then would make those waits *slower* (20 → 60 s). So the order is:
+- the inline advance lands first, which fixes step-to-step;
+- internal hooks then replace each `_AWAIT_TABLES` entry;
+- only when the table is empty does the tick become a 60 s safety sweep.
+
+From then on the sweep looks for runs with a ready step or a set re-advance flag and no queued advance. It advances them and counts each one as `engine.sweep_found_work`. A non-zero count is a bug and raises a system finding (S/system_doctor.py).
 
 ---
 
@@ -267,14 +305,20 @@ Governance stops being re-implemented per engine and becomes checks the engine r
 
 Each step ships alone, behind a per-kind flag `BOSS_RUN_ENGINE_<KIND>=1`, with the old path still working until the flag's default flips.
 
+**What happens to in-flight work when a flag flips.** The flag is read once, at `start`, and stamped on the run (`engine_path = legacy | engine`). Flipping it affects only new runs:
+- Runs already in flight on the legacy path **drain** on that path to completion. The legacy advancer stays in the code until no run of that kind has `engine_path = legacy` (the upgrade receipt counts them).
+- An operator may instead **migrate** a legacy run that is paused or waiting. A per-kind adapter maps its legacy state (for example `app_previews.status`, `meeting_runs.state`) onto step rows with recorded results, through the same snapshot-and-rollback path as `migrate_run` (S/workflows.py:8417).
+- A run is never switched mid-step. Flipping back works the same way in reverse.
+- Test, per kind: start runs on legacy, flip, start runs on the engine. Both finish. A legacy run migrated while waiting resumes at the right step without repeating a finished one. Flipping back leaves engine runs running.
+
 **Phase 0: contract and timeline (no engine moves yet)**
 1. `S/run_engine.py` facade over the existing workflow functions (`start_run`, `claim_step`, `complete_step`, `fail_step`, `cancel_run`), plus the step-handler registry. No behaviour change.
 2. `run_events` gains `run_kind` and `step_run_id`; the workflow engine writes `run.*`/`step.*` events in-transaction.
 3. `GET /v1/runs/{id}/timeline` and `GET /v1/runs`, first as a read projection over the existing tables of all 14 engines (option D), so the console gets one timeline early.
-4. Event-driven advance lands as `advance_run` + `run.advance` jobs (the perf branch), tick → 60 s safety sweep with its counter.
+4. The orchestrator (section 4) lands: inline advance after commit, light steps inline, `run.advance` backstop jobs on the new partial unique index with the re-advance flag. **The tick stays at 20 s.**
 
 **Phase 1: previews and deploys** (small, self-contained, already "awaited" by workflows, and the most painful polling today)
-5. `run_hooks` + caller policies + `POST /v1/run-hooks/{token}` (BOSSAPP-1516); internal hooks replace `_AWAIT_TABLES` polling for `preview` and `deployment`. Security review of the public route.
+5. `run_hooks` + caller policies + `POST /v1/run-hooks/{token}` (BOSSAPP-1516). Internal hooks replace **every** `_AWAIT_TABLES` entry (previews, deploys, CI, builds, meetings, discovery, decisions), starting with `preview` and `deployment`. The security review of the public route happens here. Only when the table is empty does the tick become the 60 s safety sweep, with its counter.
 6. Previews as the `preview` run kind. `app_previews` is written by the engine as a projection; reads unchanged.
 7. Deploy runs, rollouts and stack deploys as `deploy`/`stack_deploy`. Rollback is compensation.
 8. Old tables for these two read-only for writers outside the engine (a DB trigger refuses writes not tagged by the engine), meeting the ticket's acceptance ("one engine migrated end to end with its old table read-only").
@@ -299,7 +343,7 @@ Each step ships alone, behind a per-kind flag `BOSS_RUN_ENGINE_<KIND>=1`, with t
 | Risk | Mitigation |
 |---|---|
 | Write amplification: one event per transition on every engine | Events are small (≤8 KB, one sequence, monthly partitions already dropped by S/ledger_retention.py). Fan-out writes are batched. Measure rows/run before and after on the scripted engine. |
-| Advance storms (many settles per second on one run) | One queued advance per run (dedupe key); the orchestrator loops until idle. |
+| Advance storms (many settles per second on one run) | At most one *waiting* advance per run (partial unique index), plus the re-advance flag so a settle during a running advance is never lost; the orchestrator loops until idle. |
 | Long-running handlers hold a job slot (builds today hold one for up to 5,400 s) | Same as today; phase 3 splits a build into stages so a slot is held per stage, and the heavy slot already returns between light stages. |
 | Extracting the 7,950-line build function regresses builds | One stage per PR, scripted-engine conformance run for each, kill-mid-stage test for each, old path behind the flag until the full set lands. |
 | Hooks open a public route | Caller policy required; HMAC with timestamp and dedupe; rate limit per token; security review before release; tokens hashed at rest. |
@@ -315,7 +359,10 @@ Each step ships alone, behind a per-kind flag `BOSS_RUN_ENGINE_<KIND>=1`, with t
 - **Kill tests:** kill the worker mid-step and the API mid-advance for each migrated kind; assert no finished step repeats and the run completes.
 - **Latency tests** (from the epic): 6-step no-op workflow step-to-step p50 < 250 ms, p99 < 1 s; hook resume < 500 ms; 16-way fan-out last branch started < 2 s. Numbers go in each PR body and into the latency budget script that gates releases.
 - **Governance tests:** requester cannot resume their own approval hook; a step over budget parks; a write handler outside a sandbox is refused; a gate cannot be force-completed without a waiver.
-- **Safety-sweep counter** stays at zero across the whole suite.
+- **Advance correctness:** an advance requested after a previous advance finished still runs (the forever-dedupe case); a settle during a running advance is picked up by the re-advance flag; at most one advance waits per run.
+- **Flag flips:** per kind, legacy runs drain, waiting runs migrate without repeating a finished step, and flipping back leaves engine runs running (section 8).
+- **Audit lock:** the per-org chain lock is held only for the append at commit.
+- **Safety-sweep counter** stays at zero across the whole suite (once the sweep exists, after phase 1 step 5).
 - Run only the tests a change touches during development; the full suite once before merge (house rule).
 
 ---
@@ -329,3 +376,4 @@ Each step ships alone, behind a per-kind flag `BOSS_RUN_ENGINE_<KIND>=1`, with t
 5. **Public webhook responses.** Should a hook's public URL be allowed to return a custom response body (for providers that need a challenge), or fixed 202 except for named providers?
 6. **Order after phase 1.** Meetings before builds as proposed, or builds first because the mid-stage redo costs the most?
 7. **Old tables.** Once a kind is migrated, keep its old table as a projection forever (no console or API change) or move readers to the timeline and drop it after two releases?
+8. **Sweep floor.** Agree the tick keeps its 20 s floor until every wait is a hook (phase 1 step 5), even though that delays the move to a 60 s sweep?

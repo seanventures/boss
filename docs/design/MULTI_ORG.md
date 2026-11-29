@@ -90,17 +90,21 @@ The installer creates `boss_app` and `boss_system`, and the compose `DATABASE_UR
 ALTER TABLE jobs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE jobs FORCE ROW LEVEL SECURITY;
 CREATE POLICY org_isolation ON jobs
-  USING      (org_id = current_setting('app.org_id', true))
-  WITH CHECK (org_id = current_setting('app.org_id', true));
+  USING      (org_id = NULLIF(current_setting('app.org_id', true), ''))
+  WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), ''));
 CREATE POLICY system_cross_org ON jobs TO boss_system
   USING (current_setting('app.cross_org', true) = 'on');
 ```
 
-`current_setting(..., true)` returns null when unset, so an unset org sees and writes nothing.
+`current_setting('app.org_id', true)` returns NULL when the setting was never defined on that connection. Once a pooled connection has run `SET LOCAL app.org_id` in some earlier transaction, it returns an **empty string** instead, because the setting reverts to its session default. `NULLIF(..., '')` makes both cases NULL. `org_id = NULL` is never true, so an unset org sees and writes nothing (fail closed). A test checks this on a reused pooled connection, not only on a fresh one.
 
 Where the setting comes from:
 
 - **Requests.** The auth middleware (API:2249, :2491) resolves the principal and sets a context variable `current_org`. `db.py` already runs a hook on every transaction begin (`_on_begin`, engine/boss_engine/db.py:1044, installed at :1104-1111; today it only applies background limits). It gains `SET LOCAL app.org_id = :org` from that context variable. `SET LOCAL` dies with the transaction, so a pooled connection never carries one request's org into the next.
+- **Gaps the hook alone misses** (each fixed, then guarded by a test):
+  - **Autocommit connections.** `_on_begin` returns early on autocommit connections (db.py:1053), and an autocommit statement has no transaction for `SET LOCAL` to live in. Autocommit callers to `org` tables either move into a transaction or use `set_config('app.org_id', :org, false)` around the statement and reset it after. A lint lists every autocommit use.
+  - **Raw psycopg connections** opened outside the SQLAlchemy pool: the event-stream listener (S/event_stream.py), the identity change feed (ID/change_feed.py), the jobs long-poll listener (S/worker_longpoll.py), intake and the chat outbox. Listeners read only NOTIFY payloads and run as `boss_system`. Any query they make goes through the pool with an org set.
+  - **Threads.** Context variables do not follow work into `threading.Thread` or a `ThreadPoolExecutor` (meeting seats, review seats, model fan-out) unless the work is submitted through `contextvars.copy_context().run`. A small `submit_with_context` helper replaces direct `submit` calls, and a lint over `ThreadPoolExecutor`/`Thread(` in S/ enforces it.
 - **Jobs.** `jobs` gains `org_id`; the worker sets `current_org` from the claimed job before it executes it. Calls from the worker back into the API carry the job's lease token, which already names the job and so the org.
 - **Run tokens and MCP.** The `boss_org` claim sets `current_org`.
 - **Scheduled sweeps** iterate orgs and run each org's pass with that org set (§3.4).
@@ -134,6 +138,20 @@ Everything else, including Shepherd, schedules and the system doctor's project c
 ### 3.6 Fair use between orgs
 
 Separation is also about one org not starving another. Admission (S/admission.py:433) gains a per-org share: an org may hold at most `max(1, slots × org_weight)` heavy slots while another org is waiting. Budgets are per org already (§5.2).
+
+
+### 3.7 Holes that row-level security does not close by itself
+
+| Hole | Evidence | Fix |
+|---|---|---|
+| **Views run as their owner**, so they bypass the RLS of the tables under them: `app_alert_rule_changes` (schema :5577), `agent_decisions` (:11155), `run_ledger` (:12487), `inbox_items` (:14385), `counted_health_samples` (:16717) | schema | `CREATE VIEW ... WITH (security_invoker = true)` (Postgres 15+), so the caller's policies apply. A schema test fails on any view without it. |
+| **SECURITY DEFINER functions** run as their owner: the three audit functions owned by `boss_audit_owner` (schema :8956, :9017, :9043) | schema | Review each one so it takes the org from `app.org_id`, never from an argument the caller controls, and refuses a chain append for another org. A test calls each one with a mismatched org. |
+| **Direct partition queries** skip the parent's policies (`run_events_default`, monthly partitions of `run_events` and `events`) | `run_events_ensure_partitions` (schema :12154) | `run_events_ensure_partitions` creates every partition with ENABLE/FORCE RLS and the same policy. The app role gets no grant on partitions directly. A test queries each partition as `boss_app`. |
+| **New tables forget RLS** | | `ALTER DEFAULT PRIVILEGES` for `boss_app`, plus the classification test (§3.1). An `org` table without a policy fails CI. |
+| **Vector search (pgvector ANN)**: an RLS filter applied after an approximate index scan returns fewer than *k* results, so recall drops silently for small orgs | knowledge embeddings | Partition or index embeddings by `org_id`, or use filtered/iterative index scans, and always include `org_id` in the query. A recall test runs with a large and a small org side by side. |
+| **Apache AGE graph tables** (knowledge graph): label tables are created by AGE, not by our schema | S/knowledge/ | Every label table gets the `org_id` property column and the policy when AGE creates it, through a hook in our graph-create path. Graph queries always bind the org. Covered by the matrix. |
+| **Shared agent CLI homes.** `~/.claude`, `~/.codex` and their `projects/` transcripts and login state live on one shared volume (scripts/install/community-compose.yml:758-797) and are read by S/live_activity.py:25 | | Per-org CLI homes (`<cli_home_root>/<org_id>/`), mounted per run. Transcripts reach the console only through run streams (ONE_RUN_ENGINE.md §3.12), never by reading the shared directory. Subscription logins (one person's Claude or Codex plan) are per org unless the operator decides otherwise (§11). **This must land before a second org is created.** |
+| **Hook tokens** (ONE_RUN_ENGINE.md §3.4) are looked up install-wide on a public route | | Tokens are unique per project and stored hashed. The public route answers the same way (202, same timing) for an unknown token, another org's token and an expired token, so it reveals nothing. |
 
 ---
 
@@ -200,6 +218,19 @@ A super-admin session sets `app.org_id` to the target org; it never uses `app.cr
 - SIEM forwarding per org (exists, ID/siem_forward.py:49).
 - Audit export per org; super-admin actions appear in it (§4.5).
 
+
+### 5.4 Org deletion, backups, residency and logs
+
+- **Deletion is row deletion plus key destruction, not only crypto-shredding.** Crypto-shredding the org KEK covers vault ciphertext only. Run data, transcripts, events and embeddings are plaintext rows and files. Deleting an org therefore:
+  1. suspends it;
+  2. destroys its KEK;
+  3. deletes its rows table by table (batched, through the classification);
+  4. deletes its files (`<root>/<org_id>/`) and its object-store prefix;
+  5. writes a deletion receipt into the install chain.
+- **Backups.** Install backups contain every org. The design adds a **per-org export and restore** (extending S/portability.py from settings to full data). Backups are retained for a fixed window, documented so that "deleted" is honest: an org's rows remain in install backups until those backups expire. An org that needs its own backup schedule gets one through the per-org export.
+- **Residency.** One install is one location. An org that needs data in another region gets its own install (§7, federation).
+- **Logs.** The activity log and audit export are per org. Container logs and metrics are install-level and readable only by instance admins. They carry `org_id` labels and never payloads.
+
 ---
 
 ## 6. Agents and hosts
@@ -230,7 +261,7 @@ Each step ships alone and changes nothing for a single-org install's users.
 1. **Classification and test.** `db/tenancy.yaml` plus a schema test that every table is classified. No runtime change.
 2. **Add `org_id`** to every `org` table, nullable, with the fill-from-project trigger; backfill in batches of 10,000 rows from a background job, idempotent and resumable; then `NOT NULL`. On a one-org install every row gets the same org.
 3. **Set `app.org_id` everywhere** (middleware, job claim, run tokens, sweeps) and log, but do not enforce: a shadow check in test runs asserts every transaction that touches an `org` table has it set.
-4. **Roles.** Installer and upgrade create `boss_app` and `boss_system`; services switch to `boss_app`; schema application keeps the owner. Rollback is switching the URL back.
+4. **Roles and a separate migrate step.** Today the API applies the schema at boot (`ensure_schema`, engine/boss_engine/db.py:642-705), so it must hold owner credentials, and owner credentials bypass RLS. Schema application moves into a separate `migrate` one-shot container (the same one the HA design runs as a Helm hook, HA_CONTROL_PLANE.md §4.1). It is the only holder of `BOSS_OWNER_DATABASE_URL`. The installer and upgrade create `boss_app` and `boss_system` with default privileges, and API, worker, MCP and KG switch to `boss_app`. Rollback is switching the URL back.
 5. **RLS on, table group by table group** (identity, then jobs and runs, then the rest), each behind the upgrade's verification and the isolation matrix.
 6. **Identity changes:** `resolve_org`, per-org email uniqueness, per-org SAML ACS (old path kept as an alias), the "Require SSO" org filter, domain claims.
 7. **Secrets:** per-org KEK and AAD with `org_id`; existing items are re-wrapped under the one org's KEK by a background job (data keys re-wrapped, data not re-encrypted).
@@ -246,7 +277,7 @@ The ticket's acceptance: *a user, agent or token in org A cannot read or act on 
 
 1. **Every route.** Extend apps/api/tests/identity_matrix.py, which already enumerates every route through `identity_guard.route_inventory` (apps/api/app/identity_guard.py:669; 2,466 operations in tests/identity/matrix.yaml), and the existing cross-org test (`test_r3_another_orgs_object_is_404`, apps/api/tests/test_identity_authz_matrix.py:100). Two orgs are populated by one fixture factory with one object of every kind. For every operation × every principal kind (person per role, service account, API key, agent run token, SCIM token, super-admin without break-glass), an org-A caller on an org-B object gets 404 and **no row changes in org B** (row counts and an `updated_at` checksum per table before and after).
 2. **Every MCP tool.** The MCP/API parity matrix (docs/community/mcp-api-capability-matrix.json, generated by scripts/audit_mcp_api_parity.py) maps each tool to its routes; the test calls each tool with an org-A token and org-B ids.
-3. **Every table, at the database.** As `boss_app` with `app.org_id = A`: `SELECT` from each `org` table returns no org-B rows; an `INSERT`/`UPDATE` naming org B is refused; with `app.org_id` unset nothing is visible. A schema test fails if any `org` table lacks `FORCE ROW LEVEL SECURITY` or the policy.
+3. **Every table, view, partition and function, at the database.** As `boss_app` with `app.org_id = A`: `SELECT` from each `org` table, each view and each partition returns no org-B rows; each SECURITY DEFINER function refuses org B; an `INSERT`/`UPDATE` naming org B is refused; with `app.org_id` unset nothing is visible. A schema test fails if any `org` table lacks `FORCE ROW LEVEL SECURITY` or the policy.
 4. **Console pages.** A generated list of console routes (apps/web/app) is crawled as an org-A user with org-B ids in the URL; every page shows "not found" and the network log shows no org-B data.
 
 Plus the non-table items: an org-A SSE subscriber receives no org-B event; workspace paths of org B are not mountable by an org-A run; an org-A host certificate is refused for an org-B run.
@@ -277,4 +308,5 @@ The matrix runs in CI on every change to routes, tools or schema, and in the rel
 4. **Super-admin write access:** never, or only with the org owner's approval per session (proposed)?
 5. **Shared catalogue:** may an org publish agents, skills or workflows to other orgs on the same install, or is all sharing through export/import bundles (S/portability.py)?
 6. **Edition:** is multi-org Community or Enterprise? (Standing principle is no Community gating; confirm it applies here.)
-7. **Deleting an org:** crypto-shred immediately, or hold 30 days for recovery first?
+7. **Deleting an org:** crypto-shred immediately, or hold 30 days for recovery first? And which guarantees do we promise per org: per-org backup and restore, a deletion receipt, and backups that expire within N days?
+8. **CLI subscription logins:** is a person's Claude or Codex subscription login shared across orgs on the install, or per org (proposed)?
