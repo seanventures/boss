@@ -15,7 +15,7 @@ THE RULE.
     sandbox is ready (`tier()`), before anything that depends on it.
   * The same question is asked once per lineage: a repair, retry or re-entry of the same task
     (the same words, `risk_context_key`) reuses the answers an earlier attempt's model gave
-    (`state.risk_decision`), and the tier is re-derived from them under THIS attempt's profile.
+    (recorded on its `code_task.risk_tier_decided`), and the tier is re-derived from them under THIS attempt's profile.
   * A model is not asked when its answer cannot change the tier (`risk_tier_outcomes`: an
     explicit tier with nothing a sensitive verdict could raise; a web build whose caller set
     its tier).
@@ -55,13 +55,14 @@ def _lineage_answers(engine: Any, *, project_id: str, run_id: str, root_run: str
     question, or None."""
     try:
         with engine.begin() as c:
+            # The attempt's own event, not its `state`: the quality gate rewrites the whole state.
             row = c.execute(sql(
-                "SELECT state->'risk_decision' AS d FROM code_task_runs WHERE project_id = :p "
-                "AND (id = :r OR id = :root OR finalize_ctx->>'root_run_id' = :root) "
-                "AND state->'risk_decision'->>'key' = :k "
-                "AND jsonb_typeof(state->'risk_decision'->'answers') = 'object' "
-                "AND state->'risk_decision'->'answers' ? 'tier' "
-                "ORDER BY (id = :r) DESC, created_at DESC LIMIT 1"),
+                "SELECT e.data FROM events e JOIN code_task_runs r ON r.id = e.entity_id "
+                "WHERE e.project_id = :p AND e.event_type = 'code_task.risk_tier_decided' "
+                "AND (r.id = :r OR r.id = :root OR r.finalize_ctx->>'root_run_id' = :root) "
+                "AND e.data->>'key' = :k AND jsonb_typeof(e.data->'answers') = 'object' "
+                "AND e.data->'answers' ? 'tier' "
+                "ORDER BY (r.id = :r) DESC, e.created_at DESC LIMIT 1"),
                 {"p": project_id, "r": run_id, "root": root_run, "k": key}).scalar()
     except Exception:  # noqa: BLE001 — unknown lineage: the model is asked
         log.debug("no lineage risk answers for %s", run_id, exc_info=True)
@@ -106,16 +107,13 @@ def decide(engine: Any, settings: Any, *, project_id: str, run_id: str, spec: di
             if by == "model" and not rt.get("ok"):
                 by = "keyword_fallback"
         tier = _web_app_tier(int(rt["tier"]), spec, fctx)
-        record = {"key": key, "tier": tier, "by": by, "sensitive": bool(rt.get("sensitive"))}
+        record = {"tier": tier, "sensitive": bool(rt.get("sensitive")), "by": by, "key": key}
         if rt.get("answers"):
+            # What the model said, for the next attempt of this lineage (`_lineage_answers`).
             record["answers"] = rt["answers"]
         with engine.begin() as c:
-            c.execute(sql(
-                "UPDATE code_task_runs SET state = COALESCE(state, '{}'::jsonb) "
-                "|| jsonb_build_object('risk_decision', CAST(:d AS JSONB)) WHERE id = :r"),
-                {"d": json.dumps(record), "r": run_id})
             emit_event(c, project_id, "code_task.risk_tier_decided", "boss", "code_task_run",
-                       run_id, {"tier": tier, "sensitive": record["sensitive"], "by": by})
+                       run_id, record)
         return tier
     except Exception:  # noqa: BLE001 — the keyword tier is the floor this never falls below
         log.warning("risk tier: the keyword answer stands for %s", run_id, exc_info=True)
