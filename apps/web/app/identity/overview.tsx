@@ -100,16 +100,19 @@ export function RoleDescription({ id, sentence }: { id: string; sentence: string
   return <Tag data-testid={`overview-role-desc-${id}`} data-user-text>{sentence}</Tag>;
 }
 
-export function Overview({ posture, people, roles, groups, serviceAccounts, agents, events, failures = {} }: {
+export function Overview({ posture, people, roles, groups, serviceAccounts, agents, agentCounts = null, events, failures = {} }: {
   posture: Posture | null; people: Person[] | null; roles: AccessRole[] | null; groups: Group[] | null;
   serviceAccounts: ServiceAccount[] | null; agents: Passport[] | null; events: AuditEvent[] | null;
+  /** The org's agent totals from the list's page (it reads 12, not every agent: BOSSAPP-1538). */
+  agentCounts?: { all: number; suspended: number } | null;
   failures?: OverviewFailures;
 }) {
   const [inviting, setInviting] = useState(false);
   const now = useNow();
   const canGrant = useCan("delegation:grant");
   const counts = posture?.counts;
-  const agentRest = agents ? agentRestSentence(agents.length) : null;
+  const agentRest = agents ? agentRestSentence(agentCounts?.all ?? agents.length) : null;
+  const suspendedAgents = agentCounts?.suspended ?? agents?.filter((a) => a.status === "suspended").length ?? 0;
   const active = people?.filter((p) => p.status === "active") ?? [];
   const alone = people !== null && active.length <= 1;
   const rows = people && roles ? roleCounts(people, roles) : [];
@@ -334,7 +337,7 @@ export function Overview({ posture, people, roles, groups, serviceAccounts, agen
             <>
               <div className="idn-card-h">
                 <h3 id="idn-agents-h">Agents</h3>
-                <span className="idn-sub">{agents.filter((a) => a.status === "suspended").length} suspended</span>
+                <span className="idn-sub">{suspendedAgents} suspended</span>
                 <span className="idn-spacer" />
                 <a className="idn-link" href="/identity/agents">All agents <ArrowUpRight size={13} aria-hidden /></a>
               </div>

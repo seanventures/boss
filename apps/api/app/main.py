@@ -1801,6 +1801,20 @@ async def lifespan(_: FastAPI):
                 if _owners:
                     _identity_passports.upgrade_from_roles(org_id=_org, db=_connection,
                                                            default_sponsor=_owners[0])
+                    # One agent identity per role per org (BOSSAPP-1538): the per-project copies
+                    # an earlier version minted merge into it, never widening (agent_merge).
+                    from boss_engine.identity import agent_merge as _agent_merge
+
+                    try:
+                        with _connection.begin_nested():
+                            _merged = _agent_merge.reconcile(_connection, _org)
+                    except Exception as _exc:  # noqa: BLE001 — the maintenance pass retries
+                        _merged = {"merged": {}, "deferred": []}
+                        print(f"[identity] agent identities not merged at boot: {type(_exc).__name__}")
+                    if _merged["merged"]:
+                        print(f"[identity] agent identities: {sum(len(v) for v in _merged['merged'].values())} "
+                              f"per-project copies merged into {len(_merged['merged'])} role identities"
+                              f"{', ' + str(len(_merged['deferred'])) + ' deferred (live runs)' if _merged['deferred'] else ''}")
                     # Every project's Captain authority (always-on builds start without a
                     # person's grant; identity/captain_authority.py): existing projects backfilled.
                     from boss_engine.identity import captain_authority as _captain_authority

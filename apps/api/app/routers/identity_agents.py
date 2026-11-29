@@ -118,64 +118,272 @@ def _names(db, ids) -> dict[str, str]:
 _STATUS = {"active": "active", "suspended": "paused", "revoked": "revoked", "expired": "expired"}
 
 
-def _grant_json(g, db) -> dict[str, Any]:
-    """The console's `Delegation` (apps/web/lib/identity/types.ts)."""
+def _grants_json(gs, db) -> list[dict[str, Any]]:
+    """The console's `Delegation` (apps/web/lib/identity/types.ts) for many grants: names, last
+    use and last run in one statement each, never per grant (BOSSAPP-1538)."""
     from sqlalchemy import text
 
-    names = _names(db, [g.user_principal_id, *g.agent_ids])
-    gh = grants.github_resources(g)
-    loc = grants.local_resources(g)
-    last = db.execute(text("SELECT last_used_at FROM identity_delegation_grants WHERE id = :g"), {"g": g.id}).scalar()
-    last_run = db.execute(text("SELECT run_id FROM identity_run_credentials WHERE grant_id = :g ORDER BY issued_at DESC "
-                               "LIMIT 1"), {"g": g.id}).scalar()
-    person = names.get(g.user_principal_id, g.user_principal_id)
+    gs = [g for g in gs if g is not None]
+    if not gs:
+        return []
+    ids = [g.id for g in gs]
+    names = _names(db, sorted({p for g in gs for p in (g.user_principal_id, *g.agent_ids)}))
+    last_used = dict(db.execute(text("SELECT id, last_used_at FROM identity_delegation_grants WHERE id = ANY(:g)"),
+                                {"g": ids}).all())
+    last_run = dict(db.execute(text(
+        "SELECT DISTINCT ON (grant_id) grant_id, run_id FROM identity_run_credentials WHERE grant_id = ANY(:g) "
+        "ORDER BY grant_id, issued_at DESC"), {"g": ids}).all())
+    out = []
+    for g in gs:
+        gh = grants.github_resources(g)
+        loc = grants.local_resources(g)
+        last = last_used.get(g.id)
+        person = names.get(g.user_principal_id, g.user_principal_id)
+        out.append({
+            "id": g.id, "kind": "task" if g.task_run_id else "standing",
+            "user": {"id": g.user_principal_id, "name": person.split(" ")[0], "hue": _hue(g.user_principal_id)},
+            "agents": [{"id": a, "name": names.get(a, a)} for a in g.agent_ids],
+            "label": g.purpose or "acting for me", "permissions": sorted(g.permissions), "projects": list(g.project_ids),
+            "github": ({"repos": list(gh.get("repos") or []), "contents": gh.get("contents"),
+                        "pull_requests": gh.get("pull_requests"),
+                        "ref_rule": "boss/*" if gh.get("contents") == "write" else None,
+                        "as_user": bool(gh.get("as_user"))} if gh else None),
+            # Repositories on this machine the grant covers (BOSSAPP-1163; grants.local_resources).
+            "local": ({"repos": list(loc.get("repos") or [])} if loc.get("repos") else None),
+            "subdelegation": {"allowed": g.allow_subdelegation, "to": list(g.allowed_children)},
+            "max_depth": g.max_depth, "created_at": g.created_at.isoformat(),
+            "expires_at": g.expires_at.isoformat() if g.expires_at else None, "purpose": g.purpose or None,
+            "status": _STATUS.get(g.status.value, g.status.value),
+            "last_used_at": last.isoformat() if last else None, "last_used_run": last_run.get(g.id),
+            "task_run_id": g.task_run_id,
+        })
+    return out
+
+
+def _grant_json(g, db) -> dict[str, Any]:
+    """The console's `Delegation` for one grant (the same shape the lists answer)."""
+    return _grants_json([g], db)[0]
+
+
+# ---- Passports: one identity per role (BOSSAPP-1538) ------------------------------------------------
+#
+# Identity › Agents lists IDENTITIES, not the per-project seats copied into every project: a seat
+# merged into its role's identity (identity_agent_aliases, identity/agent_merge.py) is not listed.
+# A page is a FIXED set of statements whatever the org holds — page, ceilings, grant counts,
+# projects, totals, by-role summary, project filter — never one per agent.
+
+LIST_LIMIT, LIST_MAX = 50, 200
+LIST_STATUSES = ("active", "suspended", "revoked", "never_used", "unsponsored")
+
+#: Every agent principal with a Passport, its last run and its sponsor (the shared FROM).
+_AGENTS = (
+    "FROM identity_principals p JOIN identity_agent_passports a ON a.agent_id = p.id "
+    "LEFT JOIN identity_agent_last_run lr ON lr.agent_id = p.id "
+    "LEFT JOIN identity_principals sp ON sp.id = a.sponsor_principal_id "
+    "WHERE p.org_id = :o AND p.kind = 'agent' ")
+_NOT_ALIAS = "AND NOT EXISTS (SELECT 1 FROM identity_agent_aliases x WHERE x.agent_id = p.id) "
+#: The seats (project, role) each identity works in: its own, and every seat merged into it.
+_SEATS = ("SELECT coalesce(x.canonical_agent_id, r.agent_id) AS ident, r.project_id, r.agent_id AS seat "
+          "FROM roles r LEFT JOIN identity_agent_aliases x ON x.agent_id = r.agent_id WHERE r.agent_id IS NOT NULL")
+
+
+class BadListQuery(ValueError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _like(q: str) -> str:
+    return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _filters(q: Optional[str], role: Optional[str], project: Optional[str], status: Optional[str],
+             params: dict[str, Any], *, with_role: bool = True) -> str:
+    sql = ""
+    if q:
+        params["q"] = _like(q.strip()[:100])
+        sql += "AND (p.display_name ILIKE :q OR a.role_key ILIKE :q) "
+    if role and with_role:
+        params["role"] = role
+        sql += "AND a.role_key = :role "
+    if project:
+        params["project"] = project
+        sql += f"AND EXISTS (SELECT 1 FROM ({_SEATS}) s WHERE s.ident = p.id AND s.project_id = :project) "
+    if status:
+        if status not in LIST_STATUSES:
+            raise BadListQuery("bad_status")
+        sql += {"active": "AND p.status = 'active' ", "suspended": "AND p.status = 'suspended' ",
+                "revoked": "AND p.status = 'revoked' ",
+                "never_used": "AND lr.last_run_at IS NULL AND p.status <> 'revoked' ",
+                "unsponsored": "AND sp.id IS NULL "}[status]
+    return sql
+
+
+def _cursor(after: Optional[str]) -> Optional[tuple[str, str]]:
+    import base64
+    import json
+
+    if not after:
+        return None
+    try:
+        name, agent = json.loads(base64.urlsafe_b64decode(after.encode() + b"==").decode())
+        return str(name), str(agent)
+    except Exception as exc:  # noqa: BLE001 — anything but our own cursor
+        raise BadListQuery("bad_cursor") from exc
+
+
+def _next_cursor(name: str, agent: str) -> str:
+    import base64
+    import json
+
+    return base64.urlsafe_b64encode(json.dumps([name, agent]).encode()).decode().rstrip("=")
+
+
+_ROW = ("SELECT p.id, p.display_name, p.status, p.org_id, a.role_key, a.sponsor_principal_id, a.ceiling_preset, "
+        "a.can_spawn, a.allowed_children, a.max_depth, a.autonomous, a.external_ceiling, a.version, a.reissued_from, "
+        "lr.last_run_at, sp.id AS sponsor_id, sp.display_name AS sponsor_name, "
+        "EXISTS (SELECT 1 FROM identity_role_bindings b WHERE b.subject_type = 'principal' AND b.subject_id = sp.id "
+        "  AND b.role_id = 'arl_owner' AND b.scope_type = 'org') AS sponsor_is_owner, "
+        "(SELECT count(*) FROM identity_principals p2 JOIN identity_agent_passports a2 ON a2.agent_id = p2.id "
+        "  WHERE p2.org_id = p.org_id AND p2.kind = 'agent' AND a2.role_key = a.role_key "
+        "  AND p2.display_name = p.display_name AND p2.status <> 'revoked' "
+        "  AND NOT EXISTS (SELECT 1 FROM identity_agent_aliases x2 WHERE x2.agent_id = p2.id)) > 1 AS shared_name ")
+
+
+def _rows_json(db, org_id: str, rows) -> list[dict[str, Any]]:
+    """Each row in the console's `Passport` shape, its ceilings, grant counts and projects read in
+    ONE statement each for all the rows."""
+    from sqlalchemy import text
+
+    ids = [r["id"] for r in rows]
+    if not ids:
+        return []
+    ceilings: dict[str, list[str]] = {i: [] for i in ids}
+    for agent, key in db.execute(text("SELECT agent_id, permission_key FROM identity_agent_ceilings "
+                                      "WHERE agent_id = ANY(:i) ORDER BY permission_key"), {"i": ids}).all():
+        ceilings[agent].append(key)
+    grant_counts = dict(db.execute(text(
+        "SELECT ag, count(*) FROM identity_delegation_grants g, unnest(g.agent_ids) ag "
+        "WHERE g.org_id = :o AND g.status = 'active' AND ag = ANY(:i) GROUP BY ag"), {"o": org_id, "i": ids}).all())
+    projects: dict[str, list[dict[str, str]]] = {i: [] for i in ids}
+    for ident, pid, name in db.execute(text(
+            f"SELECT DISTINCT s.ident, s.project_id, pr.name FROM ({_SEATS}) s JOIN projects pr ON pr.id = s.project_id "
+            "WHERE s.ident = ANY(:i) ORDER BY pr.name, s.project_id"), {"i": ids}).all():
+        projects[ident].append({"id": pid, "name": name})
+    out = []
+    for r in rows:
+        mine = projects[r["id"]]
+        name = r["display_name"]
+        if r["shared_name"] and len(mine) <= 1:
+            # Two identities of one role under one name: say which one this is.
+            name = f"{name} ({mine[0]['name'] if mine else 'no project'})"
+        sponsor = ({"id": r["sponsor_id"], "name": r["sponsor_name"], "hue": _hue(r["sponsor_id"]),
+                    "owner": bool(r["sponsor_is_owner"])} if r["sponsor_id"] else None)
+        out.append({
+            "id": r["id"], "agent_id": r["id"], "name": name, "role_key": r["role_key"],
+            "title": (r["ceiling_preset"] or "agent").replace("_", " ").capitalize(), "sponsor": sponsor,
+            "ceiling_preset": r["ceiling_preset"], "ceiling": ceilings[r["id"]],
+            "external_ceiling": dict(r["external_ceiling"] or {}), "can_spawn": r["can_spawn"],
+            "allowed_children": list(r["allowed_children"] or ()), "max_depth": r["max_depth"],
+            "autonomous": r["autonomous"], "status": r["status"], "sealed": r["version"] > 1,
+            "active_grants": int(grant_counts.get(r["id"], 0)),
+            "last_run_at": r["last_run_at"].isoformat() if r["last_run_at"] else None,
+            "lineage": [], "version": r["version"], "reissued_from": r["reissued_from"],
+            "projects": {"count": len(mine), "first": mine[:3]},
+            "project": mine[0] if len(mine) == 1 else None,
+        })
+    return out
+
+
+def list_page(db, org_id: str, *, limit: int = LIST_LIMIT, cursor: Optional[str] = None, q: Optional[str] = None,
+              role: Optional[str] = None, project: Optional[str] = None,
+              status: Optional[str] = None) -> dict[str, Any]:
+    """GET /v1/identity/agents: one page of identities, its totals, the org's counts, a by-role
+    summary and the projects to filter by. Seven statements, whatever the org holds."""
+    from sqlalchemy import text
+
+    limit = max(1, min(int(limit or LIST_LIMIT), LIST_MAX))
+    after = _cursor(cursor)
+    params: dict[str, Any] = {"o": org_id}
+    where = _filters(q, role, project, status, params)
+    keyset = ""
+    if after:
+        params["an"], params["ai"] = after
+        keyset = 'AND (p.display_name COLLATE "C", p.id COLLATE "C") > (CAST(:an AS TEXT) COLLATE "C", CAST(:ai AS TEXT) COLLATE "C") '
+    rows = db.execute(text(
+        _ROW + _AGENTS + _NOT_ALIAS + where + keyset
+        + 'ORDER BY p.display_name COLLATE "C", p.id COLLATE "C" LIMIT :n'), {**params, "n": limit + 1}).mappings().all()
+    more = len(rows) > limit
+    rows = rows[:limit]
+    totals = db.execute(text(
+        "SELECT count(*) FILTER (WHERE true " + where + ") AS total, "
+        "count(*) FILTER (WHERE p.status <> 'revoked') AS all_, "
+        "count(*) FILTER (WHERE p.status = 'active') AS active, "
+        "count(*) FILTER (WHERE p.status = 'suspended') AS suspended, "
+        "count(*) FILTER (WHERE p.status = 'revoked') AS revoked, "
+        "count(*) FILTER (WHERE lr.last_run_at IS NULL AND p.status <> 'revoked') AS never_used, "
+        "count(*) FILTER (WHERE sp.id IS NULL) AS unsponsored " + _AGENTS + _NOT_ALIAS), params).mappings().one()
+    role_params: dict[str, Any] = {"o": org_id}
+    role_where = _filters(q, None, project, status, role_params, with_role=False)
+    by_role = db.execute(text(
+        "SELECT a.role_key, min(p.display_name) AS name, count(DISTINCT p.id) AS agents, "
+        "count(DISTINCT s.project_id) AS projects, count(DISTINCT p.id) FILTER (WHERE p.status = 'active') AS active "
+        + _AGENTS.replace("WHERE p.org_id", f"LEFT JOIN ({_SEATS}) s ON s.ident = p.id WHERE p.org_id")
+        + _NOT_ALIAS + role_where + "GROUP BY a.role_key ORDER BY min(p.display_name), a.role_key"),
+        role_params).mappings().all()
+    projects = db.execute(text(
+        "SELECT pr.id, pr.name FROM projects pr JOIN workspaces w ON w.id = pr.workspace_id WHERE w.org_id = :o "
+        "AND EXISTS (SELECT 1 FROM roles r WHERE r.project_id = pr.id AND r.agent_id IS NOT NULL) "
+        "ORDER BY pr.name, pr.id"), {"o": org_id}).mappings().all()
+    agents = _rows_json(db, org_id, rows)
     return {
-        "id": g.id, "kind": "task" if g.task_run_id else "standing",
-        "user": {"id": g.user_principal_id, "name": person.split(" ")[0], "hue": _hue(g.user_principal_id)},
-        "agents": [{"id": a, "name": names.get(a, a)} for a in g.agent_ids],
-        "label": g.purpose or "acting for me", "permissions": sorted(g.permissions), "projects": list(g.project_ids),
-        "github": ({"repos": list(gh.get("repos") or []), "contents": gh.get("contents"),
-                    "pull_requests": gh.get("pull_requests"), "ref_rule": "boss/*" if gh.get("contents") == "write" else None,
-                    "as_user": bool(gh.get("as_user"))} if gh else None),
-        # Repositories on this machine the grant covers (BOSSAPP-1163; grants.local_resources).
-        "local": ({"repos": list(loc.get("repos") or [])} if loc.get("repos") else None),
-        "subdelegation": {"allowed": g.allow_subdelegation, "to": list(g.allowed_children)},
-        "max_depth": g.max_depth, "created_at": g.created_at.isoformat(),
-        "expires_at": g.expires_at.isoformat() if g.expires_at else None, "purpose": g.purpose or None,
-        "status": _STATUS.get(g.status.value, g.status.value),
-        "last_used_at": last.isoformat() if last else None, "last_used_run": last_run,
-        "task_run_id": g.task_run_id,
+        "agents": agents, "total": int(totals["total"]), "limit": limit,
+        "next_cursor": _next_cursor(rows[-1]["display_name"], rows[-1]["id"]) if more and rows else None,
+        "counts": {"all": int(totals["all_"]), "active": int(totals["active"]),
+                   "suspended": int(totals["suspended"]), "revoked": int(totals["revoked"]),
+                   "never_used": int(totals["never_used"]), "unsponsored": int(totals["unsponsored"])},
+        "by_role": [{"role_key": r["role_key"], "name": r["name"], "agents": int(r["agents"]),
+                     "projects": int(r["projects"]), "active": int(r["active"])} for r in by_role],
+        "projects": [{"id": r["id"], "name": r["name"]} for r in projects],
     }
 
 
 def _passport_json(p, db=None) -> dict[str, Any]:
-    """The console's `Passport` (apps/web/lib/identity/types.ts)."""
+    """The console's `Passport` (apps/web/lib/identity/types.ts) — with `db`, exactly the list's
+    row for it (_rows_json), plus what only its own page shows: lineage (its merged copies'
+    too), the projects it works in with each seat's customisation, and the merge record."""
     out = {"id": p.agent_id, "agent_id": p.agent_id, "name": p.role_key.capitalize(), "role_key": p.role_key,
            "title": (p.ceiling_preset or "agent").replace("_", " ").capitalize(), "sponsor": None,
            "ceiling_preset": p.ceiling_preset, "ceiling": sorted(p.ceiling), "external_ceiling": dict(p.external_ceiling),
            "can_spawn": p.can_spawn, "allowed_children": list(p.allowed_children), "max_depth": p.max_depth,
            "autonomous": p.autonomous, "status": p.status, "sealed": p.version > 1, "active_grants": 0,
            "last_run_at": None, "lineage": [], "version": p.version, "reissued_from": p.reissued_from}
-    if db is not None:
-        from sqlalchemy import text
+    if db is None:
+        return out
+    from sqlalchemy import text
 
-        from boss_engine.identity import lineage as _lineage
+    from boss_engine.identity import agent_merge
+    from boss_engine.identity import lineage as _lineage
 
-        out["lineage"] = [{"at": e["at"], "event": e["label"], "detail": e["detail"]}
-                          for e in _lineage.for_agent(db, p.org_id, p.agent_id, limit=10)["events"]]
-
-        names = _names(db, [p.agent_id, p.sponsor_principal_id])
-        out["name"] = names.get(p.agent_id, out["name"])
-        out["sponsor"] = {"id": p.sponsor_principal_id, "name": names.get(p.sponsor_principal_id, p.sponsor_principal_id),
-                          "hue": _hue(p.sponsor_principal_id)}
-        out["active_grants"] = int(db.execute(text(
-            "SELECT count(*) FROM identity_delegation_grants WHERE status = 'active' AND :a = ANY(agent_ids)"),
-            {"a": p.agent_id}).scalar_one())
-        last = db.execute(text(
-            "SELECT max(issued_at) FROM identity_run_credentials r WHERE r.subject_principal_id = :a OR EXISTS "
-            "(SELECT 1 FROM jsonb_array_elements_text(r.chain) h WHERE split_part(h, '#', 1) = :a)"),
-            {"a": p.agent_id}).scalar()
-        out["last_run_at"] = last.isoformat() if last else None
+    rows = db.execute(text(_ROW + _AGENTS + "AND p.id = :one"), {"o": p.org_id, "one": p.agent_id}).mappings().all()
+    if rows:
+        out = _rows_json(db, p.org_id, rows)[0]
+    merged = agent_merge.aliases_of(db, p.agent_id)
+    out["lineage"] = [{"at": e["at"], "event": e["label"], "detail": e["detail"]}
+                      for e in _lineage.for_agent(db, p.org_id, p.agent_id, limit=10,
+                                                  aliases=[m["agent_id"] for m in merged])["events"]]
+    seats = db.execute(text(
+        f"SELECT s.project_id, pr.name AS project_name, s.seat, r.display_name, r.identity_version, r.fingerprint "
+        f"FROM ({_SEATS}) s JOIN roles r ON r.agent_id = s.seat JOIN projects pr ON pr.id = s.project_id "
+        "WHERE s.ident = :a ORDER BY pr.name, s.project_id"), {"a": p.agent_id}).mappings().all()
+    prints = [r["fingerprint"] for r in seats if r["fingerprint"]]
+    usual = max(set(prints), key=prints.count) if prints else None
+    out["works_in"] = [{"project": {"id": r["project_id"], "name": r["project_name"]}, "seat": r["seat"],
+                        "name": r["display_name"], "version": r["identity_version"],
+                        # skills, MCP servers or settings changed for this project only
+                        "customised": bool(usual and r["fingerprint"] and r["fingerprint"] != usual)}
+                       for r in seats]
+    out["merged"] = merged
     return out
 
 
@@ -355,22 +563,32 @@ def build_identity_agents_router() -> APIRouter:
     # ---- Passports ----------------------------------------------------------------------------------
     @router.get("/v1/identity/agents")
     @permit(P.AGENT_PASSPORT_READ, scope=Scope.org())
-    def list_agents(request: Request):
-        from sqlalchemy import text
-
+    def list_agents(request: Request, limit: int = LIST_LIMIT, cursor: Optional[str] = None,
+                    q: Optional[str] = None, role: Optional[str] = None, project: Optional[str] = None,
+                    status: Optional[str] = None):
+        """One identity per role (BOSSAPP-1538): a page (`limit` <= 200, `cursor`), `q` on name or
+        role, `role` / `project` / `status` filters, the totals and a by-role summary."""
         ctx = _ctx(request)
-        with _engine().begin() as db:
-            ids = db.execute(text("SELECT id FROM identity_principals WHERE org_id = :o AND kind = 'agent' "
-                                  "ORDER BY display_name"), {"o": ctx.principal.org_id}).scalars().all()
-            return {"agents": [_passport_json(p, db) for p in (passports.get(i, db=db) for i in ids) if p]}
+        try:
+            with _engine().begin() as db:
+                return list_page(db, ctx.principal.org_id, limit=limit, cursor=cursor, q=q, role=role,
+                                 project=project, status=status)
+        except BadListQuery as exc:
+            return _err(exc.code, 422)
 
     def _get_passport(agent_id: str, request: Request):
+        from boss_engine.identity import agent_merge
+
         ctx = _ctx(request)
         with _engine().begin() as db:
-            p = passports.get(agent_id, db=db)
+            # A merged seat's id opens its role's identity (an old link, a run that named it).
+            p = passports.get(agent_merge.identity_of(db, agent_id), db=db)
             if p is None or p.org_id != ctx.principal.org_id:
                 return _err("not_found", 404)
-            return _passport_json(p, db)
+            body = _passport_json(p, db)
+            if p.agent_id != agent_id:
+                body["resolved_from"] = agent_id
+            return body
 
     @router.get("/v1/identity/agents/{agent_id}")
     @permit(P.AGENT_PASSPORT_READ, scope=Scope.org())
@@ -442,14 +660,17 @@ def build_identity_agents_router() -> APIRouter:
     @permit(P.AGENT_PASSPORT_READ, scope=Scope.org())
     def agent_lineage(agent_id: str, request: Request, limit: int = 50, before: Optional[int] = None):
         """§7.12 lineage by agent: Passport, grant and token events, newest first (`before` pages)."""
+        from boss_engine.identity import agent_merge
         from boss_engine.identity import lineage as _lineage
 
         ctx = _ctx(request)
         with _engine().begin() as db:
-            p = passports.get(agent_id, db=db)
+            p = passports.get(agent_merge.identity_of(db, agent_id), db=db)
             if p is None or p.org_id != ctx.principal.org_id:
                 return _err("not_found", 404)
-            return _lineage.for_agent(db, ctx.principal.org_id, agent_id, limit=limit, before=before)
+            merged = [m["agent_id"] for m in agent_merge.aliases_of(db, p.agent_id)]
+            return _lineage.for_agent(db, ctx.principal.org_id, p.agent_id, limit=limit, before=before,
+                                      aliases=merged)
 
     @router.post("/v1/identity/agents/{agent_id}/reissue", status_code=201)
     @permit(P.AGENT_PASSPORT_MANAGE, scope=Scope.org())
@@ -485,7 +706,7 @@ def build_identity_agents_router() -> APIRouter:
     def my_delegations(request: Request):
         ctx = _ctx(request)
         with _engine().begin() as db:
-            return {"delegations": [_grant_json(g, db) for g in grants.for_person(ctx.principal.id, db=db)]}
+            return {"delegations": _grants_json(grants.for_person(ctx.principal.id, db=db), db)}
 
     @router.get("/v1/identity/me/consent-requests/{consent_id}")
     @authenticated(self_only=True)
@@ -689,7 +910,7 @@ def build_identity_agents_router() -> APIRouter:
                                   "AND (CAST(:u AS TEXT) IS NULL OR user_principal_id = :u) "
                                   "ORDER BY created_at DESC LIMIT 500"),
                              {"o": ctx.principal.org_id, "u": user}).scalars().all()
-            return {"delegations": [_grant_json(grants.load(i, db=db), db) for i in ids]}
+            return {"delegations": _grants_json(grants.load_many(list(ids), db=db), db)}
 
     @router.get("/v1/identity/delegations/{grant_id}")
     @authenticated()

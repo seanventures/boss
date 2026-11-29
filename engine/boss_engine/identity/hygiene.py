@@ -30,7 +30,7 @@ AUDIT_MIN_RETENTION_DAYS = 30
 EGRESS_RETENTION_DAYS = 30
 EGRESS_PARTITIONS_AHEAD = 3
 #: Steps that need not run every 30-second pass: name -> seconds between runs (per process).
-_EVERY = {"audit_retention": 6 * 3600, "egress_partitions": 3600, "key_hygiene": 300}
+_EVERY = {"audit_retention": 6 * 3600, "egress_partitions": 3600, "key_hygiene": 300, "agent_identities": 600}
 _last_run: dict[str, float] = {}
 _last_lock = threading.Lock()
 
