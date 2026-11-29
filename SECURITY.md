@@ -16,6 +16,10 @@ A useful report includes:
 
 Leave credentials, customer data, and production access details out of the report.
 
+## Enterprise security evidence
+
+Architecture and data flows, the threat model, a SOC 2 / ISO 27001 controls map, questionnaire answers, the SBOM script and the full disclosure policy are in [docs/enterprise/](docs/enterprise/README.md). BOSS holds no security certification.
+
 ## What happens next
 
 Maintainers acknowledge the report, assess severity, and work with you on a fix and, where appropriate, a coordinated advisory. We do not publish a guaranteed response time, but reports that affect spend controls, approvals, or secrets are prioritized.

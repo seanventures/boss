@@ -74,4 +74,4 @@ The console, the Metatron terminal, the CLI, and MCP call the same API. [How the
 - The [fifteen example workflows](examples/README.md). Installing an example, or an agent definition, does not start work.
 - [Contributing](CONTRIBUTING.md)
 - [Apache License 2.0](LICENSE). Other components keep their own licenses ([notices](THIRD-PARTY-NOTICES.md)).
-- Security reports go to [boss@sean.net](mailto:boss@sean.net), not a public issue. See [SECURITY.md](SECURITY.md). Project spaces follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+- Security reports go to [boss@sean.net](mailto:boss@sean.net), not a public issue. See [SECURITY.md](SECURITY.md). Security and procurement reviews: the [enterprise evidence pack](docs/enterprise/README.md). Project spaces follow the [Code of Conduct](CODE_OF_CONDUCT.md).

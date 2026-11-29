@@ -5,6 +5,14 @@ cites the code or test it rests on, on `main`. Where something is missing or wea
 might assume, it says so. Ticket: BOSSAPP-1290. The pilot checklist that shows each control on an
 install is [PILOT_CHECKLIST.md](../preview/PILOT_CHECKLIST.md).
 
+> **Newer check:** [docs/enterprise/](../enterprise/README.md) (BOSSAPP-1525) re-checked this pack
+> against the code and supersedes it where they differ. Notably: backups made by
+> `scripts/install/backup.sh` include `.env` and the identity volume, unencrypted; the model-proxy
+> token lives about 75 minutes, not seconds; the sandbox fence allows ports, not hosts; a
+> production environment policy can skip the deploy card for stack/host deploys; on a development
+> install dev autonomy approves tier-2 self-fix installs; and asking for a microVM provider while
+> frozen falls back to the local sandbox rather than refusing.
+
 Paths are relative to the repository root. `engine/…` is the Python engine, `apps/api/…` the
 HTTP API, `scripts/install/…` the installer.
 
