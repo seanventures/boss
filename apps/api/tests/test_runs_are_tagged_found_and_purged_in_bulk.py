@@ -105,16 +105,19 @@ def test_tag_fifty_find_them_stop_twenty_purge_ten_and_the_audit_shows_it(
     assert {r["id"] for r in listed.json()["runs"]} == set(runs[:20])
     assert all(r["tags"]["group"] == "stop" for r in listed.json()["runs"])
 
-    # STOP 20 BY FILTER: preview, then act for the count the preview showed.
+    # STOP 20 BY FILTER: preview, then act for exactly the runs the preview showed.
     stop_filter = {"tag": [f"batch={batch}", "group=stop"]}
     preview = _bulk(client, "preview", action="cancel", **stop_filter)
     assert preview.status_code == 200, preview.text
     assert preview.json()["count"] == 20 and preview.json()["matched"] == 20
-    stale = _bulk(client, "cancel", expect=19, reason="clean-up", **stop_filter)
+    unconfirmed = _bulk(client, "cancel", reason="clean-up", **stop_filter)
+    assert unconfirmed.status_code == 422 and "selection" in unconfirmed.json()["detail"]
+    stale = _bulk(client, "cancel", selection="0" * 32, reason="clean-up", **stop_filter)
     assert stale.status_code == 409 and stale.json()["error"] == "selection_changed"
     assert stale.json()["preview"]["count"] == 20
     assert set(_statuses(engine, runs).values()) == {"running"}, "a stale confirm stops nothing"
-    stopped = _bulk(client, "cancel", expect=20, reason="clean-up", **stop_filter)
+    stopped = _bulk(client, "cancel", selection=preview.json()["selection"], reason="clean-up",
+                    **stop_filter)
     assert stopped.status_code == 200, stopped.text
     assert sorted(stopped.json()["cancelled"]) == sorted(runs[:20])
     after = _statuses(engine, runs + noise)
@@ -127,9 +130,10 @@ def test_tag_fifty_find_them_stop_twenty_purge_ten_and_the_audit_shows_it(
     assert preview["count"] == 10 and preview["remaining"] == 10
     # The 30 still running matched the tag and are not purgeable: said, not silently skipped.
     assert preview["matched"] == 20
-    refused = _bulk(client, "purge", expect=10, **purge_filter)
+    refused = _bulk(client, "purge", selection=preview["selection"], **purge_filter)
     assert refused.status_code == 422 and "why" in refused.json()["detail"]
-    purged = _bulk(client, "purge", expect=10, reason="test clean-up of batch", **purge_filter)
+    purged = _bulk(client, "purge", selection=preview["selection"],
+                   reason="test clean-up of batch", **purge_filter)
     assert purged.status_code == 200, purged.text
     deleted = purged.json()["deleted"]
     assert len(deleted) == 10 and set(deleted) <= set(runs[:20]) and purged.json()["audited"]
@@ -202,7 +206,7 @@ def test_a_bulk_action_never_reaches_another_projects_runs(client, engine, workf
     preview = _bulk(client, "preview", action="purge", tag=[f"batch={batch}"],
                     run_ids=[mine, theirs]).json()
     assert preview["run_ids"] == [mine] and preview["matched"] == 1
-    purged = _bulk(client, "purge", expect=1, reason="cross-project check",
+    purged = _bulk(client, "purge", selection=preview["selection"], reason="cross-project check",
                    tag=[f"batch={batch}"], run_ids=[mine, theirs]).json()
     assert purged["deleted"] == [mine]
     assert _statuses(engine, [theirs]) == {theirs: "cancelled"}
@@ -229,7 +233,8 @@ def test_a_purge_needs_a_filter_and_never_takes_a_run_on_hold_or_still_going(
     running = _bulk(client, "preview", action="purge", tag=[f"batch={batch}"],
                     status=["running"]).json()
     assert running["count"] == 0 and running["not_applicable"]["count"] == 1
-    purged = _bulk(client, "purge", expect=1, reason="hold check", tag=[f"batch={batch}"]).json()
+    purged = _bulk(client, "purge", selection=preview["selection"], reason="hold check",
+                   tag=[f"batch={batch}"]).json()
     assert purged["deleted"] == [done]
     assert set(_statuses(engine, [held, live])) == {held, live}
 
@@ -258,18 +263,25 @@ def test_run_again_in_bulk_starts_each_once_through_the_start_door(client, engin
         c.execute(text("UPDATE workflow_runs SET status='completed' WHERE id = ANY(:i)"),
                   {"i": runs})
     flt = {"tag": [f"batch={batch}"], "status": ["completed"]}
-    count = _bulk(client, "preview", action="rerun", **flt).json()["count"]
-    assert count == 2
-    first = _bulk(client, "rerun", expect=2, **flt)
+    preview = _bulk(client, "preview", action="rerun", **flt).json()
+    assert preview["count"] == 2
+    press = {"selection": preview["selection"], "request_key": "press-1", **flt}
+    first = _bulk(client, "rerun", **press)
     assert first.status_code == 200, first.text
     started = first.json()["started"]
-    assert sorted(s["id"] for s in started) == sorted(runs)
+    assert sorted(s["id"] for s in started) == sorted(runs) and first.json()["already"] == []
     new_ids = [s["new_run_id"] for s in started]
     # The re-runs carry the tags of the run they repeat.
     assert _search(client, tag=[f"batch={batch}"], status=["running"])["total"] == 2
-    # Sent again: the same re-runs, not two more.
-    again = _bulk(client, "rerun", expect=2, **flt).json()
-    assert sorted(s["new_run_id"] for s in again["started"]) == sorted(new_ids)
+    # The same press retried: the runs it started, said as such — nothing new, nothing claimed.
+    again = _bulk(client, "rerun", **press).json()
+    assert again["started"] == [] and sorted(a["new_run_id"] for a in again["already"]) == sorted(new_ids)
+    # A NEW press starts new runs (a fixed key per source run made every later press a no-op
+    # that said "started").
+    second = _bulk(client, "rerun", **{**press, "request_key": "press-2"}).json()
+    assert len(second["started"]) == 2
+    assert not {s["new_run_id"] for s in second["started"]} & set(new_ids)
+    assert _search(client, tag=[f"batch={batch}"], status=["running"])["total"] == 4
 
 
 def test_the_agents_start_workflow_tags_its_run_and_refuses_bad_tags(client, engine, workflow):
@@ -294,3 +306,70 @@ def test_the_agents_start_workflow_tags_its_run_and_refuses_bad_tags(client, eng
     refused = registry.invoke("start_workflow", ctx, project_id=PROJECT, actor="ceo",
                               args={**args, "tags": {"Bad Key": "x"}})
     assert refused["ok"] is False and "is not allowed" in refused["error"]
+
+
+def test_a_purge_confirmed_for_some_runs_never_deletes_others_of_the_same_count(
+        client, engine, workflow):
+    """The review's case: preview A,B; untag A, tag C; the count is still 2. The confirmation
+    names the runs, so the purge is refused and nothing is deleted."""
+    _, versions = workflow
+    batch = uuid4().hex[:8]
+    a, b, c = (_start(engine, versions[PROJECT]) for _ in range(3))
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE workflow_runs SET status='completed' WHERE id = ANY(:i)"),
+                     {"i": [a, b, c]})
+    for run_id in (a, b):
+        _tag(client, run_id, {"batch": batch})
+    flt = {"tag": [f"batch={batch}"]}
+    preview = _bulk(client, "preview", action="purge", **flt).json()
+    assert sorted(preview["run_ids"]) == sorted([a, b])
+    client.post(f"/v1/delivery-workflows/runs/{a}/tags",
+                json={"project_id": PROJECT, "actor": "ceo", "remove": ["batch"]})
+    _tag(client, c, {"batch": batch})
+    swapped = _bulk(client, "purge", selection=preview["selection"], reason="swap check", **flt)
+    assert swapped.status_code == 409, swapped.text
+    assert sorted(swapped.json()["preview"]["run_ids"]) == sorted([b, c])
+    assert set(_statuses(engine, [a, b, c])) == {a, b, c}, "nothing was deleted"
+
+
+def test_a_hold_placed_after_the_preview_stops_that_runs_delete(client, engine, workflow,
+                                                                monkeypatch):
+    """The hold is checked again under the row lock, at the delete itself."""
+    from boss_engine.services import run_bulk, run_tags
+
+    _, versions = workflow
+    batch = uuid4().hex[:8]
+    one, two = (_start(engine, versions[PROJECT]) for _ in range(2))
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE workflow_runs SET status='completed' WHERE id = ANY(:i)"),
+                     {"i": [one, two]})
+    for run_id in (one, two):
+        _tag(client, run_id, {"batch": batch})
+    real = run_bulk.confirmed
+
+    def confirmed_then_held(connection, *args, **kwargs):
+        current = real(connection, *args, **kwargs)
+        # The hold lands after the confirmation was checked and before the deletes.
+        run_tags.set_tags(connection, PROJECT, one, actor="ceo", tags={"hold": "legal-9"})
+        return current
+    monkeypatch.setattr(run_bulk, "confirmed", confirmed_then_held)
+    with engine.begin() as conn:
+        f = run_tags.parse_filter(tag=[f"batch={batch}"])
+        selection = run_bulk.plan(conn, PROJECT, f, "purge")["selection"]
+        out = run_bulk.purge(conn, PROJECT, f, actor="ceo", reason="hold race",
+                             selection=selection)
+    assert out["deleted"] == [two]
+    assert out["refused"][0]["id"] == one and "on hold" in out["refused"][0]["reason"]
+    assert set(_statuses(engine, [one, two])) == {one}
+
+
+def test_a_has_key_filter_and_the_run_page_carry_tags(client, engine, workflow):
+    _, versions = workflow
+    key = f"k{uuid4().hex[:8]}"
+    run_id = _start(engine, versions[PROJECT])
+    _tag(client, run_id, {key: "a,b"})
+    # One `tag` string is one term, commas and all, as the repeated query form is.
+    assert [r["id"] for r in _search(client, tag=[f"{key}=a,b"])["runs"]] == [run_id]
+    assert [r["id"] for r in _search(client, tag=[key])["runs"]] == [run_id]
+    detail = client.get(f"/v1/workflow-runs/{run_id}", params={"project_id": PROJECT})
+    assert detail.status_code == 200 and detail.json()["tags"] == {key: "a,b"}

@@ -1732,8 +1732,12 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
   const bulkTools = onTagFilter ? (
     <>
       <TagFilter terms={tagFilter ?? []} onChange={(terms) => { setTicked([]); onTagFilter(terms); }} />
+      {/* A bulk action acts in THIS project only (the org-wide list holds others' runs too):
+          only this project's runs can be ticked, and the bar says so. */}
       <BulkBar projectId={projectId} actor={actor} terms={tagFilter ?? []}
-               selected={ticked.filter((id) => runs.some((r) => r.id === id))}
+               selected={ticked.filter((id) => runs.some((r) => r.id === id
+                 && runProject(r, projectId) === projectId))}
+               otherProjects={runs.some((r) => runProject(r, projectId) !== projectId)}
                onClearSelection={() => setTicked([])} onDone={onBound} />
     </>
   ) : null;
@@ -1955,15 +1959,17 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
           // the left cannot separate two hundred lines of step detail from the row beneath it.
           <article key={run.id} className="dw-run" data-status={run.status} data-run-id={run.id}
                    data-open={open ? "true" : undefined} data-testid="dw-run"
-                   data-just-started={run.id === highlightRun ? "true" : undefined}>
-            {onTagFilter ? (
+                   data-just-started={run.id === highlightRun ? "true" : undefined}
+                   data-tickable={onTagFilter ? "true" : undefined}>
+            {onTagFilter ? (runProject(run, projectId) !== projectId
+              ? <span className="dw-run-select" aria-hidden /> : (
               <label className="dw-run-select" title="Tick to stop, run again or purge with others">
                 <input type="checkbox" checked={ticked.includes(run.id)} data-testid="dw-run-tick"
                        aria-label={`Select ${runSubject(run) ?? run.workflow_name}`}
                        onChange={(e) => setTicked((now) => e.target.checked
                          ? [...now, run.id] : now.filter((id) => id !== run.id))} />
               </label>
-            ) : null}
+            )) : null}
             {/* WHY THIS RUN IS SLOW, NEXT TO THE NUMBER THAT MISLEADS. The elapsed time is
                 what gets read as "BOSS is regressing"; if the machine took that time, it has
                 to say so in the same place. Renders nothing on a healthy host. */}

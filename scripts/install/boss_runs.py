@@ -17,7 +17,8 @@ Exit codes: 0 done, 1 refused or failed, 2 needs confirmation (no --yes and no t
 3 the selection changed between the preview and the confirmation (nothing was done).
 
 CONFIRMATION. cancel and purge always preview first (POST .../runs/bulk/preview) and act only for
-the count shown, sent back as `expect` — the API refuses if the selection changed meanwhile. They
+exactly the runs shown (the preview's `selection`, sent back) — the API refuses if any run in the
+selection changed meanwhile. They
 ask on the terminal, or need --yes. A batch is at most 100 runs; the preview says how many remain.
 
 AUTH: the person's own token (boss login), handed over on stdin by boss.sh; never an argument,
@@ -242,7 +243,7 @@ def cmd_bulk(boss: Boss, args) -> int:
             print("  nothing done.")
             return 0
     code, result = boss.call("POST", f"/v1/delivery-workflows/runs/bulk/{action}",
-                             body={**body, "expect": preview["count"], "reason": args.reason})
+                             body={**body, "selection": preview["selection"], "reason": args.reason})
     if code == 409 and isinstance(result, dict) and result.get("error") == "selection_changed":
         if args.json:
             print(json.dumps({"preview": result.get("preview"), "result": None,

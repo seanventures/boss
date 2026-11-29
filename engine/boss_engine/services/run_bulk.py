@@ -8,9 +8,9 @@ share:
 1. PLAN (`plan`): which runs match, which of them the action applies to and why the rest are
    left out — the same per-run decision the run's own buttons come from
    (workflow_run_actions.decide), so a bulk action can never do what the single button refuses.
-2. CONFIRM: the caller sends back the count the plan showed (`expect`). A different count means
-   the selection changed in between (a run finished, a new one was tagged) and nothing is done;
-   the caller is shown the new plan instead.
+2. CONFIRM: the caller sends back the plan's `selection`, a digest of exactly which runs it
+   showed. If the runs selected now are not those (a run finished, one was untagged and another
+   tagged), nothing is done and the caller is shown the new plan instead.
 3. ACT: each run goes through the one operation that exists for it (`cancel_run`, `delete_run`),
    in its own savepoint, so one refusal never undoes the rest and every guard those enforce
    still holds.
@@ -26,6 +26,7 @@ Runs tagged `hold` are never purged (the hold guard); there is no other retentio
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import replace
 from typing import Any, Optional
@@ -69,13 +70,21 @@ class BulkRefused(ValueError):
 
 
 class SelectionChanged(ValueError):
-    """The plan's count is not what the caller confirmed. `plan` is the plan now."""
+    """The runs the plan selects now are not the ones the caller confirmed. `plan` is the plan
+    now, with its own `selection` to confirm instead."""
 
-    def __init__(self, plan: dict[str, Any], expected: int):
+    def __init__(self, plan: dict[str, Any]):
         super().__init__(
-            f"The selection changed since it was shown: {plan['count']} run(s) now, "
-            f"{expected} when you confirmed. Nothing was done; check the new count and confirm again.")
+            f"The selection changed since it was shown: {plan['count']} run(s) now, and not "
+            "the same ones you confirmed. Nothing was done; check the new list and confirm again.")
         self.plan = plan
+
+
+def selection_of(run_ids: list[str]) -> str:
+    """THE CONFIRMATION: a digest of exactly which runs a plan would act on. A count alone let
+    a purge confirmed for A and B delete B and C after A was untagged and C tagged — same
+    count, different runs — and at the batch cap every count is the cap."""
+    return hashlib.sha256("\n".join(sorted(run_ids)).encode()).hexdigest()[:32]
 
 
 def batch_limit(action: str, limit: Optional[int] = None) -> int:
@@ -142,12 +151,16 @@ def plan(connection: Connection, project_id: str, f: RunFilter, action: str, *,
     return {
         "action": action, "project_id": project_id, "filter": f.public(),
         "matched": matched, "count": len(eligible), "run_ids": eligible, "limit": cap,
+        "selection": selection_of(eligible),
         "remaining": max(0, total_candidates - refused_count - len(eligible)),
         "refused_count": refused_count + out_of_state,
         "refused": refused,
         **({"not_applicable": {"count": out_of_state,
-                               "reason": f"in a state {action} does not apply to "
-                                         f"({', '.join(applicable) or 'none'} only)"}}
+                               "reason": (f"in a state {action} does not apply to; it applies "
+                                          f"to {', '.join(applicable)} runs")
+                               if applicable else
+                               f"in a state {action} does not apply to; the statuses asked for "
+                               f"include none {action} can act on"}}
            if out_of_state else {}),
     }
 
@@ -157,20 +170,22 @@ def _holds(connection: Connection, project_id: str, run_ids: list[str]) -> dict[
 
     rows = connection.execute(
         text("SELECT id, tags FROM workflow_runs WHERE project_id = :p AND id = ANY(:ids) "
-             "AND (tags -> :hold) IS NOT NULL"),
+             "AND tags ? :hold"),
         {"p": project_id, "ids": run_ids, "hold": HOLD_TAG},
     ).all()
     return {row[0]: tags_of(row[1]).get(HOLD_TAG, "") for row in rows}
 
 
-def _confirmed(connection: Connection, project_id: str, f: RunFilter, action: str,
-               expect: Optional[int], limit: Optional[int]) -> dict[str, Any]:
+def confirmed(connection: Connection, project_id: str, f: RunFilter, action: str,
+              selection: Optional[str], limit: Optional[int]) -> dict[str, Any]:
+    """The plan now, if it selects exactly the runs the caller confirmed (`selection`, from the
+    preview); else SelectionChanged carrying the new plan."""
+    if not selection:
+        raise BulkRefused("Confirm first: send `selection` from the preview, which names exactly "
+                          "the runs it showed.")
     current = plan(connection, project_id, f, action, limit=limit)
-    if expect is None:
-        raise BulkRefused("Confirm the count first: send `expect` with the count the preview "
-                          "showed.")
-    if int(expect) != current["count"]:
-        raise SelectionChanged(current, int(expect))
+    if str(selection) != current["selection"]:
+        raise SelectionChanged(current)
     return current
 
 
@@ -190,12 +205,12 @@ def _each(connection: Connection, run_ids: list[str], fn) -> tuple[list[str], li
 
 
 def cancel(connection: Connection, project_id: str, f: RunFilter, *, actor: str,
-           reason: str, expect: Optional[int], limit: Optional[int] = None) -> dict[str, Any]:
+           reason: str, selection: Optional[str], limit: Optional[int] = None) -> dict[str, Any]:
     """Stop every run the confirmed plan names — each through `cancel_run`, which stops the
     work it started too, not only the bookkeeping."""
     from .workflows import cancel_run
 
-    current = _confirmed(connection, project_id, f, "cancel", expect, limit)
+    current = confirmed(connection, project_id, f, "cancel", selection, limit)
     why = (reason or "").strip() or "stopped in bulk"
     done, refused = _each(connection, current["run_ids"], lambda run_id: cancel_run(
         connection, project_id, run_id, actor, reason=why[:500]))
@@ -204,19 +219,36 @@ def cancel(connection: Connection, project_id: str, f: RunFilter, *, actor: str,
 
 
 def purge(connection: Connection, project_id: str, f: RunFilter, *, actor: str, reason: str,
-          expect: Optional[int], auth: Any = None, limit: Optional[int] = None) -> dict[str, Any]:
+          selection: Optional[str], auth: Any = None,
+          limit: Optional[int] = None) -> dict[str, Any]:
     """Delete every run the confirmed plan names (`delete_run`, its guards intact), and record
     the purge in the org's security log at this transaction's commit."""
-    from .workflows import delete_run
+    from sqlalchemy import text
+
+    from .workflows import WorkflowConflictError, delete_run
 
     why = (reason or "").strip()
     if len(why) < 3:
         raise BulkRefused("Say why these runs are being purged: it is kept in the audit log.")
-    current = _confirmed(connection, project_id, f, "purge", expect, limit)
-    done, refused = _each(connection, current["run_ids"],
-                          lambda run_id: delete_run(connection, project_id, run_id, actor))
+    # The organisation the record goes to, BEFORE anything is deleted: a purge that cannot be
+    # recorded does not happen.
+    org_id = _org_for_audit(connection, project_id)
+    current = confirmed(connection, project_id, f, "purge", selection, limit)
+
+    def _delete(run_id: str) -> None:
+        # THE HOLD, AGAIN, UNDER THE ROW LOCK: one placed after the preview stops the delete.
+        tags = connection.execute(
+            text("SELECT tags FROM workflow_runs WHERE id = :id AND project_id = :p FOR UPDATE"),
+            {"id": run_id, "p": project_id}).scalar()
+        held = tags_of(tags).get(HOLD_TAG)
+        if held is not None:
+            raise WorkflowConflictError(
+                f"it is on hold ({HOLD_TAG}={held}); remove the {HOLD_TAG} tag to purge it")
+        delete_run(connection, project_id, run_id, actor)
+
+    done, refused = _each(connection, current["run_ids"], _delete)
     if done:
-        _audit(connection, project_id, auth=auth, details={
+        _audit(connection, project_id, org_id, auth=auth, details={
             "run_ids": done, "deleted": len(done), "refused": len(refused),
             "matched": current["matched"], "filter": current["filter"], "reason": why[:500],
             "actor": actor,
@@ -225,21 +257,27 @@ def purge(connection: Connection, project_id: str, f: RunFilter, *, actor: str, 
             "remaining": current["remaining"], "filter": current["filter"], "audited": bool(done)}
 
 
-def _audit(connection: Connection, project_id: str, *, auth: Any, details: dict[str, Any]) -> None:
-    """`workflow_run.purged` on the project's org chain, appended right before COMMIT (so the
-    org's chain lock is held for the instant of the commit, not the whole purge) and in the same
-    transaction as the deletes. With no org to record it under, the purge is refused."""
-    from .. import db as _db
-    from ..identity import audit
-    from ..identity.permissions_gen import P
+def _org_for_audit(connection: Connection, project_id: str) -> str:
+    """The PROJECT's organisation — the chain its runs belong to, whoever purges them. Never the
+    caller's: a record on another org's chain is a record nobody auditing this project reads."""
     from ..multirepo.common import org_of_project
 
-    # The PROJECT's organisation: the chain the run belonged to, whoever purged it.
-    org_id = org_of_project(connection, project_id) or (
-        auth.principal.org_id if auth is not None else None)
+    org_id = org_of_project(connection, project_id)
     if not org_id:
         raise BulkRefused("This project belongs to no organisation, so a purge could not be "
                           "recorded in its audit log. Nothing was deleted.")
+    return str(org_id)
+
+
+def _audit(connection: Connection, project_id: str, org_id: str, *, auth: Any,
+           details: dict[str, Any]) -> None:
+    """`workflow_run.purged` on the project's org chain, appended right before COMMIT (so the
+    org's chain lock is held for the instant of the commit, not the whole purge) and in the same
+    transaction as the deletes."""
+    from .. import db as _db
+    from ..identity import audit
+    from ..identity.permissions_gen import P
+
     fields = dict(target_type="project", target_id=project_id,
                   permission=P.WORKFLOW_RUN_DELETE.value, scope=f"project:{project_id}",
                   details=details)
@@ -256,4 +294,4 @@ def _audit(connection: Connection, project_id: str, *, auth: Any, details: dict[
 
 
 __all__ = ["HOLD_TAG", "MAX_BATCH", "MAX_RERUN", "BulkRefused", "SelectionChanged",
-           "batch_limit", "cancel", "plan", "purge"]
+           "batch_limit", "cancel", "confirmed", "plan", "purge", "selection_of"]

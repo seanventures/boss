@@ -93,8 +93,11 @@ export function TagFilter({ terms, onChange }: {
 }
 
 /** Stop / Run again / Purge for the ticked runs, or for every run the chips select. */
-export function BulkBar({ projectId, actor, terms, selected, onClearSelection, onDone }: {
+export function BulkBar({ projectId, actor, terms, selected, onClearSelection, onDone, otherProjects }: {
   projectId: string;
+  /** The list holds runs of other projects too (the org-wide list): a bulk action only ever
+   *  acts in `projectId`, and the bar says so. */
+  otherProjects?: boolean;
   actor: string;
   terms: string[];
   selected: string[];
@@ -106,25 +109,39 @@ export function BulkBar({ projectId, actor, terms, selected, onClearSelection, o
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  /** The runs the last action refused, each with its reason: a count alone says nothing. */
+  const [refusedNow, setRefusedNow] = useState<Array<{ id: string; reason: string }>>([]);
+  /** Run again's key for this press: a retried request finds its runs, the next press starts new ones. */
+  const [pressKey, setPressKey] = useState("");
   const scope = bulkFilter(projectId, terms, selected);
   // Only once something narrows the list: a bulk stop or purge of every run is not offered.
   if (!terms.length && !selected.length && !preview && !notice) return null;
+  const refusedList = (items: Array<{ id: string; reason: string }>, testId: string) => items.length ? (
+    <ul className="rb-refused detail" data-testid={testId}>
+      {items.slice(0, 20).map((r) => <li key={r.id}><code>{r.id}</code> {r.reason}</li>)}
+    </ul>
+  ) : null;
 
   const ask = async (action: BulkAction) => {
     setBusy(true);
     setNotice(null);
+    setRefusedNow([]);
     const r = await post("bulk_preview", { ...scope, bulk_action: action, actor });
     setBusy(false);
     if (!r.ok) { setNotice(r.error ?? "The preview was refused."); return; }
     setReason("");
+    setPressKey(`${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`);
     setPreview(r.data as BulkPreview);
   };
   const confirm = async () => {
     if (!preview) return;
     setBusy(true);
     const r = await post(`bulk_${preview.action}`, {
-      ...scope, actor, expect: preview.count, reason: reason.trim(),
+      // EXACTLY THE RUNS SHOWN: the preview's digest of them, not a count (two different runs
+      // can make the same count).
+      ...scope, actor, selection: preview.selection, reason: reason.trim(),
       ...(preview.limit ? { limit: preview.limit } : {}),
+      ...(preview.action === "rerun" ? { request_key: pressKey } : {}),
     });
     setBusy(false);
     if (!r.ok) {
@@ -137,7 +154,9 @@ export function BulkBar({ projectId, actor, terms, selected, onClearSelection, o
       setNotice(r.error ?? "Refused.");
       return;
     }
-    setNotice(resultSentence(preview.action, r.data as Record<string, unknown>));
+    const data = r.data as Record<string, unknown>;
+    setNotice(resultSentence(preview.action, data));
+    setRefusedNow((data.refused as Array<{ id: string; reason: string }> | undefined) ?? []);
     setPreview(null);
     onClearSelection();
     onDone();
@@ -148,8 +167,10 @@ export function BulkBar({ projectId, actor, terms, selected, onClearSelection, o
     <div className="rb-bar" data-testid="dw-bulk-bar">
       <span className="detail rb-scope" data-testid="dw-bulk-scope">
         {selected.length ? `${selected.length} ticked` : "Every run these tags select"}
+        {otherProjects ? <em className="rb-scope-note" data-testid="dw-bulk-this-project">
+          {" "}in this project only</em> : null}
         {selected.length ? (
-          <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" onClick={onClearSelection}
+          <button type="button" className="cap-btn" onClick={onClearSelection}
                   data-testid="dw-bulk-clear">
             <X size={12} weight="bold" aria-hidden /> Clear
           </button>
@@ -160,7 +181,8 @@ export function BulkBar({ projectId, actor, terms, selected, onClearSelection, o
         return (
           <GatedButton key={action} permission={PERMISSION[action]} projectId={projectId}
                        type="button" disabled={busy || !!preview}
-                       className={`wf-btn wf-btn-sm${action === "rerun" ? "" : " dw-stop"}`}
+                       // Stop and Purge destroy work, styled like "Remove this run"; Run again is not.
+                       className={`cap-btn${action === "rerun" ? "" : " dw-stop"}`}
                        data-testid={`dw-bulk-${action}`} onClick={() => void ask(action)}
                        title={`${BULK_VERB[action]} the selected runs: shows how many first`}>
             <Icon size={13} weight="bold" aria-hidden /> {BULK_VERB[action]}…
@@ -171,11 +193,7 @@ export function BulkBar({ projectId, actor, terms, selected, onClearSelection, o
         <div className="rb-confirm" role="group" aria-label="Confirm" data-testid="dw-bulk-confirm"
              data-action={preview.action} data-count={preview.count}>
           <p data-testid="dw-bulk-sentence">{previewSentence(preview)}</p>
-          {preview.refused.length ? (
-            <ul className="rb-refused detail" data-testid="dw-bulk-refused">
-              {preview.refused.slice(0, 5).map((r) => <li key={r.id}><code>{r.id}</code> {r.reason}</li>)}
-            </ul>
-          ) : null}
+          {refusedList(preview.refused, "dw-bulk-refused")}
           {preview.action !== "rerun" && preview.count ? (
             <input value={reason} onChange={(e) => setReason(e.target.value)} className="rb-reason"
                    data-testid="dw-bulk-reason"
@@ -186,14 +204,14 @@ export function BulkBar({ projectId, actor, terms, selected, onClearSelection, o
             {preview.count ? (
               <GatedButton permission={PERMISSION[preview.action]} projectId={projectId}
                            type="button" disabled={busy || needsReason}
-                           className={`wf-btn wf-btn-sm${preview.action === "rerun" ? " wf-btn-primary" : " dw-stop"}`}
+                           className={`cap-btn${preview.action === "rerun" ? " primary" : " dw-stop"}`}
                            data-testid="dw-bulk-go" onClick={() => void confirm()}
                            title={needsReason ? "Say why first" : undefined}>
                 <Check size={13} weight="bold" aria-hidden />
                 {busy ? "Working…" : `${BULK_VERB[preview.action]} ${preview.count}`}
               </GatedButton>
             ) : null}
-            <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" data-testid="dw-bulk-back"
+            <button type="button" className="cap-btn" data-testid="dw-bulk-back"
                     onClick={() => setPreview(null)} disabled={busy}>
               <X size={13} weight="bold" aria-hidden /> Cancel
             </button>
@@ -201,6 +219,7 @@ export function BulkBar({ projectId, actor, terms, selected, onClearSelection, o
         </div>
       ) : null}
       {notice ? <span className="detail rb-notice" role="status" data-testid="dw-bulk-notice">{notice}</span> : null}
+      {notice ? refusedList(refusedNow, "dw-bulk-result-refused") : null}
     </div>
   );
 }

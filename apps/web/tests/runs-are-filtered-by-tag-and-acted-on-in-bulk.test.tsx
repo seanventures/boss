@@ -68,7 +68,7 @@ function type(el: HTMLInputElement, value: string) {
 
 function preview(count: number, extra: Partial<BulkPreview> = {}): BulkPreview {
   return { action: "cancel", matched: count, count, run_ids: [], remaining: 0, limit: 100,
-           refused_count: 0, refused: [], ...extra };
+           selection: `sel${count}`, refused_count: 0, refused: [], ...extra };
 }
 
 /** The proxy, recorded: each POST body, answered by `reply(action, body)`. */
@@ -156,7 +156,9 @@ describe("bulk actions", () => {
     expect(sent[0]).toMatchObject({ action: "bulk_preview", bulk_action: "cancel", tag: ["batch=b1"], project_id: "p" });
     await press("dw-bulk-go");
     await settle(() => done.mock.calls.length === 1, "the reload");
-    expect(sent[1]).toMatchObject({ action: "bulk_cancel", expect: 20, tag: ["batch=b1"] });
+    // EXACTLY THE RUNS SHOWN: the preview's selection goes back, not a count.
+    expect(sent[1]).toMatchObject({ action: "bulk_cancel", selection: "sel20", tag: ["batch=b1"] });
+    expect(sent[1]).not.toHaveProperty("expect");
     expect(by("dw-bulk-notice")?.textContent).toBe("Stopped 20 runs.");
     expect(window.confirm).not.toHaveBeenCalled();
   });
@@ -174,7 +176,7 @@ describe("bulk actions", () => {
     expect((by("dw-bulk-go") as HTMLButtonElement).disabled).toBe(false);
     await press("dw-bulk-go");
     await settle(() => sent.length === 2, "the purge");
-    expect(sent[1]).toMatchObject({ action: "bulk_purge", expect: 10, reason: "test batch clean-up", run_ids: ["wfr_1"] });
+    expect(sent[1]).toMatchObject({ action: "bulk_purge", selection: "sel10", reason: "test batch clean-up", run_ids: ["wfr_1"] });
   });
 
   it("a count that changed is shown again, not acted on", async () => {
@@ -191,6 +193,39 @@ describe("bulk actions", () => {
     await settle(() => by("dw-bulk-confirm")?.dataset.count === "18", "the new count");
     expect(by("dw-bulk-notice")?.textContent).toContain("selection changed");
     expect(sent.filter((b) => b.action === "bulk_cancel")).toHaveLength(1);
+  });
+
+  it("run again lists every run it could not start, with why, and sends its press key", async () => {
+    const sent = mockProxy((b) => b.action === "bulk_preview"
+      ? [200, preview(2, { action: "rerun" })]
+      : [200, { action: "rerun", started: [], already: [], refused: [
+          { id: "wfr_a", reason: "This workflow needs a deployment target." },
+          { id: "wfr_b", reason: "Missing: Model." }] }]);
+    await mount(<BulkBar projectId="p" actor="ceo" terms={["batch=b1"]} selected={[]}
+                         onClearSelection={() => {}} onDone={() => {}} />);
+    await press("dw-bulk-rerun");
+    await settle(() => !!by("dw-bulk-go"), "the confirm step");
+    await press("dw-bulk-go");
+    await settle(() => !!by("dw-bulk-result-refused"), "the refused list");
+    expect(by("dw-bulk-notice")?.textContent).toBe("Started again 0 runs. 2 refused, each with why below.");
+    const items = [...by("dw-bulk-result-refused")!.querySelectorAll("li")].map((li) => li.textContent);
+    expect(items).toEqual(["wfr_a This workflow needs a deployment target.", "wfr_b Missing: Model."]);
+    expect(typeof sent[1].request_key).toBe("string");
+    expect(String(sent[1].request_key).length).toBeGreaterThan(6);
+  });
+
+  it("stop and purge look destructive, like Remove this run; run again does not", async () => {
+    await mount(<BulkBar projectId="p" actor="ceo" terms={["batch=b1"]} selected={[]}
+                         onClearSelection={() => {}} onDone={() => {}} />);
+    expect(by("dw-bulk-cancel")?.className).toBe("cap-btn dw-stop");
+    expect(by("dw-bulk-purge")?.className).toBe("cap-btn dw-stop");
+    expect(by("dw-bulk-rerun")?.className).toBe("cap-btn");
+  });
+
+  it("in the org-wide list it says it acts in this project only", async () => {
+    await mount(<BulkBar projectId="p" actor="ceo" terms={["batch=b1"]} selected={[]} otherProjects
+                         onClearSelection={() => {}} onDone={() => {}} />);
+    expect(by("dw-bulk-this-project")?.textContent).toContain("this project only");
   });
 
   it("each action is gated on its own permission: an operator may stop, not purge", async () => {

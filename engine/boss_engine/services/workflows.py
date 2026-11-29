@@ -4314,6 +4314,8 @@ def _serialize_run(row: Any) -> dict[str, Any]:
         "pins": _json(row.get("pins"), {}),
         "allow_live": _json(row.get("allow_live"), []),
         "rerun_of": _json(row.get("rerun_of"), None),
+        # key=value labels (services/run_tags.py, BOSSAPP-1519).
+        "tags": _json(row.get("tags"), {}) or {},
         "blocked_reason": row.get("blocked_reason"),
         "error": row.get("error"),
         "paused_at": _iso(row.get("paused_at")),

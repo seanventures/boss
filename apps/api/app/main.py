@@ -27006,8 +27006,21 @@ def list_delivery_runs(
                                             include_test=True)
     except _run_tags.RunTagError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    filter_sql, filter_params = _run_tags.where_sql(run_filter)
     with begin(engine) as connection:
+        # RUNS ON WORK ITEMS THIS VIEWER MAY NOT READ ARE NOT LISTED (BOSSAPP-876), exactly as
+        # search and the bulk actions leave them out: a chip must never show a run that a bulk
+        # action would then silently skip.
+        _items = connection.execute(
+            text("SELECT DISTINCT project_id, work_item_id FROM workflow_runs "
+                 "WHERE project_id = ANY(:p) AND work_item_id IS NOT NULL"),
+            {"p": project_ids}).all()
+        _by_project: dict[str, list[str]] = {}
+        for _pid, _item in _items:
+            _by_project.setdefault(str(_pid), []).append(str(_item))
+        run_filter.hidden_work_items = sorted(
+            {h for _pid, _ids in _by_project.items()
+             for h in _hidden_work_items(connection, _pid, _ids)})
+        filter_sql, filter_params = _run_tags.where_sql(run_filter)
         runs = connection.execute(
             text(
                 """

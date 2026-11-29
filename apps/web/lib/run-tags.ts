@@ -58,6 +58,8 @@ export type BulkPreview = {
   matched: number;
   count: number;
   run_ids: string[];
+  /** A digest of exactly `run_ids`: sent back to act, so the runs acted on are the runs shown. */
+  selection: string;
   remaining: number;
   limit: number;
   refused_count: number;
@@ -88,8 +90,10 @@ export function resultSentence(action: BulkAction, body: Record<string, unknown>
     : body.started) as unknown[] | undefined;
   const n = done?.length ?? 0;
   const refused = ((body.refused as unknown[] | undefined) ?? []).length;
+  const already = ((body.already as unknown[] | undefined) ?? []).length;
   const word = action === "cancel" ? "Stopped" : action === "purge" ? "Purged" : "Started again";
   return `${word} ${n} run${n === 1 ? "" : "s"}.`
-    + (refused ? ` ${refused} refused.` : "")
+    + (already ? ` ${already} already started by this press.` : "")
+    + (refused ? ` ${refused} refused, each with why below.` : "")
     + (action === "purge" && n ? " Recorded in the audit log." : "");
 }

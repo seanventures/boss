@@ -2,7 +2,7 @@
 (BOSSAPP-1519).
 
 Against a stand-in BOSS that records every request: list pages through the cursor with --all,
-cancel/purge preview first and send back the count shown as `expect`, a changed selection is
+cancel/purge preview first and send back the preview's `selection`, a changed selection is
 exit 3 with nothing done, no terminal and no --yes is exit 2, and the token travels in the
 Authorization header only — read from stdin, never an argument.
 """
@@ -104,7 +104,8 @@ def test_list_pages_through_the_cursor_and_prints_the_apis_json(boss, monkeypatc
 
 def _preview(count, **extra):
     return 200, {"action": "cancel", "matched": count, "count": count, "remaining": 0,
-                 "run_ids": [f"wfr_{i}" for i in range(count)], "refused": [], **extra}
+                 "run_ids": [f"wfr_{i}" for i in range(count)], "refused": [],
+                 "selection": f"sel{count}", **extra}
 
 
 def test_cancel_previews_then_acts_for_the_count_shown(boss, monkeypatch, capsys):
@@ -118,7 +119,7 @@ def test_cancel_previews_then_acts_for_the_count_shown(boss, monkeypatch, capsys
     preview, act = boss["seen"]
     assert preview["body"]["action"] == "cancel" and preview["body"]["tag"] == ["batch=b1"]
     assert act["path"].endswith("/bulk/cancel")
-    assert act["body"]["expect"] == 20 and act["body"]["reason"] == "tidy"
+    assert act["body"]["selection"] == "sel20" and act["body"]["reason"] == "tidy"
     doc = json.loads(out.out)
     assert doc["preview"]["count"] == 20 and doc["result"]["count"] == 20
 

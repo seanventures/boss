@@ -246,7 +246,8 @@ def parse_filter(*, tag: Any = None, status: Any = None, workflow: Any = None,
     if isinstance(tag, Mapping):
         terms = [(str(k), None if v is None else v) for k, v in tag.items()]
     else:
-        for term in _listish(tag) if isinstance(tag, str) else [str(t) for t in tag or []]:
+        # One string is ONE term, as the API's repeated `tag=` is: a value may hold a comma.
+        for term in [tag] if isinstance(tag, str) else [str(t) for t in tag or []]:
             if "=" in term:
                 k, v = term.split("=", 1)
                 terms.append((k, v))
@@ -282,7 +283,7 @@ def where_sql(f: RunFilter, alias: str = "r", workflow_alias: str = "d") -> tupl
         clauses.append(f"{alias}.tags @> CAST(:f_tags AS JSONB)")
         params["f_tags"] = json.dumps(f.tags)
     for i, key in enumerate(f.has):
-        clauses.append(f"({alias}.tags -> :f_has_{i}) IS NOT NULL")
+        clauses.append(f"{alias}.tags ? :f_has_{i}")
         params[f"f_has_{i}"] = key
     if f.statuses:
         clauses.append(f"{alias}.status = ANY(:f_status)")
