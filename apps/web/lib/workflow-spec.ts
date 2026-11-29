@@ -398,6 +398,21 @@ export function applyStepPatch(step: SpecStep, patch: StepPatch): SpecStep {
     binding = { ...binding, inputs: setOrDrop(inputs, name, value) };
     bindingTouched = true;
   }
+  if (patch.typedDecision) {
+    const prev = asObj(binding.typed_decision);
+    const nextTd: Obj = {
+      ...prev,
+      question: patch.typedDecision.question,
+      options: { ...patch.typedDecision.options },
+    };
+    if (patch.typedDecision.min_confidence === null || patch.typedDecision.min_confidence === undefined) {
+      delete nextTd.min_confidence;
+    } else if (Number.isFinite(patch.typedDecision.min_confidence)) {
+      nextTd.min_confidence = patch.typedDecision.min_confidence;
+    }
+    binding = { ...binding, typed_decision: nextTd };
+    bindingTouched = true;
+  }
   if (patch.approval || patch.approvalMore) {
     const approval = asObj(step.approval);
     let next: Obj = { ...approval };

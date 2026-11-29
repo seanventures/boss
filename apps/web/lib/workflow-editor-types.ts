@@ -226,6 +226,8 @@ export type EditorAction =
   | { type: "WIRE"; palette: Palette; ids?: string[] }
   /** A whole branch block placed at gap `at` (any gap INSERT takes); its head is selected. */
   | { type: "PLACE_BLOCK"; at: number; block: ControlDef["kind"] }
+  /** A typed_decision step paired with its condition and yes/no arms placed at gap `at`. */
+  | { type: "PLACE_TYPED_DECISION"; at: number }
   /** REMOVE on a block's head (a condition, parallel or loop) removes the whole block. */
   | { type: "REMOVE"; id: string }
   | { type: "ADD_BRANCH"; id: string }
@@ -252,6 +254,8 @@ export type StepPatch = { title?: string; captain?: string | null;
   skills?: string[]; mcp?: string[]; approval?: "auto" | "manual"; approvalMore?: Record<string, unknown>;
   input?: { name: string; source: InputSource | null }; produces?: string[];
   config?: Record<string, unknown>;
+  /** Typed-decision spec (`binding.typed_decision`): question, options map, and optional floor. */
+  typedDecision?: { question: string; options: Record<string, string>; min_confidence?: number | null };
   /** KG P6b: a step's captain switched to a connected outside agent, by its id — or cleared
    *  back to an in-process one (null). Written as `captain: {external_agent: <id>}`, the shape
    *  `/v1/delivery-workflows` reads for an `external_agent` step's binding. */
@@ -266,7 +270,7 @@ export type InputSource = { from_input: string } | { from_step: string; field: s
 /* ── Canvas (S2) ──────────────────────────────────────────────────────────────────── */
 
 export type PaletteItem = { capability?: string; customStep?: string; agentTask?: true; block?: BlockDef["kind"];
-  control?: ControlDef["kind"] };
+  control?: ControlDef["kind"]; typedDecisionBranch?: true };
 
 /* ── Implementations ────────────────────────────────────────────────────────────────────────── */
 

@@ -25,7 +25,9 @@ import {
   duplicateStep, insertStep, moveStep, pruneErrorPaths, removeStep, renameStepId, rewireLink, wireInputs,
 } from "./workflow-graph";
 import { freeStepId } from "./step-view";
-import { addBranch, blockOfHead, placeBlock, removeBlock, removeBranch } from "./workflow-blocks";
+import {
+  addBranch, blockOfHead, placeBlock, placeTypedDecisionBranch, removeBlock, removeBranch,
+} from "./workflow-blocks";
 import { applyStepPatch, deepEqual, inputsReadBy, mergeInputSchema } from "./workflow-spec";
 import { clearLayout, placeStep, pruneLayout, renameInLayout } from "./workflow-layout";
 
@@ -114,7 +116,7 @@ function travel(s: EditorState, spec: Spec, past: Spec[], future: Spec[]): Edito
 /** Actions that change the spec from the visual side: refused while the JSON is broken. */
 const VISUAL_EDITS = new Set<EditorAction["type"]>([
   "SET_SPEC", "INSERT", "MOVE", "PLACE", "RESET_LAYOUT", "REMOVE", "DUPLICATE", "PATCH_STEP", "RENAME_ID",
-  "PLACE_BLOCK", "ADD_BRANCH", "REMOVE_BRANCH", "REWIRE",
+  "PLACE_BLOCK", "PLACE_TYPED_DECISION", "ADD_BRANCH", "REMOVE_BRANCH", "REWIRE",
   "SET_INPUT_SCHEMA", "WIRE",
 ]);
 
@@ -195,6 +197,12 @@ export function editorReducer(s: EditorState, a: EditorAction): EditorState {
 
     case "PLACE_BLOCK": {
       const placed = placeBlock(s.spec, a.at, a.block);
+      if (!placed.head) return s;
+      return commit(s, declareNewReads(s.spec, placed.spec), { selection: placed.head });
+    }
+
+    case "PLACE_TYPED_DECISION": {
+      const placed = placeTypedDecisionBranch(s.spec, a.at);
       if (!placed.head) return s;
       return commit(s, declareNewReads(s.spec, placed.spec), { selection: placed.head });
     }
