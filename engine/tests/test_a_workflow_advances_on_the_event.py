@@ -112,6 +112,7 @@ def test_a_step_waiting_on_a_build_moves_within_a_second_of_the_build_finishing(
     build = RecordingTool("create_code_task", {"code_task_run_id": "crun_evt"})
     tool = Costs()
     monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([build, tool]))
+    advancer()
     with eng.begin() as c:
         _finish_code_task(c, project, "crun_evt", "running")
         _, version = _publish(c, project, "build_then", [
@@ -120,8 +121,7 @@ def test_a_step_waiting_on_a_build_moves_within_a_second_of_the_build_finishing(
              "next": ["after"]},
             _noop("after", [])], "build")
         run_id = _start(c, project, version["id"], {})["id"]
-    advancer()
-    assert _until(lambda: _steps_now(eng, run_id)["build"]["status"] == "waiting", 10)
+    assert _until(lambda: _steps_now(eng, run_id)["build"]["status"] == "waiting", 10), {k: (v["status"], v["last_error"], v["output"]) for k, v in _steps_now(eng, run_id).items() if v["status"] != "pending"}
     with eng.begin() as c:
         c.execute(text("UPDATE code_task_runs SET status = 'completed' WHERE id = 'crun_evt'"))
         finished = c.execute(text("SELECT clock_timestamp()")).scalar()

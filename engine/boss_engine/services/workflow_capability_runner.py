@@ -10036,5 +10036,5 @@ def sweep_gate_timeouts(
 #: What one tick is made of, for the guards that read its source (AP-P0 split the per-run body
 #: out of `tick` so `tick_per_step` can give it a transaction of its own; BOSSAPP-1508 split the
 #: execution of a claimed step out of it so the advancer can run it in a transaction of its own).
-TICK_PARTS = (tick, _live_runs, _revivable_runs, _advance_one_run, _run_claimed_step,
-              _claim_ready_steps, _hold_run, tick_per_step)
+TICK_PARTS = (tick, _live_runs, _revivable_runs, _run_claimed_step, _advance_one_run,
+              _claim_ready_steps, tick_per_step)

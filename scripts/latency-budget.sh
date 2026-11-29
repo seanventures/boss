@@ -9,16 +9,22 @@
 #
 # The database must be test-named (boss_test_*); the suite's own guard refuses the install's.
 # Runs in about a minute. `--mode tick` measures the legacy 20 s worker tick instead (report only).
+#
+# `--throughput` runs the throughput budget instead (engine/tests/test_workflow_throughput_budget.py,
+# about 6 minutes): workflows/hour on a rising start rate, light agent steps/hour and scripted-engine
+# builds/hour, with CPU, memory and Postgres load. `--report` names its JSON; it fails only when
+# BOSS_THROUGHPUT_MIN_WORKFLOWS_PER_HOUR is set and not met.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 url="${BOSS_LATENCY_BUDGET_DATABASE_URL:?set BOSS_LATENCY_BUDGET_DATABASE_URL to a scratch boss_test_* database}"
 case "${url##*/}" in boss_test_*) ;; *) echo "refused: the database must be named boss_test_*" >&2; exit 2 ;; esac
-report="" rounds="" mode="event"
+report="" rounds="" mode="event" suite="engine/tests/test_workflow_latency_budget.py"
 while [ $# -gt 0 ]; do
   case "$1" in
     --report) report="$2"; shift 2 ;;
     --rounds) rounds="$2"; shift 2 ;;
     --mode) mode="$2"; shift 2 ;;
+    --throughput) suite="engine/tests/test_workflow_throughput_budget.py"; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -32,8 +38,14 @@ thresholds='{
   "child_resume.p50": 500,
   "fanout_last.p50": 2000
 }'
+# THE THROUGHPUT FLOOR (workflows/hour sustained on the event path): half the laptop's measured
+# 3,600 (docs/benchmarks/WORKFLOW_BENCHMARK.md), so a regression that halves it fails the release.
+if [ "$suite" = "engine/tests/test_workflow_throughput_budget.py" ] && [ "$mode" = "event" ]; then
+  export BOSS_THROUGHPUT_MIN_WORKFLOWS_PER_HOUR="${BOSS_THROUGHPUT_MIN_WORKFLOWS_PER_HOUR:-1800}"
+fi
 cd "$here"
 exec env PYTHONPATH="$here:$here/engine" DATABASE_URL="$url" BOSS_TEST_DATABASE_URL="$url" \
   BOSS_LATENCY_MODE="$mode" BOSS_LATENCY_THRESHOLDS="${BOSS_LATENCY_THRESHOLDS:-$thresholds}" \
   ${rounds:+BOSS_LATENCY_ROUNDS="$rounds"} ${report:+BOSS_LATENCY_REPORT="$report"} \
-  python3 -m pytest engine/tests/test_workflow_latency_budget.py -q -s -p no:cacheprovider
+  ${report:+BOSS_THROUGHPUT_REPORT="$report"} \
+  python3 -m pytest "$suite" -q -s -p no:cacheprovider
