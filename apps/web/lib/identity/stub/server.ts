@@ -760,8 +760,8 @@ on("GET", "/v1/identity/agents", "agent_passport:read", ({ s, req }) => {
   });
 });
 // One agent per role (BOSSAPP-1538): the stub's fixtures hold no per-project copies to merge.
-on("GET", "/v1/identity/agent-merge", "agent_passport:read", () => ok({ off: false, ready_roles: 0, ready_copies: 0, roles: [] }));
-on("POST", "/v1/identity/agent-merge", "agent_passport:manage", () => ok({ merged: {}, deferred: {}, excluded: {} }));
+on("GET", "/v1/identity/agent-merge", "agent_passport:read", () => ok({ off: false, ready_roles: 0, ready_copies: 0, can_merge: true, roles: [] }));
+on("POST", "/v1/identity/agent-merge", "agent_passport:manage", () => err(422, "nothing_confirmed"));
 on("POST", "/v1/identity/agents/([^/]+)/unmerge", "agent_passport:manage", () => err(404, "not_merged"));
 on("GET", "/v1/identity/agents/([^/]+)/passport", "agent_passport:read", ({ s, m }) => {
   const a = s.passports.find((x) => x.id === m[1]);

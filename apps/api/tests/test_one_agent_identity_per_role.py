@@ -53,8 +53,13 @@ def _projects(ids: list[str]) -> list[str]:
 
 
 def _merge(world, who, roles=None):
+    """Confirm what the plan shows now: the ready roles (or `roles`), each by its digest."""
+    shown = _plan(world)
+    confirmed = {r: e["digest"] for r, e in shown.items() if e["status"] == "ready" and (roles is None or r in roles)}
+    if not confirmed:
+        return {"merged": {}}
     with world.engine.begin() as db:
-        return agent_merge.apply(db, world.ctx(who), world.org, role_keys=roles)
+        return agent_merge.apply(db, world.ctx(who), world.org, confirmed=confirmed)
 
 
 def _plan(world):
@@ -94,9 +99,12 @@ def test_boot_and_the_tick_only_propose_an_owner_confirms(world):
     with world.acting_as(world.ctx(owner)):
         shown = client.get("/v1/identity/agent-merge").json()
         before = client.get("/v1/identity/agents", params={"group": "role"}).json()
-        done = client.post("/v1/identity/agent-merge", json={}, headers={"sec-fetch-site": "same-origin"})
+        empty = client.post("/v1/identity/agent-merge", json={}, headers={"sec-fetch-site": "same-origin"})
+        done = client.post("/v1/identity/agent-merge", headers={"sec-fetch-site": "same-origin"},
+                           json={"roles": {r["role_key"]: r["digest"] for r in shown["roles"] if r["status"] == "ready"}})
         after = client.get("/v1/identity/agent-merge").json()
-    assert shown["ready_roles"] == 3 and shown["ready_copies"] == 12
+    assert shown["ready_roles"] == 3 and shown["ready_copies"] == 12 and shown["can_merge"] is True
+    assert empty.status_code == 422                                     # a confirm names what was reviewed
     assert before["roles_total"] == 3 and all(r["agents"] == 5 for r in before["roles"])   # one card per role
     assert done.status_code == 200, done.text
     assert sum(len(v) for v in done.json()["merged"].values()) == 12
@@ -119,9 +127,12 @@ def test_only_an_owner_merges_and_the_opt_out_holds(world, monkeypatch):
     with pytest.raises(agent_merge.MergeRefused) as refused:
         _merge(world, admin)
     assert refused.value.code == "owner_only"
+    with world.engine.begin() as db:
+        assert agent_merge.can_merge(db, world.ctx(admin), world.org) is False
+        assert agent_merge.can_merge(db, world.ctx(owner), world.org) is True
     monkeypatch.setenv("BOSS_AGENT_MERGE", "off")
-    with pytest.raises(agent_merge.MergeRefused) as off:
-        _merge(world, owner)
+    with pytest.raises(agent_merge.MergeRefused) as off, world.engine.begin() as db:
+        agent_merge.apply(db, world.ctx(owner), world.org, confirmed={ROLES[0]: "x"})
     assert off.value.code == "merge_off" and _plan(world) == {}
     monkeypatch.delenv("BOSS_AGENT_MERGE")
     assert _merge(world, owner)["merged"] and not _merge(world, owner)["merged"]       # and again: idempotent
@@ -177,8 +188,8 @@ def test_a_role_a_live_run_stands_on_is_deferred(world, who):
             {"j": f"rt_{uuid.uuid4().hex}", "o": world.org, "u": owner.id, "a": busy})
     plan = _plan(world)[ROLES[0]]
     assert plan["canonical"] == ids[0] and plan["status"] == "deferred" and plan["live"] == [busy]
-    report = _merge(world, owner)
-    assert not report["merged"] and report["deferred"] == {ROLES[0]: "a run is in flight"}
+    with pytest.raises(agent_merge.PlanChanged), world.engine.begin() as db:   # a deferred role is never merged
+        agent_merge.apply(db, world.ctx(owner), world.org, confirmed={ROLES[0]: plan["digest"]})
     with world.engine.begin() as db:
         db.execute(text("UPDATE identity_run_credentials SET revoked_at = now() WHERE run_id = 'run_live'"))
     assert _merge(world, owner)["merged"] == {ids[0]: [ids[1], ids[2]]}
@@ -405,3 +416,97 @@ def test_a_copy_found_after_the_identity_was_suspended_never_makes_a_second_iden
     plan = _plan(world)[ROLES[0]]
     assert plan["status"] == "excluded" and plan["canonical"] == canon and "suspended" in plan["reason"]
     assert not _merge(world, owner)["merged"] and extra[0] in plan["copies"]
+
+
+def test_the_confirm_is_bound_to_the_plan_the_owner_saw(world):
+    """The plan showed one canonical and one ceiling; a run since moved the canonical. The confirm
+    of the old plan merges nothing and answers the fresh plan to review (409 plan_changed)."""
+    owner = _owner(world)
+    ids = seed_agents(world, projects=3, roles=ROLES[:1], sponsor=owner)
+    shown = _plan(world)[ROLES[0]]
+    assert shown["canonical"] == ids[0]
+    with world.engine.begin() as db:
+        _ran(db, ids[2])                                          # run history now picks ids[2]
+        db.execute(text("UPDATE identity_agent_passports SET max_depth = 1 WHERE agent_id = :a"), {"a": ids[1]})
+    client = TestClient(app, raise_server_exceptions=False)
+    with world.acting_as(world.ctx(owner)):
+        stale = client.post("/v1/identity/agent-merge", headers={"sec-fetch-site": "same-origin"},
+                            json={"roles": {ROLES[0]: shown["digest"]}})
+    assert stale.status_code == 409 and stale.json()["error"] == "plan_changed", stale.text
+    fresh = {r["role_key"]: r for r in stale.json()["plan"]["roles"]}[ROLES[0]]
+    assert fresh["canonical"] == ids[2] and fresh["digest"] != shown["digest"]
+    assert {"kind": "rule", "rule": "max_depth", "label": "Max depth", "from": 3, "to": 1} in fresh["narrowing"]
+    with world.engine.begin() as db:
+        assert db.execute(text("SELECT count(*) FROM identity_agent_aliases WHERE org_id = :o"), {"o": world.org}).scalar() == 0
+    with world.acting_as(world.ctx(owner)):
+        ok = client.post("/v1/identity/agent-merge", headers={"sec-fetch-site": "same-origin"},
+                         json={"roles": {ROLES[0]: fresh["digest"]}})
+    assert ok.status_code == 200 and ok.json()["merged"] == {ids[2]: [ids[0], ids[1]]}
+
+
+def test_the_review_names_every_narrowing(world):
+    owner = _owner(world)
+    ids = seed_agents(world, projects=2, roles=ROLES[:1], sponsor=owner)
+    with world.engine.begin() as db:
+        db.execute(text("UPDATE identity_agent_passports SET can_spawn = true, allowed_children = ARRAY['qa'] "
+                        "WHERE agent_id = :a"), {"a": ids[1]})
+        db.execute(text("INSERT INTO identity_agent_ceilings (agent_id, permission_key) VALUES (:a, :k)"), {"a": ids[1], "k": EXTRA})
+        agent_merge.store_plan(db, world.org)
+        shown = {r["role_key"]: r for r in agent_merge.stored_plan(db, world.org)["roles"]}[ROLES[0]]
+    kinds = {(n["kind"], n.get("rule")) for n in shown["narrowing"]}
+    assert ("abilities", None) in kinds and ("rule", "can_spawn") in kinds and ("children", None) in kinds
+    assert {"kind": "rule", "rule": "can_spawn", "label": "Starts others", "from": True, "to": False} in shown["narrowing"]
+
+
+@pytest.mark.parametrize("who", ["identity", "copy"])
+def test_split_out_waits_for_a_live_run(world, who):
+    owner = _owner(world)
+    ids = seed_agents(world, projects=2, roles=ROLES[:1], sponsor=owner)
+    _merge(world, owner)
+    busy = ids[0] if who == "identity" else ids[1]
+    with world.engine.begin() as db:
+        db.execute(text(
+            "INSERT INTO identity_run_credentials (jti, org_id, run_id, subject_principal_id, mode, chain, depth, aud, "
+            "scope_hash, cnf_jkt, issued_at, expires_at) VALUES (:j, :o, 'run_s', :a, 'autonomous', '[]', 0, 'boss:api', "
+            "'h', 'k', now(), now() + interval '1 hour')"), {"j": f"rt_{uuid.uuid4().hex}", "o": world.org, "a": busy})
+    client = TestClient(app, raise_server_exceptions=False)
+    with world.acting_as(world.ctx(owner)):
+        r = client.post(f"/v1/identity/agents/{ids[1]}/unmerge", headers={"sec-fetch-site": "same-origin"})
+    assert r.status_code == 409 and r.json()["error"] == "run_in_flight" and r.json()["live"] == [busy]
+    with world.engine.begin() as db:
+        assert agent_merge.identity_of(db, ids[1]) == ids[0]           # still merged: nothing moved
+
+
+def test_split_out_moves_the_grants_made_for_its_project_since(world):
+    owner = _owner(world)
+    ids = seed_agents(world, projects=3, roles=ROLES[:1], sponsor=owner)
+    projects = _projects(ids)
+    _merge(world, owner)
+    only, wide = f"dlg_{uuid.uuid4().hex[:10]}", f"dlg_{uuid.uuid4().hex[:10]}"
+    with world.engine.begin() as db:        # made after the merge, for the identity
+        for gid, scope in ((only, [projects[1]]), (wide, [projects[1], projects[2]])):
+            db.execute(text(
+                "INSERT INTO identity_delegation_grants (id, org_id, user_principal_id, agent_ids, project_ids, status) "
+                "VALUES (:g, :o, :u, ARRAY[:a], :p, 'active')"),
+                {"g": gid, "o": world.org, "u": owner.id, "a": ids[0], "p": scope})
+        out = agent_merge.unmerge(db, world.ctx(owner), ids[1])
+        rows = dict(db.execute(text("SELECT id, agent_ids FROM identity_delegation_grants WHERE id = ANY(:g)"),
+                               {"g": [only, wide]}).all())
+    assert out["grants_moved"] == [only] and out["grants_kept_on_identity"] == [wide]
+    assert rows[only] == [ids[1]] and rows[wide] == [ids[0]]
+
+
+def test_a_project_less_cover_check_without_a_database_refuses(world):
+    owner = _owner(world)
+    ids = seed_agents(world, projects=1, roles=ROLES[:1], sponsor=owner)
+    gid = f"dlg_{uuid.uuid4().hex[:10]}"
+    with world.engine.begin() as db:
+        db.execute(text(
+            "INSERT INTO identity_delegation_grants (id, org_id, user_principal_id, agent_ids, project_ids, status) "
+            "VALUES (:g, :o, :u, ARRAY[:a], ARRAY[:p], 'active')"),
+            {"g": gid, "o": world.org, "u": owner.id, "a": ids[0], "p": _projects(ids)[0]})
+        g = grants.load(gid, db=db)
+        args = dict(agent_ids=[ids[0]], permissions=frozenset(), repos=(), run_id=None)
+        assert grants.covers(g, project_id=_projects(ids)[0], db=None, **args)
+        assert not grants.covers(g, project_id=None, db=None, **args)       # fails closed
+        assert grants.covers(g, project_id=None, db=db, **args)             # a one-project identity: as before

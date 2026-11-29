@@ -172,7 +172,7 @@ def test_the_authority_never_permits_merge_production_deploy_secrets_or_admin(en
         for forbidden in ("decision:approve", "deployment:production", "secret:manage",
                           "access_role:manage", "code_task:override"):
             assert not grants.covers(g, agent_ids=[world["agent"]], permissions=frozenset({forbidden}),
-                                     project_id=world["project"], repos=[REPO], run_id=None)
+                                     project_id=world["project"], repos=[REPO], run_id=None, db=c)
         # GitHub: push a boss/* branch and open a PR; never administration or workflows
         assert gh.get("contents") == "write" and gh.get("pull_requests") == "write"
         assert "administration" not in gh and "workflows" not in gh and not gh.get("as_user")

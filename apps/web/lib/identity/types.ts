@@ -244,7 +244,7 @@ export interface Passport {
   /** Its own page only: each project's seat, and whether that project customised it. */
   works_in?: { project: Ref; seat: string; name: string; version: number | null; customised: boolean }[];
   /** Its own page only: the per-project copies merged into it, and what the merge narrowed. */
-  merged?: { agent_id: string; name: string | null; merged_at: string; reason: string; differences: Record<string, unknown> }[];
+  merged?: { agent_id: string; name: string | null; merged_at: string; project: Ref | null; reason: string; differences: Record<string, unknown> }[];
 }
 
 /** GET /v1/identity/agents: one page of identities (BOSSAPP-1538). */
@@ -276,9 +276,21 @@ export interface AgentMergePlan {
   off: boolean;
   ready_roles: number;
   ready_copies: number;
+  /** The viewer is an Owner in a person's session: anyone else sees Merge disabled. */
+  can_merge: boolean;
   roles: { role_key: string; name: string | null; status: "ready" | "deferred" | "excluded"; reason: string | null;
-    canonical: string | null; copies: number; kept: number; preset: string | null; removed: string[]; computed_at: string }[];
+    canonical: string | null; copies: number; kept: number; preset: string | null; removed: string[];
+    /** Everything the merge narrows: abilities, and spawn / autonomy / depth / children / external rules. */
+    narrowing: MergeNarrowing[];
+    /** What the Owner confirms for this role (POST /v1/identity/agent-merge {roles: {role: digest}}). */
+    digest: string; computed_at: string }[];
 }
+
+export type MergeNarrowing =
+  | { kind: "abilities"; removed: string[] }
+  | { kind: "rule"; rule: "can_spawn" | "autonomous" | "max_depth"; label: string; from: boolean | number; to: boolean | number }
+  | { kind: "children"; removed: string[] }
+  | { kind: "external"; after: Record<string, unknown> };
 
 export type GrantKind = "standing" | "task" | "schedule";
 export type GrantStatus = "active" | "paused" | "revoked" | "expired";

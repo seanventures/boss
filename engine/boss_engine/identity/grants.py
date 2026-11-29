@@ -777,7 +777,9 @@ def narrow_grant(ctx: AuthContext, grant_id: str, permissions: frozenset[str], *
 # ---- just-in-time consent: does a standing or task grant cover this work? -----------------------------
 
 def covers(g: DelegationGrant, *, agent_ids: Iterable[str], permissions: frozenset[str], project_id: Optional[str],
-           repos: Iterable[str], run_id: Optional[str], db: Any = None) -> bool:
+           repos: Iterable[str], run_id: Optional[str], db: Any) -> bool:
+    """`db` is required: a lookup that names no project must be able to ask whether its agents
+    span several projects (None is accepted only with a project, and then never consulted)."""
     if not is_live(g):
         return False
     agent_ids = list(agent_ids)
@@ -785,7 +787,7 @@ def covers(g: DelegationGrant, *, agent_ids: Iterable[str], permissions: frozens
         return False
     if project_id and project_id not in g.project_ids:
         return False
-    if not project_id and g.project_ids and db is not None and spans_projects(db, agent_ids):
+    if not project_id and g.project_ids and (db is None or spans_projects(db, agent_ids)):
         # One agent identity per role (BOSSAPP-1538): an identity that works in several projects is
         # never covered by a project grant from a lookup that names no project; it would match a
         # grant for any of them.

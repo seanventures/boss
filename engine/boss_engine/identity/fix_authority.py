@@ -258,7 +258,7 @@ def ensure(db: Any, *, person_id: Optional[str], project_id: Optional[str],
     repos = [str(r) for r in repos if r]
     base = existing if existing is not None and grants.is_live(existing) else None
     if base is not None and grants.covers(base, agent_ids=agents, permissions=usable,
-                                          project_id=project_id, repos=repos, run_id=None):
+                                          project_id=project_id, repos=repos, run_id=None, db=db):
         return base
     resources = _resources(db, project_id, repos, base)
     if withheld:

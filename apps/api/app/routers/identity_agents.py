@@ -704,27 +704,35 @@ def build_identity_agents_router() -> APIRouter:
 
         ctx = _ctx(request)
         with _engine().begin() as db:
-            return agent_merge.stored_plan(db, ctx.principal.org_id)
+            return agent_merge.stored_plan(db, ctx.principal.org_id,
+                                           can_merge=agent_merge.can_merge(db, ctx, ctx.principal.org_id))
 
     @router.post("/v1/identity/agent-merge")
     @permit(P.AGENT_PASSPORT_MANAGE, scope=Scope.org())
     async def agent_merge_apply(request: Request):
-        """An Owner merges the ready roles: {roles?: [role_key, ...]} (all ready ones when absent).
-        The plan is computed again under lock; a role a run now stands on is deferred, not merged."""
+        """An Owner merges exactly the roles reviewed: {roles: {role_key: digest}} — the digest of
+        each plan entry shown. 409 plan_changed (with the fresh plan) when any differs now:
+        nothing merges then."""
         from boss_engine.identity import agent_merge
 
         body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
-        if not isinstance(body, dict) or set(body) - {"roles"}:
-            return _err("unknown_fields", 422)
-        roles = body.get("roles")
-        if roles is not None and (not isinstance(roles, list) or not all(isinstance(r, str) for r in roles)):
+        roles = body.get("roles") if isinstance(body, dict) else None
+        if not isinstance(body, dict) or set(body) - {"roles"} or not isinstance(roles, dict) or not roles \
+                or not all(isinstance(k, str) and isinstance(v, str) for k, v in roles.items()):
             return _err("invalid_request", 422)
+        ctx = _ctx(request)
         try:
-            ctx = _ctx(request)
             with _engine().begin() as db:
-                report = agent_merge.apply(db, ctx, ctx.principal.org_id, role_keys=roles)
+                report = agent_merge.apply(db, ctx, ctx.principal.org_id, confirmed=roles)
                 agent_merge.store_plan(db, ctx.principal.org_id)
                 return report
+        except agent_merge.PlanChanged as exc:
+            with _engine().begin() as db:              # the merge rolled back; store and show the plan now
+                agent_merge.store_plan(db, ctx.principal.org_id)
+                fresh = agent_merge.stored_plan(db, ctx.principal.org_id,
+                                                can_merge=agent_merge.can_merge(db, ctx, ctx.principal.org_id))
+            return JSONResponse(status_code=409, content={"error": "plan_changed", "roles": exc.detail["roles"],
+                                                          "plan": fresh})
         except agent_merge.MergeRefused as exc:
             return _err(exc.code, exc.status)
         except Exception as exc:  # noqa: BLE001
@@ -741,7 +749,7 @@ def build_identity_agents_router() -> APIRouter:
             with _engine().begin() as db:
                 return agent_merge.unmerge(db, ctx, agent_id)
         except agent_merge.MergeRefused as exc:
-            return _err(exc.code, exc.status)
+            return _err(exc.code, exc.status, **exc.detail)
         except Exception as exc:  # noqa: BLE001
             return _map(exc)
 
