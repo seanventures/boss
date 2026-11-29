@@ -24,7 +24,7 @@ import pytest
 
 from boss_engine.services import workflow_run_actions as actions_mod
 from boss_engine.services import workflows
-from boss_engine.services import workflow_recheck
+from boss_engine.services import run_code_pins, workflow_recheck
 from boss_engine.services.workflow_run_actions import decide, run_actions
 
 DOSSIER_OK = {"drun_ok": {"project_id": "p", "status": "completed", "has_findings": True}}
@@ -41,10 +41,22 @@ def researched(status="succeeded", discovery="drun_ok", **extra):
     return step("research", status, "research", {"discovery_id": discovery, **extra})
 
 
+#: A run held for a BOSS code change (run_code_pins): a CASES row's status may be a run dict.
+HELD = {"status": "paused", "code_hold": {
+    "kind": "code_version", "running": "1.0.0+b", "sentence": "Held: …",
+    "changes": [{"handler": "deploy", "from_version": 1, "to_version": 2, "steps": ["deploy"]}]}}
+
+
+def _run(status, run_input=None):
+    if isinstance(status, dict):
+        return {"input": run_input or {}, **status}
+    return {"status": status, "input": run_input or {}}
+
+
 def summary(run_status, steps, discoveries=None, run_input=None):
     """{key or key:step -> enabled} — the shape the table below is written in."""
     out = {}
-    for action in run_actions({"status": run_status, "input": run_input or {}}, steps,
+    for action in run_actions(_run(run_status, run_input), steps,
                               discoveries if discoveries is not None else DOSSIER_OK):
         name = action["key"] + (f":{action['step_id']}" if "step_id" in action else "")
         assert name not in out, f"{name} offered twice"
@@ -171,6 +183,11 @@ CASES = [
      None, {"stop": True, "stop_and_rerun": True}),
     ("paused", "paused", [step("build", "ready", "build")],
      None, {"stop": True, "stop_and_rerun": True}),
+    # HELD FOR A BOSS CODE CHANGE (BOSSAPP-1518): the two ways on beside Stop; never a plain
+    # resume, which would only be held again.
+    ("held for a BOSS code change", HELD, [step("deploy", "ready", "deploy")],
+     None, {"stop": True, "stop_and_rerun": True, "accept_code_change": True,
+            "migrate_to_running_code": True}),
     ("compensating: neither stopped nor removed until it finishes", "compensating",
      [step("deploy", "failed", "deploy")],
      None,
@@ -210,7 +227,7 @@ def test_research_is_found_by_what_it_produced_not_by_its_name():
 
 def test_every_disabled_action_says_why_and_every_action_has_a_label():
     for _case, status, steps, discoveries, _ in CASES:
-        for action in run_actions({"status": status, "input": {}}, steps,
+        for action in run_actions(_run(status), steps,
                                   discoveries if discoveries is not None else DOSSIER_OK):
             assert action["label"].strip()
             assert set(action) >= {"key", "label", "enabled", "reason"}
@@ -220,7 +237,7 @@ def test_every_disabled_action_says_why_and_every_action_has_a_label():
 def test_every_action_key_is_a_declared_one():
     seen = set()
     for _case, status, steps, discoveries, _ in CASES:
-        for action in run_actions({"status": status, "input": {}}, steps,
+        for action in run_actions(_run(status), steps,
                                   discoveries if discoveries is not None else DOSSIER_OK):
             seen.add(action["key"])
     declared = set(actions_mod.RUN_ACTION_KEYS) | set(actions_mod.STEP_ACTION_KEYS)
@@ -267,7 +284,7 @@ def test_the_list_and_the_gate_are_one_decision(case, status, steps, discoveries
     in every row: shown-enabled exactly where it is allowed, shown-disabled or absent exactly
     where it is refused, and every refusal carrying a sentence."""
     shown = summary(status, steps, discoveries)
-    run = {"status": status, "input": {}}
+    run = _run(status)
     for key, step_id in _every_question(steps):
         verdict = decide(run, steps, discoveries if discoveries is not None else DOSSIER_OK,
                          key, step_id)
@@ -296,6 +313,8 @@ def test_a_finished_run_never_shows_a_step_action_it_will_never_allow():
 #: The operation that performs each action, and so must ask `require` for it before changing
 #: anything. The console's buttons, the agent's tools and a raw API call all land in these.
 ENFORCED_BY = {
+    "accept_code_change": run_code_pins.accept_code_change,
+    "migrate_to_running_code": workflows._migrate_to_running_code,
     "retry_step": workflows.retry_failed_step,
     "skip_step": workflows.skip_failed_step,
     "stop": workflows.cancel_run,

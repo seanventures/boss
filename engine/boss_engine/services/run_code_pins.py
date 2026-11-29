@@ -20,10 +20,14 @@ WHAT IS PINNED, AND HOW
     - the running handler declares the old one in `compatible_with`: the step is claimed on the
       new code and `workflow.step_code_upgraded` notes it on the run's timeline;
     - anything else: NOTHING IS EXECUTED. The step stays ready, the run is held (`paused`, with
-      `code_hold`: the card), and `workflow.run_held_for_code` says why. The card offers
-      *resume on the new behaviour* (after review, `accept_code_change`), *migrate* the run to
-      the running code (`workflows.migrate_run(platform=True)`, rollback-able like any
-      migration) or *cancel*. Never a silent change of behaviour.
+      `code_hold`), `workflow.run_held_for_code` says why, and a PERSON IS ASKED: one open
+      decision per held run (`ensure_card`, in Needs you), whose options BOSS carries out when
+      chosen — *resume on the new behaviour* (`accept_code_change`), *migrate* the run to the
+      running code (`workflows.migrate_run(platform=True)`, rolled back newest first, the hold
+      coming back with it) or *cancel*. The run page offers the same two answers beside Stop
+      (workflow_run_actions). Answering needs what a platform migration needs
+      (workflow_run:compensate / workflow_manage). Never a silent change of behaviour; no
+      paused → running write skips the hold.
 * `upgrade_receipt` (GET /v1/workflow-code/receipt) lists the runs held this way and the runs in
   flight that started on another release.
 
@@ -38,7 +42,13 @@ NOT IN THIS SLICE: shipping a handler's previous major version beside the new on
 could *resume on the old behaviour*. Until handlers keep their old code for a release, that
 option is shown as unavailable on the card, with the reason; a bump without `compatible_with`
 holds the run instead. A run started before this record existed (an empty `code_version`) is
-pinned on its first claim to the code that claims it.
+pinned to v1 of every handler (every handler was v1 before the record), so a release that
+bumps one incompatibly holds it too.
+
+ALSO NOT COVERED: a step already `waiting` on async work (a build, a preview, a deploy) when BOSS
+is upgraded finishes on the new handler code; its completion is not checked against the pin.
+The check is at the claim. Enforcing a bump: engine/tests/test_a_capability_change_bumps_its_
+version.py fails when a capability's shape or tool handler changes without a version bump.
 """
 from __future__ import annotations
 
@@ -88,6 +98,8 @@ def running_code() -> dict[str, Any]:
 
 def release_label(code: Optional[Mapping[str, Any]]) -> str:
     code = code or {}
+    if code.get("legacy") or not code:
+        return "a release from before pinning"
     commit = str(code.get("commit") or "")
     return f"{code.get('boss') or 'unknown'}" + (f"@{commit[:12]}" if commit else "")
 
@@ -181,16 +193,34 @@ def _json(value: Any, default: Any) -> Any:
     return value
 
 
+#: EVERY HANDLER WAS VERSION 1 BEFORE THIS RECORD EXISTED. A run started before it (an empty
+#: `code_version`) is pinned to v1 of every handler — never to whatever code first claims it, or
+#: a release that bumps a handler incompatibly would run it on new code silently.
+LEGACY_HANDLER_VERSION = 1
+
+
 def pinned_version(run: Mapping[str, Any], row: Mapping[str, Any], name: str) -> Optional[int]:
     """The handler version a step is pinned to: its row's (a step claimed before keeps the
-    version it was claimed on), else the run's (recorded at start), else None (a run started
-    before this record existed)."""
+    version it was claimed on), else the run's (recorded at start); v1 for a run from before
+    the record; None for a handler a non-empty record does not name (a step a definition
+    migration added after the run started)."""
     if row.get("handler") == name and row.get("handler_version") is not None:
         return int(row["handler_version"])
-    handlers = (_json(run.get("code_version"), {}) or {}).get("handlers") or {}
+    recorded = _json(run.get("code_version"), {}) or {}
+    if not recorded:
+        return LEGACY_HANDLER_VERSION
+    handlers = recorded.get("handlers") or {}
     if name in handlers and handlers[name] is not None:
         return int(handlers[name])
     return None
+
+
+def legacy_record(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """What a run from before the record is pinned to: v1 of every handler it names."""
+    names = {handler_of(s)["name"] for s in spec.get("steps") or []
+             if str(s.get("kind") or "") not in CONTROL_KINDS}
+    return {"boss": None, "commit": None, "legacy": True,
+            "handlers": {n: LEGACY_HANDLER_VERSION for n in sorted(names)}}
 
 
 def verdict(pinned: Optional[int], current: Mapping[str, Any]) -> str:
@@ -214,13 +244,18 @@ def check_claim(connection: Connection, run: Mapping[str, Any], row: Mapping[str
     handler = handler_of(template or {"kind": row.get("step_kind")})
     pinned = pinned_version(run, row, handler["name"])
     said = verdict(pinned, handler)
-    if said == "unpinned" and not (_json(run.get("code_version"), {}) or {}):
-        # A RUN FROM BEFORE THIS RECORD is pinned, from here on, to the code that claims it.
+    recorded = _json(run.get("code_version"), {}) or {}
+    if not recorded:
+        # A RUN FROM BEFORE THIS RECORD: written down as what it is, v1 of every handler.
+        recorded = legacy_record(spec)
         connection.execute(text(
             "UPDATE workflow_runs SET code_version = CAST(:c AS JSONB) WHERE id = :id "
-            "AND code_version = '{}'::jsonb"),
-            {"id": run["id"], "c": json.dumps({**code_version_for(spec),
-                                               "pinned_on_first_claim": True})})
+            "AND code_version = '{}'::jsonb"), {"id": run["id"], "c": json.dumps(recorded)})
+        run = {**dict(run), "code_version": recorded}
+    if said == "unpinned":
+        # A handler the run's record does not name (a step a definition migration added after
+        # the run started): pinned now, to the code that claims it, and recorded.
+        repin(connection, run, {handler["name"]: int(handler["version"])})
     if said == "incompatible":
         hold(connection, run, row, spec)
         return None
@@ -292,6 +327,7 @@ def hold(connection: Connection, run: Mapping[str, Any], row: Mapping[str, Any],
              "route": "POST /v1/workflow-runs/{run_id}/cancel"},
         ],
     }
+    card["decision_id"] = ensure_card(connection, run, card)
     if row.get("status") in ("leased", "running"):
         connection.execute(text(
             "UPDATE workflow_step_runs SET status = 'ready', lease_owner = NULL, "
@@ -307,6 +343,88 @@ def hold(connection: Connection, run: Mapping[str, Any], row: Mapping[str, Any],
         "changes": changes, "started_on": card["started_on"], "running": card["running"],
         "sentence": sentence})
     return card
+
+
+def _card_question(connection: Connection, run: Mapping[str, Any], card: Mapping[str, Any]) -> str:
+    name = connection.execute(text(
+        "SELECT d.name FROM workflow_definitions d JOIN workflow_runs r "
+        "ON r.workflow_definition_id = d.id WHERE r.id = :r"), {"r": run["id"]}).scalar()
+    first = (card.get("changes") or [{}])[0]
+    # The run's id ends the question: two runs held for the same change are two cards, never one
+    # (create_blocking_decision folds an open card with the same words into it).
+    return (f"{name or 'A workflow'}: BOSS changed {first.get('handler')} "
+            f"(v{first.get('from_version')} → v{first.get('to_version')}) under this run. "
+            f"How should it go on? · {str(run['id'])[-8:]}")[:500]
+
+
+def ensure_card(connection: Connection, run: Mapping[str, Any], card: Mapping[str, Any]) -> str:
+    """THE PERSON'S CARD for a held run: one open decision per run (deduped), in Needs you, whose
+    options are exactly the answers — resume on the new behaviour, migrate to the running code,
+    cancel — each carried out by BOSS when chosen (decision_options, SYSTEM_EFFECT_TYPES).
+    Returns its id."""
+    from . import decision_options
+
+    from sqlalchemy import bindparam
+
+    from .decision_actions import OPEN_STATUSES
+
+    open_card = connection.execute(text(
+        "SELECT id FROM decisions WHERE project_id = :p AND status IN :open "
+        "AND recommendation->>'held_run_id' = :r ORDER BY created_at DESC LIMIT 1"
+    ).bindparams(bindparam("open", expanding=True)),
+        {"p": run["project_id"], "r": run["id"], "open": sorted(OPEN_STATUSES)}).scalar()
+    if open_card:
+        return str(open_card)
+    changes = card.get("changes") or []
+    words = "; ".join(f"{c.get('handler')} v{c.get('from_version')} → v{c.get('to_version')} "
+                      f"(steps {', '.join(c.get('steps') or [])})" for c in changes)
+    running = card.get("running")
+
+    def option(oid: str, label: str, detail: str) -> dict[str, Any]:
+        return {"id": oid, "label": label, "detail": detail,
+                "effects": [{"type": "workflow_code_hold", "run_id": run["id"], "choice": oid}]}
+
+    offered = decision_options.offer(
+        connection, project_id=str(run["project_id"]), question=_card_question(connection, run, card),
+        asker="boss", work_item_id=run.get("work_item_id"), risk_tier=2, system=True,
+        context=(f"BOSS was upgraded to {running} while this run was in flight. What changed: "
+                 f"{words}. Nothing has run on the new code. "
+                 f"Resuming on the old behaviour is not possible: {_OLD_BEHAVIOUR_UNAVAILABLE}."),
+        options=[
+            option("accept", "Resume on the new behaviour",
+                   f"You reviewed the change ({words}); the rest of the run uses it."),
+            option("migrate", "Migrate to the running code",
+                   f"Moves the whole run to {running}: every handler it names. Recorded as a "
+                   "migration, and it can be rolled back."),
+            option("cancel", "Cancel this run",
+                   "Stops the run and the work it started. Start the workflow again on the new "
+                   "code if it is still wanted."),
+        ],
+        extra={"held_run_id": run["id"], "step_id": card.get("step_id"),
+               "code_hold": {"changes": changes, "started_on": card.get("started_on"),
+                             "running": running}})
+    return str(offered["decision_id"])
+
+
+def close_card(connection: Connection, run: Mapping[str, Any], *, why: str, actor: str) -> None:
+    """The run's hold was answered some other way (the run page, the API): its open card goes."""
+    from . import run_decisions
+
+    for decision in run_decisions._decisions_of(connection, str(run["project_id"]),
+                                                str(run["id"])):
+        rec = run_decisions._recommendation(decision)
+        if rec.get("held_run_id") == run["id"]:
+            run_decisions._withdraw(connection, decision, str(run["id"]), why=why, actor=actor)
+
+
+def rehold(connection: Connection, run: Mapping[str, Any], card: Mapping[str, Any]) -> None:
+    """Put a hold back as it was (a platform migration rolled back), with an open card."""
+    card = {**dict(card)}
+    card["decision_id"] = ensure_card(connection, run, card)
+    connection.execute(text(
+        "UPDATE workflow_runs SET code_hold = CAST(:c AS JSONB), blocked_reason = :s, "
+        "updated_at = now() WHERE id = :id"),
+        {"id": run["id"], "c": json.dumps(card), "s": str(card.get("sentence") or "")[:1000]})
 
 
 def _emit(connection: Connection, run: Mapping[str, Any], kind: str, data: dict) -> None:
@@ -349,10 +467,10 @@ def accept_code_change(connection: Connection, *, project_id: str, run_id: str, 
     run = workflows._run_row(connection, run_id, lock=True)
     if run["project_id"] != project_id:
         raise workflows.WorkflowNotFoundError("Workflow run not found.")
+    from . import workflow_run_actions
+
+    workflow_run_actions.require(connection, project_id, run_id, "accept_code_change")
     card = _json(run.get("code_hold"), None)
-    if not card or run["status"] != "paused":
-        raise workflows.WorkflowConflictError(
-            "This run is not held for a BOSS code change, so there is nothing to accept.")
     spec = workflows._run_spec(connection, run_id)
     changes = _incompatible(connection, run, spec)
     moved = {c["handler"]: int(c["to_version"]) for c in changes}
@@ -371,7 +489,82 @@ def accept_code_change(connection: Connection, *, project_id: str, run_id: str, 
     emit_event(connection, project_id, "workflow.run_code_change_accepted", actor,
                "workflow_run", run_id, {"changes": changes, "reason": reason[:500],
                                         "running": release_label(running_code())})
+    close_card(connection, run, why=f"{actor} resumed the run on the new behaviour", actor=actor)
     return workflows.resume_run(connection, project_id, run_id, actor)
+
+
+# ── the card's answers (decision_options carries them out) ─────────────────────────────────────
+
+#: Who may answer a held run: the same as a platform migration (it re-pins what code runs).
+REVIEW_PERMISSION = "workflow_run:compensate"
+REVIEW_MEMBER_PERMISSION = "workflow_manage"
+
+
+def _may_review(connection: Connection, project_id: str, actor: str) -> Optional[str]:
+    from ..identity import approvals, claim
+
+    ctx = approvals.deciding_context()
+    try:
+        enforced = ctx is not None and claim.is_claimed(connection, ctx.principal.org_id)
+    except Exception:  # noqa: BLE001 — an install without the identity tables: member rules
+        enforced = False
+    if enforced:
+        from ..identity import authz
+        from ..identity.scope import ResolvedScope
+
+        allowed = authz.check(ctx, REVIEW_PERMISSION,
+                              ResolvedScope.in_project(ctx.principal.org_id, project_id),
+                              db=connection).allowed
+        return None if allowed else (
+            f"Answering a held run re-pins the code it runs, which needs {REVIEW_PERMISSION} "
+            "(Owner or Admin). Hand this card to someone who has it.")
+    from ..config import get_settings
+    from .members import (MemberDirectoryService, ProjectMemberNotFoundError,
+                          ProjectMemberPermissionError)
+
+    try:
+        MemberDirectoryService(get_settings()).require_member(
+            connection, project_id, actor, permission=REVIEW_MEMBER_PERMISSION)
+    except (ProjectMemberNotFoundError, ProjectMemberPermissionError):
+        return (f"Answering a held run re-pins the code it runs, which needs the "
+                f"{REVIEW_MEMBER_PERMISSION} permission. Hand this card to someone who has it.")
+    return None
+
+
+def refusal_to_choose(connection: Connection, project_id: str, run_id: str, actor: str, *,
+                      decision_id: str) -> Optional[str]:
+    """Why this card's answer must not be carried out — or None. Checked before the approval."""
+    row = connection.execute(text(
+        "SELECT status, code_hold FROM workflow_runs WHERE id = :r AND project_id = :p"),
+        {"r": run_id, "p": project_id}).mappings().first()
+    card = _json(row["code_hold"], None) if row else None
+    if not row or not card or row["status"] != "paused":
+        return "This run is no longer held for a BOSS code change, so there is nothing to answer."
+    if card.get("decision_id") and card["decision_id"] != decision_id:
+        return "This run's hold has a newer card; answer that one."
+    return _may_review(connection, project_id, actor)
+
+
+def carry_out_choice(connection: Connection, *, project_id: str, run_id: str, choice: str,
+                     actor: str, decision_id: str) -> dict[str, Any]:
+    from . import workflows
+
+    why = f"chosen on decision {decision_id}"
+    if choice == "accept":
+        accept_code_change(connection, project_id=project_id, run_id=run_id, actor=actor,
+                           reason=f"Resumed on the new behaviour ({why}).")
+        return {"run_id": run_id, "resumed": "new behaviour"}
+    if choice == "migrate":
+        workflows.migrate_run(connection, project_id=project_id, run_id=run_id,
+                              target_version_id=None, actor=actor, platform=True,
+                              reason=f"Migrated to the running code ({why}).")
+        workflows.resume_run(connection, project_id, run_id, actor)
+        return {"run_id": run_id, "migrated_to": release_label(running_code())}
+    if choice == "cancel":
+        workflows.cancel_run(connection, project_id, run_id, actor,
+                             reason=f"Cancelled instead of running on changed code ({why}).")
+        return {"run_id": run_id, "cancelled": True}
+    raise ValueError(f"unknown choice {choice}")
 
 
 def migrate_to_running_code(connection: Connection, run: Mapping[str, Any],
@@ -380,6 +573,8 @@ def migrate_to_running_code(connection: Connection, run: Mapping[str, Any],
     to the running release and handlers. Returns (old code_version, new code_version)."""
     old = dict(_json(run.get("code_version"), {}) or {})
     fresh = code_version_for(spec)
+    close_card(connection, run, why="the run was migrated to the running code",
+               actor="workflow")
     new = {**fresh, "migrated_from": release_label(old) if old else None}
     connection.execute(text(
         "UPDATE workflow_runs SET code_version = CAST(:c AS JSONB), code_hold = NULL, "
@@ -432,6 +627,8 @@ def upgrade_receipt(connection: Connection, project_id: str) -> dict[str, Any]:
             "not_covered": sorted(k for k in uncovered() if k != "release")}
 
 
-__all__ = ["CONTROL_KINDS", "HOLD_KIND", "accept_code_change", "check_claim", "code_version_for",
+__all__ = ["CONTROL_KINDS", "HOLD_KIND", "LEGACY_HANDLER_VERSION", "accept_code_change",
+           "carry_out_choice", "close_card", "ensure_card", "legacy_record", "refusal_to_choose",
+           "rehold", "check_claim", "code_version_for",
            "handler_of", "hold", "migrate_to_running_code", "pinned_version", "release_label",
            "repin", "running_code", "uncovered", "upgrade_receipt", "verdict"]

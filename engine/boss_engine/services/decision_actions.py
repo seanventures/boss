@@ -860,6 +860,14 @@ def allowed_actions(decision: Mapping[str, Any]) -> list[dict[str, Any]]:
                 (f"Carries out: {words}. A target changed since the question was asked is "
                  "skipped." if words else "Records this choice; it carries nothing out.")),
                 "choose": option.get("id")})
+        if _rec(decision).get("held_run_id"):
+            # A RUN HELD FOR A BOSS CODE CHANGE (run_code_pins, BOSSAPP-1518): declining the
+            # card leaves the run held, answerable on its own page.
+            return [*offered,
+                    _action("reject", "Leave it held", "neutral",
+                            "Closes this card. The run stays held, and nothing runs, until "
+                            "someone resumes, migrates or cancels it on the run's page."),
+                    _delegate()]
         return [
             *offered,
             _action("reject", "None of these", "reject",

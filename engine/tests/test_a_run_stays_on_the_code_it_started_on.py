@@ -201,13 +201,14 @@ def test_migrate_a_held_run_to_the_running_code_and_roll_it_back(eng, project, t
         assert migrated["code_version"]["handlers"] == {"cost_check": 2}
         migration = migrated["migrations"][0]
 
-        # Rolled back, the pins go back to v1: the next claim is held again, never run.
+        # Rolled back, the pins go back to v1 and the hold comes back with them: nothing runs.
         workflows.rollback_migration(c, project_id=project, run_id=run["id"],
                                      migration_id=migration["id"], actor="test")
-        assert _run(c, run["id"])["code_version"]["handlers"] == {"cost_check": 1}
-        workflows.resume_run(c, project, run["id"], "test")
+        back = _run(c, run["id"])
+        assert back["code_version"]["handlers"] == {"cost_check": 1}
+        assert back["status"] == "paused" and back["code_hold"]["changes"][0]["to_version"] == 2
         _tick(c, eng, project, times=1)
-        assert _run(c, run["id"])["status"] == "paused" and len(tool.calls) == 1
+        assert len(tool.calls) == 1
 
         # Migrated again and resumed: it finishes on the running code.
         workflows.migrate_run(c, project_id=project, run_id=run["id"], target_version_id=None,
@@ -252,7 +253,7 @@ def test_the_receipt_lists_runs_pinned_to_another_release(eng, project, tool, mo
     assert "kernel" in receipt["not_covered"]
 
 
-def test_a_run_from_before_the_record_is_pinned_on_its_first_claim(eng, project, tool):
+def test_a_run_from_before_the_record_is_pinned_to_v1_of_every_handler(eng, project, tool):
     with eng.begin() as c:
         run = _start(c, project, _two_steps(c, project, "pin_legacy")["id"])
         c.execute(text("UPDATE workflow_runs SET code_version = '{}'::jsonb WHERE id = :r"),
@@ -262,7 +263,220 @@ def test_a_run_from_before_the_record_is_pinned_on_its_first_claim(eng, project,
 
     assert state["status"] == "completed" and len(tool.calls) == 2
     assert state["code_version"]["handlers"] == {"cost_check": 1}
-    assert state["code_version"]["pinned_on_first_claim"] is True
+    assert state["code_version"]["legacy"] is True
+
+
+def test_a_run_from_before_the_record_is_held_when_a_release_bumps_its_handler(
+        eng, project, tool, monkeypatch):
+    """Every handler was v1 before this record existed: a pre-record run left unclaimed until a
+    release bumps a handler incompatibly is held — never pinned to the new code it meets."""
+    with eng.begin() as c:
+        run = _start(c, project, _two_steps(c, project, "pin_legacy_bumped")["id"])
+        c.execute(text("UPDATE workflow_runs SET code_version = '{}'::jsonb WHERE id = :r"),
+                  {"r": run["id"]})
+        _bump(monkeypatch, 2)
+        _tick(c, eng, project)
+        state = _run(c, run["id"])
+
+    assert not tool.calls
+    assert state["status"] == "paused"
+    assert state["code_hold"]["changes"][0]["from_version"] == 1
+    assert state["code_hold"]["started_on"] == "a release from before pinning"
+
+
+# ── the person's card ────────────────────────────────────────────────────────────────────────
+
+def _member(c, project_id: str, member_id: str, permissions: list[str]) -> None:
+    import json as _json
+
+    c.execute(text(
+        "INSERT INTO project_members (id, project_id, member_id, display_name, member_type, "
+        "role_keys, permissions) VALUES (:i, :p, :m, :m, 'human', '[\"ceo\"]'::jsonb, "
+        "CAST(:perms AS JSONB)) ON CONFLICT DO NOTHING"),
+        {"i": f"pm_{project_id}_{member_id}", "p": project_id, "m": member_id,
+         "perms": _json.dumps(permissions)})
+
+
+def _svc():
+    from boss_engine.config import get_settings
+    from boss_engine.services.decisions import DecisionService
+
+    return DecisionService(get_settings())
+
+
+def _cards(c, run_id: str) -> list[dict]:
+    return [dict(r) for r in c.execute(text(
+        "SELECT id, status, question, recommendation FROM decisions "
+        "WHERE recommendation->>'held_run_id' = :r ORDER BY created_at"),
+        {"r": run_id}).mappings().all()]
+
+
+def _held(c, eng, project, monkeypatch, key):
+    """A run started on cost_check v1, met by v2 at its first claim: held before anything ran."""
+    run = _start(c, project, _two_steps(c, project, key)["id"])
+    c.execute(text("UPDATE workflow_runs SET code_version = jsonb_set(code_version, "
+                   "'{handlers,cost_check}', '1') WHERE id = :r"), {"r": run["id"]})
+    if wc.CAPABILITIES["cost_check"].version < 2:
+        _bump(monkeypatch, 2)
+    _tick(c, eng, project, times=1)
+    assert _run(c, run["id"])["status"] == "paused"
+    return run
+
+
+@pytest.fixture(autouse=True)
+def _members_go_first(eng, project):
+    yield
+    with eng.begin() as c:
+        c.execute(text("DELETE FROM project_members WHERE project_id = :p"), {"p": project})
+        c.execute(text("DELETE FROM decision_effect_runs WHERE project_id = :p"), {"p": project})
+
+
+def test_a_held_run_reaches_a_person_as_one_card_with_its_answers(
+        eng, project, tool, monkeypatch):
+    from boss_engine.services import decision_actions, workflow_run_actions
+
+    with eng.begin() as c:
+        run = _held(c, eng, project, monkeypatch, "pin_card")
+        # Held again (a plain re-check of the run): still one open card, never a second.
+        card = _run(c, run["id"])["code_hold"]
+        pins.hold(c, workflows._run_row(c, run["id"]),
+                  c.execute(text("SELECT * FROM workflow_step_runs WHERE workflow_run_id = :r "
+                                 "AND step_id = 'b'"), {"r": run["id"]}).mappings().one(),
+                  workflows._run_spec(c, run["id"]))
+        cards = _cards(c, run["id"])
+        decision = _svc().get_row(c, cards[0]["id"])
+        offered = decision_actions.allowed_actions(decision)
+        waiting = decision_actions.count_waiting_on_operator(c, project)
+        actions = {a["key"]: a for a in workflow_run_actions.actions_for(
+            c, project, [run["id"]])[run["id"]]}
+
+    assert len(cards) == 1 and cards[0]["status"] == "pending"
+    assert card["decision_id"] == cards[0]["id"]
+    assert "cost_check" in cards[0]["question"] and "v1 → v2" in cards[0]["question"]
+    rec = cards[0]["recommendation"]
+    assert rec["code_hold"]["changes"][0]["handler"] == "cost_check"
+    assert "v1 → v2" in rec["summary"]
+    chosen = {a.get("choose"): a["label"] for a in offered if a["action"] == "approve"}
+    assert chosen == {"accept": "Resume on the new behaviour",
+                      "migrate": "Migrate to the running code", "cancel": "Cancel this run"}
+    assert any(a["action"] == "reject" and a["label"] == "Leave it held" for a in offered)
+    assert waiting >= 1                                   # it is in Needs you
+    # The run's own page offers the same answers; never a plain Resume.
+    assert actions["accept_code_change"]["enabled"] and actions["migrate_to_running_code"]["enabled"]
+
+
+def test_choosing_resume_on_the_card_carries_it_out(eng, project, tool, monkeypatch):
+    with eng.begin() as c:
+        _member(c, project, "ceo", ["decision_resolve", "workflow_manage"])
+        run = _held(c, eng, project, monkeypatch, "pin_card_accept")
+        did = _cards(c, run["id"])[0]["id"]
+        _svc().transition(c, did, action="approve", actor="ceo", note=None, choose="accept")
+        _tick(c, eng, project)
+        state = _run(c, run["id"])
+        cards = _cards(c, run["id"])
+
+    assert state["status"] == "completed" and len(tool.calls) == 2
+    assert state["code_hold"] is None
+    assert [c_["status"] for c_ in cards] == ["approved"]
+
+
+def test_choosing_cancel_or_migrate_on_the_card(eng, project, tool, monkeypatch):
+    with eng.begin() as c:
+        _member(c, project, "ceo", ["decision_resolve", "workflow_manage"])
+        cancelled = _held(c, eng, project, monkeypatch, "pin_card_cancel")
+        _svc().transition(c, _cards(c, cancelled["id"])[0]["id"], action="approve", actor="ceo",
+                          note=None, choose="cancel")
+        migrated = _start(c, project, _two_steps(c, project, "pin_card_migrate")["id"])
+        c.execute(text("UPDATE workflow_runs SET code_version = jsonb_set(code_version, "
+                       "'{handlers,cost_check}', '1') WHERE id = :r"), {"r": migrated["id"]})
+        _tick(c, eng, project, times=1)
+        _svc().transition(c, _cards(c, migrated["id"])[0]["id"], action="approve", actor="ceo",
+                          note=None, choose="migrate")
+        _tick(c, eng, project)
+        gone, moved = _run(c, cancelled["id"]), _run(c, migrated["id"])
+
+    assert gone["status"] == "cancelled"
+    assert moved["status"] == "completed" and moved["code_version"]["handlers"] == {
+        "cost_check": 2}
+
+
+def test_only_someone_who_may_migrate_runs_answers_the_card(eng, project, tool, monkeypatch):
+    from boss_engine.services.decisions import InvalidDecisionTransitionError
+
+    with eng.begin() as c:
+        _member(c, project, "ceo", ["decision_resolve"])     # may approve, may not migrate
+        run = _held(c, eng, project, monkeypatch, "pin_card_perm")
+        did = _cards(c, run["id"])[0]["id"]
+        with pytest.raises(InvalidDecisionTransitionError, match="workflow_manage"):
+            with c.begin_nested():
+                _svc().transition(c, did, action="approve", actor="ceo", note=None,
+                                  choose="accept")
+        state = _run(c, run["id"])
+        status = _cards(c, run["id"])[0]["status"]
+
+    assert state["status"] == "paused" and state["code_hold"] and status == "pending"
+    assert not tool.calls
+
+
+def test_answering_on_the_run_page_closes_the_card_and_cancel_withdraws_it(
+        eng, project, tool, monkeypatch):
+    with eng.begin() as c:
+        accepted = _held(c, eng, project, monkeypatch, "pin_close_accept")
+        pins.accept_code_change(c, project_id=project, run_id=accepted["id"], actor="test",
+                                reason="reviewed")
+        stopped = _held(c, eng, project, monkeypatch, "pin_close_cancel")
+        workflows.cancel_run(c, project, stopped["id"], "test", reason="not wanted")
+        closed = [_cards(c, accepted["id"])[0]["status"], _cards(c, stopped["id"])[0]["status"]]
+
+    assert closed == ["withdrawn", "withdrawn"]
+
+
+def test_rollback_goes_newest_first_and_brings_the_hold_back(eng, project, tool, monkeypatch):
+    with eng.begin() as c:
+        run = _held(c, eng, project, monkeypatch, "pin_rollback_order")
+        first = workflows.migrate_run(c, project_id=project, run_id=run["id"],
+                                      target_version_id=None, actor="test", reason="one",
+                                      platform=True)["migrations"][0]
+        # A second hold and a second platform migration on top of the first.
+        _bump(monkeypatch, 3)
+        workflows.resume_run(c, project, run["id"], "test")
+        _tick(c, eng, project, times=1)
+        assert _run(c, run["id"])["status"] == "paused"
+        second = workflows.migrate_run(c, project_id=project, run_id=run["id"],
+                                       target_version_id=None, actor="test", reason="two",
+                                       platform=True)["migrations"][0]
+        assert second["id"] != first["id"]
+        with pytest.raises(workflows.WorkflowConflictError, match="newer migration"):
+            with c.begin_nested():
+                workflows.rollback_migration(c, project_id=project, run_id=run["id"],
+                                             migration_id=first["id"], actor="test")
+        workflows.rollback_migration(c, project_id=project, run_id=run["id"],
+                                     migration_id=second["id"], actor="test")
+        state = _run(c, run["id"])
+        cards = [x for x in _cards(c, run["id"]) if x["status"] == "pending"]
+
+    assert state["code_version"]["handlers"] == {"cost_check": 2}
+    assert state["code_hold"] and state["code_hold"]["changes"][0]["to_version"] == 3
+    assert len(cards) == 1 and state["code_hold"]["decision_id"] == cards[0]["id"]
+
+
+def test_no_path_revives_a_held_run_behind_its_card():
+    """Every UPDATE that moves a PAUSED run back to running says `code_hold IS NULL`, so a run
+    held for a BOSS code change is only ever answered by a person (follow_authority_park
+    revived one, and each claim then raised the hold again)."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "boss_engine"
+    offenders = []
+    for path in root.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"UPDATE workflow_runs SET status\s*=\s*'running'", source):
+            statement = source[match.start():match.start() + 260]
+            where = statement[:statement.find("{")] if "{" in statement else statement
+            if "paused" in where and "code_hold" not in where:
+                offenders.append(f"{path.name}:{source[:match.start()].count(chr(10)) + 1}")
+    assert not offenders, f"these revive a paused run without checking code_hold: {offenders}"
 
 
 def test_the_event_driven_advancer_holds_it_too(eng, project, tool, monkeypatch):

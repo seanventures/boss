@@ -7804,7 +7804,7 @@ def resume_run(
         text(
             """
             UPDATE workflow_runs SET status='running', paused_at=NULL, updated_at=now()
-            WHERE id=:id AND status='paused'
+            WHERE id=:id AND status='paused' AND code_hold IS NULL
             """
         ),
         {"id": run_id},
@@ -8710,6 +8710,9 @@ def _migrate_to_running_code(connection: Connection, run: Any, *, actor: str,
     ).scalar_one()
     if active:
         raise WorkflowConflictError("A paused run with active leases cannot migrate.")
+    from . import workflow_run_actions
+
+    workflow_run_actions.require(connection, project_id, run_id, "migrate_to_running_code")
     spec = _run_spec(connection, run_id)
     card = _json(run.get("code_hold"), None)
     old, new = run_code_pins.migrate_to_running_code(connection, run, spec)
@@ -8722,11 +8725,11 @@ def _migrate_to_running_code(connection: Connection, run: Any, *, actor: str,
             """
             INSERT INTO workflow_migrations (
                 id, project_id, workflow_run_id, from_version_id, to_version_id,
-                status, compatibility, rollback_snapshot, reason, created_by
+                status, compatibility, rollback_snapshot, reason, created_by, created_at
             ) VALUES (
                 :id, :project_id, :run_id, :version_id, :version_id,
                 'completed', CAST(:compatibility AS JSONB), CAST(:snapshot AS JSONB),
-                :reason, :actor
+                :reason, :actor, clock_timestamp()
             )
             """
         ),
@@ -8785,6 +8788,18 @@ def rollback_migration(
         return get_run(connection, project_id, run_id)
     if migration["status"] != "completed" or run["workflow_version_id"] != migration["to_version_id"]:
         raise WorkflowConflictError("Migration is not the active completed migration.")
+    # BY ORDER, NOT ONLY BY VERSION (BOSSAPP-1518): a platform migration keeps the definition
+    # version, so `to_version_id` cannot tell an older migration from the newest. Only the newest
+    # completed migration is undone, and never past a newer platform migration.
+    platform = (_json(migration["compatibility"], {}) or {}).get("kind") == "platform"
+    newer = connection.execute(
+        text("SELECT compatibility FROM workflow_migrations WHERE workflow_run_id = :r "
+             "AND status = 'completed' AND id <> :id AND created_at > :at"),
+        {"r": run_id, "id": migration_id, "at": migration["created_at"]},
+    ).scalars().all()
+    if any(platform or (_json(c, {}) or {}).get("kind") == "platform" for c in newer):
+        raise WorkflowConflictError(
+            "A newer migration of this run is still in place; roll that one back first.")
     # Rolling back puts the run on its old version again. That version may have been retired
     # since (an agent it named was deleted — review of milestone/agents, round 3), and a run put
     # back on it would fail at the step naming the agent that is gone. Only a RETIRED version is
@@ -8816,6 +8831,9 @@ def rollback_migration(
             text("UPDATE workflow_migrations SET status='rolled_back', rolled_back_by=:actor, "
                  "rolled_back_at=now() WHERE id=:id"),
             {"id": migration_id, "actor": actor})
+        if snapshot.get("code_hold"):
+            # The hold it answered comes back with it, with an open card.
+            run_code_pins.rehold(connection, run, snapshot["code_hold"])
         emit_event(connection, project_id, "workflow.migration_rolled_back", actor,
                    "workflow_run", run_id, {"migration_id": migration_id, "platform": True})
         return get_run(connection, project_id, run_id)

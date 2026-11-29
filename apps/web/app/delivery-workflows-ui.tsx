@@ -6,7 +6,7 @@ import type { Permission } from "../lib/identity/permissions.gen";
 import { routeForStep, useRunRoutes } from "./why-this-model";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { localWith } from "../lib/local-time";
-import { ArrowLeft, CornersIn, CornersOut } from "@phosphor-icons/react";
+import { ArrowLeft, CornersIn, CornersOut, PauseCircle } from "@phosphor-icons/react";
 import { ShareRunButton } from "./improve/share-run";
 import { OPEN_GATE, needsYou as gateNeedsYou, personWait, stepClock, waitsForMerge as mergeWait } from "../lib/step-timing";
 
@@ -287,7 +287,46 @@ type Run = {
    *  to the engine's; LIVE left out `paused` and `compensating`, so a paused run the server
    *  offers Stop on was filed under "Done" (review of 0fd6c45). */
   standing?: RunStanding;
+  /** HELD FOR A BOSS CODE CHANGE (engine run_code_pins, BOSSAPP-1518): BOSS was upgraded while
+   *  the run was in flight and a step's handler changed incompatibly, so nothing runs until a
+   *  person answers. The same answers are on its card in Needs you. */
+  code_hold?: CodeHold | null;
+  /** The BOSS release this run started on (it stays on that code). */
+  started_on?: string | null;
 };
+
+export type CodeHold = {
+  sentence?: string;
+  running?: string;
+  started_on?: string;
+  decision_id?: string;
+  changes?: { handler: string; from_version?: number | null; to_version?: number; steps?: string[] }[];
+};
+
+/** The hold on the run's page: what changed, from which release to which, and where to answer. */
+export function CodeHoldNotice({ hold }: { hold: CodeHold }) {
+  return (
+    <div className="dw-blocked dw-stopped" data-testid="dw-code-hold" role="status">
+      <p>
+        <PauseCircle size={14} aria-hidden /> {hold.sentence
+          ?? "Held: BOSS changed the code this run started on. Nothing has run on the new code."}
+      </p>
+      {hold.changes?.length ? (
+        <ul className="dw-code-hold-changes">
+          {hold.changes.map((c) => (
+            <li key={c.handler} data-testid={`dw-code-hold-${c.handler}`}>
+              {c.handler}: v{c.from_version ?? "?"} → v{c.to_version ?? "?"}
+              {c.steps?.length ? ` (${c.steps.join(", ")})` : ""}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {hold.started_on || hold.running ? (
+        <p className="detail">Started on {hold.started_on ?? "an earlier release"}; running {hold.running ?? "a newer release"}.</p>
+      ) : null}
+    </div>
+  );
+}
 
 export type RunStanding = "active" | "stopped" | "closed" | "compensating";
 
@@ -319,6 +358,7 @@ export type RunAction = {
 /** Every key the engine can send. A test holds this equal to the engine's own list. */
 export const RUN_ACTION_KEYS = [
   "recheck", "stop", "stop_and_rerun", "rerun", "remove", "build_on_research",
+  "accept_code_change", "migrate_to_running_code",
 ] as const;
 export const STEP_ACTION_KEYS = ["retry_step", "skip_step"] as const;
 export type RunActionKey = typeof RUN_ACTION_KEYS[number] | typeof STEP_ACTION_KEYS[number];
@@ -1440,6 +1480,17 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
             }}
             // BUILD ON WHAT THIS ALREADY FOUND. The server resolves the dossier from the run; the
             // payload names the workflow (not only the class) because `project.new` is shared.
+            onCodeHold={(run, choice) => {
+              // A REASON, ALWAYS: what the person reviewed is recorded on the run.
+              const reason = window.prompt(choice === "accept"
+                ? "What did you review? The rest of the run will use the new code."
+                : "Why move this run to the running BOSS release?");
+              if (!reason || !reason.trim()) return;
+              void act(choice === "accept" ? "Resume on the new behaviour" : "Migrate to the running code",
+                       choice === "accept" ? "accept_code_change" : "migrate_to_running_code",
+                       { run_id: run.id, reason: reason.trim(),
+                         ...(choice === "migrate" ? { platform: true } : {}) });
+            }}
             onBuildOnThis={(run) => act("Build on this research", "start", {
               workflow_key: "standard_product_delivery",
               work_class: "project.new", from_run: run.id,
@@ -1644,7 +1695,7 @@ const BUCKET_LABEL: Record<Bucket | "all", string> = {
 
 export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilities,
                    onRetryStep, onSkipStep, onRerun, onStop, onDelete, onStopAndRerun,
-                   onBuildOnThis, onRecheck,
+                   onBuildOnThis, onRecheck, onCodeHold,
                    onSetTarget, onPrepareTarget,
                    onRunPreview,
                    onBound, projectId, actor, roles,
@@ -1692,6 +1743,8 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
   onStopAndRerun: (run: Run) => void;
   onBuildOnThis: (run: Run) => void;
   onRecheck: (run: Run) => void;
+  /** Answer a run held for a BOSS code change: go on with the new behaviour, or migrate it. */
+  onCodeHold?: (run: Run, choice: "accept" | "migrate") => void;
   onSetTarget: (runId: string, targetId: string) => void;
   onPrepareTarget: (runId: string, hostId: string) => void;
   onRunPreview: (buildRunId: string) => void;
@@ -1822,6 +1875,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
                         onDelete={() => onDelete(run)}
                         onStopAndRerun={() => onStopAndRerun(run)}
                         onBuildOnThis={() => onBuildOnThis(run)}
+                        onCodeHold={(choice) => onCodeHold?.(run, choice)}
                         onRerunFrom={onRerunFrom ? (stepId) => onRerunFrom(run, stepId) : undefined}
                         busy={busy}
                         onSetTarget={(targetId) => onSetTarget(run.id, targetId)}
@@ -2209,7 +2263,7 @@ export function decidedButNotMoved(step: RunStep): string {
  */
 function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, onRerun, onStop,
                    onDelete, onRerunFrom,
-                   onStopAndRerun, onBuildOnThis, onRecheck,
+                   onStopAndRerun, onBuildOnThis, onRecheck, onCodeHold,
                    onSetTarget,
                    onPrepareTarget, onRunPreview, onBound, projectId,
                    previewStarting, busy, actor, roles, onOpenWorkflow, fullPage, onOpenFullPage }: {
@@ -2233,6 +2287,7 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
   /** Stop it and start the same workflow again from the beginning, in that order. */
   onStopAndRerun: () => void;
   onBuildOnThis: () => void;
+  onCodeHold?: (choice: "accept" | "migrate") => void;
   onSetTarget: (targetId: string) => void; onPrepareTarget: (hostId: string) => void;
   onRunPreview: (buildRunId: string) => void;
   /** Re-read the runs, used after a binding lands so the step shows it. */
@@ -2530,9 +2585,12 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
           Which of Re-check, Stop, Stop and run again, Run again, Remove and Build on this
           research a run has is decided by the engine from the run's real state
           (workflow_run_actions.py); see `RunAction`. Nothing here looks at `run.status`. */}
+      {run.code_hold ? <CodeHoldNotice hold={run.code_hold} /> : null}
       <RunActionsBar run={run} busy={busy} handlers={{
         recheck: onRecheck, stop: onStop, stop_and_rerun: onStopAndRerun, rerun: onRerun,
         remove: onDelete, build_on_research: onBuildOnThis,
+        accept_code_change: () => onCodeHold?.("accept"),
+        migrate_to_running_code: () => onCodeHold?.("migrate"),
       }} />
       {/* Share this run: a press, never a setting (docs/product/RUN_SCORECARDS.md). */}
       <ShareRunButton projectId={projectId} actor={actor} unitKind="workflow_run" unitId={run.id} />
@@ -2615,6 +2673,18 @@ const RUN_ACTION_VIEW: Record<RunLevelKey, {
       run again, and it does not cost anything a second time. The panel that follows argues
       from those findings.
     </>,
+  },
+  accept_code_change: {
+    testId: "dw-accept-code-change", tone: "primary", busyWhen: ["Resume on the new behaviour"],
+    busyText: "Resuming…", explainLabel: "What resuming on the new behaviour does",
+    explain: () => "BOSS changed the code this run started on. After you have reviewed the "
+      + "change, the rest of the run uses it. Your reason is recorded on the run.",
+  },
+  migrate_to_running_code: {
+    testId: "dw-migrate-code", busyWhen: ["Migrate to the running code"],
+    busyText: "Migrating…", explainLabel: "What migrating does",
+    explain: () => "Moves the whole run to the BOSS release running now, every step it has "
+      + "left. Recorded as a migration that can be rolled back. Resume the run afterwards.",
   },
 };
 
