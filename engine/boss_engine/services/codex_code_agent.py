@@ -423,6 +423,9 @@ class CodexCodeAgent(GenericCliCodeAgent):
             "tool_calls": parser.tool_calls,
             "model": model or "",
             "session_id": parser.thread_id or resume,
+            # Whether this session continued the one it was asked to: a read-only seat never
+            # does, and a session Codex lost was started anew (engine_contract).
+            "resumed": bool(resume),
             "stop_reason": "done",
             "exit_code": proc.returncode,
             # The CLI's own diagnostics (a managed policy's downgrade on a review seat, which

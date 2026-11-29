@@ -266,6 +266,9 @@ class EngineCapabilities:
 
     #: Continues an earlier session by id (Claude's --resume).
     resume: bool = False
+    #: Continues it as a NEW session, leaving the earlier one as it was (Claude's
+    #: --fork-session). Without it a fork is a fresh (or seeded) session.
+    fork_session: bool = False
     #: Enforces a read-only mode for review seats.
     read_only: bool = False
     #: Honours a per-stage effort level / thinking cap.
@@ -520,12 +523,21 @@ class ContractedAgent:
     def run_role(self, prompt: str, cwd: Path, *, read_only: bool = False,
                  model: Optional[str] = None, resume_session_id: Optional[str] = None,
                  max_turns: Optional[int] = None, parallel_agents: int = 0,
-                 resume_fallback: str = "seed", **extra: Any) -> dict:
+                 resume_fallback: str = "seed", fork_session: bool = False,
+                 **extra: Any) -> dict:
         """`resume_session_id` continues an earlier session: natively where the engine can
         (Claude's --resume, `codex exec resume`), else — `resume_fallback` — a new session seeded
         with what the earlier one held ("seed", the warm repair paths) or simply a fresh one
         ("fresh": a NEXT STAGE continuing its predecessor, BOSSAPP-1513, whose own prompt is
         complete, so an engine without sessions starts it exactly as it always did).
+
+        `fork_session`: continue it as a NEW session and leave the earlier one exactly as it was
+        (a pass whose work may be reverted must not become part of the session the build goes
+        on with). Natively only where the engine forks (Claude's --fork-session); elsewhere the
+        fallback above runs, since resuming in place would write into the earlier session.
+
+        `session_continued` on the result is the ENGINE's word that it continued natively (its
+        `resumed`), never BOSS's request: Codex does not resume a read-only seat, for one.
 
         INDEPENDENT REVIEW (a product rule): a read-only session never continues a session that
         could write — the builder's — nor one this process cannot vouch for. It starts fresh."""
@@ -548,7 +560,7 @@ class ContractedAgent:
         if resume_session_id:
             known = LEDGER.owner(resume_session_id)
             same_engine = known is None or not known.get("engine") or known["engine"] == self.engine
-            if (caps.resume and same_engine
+            if (caps.resume and same_engine and (caps.fork_session or not fork_session)
                     and not str(resume_session_id).startswith(SESSION_PREFIX)):
                 native_resume = resume_session_id
             elif resume_fallback == "fresh":
@@ -566,6 +578,8 @@ class ContractedAgent:
                                       resume_session_id=native_resume, max_turns=max_turns,
                                       parallel_agents=(int(parallel_agents or 0)
                                                        if caps.sub_agents and not read_only else 0))
+        if native_resume and fork_session:
+            kwargs["fork_session"] = True
         kwargs.update(extra)
         if caps.budget_limit and kwargs.get("max_budget_usd") is None:
             # A DEFAULT SPEND CEILING FOR EVERY SESSION OF THIS AGENT. The CLI has honoured
@@ -671,8 +685,11 @@ class ContractedAgent:
             result["session_fallback"] = True
         LEDGER.record(sid, prompt=prompt, summary=result["summary"], parent=parent,
                       engine=self.engine, writer=not read_only)
-        if native_resume:
+        continued = bool(native_resume and result.get("resumed"))
+        if continued:
             result["session_continued"] = True
+        start_profile.session_resumed(getattr(sink, "profile", None),
+                                      continued or (bool(resumed_from) and not native_resume))
         return result
 
     def run_plain(self, prompt: str, *, model: Optional[str] = None) -> Optional[dict]:

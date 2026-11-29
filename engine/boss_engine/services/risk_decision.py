@@ -19,12 +19,15 @@ THE RULE.
   * A model is not asked when its answer cannot change the tier (`risk_tier_outcomes`: an
     explicit tier with nothing a sensitive verdict could raise; a web build whose caller set
     its tier).
-  * Anything that fails degrades to the keyword tier, exactly as before.
+  * Anything that fails degrades to the keyword tier, exactly as before — and so does a decider
+    that has not answered within WAIT_SECONDS of the build needing the tier.
 
-`code_task.risk_tier_decided.by` says which: model, keyword_fallback, lineage or no_choice.
+`code_task.risk_tier_decided.by` says which: model, keyword_fallback, lineage, no_choice or
+wait_timeout.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import json
 import logging
@@ -73,14 +76,38 @@ def _lineage_answers(engine: Any, *, project_id: str, run_id: str, root_run: str
     return dict(answers) if isinstance(answers, dict) and answers.get("tier") else None
 
 
+#: The longest a build waits for the decision once its sandbox is ready. Past it the keyword
+#: tier stands (as on any failure) and a late answer is not used: the build does not hold its
+#: sandbox and services hostage to a decider that hangs.
+WAIT_SECONDS = 90.0
+
+
+def _record(engine: Any, project_id: str, run_id: str, record: dict) -> None:
+    """The decision on the attempt. Its own failure never changes the tier decided."""
+    from .core import emit_event
+
+    try:
+        with engine.begin() as c:
+            emit_event(c, project_id, "code_task.risk_tier_decided", "boss", "code_task_run",
+                       run_id, record)
+    except Exception:  # noqa: BLE001 — a lost record costs the lineage its reuse, nothing more
+        log.warning("risk tier decided for %s but not recorded", run_id, exc_info=True)
+
+
+def _keyword_tier(spec: dict, profile: dict, fctx: dict) -> int:
+    from .pipeline_profiles import infer_risk_tier
+
+    return _web_app_tier(infer_risk_tier(spec, profile), spec, fctx)
+
+
 def decide(engine: Any, settings: Any, *, project_id: str, run_id: str, spec: dict,
            profile: dict, fctx: dict,
-           decider_factory: Optional[Callable[[Any], Any]] = None) -> int:
-    """The build's risk tier, recorded on the attempt and as `code_task.risk_tier_decided`.
-    `spec` carries the run's title. Never raises: the keyword tier is the floor."""
-    from .core import emit_event
-    from .pipeline_profiles import (infer_risk_tier, model_risk_tier, risk_context_key,
-                                    risk_tier_outcomes)
+           decider_factory: Optional[Callable[[Any], Any]] = None,
+           wanted: Callable[[], bool] = lambda: True) -> int:
+    """The build's risk tier, recorded as `code_task.risk_tier_decided`. `spec` carries the
+    run's title. Never raises: the keyword tier is the floor. `wanted()` False (the build
+    stopped waiting) records nothing: the build already went on with the keyword tier."""
+    from .pipeline_profiles import (model_risk_tier, risk_context_key, risk_tier_outcomes)
 
     try:
         key = risk_context_key(spec)
@@ -107,32 +134,39 @@ def decide(engine: Any, settings: Any, *, project_id: str, run_id: str, spec: di
             if by == "model" and not rt.get("ok"):
                 by = "keyword_fallback"
         tier = _web_app_tier(int(rt["tier"]), spec, fctx)
+    except Exception:  # noqa: BLE001 — the keyword tier is the floor this never falls below
+        log.warning("risk tier: the keyword answer stands for %s", run_id, exc_info=True)
+        return _keyword_tier(spec, profile, fctx)
+    if wanted():
         record = {"tier": tier, "sensitive": bool(rt.get("sensitive")), "by": by, "key": key}
         if rt.get("answers"):
             # What the model said, for the next attempt of this lineage (`_lineage_answers`).
             record["answers"] = rt["answers"]
-        with engine.begin() as c:
-            emit_event(c, project_id, "code_task.risk_tier_decided", "boss", "code_task_run",
-                       run_id, record)
-        return tier
-    except Exception:  # noqa: BLE001 — the keyword tier is the floor this never falls below
-        log.warning("risk tier: the keyword answer stands for %s", run_id, exc_info=True)
-        return _web_app_tier(infer_risk_tier(spec, profile), spec, fctx)
+        _record(engine, project_id, run_id, record)
+    return tier
 
 
 class RiskTierDecision:
-    """`decide` on its own thread. `tier()` waits for it; `peek()` never waits (None until
-    decided). `fallback` (the keyword tier) answers if the thread itself dies."""
+    """`decide` on its own thread. `tier()` waits for it, at most `wait_seconds`; `peek()`
+    never waits (None until decided). `fallback` (the keyword tier) answers if the thread dies
+    or the wait runs out; a late answer is then never used."""
 
-    def __init__(self, fn: Callable[[], int], fallback: Callable[[], int]):
+    def __init__(self, fn: Callable[[Callable[[], bool]], int], fallback: Callable[[], int],
+                 *, wait_seconds: Optional[float] = None,
+                 on_timeout: Optional[Callable[[int], None]] = None):
         self._value: Optional[int] = None
         self._fallback = fallback
+        self._wait = WAIT_SECONDS if wait_seconds is None else float(wait_seconds)
+        self._on_timeout = on_timeout
         self._done = threading.Event()
+        self._abandoned = threading.Event()
         ctx = contextvars.copy_context()
 
         def _body() -> None:
             try:
-                self._value = int(ctx.run(fn))
+                value = int(ctx.run(fn, lambda: not self._abandoned.is_set()))
+                if not self._abandoned.is_set():
+                    self._value = value
             except BaseException:  # noqa: BLE001 — `fn` never raises; this is belt and braces
                 log.warning("risk tier decision crashed", exc_info=True)
             finally:
@@ -142,26 +176,39 @@ class RiskTierDecision:
         self._thread.start()
 
     def done(self) -> bool:
-        return self._done.is_set()
+        return self._done.is_set() or self._abandoned.is_set()
 
     def peek(self) -> Optional[int]:
-        return self._value if self._done.is_set() else None
+        return self._value if self.done() else None
 
     def tier(self) -> int:
-        self._done.wait()
+        if self._value is not None:
+            return self._value
+        if not self._done.wait(self._wait):
+            self._abandoned.set()
+            self._value = int(self._fallback())
+            log.warning("risk tier: no answer within %.0fs; the keyword tier %s stands",
+                        self._wait, self._value)
+            if self._on_timeout is not None:
+                with contextlib.suppress(Exception):
+                    self._on_timeout(self._value)
+            return self._value
         if self._value is None:
             self._value = int(self._fallback())
         return self._value
 
 
 def start(engine: Any, settings: Any, *, project_id: str, run_id: str, spec: dict,
-          profile: dict, fctx: dict) -> RiskTierDecision:
-    from .pipeline_profiles import infer_risk_tier
-
+          profile: dict, fctx: dict, wait_seconds: Optional[float] = None) -> RiskTierDecision:
+    """The decider's own process (a CLI) is spawned on the thread under the build's copied
+    context, so it is owned by the build (owned_process): Stop and the build's end end it."""
     return RiskTierDecision(
-        lambda: decide(engine, settings, project_id=project_id, run_id=run_id, spec=spec,
-                       profile=profile, fctx=fctx),
-        lambda: _web_app_tier(infer_risk_tier(spec, profile), spec, fctx))
+        lambda wanted: decide(engine, settings, project_id=project_id, run_id=run_id,
+                              spec=spec, profile=profile, fctx=fctx, wanted=wanted),
+        lambda: _keyword_tier(spec, profile, fctx), wait_seconds=wait_seconds,
+        on_timeout=lambda tier: _record(engine, project_id, run_id,
+                                        {"tier": tier, "sensitive": False, "by": "wait_timeout",
+                                         "key": None}))
 
 
 __all__ = ["RiskTierDecision", "decide", "start"]

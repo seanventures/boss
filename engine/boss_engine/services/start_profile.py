@@ -240,6 +240,16 @@ def session_ended(handle: Optional[tuple]) -> None:
         sess.ended = _now() - prof.t0
 
 
+def session_resumed(handle: Optional[tuple], resumed: bool) -> None:
+    """What the session actually did, once the engine answered: continued the earlier one
+    (natively, or seeded with it), or started fresh — whatever it was asked."""
+    if not handle:
+        return
+    prof, sess = handle
+    with prof.lock:
+        sess.resumed = bool(resumed)
+
+
 def summary(run_id: str) -> Optional[dict[str, Any]]:
     prof = _profile(run_id)
     if prof is None:
@@ -295,23 +305,29 @@ def _pct(values: list[float], q: float) -> Optional[float]:
     return round(values[i], 3)
 
 
-def finish(engine: Any, run_id: str, project_id: Optional[str]) -> Optional[dict[str, Any]]:
-    """Write the profile on the attempt and forget it. Never raises."""
+def finish(engine: Any, run_id: str, project_id: Optional[str], *,
+           fencing_token: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Write the profile on the attempt and forget it. Never raises. FENCED (run_fencing): an
+    execution that no longer owns the run (a zombie after a reclaim) writes nothing, so it can
+    never overwrite the profile of the attempt that replaced it."""
     data = None
     try:
         data = summary(run_id)
         if data is not None and engine is not None:
             import json
 
-            from sqlalchemy import text
-
             from .core import emit_event
+            from .run_fencing import RunFenced, guarded_update, hash_token
 
             with engine.begin() as c:
-                c.execute(text(
-                    "UPDATE code_task_runs SET state = COALESCE(state, '{}'::jsonb) "
-                    "|| jsonb_build_object('start_profile', CAST(:p AS JSONB)) WHERE id = :r"),
-                    {"p": json.dumps(data, default=str), "r": run_id})
+                try:
+                    guarded_update(
+                        c, run_id, hash_token(fencing_token),
+                        "state = COALESCE(state, '{}'::jsonb) "
+                        "|| jsonb_build_object('start_profile', CAST(:p AS JSONB))",
+                        {"p": json.dumps(data, default=str)}, where="start_profile")
+                except RunFenced:
+                    return data
                 if project_id:
                     emit_event(c, project_id, "code_task.start_profile", "boss",
                                "code_task_run", run_id, data)
@@ -324,4 +340,4 @@ def finish(engine: Any, run_id: str, project_id: Optional[str]) -> Optional[dict
 
 
 __all__ = ["POINTS", "begin", "engine_started", "finish", "first_event", "mark", "note_reuse",
-           "session_asked", "session_ended", "spent", "summary"]
+           "session_asked", "session_ended", "session_resumed", "spent", "summary"]

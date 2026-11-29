@@ -165,10 +165,16 @@ def _listen(engine: Any) -> None:
         log.debug("heavy slot: no event push; polling", exc_info=True)
 
 
-def _wait_for_a_free_slot(timeout: float) -> None:
+def _freed_generation() -> int:
     with _FREED:
-        gen = _FREED_GEN[0]
-        _FREED.wait_for(lambda: _FREED_GEN[0] != gen, timeout=timeout)
+        return _FREED_GEN[0]
+
+
+def _wait_for_a_free_slot(timeout: float, since: int) -> None:
+    """Until anything freed a slot after generation `since` (read BEFORE the admission check,
+    so a release between that check and this wait is not missed), or `timeout`."""
+    with _FREED:
+        _FREED.wait_for(lambda: _FREED_GEN[0] != since, timeout=timeout)
 
 
 def _run_id_now() -> Optional[str]:
@@ -405,6 +411,7 @@ def _acquire(track: _Track) -> None:
     _listen(track.engine)
     with stage_clock.waiting_for_a_slot(track.run_id):
         while True:
+            seen = _freed_generation()
             with track.engine.begin() as c:
                 _check_stopped(c, track)
                 c.execute(text("SELECT pg_advisory_xact_lock(hashtext('boss.admission'))"))
@@ -439,7 +446,7 @@ def _acquire(track: _Track) -> None:
                     c.execute(text("UPDATE code_task_runs SET updated_at = now() "
                                    "WHERE id = :r"), {"r": track.run_id})
                     touched = time.monotonic()
-            _wait_for_a_free_slot(POLL_SECONDS)
+            _wait_for_a_free_slot(POLL_SECONDS, seen)
 
 
 # ------------------------------------------------------------------------------------------ #

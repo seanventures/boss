@@ -5791,7 +5791,8 @@ def run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                              fencing_token=fencing_token, mcp=mcp)
         return _hold_for_github(engine, run_id, result)
     finally:
-        _start_profile.finish(engine, run_id, (run or {}).get("project_id"))
+        _start_profile.finish(engine, run_id, (run or {}).get("project_id"),
+                              fencing_token=fencing_token)
         if mcp is not None:
             mcp.cleanup()
         # Its runtime services' teardown runs while they are still up (BOSSAPP-856); a build that
@@ -10283,10 +10284,12 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     set_llm_context(stage="quality")
                     qa, qm = _route("implement")
                     # THE IMPLEMENTER'S OWN SESSION GOES ON (BOSSAPP-1513): it already holds the
-                    # tree it wrote, so it improves it without re-reading it. An engine with no
-                    # sessions starts the pass fresh, on the same complete prompt, as before.
+                    # tree it wrote, so it improves it without re-reading it. FORKED: this pass
+                    # may be reverted below, and a reverted pass must not live on in the session
+                    # later fix rounds resume. An engine that cannot fork, or has no sessions,
+                    # starts the pass fresh, on the same complete prompt, as before.
                     _qr = qa.run_role(q_prompt, root, model=qm, resume_session_id=impl_session_id,
-                                      resume_fallback="fresh")
+                                      resume_fallback="fresh", fork_session=True)
                     q_test = _run_verify()
                     q_ok = bool(q_test.ok)
                     if q_ok:

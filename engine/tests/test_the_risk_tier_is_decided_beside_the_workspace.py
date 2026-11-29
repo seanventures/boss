@@ -140,3 +140,65 @@ def test_the_pipeline_reads_the_tier_only_once_the_sandbox_is_ready():
     between = src[started:read]
     for use in ("risk_tier >=", "risk_tier <", "max(risk_tier", "risk_tier=risk_tier"):
         assert use not in between, use
+
+
+def test_a_decider_that_hangs_never_holds_the_build(eng, project, monkeypatch):  # noqa: F811
+    """Review of PR #394: past the wait the keyword tier stands (the profile's floor and an
+    explicit tier included), the late answer is never used, and nothing late is recorded."""
+    rid, fctx = _run(eng, project)
+    release = threading.Event()
+    timeouts = []
+
+    def slow(wanted):
+        release.wait(5)
+        return 3 if wanted() else -1
+
+    pending = risk_decision.RiskTierDecision(slow, lambda: 1, wait_seconds=0.2,
+                                             on_timeout=timeouts.append)
+    started = time.monotonic()
+    assert pending.tier() == 1 and time.monotonic() - started < 2.0
+    release.set()
+    pending._thread.join(5)
+    assert pending.tier() == 1 and pending.peek() == 1, "the late answer is never used"
+    assert timeouts == [1]
+    spec = {**SPEC, "risk_tier": 2}
+    assert risk_decision._keyword_tier(spec, PROFILES["balanced"], {}) >= 2
+
+
+def test_a_lost_record_never_changes_the_models_tier(eng, project, monkeypatch):  # noqa: F811
+    """Review of PR #394: the model answered "sensitive"; a failed event write must not drop
+    the build to the keyword tier."""
+    from boss_engine.services import core
+
+    rid, fctx = _run(eng, project)
+    monkeypatch.setattr(core, "emit_event", lambda *a, **k: (_ for _ in ()).throw(
+        RuntimeError("events table unavailable")))
+    got = _decide(eng, project, rid, fctx, _Decider(tier="1", sensitive="yes"))
+    from boss_engine.services.pipeline_profiles import model_risk_tier
+
+    said = model_risk_tier(SPEC, PROFILES["balanced"], None,
+                           answers={"tier": "1", "sensitive": "yes"})["tier"]
+    assert got == said and got >= 2
+
+
+def test_a_zombie_attempt_never_writes_the_start_profile(eng, project):  # noqa: F811
+    """Review of PR #394: the profile write is fenced to the execution that owns the run."""
+    import hashlib
+
+    from boss_engine.services import start_profile
+
+    rid, _ = _run(eng, project)
+    with eng.begin() as c:
+        c.execute(text("UPDATE code_task_runs SET owner_token = :t WHERE id = :r"),
+                  {"t": hashlib.sha256(b"tok-current").hexdigest(), "r": rid})
+
+    def written():
+        with eng.begin() as c:
+            return c.execute(text("SELECT state ? 'start_profile' FROM code_task_runs "
+                                  "WHERE id = :r"), {"r": rid}).scalar()
+
+    for token, expect in (("tok-zombie", False), ("tok-current", True)):
+        start_profile.begin(rid)
+        start_profile.mark("workspace_ready", rid)
+        start_profile.finish(eng, rid, project, fencing_token=token)
+        assert bool(written()) is expect, token

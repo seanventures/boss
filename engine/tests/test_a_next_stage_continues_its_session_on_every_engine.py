@@ -122,3 +122,64 @@ def test_the_start_profile_records_every_session(tmp_path: Path, caps):
     assert s1["to_first_event"] is not None and s1["seconds"] is not None
     assert s2["gap_from_previous"] is not None and s2["resumed"] == ("resume" in caps)
     assert start_profile.summary("crun_conts_1") is None, "forgotten once written"
+
+
+@pytest.mark.parametrize("caps", [POOREST, {"resume"}, {"resume", "fork_session"}],
+                         ids=["poorest", "resume", "resume+fork"])
+def test_a_pass_that_may_be_reverted_never_writes_into_the_session_it_continues(tmp_path: Path, caps):
+    """Review of PR #394: a reverted quality pass that resumed the implementer's session IN
+    PLACE left its edits in the history every later fix round resumes. A fork is native only
+    where the engine forks; anywhere else the pass starts fresh."""
+    agent = _agent(caps)
+    builder = _ask(agent, "implement", tmp_path)
+    q = _ask(agent, "quality", tmp_path, resume_session_id=builder["session_id"],
+             resume_fallback="fresh", fork_session=True)
+    call = _calls()[-1]
+    if "fork_session" in caps:
+        assert call["resumed"] == builder["session_id"] and call["fork"]
+        assert q.get("session_continued") and q["session_id"] != builder["session_id"]
+    else:
+        assert call["resumed"] is None and not call["fork"], \
+            "resuming in place would write into the builder's session"
+        assert "CONTINUING AN EARLIER SESSION" not in call["full_prompt"]
+
+
+def test_the_quality_pass_forks_and_a_reverted_one_is_never_carried_on():
+    import inspect
+
+    from boss_engine.services import governed_code_task_service as gov
+
+    src = inspect.getsource(gov._run_governed_code_task)
+    at = src.index('set_llm_context(stage="quality")')
+    block = src[at:at + 1800]
+    assert "fork_session=True" in block and 'resume_fallback="fresh"' in block
+    # Adopted only once the pass is kept (it is reverted when it fails the verify).
+    assert block.index("if q_ok:") < block.index("impl_session_id = (_qr or {})")
+
+
+class _SaysWhetherItResumed:
+    """An engine that, like Codex, never resumes a read-only seat — and says so."""
+
+    engine = "says_engine"
+    capabilities = ec.EngineCapabilities(resume=True, read_only=True)
+
+    def run_role(self, prompt, cwd, *, read_only=False, resume_session_id=None, **_):
+        resumed = bool(resume_session_id) and not read_only
+        return {"summary": "ok", "session_id": resume_session_id if resumed else "s-new",
+                "resumed": resumed}
+
+
+def test_continued_is_the_engines_word_not_the_request(tmp_path: Path):
+    agent = ec.contracted(_SaysWhetherItResumed())
+    start_profile.begin("crun_conts_1")
+    try:
+        set_llm_context(stage="design")
+        first = agent.run_role("design it", tmp_path, read_only=True)
+        set_llm_context(stage="spec")
+        nxt = agent.run_role("spec it", tmp_path, read_only=True,
+                             resume_session_id=first["session_id"], resume_fallback="fresh")
+        prof = start_profile.summary("crun_conts_1")
+    finally:
+        start_profile.finish(None, "crun_conts_1", None)
+    assert not nxt.get("session_continued"), "the engine started fresh: no reuse is claimed"
+    assert [s["resumed"] for s in prof["sessions"]] == [False, False]

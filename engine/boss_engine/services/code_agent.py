@@ -997,7 +997,8 @@ class ClaudeCodeAgent:
     """
 
     engine = "claude_code"
-    capabilities = EngineCapabilities(resume=True, read_only=True, effort=True, sub_agents=True,
+    capabilities = EngineCapabilities(resume=True, fork_session=True, read_only=True, effort=True,
+                                      sub_agents=True,
                                       turn_limit=True, reports_cost=True, streams_turns=True,
                                       budget_limit=True, plain_completion=True,
                                       # Its "read-only" review is an allowed-tools list that
@@ -1233,7 +1234,7 @@ class ClaudeCodeAgent:
         allowed_tools: Optional[str] = None, resume_session_id: Optional[str] = None,
         max_turns: Optional[int] = None, seat: str = "agent",
         on_turn: Optional[Callable[[dict], None]] = None, parallel_agents: int = 0,
-        max_budget_usd: Optional[float] = None,
+        max_budget_usd: Optional[float] = None, fork_session: bool = False,
     ) -> dict:
         # A run whose engine already could not run starts no new session (harness_failures).
         harness_failures.raise_if_tripped()
@@ -1331,6 +1332,10 @@ class ClaudeCodeAgent:
                 # the follow-up rides the warm prompt cache (repo context + conversation are
                 # cache READS, not fresh ingestion). Used by the repair loop.
                 argv += ["--resume", resume_session_id]
+                if fork_session:
+                    # A NEW session from that history: what this one does is never written
+                    # into the session it continued (a pass that may be reverted, BOSSAPP-1513).
+                    argv += ["--fork-session"]
             if model:
                 argv += ["--model", model]
             if effort:
@@ -1638,6 +1643,7 @@ class ClaudeCodeAgent:
         self, prompt: str, cwd: Path, *, read_only: bool = False, model: Optional[str] = None,
         resume_session_id: Optional[str] = None, max_turns: Optional[int] = None,
         parallel_agents: int = 0, max_budget_usd: Optional[float] = None,
+        fork_session: bool = False,
     ) -> dict:
         """Run a single role-scoped agent invocation against an existing workdir and
         return {summary, usage, cost_usd_micros, turns, model, session_id}. Used by the
@@ -1655,6 +1661,7 @@ class ClaudeCodeAgent:
             # command line: a writing agent must never be reaped as though it were a reviewer.
             data = self._invoke(prompt, cwd, read_only=read_only, model=model,
                                 resume_session_id=resume_session_id, max_turns=max_turns,
+                                fork_session=bool(fork_session and resume_session_id),
                                 seat=("review" if read_only else "agent"),
                                 parallel_agents=0 if read_only else int(parallel_agents or 0),
                                 **({"max_budget_usd": max_budget_usd}
@@ -1686,6 +1693,8 @@ class ClaudeCodeAgent:
             "turns": turns,
             "model": model or usage.get("model"),
             "session_id": data.get("session_id"),
+            # Whether this session continued the one it was asked to (engine_contract).
+            "resumed": bool(resume_session_id),
             "stop_reason": partial_stop_reason(data.get("subtype")),
             **({"budget_ceiling_usd": float(max_budget_usd)}
                if max_budget_usd is not None else {}),

@@ -493,3 +493,13 @@ def test_a_waiting_build_wakes_on_the_event_push_of_a_build_ending_anywhere(eng,
     assert _waiting_build_takes_its_slot_back_when(eng, project, end_elsewhere, monkeypatch) < 2.0
     assert "job.succeeded" in heavy_slot.FREEING_EVENTS
     assert "job.heartbeat" not in heavy_slot.FREEING_EVENTS, "a heartbeat frees nothing"
+
+
+def test_a_release_between_the_check_and_the_wait_is_not_missed(monkeypatch):
+    """Review of PR #394: the generation is read BEFORE the admission check, so a slot freed
+    while the check ran ends the wait at once instead of after the poll."""
+    seen = heavy_slot._freed_generation()
+    heavy_slot.slot_may_be_free()           # freed while the admission transaction ran
+    started = time.monotonic()
+    heavy_slot._wait_for_a_free_slot(30.0, seen)
+    assert time.monotonic() - started < 1.0
