@@ -25,7 +25,7 @@ from sqlalchemy import text
 
 from apps.api.app.main import app
 from apps.api.tests.identity_fixtures import IdentityWorld
-from apps.api.tests.test_identity_agents_list_is_bounded import PRESETS, seed_agents
+from apps.api.tests.test_identity_agents_list_is_bounded import BUDGET_MS, PRESETS, seed_agents
 
 from boss_engine.identity import agent_merge, grants, maintenance, passports, runs, tokens
 
@@ -391,7 +391,9 @@ def test_the_merged_list_of_a_29_project_org_answers_fast(world):
           f"p50 {took[10]:.0f} ms, p95 {took[18]:.0f} ms")
     assert body["total"] == 38 and all(a["projects"]["count"] == 29 for a in body["agents"])
     assert len(detail["works_in"]) == 29 and len(detail["merged"]) == 28
-    assert took[18] < 300
+    # measured ~45 ms p95 alone; 500 ms leaves room for a shared, loaded test machine (the
+    # statement-count bound is the strict guard)
+    assert took[18] < BUDGET_MS
 
 
 def test_a_copy_found_after_the_identity_was_suspended_never_makes_a_second_identity(world):

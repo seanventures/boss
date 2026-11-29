@@ -1,6 +1,8 @@
 {
  "generated_by": "scripts/dump-identity-api-routes.py",
  "routes": [
+  "POST /v1/auth/device/code",
+  "POST /v1/auth/device/token",
   "POST /v1/auth/email-code",
   "POST /v1/auth/email-code/verify",
   "POST /v1/auth/invitations/accept",
@@ -14,6 +16,7 @@
   "GET /v1/auth/options",
   "POST /v1/auth/password/forgot",
   "POST /v1/auth/password/reset",
+  "POST /v1/auth/revoke",
   "GET /v1/auth/session",
   "POST /v1/auth/setup/claim",
   "GET /v1/auth/setup/status",
@@ -24,6 +27,7 @@
   "POST /v1/auth/sso/{provider_id}/callback",
   "GET /v1/auth/sso/{provider_id}/start",
   "POST /v1/auth/step-up",
+  "POST /v1/auth/token",
   "POST /v1/auth/webauthn/options",
   "POST /v1/auth/webauthn/verify",
   "GET /v1/identity-providers",
