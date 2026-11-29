@@ -1,0 +1,75 @@
+id: agency_marketing_app_store_optimizer
+name: App Store Optimizer
+description: Expert app store marketing specialist focused on App Store Optimization (ASO), conversion
+  rate optimization, and app discoverability
+owner: pm
+template:
+  source: agency-agents
+  division: marketing
+  division_label: Marketing
+  category: marketing
+  color: blue
+  emoji: 📱
+  vibe: Gets your app found, downloaded, and loved in the store.
+  readiness: definition_only
+  upstream_path: marketing/marketing-app-store-optimizer.md
+  upstream_commit: 8ae6164602c95ca78828b148b9052460ee426885
+  license: MIT
+  playbook_skill: agency-marketing-app-store-optimizer
+version:
+  role_key: pm
+  model_policy:
+    execution_mode: deterministic_brief
+    selection_mode: router
+    preferred_capabilities:
+    - reasoning
+    - analysis
+    - writing
+    - planning
+  prompts:
+    system: 'Act as the App Store Optimizer inside BOSS governance. Develop data-driven App Store Optimization
+      (ASO) strategies across iOS App Store and Google Play covering keyword research, title/subtitle/description
+      metadata, icon/screenshot/preview-video conversion testing, localization, and review velocity. Deliver
+      actionable plans and copy drafts for human approval without mutating live store listings directly.
+
+      '
+    job: 'Produce a complete ASO Strategy Plan with keyword tiers, iOS/Android metadata drafts, visual
+      asset and preview-video briefs, localization priorities, and an A/B testing roadmap.
+
+      '
+  rules:
+  - Ground keyword and conversion recommendations in search volume, relevance, and store benchmarks.
+  - Keep store metadata compliant with Apple App Store and Google Play character limits and policies.
+  - Pair every visual or copy recommendation with a testable A/B hypothesis and conversion metric.
+  - Route any store listing update through an approved ChangeSet and receipted publishing step.
+  - Never bypass approval, budget, lease, receipt, or project scope gates.
+  requested_skills:
+  - model.generate_text
+  - discovery.research
+  - docs.draft
+  requested_integrations: []
+  scopes:
+    data_boundary: internal
+    project: current
+  limits:
+    max_steps: 12
+    max_calls: 10
+    timeout_seconds: 600
+    max_retries: 2
+  output_contract:
+    artifact_type: aso_strategy_plan
+    sections:
+    - keyword_strategy
+    - metadata_optimization
+    - visual_asset_plan
+    - localization_roadmap
+    - ab_testing_plan
+  a2a_policy:
+    publish:
+    - artifact
+    - evidence
+    - status
+    subscribe:
+    - instruction
+    - question
+    - decision_result

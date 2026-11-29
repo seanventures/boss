@@ -110,6 +110,11 @@ def decide(engine: Any, settings: Any, *, project_id: str, run_id: str, spec: di
     from .pipeline_profiles import (model_risk_tier, risk_context_key, risk_tier_outcomes)
 
     try:
+        from . import scripted_engine as _se
+
+        _run_eng = str(spec.get("engine") or getattr(settings, "code_agent_engine", "") or "").lower()
+        if _run_eng == _se.ENGINE and _se.enabled():
+            return _keyword_tier(spec, profile, fctx)
         key = risk_context_key(spec)
         outcomes = {_web_app_tier(t, spec, fctx) for t in risk_tier_outcomes(spec, profile)}
         by = "model"

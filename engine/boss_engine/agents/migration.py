@@ -123,6 +123,30 @@ def shipped_profiles() -> dict[str, dict[str, Any]]:
     return out
 
 
+def shipped_agency_profiles() -> dict[str, dict[str, Any]]:
+    """Every rebuilt Agency Agents template under packages/specpack/agents/agency/."""
+    out = {}
+    root = specpack_root() / "agents" / "agency"
+    if root.is_dir():
+        for path in sorted(root.rglob("*.yaml")):
+            out[path.stem] = yaml.safe_load(path.read_text())
+    return out
+
+
+def convert_shipped_agency() -> dict[str, Any]:
+    """Every rebuilt Agency Agents template as a boss.agent/v1 profile document."""
+    profiles, failed = {}, []
+    for key, p in shipped_agency_profiles().items():
+        try:
+            profiles[key] = studio_to_doc(
+                p["id"], p["name"], p.get("description") or "", p.get("owner"),
+                p["version"], p.get("template"),
+            )
+        except S.SpecError as exc:
+            failed.append({"file": f"agents/agency/{key}.yaml", "errors": exc.errors})
+    return {"profiles": profiles, "failed": failed}
+
+
 def convert_shipped() -> dict[str, Any]:
     """Every shipped YAML as a v1 document: {roles: {key: doc}, profiles: {key: doc}, failed: [...]}."""
     roles, profiles, failed = {}, {}, []

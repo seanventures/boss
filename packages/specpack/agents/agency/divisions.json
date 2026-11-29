@@ -1,0 +1,116 @@
+{
+  "source": "msitarzewski/agency-agents",
+  "upstream_repo": "https://github.com/msitarzewski/agency-agents",
+  "upstream_commit": "8ae6164602c95ca78828b148b9052460ee426885",
+  "license": "MIT",
+  "divisions": {
+    "academic": {
+      "label": "Academic",
+      "icon": "GraduationCap",
+      "color": "#8B5CF6",
+      "count": 6
+    },
+    "design": {
+      "label": "Design",
+      "icon": "PenTool",
+      "color": "#EC4899",
+      "count": 10
+    },
+    "engineering": {
+      "label": "Engineering",
+      "icon": "Code",
+      "color": "#3B82F6",
+      "count": 66
+    },
+    "finance": {
+      "label": "Finance",
+      "icon": "DollarSign",
+      "color": "#22C55E",
+      "count": 5
+    },
+    "game-development": {
+      "label": "Game Development",
+      "icon": "Gamepad2",
+      "color": "#A855F7",
+      "count": 21
+    },
+    "gis": {
+      "label": "GIS",
+      "icon": "Map",
+      "color": "#14B8A6",
+      "count": 13
+    },
+    "healthcare": {
+      "label": "Healthcare",
+      "icon": "Stethoscope",
+      "color": "#0D9488",
+      "count": 3
+    },
+    "marketing": {
+      "label": "Marketing",
+      "icon": "Megaphone",
+      "color": "#F97316",
+      "count": 37
+    },
+    "paid-media": {
+      "label": "Paid Media",
+      "icon": "Target",
+      "color": "#EAB308",
+      "count": 7
+    },
+    "product": {
+      "label": "Product",
+      "icon": "Box",
+      "color": "#D946EF",
+      "count": 6
+    },
+    "project-management": {
+      "label": "Project Management",
+      "icon": "ClipboardList",
+      "color": "#0EA5E9",
+      "count": 7
+    },
+    "research": {
+      "label": "Research",
+      "icon": "Search",
+      "color": "#7C3AED",
+      "count": 1
+    },
+    "sales": {
+      "label": "Sales",
+      "icon": "TrendingUp",
+      "color": "#10B981",
+      "count": 9
+    },
+    "security": {
+      "label": "Security",
+      "icon": "ShieldCheck",
+      "color": "#EF4444",
+      "count": 12
+    },
+    "spatial-computing": {
+      "label": "Spatial Computing",
+      "icon": "Boxes",
+      "color": "#06B6D4",
+      "count": 6
+    },
+    "specialized": {
+      "label": "Specialized",
+      "icon": "Sparkles",
+      "color": "#6366F1",
+      "count": 59
+    },
+    "support": {
+      "label": "Support",
+      "icon": "LifeBuoy",
+      "color": "#84CC16",
+      "count": 6
+    },
+    "testing": {
+      "label": "Testing",
+      "icon": "FlaskConical",
+      "color": "#F59E0B",
+      "count": 9
+    }
+  }
+}

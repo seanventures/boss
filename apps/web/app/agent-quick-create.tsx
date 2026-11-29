@@ -52,6 +52,12 @@ import { TEAM_LABELS, TEAM_ORDER } from "../lib/agents-live-board";
 type Template = {
   id: string; name: string; description: string; role_key: string;
   category: string; installed: boolean; active: boolean;
+  source?: string; division?: string; division_label?: string;
+  emoji?: string; vibe?: string; playbook_skill?: string;
+};
+
+type TemplateDivision = {
+  id: string; label: string; icon?: string; color?: string; count: number;
 };
 
 type Advanced = Pick<AgentWizardDraft, "systemPrompt" | "jobPrompt" | "rulesText" | "selectionMode"
@@ -537,17 +543,22 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
   onBorn: (roleKey: string, agentId: string, name: string, persona?: Persona) => void;
 }) {
   const [templates, setTemplates] = useState<Template[] | null>(null);
+  const [divisions, setDivisions] = useState<TemplateDivision[]>([]);
+  const [divisionFilter, setDivisionFilter] = useState("all");
   const [failed, setFailed] = useState("");
   const [search, setSearch] = useState("");
   const [working, setWorking] = useState("");
 
   useEffect(() => {
     let alive = true;
-    void fetch(`/v1/agent-studio/templates?project_id=${encodeURIComponent(projectId)}`, { cache: "no-store" })
+    void fetch(`/v1/agent-studio/templates?project_id=${encodeURIComponent(projectId)}&include_library=true`, { cache: "no-store" })
       .then(async (r) => {
         const body = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(body.detail ?? `Templates returned ${r.status}`);
-        if (alive) setTemplates(body.items ?? []);
+        if (alive) {
+          setTemplates(body.items ?? []);
+          setDivisions(Array.isArray(body.divisions) ? body.divisions : []);
+        }
       })
       .catch((e) => { if (alive) { setTemplates([]); setFailed(String((e as Error).message ?? e)); } });
     return () => { alive = false; };
@@ -600,8 +611,12 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
   };
 
   const q = search.trim().toLowerCase();
-  const shownTemplates = (templates ?? []).filter((t) =>
-    `${t.name} ${t.description} ${t.category} ${t.role_key}`.toLowerCase().includes(q));
+  const shownTemplates = (templates ?? []).filter((t) => {
+    if (divisionFilter === "core" && t.source === "agency-agents") return false;
+    if (divisionFilter !== "all" && divisionFilter !== "core" && t.division !== divisionFilter) return false;
+    if (!q) return true;
+    return `${t.name} ${t.description} ${t.category} ${t.role_key} ${t.division_label ?? ""} ${t.vibe ?? ""}`.toLowerCase().includes(q);
+  });
   const shownOrphans = orphans.filter((a) => `${a.name} ${a.agent_key} ${a.description ?? ""}`.toLowerCase().includes(q));
 
   return (
@@ -609,6 +624,16 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
       <div className="aq-row">
         <input type="search" className="aq-filter" placeholder="Find a template" aria-label="Find a template"
                value={search} onChange={(e) => setSearch(e.target.value)} />
+        {divisions.length > 0 ? (
+          <select aria-label="Filter by division" data-testid="aq-division-filter"
+                  value={divisionFilter} onChange={(e) => setDivisionFilter(e.target.value)}>
+            <option value="all">All divisions ({(templates ?? []).length})</option>
+            <option value="core">Core BOSS</option>
+            {divisions.map((d) => (
+              <option key={d.id} value={d.id}>{d.label} ({d.count})</option>
+            ))}
+          </select>
+        ) : null}
         <GatedButton permission="agent:create" type="button" className="wf-btn" disabled={!!working} data-testid="aq-seed"
                 title="Adds the reviewed starter agents and panels. Starts nothing, spends nothing."
                 onClick={() => void seed()}>
@@ -636,7 +661,10 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
           return (
             <li key={t.id} data-testid={`aq-template-${t.id}`}>
               <div>
-                <span title={t.description || undefined}><b>{t.name}</b> <span className="detail">{t.category}</span></span>
+                <span title={t.description || undefined}>
+                  <b>{t.name}</b>{" "}
+                  <span className="detail">{t.division_label || t.category}</span>
+                </span>
                 <View id={`aq-template-why-${t.id}`} sentence={starterDescriptionSentence(t.description, t.name)} />
               </div>
               <GatedButton permission="agent:publish" type="button" className="wf-btn" disabled={!!working || (have && t.installed)}
