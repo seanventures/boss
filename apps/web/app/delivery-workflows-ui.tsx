@@ -988,10 +988,17 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
     if (!onScreen) { wasOnScreen.current = false; return; }
     if (!wasOnScreen.current) { wasOnScreen.current = true; void load(); }
   }, [load, onScreen]);
+  // A READ NEVER UNDOES A PUSH. A step row that arrived while the runs were being read is newer
+  // than that read's answer: it is folded in again on top of it, so a slow read cannot put a
+  // step back to the state it just left.
+  const pushed = useRef<{ at: number; row: LiveRow }[]>([]);
   const loadRuns = useCallback(async () => {
+    const asked = Date.now();
     const live = await get<{ runs: Run[] }>(showTests ? "runs_with_tests" : "runs", projectId,
       orgScope ? { scope: "org" } : undefined);
-    if (!("error" in (live as object))) setRuns((live as { runs: Run[] }).runs ?? []);
+    if ("error" in (live as object)) return;
+    pushed.current = pushed.current.filter((p) => p.at >= asked);
+    setRuns(pushed.current.reduce((list, p) => applyStepRow(list, p.row), (live as { runs: Run[] }).runs ?? []));
   }, [projectId, showTests, orgScope]);
   useLiveRefetch(loadRuns, {
     enabled: onScreen,
@@ -1001,7 +1008,10 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
     sources: ["event", "step"],
     match: (row) => row.source === "step" || row.event_type.startsWith("workflow.")
       || row.entity_type === "workflow_run",
-    onRow: (row) => setRuns((list) => applyStepRow(list, row)),
+    onRow: (row) => {
+      if (row.source === "step") pushed.current = [...pushed.current.slice(-49), { at: Date.now(), row }];
+      setRuns((list) => applyStepRow(list, row));
+    },
     debounceMs: 250,
   });
   // A RUN THAT IS ON ITS WAY (arriving from Build, not in the list yet): its first step's row on

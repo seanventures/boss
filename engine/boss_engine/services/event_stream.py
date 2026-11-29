@@ -787,6 +787,7 @@ def sse_resync(reason: str) -> str:
 #: Sent once the subscription is open and any replay written: what a client shows can be read
 #: now and nothing after it will be missed (the console refetches its snapshot on it).
 SSE_READY = "event: ready\ndata: {}\n\n"
+SSE_BYE = "event: bye\ndata: {}\n\n"
 
 
 async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
@@ -817,7 +818,10 @@ async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
         return f"{row.get('source') or 'event'}:{row['id']}"
 
     try:
-        yield "retry: 3000\n: connected\n\n"
+        # Reconnect after 1 s: the stream closes itself every max_seconds, and a live view waits
+        # out the gap (step and meeting state are re-read on `ready`). A proxy that cannot reach
+        # the API answers with its own, longer retry (app/api/events/stream).
+        yield "retry: 1000\n: connected\n\n"
         replays: list[tuple[str, Callable[[], Any]]] = []
         if cursor.event and "event" in interest.sources:
             replays.append(("event", lambda: replay(engine, cursor.event, interest)))
@@ -858,6 +862,10 @@ async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
             row = await run(fetch_row, engine, item)
             if row is not None and await visible(row):
                 yield out(row)
+        # Said before the stream ends itself: the console opens the next one first, so the
+        # handover has no gap (lib/live-stream.ts). EventSource ignores an event it has no
+        # listener for; a client without one just reconnects as before.
+        yield SSE_BYE
     finally:
         hub.unsubscribe(sub)
 
