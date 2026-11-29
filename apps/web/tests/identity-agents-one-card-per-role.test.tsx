@@ -65,12 +65,12 @@ async function settle(n = 8) {
   for (let i = 0; i < n; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 }
 
-async function mount(node: React.ReactElement, answer: (url: URL) => unknown) {
+async function mount(node: React.ReactElement, answer: (url: URL) => unknown, status = 200) {
   const who = as("param@example.com");
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://x");
     fetched.push(url.pathname + url.search);
-    return new Response(JSON.stringify(answer(url)), { status: 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify(answer(url)), { status: url.pathname.startsWith("/v1/identity/agent-merge") ? status : 200, headers: { "content-type": "application/json" } });
   }));
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -163,25 +163,56 @@ describe("one card per agent identity", () => {
     expect(agentsQuery({ q: "", filter: "all", project: "", group: "role" })).toBe("/v1/identity/agents?group=role");
   });
 
-  it("the merge is proposed for an Owner to confirm, never done by itself", async () => {
-    const plan: AgentMergePlan = { off: false, ready_roles: 2, ready_copies: 56, roles: [
-      { role_key: "software_engineer", name: "Software Engineer", status: "ready", reason: null, canonical: "agt_se", copies: 28, kept: 1, preset: "builder", removed: [], computed_at: "" },
-      { role_key: "qa", name: "QA Lead", status: "deferred", reason: "a run is in flight", canonical: "agt_qa", copies: 28, kept: 0, preset: "acceptor", removed: [], computed_at: "" }] };
-    const posted: string[] = [];
+  const planOf = (over: Partial<AgentMergePlan> = {}): AgentMergePlan => ({ off: false, ready_roles: 1, ready_copies: 28, can_merge: true, roles: [
+    { role_key: "software_engineer", name: "Software Engineer", status: "ready", reason: null, canonical: "agt_se", copies: 28, kept: 1,
+      preset: "builder", removed: ["budget:read"], digest: "d-se", computed_at: "",
+      narrowing: [{ kind: "abilities", removed: ["budget:read"] }, { kind: "rule", rule: "can_spawn", label: "Starts others", from: true, to: false },
+        { kind: "rule", rule: "max_depth", label: "Max depth", from: 3, to: 1 }] },
+    { role_key: "qa", name: "QA Lead", status: "deferred", reason: "a run is in flight", canonical: "agt_qa", copies: 28, kept: 0,
+      preset: "acceptor", removed: [], narrowing: [], digest: "d-qa", computed_at: "" }], ...over });
+
+  it("an Owner reviews every narrowing, confirms in a second step, and the confirm names what was shown", async () => {
+    const posted: { path: string; body: unknown }[] = [];
     const merged = vi.fn();
-    const el = await mount(<MergePlan plan={plan} onMerged={merged} />, (url) => { posted.push(url.pathname); return { merged: { agt_se: Array(28).fill("x") }, deferred: { qa: "a run is in flight" } }; });
-    expect(el.querySelector("[data-testid='merge-confirm']")?.textContent).toContain("Merge 56 copies");
+    const el = await mount(<MergePlan plan={planOf()} onMerged={merged} />, () => ({ merged: { agt_se: Array(28).fill("x") } }));
+    const f = globalThis.fetch as unknown as { mock: { calls: [RequestInfo | URL, RequestInit | undefined][] } };
     await act(async () => { (el.querySelector("[data-testid='merge-review']") as HTMLElement).click(); });
-    expect(el.querySelectorAll("[data-testid='merge-roles'] tbody tr")).toHaveLength(2);
+    const words = [...el.querySelectorAll("[data-testid='merge-narrowing']")].map((n) => n.textContent);
+    expect(words).toContain("Starts others: yes → no");
+    expect(words).toContain("Max depth: 3 → 1");
+    await act(async () => { (el.querySelector("[data-testid='merge-start']") as HTMLElement).click(); });
+    expect(el.querySelector("[data-testid='merge-confirm-step']")?.textContent).toContain("Merge 28 copies into 1 agents");
+    expect(fetched.filter((u) => u.startsWith("/v1/identity/agent-merge"))).toEqual([]);      // nothing until confirmed
     await act(async () => { (el.querySelector("[data-testid='merge-confirm']") as HTMLElement).click(); });
     await settle();
-    expect(posted).toEqual(["/v1/identity/agent-merge"]);
+    for (const [input, init] of f.mock.calls) posted.push({ path: new URL(String(input), "http://x").pathname, body: JSON.parse(String(init?.body ?? "null")) });
+    expect(posted.filter((p) => p.path === "/v1/identity/agent-merge").map((p) => p.body)).toEqual([{ roles: { software_engineer: "d-se" } }]);
     expect(merged).toHaveBeenCalled();
-    expect(mergeOutcome({ merged: { a: ["x", "y"] }, deferred: { qa: "a run" } })).toBe("2 copies merged into 1 agent; 1 role waits for a run");
+    expect(mergeOutcome({ merged: { a: ["x", "y"] } })).toBe("2 copies merged into 1 agent");
+  });
+
+  it("a non-Owner sees Merge disabled and why", async () => {
+    const el = await mount(<MergePlan plan={planOf({ can_merge: false })} />, () => ({}));
+    const start = el.querySelector("[data-testid='merge-start']") as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    expect(el.querySelector("[data-testid='merge-owner-only']")?.textContent).toBe("Only an Owner can merge agents");
+  });
+
+  it("when the plan changed since the review, the fresh plan is shown and nothing is reported merged", async () => {
+    const fresh = planOf({ roles: [{ ...planOf().roles[0], canonical: "agt_other", digest: "d-new",
+      narrowing: [{ kind: "rule", rule: "autonomous", label: "On its own", from: true, to: false }] }] });
+    const merged = vi.fn();
+    const el = await mount(<MergePlan plan={planOf()} onMerged={merged} />, () => ({ error: "plan_changed", plan: fresh }), 409);
+    await act(async () => { (el.querySelector("[data-testid='merge-start']") as HTMLElement).click(); });
+    await act(async () => { (el.querySelector("[data-testid='merge-confirm']") as HTMLElement).click(); });
+    await settle();
+    expect(merged).not.toHaveBeenCalled();
+    expect(el.querySelector("[data-testid='merge-error']")?.textContent).toContain("The plan changed");
+    expect([...el.querySelectorAll("[data-testid='merge-narrowing']")].map((n) => n.textContent)).toEqual(["On its own: yes → no"]);
   });
 
   it("shows nothing when there is nothing to merge or the merge is off", async () => {
-    const el = await mount(<MergePlan plan={{ off: true, ready_roles: 0, ready_copies: 0, roles: [] }} />, () => ({}));
+    const el = await mount(<MergePlan plan={{ off: true, ready_roles: 0, ready_copies: 0, can_merge: true, roles: [] }} />, () => ({}));
     expect(el.querySelector("[data-testid='merge-plan']")).toBeNull();
   });
 });

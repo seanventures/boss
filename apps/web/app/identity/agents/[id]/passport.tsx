@@ -101,7 +101,9 @@ function WorksIn({ agent }: { agent: Passport }) {
       showToast("success", "Split out");
       window.location.reload();
     } catch (e) {
-      setSplitError(e instanceof IdentityError && e.code === "owner_only" ? "Only an Owner can split a copy out" : "It was not split out. Try again.");
+      setSplitError(e instanceof IdentityError && e.code === "owner_only" ? "Only an Owner can split a copy out"
+        : e instanceof IdentityError && e.code === "run_in_flight" ? "A run is in flight on it. Split it out when the run ends."
+          : "It was not split out. Try again.");
     } finally { setSplitting(null); }
   };
   const seats = agent.works_in ?? [];
@@ -139,7 +141,7 @@ function WorksIn({ agent }: { agent: Passport }) {
               {merged.map((m) => (
                 <li key={m.agent_id} className="idn-mini-ev">
                   <FolderSimple size={13} className="idn-dim" aria-hidden />
-                  <span data-copy="data">{m.name ?? m.agent_id}</span>
+                  <span data-copy="data">{m.name ?? m.agent_id}{m.project?.name ? ` · ${m.project.name}` : ""}</span>
                   <CanButton permission="agent_passport:manage" className="idn-btn sm ghost" disabled={splitting === m.agent_id}
                     onClick={() => split(m.agent_id)} tip="An Owner splits it back out, as it was" data-testid={`unmerge-${m.agent_id}`}>
                     <ArrowsSplit size={14} aria-hidden /> Split out

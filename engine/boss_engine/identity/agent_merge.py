@@ -53,9 +53,27 @@ log = logging.getLogger("boss.identity.agent_merge")
 
 
 class MergeRefused(Exception):
-    def __init__(self, code: str, status: int = 409):
+    def __init__(self, code: str, status: int = 409, **detail: Any):
         super().__init__(code)
-        self.code, self.status = code, status
+        self.code, self.status, self.detail = code, status, detail
+
+
+class PlanChanged(MergeRefused):
+    """The plan the Owner confirmed is not the plan now (a run started, a copy changed, the
+    canonical moved): nothing merged; the caller answers 409 with the fresh plan to review."""
+
+    def __init__(self, roles: list[str]):
+        super().__init__("plan_changed", 409, roles=roles)
+
+
+def digest(entry: dict[str, Any]) -> str:
+    """What an Owner confirms for a role: its canonical, its copies, the ceiling, rules and
+    external limit the merge gives it, and its state. Any change makes a new digest."""
+    import hashlib
+
+    body = {k: entry.get(k) for k in ("role_key", "status", "canonical", "ceiling", "rules", "external_ceiling")}
+    body["copies"] = sorted(entry.get("copies") or [])
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()[:32]
 
 
 def _text(sql: str):
@@ -96,10 +114,13 @@ def identity_of(db: Any, agent_id: Optional[str]) -> Optional[str]:
 def aliases_of(db: Any, agent_id: str) -> list[dict[str, Any]]:
     """The seats merged into this identity, oldest merge first (the Passport page lists them)."""
     rows = db.execute(_text(
-        "SELECT x.agent_id, x.merged_at, x.reason, x.differences, p.display_name FROM identity_agent_aliases x "
-        "LEFT JOIN identity_principals p ON p.id = x.agent_id WHERE x.canonical_agent_id = :a "
-        "ORDER BY x.merged_at, x.agent_id"), {"a": agent_id}).mappings().all()
-    return [{"agent_id": r["agent_id"], "name": r["display_name"], "merged_at": r["merged_at"].isoformat(),
+        "SELECT x.agent_id, x.merged_at, x.reason, x.differences, coalesce(p.display_name, r.display_name) AS name, "
+        "r.project_id, pr.name AS project_name FROM identity_agent_aliases x "
+        "LEFT JOIN identity_principals p ON p.id = x.agent_id LEFT JOIN roles r ON r.agent_id = x.agent_id "
+        "LEFT JOIN projects pr ON pr.id = r.project_id WHERE x.canonical_agent_id = :a "
+        "ORDER BY pr.name, x.merged_at, x.agent_id"), {"a": agent_id}).mappings().all()
+    return [{"agent_id": r["agent_id"], "name": r["name"], "merged_at": r["merged_at"].isoformat(),
+             "project": {"id": r["project_id"], "name": r["project_name"]} if r["project_id"] else None,
              "reason": r["reason"], "differences": dict(r["differences"] or {})} for r in rows]
 
 
@@ -385,6 +406,33 @@ def plan(db: Any, org_id: str, *, role_keys: Optional[Iterable[str]] = None) -> 
         else:
             entry.update({"status": "ready", "reason": None})
         out.append(entry)
+    for e in out:
+        e["digest"] = digest(e)
+    return out
+
+
+_RULE_WORDS = {"can_spawn": "Starts others", "autonomous": "On its own", "max_depth": "Max depth"}
+
+
+def narrowing(p: dict[str, Any]) -> list[dict[str, Any]]:
+    """Everything the merge takes from any copy (or the canonical), for the Owner's review:
+    abilities beyond the preset, and spawn, autonomy, depth, children and external-limit rules."""
+    diffs = [((p.get("differences") or {}).get("canonical") or {}),
+             *(((p.get("differences") or {}).get("copies") or {}).values())]
+    out: list[dict[str, Any]] = []
+    removed = sorted({k for d in diffs for k in d.get("removed", [])})
+    if removed:
+        out.append({"kind": "abilities", "removed": removed})
+    for key, label in _RULE_WORDS.items():
+        seen = sorted({json.dumps(d[key]) for d in diffs if key in d})
+        for pair in seen:
+            before, after = json.loads(pair)
+            out.append({"kind": "rule", "rule": key, "label": label, "from": before, "to": after})
+    kids = sorted({c for d in diffs for c in d.get("allowed_children_removed", [])})
+    if kids:
+        out.append({"kind": "children", "removed": kids})
+    if any("external_ceiling" in d for d in diffs):
+        out.append({"kind": "external", "after": p.get("external_ceiling") or {}})
     return out
 
 
@@ -406,8 +454,9 @@ def store_plan(db: Any, org_id: str) -> dict[str, int]:
     return counts
 
 
-def stored_plan(db: Any, org_id: str) -> dict[str, Any]:
-    """The plan Identity › Agents shows, as boot or the tick last stored it."""
+def stored_plan(db: Any, org_id: str, *, can_merge: bool = False) -> dict[str, Any]:
+    """The plan Identity › Agents shows, as boot or the tick last stored it. `can_merge`: the
+    viewer is an Owner in a person's session (anyone else sees the button disabled)."""
     rows = db.execute(_text(
         "SELECT role_key, status, reason, plan, computed_at FROM identity_agent_merge_plan WHERE org_id = :o "
         "ORDER BY status, role_key"), {"o": org_id}).mappings().all()
@@ -421,10 +470,19 @@ def stored_plan(db: Any, org_id: str) -> dict[str, Any]:
                       "removed": sorted({k for d in (p.get("differences") or {}).get("copies", {}).values()
                                          for k in d.get("removed", [])}
                                         | set(((p.get("differences") or {}).get("canonical") or {}).get("removed", []))),
+                      "narrowing": narrowing(p), "digest": p.get("digest") or digest(p),
                       "computed_at": r["computed_at"].isoformat()})
     ready = [r for r in roles if r["status"] == "ready"]
     return {"off": merge_off(), "roles": roles, "ready_roles": len(ready),
-            "ready_copies": sum(r["copies"] for r in ready)}
+            "ready_copies": sum(r["copies"] for r in ready), "can_merge": can_merge}
+
+
+def can_merge(db: Any, ctx: Any, org_id: str) -> bool:
+    try:
+        _require_owner(db, ctx, org_id)
+        return True
+    except Exception:  # noqa: BLE001 — anything but an Owner in a person's session
+        return False
 
 
 # ---- an Owner confirms --------------------------------------------------------------------------------
@@ -437,33 +495,39 @@ def _require_owner(db: Any, ctx: Any, org_id: str) -> None:
         raise MergeRefused("owner_only", 403)
 
 
-def apply(db: Any, ctx: Any, org_id: str, *, role_keys: Optional[Iterable[str]] = None) -> dict[str, Any]:
-    """An Owner merges the ready roles (all, or `role_keys`). The plan is computed again here,
-    under a lock on every identity it touches, so a run started or a copy suspended since the
-    stored plan is honoured. Audited as the Owner; the identity epoch moves in this transaction."""
+def apply(db: Any, ctx: Any, org_id: str, *, confirmed: dict[str, str]) -> dict[str, Any]:
+    """An Owner merges exactly the roles they reviewed: `confirmed` maps each role to the digest
+    of the plan entry they were shown. The plan is computed again under a lock on every identity
+    it touches; a role that is no longer ready with that same digest (a run started, a copy
+    changed, another canonical) refuses the WHOLE confirm with PlanChanged — nothing merges.
+    Audited as the Owner; the identity epoch moves in this transaction."""
     from . import authz
 
     if merge_off():
         raise MergeRefused("merge_off")
     _require_owner(db, ctx, org_id)
-    entries = plan(db, org_id, role_keys=role_keys)
-    ids = sorted({i for e in entries if e["status"] == "ready" for i in (e["canonical"], *e["copies"])})
+    if not confirmed:
+        raise MergeRefused("nothing_confirmed", 422)
+    roles = sorted(confirmed)
+    entries = plan(db, org_id, role_keys=roles)
+    ids = sorted({i for e in entries for i in (e["canonical"], *e["copies"]) if i})
     if ids:
         db.execute(_text("SELECT id FROM identity_principals WHERE id = ANY(:i) ORDER BY id FOR UPDATE"), {"i": ids})
         # read again under the lock: tokens take a share lock on what they stand on
-        entries = plan(db, org_id, role_keys=[e["role_key"] for e in entries if e["status"] == "ready"])
-    report: dict[str, Any] = {"merged": {}, "deferred": {}, "excluded": {}}
+        entries = plan(db, org_id, role_keys=roles)
+    fresh = {e["role_key"]: e for e in entries}
+    changed = [r for r in roles if r not in fresh or fresh[r]["status"] != "ready" or fresh[r]["digest"] != confirmed[r]]
+    if changed:
+        raise PlanChanged(changed)
+    report: dict[str, Any] = {"merged": {}}
     grants = _grants(db, org_id)
-    for e in entries:
-        if e["status"] != "ready":
-            report["deferred" if e["status"] == "deferred" else "excluded"][e["role_key"]] = e["reason"]
-            continue
+    for r in roles:
+        e = fresh[r]
         _merge_role(db, ctx, org_id, e, grants)
         report["merged"][e["canonical"]] = list(e["copies"])
-    if report["merged"]:
-        authz.bump_epoch(org_id, db=db, reason="agent.passport.merged")
-        db.execute(_text("DELETE FROM identity_agent_merge_plan WHERE org_id = :o AND role_key = ANY(:r)"),
-                   {"o": org_id, "r": [e["role_key"] for e in entries if e["status"] == "ready"]})
+    authz.bump_epoch(org_id, db=db, reason="agent.passport.merged")
+    db.execute(_text("DELETE FROM identity_agent_merge_plan WHERE org_id = :o AND role_key = ANY(:r)"),
+               {"o": org_id, "r": roles})
     return report
 
 
@@ -572,7 +636,15 @@ def unmerge(db: Any, ctx: Any, agent_id: str) -> dict[str, Any]:
     if ctx.principal.org_id != org_id:
         raise MergeRefused("not_found", 404)
     _require_owner(db, ctx, org_id)
+    # Never under a run: the split moves grants between the identity and the seat, and a run on
+    # either would fail its next hop. Lock both (tokens take a share lock), then look.
+    db.execute(_text("SELECT id FROM identity_principals WHERE id = ANY(:i) ORDER BY id FOR UPDATE"),
+               {"i": sorted({agent_id, canon})})
+    busy = sorted({agent_id, canon} & _live(db, org_id))
+    if busy:
+        raise MergeRefused("run_in_flight", 409, live=busy)
     snap = dict(row["snapshot"] or {})
+    project = db.execute(_text("SELECT project_id FROM roles WHERE agent_id = :a"), {"a": agent_id}).scalar()
     db.execute(_text("DELETE FROM identity_agent_aliases WHERE agent_id = :a"), {"a": agent_id})
     principal = db.execute(_text("SELECT status, status_reason FROM identity_principals WHERE id = :a"),
                            {"a": agent_id}).first()
@@ -617,6 +689,21 @@ def unmerge(db: Any, ctx: Any, agent_id: str) -> dict[str, Any]:
             agents.append(agent_id)
         db.execute(_text("UPDATE identity_delegation_grants SET agent_ids = :a WHERE id = :g"),
                    {"g": g["id"], "a": list(dict.fromkeys(agents))})
+    # Grants made AFTER the merge for the split-out project alone follow the seat; one that also
+    # covers other projects stays on the identity and is named for the Owner to look at.
+    moved, flagged = [], []
+    if project:
+        for gid, agents, projects in db.execute(_text(
+                "SELECT id, agent_ids, project_ids FROM identity_delegation_grants WHERE org_id = :o "
+                "AND status = ANY(:s) AND :c = ANY(agent_ids) AND :p = ANY(project_ids)"),
+                {"o": org_id, "s": list(OPEN_GRANTS), "c": canon, "p": project}).all():
+            if set(projects or ()) == {project}:
+                new = list(dict.fromkeys(agent_id if a == canon else a for a in agents))
+                db.execute(_text("UPDATE identity_delegation_grants SET agent_ids = :a WHERE id = :g"),
+                           {"g": gid, "a": new})
+                moved.append(gid)
+            else:
+                flagged.append(gid)
     db.execute(_text("INSERT INTO identity_agent_unmerged (agent_id, org_id, unmerged_by) VALUES (:a, :o, :by) "
                      "ON CONFLICT (agent_id) DO NOTHING"), {"a": agent_id, "o": org_id, "by": ctx.principal.id})
     authz.bump_epoch(org_id, db=db, reason="agent.passport.unmerged")
@@ -625,4 +712,5 @@ def unmerge(db: Any, ctx: Any, agent_id: str) -> dict[str, Any]:
         lineage.passport_event(db, mine, "agent.passport.unmerged", ctx=ctx, details={"from": canon})
     if theirs is not None:
         lineage.passport_event(db, theirs, "agent.passport.unmerged", ctx=ctx, details={"split": agent_id})
-    return {"agent_id": agent_id, "from": canon, "restored": "ceiling" in snap}
+    return {"agent_id": agent_id, "from": canon, "restored": "ceiling" in snap, "grants_moved": moved,
+            "grants_kept_on_identity": flagged}

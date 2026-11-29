@@ -51,10 +51,18 @@ The merge never happens by itself.
   minutes, call `store_plan`. It writes the plan per role into `identity_agent_merge_plan`, with
   status `ready`, `deferred` or `excluded`, the canonical, the copies, the resulting ceiling and
   every difference.
-- **Confirmation.** Identity › Agents shows the plan and a "Merge N copies" button. Only an Owner,
-  in a human session, can run `apply`, through `POST /v1/identity/agent-merge`. `apply` computes
-  the plan again under `FOR UPDATE` on every principal it touches. It is audited as the Owner, and
-  the identity epoch (`authz.bump_epoch`) moves in the same transaction.
+- **Review.** Identity › Agents shows the plan. The review table lists every narrowing: abilities,
+  "Starts others", "On its own", max depth, children and the external limit.
+- **Confirmation.** The Owner clicks "Merge N copies", then "Confirm merge". Anyone else sees the
+  button disabled, with the note "Only an Owner can merge agents".
+- **Bound to the review.** The confirm, `POST /v1/identity/agent-merge {roles: {role_key: digest}}`,
+  names each role by the digest of the plan entry shown. The digest covers the canonical, the
+  copies, the ceiling, the rules, the external limit and the state.
+- **Recheck under lock.** `apply` computes the plan again under `FOR UPDATE` on every principal it
+  touches. If any confirmed role is no longer ready with the same digest, nothing merges and the
+  API answers 409 `plan_changed` with the fresh plan, which the page shows for another review.
+- **Audit.** The merge is audited as the Owner, and the identity epoch (`authz.bump_epoch`) moves
+  in the same transaction.
 - **Opt-out.** `BOSS_AGENT_MERGE=off` turns off both the plan and the merge, and stops new seats
   from attaching.
 
@@ -93,14 +101,19 @@ the copy's ceiling and rules, and the grants the merge rewrote.
 resume a suspended one. Closed grants are history and stay as they are. Passport `allowed_children`
 are rewritten, and last runs fold into the identity.
 
-**Unmerge.** An Owner can run `POST /v1/identity/agents/{id}/unmerge`. It deletes the alias,
+**Unmerge.** An Owner can run `POST /v1/identity/agents/{id}/unmerge` from "Split out" on the
+Passport page; each copy there is named with its project. While a live run stands on the identity or
+on the copy, the split is refused with 409 `run_in_flight` and the page shows why. Grants made after
+the merge for the split-out project alone move to the seat. A grant that also covers other projects
+stays on the identity and is named in the answer for the Owner. The split also deletes the alias,
 re-activates the seat's principal with its recorded ceiling and rules (or gives a never-principalled
 new seat its own Passport), and names the seat again in the grants the merge rewrote. It moves the
 epoch, writes `agent.passport.unmerged` on both identities, and records the seat in
 `identity_agent_unmerged` so it is never proposed again.
 
 **Project-less lookups.** A grant lookup that names no project never matches a project grant of an
-identity that works in several projects (`grants.covers`, `spans_projects`).
+identity that works in several projects (`grants.covers`, `spans_projects`). `db` is a required
+argument of `covers` and `find_covering`; with no database, a project-less check fails closed.
 
 ## At the source
 
