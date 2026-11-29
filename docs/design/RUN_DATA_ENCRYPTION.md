@@ -167,7 +167,7 @@ Part 2 encrypts in this order: highest value first, smallest blast radius first.
 | 3 | `workflow_step_runs.output`, `.input` | The bulk of the output moves to `output_enc`. `input` moves to `input_enc` | A new `output_meta JSONB` holds the control keys the scheduler joins on (list in §5.1) |
 | 4 | `workflow_runs.input`, `.output`, `.context` | `input_enc` (all of the input except the brief), `output_enc`, `context_enc` | The brief stays plaintext, so search across runs keeps working (§2): `title` and `directive` live in `input_meta`, as do the routing keys `incident_id`, `app_key`, `exception_group_id`, `adopt_*` and whether a `ticket` is present |
 | 5 | `trace_payloads.body` | `body_enc`. Cold storage receives the ciphertext as it is | `bytes`, `sha256`, which becomes an HMAC (§14, question 4), `redactions`, `clipped` |
-| 6 | `agent_conversation_turns.content`, `.payload`; `agent_chat_turns.result` | `content_enc`, `payload_enc`, `result_enc` | New plaintext columns `proposal_id` and `proposal_status` |
+| 6 | `agent_conversation_turns.content`, `.payload`; `agent_chat_turns.result` | **Not in this version**: they are agent logs and stay plaintext so search across runs keeps working (operator 2026-11-29, §5.7) | everything, as today |
 
 **Why `finalize_ctx` uses a sibling column.** The three file keys are about 94% of the column's
 bytes. Taking them out of `finalize_ctx` keeps every other in-SQL reader and merge working
@@ -415,11 +415,8 @@ merge at `governed_code_task_service.py:7139`, `|| jsonb_build_object('saved_wor
 - **Trace payloads.** The hot→cold sweep `trace_payloads.py:287` selects `body::text` and
   uploads it. It uploads `body_enc` as it is, so cold storage holds ciphertext too, under the
   same key.
-- **Conversations: proposals.** `agent_converse.py:1671` (`_supersede`, `jsonb_set … WHERE
-  payload->>'status'`) and `:1685` (`_find_proposal`, `WHERE payload->>'proposal_id'`) move to
-  the plaintext `proposal_status` and `proposal_id` columns.
-- **Conversations: spend.** `conversation_spend.py:102` (`payload || :p`) becomes a Python
-  read-modify-write. The row is already guarded by `status = 'streaming'`.
+- **Conversations and chat turns** stay plaintext (§5.7). The in-SQL reads of `payload`
+  (`agent_converse.py:1671, 1685`, `conversation_spend.py:102`) are unchanged.
 
 ### 5.6 What is not affected
 
@@ -427,6 +424,21 @@ merge at `governed_code_task_service.py:7139`, `|| jsonb_build_object('saved_wor
   were checked.
 - The only trigger involved is `code_task_runs_no_silent_completion`. It reads
   `finalize_ctx->'no_pull_request'`, which stays plaintext.
+
+### 5.7 What stays plaintext so search keeps working
+
+The operator's rule (2026-11-29): before a column is sealed, check whether any search, filter,
+activity or log view, agent tool, MCP tool or export searches or lists its content across runs.
+If one does, the column stays plaintext. It is protected by disk encryption and the database's
+access controls, and it is listed here with the reason.
+
+| Column | Why it stays plaintext | Switch for later |
+| --- | --- | --- |
+| `agent_turns.content` (transcripts) | The activity log's full-text index and search (`activity_sql.py:341, 345`), agents' log search, and `procedural_priors.build_priors` reading every run's turns | `BOSS_RUN_DATA_ENCRYPT_TRANSCRIPTS` (off; on is a follow-up, with a blind-index option) |
+| The run brief: `workflow_runs.input->>'title'`, `->>'directive'` | The run search (`work_search.py:76`) runs ILIKE across all runs | The same switch |
+| `agent_conversation_turns.content`, `.payload` | Agent logs: conversation history that agents and people search and recall across runs | The same switch |
+| `agent_chat_turns.result` | Agent logs: chat turns, kept with conversations | The same switch |
+| Step outputs and inputs, the rest of the run input, run output and context | **Inventory pending**, reported before the hot path changes (§5.1, §5.2) | Decided per column from that inventory |
 
 ## 6. Performance and memory
 

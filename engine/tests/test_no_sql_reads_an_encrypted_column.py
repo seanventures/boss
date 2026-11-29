@@ -12,8 +12,8 @@ sealed or will be, and counted per file:
 
 A failure names the file, the column and the count. If the statement is about ANOTHER table's
 column with the same name, it is still counted: rename the alias or move the read, do not raise
-the baseline. Transcripts (agent_turns.content) and the run brief are not sealed in this version
-(operator decision 2026-11-29) and are not scanned.
+the baseline. What stays plaintext so search across runs keeps working (operator decision
+2026-11-29, design §5.7) is not scanned: transcripts, the run brief, conversations, chat turns.
 """
 from __future__ import annotations
 
@@ -37,9 +37,6 @@ COLUMNS = {
     "workflow_runs.input/output/context": (
         r"\bworkflow_runs\b", r"\b(?:input|output|context)" + _OPS + r"|jsonb_set\(\s*(?:\w+\.)?(?:input|output|context)\b"),
     "trace_payloads.body": (r"\btrace_payloads\b", r"\bbody" + _OPS),
-    "agent_conversation_turns.payload": (
-        r"\bagent_conversation_turns\b", r"\bpayload" + _OPS + r"|jsonb_set\(\s*(?:\w+\.)?payload\b"),
-    "agent_chat_turns.result": (r"\bagent_chat_turns\b", r"\bresult" + _OPS),
 }
 
 #: Sealed columns: only these files may read inside them in SQL (legacy rows, the migration).
@@ -105,12 +102,6 @@ RATCHET: dict[str, dict[str, int]] = {
         'engine/boss_engine/services/workflows.py': 3,
         'engine/boss_engine/tools/builtin.py': 1,
         'engine/boss_engine/services/run_decisions.py': 3,   # seen since the scanner reads every SQL string (review of #404)
-    },
-    'agent_conversation_turns.payload': {
-        'engine/boss_engine/services/agent_converse.py': 3,
-        'engine/boss_engine/services/conversation_spend.py': 1,
-    },
-    'agent_chat_turns.result': {
     },
 }
 
