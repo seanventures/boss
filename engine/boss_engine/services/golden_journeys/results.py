@@ -22,7 +22,7 @@ from sqlalchemy.engine import Connection
 
 from ..core import make_id
 from . import definitions as d
-from .runner import GREEN, RED
+from .runner import GREEN, RED, acceptance_verdict_is_green
 
 #: Consecutive green days that lift the feature freeze.
 FREEZE_DAYS = 5
@@ -85,10 +85,9 @@ def rejudge(row: Mapping[str, Any], journey: d.Journey) -> tuple[bool, str]:
     with tempfile.TemporaryDirectory(prefix="boss-journey-") as tree:
         judged = _verdict.judge([i.as_contract() for i in journey.acceptance], reply, {},
                                 root=tree, exec_log=rec)
-    items = judged.get("items") or []
-    if judged.get("verdict") != "met" or len(items) != len(journey.acceptance) or any(
-            i.get("status") != _verdict.MET for i in items):
-        return False, (judged.get("why") or "the verdict does not accept every item")
+    ok, why = acceptance_verdict_is_green(judged, expected_items=len(journey.acceptance))
+    if not ok:
+        return False, (judged.get("why") or why or "the verdict does not accept every item")
     return True, ""
 
 

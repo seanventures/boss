@@ -25,6 +25,7 @@ import {
   type JourneyStatus, type JourneysView,
 } from "../../lib/golden-journeys";
 import { showToast } from "../client-forms";
+import { ExecutiveFactoryScorecard } from "./executive-scorecard-card";
 
 const ICON: Record<JourneyStatus, Icon> = {
   green: CheckCircle, red: XCircle, pending: HourglassMedium, not_run: MinusCircle,
@@ -114,6 +115,7 @@ export function JourneysCard({ paused }: { projectId?: string; paused: boolean }
           </li>
         ))}
       </ul>
+      {v.scorecard ? <ExecutiveFactoryScorecard scorecard={v.scorecard} /> : null}
     </section>
   );
 }

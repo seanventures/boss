@@ -20,6 +20,67 @@ export type Journey = {
   today: Record<string, JourneyToday>;
 };
 
+export type ExecutiveJourneyRow = {
+  id: string;
+  runs: number;
+  green: number;
+  pass_rate: number | null;
+  today_status: JourneyStatus;
+};
+
+export type ExecutiveCostTierRow = {
+  tier: string;
+  total_builds: number;
+  merged_prs: number;
+  real_cost_usd: number;
+  cost_per_merged_pr_usd: number | null;
+};
+
+export type ExecutiveCostEngineRow = {
+  engine: string;
+  label: string;
+  total_builds: number;
+  merged_prs: number;
+  real_cost_usd: number;
+  cost_per_merged_pr_usd: number | null;
+};
+
+export type ExecutiveScorecard = {
+  window_days: number;
+  project_id: string | null;
+  generated_at?: string;
+  builds_total: number;
+  prs_opened: number;
+  prs_merged: number;
+  first_pass_merged: number;
+  first_pass_pr_merge_rate: number | null;
+  pr_merge_rate: number | null;
+  median_time_to_pr_s: number | null;
+  median_time_to_pr_min: number | null;
+  acceptance_passed: number;
+  acceptance_total: number;
+  acceptance_pass_rate: number | null;
+  golden_journeys: {
+    core_total: number;
+    streak_days: number;
+    needed_days: number;
+    freeze_lifted: boolean;
+    runs_total: number;
+    runs_green: number;
+    pass_rate_j1_j9: number | null;
+    today_green_count: number;
+    hosts: string[];
+    per_journey: ExecutiveJourneyRow[];
+  };
+  real_cost_per_merged_pr: {
+    real_cost_usd: number;
+    merged_prs: number;
+    cost_per_merged_pr_usd: number | null;
+    by_tier: ExecutiveCostTierRow[];
+    by_engine: ExecutiveCostEngineRow[];
+  };
+};
+
 export type JourneysView = {
   today: string; hosts: string[]; green_days: number; needed: number; freeze_lifted: boolean;
   journeys: Journey[]; pending: { id: string; waits_for: string; why: string }[];
@@ -27,6 +88,7 @@ export type JourneysView = {
   schedule: { at_time: string; timezone: string; next_wake_at: string | null } | null;
   running: boolean;
   fixture_project: string | null;
+  scorecard?: ExecutiveScorecard | null;
 };
 
 export const STATUS_WORDS: Record<JourneyStatus, string> = {
@@ -59,6 +121,42 @@ export function todayShort(v: JourneysView): string {
 }
 
 export const JOURNEYS_PATH = "/v1/golden-journeys";
+export const SCORECARD_PATH = "/v1/golden-journeys/scorecard";
+
+export function formatScoreRate(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return `${Math.round(value * 100)}%`;
+}
+
+export function formatScoreMinutes(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return `${value.toFixed(1)} min`;
+}
+
+export function formatScoreUsd(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return `$${value.toFixed(2)}`;
+}
+
+/** For usePolledRead against GET /v1/golden-journeys/scorecard. */
+export function polledExecutiveScorecard(windowDays = 30, projectId?: string) {
+  const params = new URLSearchParams({ window_days: String(windowDays) });
+  if (projectId) params.set("project_id", projectId);
+  return async (_etag: string | null, signal: AbortSignal) => {
+    try {
+      const r = await fetch(`${SCORECARD_PATH}?${params.toString()}`, { cache: "no-store", signal });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        return { ok: false as const, status: r.status,
+                 error: String((body as { message?: string }).message ?? `BOSS answered ${r.status}`) };
+      }
+      return { ok: true as const, data: body as ExecutiveScorecard, etag: null };
+    } catch (e) {
+      if ((e as Error)?.name === "AbortError") return { ok: false as const, error: "aborted" };
+      return { ok: false as const, error: "Can't reach BOSS" };
+    }
+  };
+}
 
 /** For usePolledRead. */
 export function polledJourneys() {

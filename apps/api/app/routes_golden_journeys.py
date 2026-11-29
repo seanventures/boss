@@ -2,7 +2,12 @@
 
     GET  /v1/golden-journeys                    today's result per journey and host, the
                                                 consecutive green days (BOSSAPP-1285), the last
-                                                two weeks, the pending journeys and the schedule
+                                                two weeks, the pending journeys, the schedule,
+                                                and the Executive Factory Scorecard
+    GET  /v1/golden-journeys/scorecard          Executive Factory Scorecard (BOSSAPP-1284):
+                                                first-pass PR merge rate, median time-to-PR,
+                                                acceptance pass rate, J1–J9 streak/pass rate,
+                                                and real cost per merged PR by tier & engine
     POST /v1/golden-journeys/results            {results: [...], host?} rows a runner judged
                                                 (scripts/golden-journeys.py run --record)
     POST /v1/golden-journeys/run                {journeys?} start today's run now, in the
@@ -45,7 +50,7 @@ def _principal(request: Request) -> Optional[str]:
 
 def build_golden_journeys_router(engine_getter: Optional[Callable[[], Any]] = None,
                                  settings_getter: Optional[Callable[[], Any]] = None) -> APIRouter:
-    from boss_engine.services.golden_journeys import definitions, results, service
+    from boss_engine.services.golden_journeys import definitions, results, scorecard, service
 
     router = APIRouter(tags=["assurance"])
 
@@ -69,9 +74,18 @@ def build_golden_journeys_router(engine_getter: Optional[Callable[[], Any]] = No
         with _engine().begin() as c:
             out = results.summary(c)
             out["schedule"] = service.daily_wake(c)
+            out["scorecard"] = scorecard.executive_scorecard(c)
         out["running"] = service.status().get("running", False)
         out["fixture_project"] = service.fixture_project() or None
         return out
+
+    @router.get("/v1/golden-journeys/scorecard")
+    @permit(P.ASSURANCE_READ, scope=Scope.org())
+    def golden_journeys_scorecard(project_id: Optional[str] = None, window_days: int = 30) -> Any:
+        with _engine().begin() as c:
+            sc = scorecard.executive_scorecard(c, project_id=project_id, window_days=window_days)
+        sc["registry"] = definitions.journey_registry()
+        return sc
 
     @router.post("/v1/golden-journeys/results", status_code=201)
     @permit(P.ASSURANCE_RUN, scope=Scope.org())
