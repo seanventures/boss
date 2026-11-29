@@ -73,8 +73,9 @@ def lean_finalize_ctx(alias: str = "", *, workspace_paths: bool = False) -> str:
                f"FROM jsonb_array_elements({x}->'saved_workspace'->'files') AS w "
                f"WHERE jsonb_typeof(w) = 'object'))) ELSE '{{}}'::jsonb END" if workspace_paths else "")
             + ")")
+    drop = "" if workspace_paths else " - 'saved_workspace'"
     sealed = (f" || CASE WHEN jsonb_typeof({m}) = 'object' AND ({m}->>'sealed')::boolean "
-              f"THEN {m} - 'sealed'{'' if workspace_paths else " - 'saved_workspace'"} ELSE '{{}}'::jsonb END")
+              f"THEN {m} - 'sealed'{drop} ELSE '{{}}'::jsonb END")
     return f"(CASE WHEN jsonb_typeof({x}) = 'object' THEN {lean}{sealed} ELSE {x} END) AS finalize_ctx"
 
 
