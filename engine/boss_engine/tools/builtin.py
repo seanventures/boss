@@ -10001,9 +10001,9 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
 
     def _run_read_on_host(ctx, project_id, want, command, *, max_stdout: int | None = 6000):
         """inspect_host's transport: the registered host, its own key, one read command."""
-        from ..services.deploy_service import (_discard_key_file, _materialise_key, _ssh,
-                                               _ssh_key_file)
-        from ..services.secret_backends import resolve_target_secret
+        from ..services import host_key_pin
+        from ..services.deploy_service import _discard_key_file, _ssh
+        from ..services.deployment_fleet import resolve_host_ssh_key
 
         with ctx.begin() as c:
             row = c.execute(_text(_host_by_hint_sql()),
@@ -10011,24 +10011,30 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
             if row is None:
                 return {"ok": False, "error": f"no registered host {want!r}"}
             host = dict(row)
-            probe = {"secret_refs": ([{"name": "ssh_key",
-                                       "secret_ref_id": host["key_secret_ref"]}]
-                                     if host.get("key_secret_ref") else []),
-                     "host_id": host["id"]}
             ephemeral = None
             try:
-                material = resolve_target_secret(c, probe, "ssh_key", ctx.settings)
-                key = ephemeral = (_materialise_key(material) if material
-                                   else _ssh_key_file(ctx.settings))
+                key = ephemeral = resolve_host_ssh_key(c, ctx.settings, host, actor="inspect_host")
             except Exception as exc:  # noqa: BLE001
                 return {"ok": False, "error": f"no usable credential for this host: {exc}"[:200]}
         try:
-            res = _ssh(key, host["address"], (host.get("ssh_user") or "root"),
-                       int(host.get("ssh_port") or 22), command,
-                       timeout=_turn_seconds(45))
+            with host_key_pin.pinned(ctx, host["id"], actor="inspect_host") as pin:
+                res = _ssh(key, host["address"], (host.get("ssh_user") or "root"),
+                           int(host.get("ssh_port") or 22), command,
+                           timeout=_turn_seconds(45))
         finally:
             if ephemeral:
                 _discard_key_file(ephemeral)
+        if pin is not None and pin.changed:
+            return {
+                "ok": False,
+                "error": "host_key_changed",
+                "message": host_key_pin.CHANGED,
+                "decision_id": pin.extra.get("decision_id"),
+                "host": host["name"],
+                "command": command,
+                "exit_code": res.returncode,
+                "stderr": host_key_pin.CHANGED,
+            }
         raw_out = res.stdout or ""
         stdout = raw_out[-max_stdout:] if max_stdout is not None else raw_out
         return {"host": host["name"], "command": command, "exit_code": res.returncode,
@@ -10208,10 +10214,10 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
         `inspect_host` allow-lists verbs instead — it is that the blast radius is one registered
         host, the switch is deliberate, and the audit trail names who asked.
         """
+        from ..services import host_key_pin
         from ..services.core import emit_event
-        from ..services.deploy_service import (_discard_key_file, _materialise_key, _ssh,
-                                               _ssh_key_file)
-        from ..services.secret_backends import resolve_target_secret
+        from ..services.deploy_service import _discard_key_file, _ssh
+        from ..services.deployment_fleet import resolve_host_ssh_key
 
         unavailable = action_unavailable("run_on_host", ctx.settings)
         if unavailable:
@@ -10252,15 +10258,9 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
                 return {"ok": False, "error": f"no registered host {want!r} in this project "
                                               "(run_on_host acts only on the project's own hosts)"}
             host = dict(row)
-            probe = {"secret_refs": ([{"name": "ssh_key",
-                                       "secret_ref_id": host["key_secret_ref"]}]
-                                     if host.get("key_secret_ref") else []),
-                     "host_id": host["id"]}
             ephemeral = None
             try:
-                material = resolve_target_secret(c, probe, "ssh_key", ctx.settings)
-                key = ephemeral = (_materialise_key(material) if material
-                                   else _ssh_key_file(ctx.settings))
+                key = ephemeral = resolve_host_ssh_key(c, ctx.settings, host, actor=actor)
             except Exception as exc:  # noqa: BLE001
                 return {"ok": False, "error": f"no usable credential for this host: {exc}"[:200]}
             # Recorded BEFORE it runs. A command that takes the box down must still be
@@ -10270,11 +10270,25 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
                        {"host": host["name"], "address": host["address"], "command": raw})
 
         try:
-            res = _ssh(key, host["address"], (host.get("ssh_user") or "root"),
-                       int(host.get("ssh_port") or 22), raw, timeout=timeout)
+            with host_key_pin.pinned(ctx, host["id"], actor=actor) as pin:
+                res = _ssh(key, host["address"], (host.get("ssh_user") or "root"),
+                           int(host.get("ssh_port") or 22), raw, timeout=timeout)
         finally:
             if ephemeral:
                 _discard_key_file(ephemeral)
+
+        if pin is not None and pin.changed:
+            return {
+                "ok": False,
+                "error": "host_key_changed",
+                "message": host_key_pin.CHANGED,
+                "decision_id": pin.extra.get("decision_id"),
+                "host": host["name"],
+                "command": raw,
+                "exit_code": res.returncode,
+                "stdout": (res.stdout or "")[-8000:],
+                "stderr": host_key_pin.CHANGED,
+            }
 
         with ctx.begin() as c:
             emit_event(c, project_id, "host.command_result", actor,

@@ -579,9 +579,39 @@ class SSHContainerConnector:
     # way: the first real deployment built the app, transferred it, and only then failed on
     # `mkdir /opt/boss-apps: Permission denied`. A precondition the host can be ASKED about
     # must not be discovered by attempting the deployment.
+    def _resolve_target_key(self, connection, target: dict, settings: Settings, *,
+                            actor: str = "deploy") -> tuple[str, Optional[str]]:
+        """Resolve the SSH key path for a target (BOSSAPP-1529).
+
+        When the target belongs to a fleet host (`host_id`), always use per-host key isolation
+        (`deployment_fleet.resolve_host_ssh_key`) — no silent global key fallback.
+        Returns `(key_path, ephemeral_path_or_none)`.
+        """
+        from .deploy_service import _materialise_key, _ssh_key_file
+        from .deployment_fleet import HostKeyRequiredError, get_host, resolve_host_ssh_key
+        from .secret_backends import resolve_target_secret
+
+        host_id = target.get("host_id")
+        if host_id and connection is not None:
+            host_row = get_host(connection, str(host_id))
+            if host_row is not None:
+                key = resolve_host_ssh_key(connection, settings, host_row, actor=actor)
+                return key, key
+        material = (resolve_target_secret(connection, target, "ssh_key", settings)
+                    if connection is not None else None)
+        if material:
+            key = _materialise_key(material)
+            return key, key
+        if bool(target.get("allow_global_ssh_key_fallback")):
+            return _ssh_key_file(settings), None
+        raise HostKeyRequiredError(
+            "Target has no per-host SSH key configured — global SSH key fallback is disabled "
+            "unless allow_global_ssh_key_fallback=True is explicitly enabled on the host."
+        )
+
     def _host_problems(self, target: dict, settings: Settings,
                        connection=None) -> list[str]:
-        from .deploy_service import REMOTE_BASE, _app_name, _ssh_key_file
+        from .deploy_service import REMOTE_BASE, _app_name
 
         # The directory apply() actually writes, derived the SAME way apply() derives it. A
         # preflight that checks the parent while the deploy writes the child is a check that
@@ -592,17 +622,14 @@ class SSHContainerConnector:
         # Probe with the credential this target will ACTUALLY deploy with. Probing with the
         # global key while deploying with a bound one would make preflight a test of the wrong
         # thing — green here, refused by the host later.
-        from .deploy_service import _discard_key_file, _materialise_key
-        from .secret_backends import SecretUnavailable, resolve_target_secret
+        from .deploy_service import _discard_key_file
+        from .secret_backends import SecretUnavailable
 
         ephemeral = None
         try:
-            material = (resolve_target_secret(connection, target, "ssh_key", settings)
-                        if connection is not None else None)
-            if material:
-                key = ephemeral = _materialise_key(material)
-            else:
-                key = _ssh_key_file(settings)
+            key, ephemeral = self._resolve_target_key(
+                connection, target, settings, actor="preflight"
+            )
         except (SecretUnavailable, Exception) as exc:  # noqa: BLE001 — a problem, never a crash
             return [f"ssh key unusable: {exc}"]
 
@@ -666,16 +693,16 @@ class SSHContainerConnector:
         because on a shared host the things it would remove belong to someone else.
         """
         from .deploy_service import (REMOTE_BASE, _app_name, _discard_key_file,
-                                     _materialise_key, _ssh, _ssh_key_file, ensure_dir_sh)
-        from .secret_backends import SecretUnavailable, resolve_target_secret
+                                     _ssh, ensure_dir_sh)
+        from .secret_backends import SecretUnavailable
 
         user, host, port = _split_ref(target.get("target_ref", ""))
         app_dir = f"{REMOTE_BASE}/{_app_name(target.get('repo') or '', target.get('app_name'))}"
         ephemeral = None
         try:
-            material = (resolve_target_secret(connection, target, "ssh_key", settings)
-                        if connection is not None else None)
-            key = ephemeral = _materialise_key(material) if material else _ssh_key_file(settings)
+            key, ephemeral = self._resolve_target_key(
+                connection, target, settings, actor="bootstrap"
+            )
         except (SecretUnavailable, Exception) as exc:  # noqa: BLE001
             return {"ok": False, "problems": [f"ssh key unusable: {exc}"], "changed": []}
 
@@ -789,11 +816,11 @@ class SSHContainerConnector:
         sits under REMOTE_BASE. Anything else is reported as a refusal, not removed.
         """
         from .deploy_service import (REMOTE_BASE, _app_name, _discard_key_file,
-                                     _materialise_key, _rm_rf_cmd, _ssh, _ssh_key_file)
-        from .secret_backends import SecretUnavailable, resolve_target_secret
+                                     _rm_rf_cmd, _ssh)
+        from .secret_backends import SecretUnavailable
 
         user, host, port = _split_ref(target.get("target_ref", ""))
-        app = _app_name(target.get("repo") or "", target.get("app_name"))
+        app = _app_name(target.get("repo") or "", target.get('app_name'))
         remote = f"{REMOTE_BASE}/{app}"
 
         # Belt and braces: `app` is already sanitised by _app_name, but this is the one code
@@ -803,9 +830,9 @@ class SSHContainerConnector:
 
         ephemeral = None
         try:
-            material = (resolve_target_secret(connection, target, "ssh_key", settings)
-                        if connection is not None else None)
-            key = ephemeral = _materialise_key(material) if material else _ssh_key_file(settings)
+            key, ephemeral = self._resolve_target_key(
+                connection, target, settings, actor="teardown"
+            )
         except (SecretUnavailable, Exception) as exc:  # noqa: BLE001
             return {"ok": False, "removed": [], "refused": [f"ssh key unusable: {exc}"]}
 
@@ -1159,9 +1186,8 @@ class SSHContainerConnector:
         else:
             return {"status": "failed", "error": ungoverned_refusal("Direct SSH rollback")}
         from .deploy_service import (
-            _app_name, _discard_key_file, _materialise_key, _rollback_remote, _ssh_key_file,
+            _app_name, _discard_key_file, _rollback_remote,
         )
-        from .secret_backends import resolve_target_secret
 
         if not to or not to.get("remote"):
             return {"status": "unavailable",
@@ -1173,11 +1199,7 @@ class SSHContainerConnector:
         ephemeral = None
         try:
             with begin(engine) as c:
-                material = resolve_target_secret(c, target, "ssh_key", settings)
-            if material:
-                key = ephemeral = _materialise_key(material)
-            else:
-                key = _ssh_key_file(settings)
+                key, ephemeral = self._resolve_target_key(c, target, settings, actor="rollback")
             app = _app_name(target.get("repo") or "", target.get("app_name"))
             _rollback_remote(key, host, user, port, remote=to["remote"],
                              app=app, app_port=_app_port(target),

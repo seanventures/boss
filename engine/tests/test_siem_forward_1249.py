@@ -89,7 +89,8 @@ def test_a_saved_destination_gets_one_post_per_new_audit_row(db):
     community_install(db)
     server, url, posts = serve({"code": 200})
     try:
-        save_destination(ORG, url, db=db)
+        save_destination(ORG, url, db=db, allow_insecure_http=True,
+                         allowed_internal_collectors=["127.0.0.1"])
         first = audit.record(ev(), db=db)
         second = audit.record(ev("user.disabled", target_id="usr_bob"), db=db)
         forward_new(ORG, db=db)
@@ -117,7 +118,8 @@ def test_forwarding_does_not_rewrite_the_hash_chain(db):
     community_install(db)
     server, url, _posts = serve({"code": 200})
     try:
-        save_destination(ORG, url, db=db)
+        save_destination(ORG, url, db=db, allow_insecure_http=True,
+                         allowed_internal_collectors=["127.0.0.1"])
         recorded = audit.record(ev(details={"reason": "left as written"}), db=db)
         before = chain_rows(db)
         forward_new(ORG, db=db)
@@ -156,7 +158,8 @@ def test_a_failed_post_keeps_the_audit_row_and_records_a_retry(db):
     community_install(db)
     server, url, posts = serve({"code": 500})
     try:
-        save_destination(ORG, url, db=db)
+        save_destination(ORG, url, db=db, allow_insecure_http=True,
+                         allowed_internal_collectors=["127.0.0.1"])
         recorded = audit.record(ev(), db=db)
         before = chain_rows(db)
         result = forward_new(ORG, db=db)
@@ -182,7 +185,8 @@ def test_three_failures_dead_letter_the_row_and_a_fourth_does_not_post(db):
     community_install(db)
     server, url, posts = serve({"code": 500})
     try:
-        save_destination(ORG, url, db=db)
+        save_destination(ORG, url, db=db, allow_insecure_http=True,
+                         allowed_internal_collectors=["127.0.0.1"])
         recorded = audit.record(ev(), db=db)
         before = chain_rows(db)
         for _ in range(MAX_TRIES_BEFORE_DEAD):
@@ -207,7 +211,8 @@ def test_a_retry_posts_again_until_the_siem_accepts_it(db):
     status = {"code": 500}
     server, url, posts = serve(status)
     try:
-        save_destination(ORG, url, db=db)
+        save_destination(ORG, url, db=db, allow_insecure_http=True,
+                         allowed_internal_collectors=["127.0.0.1"])
         recorded = audit.record(ev(), db=db)
         forward_new(ORG, db=db)
         assert failures(ORG, db=db)[0]["status"] == "retry"
@@ -227,7 +232,8 @@ def test_an_unreachable_destination_keeps_the_audit_row(db):
     community_install(db)
     recorded = audit.record(ev(), db=db)
     before = chain_rows(db)
-    save_destination(ORG, "http://127.0.0.1:1/siem", db=db)
+    save_destination(ORG, "http://127.0.0.1:1/siem", db=db, allow_insecure_http=True,
+                     allowed_internal_collectors=["127.0.0.1"])
     result = forward_new(ORG, db=db)
     assert result["posted"] == 0
     assert chain_rows(db) == before
@@ -252,8 +258,10 @@ def test_a_new_url_replaces_the_old_one_and_only_the_new_one_is_called(db):
     first_server, first_url, first_posts = serve({"code": 200})
     second_server, second_url, second_posts = serve({"code": 200})
     try:
-        save_destination(ORG, first_url, db=db)
-        save_destination(ORG, second_url, db=db)
+        save_destination(ORG, first_url, db=db, allow_insecure_http=True,
+                         allowed_internal_collectors=["127.0.0.1"])
+        save_destination(ORG, second_url, db=db, allow_insecure_http=True,
+                         allowed_internal_collectors=["127.0.0.1"])
         assert get_destination(ORG, db=db)["url"] == second_url
         audit.record(ev(), db=db)
         forward_new(ORG, db=db)
@@ -274,8 +282,10 @@ def test_one_org_does_not_receive_another_orgs_rows(db):
     ours, our_url, our_posts = serve({"code": 200})
     theirs, their_url, their_posts = serve({"code": 200})
     try:
-        save_destination(ORG, our_url, db=db)
-        save_destination("org_other", their_url, db=db)
+        save_destination(ORG, our_url, db=db, allow_insecure_http=True,
+                         allowed_internal_collectors=["127.0.0.1"])
+        save_destination("org_other", their_url, db=db, allow_insecure_http=True,
+                         allowed_internal_collectors=["127.0.0.1"])
         audit.record(ev(), db=db)
         forward_new(ORG, db=db)
         forward_new("org_other", db=db)
@@ -313,7 +323,11 @@ def test_the_route_saves_a_destination_and_forwards_one_new_row(db, monkeypatch)
     client, _gap = _client(db, monkeypatch, claim.ctx)
     server, url, posts = serve({"code": 200})
     try:
-        saved = client.put("/v1/security/siem", json={"url": url})
+        saved = client.put("/v1/security/siem", json={
+            "url": url,
+            "allow_insecure_http": True,
+            "allowed_internal_collectors": ["127.0.0.1"],
+        })
         assert saved.status_code == 200
         assert saved.json()["url"] == url
         client.post("/v1/security/siem/forward")
@@ -342,20 +356,30 @@ def test_the_route_shows_a_failure_and_refuses_a_bad_or_anonymous_save(db, monke
     try:
         assert client.put("/v1/security/siem", json={"url": "ftp://logs.example/x"}).status_code == 422
         assert get_destination(ORG, db=db) is None
-        assert client.put("/v1/security/siem", json={"url": url}).status_code == 200
+        assert client.put("/v1/security/siem", json={
+            "url": url,
+            "allow_insecure_http": True,
+            "allowed_internal_collectors": ["127.0.0.1"],
+        }).status_code == 200
         audit.record(ev(), db=db)
         assert client.post("/v1/security/siem/forward").json()["posted"] == 0
         shown = client.get("/v1/security/siem")
         assert shown.status_code == 200
         body = shown.json()
         assert body["destination"]["url"] == url
+        assert body["insecure_http_enabled"] is True
+        assert body["warning"]
         assert body["failures"][0]["status"] == "retry"
         assert "500" in body["failures"][0]["error"]
         cleared = client.delete("/v1/security/siem")
         assert cleared.status_code == 200
         assert get_destination(ORG, db=db) is None
         monkeypatch.setattr(gap, "_context", lambda request: None)
-        assert client.put("/v1/security/siem", json={"url": url}).status_code == 401
+        assert client.put("/v1/security/siem", json={
+            "url": url,
+            "allow_insecure_http": True,
+            "allowed_internal_collectors": ["127.0.0.1"],
+        }).status_code == 401
         assert get_destination(ORG, db=db) is None
     finally:
         server.shutdown()

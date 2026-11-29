@@ -26,8 +26,10 @@ from fastapi import FastAPI, Request, Response
 
 # shared, dependency-light renderer (reportlab only)
 from apps.api.app.services.pdf_render import pdf_page_count, render_markdown_pdf
+from boss_engine.services.mcp_auth import install_mcp_tools_auth
 
 app = FastAPI(title="boss-doc-render-mcp")
+install_mcp_tools_auth(app)
 
 OUT_DIR = Path(os.environ.get("BOSS_DOC_RENDER_DIR", ".local-logs/rendered")).resolve()
 OUT_DIR.mkdir(parents=True, exist_ok=True)

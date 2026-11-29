@@ -39,9 +39,17 @@ def save_siem(request: Request, payload: Optional[dict] = Body(default=None)):
     url = payload.get("url") if isinstance(payload, dict) else None
     if not isinstance(url, str) or not url.strip():
         return _refuse(422, "url_required")
+    allow_insecure_http = bool(payload.get("allow_insecure_http", False)) if isinstance(payload, dict) else False
+    allowed_internal = payload.get("allowed_internal_collectors") if isinstance(payload, dict) else None
     try:
         with begin() as db:
-            return siem_forward.save_destination(ctx.principal.org_id, url, db=db)
+            return siem_forward.save_destination(
+                ctx.principal.org_id,
+                url,
+                db=db,
+                allow_insecure_http=allow_insecure_http,
+                allowed_internal_collectors=allowed_internal,
+            )
     except siem_forward.DestinationRefused as exc:
         return _refuse(422, "invalid_url", str(exc))
 
@@ -65,9 +73,14 @@ def show_siem(request: Request):
         return _refuse(401, "unauthenticated")
     with begin() as db:
         org_id = ctx.principal.org_id
+        destination = siem_forward.get_destination(org_id, db=db)
+        insecure_enabled = bool(destination and destination.get("allow_insecure_http"))
+        warning = destination.get("insecure_http_warning") if destination else None
         return {
-            "destination": siem_forward.get_destination(org_id, db=db),
+            "destination": destination,
             "failures": siem_forward.failures(org_id, db=db),
+            "insecure_http_enabled": insecure_enabled,
+            "warning": warning,
         }
 
 

@@ -9742,37 +9742,105 @@ def lost_transaction_words(times: int) -> tuple[str, str]:
             "Activity shows each attempt.")
 
 
+def reset_lost_transactions(connection: Connection, step_run_id: str) -> None:
+    """Clear the lost-transaction counter on a step once it succeeds (BOSSAPP-1539)."""
+    if not step_run_id:
+        return
+    dialect = str(getattr(getattr(connection, "dialect", None), "name", ""))
+    if dialect.startswith("postgres"):
+        connection.execute(
+            text(
+                "UPDATE workflow_step_runs "
+                "SET binding_snapshot = COALESCE(binding_snapshot, '{}'::jsonb) - CAST(:k AS text) "
+                "WHERE id = :i AND binding_snapshot ? CAST(:k AS text)"
+            ),
+            {"k": LOST_TRANSACTION_KEY, "i": step_run_id},
+        )
+    else:
+        raw = connection.execute(
+            text("SELECT binding_snapshot FROM workflow_step_runs WHERE id = :i"),
+            {"i": step_run_id},
+        ).scalar()
+        snap = json.loads(raw) if isinstance(raw, str) else (dict(raw) if isinstance(raw, dict) else {})
+        if LOST_TRANSACTION_KEY in snap:
+            snap.pop(LOST_TRANSACTION_KEY, None)
+            connection.execute(
+                text("UPDATE workflow_step_runs SET binding_snapshot = :s WHERE id = :i"),
+                {"s": json.dumps(snap), "i": step_run_id},
+            )
+
+
 def _count_lost_transaction(open_tx: Callable[[], Any], *, project_id: str, worker_id: str,
-                            step_run_id: Optional[str], lost: TransactionLost) -> Optional[str]:
+                            step_run_id: Optional[str], lost: TransactionLost,
+                            restart_reclaim: bool = False) -> Optional[str]:
     """Count one lost transaction against the step the run had claimed (its claim was rolled
     back: it is `ready` again). At LOST_TRANSACTION_LIMIT the step fails, not retryable, with
-    words a person can act on; returns that sentence. Never raises."""
-    if not step_run_id:
+    words a person can act on; returns that sentence. Never raises.
+
+    BOSSAPP-1539: restart-caused reclaims (`restart_reclaim=True`) are NOT lost transactions
+    and must never count against a step's limit.
+    """
+    if not step_run_id or restart_reclaim:
         return None
     try:
         with open_tx() as connection:
-            row = connection.execute(text(
-                "SELECT status, COALESCE((binding_snapshot->>:k)::int, 0) AS n "
-                "FROM workflow_step_runs WHERE id = :i AND project_id = :p FOR UPDATE"),
-                {"k": LOST_TRANSACTION_KEY, "i": step_run_id, "p": project_id}).mappings().first()
-            if row is None or row["status"] != "ready":
+            dialect = str(getattr(getattr(connection, "dialect", None), "name", ""))
+            is_pg = dialect.startswith("postgres")
+            if is_pg:
+                row = connection.execute(text(
+                    "SELECT s.status, r.status AS run_status, "
+                    "       COALESCE((s.binding_snapshot->>:k)::int, 0) AS n "
+                    "FROM workflow_step_runs s "
+                    "JOIN workflow_runs r ON r.id = s.workflow_run_id "
+                    "WHERE s.id = :i AND s.project_id = :p FOR UPDATE OF s"),
+                    {"k": LOST_TRANSACTION_KEY, "i": step_run_id, "p": project_id}).mappings().first()
+            else:
+                raw_row = connection.execute(text(
+                    "SELECT s.status, r.status AS run_status, s.binding_snapshot "
+                    "FROM workflow_step_runs s "
+                    "JOIN workflow_runs r ON r.id = s.workflow_run_id "
+                    "WHERE s.id = :i AND s.project_id = :p"),
+                    {"i": step_run_id, "p": project_id}).mappings().first()
+                if raw_row is None:
+                    row = None
+                else:
+                    snap_raw = raw_row["binding_snapshot"]
+                    snap = json.loads(snap_raw) if isinstance(snap_raw, str) else (snap_raw or {})
+                    row = {"status": raw_row["status"], "run_status": raw_row["run_status"],
+                           "n": int((snap or {}).get(LOST_TRANSACTION_KEY) or 0), "snap": dict(snap or {})}
+            if row is None or row["status"] != "ready" or row["run_status"] not in ("running", "waiting"):
                 return None
             times = int(row["n"]) + 1
-            connection.execute(text(
-                "UPDATE workflow_step_runs SET binding_snapshot = COALESCE(binding_snapshot, "
-                "'{}'::jsonb) || jsonb_build_object(CAST(:k AS text), :n) WHERE id = :i"),
-                {"k": LOST_TRANSACTION_KEY, "n": times, "i": step_run_id})
+            if is_pg:
+                connection.execute(text(
+                    "UPDATE workflow_step_runs SET binding_snapshot = COALESCE(binding_snapshot, "
+                    "'{}'::jsonb) || jsonb_build_object(CAST(:k AS text), :n) WHERE id = :i"),
+                    {"k": LOST_TRANSACTION_KEY, "n": times, "i": step_run_id})
+            else:
+                snap = dict(row["snap"])
+                snap[LOST_TRANSACTION_KEY] = times
+                connection.execute(text(
+                    "UPDATE workflow_step_runs SET binding_snapshot = :s WHERE id = :i"),
+                    {"s": json.dumps(snap), "i": step_run_id})
             if times < LOST_TRANSACTION_LIMIT:
                 return None
             what, action = lost_transaction_words(times)
             sentence = f"{what} {action}"
             # Failed the one way a step is failed (its record, its run, its card): leased to this
             # worker for the instant fail_step needs, never executed.
-            connection.execute(text(
-                "UPDATE workflow_step_runs SET status = 'leased', lease_owner = :w, "
-                "lease_expires_at = now() + interval '1 minute', heartbeat_at = now(), "
-                "binding_snapshot = binding_snapshot - CAST(:k AS text) WHERE id = :i"),
-                {"w": worker_id, "i": step_run_id, "k": LOST_TRANSACTION_KEY})
+            if is_pg:
+                connection.execute(text(
+                    "UPDATE workflow_step_runs SET status = 'leased', lease_owner = :w, "
+                    "lease_expires_at = now() + interval '1 minute', heartbeat_at = now(), "
+                    "binding_snapshot = binding_snapshot - CAST(:k AS text) WHERE id = :i"),
+                    {"w": worker_id, "i": step_run_id, "k": LOST_TRANSACTION_KEY})
+            else:
+                snap = dict(row["snap"])
+                snap.pop(LOST_TRANSACTION_KEY, None)
+                connection.execute(text(
+                    "UPDATE workflow_step_runs SET status = 'leased', lease_owner = :w, "
+                    "heartbeat_at = CURRENT_TIMESTAMP, binding_snapshot = :s WHERE id = :i"),
+                    {"w": worker_id, "i": step_run_id, "s": json.dumps(snap)})
             workflows.fail_step(connection, project_id=project_id, step_run_id=step_run_id,
                                 worker_id=worker_id, error=sentence, retryable=False)
             return sentence
@@ -9818,7 +9886,7 @@ def _hold_run(connection: Connection, run_id: str) -> None:
                 text("SELECT status FROM workflow_runs WHERE id = :r FOR UPDATE"),
                 {"r": run_id}).scalar()
         except Exception as error:  # noqa: BLE001 — only a lock timeout or deadlock is waited out
-            point.rollback()
+            release_failed_savepoint(point, error, connection=connection)
             if getattr(getattr(error, "orig", None), "sqlstate", None) not in \
                     _WAIT_OUT_SQLSTATES or attempt == HOLD_RUN_ATTEMPTS - 1:
                 raise
@@ -9881,6 +9949,16 @@ def _claim_ready_steps(connection: Connection, run: Any, spec_steps: dict[str, A
             claimed = {**claimed, **workflows.heartbeat_step(
                 connection, project_id=project_id, step_run_id=claimed["id"],
                 worker_id=worker_id, lease_seconds=lease)}
+        # BOSSAPP-1539: mark durable executing ownership inside the claim transaction so a peer
+        # advancer's reclaim_dead never steals this step between claim commit and _execute lock.
+        connection.execute(
+            text(
+                "UPDATE workflow_step_runs "
+                "SET executing_owner = :w, executing_heartbeat_at = clock_timestamp() "
+                "WHERE id = :i"
+            ),
+            {"w": worker_id, "i": claimed["id"]},
+        )
         dispatch.claimed.append((claimed, spec_step, lane))
 
 

@@ -87,6 +87,158 @@ class McpServerInUse(McpServerError):
     """Something still points at the server. The API answers 409."""
 
 
+class McpUrlNotAllowed(McpServerError):
+    """The MCP server URL is outside the organisation's URL allowlist (BOSSAPP-1532)."""
+
+    retryable = False
+
+
+def _org_id_for_project(connection: Optional[Connection], project_id: Optional[str]) -> Optional[str]:
+    """Resolve ``org_id`` for a project (gracefully None on minimal stubs without org tables)."""
+    if connection is None or not project_id:
+        return None
+    try:
+        with connection.begin_nested():
+            row = connection.execute(
+                text(
+                    "SELECT w.org_id FROM projects p "
+                    "JOIN workspaces w ON w.id = p.workspace_id "
+                    "WHERE p.id = :p"
+                ),
+                {"p": project_id},
+            ).first()
+            return str(row[0]) if row and row[0] else None
+    except Exception:  # noqa: BLE001 — minimal test stubs may not define projects/workspaces
+        return None
+
+
+def _read_org_allowlist_row(connection: Optional[Connection], org_id: Optional[str]) -> Optional[dict[str, Any]]:
+    if connection is None or not org_id:
+        return None
+    try:
+        with connection.begin_nested():
+            row = connection.execute(
+                text(
+                    "SELECT org_id, enabled, patterns, updated_by, updated_at "
+                    "FROM org_mcp_url_allowlist WHERE org_id = :o"
+                ),
+                {"o": org_id},
+            ).mappings().first()
+            return dict(row) if row is not None else None
+    except Exception:  # noqa: BLE001 — table absent on pre-migration stubs
+        return None
+
+
+def get_mcp_url_allowlist(connection: Connection, org_id: str) -> dict[str, Any]:
+    """Return the org-level MCP server URL allowlist configuration (BOSSAPP-1532)."""
+    from .mcp_auth import env_url_allowlist
+
+    row = _read_org_allowlist_row(connection, org_id)
+    env_patterns = env_url_allowlist()
+    if row is None:
+        return {
+            "org_id": org_id,
+            "enabled": bool(env_patterns),
+            "patterns": list(env_patterns),
+            "env_patterns": list(env_patterns),
+            "updated_by": None,
+            "updated_at": None,
+        }
+    patterns = _loads(row.get("patterns"), [])
+    if not isinstance(patterns, list):
+        patterns = []
+    clean = [str(p) for p in patterns if isinstance(p, str)]
+    return {
+        "org_id": str(row["org_id"]),
+        "enabled": bool(row.get("enabled", False)) or bool(clean) or bool(env_patterns),
+        "patterns": clean,
+        "env_patterns": list(env_patterns),
+        "updated_by": row.get("updated_by"),
+        "updated_at": _iso(row.get("updated_at")),
+    }
+
+
+def set_mcp_url_allowlist(
+    connection: Connection,
+    org_id: str,
+    patterns: Any,
+    *,
+    enabled: Optional[bool] = None,
+    actor: str = "operator",
+) -> dict[str, Any]:
+    """Store or update the org-level MCP server URL allowlist (BOSSAPP-1532)."""
+    from .mcp_auth import normalize_allowlist_patterns
+
+    if not org_id or not isinstance(org_id, str):
+        raise McpServerError("org_id is required for MCP URL allowlist.")
+    try:
+        cleaned = normalize_allowlist_patterns(patterns)
+    except ValueError as exc:
+        raise McpServerError(str(exc)) from exc
+    is_enabled = bool(cleaned) if enabled is None else bool(enabled)
+    connection.execute(
+        text(
+            "INSERT INTO org_mcp_url_allowlist (org_id, enabled, patterns, updated_by, updated_at) "
+            "VALUES (:o, :e, :p, :by, CURRENT_TIMESTAMP) "
+            "ON CONFLICT (org_id) DO UPDATE SET "
+            "enabled = EXCLUDED.enabled, patterns = EXCLUDED.patterns, "
+            "updated_by = EXCLUDED.updated_by, updated_at = CURRENT_TIMESTAMP"
+        ),
+        {
+            "o": org_id,
+            "e": is_enabled,
+            "p": json.dumps(cleaned),
+            "by": actor,
+        },
+    )
+    return get_mcp_url_allowlist(connection, org_id)
+
+
+def enforce_mcp_url_allowlist(
+    connection: Optional[Connection],
+    project_id: Optional[str],
+    url: str,
+    *,
+    org_id: Optional[str] = None,
+    transport: str = "http",
+    settings: Any = None,
+) -> None:
+    """Refuse any HTTP(S) MCP server URL outside the org's URL allowlist (BOSSAPP-1532).
+
+    Enforced at BOTH registration/update AND call/dispatch time. When no allowlist is
+    configured (disabled + empty patterns + no ``BOSS_MCP_URL_ALLOWLIST`` env), existing
+    installations stay backwards compatible; once enabled or populated, every URL must
+    match at least one allowlist entry (empty patterns with ``enabled=True`` denies all).
+    """
+    from .mcp_auth import env_url_allowlist, url_matches_allowlist
+
+    if str(transport or "").strip().lower() == "stdio" or str(url or "").startswith("stdio://"):
+        return
+    resolved_org = org_id or _org_id_for_project(connection, project_id)
+    row = _read_org_allowlist_row(connection, resolved_org) if resolved_org else None
+    env_patterns = env_url_allowlist()
+
+    db_enabled = bool(row.get("enabled", False)) if row is not None else False
+    db_patterns_raw = _loads(row.get("patterns"), []) if row is not None else []
+    db_patterns = (
+        [str(p) for p in db_patterns_raw if isinstance(p, str)]
+        if isinstance(db_patterns_raw, list)
+        else []
+    )
+    active = db_enabled or bool(db_patterns) or bool(env_patterns)
+    if not active:
+        return
+
+    # Combine org patterns + env patterns (when DB explicitly enabled with empty patterns and no env,
+    # combined is [] -> fail closed!).
+    combined = list(dict.fromkeys([*db_patterns, *env_patterns]))
+    if not url_matches_allowlist(url, combined):
+        scope_label = f"organisation '{resolved_org}'" if resolved_org else "this installation"
+        raise McpUrlNotAllowed(
+            f"MCP server URL '{url}' is not permitted by {scope_label}'s MCP URL allowlist."
+        )
+
+
 def _validated_risk(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > 3:
         raise McpServerError("risk_tier must be an integer between 0 and 3")
@@ -1005,6 +1157,7 @@ def register_mcp_server(
 ) -> dict:
     _validated_server_identity(name, url, transport)
     _validated_stdio_target(connection, project_id, url, transport)
+    enforce_mcp_url_allowlist(connection, project_id, url, transport=transport, settings=settings)
     risk_tier = _validated_risk(risk_tier)
     data_boundary = normalize_data_boundary(data_boundary)
     tool_risk_overrides = _validated_overrides(tool_risk_overrides)
@@ -1104,6 +1257,7 @@ def update_mcp_server(
     transport = str(given.get("transport", current["transport"])).strip()
     _validated_server_identity(name, url, transport)
     _validated_stdio_target(connection, project_id, url, transport)
+    enforce_mcp_url_allowlist(connection, project_id, url, transport=transport, settings=settings)
     if name.lower() != current["name"].lower() and _name_taken(
             connection, project_id, name, except_id=server_id):
         raise McpServerConflict(_name_taken_sentence(name))
@@ -1377,6 +1531,7 @@ def ensure_mcp_server(
     if seed_exclusions.is_excluded(connection, project_id, "mcp_server", name):
         return None
     _validated_server_identity(name, url, transport)
+    enforce_mcp_url_allowlist(connection, project_id, url, transport=transport)
     risk_tier = _validated_risk(risk_tier)
     data_boundary = normalize_data_boundary(data_boundary)
     tool_risk_overrides = _validated_overrides(tool_risk_overrides)
@@ -1536,6 +1691,7 @@ def test_entered(settings: Any, connection: Optional[Connection], project_id: st
     full probe in this process for the register that follows."""
     transport = "stdio" if str(url or "").startswith("stdio://") else "http"
     _validated_server_identity("test", url, transport)
+    enforce_mcp_url_allowlist(connection, project_id, url, transport=transport, settings=settings)
     if transport == "stdio":
         from .mcp_stdio_templates import parse_stdio_url
 
@@ -1993,6 +2149,20 @@ def call_tool_with_receipt(
         return screen_result(connection, settings, project_id, delivered,
                              ref=str(delivered.get("receipt_id") or tool_name))
 
+    org_id_scope = tenant_scope[0] if tenant_scope and len(tenant_scope) >= 1 else None
+    try:
+        enforce_mcp_url_allowlist(
+            connection,
+            project_id,
+            str(server.get("url") or ""),
+            org_id=org_id_scope,
+            transport=str(server.get("transport") or "http"),
+            settings=settings,
+        )
+    except McpUrlNotAllowed:
+        _audit_tool_call("refused", "url_not_allowed")
+        raise
+
     if needs_person(server) and not approval_stands(connection, project_id, approved_by,
                                                     approval_about):
         _audit_tool_call("refused", "unreviewed")
@@ -2195,6 +2365,9 @@ def call_tool_unattended(
     *,
     timeout: Optional[float] = None,
     headers: Optional[dict[str, str]] = None,
+    connection: Optional[Connection] = None,
+    project_id: Optional[str] = None,
+    org_id: Optional[str] = None,
 ) -> Any:
     """Call a REGISTERED server's tool where no person is present to ask and no receipt is
     kept — the meeting's shared research crawl.
@@ -2215,6 +2388,14 @@ def call_tool_unattended(
     """
     from .mcp_client import MCPClient
 
+    enforce_mcp_url_allowlist(
+        connection,
+        project_id or server.get("project_id"),
+        str(server.get("url") or ""),
+        org_id=org_id,
+        transport=str(server.get("transport") or "http"),
+        settings=settings,
+    )
     if needs_person(server):
         raise McpServerUnreviewed(unreviewed_sentence(server))
     if tool_policy(server, tool_name, _declared_tier(server, tool_name)) != "allow":

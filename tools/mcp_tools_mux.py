@@ -23,9 +23,13 @@ Run it locally the same way:
 from __future__ import annotations
 
 import asyncio
+import importlib
 import os
+from typing import Any
 
 import uvicorn
+
+from boss_engine.services.mcp_auth import wrap_mcp_tools_app
 
 #: (server name as BOSS seeds it, module, port). bootstrap.BUILTIN_MCP_SERVERS points at these.
 def _ports() -> tuple[int, int, int, int]:
@@ -66,10 +70,16 @@ SERVERS = tuple(zip(("boss-devops-reference", "web-intel", "doc-render", "servic
                                   ("dq-sample", "tools.mcp_dq_mock", dq_sample_port()))
 
 
+def load_app(module_name: str) -> Any:
+    """Import ``module_name:app`` and enforce caller authentication (BOSSAPP-1532)."""
+    mod = importlib.import_module(module_name)
+    return wrap_mcp_tools_app(mod.app)
+
+
 async def serve() -> None:
     host = os.environ.get("BOSS_MCP_TOOLS_BIND", "0.0.0.0")
     servers = [
-        uvicorn.Server(uvicorn.Config(f"{module}:app", host=host, port=port, log_level="info",
+        uvicorn.Server(uvicorn.Config(load_app(module), host=host, port=port, log_level="info",
                                       access_log=False))
         for _name, module, port in SERVERS
     ]

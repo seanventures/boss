@@ -33,7 +33,10 @@ from typing import Any
 
 from fastapi import FastAPI, Request, Response
 
+from boss_engine.services.mcp_auth import install_mcp_tools_auth
+
 app = FastAPI(title="boss-service-desk-mock")
+install_mcp_tools_auth(app)
 
 INCIDENTS: dict[str, dict[str, Any]] = {
     "INC-2088": {

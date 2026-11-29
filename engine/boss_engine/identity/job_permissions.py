@@ -51,6 +51,8 @@ JOB_KIND_PERMISSIONS: dict[str, str] = {
     "meeting.step": P.MEETING_CONVENE,
     "discovery.run": P.DISCOVERY_CREATE,
     "code.task": P.CODE_TASK_CREATE,
+    # BOSSAPP-1515: worker-side resumable build step execution (never blocks the API process)
+    "code.task.step": P.CODE_TASK_CREATE,
     "investigation.run": P.HOST_EXEC,
     "security.scan": P.SECURITY_SCAN_RUN,           # F4: scanners in the sandbox, own app only
     # a validator re-run after a person's override of a finding (finding_overrides, SPEC §3)

@@ -32,6 +32,7 @@ class HostContext:
                     "id": "dh_1", "project_id": "project-a", "name": "test-host",
                     "address": "203.0.113.20", "ssh_user": "root", "ssh_port": 22,
                     "key_secret_ref": None,
+                    "allow_global_ssh_key_fallback": True,
                 }
 
         class Connection:

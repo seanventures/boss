@@ -15,7 +15,10 @@ from typing import Any
 
 from fastapi import FastAPI, Request, Response
 
+from boss_engine.services.mcp_auth import install_mcp_tools_auth
+
 app = FastAPI(title="boss-devops-reference-mcp")
+install_mcp_tools_auth(app)
 
 # ---- Tool implementations (external reference data) ----
 

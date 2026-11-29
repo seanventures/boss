@@ -23,6 +23,7 @@ the result with a real connection. That is the honest shape of this problem.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shlex
 import uuid
@@ -31,6 +32,112 @@ from typing import Any, Optional
 from ..config import Settings
 from ..ports import sql
 from .core import emit_event
+
+_log = logging.getLogger(__name__)
+
+
+class HostKeyRequiredError(ValueError):
+    """Raised when a host has no per-host SSH key and global fallback is not explicitly enabled."""
+
+
+def _secret_ref_owner(connection, secret_ref_id: str) -> Optional[dict[str, Any]]:
+    """Inspect a secret_ref's ownership scope to prevent cross-host key borrowing (BOSSAPP-1529)."""
+    if connection is None or not secret_ref_id:
+        return None
+    try:
+        row = connection.execute(
+            sql("SELECT id, project_id, scope_type, scope_id FROM secret_refs WHERE id = :i"),
+            {"i": secret_ref_id},
+        ).mappings().first()
+        return dict(row) if row else None
+    except Exception:  # noqa: BLE001 — minimal unit-test stubs may not define secret_refs
+        return None
+
+
+def resolve_host_ssh_key(
+    connection,
+    settings: Settings,
+    host: dict[str, Any],
+    *,
+    actor: str = "system",
+) -> str:
+    """Resolve the SSH key path for ONE deployment host (BOSSAPP-1529).
+
+    Enforces per-host SSH key isolation:
+      1. If the host has its own ``key_secret_ref``, verify that the secret does not belong to
+         a DIFFERENT deployment host or project, then materialise it to a 0600 temp file.
+      2. Never silently fall back to the global ``BOSS_SSH_HOST_PRIVATE_KEY`` /
+         ``BOSS_SSH_HOST_PRIVATE_KEY_FILE``. Global fallback is permitted ONLY when the host
+         explicitly opts in via ``allow_global_ssh_key_fallback=True``, and every use logs a
+         warning and emits a ``host.global_ssh_key_fallback_used`` audit event.
+    """
+    from .deploy_service import _materialise_key, _ssh_key_file
+    from .secret_backends import resolve_target_secret
+
+    host_id = str(host.get("id") or "").strip()
+    host_name = str(host.get("name") or host_id or host.get("address") or "unknown")
+    project_id = str(host.get("project_id") or "").strip()
+    key_ref = str(host.get("key_secret_ref") or "").strip()
+
+    if key_ref:
+        owner = _secret_ref_owner(connection, key_ref)
+        if owner is not None:
+            owner_scope_type = str(owner.get("scope_type") or "").strip()
+            owner_scope_id = str(owner.get("scope_id") or "").strip()
+            owner_project = str(owner.get("project_id") or "").strip()
+            if project_id and owner_project and owner_project != project_id:
+                raise HostKeyRequiredError(
+                    f"SSH key {key_ref!r} belongs to project {owner_project!r}, not {project_id!r}; "
+                    "a host cannot borrow another project's SSH key."
+                )
+            if (
+                host_id
+                and owner_scope_id
+                and (owner_scope_type == "deployment_host" or owner_scope_id.startswith("dh_"))
+                and owner_scope_id != host_id
+            ):
+                raise HostKeyRequiredError(
+                    f"SSH key {key_ref!r} belongs to host {owner_scope_id!r}, not {host_id!r}; "
+                    "a host cannot borrow another host's SSH key."
+                )
+        probe_target = {
+            "secret_refs": [{"name": "ssh_key", "secret_ref_id": key_ref}],
+            "host_id": host_id or None,
+        }
+        material = resolve_target_secret(connection, probe_target, "ssh_key", settings)
+        if material:
+            return _materialise_key(material)
+
+    if bool(host.get("allow_global_ssh_key_fallback")):
+        warning = (
+            f"Host {host_name!r} ({host.get('address') or host_id}) is using explicit opt-in "
+            "global SSH key fallback. Configure a dedicated per-host SSH key in Infra."
+        )
+        _log.warning(warning)
+        if connection is not None and project_id and host_id:
+            try:
+                emit_event(
+                    connection,
+                    project_id,
+                    "host.global_ssh_key_fallback_used",
+                    actor,
+                    "deployment_host",
+                    host_id,
+                    {
+                        "host": host_name,
+                        "address": host.get("address"),
+                        "warning": warning,
+                    },
+                )
+            except Exception:  # noqa: BLE001 — minimal unit-test stubs may lack events table
+                _log.debug("global fallback audit event skipped", exc_info=True)
+        return _ssh_key_file(settings)
+
+    raise HostKeyRequiredError(
+        f"Host {host_name!r} has no per-host SSH key configured — global SSH key fallback is "
+        "disabled by default. Generate or adopt a key for this host, or explicitly opt in with "
+        "allow_global_ssh_key_fallback=True."
+    )
 
 # Two stock-image conditions that both present as "the key does not work" while key auth has
 # in fact succeeded. Diagnosed the slow way on the Hetzner fleet; encoded here so nobody has to
@@ -140,12 +247,15 @@ def register_host(connection, *, project_id: str, name: str, address: str,
                   labels: Optional[dict] = None, port_min: int = 8000, port_max: int = 8999,
                   max_apps: Optional[int] = None, notes: Optional[str] = None,
                   admin_identity_file: Optional[str] = None,
+                  host_key_known_hosts: Optional[str] = None,
+                  allow_global_ssh_key_fallback: bool = False,
                   actor: str = "operator") -> dict[str, Any]:
     """Record a VM. Status `registered` — known, but not yet proven reachable.
 
     Registering does not touch the machine. Nothing may be scheduled here until `verify_host`
     has actually connected, so a typo in the address surfaces as "not verified" rather than as
-    a failed deployment later.
+    a failed deployment later. If ``host_key_known_hosts`` is supplied at enrolment (TOFU),
+    its fingerprint is recorded immediately and verified strictly on every SSH connection.
     """
     host_id = _new_id()
     connection.execute(
@@ -158,6 +268,26 @@ def register_host(connection, *, project_id: str, name: str, address: str,
          "sp": int(ssh_port), "ar": arch, "l": json.dumps(labels or {}),
          "pmin": int(port_min), "pmax": int(port_max), "ma": max_apps, "no": notes,
          "aif": (admin_identity_file or None), "by": actor})
+    if allow_global_ssh_key_fallback:
+        connection.execute(
+            sql("UPDATE deployment_hosts SET allow_global_ssh_key_fallback = TRUE "
+                "WHERE id = :i"),
+            {"i": host_id},
+        )
+        _log.warning(
+            "Host %r (%s) registered with explicit opt-in global SSH key fallback.",
+            name, address,
+        )
+        emit_event(
+            connection, project_id, "host.global_ssh_key_fallback_enabled", actor,
+            "deployment_host", host_id,
+            {"host": name, "address": address,
+             "warning": "Explicit per-host global SSH key fallback enabled."},
+        )
+    if host_key_known_hosts and host_key_known_hosts.strip():
+        from .host_key_pin import enroll_host_key
+
+        enroll_host_key(connection, host_id, host_key_known_hosts, how="enrollment")
     return get_host(connection, host_id)
 
 
@@ -448,12 +578,12 @@ def install_generated_key(connection, settings: Settings, *, host_id: str,
     port = int(host.get("ssh_port") or 22)
     bootstrap_ref = host["key_secret_ref"]
 
-    # The credential BOSS is connecting WITH right now.
-    probe_target = {"secret_refs": [{"name": "ssh_key", "secret_ref_id": bootstrap_ref}]}
+    # The credential BOSS is connecting WITH right now (per-host key only; no silent global fallback).
+    from .host_key_pin import CHANGED, HostKeyChangedError, pinned
+
     ephemeral = None
     try:
-        material = resolve_target_secret(connection, probe_target, "ssh_key", settings)
-        key = ephemeral = _materialise_key(material) if material else _ssh_key_file(settings)
+        key = ephemeral = resolve_host_ssh_key(connection, settings, host, actor=actor)
     except (SecretUnavailable, Exception) as exc:  # noqa: BLE001
         raise ValueError(f"current host credential is unusable: {exc}")
 
@@ -480,7 +610,15 @@ def install_generated_key(connection, settings: Settings, *, host_id: str,
             f"|| printf '%s\\n' {shlex.quote(public)} >> ~/.ssh/authorized_keys; "
             f"{revoke}"
             "chmod 600 ~/.ssh/authorized_keys; echo BOSS_KEY_INSTALLED")
-        res = _ssh(key, address, user, port, script, timeout=45)
+        with pinned(connection, host_id, actor=actor) as pin:
+            res = _ssh(key, address, user, port, script, timeout=45)
+        if pin is not None and pin.changed:
+            raise HostKeyChangedError(
+                CHANGED,
+                host_id=host_id,
+                decision_id=pin.extra.get("decision_id"),
+                expected_fingerprint=pin.extra.get("expected_fingerprint"),
+            )
     finally:
         if ephemeral:
             _discard_key_file(ephemeral)
@@ -508,26 +646,34 @@ def install_generated_key(connection, settings: Settings, *, host_id: str,
 
 
 def run_on_host(connection, settings: Settings, host: dict, script: str, *,
-                timeout: int = 60):
-    """ONE WAY TO RUN A COMMAND ON A HOST WITH ITS OWN KEY: resolve the host's credential,
-    materialise it for this one call, run through deploy_service._ssh (the transport every deploy
-    uses, so the host-key pin applies), and discard the key file. Provisioning and a server's
-    setup (services/add_server.py) both come through here."""
-    from .deploy_service import _discard_key_file, _materialise_key, _ssh, _ssh_key_file
-    from .secret_backends import SecretUnavailable, resolve_target_secret
+                timeout: int = 60, actor: str = "system"):
+    """ONE WAY TO RUN A COMMAND ON A HOST WITH ITS OWN KEY: resolve the host's per-host
+    credential (no silent global fallback), enforce its pinned SSH host key (strictly after
+    enrolment/TOFU, raising a ``host_key_changed`` card on mismatch), run through
+    deploy_service._ssh, and discard the ephemeral key file."""
+    from .deploy_service import _discard_key_file, _ssh
+    from .host_key_pin import CHANGED, HostKeyChangedError, pinned
+    from .secret_backends import SecretUnavailable
 
-    if not host.get("key_secret_ref"):
-        raise ValueError("no credential for this host yet — adopt or install a key first.")
-    probe_target = {"secret_refs": [{"name": "ssh_key", "secret_ref_id": host["key_secret_ref"]}]}
     ephemeral = None
     try:
-        material = resolve_target_secret(connection, probe_target, "ssh_key", settings)
-        key = ephemeral = _materialise_key(material) if material else _ssh_key_file(settings)
+        key = ephemeral = resolve_host_ssh_key(connection, settings, host, actor=actor)
+    except HostKeyRequiredError:
+        raise
     except (SecretUnavailable, Exception) as exc:  # noqa: BLE001
-        raise ValueError(f"host credential is unusable: {exc}")
+        raise ValueError(f"host credential is unusable: {exc}") from exc
     try:
-        return _ssh(key, host["address"], (host.get("ssh_user") or "root").strip(),
-                    int(host.get("ssh_port") or 22), script, timeout=timeout)
+        with pinned(connection, host.get("id"), actor=actor) as pin:
+            res = _ssh(key, host["address"], (host.get("ssh_user") or "root").strip(),
+                       int(host.get("ssh_port") or 22), script, timeout=timeout)
+        if pin is not None and pin.changed:
+            raise HostKeyChangedError(
+                CHANGED,
+                host_id=str(host.get("id") or ""),
+                decision_id=pin.extra.get("decision_id"),
+                expected_fingerprint=pin.extra.get("expected_fingerprint"),
+            )
+        return res
     finally:
         if ephemeral:
             _discard_key_file(ephemeral)
@@ -628,55 +774,55 @@ def retire_host(connection, settings: Settings, *, host_id: str,
     public = (host.get("key_public") or "").strip()
 
     if revoke_key and host.get("key_secret_ref"):
+        from .host_key_pin import pinned as _pinned
+
         ephemeral = None
         try:
-            probe = {"secret_refs": [{"name": "ssh_key",
-                                      "secret_ref_id": host["key_secret_ref"]}]}
-            material = resolve_target_secret(connection, probe, "ssh_key", settings)
-            key = ephemeral = _materialise_key(material) if material else _ssh_key_file(settings)
+            key = ephemeral = resolve_host_ssh_key(connection, settings, host, actor=actor)
 
-            if public:
-                # grep -vxF: drop only the EXACT line. A substring match could take a
-                # customer key that happens to share a comment, and rewriting the file
-                # wholesale could take all of them.
-                ak = '~/.ssh/authorized_keys'
-                # Sweep by BOSS's OWN COMMENT, not just the key it currently records.
-                # Rotation appended a new line each time without revoking the one it
-                # replaced, so a host that had been re-keyed carried orphans that nothing
-                # tracked and retire silently left behind. Every key BOSS issues is
-                # commented `boss@<host name>`; that marker is what identifies ours.
-                marker = f"boss@{host['name']}"
-                # End-anchored: ` boss@prod` must not match ` boss@production`.
-                marker_re = re.escape(f" {marker}") + r"$"
-                script = (
-                    'set -e; '
-                    f'if [ -f {ak} ]; then '
-                    f'  cp {ak} {ak}.boss-retire.bak; '
-                    f'  grep -vxF {shlex.quote(public)} {ak}.boss-retire.bak '
-                    f'    | grep -vE {shlex.quote(marker_re)} > {ak} || true; '
-                    f'  chmod 600 {ak}; echo KEY_REVOKED; '
-                    'else echo NO_AUTHORIZED_KEYS; fi')
-                res = _ssh(key, address, user, port, script, timeout=30)
-                out = f"{getattr(res, 'stdout', '') or ''}{getattr(res, 'stderr', '') or ''}"
-                if "KEY_REVOKED" in out:
-                    steps.append("removed BOSS's key from authorized_keys "
-                                 "(backup left at ~/.ssh/authorized_keys.boss-retire.bak)")
+            with _pinned(connection, host_id, actor=actor):
+                if public:
+                    # grep -vxF: drop only the EXACT line. A substring match could take a
+                    # customer key that happens to share a comment, and rewriting the file
+                    # wholesale could take all of them.
+                    ak = '~/.ssh/authorized_keys'
+                    # Sweep by BOSS's OWN COMMENT, not just the key it currently records.
+                    # Rotation appended a new line each time without revoking the one it
+                    # replaced, so a host that had been re-keyed carried orphans that nothing
+                    # tracked and retire silently left behind. Every key BOSS issues is
+                    # commented `boss@<host name>`; that marker is what identifies ours.
+                    marker = f"boss@{host['name']}"
+                    # End-anchored: ` boss@prod` must not match ` boss@production`.
+                    marker_re = re.escape(f" {marker}") + r"$"
+                    script = (
+                        'set -e; '
+                        f'if [ -f {ak} ]; then '
+                        f'  cp {ak} {ak}.boss-retire.bak; '
+                        f'  grep -vxF {shlex.quote(public)} {ak}.boss-retire.bak '
+                        f'    | grep -vE {shlex.quote(marker_re)} > {ak} || true; '
+                        f'  chmod 600 {ak}; echo KEY_REVOKED; '
+                        'else echo NO_AUTHORIZED_KEYS; fi')
+                    res = _ssh(key, address, user, port, script, timeout=30)
+                    out = f"{getattr(res, 'stdout', '') or ''}{getattr(res, 'stderr', '') or ''}"
+                    if "KEY_REVOKED" in out:
+                        steps.append("removed BOSS's key from authorized_keys "
+                                     "(backup left at ~/.ssh/authorized_keys.boss-retire.bak)")
+                    else:
+                        warnings.append(f"could not revoke the key on {address}: {out.strip()[:200]}")
                 else:
-                    warnings.append(f"could not revoke the key on {address}: {out.strip()[:200]}")
-            else:
-                # An ADOPTED key belongs to the customer. Removing it would take away access
-                # BOSS was only ever borrowing.
-                steps.append("key was adopted, not issued by BOSS — left in place on the host")
+                    # An ADOPTED key belongs to the customer. Removing it would take away access
+                    # BOSS was only ever borrowing.
+                    steps.append("key was adopted, not issued by BOSS — left in place on the host")
 
-            if remove_docker:
-                sudo = "" if user == "root" else "sudo -n "
-                res = _ssh(key, address, user, port,
-                           f"{sudo}env DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq "
-                           "docker.io >/dev/null 2>&1 && echo DOCKER_REMOVED || echo DOCKER_KEPT",
-                           timeout=180)
-                out = f"{getattr(res, 'stdout', '') or ''}"
-                steps.append("docker removed" if "DOCKER_REMOVED" in out
-                             else "docker could not be removed (left in place)")
+                if remove_docker:
+                    sudo = "" if user == "root" else "sudo -n "
+                    res = _ssh(key, address, user, port,
+                               f"{sudo}env DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq "
+                               "docker.io >/dev/null 2>&1 && echo DOCKER_REMOVED || echo DOCKER_KEPT",
+                               timeout=180)
+                    out = f"{getattr(res, 'stdout', '') or ''}"
+                    steps.append("docker removed" if "DOCKER_REMOVED" in out
+                                 else "docker could not be removed (left in place)")
         except (SecretUnavailable, Exception) as exc:  # noqa: BLE001
             # A box that has already gone away is the NORMAL case for decommissioning. Retiring
             # the record must still succeed, with the leave-behind stated rather than hidden.
@@ -820,8 +966,8 @@ def _connection_probe(connection, settings: Settings, host: dict,
     and cleanup rules there are the ones the deploy path itself obeys, and a second SSH routine
     would eventually disagree about which key it used.
     """
-    from .deploy_service import (_discard_key_file, _materialise_key, _ssh, _ssh_key_file)
-    from .secret_backends import SecretUnavailable, resolve_target_secret
+    from .deploy_service import _discard_key_file, _ssh
+    from .secret_backends import SecretUnavailable
 
     user = (host.get("ssh_user") or "root").strip()
     address = host["address"]
@@ -829,8 +975,7 @@ def _connection_probe(connection, settings: Settings, host: dict,
 
     ephemeral = None
     try:
-        material = resolve_target_secret(connection, probe_target, "ssh_key", settings)
-        key = ephemeral = _materialise_key(material) if material else _ssh_key_file(settings)
+        key = ephemeral = resolve_host_ssh_key(connection, settings, host, actor="verify_host")
     except (SecretUnavailable, Exception) as exc:  # noqa: BLE001
         return {"reachable": False, "problems": [f"ssh key unusable: {exc}"]}
 
@@ -952,7 +1097,13 @@ def verify_host(connection, settings: Settings, *, host_id: str) -> dict[str, An
             "arch = COALESCE(:arch, arch), updated_at = now() WHERE id = :i"),
         {"s": status, "r": json.dumps(stored), "arch": detected, "i": host_id})
 
-    return {"host_id": host_id, "status": status, **stored}
+    refreshed = get_host(connection, host_id) or host
+    return {
+        "host_id": host_id,
+        "status": status,
+        "host_key_fingerprint": refreshed.get("host_key_fingerprint"),
+        **stored,
+    }
 
 
 def attach_target(connection, *, target_id: str, host_id: str) -> dict[str, Any]:

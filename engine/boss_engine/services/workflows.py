@@ -1044,6 +1044,24 @@ def normalise_workflow_spec(
                     step[field] = [v.strip()[:400] for v in value][:5]
         if "compensation" in step and not isinstance(step["compensation"], dict):
             bad("compensation", f"step '{step_id}' compensation must be an object.")
+        # Step-level business concurrency limits (BOSSAPP-1521): `{limit: N, key?: "<expr>"}`.
+        # `for_each` keeps its integer `concurrency` for intra-run fan-out.
+        if "concurrency" in step:
+            raw_step_conc = step["concurrency"]
+            if raw_step_conc is None:
+                step.pop("concurrency")
+            elif kind == "for_each" and isinstance(raw_step_conc, int) and not isinstance(raw_step_conc, bool):
+                pass
+            else:
+                from . import workflow_concurrency as _wf_conc
+
+                step_conc_cfg, conc_problems = _wf_conc.parse_concurrency_config(
+                    raw_step_conc, field_label=f"step '{step_id}' concurrency"
+                )
+                for detail in conc_problems:
+                    bad("concurrency", detail)
+                if step_conc_cfg is not None:
+                    step["concurrency"] = step_conc_cfg.to_dict()
         normalized_steps.append(step)
 
     entry: Optional[str] = None
@@ -1068,6 +1086,21 @@ def normalise_workflow_spec(
         "output_schema": spec.get("output_schema") or {},
         "steps": normalized_steps,
     }
+    # Workflow-level business concurrency limits (BOSSAPP-1521): `{limit: N, key?: "<expr>"}`.
+    if "concurrency" in normalized:
+        raw_wf_conc = normalized["concurrency"]
+        if raw_wf_conc is None:
+            normalized.pop("concurrency")
+        else:
+            from . import workflow_concurrency as _wf_conc
+
+            wf_conc_cfg, conc_problems = _wf_conc.parse_concurrency_config(
+                raw_wf_conc, field_label="workflow concurrency"
+            )
+            for detail in conc_problems:
+                problems.append(problem(None, "concurrency", detail))
+            if wf_conc_cfg is not None:
+                normalized["concurrency"] = wf_conc_cfg.to_dict()
     if not walkable:
         return normalized, problems
 
@@ -3491,6 +3524,7 @@ def start_run(
     inherit_authority: Any = None,
     spec_approved_by_start: Optional[str] = None,
     declared_new_app: bool = False,
+    concurrency_key: Optional[str] = None,
 ) -> dict[str, Any]:
     """Start a run.
 
@@ -3584,13 +3618,15 @@ def start_run(
     if quality_bar_override:
         input_data.update(_quality_bar_inputs(connection, project_id, spec, actor,
                                               quality_bar_override))
-    version_namespace = connection.execute(
+    def_row = connection.execute(
         text(
-            "SELECT COALESCE(d.namespace, 'system') FROM workflow_definitions d "
-            "WHERE d.id = :definition_id"
+            "SELECT COALESCE(d.namespace, 'system') AS namespace, d.workflow_key "
+            "FROM workflow_definitions d WHERE d.id = :definition_id"
         ),
         {"definition_id": version["workflow_definition_id"]},
-    ).scalar() or SYSTEM_NAMESPACE
+    ).mappings().first()
+    version_namespace = (def_row["namespace"] if def_row else None) or SYSTEM_NAMESPACE
+    version_workflow_key = str((def_row["workflow_key"] if def_row else None) or version["workflow_definition_id"])
     # One catalogue build for the whole publish, not one per skill step (round-2 review).
     from .skill_catalogue import one_pass
 
@@ -3704,11 +3740,60 @@ def start_run(
             iteration=0,
             status="pending",
         )
-    connection.execute(
-        text("UPDATE workflow_runs SET status='running', updated_at=now() "
-             "WHERE id=:id AND status='validating'"),
-        {"id": run_id},
+    from . import workflow_concurrency as _wf_conc
+
+    wf_conc = _wf_conc.workflow_concurrency_config(spec)
+    resolved_conc_key: Optional[str] = (
+        str(concurrency_key).strip()[:_wf_conc.MAX_KEY_LENGTH]
+        if concurrency_key and str(concurrency_key).strip()
+        else None
     )
+    queued_slot: Optional[dict[str, Any]] = None
+    if wf_conc is not None:
+        scope_key = _wf_conc.workflow_scope_key(version_workflow_key)
+        resolved_conc_key = resolved_conc_key or _wf_conc.resolve_concurrency_key(
+            wf_conc.key,
+            default_key=version_workflow_key,
+            input_data=input_data,
+        )
+        slot = _wf_conc.acquire_workflow_slot(
+            connection,
+            project_id=project_id,
+            run_id=run_id,
+            scope_key=scope_key,
+            resolved_key=resolved_conc_key,
+            limit=wf_conc.limit,
+            actor=actor,
+        )
+        if not slot["admitted"]:
+            queued_slot = slot
+    if queued_slot is not None:
+        connection.execute(
+            text(
+                "UPDATE workflow_runs "
+                "SET status='queued', concurrency_key=:ck, waiting_reason=:wr, "
+                "    waiting_detail=CAST(:wd AS JSONB), blocked_reason=:msg, updated_at=now() "
+                "WHERE id=:id AND status='validating'"
+            ),
+            {
+                "id": run_id,
+                "ck": resolved_conc_key,
+                "wr": queued_slot["waiting_reason"],
+                "wd": json.dumps(queued_slot["waiting_detail"]),
+                "msg": queued_slot["message"],
+            },
+        )
+    else:
+        connection.execute(
+            text(
+                "UPDATE workflow_runs "
+                "SET status='running', concurrency_key=:ck, waiting_reason=NULL, "
+                "    waiting_detail='{}'::jsonb, advance_requested_at=clock_timestamp(), "
+                "    updated_at=now() "
+                "WHERE id=:id AND status='validating'"
+            ),
+            {"id": run_id, "ck": resolved_conc_key},
+        )
     # WHO IS ON THIS, seeded before the first step can be refused for not knowing.
     #
     # Assignment is enforced at the gates, so an app that starts with nobody on it would have
@@ -3740,13 +3825,17 @@ def start_run(
             "dedupe_key": dedupe_key,
             "parent_run_id": parent_run_id,
             "mode": mode,
+            **({"concurrency_key": resolved_conc_key} if resolved_conc_key else {}),
+            **({"queued_for_concurrency": True, "waiting_reason": queued_slot["waiting_reason"],
+                "waiting_detail": queued_slot["waiting_detail"]} if queued_slot else {}),
             **({"pinned_steps": sorted(pins)} if pins else {}),
             **({"allow_live": list(allow_live)} if allow_live else {}),
             **({"rerun_of": rerun_of} if rerun_of else {}),
         },
     )
-    _activate_step(connection, run_id, spec["entry_step"], 0)
-    _drain_control_steps(connection, run_id)
+    if queued_slot is None:
+        _activate_step(connection, run_id, spec["entry_step"], 0)
+        _drain_control_steps(connection, run_id)
     _link_work_item(connection, project_id=project_id, run_id=run_id, input_data=input_data,
                     parent_run_id=parent_run_id, actor=actor)
     # SIGNED FROM THE FIRST MOMENT: the person who started the run is the root of its chain.
@@ -3756,6 +3845,24 @@ def start_run(
     result = get_run(connection, project_id, run_id)
     result["duplicate"] = False
     return result
+
+
+def _activate_queued_run(connection: Connection, run_id: str) -> None:
+    """Activate a workflow run's entry step when it is promoted out of the concurrency queue."""
+    spec = _run_spec(connection, run_id)
+    entry = spec.get("entry_step")
+    if not entry:
+        return
+    row = connection.execute(
+        text(
+            "SELECT status FROM workflow_step_runs "
+            "WHERE workflow_run_id=:run_id AND step_id=:step_id AND iteration=0"
+        ),
+        {"run_id": run_id, "step_id": entry},
+    ).mappings().first()
+    if row and row["status"] == "pending":
+        _activate_step(connection, run_id, str(entry), 0)
+        _drain_control_steps(connection, run_id)
 
 
 def _link_work_item(connection: Connection, *, project_id: str, run_id: str,
@@ -4285,6 +4392,9 @@ def _serialize_step(row: Any) -> dict[str, Any]:
         "heartbeat_at": _iso(row.get("heartbeat_at")),
         "decision_id": row.get("decision_id"),
         "child_workflow_run_id": row.get("child_workflow_run_id"),
+        "waiting_reason": row.get("waiting_reason"),
+        "waiting_detail": _json(row.get("waiting_detail"), {}),
+        "concurrency_key": row.get("concurrency_key"),
         "last_error": row.get("last_error"),
         "started_at": _iso(row.get("started_at")),
         "completed_at": _iso(row.get("completed_at")),
@@ -4328,6 +4438,9 @@ def _serialize_run(row: Any) -> dict[str, Any]:
         "rerun_of": _json(row.get("rerun_of"), None),
         # key=value labels (services/run_tags.py, BOSSAPP-1519).
         "tags": _json(row.get("tags"), {}) or {},
+        "waiting_reason": row.get("waiting_reason"),
+        "waiting_detail": _json(row.get("waiting_detail"), {}),
+        "concurrency_key": row.get("concurrency_key"),
         "blocked_reason": row.get("blocked_reason"),
         "error": row.get("error"),
         "paused_at": _iso(row.get("paused_at")),
@@ -5841,6 +5954,9 @@ def _stop_run_at(connection: Connection, run_id: str, row: Any) -> None:
         emit_event(connection, run["project_id"], "workflow.run_stopped", run["actor"],
                    "workflow_run", run_id,
                    {"step_id": row["step_id"], "step_status": row["status"], "reason": why[:500]})
+    from . import workflow_concurrency as _wf_conc
+
+    _wf_conc.release_workflow_slot(connection, project_id=run["project_id"], run_id=run_id)
     _refresh_frontier(connection, run_id)
 
 
@@ -6105,6 +6221,10 @@ def _maybe_finish_run(connection: Connection, run_id: str) -> None:
 
     work_items.on_run_completed(connection, kind="workflow_run", run_id=run_id,
                                 actor=run["actor"] or "workflow")
+    # BOSSAPP-1521: release any concurrency slot held by this run and promote the next queued run.
+    from . import workflow_concurrency as _wf_conc
+
+    _wf_conc.release_workflow_slot(connection, project_id=run["project_id"], run_id=run_id)
 
 
 def _refuse_step(
@@ -6255,39 +6375,112 @@ def claim_step(
         if _run_row(connection, run_id)["status"] not in {"running", "waiting"}:
             return None
     _drain_control_steps(connection, run_id)
-    row = connection.execute(
-        text(
-            """
-            SELECT * FROM workflow_step_runs
-            WHERE workflow_run_id=:run_id
-              AND step_kind NOT IN (
-                'condition','parallel','join','bounded_loop','for_each','decision','timer',
-                'subworkflow'
-              )
-              AND run_after <= now()
-              AND (
-                status='ready'
-                OR (status IN ('leased','running') AND lease_expires_at < now())
-              )
-              AND (CAST(:step_run_id AS TEXT) IS NULL OR id = CAST(:step_run_id AS TEXT))
-            ORDER BY run_after, created_at, iteration, step_id
-            FOR UPDATE SKIP LOCKED LIMIT 1
-            """
-        ),
-        {"run_id": run_id, "step_run_id": step_run_id},
-    ).mappings().first()
-    if not row:
-        return None
-    # A TEST RUN NEVER LEASES WORK IT MAY NOT DO. Activation already refuses such a step; this
-    # is the second lock on the same door, for a step put back by Try again or a re-check.
+    from . import workflow_concurrency as _wf_conc
     from . import workflow_test_runs
 
-    if workflow_test_runs.is_test(run):
-        template = _step_map(_run_spec(connection, run_id)).get(str(row["step_id"])) or {}
-        why = workflow_test_runs.refusal_for(run, template)
-        if why:
-            workflow_test_runs.refuse(connection, run, row, why)
+    spec = _run_spec(connection, run_id)
+    spec_steps = _step_map(spec)
+    wf_key_cache: Optional[str] = None
+    step_conc_key: Optional[str] = None
+    row: Any = None
+    while True:
+        candidate = connection.execute(
+            text(
+                """
+                SELECT * FROM workflow_step_runs
+                WHERE workflow_run_id=:run_id
+                  AND step_kind NOT IN (
+                    'condition','parallel','join','bounded_loop','for_each','decision','timer',
+                    'subworkflow'
+                  )
+                  AND run_after <= now()
+                  AND (
+                    status='ready'
+                    OR (status IN ('leased','running') AND lease_expires_at < now())
+                  )
+                  AND (CAST(:step_run_id AS TEXT) IS NULL OR id = CAST(:step_run_id AS TEXT))
+                ORDER BY run_after, created_at, iteration, step_id
+                FOR UPDATE SKIP LOCKED LIMIT 1
+                """
+            ),
+            {"run_id": run_id, "step_run_id": step_run_id},
+        ).mappings().first()
+        if not candidate:
             return None
+        template = spec_steps.get(str(candidate["step_id"])) or {}
+        # A TEST RUN NEVER LEASES WORK IT MAY NOT DO. Activation already refuses such a step; this
+        # is the second lock on the same door, for a step put back by Try again or a re-check.
+        if workflow_test_runs.is_test(run):
+            why = workflow_test_runs.refusal_for(run, template)
+            if why:
+                workflow_test_runs.refuse(connection, run, candidate, why)
+                return None
+        # Step-level concurrency limit (BOSSAPP-1521): queue excess executions without failing.
+        step_conc = _wf_conc.step_concurrency_config(template)
+        step_conc_key = None
+        if step_conc is not None:
+            if wf_key_cache is None:
+                wf_key_cache = str(
+                    connection.execute(
+                        text("SELECT workflow_key FROM workflow_definitions WHERE id = :d"),
+                        {"d": run["workflow_definition_id"]},
+                    ).scalar()
+                    or run["workflow_definition_id"]
+                )
+            scope_key = _wf_conc.step_scope_key(wf_key_cache, str(candidate["step_id"]))
+            step_conc_key = _wf_conc.resolve_concurrency_key(
+                step_conc.key,
+                default_key=f"{wf_key_cache}:{candidate['step_id']}",
+                input_data=_json(run.get("input"), {}),
+                context=_json(run.get("context"), {}),
+                step_context=_json(candidate.get("input"), {}),
+            )
+            slot = _wf_conc.acquire_step_slot(
+                connection,
+                project_id=project_id,
+                run_id=run_id,
+                step_run_id=str(candidate["id"]),
+                step_id=str(candidate["step_id"]),
+                scope_key=scope_key,
+                resolved_key=step_conc_key,
+                limit=step_conc.limit,
+                actor=str(run.get("actor") or "system"),
+            )
+            if not slot["admitted"]:
+                connection.execute(
+                    text(
+                        "UPDATE workflow_step_runs "
+                        "SET status='waiting', waiting_reason=:wr, "
+                        "    waiting_detail=CAST(:wd AS JSONB), concurrency_key=:ck, "
+                        "    updated_at=now() "
+                        "WHERE id=:id"
+                    ),
+                    {
+                        "id": candidate["id"],
+                        "wr": slot["waiting_reason"],
+                        "wd": json.dumps(slot["waiting_detail"]),
+                        "ck": step_conc_key,
+                    },
+                )
+                connection.execute(
+                    text(
+                        "UPDATE workflow_runs "
+                        "SET waiting_reason=:wr, waiting_detail=CAST(:wd AS JSONB), "
+                        "    updated_at=now() "
+                        "WHERE id=:id AND status IN ('running','waiting')"
+                    ),
+                    {
+                        "id": run_id,
+                        "wr": slot["waiting_reason"],
+                        "wd": json.dumps(slot["waiting_detail"]),
+                    },
+                )
+                _refresh_frontier(connection, run_id)
+                if step_run_id is not None:
+                    return None
+                continue
+        row = candidate
+        break
     reclaimed = row["status"] in {"leased", "running"}
     if reclaimed:
         _emit_step_event(
@@ -6300,8 +6493,7 @@ def claim_step(
     expires_at = now_utc() + timedelta(seconds=lease_seconds)
     # THE ATTEMPT'S CLOCK STARTS NOW, when it is leased: `timeout_seconds` bounds this attempt,
     # not the step's whole life, and not the time it sat waiting for a backoff.
-    timeout = (_step_map(_run_spec(connection, run_id)).get(str(row["step_id"])) or {}).get(
-        "timeout_seconds")
+    timeout = (spec_steps.get(str(row["step_id"])) or {}).get("timeout_seconds")
     updated = connection.execute(
         text(
             """
@@ -6314,6 +6506,8 @@ def claim_step(
             UPDATE workflow_step_runs
             SET status='leased', attempt=attempt+1, lease_owner=:worker_id,
                 lease_expires_at=:expires_at, heartbeat_at=now(),
+                waiting_reason=NULL, waiting_detail='{}'::jsonb,
+                concurrency_key=COALESCE(:conc_key, concurrency_key),
                 attempt_timeout_at=CASE WHEN CAST(:timeout AS INTEGER) IS NULL THEN NULL
                     ELSE now() + make_interval(secs => CAST(:timeout AS INTEGER)) END,
                 started_at=COALESCE(started_at, clock_timestamp()), updated_at=now()
@@ -6322,7 +6516,7 @@ def claim_step(
             """
         ),
         {"id": row["id"], "worker_id": worker_id, "expires_at": expires_at,
-         "timeout": int(timeout) if timeout else None},
+         "conc_key": step_conc_key, "timeout": int(timeout) if timeout else None},
     ).mappings().one()
     connection.execute(
         text("UPDATE workflow_runs SET status='running', updated_at=now() "
@@ -7162,13 +7356,21 @@ def complete_step(
     # service's preview, a UX sign-off of an app with no page) or could not start (an
     # advisory pass), so its row is `skipped` with the reason — never "succeeded".
     not_run = did_not_run(output)
+    # BOSSAPP-1539: reset any prior lost-transaction counter when a step succeeds so historical
+    # transient interruptions never linger across subsequent iterations or retries.
+    clean_binding = _json(row.get("binding_snapshot"), {}) or {}
+    if isinstance(clean_binding, dict) and "transactions_lost" in clean_binding:
+        clean_binding = {k: v for k, v in clean_binding.items() if k != "transactions_lost"}
     updated = connection.execute(
         text(
             """
             UPDATE workflow_step_runs
             SET status=:status, output=CAST(:output AS JSONB),
-                evidence=CAST(:evidence AS JSONB), lease_owner=NULL,
-                lease_expires_at=NULL, heartbeat_at=NULL,
+                evidence=CAST(:evidence AS JSONB),
+                binding_snapshot=CAST(:binding_snapshot AS JSONB),
+                lease_owner=NULL, lease_expires_at=NULL, heartbeat_at=NULL,
+                executing_owner=NULL, executing_heartbeat_at=NULL,
+                waiting_reason=NULL, waiting_detail='{}'::jsonb,
                 completed_at=clock_timestamp(), updated_at=now()
             WHERE id=:id RETURNING *
             """
@@ -7179,8 +7381,12 @@ def complete_step(
             "output": json.dumps({**(output or {}), RELEASED_NOT_RUN: True} if not_run
                                  else (output or {}), default=str),
             "evidence": json.dumps(evidence or [], default=str),
+            "binding_snapshot": json.dumps(clean_binding, default=str),
         },
     ).mappings().one()
+    from . import workflow_concurrency as _wf_conc
+
+    _wf_conc.release_step_slot(connection, project_id=project_id, step_run_id=step_run_id)
     if output:
         connection.execute(
             text(
@@ -7534,6 +7740,7 @@ def _fail_attempt(
             SET status=:status, last_error=:error,
                 run_after = now() + make_interval(secs => :delay),
                 lease_owner=NULL, lease_expires_at=NULL, heartbeat_at=NULL,
+                executing_owner=NULL, executing_heartbeat_at=NULL,
                 attempt_timeout_at=NULL,
                 completed_at=CASE WHEN :terminal THEN now() ELSE NULL END,
                 -- MERGED, not replaced: a step that parked and then failed keeps the await
@@ -7552,6 +7759,9 @@ def _fail_attempt(
             "output": json.dumps(output or {}),
         },
     ).mappings().one()
+    from . import workflow_concurrency as _wf_conc
+
+    _wf_conc.release_step_slot(connection, project_id=project_id, step_run_id=str(row["id"]))
     run = _run_row(connection, row["workflow_run_id"])
     if error_step:
         # HANDLED, NOT HIDDEN. The step keeps its failure and its error; the run history says
@@ -7950,7 +8160,9 @@ def cancel_run(
         text(
             """
             UPDATE workflow_step_runs SET status='cancelled', completed_at=clock_timestamp(),
-                lease_owner=NULL, lease_expires_at=NULL, heartbeat_at=NULL, updated_at=now()
+                lease_owner=NULL, lease_expires_at=NULL, heartbeat_at=NULL,
+                executing_owner=NULL, executing_heartbeat_at=NULL,
+                waiting_reason=NULL, waiting_detail='{}'::jsonb, updated_at=now()
             -- LEASED AND RUNNING TOO. A step a worker holds right now was left `leased` under
             -- a cancelled run; when its tool returned, the worker parked it against the build
             -- it had just started — work set going after Stop. Cancelled here, the worker's
@@ -7974,12 +8186,16 @@ def cancel_run(
         text(
             """
             UPDATE workflow_runs SET status='cancelled', error=:reason, blocked_reason=NULL,
+                waiting_reason=NULL, waiting_detail='{}'::jsonb,
                 current_frontier='[]'::jsonb, completed_at=clock_timestamp(), updated_at=now()
             WHERE id=:id
             """
         ),
         {"id": run_id, "reason": reason},
     )
+    from . import workflow_concurrency as _wf_conc
+
+    _wf_conc.release_workflow_slot(connection, project_id=project_id, run_id=run_id)
     emit_event(
         connection,
         project_id,

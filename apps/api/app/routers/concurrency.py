@@ -18,8 +18,10 @@ from boss_engine.services.concurrency_governance import (
     ConcurrencyGovernanceService,
     go_scale_track,
 )
+from boss_engine.services.workflow_concurrency import list_workflow_concurrency_limits
 
 router = APIRouter(prefix="/v1/concurrency", tags=["concurrency"])
+workflow_concurrency_router = APIRouter(prefix="/v1/workflows", tags=["workflows", "concurrency"])
 
 
 def _service() -> ConcurrencyGovernanceService:
@@ -79,4 +81,22 @@ def get_status(
         raise HTTPException(
             status_code=503,
             detail=f"concurrency status unavailable: {error}",
+        ) from error
+
+
+@workflow_concurrency_router.get("/concurrency-limits")
+@permit(P.WORKFLOW_READ, scope=Scope.project(query="project_id"))
+def get_workflow_concurrency_limits(
+    project_id: str = Query(..., description="Project scope for workflow concurrency limits"),
+) -> dict[str, Any]:
+    """List all workflow and step concurrency limits with live active and queued counts (BOSSAPP-1521)."""
+    if not (project_id or "").strip():
+        raise HTTPException(status_code=422, detail="project_id is required")
+    try:
+        with begin(get_engine()) as connection:
+            return list_workflow_concurrency_limits(connection, project_id.strip())
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(
+            status_code=503,
+            detail=f"workflow concurrency limits unavailable: {error}",
         ) from error

@@ -18,6 +18,9 @@
  */
 import { WhyThisModel, type RouteRow } from "../why-this-model";
 import React, { useState } from "react";
+import { StepOutputChunks, type StepOutputChunk } from "./step-output-chunks";
+
+export { StepOutputChunks, parseWriterProvenance, type StepOutputChunk } from "./step-output-chunks";
 
 import type { Act, AvatarVariant, StepSpend } from "../../lib/agent-world-types";
 import type { StepView } from "../../lib/workflow-editor-types";
@@ -499,7 +502,15 @@ export function StepDoneBy({ act, approval, output, phase, status, planned, view
 }
 
 /** What the step made: human outputs on the page, the machine's fields under Details. */
-export function StepOutputFacts({ facts, details }: { facts: OutputFact[]; details: OutputFact[] }) {
+export function StepOutputFacts({
+  facts,
+  details,
+  chunks,
+}: {
+  facts: OutputFact[];
+  details: OutputFact[];
+  chunks?: StepOutputChunk[];
+}) {
   return (
     <>
       {facts.length ? (
@@ -513,6 +524,7 @@ export function StepOutputFacts({ facts, details }: { facts: OutputFact[]; detai
           ))}
         </dl>
       ) : null}
+      {chunks && chunks.length ? <StepOutputChunks chunks={chunks} /> : null}
       {details.length ? (
         <details className="wf-stepout-details" data-testid="dw-step-details">
           <summary>Details, {details.length}</summary>

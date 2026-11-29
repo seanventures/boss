@@ -108,9 +108,32 @@ SLOW_STEP_HEADROOM_MB = 512
 MAX_LOOKUPS = 1000
 #: Live runs read per page by the boot pass and the sweep (all pages are read).
 LIVE_RUNS_PAGE = 500
+#: BOSSAPP-1539: durable advancer liveness & executing-grace windows for multi-process HA.
+ADVANCER_HEARTBEAT_SECONDS = 5.0
+ADVANCER_TTL_SECONDS = 25.0
+EXECUTING_GRACE_SECONDS = 20.0
+DURABLE_POLL_SECONDS = 5.0
+#: Parent run statuses that must never have a reclaimed/handed-back step returned to `ready`.
+_CLOSED_RUN_STATUSES = frozenset({"cancelled", "completed", "rejected", "compensated"})
 #: Control-step kinds: released by a pass, never claimed.
 _CONTROL_KINDS = ("condition", "parallel", "join", "bounded_loop", "for_each", "decision",
                   "timer", "subworkflow")
+
+
+def _is_postgres(obj: Any) -> bool:
+    dialect = getattr(getattr(obj, "dialect", None), "name", "")
+    return str(dialect).startswith("postgres")
+
+
+def request_advance(connection: Any, run_id: str) -> None:
+    """Mark `workflow_runs.advance_requested_at` durably (BOSSAPP-1539, ONE_RUN_ENGINE §4.2)."""
+    if not run_id:
+        return
+    now_sql = "clock_timestamp()" if _is_postgres(connection) else "CURRENT_TIMESTAMP"
+    connection.execute(
+        text(f"UPDATE workflow_runs SET advance_requested_at = {now_sql} WHERE id = :r"),
+        {"r": run_id},
+    )
 
 
 def _env_int(name: str, default: int) -> int:
@@ -180,13 +203,20 @@ class Advancer:
 
     def __init__(self, engine: Any, *, ctx_factory: Callable[[], Any],
                  worker_id: Optional[str] = None, listen: bool = True,
-                 begin: Optional[Callable[[], Any]] = None) -> None:
+                 begin: Optional[Callable[[], Any]] = None,
+                 durable_poll_seconds: Optional[float] = None) -> None:
         self.engine = engine
         self.ctx_factory = ctx_factory
         self.worker_id = worker_id or (f"{OWNER_PREFIX}{socket.gethostname()}-{os.getpid()}-"
                                        f"{uuid.uuid4().hex[:8]}")
         self.listen = listen
         self._begin = begin or engine.begin
+        self._durable_poll_seconds: Optional[float] = (
+            durable_poll_seconds if durable_poll_seconds is not None
+            else (DURABLE_POLL_SECONDS if listen else None)
+        )
+        self._last_heartbeat = 0.0
+        self._last_durable_poll = 0.0
         self._cond = threading.Condition()
         self._dirty: dict[str, str] = {}            # run → why it was woken, oldest first
         self._inflight: set[str] = set()
@@ -208,11 +238,76 @@ class Advancer:
         self.stats = {"notes": 0, "wakes": 0, "passes": 0, "claimed": 0, "steps": 0,
                       "rolled_back": 0, "dropped": 0, "contended": 0, "runaway": 0,
                       "sweeps": 0, "sweep_found_work": 0, "reclaimed": 0,
+                      "reclaimed_cancelled": 0, "durable_wakes": 0,
                       "lookups_dropped": 0, "held_for_memory": 0}
 
     # ── lifecycle ────────────────────────────────────────────────────────────────────────────
+    def _register_advancer(self) -> None:
+        """Record this advancer as live in `workflow_advancers` (BOSSAPP-1539)."""
+        from ..db import background
+
+        try:
+            with background(), self._begin() as c:
+                now_sql = "clock_timestamp()" if _is_postgres(c) else "CURRENT_TIMESTAMP"
+                c.execute(
+                    text(
+                        f"INSERT INTO workflow_advancers "
+                        f"  (worker_id, hostname, pid, started_at, heartbeat_at, stopped_at) "
+                        f"VALUES (:w, :h, :p, {now_sql}, {now_sql}, NULL) "
+                        f"ON CONFLICT (worker_id) DO UPDATE "
+                        f"SET heartbeat_at = {now_sql}, stopped_at = NULL"
+                    ),
+                    {"w": self.worker_id, "h": socket.gethostname(), "p": os.getpid()},
+                )
+            self._last_heartbeat = time.monotonic()
+        except Exception:  # noqa: BLE001 — minimal test fixtures may omit workflow_advancers
+            log.debug("could not register advancer %s", self.worker_id, exc_info=True)
+
+    def _heartbeat_advancer(self) -> None:
+        """Refresh this advancer's liveness heartbeat (BOSSAPP-1539)."""
+        from ..db import background
+
+        try:
+            with background(), self._begin() as c:
+                now_sql = "clock_timestamp()" if _is_postgres(c) else "CURRENT_TIMESTAMP"
+                c.execute(
+                    text(
+                        f"UPDATE workflow_advancers "
+                        f"SET heartbeat_at = {now_sql}, stopped_at = NULL "
+                        f"WHERE worker_id = :w"
+                    ),
+                    {"w": self.worker_id},
+                )
+            self._last_heartbeat = time.monotonic()
+        except Exception:  # noqa: BLE001
+            log.debug("could not heartbeat advancer %s", self.worker_id, exc_info=True)
+
+    def _deregister_advancer(self) -> None:
+        """Mark this advancer stopped on graceful shutdown so peer reclaims happen at once."""
+        from ..db import background
+
+        try:
+            with background(), self._begin() as c:
+                now_sql = "clock_timestamp()" if _is_postgres(c) else "CURRENT_TIMESTAMP"
+                c.execute(
+                    text(
+                        f"UPDATE workflow_advancers SET stopped_at = {now_sql} WHERE worker_id = :w"
+                    ),
+                    {"w": self.worker_id},
+                )
+                c.execute(
+                    text(
+                        "UPDATE workflow_step_runs SET executing_heartbeat_at = NULL "
+                        "WHERE executing_owner = :w AND status IN ('leased', 'running')"
+                    ),
+                    {"w": self.worker_id},
+                )
+        except Exception:  # noqa: BLE001
+            log.debug("could not deregister advancer %s", self.worker_id, exc_info=True)
+
     def start(self) -> "Advancer":
         self._stopping.clear()
+        self._register_advancer()
         self._pass_pool = ThreadPoolExecutor(PASS_THREADS, thread_name_prefix="wf-pass")
         self._step_pool = ThreadPoolExecutor(sum(self._lanes.size.values()),
                                              thread_name_prefix="wf-step")
@@ -244,6 +339,7 @@ class Advancer:
                 pool.shutdown(wait=True, cancel_futures=True)
         if self._scheduler is not None:
             self._scheduler.join(timeout=timeout)
+        self._deregister_advancer()
 
     def _start_listener(self) -> None:
         try:
@@ -359,10 +455,77 @@ class Advancer:
 
     def _wake_live_runs(self) -> None:
         try:
+            # BOSSAPP-1539: durable `advance_requested_at` is the source of truth for pending
+            # advances — prioritize those before general live runs.
+            seen: set[str] = set()
+            for run_id in self.pending_advance_runs():
+                seen.add(run_id)
+                self.wake(run_id, "durable_advance")
             for run_id in self.live_runs():
-                self.wake(run_id, "resync")
+                if run_id not in seen:
+                    self.wake(run_id, "resync")
         except Exception:  # noqa: BLE001 — the sweep gives them a pass instead
             log.debug("could not list live runs", exc_info=True)
+
+    def pending_advance_runs(self, project_ids: Optional[list[str]] = None, *,
+                             limit: int = LIVE_RUNS_PAGE) -> list[str]:
+        """Runs with durable `advance_requested_at IS NOT NULL` (BOSSAPP-1539, ONE_RUN_ENGINE §4.2).
+
+        Survives missed in-memory NOTIFYs and process restarts: oldest requested first.
+        """
+        from ..db import background
+
+        with background(), self.engine.connect() as c:
+            if _is_postgres(c):
+                rows = c.execute(text(
+                    """
+                    SELECT r.id FROM workflow_runs r
+                    JOIN workflow_definitions d ON d.id = r.workflow_definition_id
+                    WHERE COALESCE(d.namespace, 'system') = 'product'
+                      AND r.advance_requested_at IS NOT NULL
+                      AND r.status IN ('running', 'waiting', 'failed')
+                      AND (CAST(:projects AS TEXT[]) IS NULL OR r.project_id = ANY(:projects))
+                    ORDER BY r.advance_requested_at ASC, r.id ASC
+                    LIMIT :n
+                    """), {"projects": project_ids, "n": limit}).all()
+            elif project_ids:
+                rows = c.execute(text(
+                    """
+                    SELECT r.id FROM workflow_runs r
+                    JOIN workflow_definitions d ON d.id = r.workflow_definition_id
+                    WHERE COALESCE(d.namespace, 'system') = 'product'
+                      AND r.advance_requested_at IS NOT NULL
+                      AND r.status IN ('running', 'waiting', 'failed')
+                      AND r.project_id IN :projects
+                    ORDER BY r.advance_requested_at ASC, r.id ASC
+                    LIMIT :n
+                    """).bindparams(_expanding("projects")),
+                    {"projects": list(project_ids), "n": limit}).all()
+            else:
+                rows = c.execute(text(
+                    """
+                    SELECT r.id FROM workflow_runs r
+                    JOIN workflow_definitions d ON d.id = r.workflow_definition_id
+                    WHERE COALESCE(d.namespace, 'system') = 'product'
+                      AND r.advance_requested_at IS NOT NULL
+                      AND r.status IN ('running', 'waiting', 'failed')
+                    ORDER BY r.advance_requested_at ASC, r.id ASC
+                    LIMIT :n
+                    """), {"n": limit}).all()
+            return [str(r[0]) for r in rows]
+
+    def poll_pending_advances(self, project_ids: Optional[list[str]] = None) -> list[str]:
+        """Read `advance_requested_at IS NOT NULL` and wake every pending run (BOSSAPP-1539)."""
+        try:
+            runs = self.pending_advance_runs(project_ids)
+        except Exception:  # noqa: BLE001 — minimal test fixtures may lack advance_requested_at
+            log.debug("could not poll pending advances", exc_info=True)
+            return []
+        self._last_durable_poll = time.monotonic()
+        for run_id in runs:
+            self.stats["durable_wakes"] += 1
+            self.wake(run_id, "durable_advance")
+        return runs
 
     def live_runs(self, project_ids: Optional[list[str]] = None) -> list[str]:
         """EVERY live product run (and every failed one a retry may revive), paged by id — not
@@ -397,6 +560,12 @@ class Advancer:
     # ── scheduling ───────────────────────────────────────────────────────────────────────────
     def _schedule_loop(self) -> None:
         while not self._stopping.is_set():
+            now_mono = time.monotonic()
+            if now_mono - self._last_heartbeat >= ADVANCER_HEARTBEAT_SECONDS:
+                self._heartbeat_advancer()
+            if (self._durable_poll_seconds is not None
+                    and now_mono - self._last_durable_poll >= self._durable_poll_seconds):
+                self.poll_pending_advances()
             picked: list[tuple[str, str]] = []
             with self._cond:
                 now = time.monotonic()
@@ -422,6 +591,9 @@ class Advancer:
                     wait = 1.0
                     if self._timers:
                         wait = max(0.0, min(wait, self._timers[0][0] - now))
+                    if self._durable_poll_seconds is not None:
+                        until_poll = self._durable_poll_seconds - (now - self._last_durable_poll)
+                        wait = max(0.0, min(wait, until_poll))
                     self._cond.wait(wait)
                     continue
             for run_id, cause in picked:
@@ -502,20 +674,25 @@ class Advancer:
         dispatch = _Dispatch(self)
         performed: list[dict] = []
         plan: dict[str, Any] = {}
+        more_requested = False
         try:
             with background(), self._begin() as c:
-                if not c.execute(text("SELECT pg_try_advisory_xact_lock(hashtextextended("
-                                      "'workflow-advance:' || :r, 0))"), {"r": run_id}).scalar():
+                is_pg = _is_postgres(c)
+                if is_pg and not c.execute(text("SELECT pg_try_advisory_xact_lock(hashtextextended("
+                                                "'workflow-advance:' || :r, 0))"),
+                                           {"r": run_id}).scalar():
                     self.stats["contended"] += 1
                     self.wake(run_id, "contended", after=CONTENDED_SECONDS)
                     return []
                 run = c.execute(text(
-                    "SELECT r.id, r.actor, r.status, r.project_id, d.workflow_key, d.namespace "
+                    "SELECT r.id, r.actor, r.status, r.project_id, r.advance_requested_at, "
+                    "       d.workflow_key, d.namespace "
                     "FROM workflow_runs r JOIN workflow_definitions d "
                     "ON d.id = r.workflow_definition_id WHERE r.id = :r"),
                     {"r": run_id}).mappings().first()
                 if run is None or str(run["namespace"] or "system") != "product":
                     return []
+                requested_seen = run.get("advance_requested_at")
                 project_id = str(run["project_id"])
                 if projects_archive.is_archived(c, project_id):
                     return []
@@ -528,7 +705,22 @@ class Advancer:
                     runner._advance_one_run(c, self.ctx_factory(), dict(run),
                                             project_id=project_id, worker_id=self.worker_id,
                                             performed=performed, dispatch=dispatch)
-                plan = _next_wakes(c, run_id)
+                plan = _next_wakes(c, run_id) if is_pg else {"due_in": None, "looks": False}
+                # BOSSAPP-1539: clear durable `advance_requested_at` ONLY if no newer request
+                # arrived while this pass ran. If a newer request landed, keep it set and re-wake.
+                if requested_seen is not None:
+                    c.execute(
+                        text(
+                            "UPDATE workflow_runs SET advance_requested_at = NULL "
+                            "WHERE id = :r AND advance_requested_at <= :seen"
+                        ),
+                        {"r": run_id, "seen": requested_seen},
+                    )
+                still_set = c.execute(
+                    text("SELECT advance_requested_at FROM workflow_runs WHERE id = :r"),
+                    {"r": run_id},
+                ).scalar()
+                more_requested = still_set is not None and run["status"] in ("running", "waiting")
         except BaseException:
             dispatch.void()
             raise
@@ -548,6 +740,8 @@ class Advancer:
             # A SLOT FREED BETWEEN THE REFUSAL AND THE LINE ABOVE wakes nobody: look again now
             # if there is room (and in a while if it was memory, not a slot, that refused it).
             self.wake(run_id, "slot", after=0.0 if room else RECHECK_SECONDS)
+        if more_requested:
+            self.wake(run_id, "durable_advance")
         if any(p.get("outcome") in ("skipped", "rolled_back") for p in performed):
             self.wake(run_id, "retry", after=RETRY_SECONDS)
         if plan.get("due_in") is not None:
@@ -568,13 +762,24 @@ class Advancer:
             with background():
                 try:
                     with self._begin() as c:
+                        is_pg = _is_postgres(c)
+                        for_upd = " FOR UPDATE" if is_pg else ""
                         held = c.execute(text(
-                            "SELECT status, lease_owner, attempt FROM workflow_step_runs "
-                            "WHERE id = :i FOR UPDATE"), {"i": claimed["id"]}).mappings().first()
+                            "SELECT s.status, s.lease_owner, s.attempt, r.status AS run_status "
+                            "FROM workflow_step_runs s "
+                            "JOIN workflow_runs r ON r.id = s.workflow_run_id "
+                            f"WHERE s.id = :i{for_upd}"), {"i": claimed["id"]}).mappings().first()
                         if (held is None or held["status"] not in ("leased", "running")
                                 or held["lease_owner"] != self.worker_id
                                 or int(held["attempt"] or 0) != int(claimed.get("attempt") or 0)):
                             return                 # no longer ours (reclaimed, cancelled)
+                        if str(held.get("run_status") or "") in _CLOSED_RUN_STATUSES:
+                            raise runner.RunEnded(f"run {run_id} ended ({held.get('run_status')})")
+                        now_sql = "clock_timestamp()" if is_pg else "CURRENT_TIMESTAMP"
+                        c.execute(text(
+                            f"UPDATE workflow_step_runs "
+                            f"SET executing_owner = :w, executing_heartbeat_at = {now_sql} "
+                            f"WHERE id = :i"), {"w": self.worker_id, "i": claimed["id"]})
                         spec_steps = {s["id"]: s for s in
                                       workflows._run_spec(c, run_id).get("steps", [])}
                         performed: list[dict] = []
@@ -611,57 +816,136 @@ class Advancer:
 
     def _cancel_claim(self, claimed: dict) -> None:
         from ..db import background
+        from . import workflow_concurrency as _wf_conc
 
         try:
             with background(), self._begin() as c:
+                now_sql = "clock_timestamp()" if _is_postgres(c) else "CURRENT_TIMESTAMP"
                 c.execute(text(
                     "UPDATE workflow_step_runs SET status = 'cancelled', lease_owner = NULL, "
                     "lease_expires_at = NULL, heartbeat_at = NULL, "
-                    "completed_at = clock_timestamp(), updated_at = now() "
+                    "executing_owner = NULL, executing_heartbeat_at = NULL, "
+                    f"completed_at = {now_sql}, updated_at = {now_sql} "
                     "WHERE id = :i AND status IN ('leased', 'running') AND lease_owner = :w "
                     "AND attempt = :a"),
                     {"i": claimed["id"], "w": self.worker_id,
                      "a": int(claimed.get("attempt") or 0)})
+                if claimed.get("project_id"):
+                    _wf_conc.release_step_slot(
+                        c, project_id=str(claimed["project_id"]), step_run_id=str(claimed["id"])
+                    )
         except Exception:  # noqa: BLE001 — reclaimed as dead by the next sweep, under a closed run
             log.warning("could not cancel step %s of a cancelled run", claimed.get("id"),
                         exc_info=True)
 
-    def reclaim_dead(self) -> list[str]:
-        """Hand back every step another advancer leased and is no longer executing: a live
-        executor holds its row (FOR UPDATE) for its whole attempt, so a row this can lock is one
-        whose executor is gone — killed by a restart or an upgrade. Each is `ready` again at its
-        old attempt (what the tick's rolled-back claim left), counted against the step's
-        lost-transaction limit (a step that kills its process every time stops after three), and
-        its run gets a pass. Returns the runs. A claim in the instant between its commit and its
-        executor taking the row is handed back too, and that executor's fence (owner + attempt)
-        then skips it: wasted, never run twice."""
-        from ..db import TransactionLost, background
-        from . import workflow_capability_runner as runner
+    def reclaim_dead(self, *, grace_seconds: float = EXECUTING_GRACE_SECONDS,
+                     advancer_ttl_seconds: float = ADVANCER_TTL_SECONDS) -> list[str]:
+        """Hand back every step a dead advancer leased (BOSSAPP-1539).
 
+        * NEVER steals a step owned by a live advancer (checked via row lock `FOR UPDATE SKIP
+          LOCKED`, fresh `executing_heartbeat_at`, AND live `workflow_advancers` liveness row),
+          closing both the claim→execute and rollback→hand-back race windows across API processes.
+        * NEVER counts restart-caused reclaims against a step's `transactions_lost` limit, so
+          repeated upgrades during a long step never non-retryably blame the step.
+        * NEVER transitions a step back to `ready` under a cancelled or closed parent run;
+          instead it cancels the orphaned step cleanly.
+        """
+        from ..db import background
+        from . import workflow_concurrency as _wf_conc
+
+        reclaimed_active: list[dict[str, Any]] = []
+        reclaimed_cancelled: list[dict[str, Any]] = []
         with background(), self._begin() as c:
-            rows = [dict(r) for r in c.execute(text(
-                "SELECT id, workflow_run_id, project_id FROM workflow_step_runs "
-                "WHERE status IN ('leased', 'running') AND lease_owner LIKE :prefix "
-                "AND lease_owner <> :me FOR UPDATE SKIP LOCKED LIMIT 500"),
-                {"prefix": OWNER_PREFIX + "%", "me": self.worker_id}).mappings()]
+            is_pg = _is_postgres(c)
+            has_advancers_tbl = _has_table(c, "workflow_advancers")
+            if is_pg:
+                adv_clause = (
+                    "AND NOT EXISTS ("
+                    "  SELECT 1 FROM workflow_advancers a "
+                    "  WHERE a.worker_id = s.lease_owner "
+                    "    AND a.stopped_at IS NULL "
+                    "    AND a.heartbeat_at >= now() - make_interval(secs => :ttl)"
+                    ") "
+                    if has_advancers_tbl
+                    else ""
+                )
+                rows = [dict(r) for r in c.execute(text(
+                    "SELECT s.id, s.workflow_run_id, s.project_id, r.status AS run_status "
+                    "FROM workflow_step_runs s "
+                    "JOIN workflow_runs r ON r.id = s.workflow_run_id "
+                    "WHERE s.status IN ('leased', 'running') AND s.lease_owner LIKE :prefix "
+                    "  AND s.lease_owner <> :me "
+                    "  AND (s.executing_heartbeat_at IS NULL "
+                    "       OR s.executing_heartbeat_at < now() - make_interval(secs => :grace)) "
+                    f"{adv_clause}"
+                    "FOR UPDATE OF s SKIP LOCKED LIMIT 500"),
+                    {"prefix": OWNER_PREFIX + "%", "me": self.worker_id,
+                     "grace": float(grace_seconds), "ttl": float(advancer_ttl_seconds)}).mappings()]
+            else:
+                adv_clause = (
+                    "AND NOT EXISTS ("
+                    "  SELECT 1 FROM workflow_advancers a "
+                    "  WHERE a.worker_id = s.lease_owner "
+                    "    AND a.stopped_at IS NULL "
+                    "    AND a.heartbeat_at >= datetime('now', '-' || CAST(:ttl AS TEXT) || ' seconds')"
+                    ") "
+                    if has_advancers_tbl
+                    else ""
+                )
+                rows = [dict(r) for r in c.execute(text(
+                    "SELECT s.id, s.workflow_run_id, s.project_id, r.status AS run_status "
+                    "FROM workflow_step_runs s "
+                    "JOIN workflow_runs r ON r.id = s.workflow_run_id "
+                    "WHERE s.status IN ('leased', 'running') AND s.lease_owner LIKE :prefix "
+                    "  AND s.lease_owner <> :me "
+                    "  AND (s.executing_heartbeat_at IS NULL "
+                    "       OR s.executing_heartbeat_at < datetime('now', '-' || CAST(:grace AS TEXT) || ' seconds')) "
+                    f"{adv_clause}"
+                    "LIMIT 500"),
+                    {"prefix": OWNER_PREFIX + "%", "me": self.worker_id,
+                     "grace": int(grace_seconds), "ttl": int(advancer_ttl_seconds)}).mappings()]
+
+            now_sql = "clock_timestamp()" if is_pg else "CURRENT_TIMESTAMP"
+            max_fn = "GREATEST" if is_pg else "MAX"
             for row in rows:
-                c.execute(text(
-                    "UPDATE workflow_step_runs SET status = 'ready', lease_owner = NULL, "
-                    "lease_expires_at = NULL, heartbeat_at = NULL, attempt_timeout_at = NULL, "
-                    "attempt = GREATEST(attempt - 1, 0), updated_at = now() WHERE id = :i"),
-                    {"i": row["id"]})
-        if not rows:
+                run_status = str(row.get("run_status") or "")
+                if run_status in _CLOSED_RUN_STATUSES:
+                    c.execute(text(
+                        "UPDATE workflow_step_runs SET status = 'cancelled', lease_owner = NULL, "
+                        "lease_expires_at = NULL, heartbeat_at = NULL, "
+                        "executing_owner = NULL, executing_heartbeat_at = NULL, "
+                        "attempt_timeout_at = NULL, "
+                        f"completed_at = COALESCE(completed_at, {now_sql}), "
+                        f"updated_at = {now_sql} WHERE id = :i"),
+                        {"i": row["id"]})
+                    reclaimed_cancelled.append(row)
+                else:
+                    c.execute(text(
+                        "UPDATE workflow_step_runs SET status = 'ready', lease_owner = NULL, "
+                        "lease_expires_at = NULL, heartbeat_at = NULL, "
+                        "executing_owner = NULL, executing_heartbeat_at = NULL, "
+                        "attempt_timeout_at = NULL, "
+                        f"attempt = {max_fn}(attempt - 1, 0), updated_at = {now_sql} WHERE id = :i"),
+                        {"i": row["id"]})
+                    request_advance(c, str(row["workflow_run_id"]))
+                    reclaimed_active.append(row)
+                _wf_conc.release_step_slot(
+                    c, project_id=str(row["project_id"]), step_run_id=str(row["id"])
+                )
+        if not reclaimed_active and not reclaimed_cancelled:
             return []
-        self.stats["reclaimed"] += len(rows)
-        log.warning("workflow advancer handed back %d step(s) a stopped advancer held",
-                    len(rows))
-        gone = TransactionLost(RuntimeError("the advancer running this step stopped"))
-        for row in rows:
-            runner._count_lost_transaction(self._begin, project_id=str(row["project_id"]),
-                                           worker_id=self.worker_id, step_run_id=row["id"],
-                                           lost=gone)
+        self.stats["reclaimed"] += len(reclaimed_active)
+        self.stats["reclaimed_cancelled"] += len(reclaimed_cancelled)
+        if reclaimed_active:
+            log.warning("workflow advancer handed back %d step(s) a stopped advancer held "
+                        "(restart reclaim; not counted as lost transactions)",
+                        len(reclaimed_active))
+        if reclaimed_cancelled:
+            log.info("workflow advancer cancelled %d orphaned step(s) under closed run(s)",
+                     len(reclaimed_cancelled))
+        for row in reclaimed_active:
             self.wake(str(row["workflow_run_id"]), "reclaimed")
-        return sorted({str(r["workflow_run_id"]) for r in rows})
+        return sorted({str(r["workflow_run_id"]) for r in reclaimed_active})
 
     def listening(self) -> bool:
         return bool(self._listener is not None and self._listener.ready.is_set())
@@ -672,20 +956,54 @@ class Advancer:
         return float(SWEEP_SECONDS if self.listening() else RECHECK_SECONDS)
 
     def _hand_back(self, claimed: dict) -> None:
-        """A claim whose execution rolled back is `ready` again, at the attempt it had — what the
-        tick's rolled-back claim left. Only while it is still this advancer's, at that attempt."""
+        """A claim whose execution rolled back is `ready` again, at the attempt it had — or
+        `cancelled` if its parent run has already ended (BOSSAPP-1539)."""
         from ..db import background
+        from . import workflow_concurrency as _wf_conc
 
         try:
             with background(), self._begin() as c:
-                c.execute(text(
-                    "UPDATE workflow_step_runs SET status = 'ready', lease_owner = NULL, "
-                    "lease_expires_at = NULL, heartbeat_at = NULL, attempt_timeout_at = NULL, "
-                    "attempt = GREATEST(attempt - 1, 0), updated_at = now() "
-                    "WHERE id = :i AND status IN ('leased', 'running') AND lease_owner = :w "
-                    "AND attempt = :a"),
-                    {"i": claimed["id"], "w": self.worker_id,
-                     "a": int(claimed.get("attempt") or 0)})
+                is_pg = _is_postgres(c)
+                now_sql = "clock_timestamp()" if is_pg else "CURRENT_TIMESTAMP"
+                max_fn = "GREATEST" if is_pg else "MAX"
+                info = c.execute(
+                    text(
+                        "SELECT s.workflow_run_id, s.project_id, r.status AS run_status "
+                        "FROM workflow_step_runs s "
+                        "JOIN workflow_runs r ON r.id = s.workflow_run_id "
+                        "WHERE s.id = :i"
+                    ),
+                    {"i": claimed["id"]},
+                ).mappings().first()
+                if info and str(info.get("run_status") or "") in _CLOSED_RUN_STATUSES:
+                    c.execute(text(
+                        "UPDATE workflow_step_runs SET status = 'cancelled', lease_owner = NULL, "
+                        "lease_expires_at = NULL, heartbeat_at = NULL, "
+                        "executing_owner = NULL, executing_heartbeat_at = NULL, "
+                        "attempt_timeout_at = NULL, "
+                        f"completed_at = COALESCE(completed_at, {now_sql}), "
+                        f"updated_at = {now_sql} "
+                        "WHERE id = :i AND status IN ('leased', 'running') AND lease_owner = :w "
+                        "AND attempt = :a"),
+                        {"i": claimed["id"], "w": self.worker_id,
+                         "a": int(claimed.get("attempt") or 0)})
+                else:
+                    res = c.execute(text(
+                        "UPDATE workflow_step_runs SET status = 'ready', lease_owner = NULL, "
+                        "lease_expires_at = NULL, heartbeat_at = NULL, "
+                        "executing_owner = NULL, executing_heartbeat_at = NULL, "
+                        "attempt_timeout_at = NULL, "
+                        f"attempt = {max_fn}(attempt - 1, 0), updated_at = {now_sql} "
+                        "WHERE id = :i AND status IN ('leased', 'running') AND lease_owner = :w "
+                        "AND attempt = :a"),
+                        {"i": claimed["id"], "w": self.worker_id,
+                         "a": int(claimed.get("attempt") or 0)})
+                    if res.rowcount and info:
+                        request_advance(c, str(info["workflow_run_id"]))
+                if info:
+                    _wf_conc.release_step_slot(
+                        c, project_id=str(info["project_id"]), step_run_id=str(claimed["id"])
+                    )
         except Exception:  # noqa: BLE001 — its lease expires and it is reclaimed
             log.warning("could not hand back step %s; it is reclaimed when its lease ends",
                         claimed.get("id"), exc_info=True)
@@ -703,7 +1021,12 @@ class Advancer:
             self.reclaim_dead()
         except Exception:  # noqa: BLE001 — the next sweep tries again
             log.warning("could not reclaim steps a stopped advancer held", exc_info=True)
-        runs = self.live_runs(project_ids)
+        pending_req: list[str] = []
+        try:
+            pending_req = self.pending_advance_runs(project_ids)
+        except Exception:  # noqa: BLE001
+            log.debug("could not list pending advance runs during sweep", exc_info=True)
+        runs = list(dict.fromkeys([*pending_req, *self.live_runs(project_ids)]))
         missed: list[dict[str, Any]] = []
         if runs:
             with background(), self._begin() as c:
@@ -825,6 +1148,20 @@ def _expanding(name: str) -> Any:
     return bindparam(name, expanding=True)
 
 
+def _has_table(connection: Any, table_name: str) -> bool:
+    try:
+        if _is_postgres(connection):
+            return bool(connection.execute(
+                text("SELECT to_regclass(:t) IS NOT NULL"), {"t": table_name}
+            ).scalar())
+        return connection.execute(
+            text("SELECT 1 FROM sqlite_master WHERE type='table' AND name=:t"),
+            {"t": table_name},
+        ).first() is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class _Every:
     def matches(self, note: dict) -> bool:
         return True
@@ -878,5 +1215,6 @@ def stop_for_api() -> None:
             _ADVANCER = None
 
 
-__all__ = ["Advancer", "CHANNEL", "RECHECK_SECONDS", "SWEEP_SECONDS", "enabled", "running",
-           "start_for_api", "stop_for_api"]
+__all__ = ["ADVANCER_HEARTBEAT_SECONDS", "ADVANCER_TTL_SECONDS", "Advancer", "CHANNEL",
+           "DURABLE_POLL_SECONDS", "EXECUTING_GRACE_SECONDS", "RECHECK_SECONDS", "SWEEP_SECONDS",
+           "enabled", "request_advance", "running", "start_for_api", "stop_for_api"]

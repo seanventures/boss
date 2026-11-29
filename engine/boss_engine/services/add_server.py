@@ -269,7 +269,8 @@ def probe(address: str, port: int = 22) -> dict[str, Any]:
     else:
         said = f"port {port} does not answer from BOSS"
     return {"address": address, "port": port, "port_open": open_, "host_key": fp,
-            "host_key_type": key_type, "web": web, "said": said, "at": _now().isoformat()}
+            "host_key_type": key_type, "host_key_known_hosts": key_line.strip() or None,
+            "web": web, "said": said, "at": _now().isoformat()}
 
 
 # ── the read the sheet makes (words + probe + what is stored) ───────────────────────────────
@@ -463,6 +464,15 @@ def create(connection, settings: Settings, *, project_id: str, actor: str,
         raise ServerRefused(f"Not added: this project already has a server named {name!r}. "
                             "Pick another name in the Name box.", 409) from None
     host_id = host["id"]
+    probe_spec = spec.get("probe") or {}
+    enrolled_kh = str(probe_spec.get("host_key_known_hosts") or "").strip()
+    if enrolled_kh:
+        from .host_key_pin import enroll_host_key
+
+        try:
+            enroll_host_key(connection, host_id, enrolled_kh, how="enrollment")
+        except ValueError:
+            pass
     if mode == "boss_key":
         generate_host_key(connection, settings, host_id=host_id, backend=backend, actor=actor)
     elif mode == "my_key":

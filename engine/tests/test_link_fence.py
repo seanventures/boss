@@ -71,7 +71,12 @@ def _restored(env: dict[str, str]) -> list[str]:
     path = f"{_restore_stub_path()}:{os.environ.get('PATH', '')}"
     out = subprocess.run(["sh", "-c", f"set -eu\n{stub}{head}\n{fence}\nfence_network\n"],
                          capture_output=True, text=True, env={**_clean_env(), "PATH": path, **env}, check=True)
-    return [l[len("restore "):] for l in out.stdout.splitlines() if l.startswith("restore ")]
+    lines = [l[len("restore "):] for l in out.stdout.splitlines() if l.startswith("restore ")]
+    # BOSSAPP-1537 also feeds BOSS_SANDBOX_LO through iptables-restore; return the
+    # BOSS_PREVIEW_SELF *filter..COMMIT block that these preview-self tests inspect.
+    start = lines.index(":BOSS_PREVIEW_SELF - [0:0]") - 1
+    end = lines.index("COMMIT", start) + 1
+    return lines[start:end]
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
@@ -79,8 +84,9 @@ def test_previews_are_refused_before_loopback_and_link_ports_are_allowed():
     rules = _chain({})
     own = rules.index("iptables -A BOSS_SANDBOX -p tcp --dport 19000:19999 -j BOSS_PREVIEW_SELF")
     preview = rules.index("iptables -A BOSS_SANDBOX -p tcp --dport 19000:19999 -j REJECT")
-    loopback = rules.index("iptables -A BOSS_SANDBOX -o lo -d 127.0.0.0/8 -j ACCEPT")
+    loopback = rules.index("iptables -A BOSS_SANDBOX -o lo -d 127.0.0.0/8 -j BOSS_SANDBOX_LO")
     assert own + 1 == preview < loopback, "a build could reach a preview on loopback, around the link gateway"
+    assert "iptables -A BOSS_SANDBOX -o lo -d 127.0.0.0/8 -j ACCEPT" not in rules
     assert rules[-1] == "iptables -A BOSS_SANDBOX -j REJECT"
     nets = [r for r in rules if "--dports" in r]
     assert nets == [f"iptables -A BOSS_SANDBOX -d {n} -p tcp -m multiport --dports 8000,8090,8091,18100:18199 -j ACCEPT"
