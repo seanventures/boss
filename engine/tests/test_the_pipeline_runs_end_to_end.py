@@ -536,6 +536,44 @@ def test_a_pushed_documentation_change_is_reviewed_read_only_and_met(pipeline, m
     assert not result["writes"], "a documentation review writes nothing"
 
 
+def test_a_pushed_code_change_is_reviewed_without_a_commit_on_its_branch(pipeline, monkeypatch,
+                                                                        tmp_path):
+    """ENT-REC-01/02: a person pushed one changed file; after BOSS's review the branch head was
+    a BOSS commit (d1aed227a recorded, b31fbd68d live) and the change listed two files. The
+    review judges the person's head and writes nothing: the branch, its recorded head and its
+    file list are the person's after the run."""
+    from boss_engine.config import get_settings
+    from boss_engine.services import local_repo
+
+    pushed = {"server.py": ("import os\nfrom http.server import HTTPServer, SimpleHTTPRequestHandler"
+                            "\n\nif __name__ == '__main__':\n    HTTPServer(('0.0.0.0', int(os.envi"
+                            "ron.get('PORT', '8000'))), SimpleHTTPRequestHandler).serve_forever()\n"),
+              "test_server.py": "def test_it():\n    assert 1 + 1 == 3\n"}
+    run_id, repo = _pushed_documentation(pipeline, monkeypatch, tmp_path, pushed)
+    with pipeline.engine.begin() as c:
+        change = c.execute(pipeline.text(
+            "SELECT * FROM local_change_sets WHERE project_id = :p AND run_id = :r"),
+            {"p": pipeline.project, "r": run_id}).mappings().one()
+    owner, _, name = change["repository"].partition("/")
+    bare = local_repo.bare_path(owner, name, get_settings())
+    seed = local_repo.branch_sha(bare, change["branch"])
+    assert seed == change["head_sha"]
+    error = pipeline.run(run_id, repo)
+    result = pipeline.result(run_id)
+    # No writing stage ran: what a review's agent writes is what reaches the branch (a repair
+    # hand-off, the pull request step), so the review writes nothing at all.
+    assert not result["writes"], [w["stage"] for w in result["writes"]]
+    assert local_repo.branch_sha(bare, change["branch"]) == seed, (
+        "BOSS committed onto the person's branch", error, result["events"])
+    with pipeline.engine.begin() as c:
+        recorded = c.execute(pipeline.text(
+            "SELECT head_sha FROM local_change_sets WHERE id = :i"), {"i": change["id"]}).scalar()
+    assert recorded == seed
+    files = {f["path"] for f in local_repo.changed_files(bare, change["base_branch"],
+                                                         change["branch"])}
+    assert files == set(pushed), files
+
+
 def test_a_documentation_review_whose_checkout_moves_after_its_verdict_fails(pipeline,
                                                                             monkeypatch, tmp_path):
     """The document check answered for the tree, then the tree moved: the acceptance check

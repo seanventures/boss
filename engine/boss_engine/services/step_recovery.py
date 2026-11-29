@@ -980,7 +980,8 @@ def ask_model(adapter: Any, *, raw_adapter: Any = None, agent: str, evidence: Ma
     if got.error:
         return {"decision": None, "error": got.error, "provider": provider, **out}
     return {"decision": None, "refused": got.refused or got.reason or "no decision",
-            "provider": provider, **out}
+            "provider": provider, **({"answered": got.answered} if getattr(got, "answered", "")
+                                     else {}), **out}
 
 
 # ── BOSS's coded triage: a hint handed to the model as `boss_triage`, never the decider ──────
@@ -1092,6 +1093,91 @@ def coded_decision(kind: str, evidence: Mapping[str, Any], *, signature: str,
                            "BOSS does not start another one.",
                   "evidence": [AUTHORITY_ENDED]}
     return choice
+
+
+# ── Known start failures: BOSS's own repair when the model's answer is unusable ──────────────
+
+#: Each cause a fresh start of a built app is known to fail on, with the repair the app's own
+#: build makes. Only these are repaired without a usable model answer (ENT-REC-54): the cause
+#: is in the app's start output itself, and the repair is the app's code on its own branch.
+KNOWN_START_FAILURES: tuple[tuple[str, re.Pattern, str], ...] = (
+    ("missing_build_output", re.compile(
+        r"could not find a production build|production build in the ['\"]?\.next|"
+        r"\.next/BUILD_ID|cannot find module ['\"][^'\"]*/(?:dist|build|\.next)/|"
+        r"ENOENT[^\n]*/(?:dist|build|\.next)/", re.I),
+     "The app's start command runs build output that a fresh checkout does not have (it is "
+     "ignored by git). Make the declared start command produce it first — for example "
+     "`npm run build && npm start`, or `next build` before `next start` — or start the "
+     "development server, so the app starts from a clean clone."),
+    ("missing_dependencies", re.compile(
+        r"(?:\.?venv|virtualenv)/bin/[\w.-]+[^\n]{0,40}(?:no such file|not found)|"
+        r"no such file or directory[^\n]{0,80}(?:\.?venv|virtualenv)/bin/|"
+        r"modulenotfounderror: no module named|importerror: no module named|"
+        r"cannot find module ['\"](?![./])[^'\"]+['\"]|"
+        r"\b(?:tsc|next|vite|uvicorn|gunicorn|flask|ts-node|tsx)\b[^\n]{0,20}(?:command )?not found",
+        re.I),
+     "The app's start needs dependencies a fresh checkout does not have. Declare every "
+     "runtime dependency (requirements.txt / pyproject.toml, or package.json) and make the "
+     "declared start command create the virtualenv and install them (for a Python app, "
+     "`python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python "
+     "<entry>`), so the app starts from a clean clone."),
+    # The proof's failure ("listening on 5000, expected $PORT (41234)", prove_app_serves) and the
+    # preview's note ("listening on 5000, not $PORT (41234)", wrong_port_note). Not the deploy's
+    # "nothing is listening on N": that is a stale port on the target, not the app's code.
+    ("wrong_port", re.compile(r"listening on \d+, (?:expected|not) \$PORT\b", re.I),
+     "The app listens on a fixed port instead of the one it is given. Read the port from the "
+     "PORT environment variable and bind 0.0.0.0."),
+)
+
+
+def _this_window(state: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The decisions since the window opened (open_window's marker), oldest first."""
+    out: list[dict[str, Any]] = []
+    for item in list((state or {}).get("decisions") or []):
+        if isinstance(item, dict) and item.get("action") == "window":
+            out = []
+        elif isinstance(item, dict):
+            out.append(item)
+    return out
+
+
+def known_start_repair(kind: str, failure: Mapping[str, Any], *, allowed: tuple[str, ...],
+                       last: Mapping[str, Any], signature: str, refused: str = "",
+                       state: Optional[Mapping[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """BOSS's deterministic repair for a KNOWN start failure, or None.
+
+    For when the recovery model answered and its answer stayed unusable after the bounded
+    format correction. The Recipe Box preview failed on a missing Next.js production build,
+    the model's answer was refused, and BOSS handed off with no repair — for a cause whose
+    repair is known. A cause outside KNOWN_START_FAILURES (or a repair already tried for the
+    same cause in this window, whatever was decided in between) is still a person's question,
+    never a guess on a pattern: fix_app → the model's retry → unusable again → fix_app again
+    would alternate until the budget ran out."""
+    if kind not in ("preview", "build", "deploy", "deploy_repair") or FIX_APP not in allowed:
+        return None
+    if last.get("signature") == signature and last.get("action") == FIX_APP:
+        return None
+    said = _failure_text(failure)
+    if _PERSON_SECRET.search(said) or authority_message(said):
+        return None
+    tried = _this_window(state)
+    for name, pattern, note in KNOWN_START_FAILURES:
+        found = pattern.search(said)
+        if not found:
+            continue
+        if any(d.get("action") == FIX_APP and (d.get("signature") == signature
+                                               or d.get("known_cause") == name) for d in tried):
+            return None
+        line = found.group(0).strip()[:200]
+        return {"action": FIX_APP, "cause": f"a known start failure ({name.replace('_', ' ')}): "
+                                            f"{line}"[:300],
+                "note": note, "known_cause": name,
+                "reasoning": ("The recovery model's answer was unusable"
+                              + (f" ({str(refused)[:200]})" if refused else "")
+                              + "; the start output names a known cause, so BOSS repairs the app "
+                                "on its own branch the way it repairs that cause.")[:600],
+                "evidence": [line]}
+    return None
 
 
 def recovery_threshold(connection: Connection, settings: Any, project_id: str) -> float:
@@ -1362,7 +1448,18 @@ def decide(connection: Connection, settings: Any, *, project_id: str, run_id: st
             result = {**result, "refused": f"'{decision.get('action')}' is not allowed for this "
                                            f"step (allowed: {', '.join(allowed)})"}
             decision = None
-        if decision is None:
+        known = (known_start_repair(kind, evidence.get("failure") or {}, allowed=allowed,
+                                    last=last, signature=signature,
+                                    refused=str(result.get("refused") or ""), state=state)
+                 if decision is None and result.get("refused") else None)
+        if known is not None:
+            # THE MODEL ANSWERED, UNUSABLY, ABOUT A KNOWN START FAILURE (ENT-REC-54): BOSS's
+            # own repair for that cause, never a silent hand-off. Anything else still goes to
+            # a person, below.
+            decision = known
+            by = {"engine": "coded", "model": "", "source": "known start failure",
+                  "model_said": result.get("refused")}
+        elif decision is None:
             # NO MODEL DECIDED, SO NOTHING IS DONE. The coded triage used to act here — retry,
             # repair build, clean — on a pattern alone. Now the step goes to a person with what
             # BOSS saw, what its triage would suggest, and why no model decided.
@@ -1384,6 +1481,9 @@ def decide(connection: Connection, settings: Any, *, project_id: str, run_id: st
     entry = {"n": len(decisions) + 1, "at": now_utc().isoformat(), "signature": signature,
              "pattern": pattern.get("pattern"), **decision, "by": by, "cost_usd_micros": cost,
              "agent": agent.get("name"),
+             # WHAT THE MODEL SAID when its answer was refused (redacted, capped): the record
+             # of why a recovery was not the model's (ENT-REC-54).
+             **({"model_answer": str(result["answered"])} if result.get("answered") else {}),
              **({"reads": dict(reads)} if reads is not None else {})}
     entry["sentence"] = sentence(agent.get("name") or "BOSS", entry)
     state.update({"spent_usd_micros": int(state.get("spent_usd_micros") or 0) + cost,
@@ -1395,7 +1495,9 @@ def decide(connection: Connection, settings: Any, *, project_id: str, run_id: st
                {"step_id": step_id, "action": entry["action"], "signature": signature,
                 "cause": entry.get("cause"), "reasoning": str(entry.get("reasoning") or "")[:500],
                 "by": by, "cost_usd_micros": cost, "sentence": entry["sentence"],
-                "decision": entry["n"], **({"reads": dict(reads)} if reads is not None else {})})
+                "decision": entry["n"], **({"reads": dict(reads)} if reads is not None else {}),
+                **({"model_answer": entry["model_answer"][:2000]}
+                   if entry.get("model_answer") else {})})
     return entry
 
 

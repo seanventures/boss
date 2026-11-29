@@ -202,8 +202,9 @@ def queue_review_of(c: Any, settings: Any, *, change: Mapping[str, Any], pusher:
                     f"REVIEW A CHANGE A PERSON PUSHED. {pusher} pushed branch {change['branch']} "
                     "to BOSS's local repository; it is change "
                     f"#{change['number']} (“{change.get('title') or change['branch']}”). Its code is "
-                    "already on this branch. Do not rewrite it or add features: install, build and "
-                    "run its tests, fix only what fails, and let the review panel review it."),
+                    "already on this branch and stays the person's: do not change it. Install, build "
+                    "and run its tests, and let the review panel review it; what fails is "
+                    "reported for a fix on a build of its own."),
                 acceptance_criteria=list(pushed_review.REVIEW_CRITERIA),
                 test_commands=[], owner=owner, repo=repo, base_branch=change["branch"],
                 finalize_ctx={"local_change_branch": change["branch"],
