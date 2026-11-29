@@ -105,10 +105,10 @@ def _scalar(dbapi_connection: Any, statement: str, params: tuple = ()) -> Any:
 
 
 def session_can_run_ddl(dbapi_connection: Any) -> bool:
-    """A superuser, or a role that may CREATE in `public` (the owner). The app role may not."""
+    """A superuser, or a role that may CREATE in its schema (the owner). The app role may not."""
     return bool(_scalar(dbapi_connection,
                         "SELECT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) "
-                        "OR has_schema_privilege('public', 'CREATE')"))
+                        "OR COALESCE(has_schema_privilege(current_schema(), 'CREATE'), false)"))
 
 
 def _applied(dbapi_connection: Any, statement: str) -> Optional[bool]:
@@ -314,7 +314,8 @@ def provision(owner_engine: Any, *, app_password: str, app_role: str = APP_ROLE,
               selftest_password: str = "", selftest_role: str = SELFTEST_ROLE,
               selftest_database: str = SELFTEST_DATABASE) -> dict[str, Any]:
     """Create or update the app role (and the self-test role when its password is given), and
-    grant exactly what each may do. Idempotent; runs at every migration. Returns what it did,
+    grant exactly what each may do, in the owner session's schema (`public` on an install; a test
+    run's private schema in a test). Idempotent; runs at every migration. Returns what it did,
     with no credential in it."""
     from psycopg import sql
 
@@ -327,30 +328,32 @@ def provision(owner_engine: Any, *, app_password: str, app_role: str = APP_ROLE,
     with owner_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
         raw = connection.connection.dbapi_connection
         with raw.cursor() as cursor:
-            cursor.execute("SELECT current_user, current_database()")
-            owner, database = cursor.fetchone()
+            cursor.execute("SELECT current_user, current_database(), current_schema()")
+            owner, database, schema = cursor.fetchone()
             if owner == app_role:
                 raise ValueError("the migration must run as the database owner, not the app role")
             _login_role(cursor, raw, app_role, app_password, createdb=False)
-            ident, db_ident, owner_ident = (sql.Identifier(app_role), sql.Identifier(database),
-                                            sql.Identifier(owner))
+            if not schema:
+                raise ValueError("the owner's session has no schema to grant in")
+            ident, db_ident, owner_ident, ns = (sql.Identifier(app_role), sql.Identifier(database),
+                                                sql.Identifier(owner), sql.Identifier(schema))
             for statement in (
-                # Nobody but the owner creates in `public`; only the app role may connect.
-                "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+                # Nobody but the owner creates in the schema; only the app role may connect.
+                sql.SQL("REVOKE CREATE ON SCHEMA {} FROM PUBLIC").format(ns),
                 sql.SQL("REVOKE CONNECT, TEMPORARY ON DATABASE {} FROM PUBLIC").format(db_ident),
                 sql.SQL("GRANT CONNECT, TEMPORARY ON DATABASE {} TO {}").format(db_ident, ident),
-                sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(ident),
-                sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}").format(ident),
-                sql.SQL("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO {}").format(ident),
-                sql.SQL("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO {}").format(ident),
+                sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(ns, ident),
+                sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {} TO {}").format(ns, ident),
+                sql.SQL("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {} TO {}").format(ns, ident),
+                sql.SQL("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {} TO {}").format(ns, ident),
                 # What the owner creates later — a migration's new table, a partition made by a
                 # SECURITY DEFINER function — is the app's to use the same way, never to alter.
-                sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT SELECT, INSERT, "
-                        "UPDATE, DELETE ON TABLES TO {}").format(owner_ident, ident),
-                sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT USAGE, SELECT, "
-                        "UPDATE ON SEQUENCES TO {}").format(owner_ident, ident),
-                sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT EXECUTE ON "
-                        "FUNCTIONS TO {}").format(owner_ident, ident),
+                sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} GRANT SELECT, INSERT, "
+                        "UPDATE, DELETE ON TABLES TO {}").format(owner_ident, ns, ident),
+                sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} GRANT USAGE, SELECT, "
+                        "UPDATE ON SEQUENCES TO {}").format(owner_ident, ns, ident),
+                sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} GRANT EXECUTE ON "
+                        "FUNCTIONS TO {}").format(owner_ident, ns, ident),
             ):
                 cursor.execute(statement)
             # The security event log is narrower still: SELECT and INSERT, and its three
@@ -364,11 +367,13 @@ def provision(owner_engine: Any, *, app_password: str, app_role: str = APP_ROLE,
             if cursor.fetchone()[0]:
                 cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA ag_catalog TO {}").format(ident))
                 cursor.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA ag_catalog TO {}").format(ident))
-                cursor.execute("SELECT to_regprocedure('boss_kg_graph_give(text)') IS NOT NULL")
+                cursor.execute("SELECT to_regprocedure('boss_kg_graph_give(text,text)') IS NOT NULL")
                 if cursor.fetchone()[0]:
-                    cursor.execute("SELECT name::text FROM ag_catalog.ag_graph WHERE name::text ~ '^kg_[0-9a-f]{24}$'")
+                    cursor.execute("SELECT name::text FROM ag_catalog.ag_graph g WHERE name::text ~ "
+                                   "'^kg_[0-9a-f]{24}$' AND pg_get_userbyid((SELECT nspowner FROM "
+                                   "pg_namespace WHERE nspname = g.name::text)) <> %s", (app_role,))
                     for (graph,) in cursor.fetchall():
-                        cursor.execute("SELECT boss_kg_graph_give(%s)", (graph,))
+                        cursor.execute("SELECT boss_kg_graph_give(%s, %s)", (graph, app_role))
                         out["graphs"] += 1
             if selftest_password:
                 if not _ROLE_NAME.match(selftest_database) or "test" not in selftest_database:

@@ -333,6 +333,26 @@ def test_a_project_graph_belongs_to_the_app_role(world):
         assert c.execute(text("SELECT boss_kg_drop_graph(:g)"), {"g": graph}).scalar() is True
 
 
+def test_a_graph_an_older_install_made_as_the_owner_is_handed_to_the_app_role(world):
+    with world["owner"].connect() as c:
+        if not c.execute(text("SELECT to_regnamespace('ag_catalog') IS NOT NULL")).scalar():
+            pytest.skip("Apache AGE is not installed on the test server")
+    graph = "kg_" + uuid.uuid4().hex[:24]
+    with world["owner"].begin() as c:
+        c.execute(text("SELECT ag_catalog.create_graph(:g)"), {"g": graph})
+    report = db_roles.provision(world["owner"], app_password=world["password"], app_role=world["role"])
+    assert report["graphs"] >= 1
+    with world["owner"].connect() as c:
+        owners = c.execute(text("SELECT DISTINCT pg_get_userbyid(relowner) FROM pg_class WHERE "
+                                "relnamespace = to_regnamespace(:g) AND relkind IN ('r', 'p')"),
+                           {"g": graph}).scalars().all()
+        assert owners == [world["role"]]
+    with world["app"].begin() as c:
+        c.exec_driver_sql('SET LOCAL search_path = ag_catalog, "$user", public')
+        c.exec_driver_sql(f"SELECT * FROM cypher('{graph}', $$ CREATE (n:Old {{name: 'b'}}) RETURN n $$) AS (n agtype)")
+        assert c.execute(text("SELECT boss_kg_drop_graph(:g)"), {"g": graph}).scalar() is True
+
+
 def test_the_posture_names_the_database_role(world):
     from boss_engine.identity.posture import database_role_check
 
