@@ -509,7 +509,8 @@ def plan_host_deployment(rp, connection: Connection, *, project_id: str, target:
 
     approval = pre_approval(connection, project_id, environment,
                             gate_decision_id=approval_decision_id,
-                            person_required=person_required)
+                            person_required=person_required, target_id=target["id"],
+                            actor=actor)
     if approval and rp.required_approvers_for_changeset(connection, changeset["id"]):
         approval = None      # dual control is two people's answer; a policy cannot give it
     if approval:

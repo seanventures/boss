@@ -2264,6 +2264,11 @@ class ResourcePlaneService:
         if normalized_mode not in DEPLOYMENT_ROLLOUT_MODES:
             raise ValueError(f"Unsupported deployment rollout runtime mode: {runtime_mode}")
         target_kinds = self._normalize_string_list(allowed_target_kinds or [])
+        # PRODUCTION ALWAYS ASKS (BOSSAPP-1528): the same refusal as the approval-only writer.
+        from .deploy_policy import refuse_unasked_production
+
+        refuse_unasked_production(connection, project_id, normalized_environment,
+                                  bool(requires_approval))
         policy_id = f"deppol_{project_id}_{normalized_environment}"
         connection.execute(
             text(
