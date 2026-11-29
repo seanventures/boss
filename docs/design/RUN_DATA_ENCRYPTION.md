@@ -647,8 +647,18 @@ follow-up (§14, question 6).
   - **The fix:** set `BOSS_RUN_DATA_KEYRING_DIR` to a separate volume. That volume is not part of
     the database backup. It has its own backup step, `run-data-keys backup-keyring --out F`,
     whose output is stored apart from the database backups.
-  - Part 2 makes the installer create that separate volume by default, and excludes it from
-    `backup.sh`. Separating key and data completely is what a KMS provider is for.
+  - **Done in PR C.** The compose install mounts the keyring from its own volume,
+    `boss_community_run_data_keys`, at `/var/lib/boss/run-data-keys`. The image creates that
+    directory owned by `boss`, mode 0700. `backup.sh` never archives the volume: it records the
+    master key ids and providers in the manifest, and warns when the file keyring needs its own
+    backup.
+  - `scripts/install/backup-run-data-keys.sh --out DIR` writes a 0600 tar of the key files. It
+    refuses a directory inside the database backups or the checkout. `--restore FILE` puts the
+    keys back, after checking the archive holds nothing but `<16 hex>.key` files.
+  - `restore.sh` says what a restored database needs: the keyring backup, or the same KMS key.
+  - Compose turns `BOSS_RUN_DATA_ENCRYPTION` on by default, and forwards every `BOSS_RUN_DATA_*`
+    setting to the api and the worker. Separating key and data completely is what a KMS provider
+    is for.
 - **A KMS provider.** The backup holds only wrapped keys. Restoring needs the same KMS key, or a
   version of it that is not destroyed. `restore.sh` checks that the restored
   `run_data_master_keys` are reachable (a `health()` and canary of the active key) before the API
