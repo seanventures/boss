@@ -495,8 +495,26 @@ def workstation_owner(server: dict[str, Any]) -> Optional[str]:
     return str(owner) if owner else None
 
 
-def _refuse_other_than_owner(server: dict[str, Any], subject_kind: str, subject_id: str) -> None:
+#: The fixed public client a workstation companion registers every caller as (tools/
+#: mcp_host_authorization.py). It is how BOSS knows an endpoint is a companion, however it was added.
+COMPANION_CLIENT_ID = "boss-host-companion"
+
+
+def is_companion(auth: dict[str, Any]) -> bool:
+    return str((auth.get("oauth") or {}).get("client_id") or "") == COMPANION_CLIENT_ID
+
+
+def _refuse_other_than_owner(server: dict[str, Any], subject_kind: str, subject_id: str,
+                             auth: Optional[dict[str, Any]] = None) -> None:
     owner = workstation_owner(server)
+    if not owner and auth is not None and is_companion(auth):
+        # FAIL CLOSED: a companion endpoint nobody owns (added by hand, linked, synced before
+        # owners were recorded, or synced with no known person) signs in nobody until its owner
+        # publishes it from their workstation (`boss mcp sync ... --publish` with the companion's
+        # boss_user) and it is synced again.
+        raise McpOAuthError("no_owner", f"{server.get('name') or 'This server'} is a workstation "
+                                        "companion with no known owner. Its owner publishes it from "
+                                        "their workstation and syncs it again; then only they can sign in.")
     if owner and (subject_kind != "user" or str(subject_id) != owner):
         raise McpOAuthError("not_the_owner", f"{server.get('name') or 'This server'} runs on another "
                                              "person's workstation. Only they can sign in to it; "
@@ -529,7 +547,7 @@ def start(connection: Connection, settings: Any, project_id: str, server_id: str
     if subject_kind == "user":
         started_by = subject_id
     server, auth = _server_and_auth(connection, project_id, server_id)
-    _refuse_other_than_owner(server, subject_kind, subject_id)
+    _refuse_other_than_owner(server, subject_kind, subject_id, auth)
     oauth = auth.get("oauth") or {}
     if not oauth.get("authorization_endpoint") or not oauth.get("client_id"):
         raise McpOAuthError("not_prepared", "Sign-in is not set up for this server yet.")
@@ -550,7 +568,7 @@ def start(connection: Connection, settings: Any, project_id: str, server_id: str
              "resource": oauth.get("resource") or ""}
     if oauth.get("scope"):
         query["scope"] = oauth["scope"]
-    if workstation_owner(server):
+    if workstation_owner(server) or is_companion(auth):
         # The companion shows who is asking and serves only the person it is bound to.
         query["login_hint"] = _login_hint(connection, subject_id)
     query = {k: v for k, v in query.items() if v}
@@ -656,7 +674,7 @@ def complete(begin: Begin, settings: Any, *, state: str, code: str = "", error: 
         server, auth = _server_and_auth(connection, project_id, server_id)
         client_secret = _client_secret(connection, settings, auth)
     # Again at the callback: the owner may have changed since this sign-in started.
-    _refuse_other_than_owner(server, str(pending["subject_kind"]), str(pending["subject_id"]))
+    _refuse_other_than_owner(server, str(pending["subject_kind"]), str(pending["subject_id"]), auth)
     oauth = auth.get("oauth") or {}
     body = _tokens(_token_request(oauth, client_secret, {
         "grant_type": "authorization_code", "code": str(code),

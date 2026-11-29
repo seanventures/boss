@@ -211,9 +211,12 @@ def export(args):
     snapshot = {"project_id": args.project, "source": args.source, "entries": rows}
     companion = Path(install) / ".boss/mcp-runtimes" / f"{args.project}--companion.json" if install else None
     if companion is not None and companion.is_file():
-        url = json.loads(companion.read_text()).get("url")
+        published = json.loads(companion.read_text())
+        url, owner = published.get("url"), published.get("owner")
         if isinstance(url, str) and re.fullmatch(r"https://(localhost|127\.0\.0\.1):[0-9]{1,5}/", url):
             snapshot["companion_url"] = url
+        if isinstance(owner, str) and re.fullmatch(r"[^\s<>\"']{1,320}", owner):
+            snapshot["owner"] = owner  # whose workstation this is (the companion's boss_user)
     data = json.dumps(snapshot, indent=2)
     if not (args.publish or args.watch or args.link):
         print(data)

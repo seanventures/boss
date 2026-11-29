@@ -52,6 +52,9 @@ class Inventory(BaseModel):
     source: Source
     # The workstation companion's own page (loopback only), for the console's "Open companion".
     companion_url: str | None = Field(default=None, pattern=r"^https://(localhost|127\.0\.0\.1):[0-9]{1,5}/$")
+    # THE PERSON WHOSE WORKSTATION THIS IS: the companion's boss_user (their BOSS email or usr_ id),
+    # published from the workstation. Their companion endpoints are theirs alone (mcp_oauth).
+    owner: str | None = Field(default=None, max_length=320, pattern=r"^[^\s<>\"']+$")
     entries: list[Entry] = Field(max_length=256)
 
     @model_validator(mode="after")
@@ -149,7 +152,8 @@ def _register(connection, settings, project, actor, source, entry, servers, temp
         if entry.kind == "stdio" and entry.url and owner:
             # A WORKSTATION ENDPOINT IS ONE PERSON'S. The companion behind it serves its owner's
             # upstream session, so only that person may ever hold a credential for it
-            # (mcp_oauth.workstation_owner); the person who syncs it is that owner.
+            # (mcp_oauth.workstation_owner): the person the workstation published, never
+            # whoever pressed Sync.
             provenance["owner_principal"] = owner
         try:
             with connection.begin_nested():
@@ -162,7 +166,36 @@ def _register(connection, settings, project, actor, source, entry, servers, temp
             state, server = "conflict", None
         else:
             servers.append({**server, "credential_policy": "per_user"})
+    elif server and entry.kind == "stdio" and entry.url and owner:
+        _backfill_owner(connection, project, server, owner)
     return state, server
+
+
+def _backfill_owner(connection, project, server, owner):
+    """A companion endpoint registered before owners were recorded (or linked, or added by hand)
+    learns its owner from the workstation that publishes it; an existing owner is never replaced."""
+    if (server.get("provenance") or {}).get("owner_principal"):
+        return
+    connection.execute(text("""UPDATE mcp_servers SET provenance = COALESCE(provenance, '{}'::jsonb)
+        || jsonb_build_object('owner_principal', CAST(:o AS TEXT)) WHERE project_id = :p AND id = :id
+        AND NOT (COALESCE(provenance, '{}'::jsonb) ? 'owner_principal')"""),
+        {"o": owner, "p": project, "id": server["id"]})
+
+
+def owner_principal(connection, published_owner):
+    """The usr_ principal a workstation's published owner names (an id, or a BOSS email), or None."""
+    who = str(published_owner or "").strip()
+    if not who:
+        return None
+    if who.startswith("usr_"):
+        return who
+    try:
+        with connection.begin_nested():
+            found = connection.execute(text("SELECT principal_id FROM identity_users WHERE lower(email) = lower(:e)"),
+                                       {"e": who}).scalars().all()
+    except Exception:  # noqa: BLE001 — an install without identity tables
+        return None
+    return str(found[0]) if len(found) == 1 else None
 
 
 def _store(connection, project, source, entry, state, server, prior):
@@ -189,10 +222,11 @@ def sync(connection, settings, project, actor, inventories, owner=None):
         # Dropped client entries leave inventory. Registrations and grants remain independently owned.
         connection.execute(text("DELETE FROM mcp_inventory_entries WHERE project_id=:p AND source=:s"),
                            {"p": project, "s": batch.source})
+        batch_owner = owner_principal(connection, batch.owner) or owner
         for entry in batch.entries:
             prior = previous.get(entry.name)
             state, server = _register(connection, settings, project, actor, batch.source, entry, servers, templates,
-                                      prior, owner)
+                                      prior, batch_owner)
             _store(connection, project, batch.source, entry, state, server, prior)
     return history(connection, project)
 
@@ -227,7 +261,9 @@ def enable_workstation_reads(connection, settings, project, actor, source, name,
         # Nobody by default (review of #409): one named agent, or every agent said explicitly.
         raise ValueError("Choose one agent, or every agent explicitly.")
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:p))"), {"p": "mcp-sync:" + project})
-    entry = next((e for b in published(project) if b.source == source for e in b.entries if e.name == name), None)
+    batch = next((b for b in published(project) if b.source == source), None)
+    entry = next((e for e in (batch.entries if batch else []) if e.name == name), None)
+    owner = owner_principal(connection, batch.owner) if batch else None
     if (not entry or entry.kind != "stdio" or entry.auth != "oauth" or entry.url != url
             or not tools or set(tools) != set(entry.runtime_tools)):
         raise ValueError("The workstation profile changed. Refresh and review its endpoint and tools.")

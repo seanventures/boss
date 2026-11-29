@@ -180,6 +180,8 @@ def build_mcp_connect_router(
     def sync_export(body: SyncBody, request: Request):
         with begin(engine) as connection:
             actor = require_write_actor(connection, body.project_id, body.actor, "pack_manage")
+            # `boss mcp sync --apply` runs ON the workstation as its person: they are its owner
+            # unless the published inventory names one.
             return {"items": inventory.sync(connection, settings(), body.project_id, actor, [body],
                                             owner=_person_or_none(request))}
 
@@ -198,8 +200,9 @@ def build_mcp_connect_router(
             if not batches:
                 raise HTTPException(409, "Link a workstation inventory to this project first.")
             config = settings()
-            owner = _person_or_none(request)
-            items = inventory.sync(connection, config, body.project_id, actor, batches, owner=owner)
+            # The owner of a workstation endpoint is the person its workstation published
+            # (Inventory.owner), never whoever presses Sync here.
+            items = inventory.sync(connection, config, body.project_id, actor, batches)
             if not body.agent_reads:
                 return {"items": items}
             require_write_actor(connection, body.project_id, body.actor, "workflow_manage")
@@ -209,7 +212,7 @@ def build_mcp_connect_router(
                     with connection.begin_nested():
                         sid = inventory.enable_workstation_reads(connection, config, body.project_id, actor,
                             profile.source, profile.name, profile.url, profile.tools, profile.role,
-                            all_agents=profile.all_agents, owner=owner)
+                            all_agents=profile.all_agents)
                     outcomes.append({"source": profile.source, "name": profile.name, "server_id": sid})
                 except ValueError as err:
                     outcomes.append({"source": profile.source, "name": profile.name, "error": str(err)})
@@ -225,21 +228,19 @@ def build_mcp_connect_router(
             require_write_actor(connection, body.project_id, body.actor, "workflow_manage")
             try:
                 sid = inventory.enable_workstation_reads(connection, settings(), body.project_id, actor,
-                    body.source, body.name, body.url, body.tools, body.role, all_agents=body.all_agents,
-                    owner=_person_or_none(request))
+                    body.source, body.name, body.url, body.tools, body.role, all_agents=body.all_agents)
             except (ValueError, OSError) as err:
                 raise HTTPException(409, str(err) if isinstance(err, ValueError) else "Workstation profile unavailable.") from err
             return {"server_id": sid}
 
     @router.post("/v1/mcp/sync/configure")
     @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
-    def configure_import(body: ConfigureImport, request: Request):
+    def configure_import(body: ConfigureImport):
         with begin(engine) as connection:
             actor = _writer(connection, body)
             try:
                 sid = inventory.configure(connection, settings(), body.project_id, actor,
-                                          body.source, body.name, body.target, body.url,
-                                          owner=_person_or_none(request))
+                                          body.source, body.name, body.target, body.url)
             except LookupError as err:
                 raise HTTPException(404, str(err)) from err
             except ValueError as err:

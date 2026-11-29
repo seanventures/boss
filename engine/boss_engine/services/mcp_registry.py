@@ -2043,10 +2043,15 @@ def servers_with_tools(
 # Calling a tool                                                                #
 # --------------------------------------------------------------------------- #
 
+#: The longest a personal read may wait IN TOTAL, retry included. Its caller's transaction stays
+#: open meanwhile, and the database ends a transaction idle for 300 s.
+PERSONAL_READ_CEILING_SECONDS = 240
+
+
 def _personal_read_timeout(settings, server, tool_name):
     if server.get("credential_policy") == "per_user" and tool_tier(
             server, tool_name, _declared_tier(server, tool_name)) == 0:
-        return settings.mcp_personal_read_timeout_seconds
+        return min(settings.mcp_personal_read_timeout_seconds, PERSONAL_READ_CEILING_SECONDS)
     return None
 
 
@@ -2341,6 +2346,14 @@ def _call_tool_with_receipt(
                                        rejected=headers,
                                        **({} if credential_principal is None
                                           else {"principal": credential_principal}))
+                if personal_read_timeout is not None:
+                    # A LATE 401 GETS WHAT IS LEFT of the one wait, never a fresh one: two full
+                    # waits outlived the database's idle-in-transaction limit.
+                    left = personal_read_timeout - (time.monotonic() - started)
+                    if left < 1:
+                        raise PersonalReadDeferred("Timed out waiting for your connector. Finish any "
+                                                   "open provider sign-in, then try again.")
+                    client = MCPClient(settings, timeout=left, call_timeout=left)
                 try:
                     output = client.call_tool(
                         server["url"], tool_name, inputs, headers=headers,

@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, text
 
 from boss_engine.services import mcp_inventory_sync as sync
-from boss_engine.services import mcp_registry
+from boss_engine.services import connection_credentials, mcp_registry
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -304,5 +304,31 @@ def test_a_workstation_endpoint_belongs_to_the_person_who_synced_it():
         servers = {s["id"]: s for s in mcp_registry.list_mcp_servers(conn, project)}
         assert servers[rows["desk"]["server_id"]]["provenance"]["owner_principal"] == "usr_owner_409"
         assert "owner_principal" not in servers[rows["docs"]["server_id"]]["provenance"]
+        conn.rollback()
+    engine.dispose()
+
+
+def test_the_owner_is_the_published_workstation_person_and_old_endpoints_learn_it():
+    # Review of #420: the owner is whoever the workstation published (its companion's boss_user),
+    # never whoever pressed Sync; an endpoint registered before owners existed learns it on sync,
+    # and an existing owner is never replaced.
+    engine = create_engine(os.environ["BOSS_TEST_DATABASE_URL"])
+    project = "owner2-" + uuid.uuid4().hex
+    with engine.connect() as conn:
+        conn.begin()
+        conn.execute(text("INSERT INTO projects (id,workspace_id,name,slug) VALUES (:p,'workspace_test',:p,:p)"), {"p": project})
+        old = mcp_registry.register_mcp_server(conn, project, "desk", "https://localhost:8791/mcp", actor="admin",
+                                               auth={"type": "oauth"}, provenance={"source": "client_sync"})
+        connection_credentials.set_policy(conn, project, old["id"], "per_user", actor="admin")
+        entries = [sync.Entry(name="desk", kind="stdio", auth="oauth", url="https://localhost:8791/mcp", runtime_tools=["s"]),
+                   sync.Entry(name="wiki", kind="stdio", auth="oauth", url="https://localhost:8792/mcp", runtime_tools=["s"])]
+        batch = sync.Inventory(project_id=project, source="codex", entries=entries, owner="usr_publisher_420")
+        rows = {r["name"]: r for r in sync.sync(conn, None, project, "usr_admin_presses_sync", [batch])}
+        owners = {s["name"]: s["provenance"].get("owner_principal") for s in mcp_registry.list_mcp_servers(conn, project)}
+        assert rows["desk"]["server_id"] == old["id"]
+        assert owners == {"desk": "usr_publisher_420", "wiki": "usr_publisher_420"}
+        other = sync.Inventory(project_id=project, source="codex", entries=entries, owner="usr_someone_else")
+        sync.sync(conn, None, project, "admin", [other])
+        assert {s["provenance"].get("owner_principal") for s in mcp_registry.list_mcp_servers(conn, project)} == {"usr_publisher_420"}
         conn.rollback()
     engine.dispose()

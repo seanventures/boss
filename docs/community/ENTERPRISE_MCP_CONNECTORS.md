@@ -108,8 +108,10 @@ determine which tools BOSS can use. Each connector's own upstream grants apply.
 agent only when you pick **Every agent (N)**. That needs both server review and agent assignment rights,
 and a tool whose MCP annotations say it is not read-only is refused.
 
-A workstation endpoint belongs to the person who synced it: only that person can sign in to it, and the
-companion serves only the BOSS person it first approved (shown on its consent page). Unpair to release it.
+A workstation endpoint belongs to the person the workstation publishes as `boss_user` (your BOSS sign-in
+email), not to whoever presses Sync: only that person can sign in to it, and the companion serves only them
+(shown on its consent page). A companion endpoint with no known owner (added by hand, or synced before
+owners were recorded) signs in nobody until its workstation publishes `boss_user` and it is synced again.
 
 In a connector’s **Agents** section, the avatar switches show the saved assignments. Switch any agent off to
 revoke its grant. Later syncs preserve that choice and any existing per-agent tool restrictions.
@@ -142,6 +144,7 @@ the local adapter format in `HOST_COMPANION_SIGN_IN.md`.
 ```json
 {
   "pair_port": 8796,
+  "boss_user": "you@example.com",
   "callback": "https://boss.example/v1/mcp/oauth/callback",
   "tls_cert": "/path/to/workstation-cert.pem",
   "tls_key": "/path/to/workstation-key.pem",

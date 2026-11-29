@@ -62,3 +62,19 @@ def test_another_persons_sign_in_is_refused_and_the_owners_grant_survives(tmp_pa
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read_ticket"}}
         # ...and the owner's own grant still reads.
         assert "result" in resource.post("/mcp", json=call, headers={"Authorization": "Bearer " + owner}).json()
+
+
+def test_a_configured_owner_is_bound_before_any_consent(tmp_path):
+    # Review of #420: with boss_user set, the first asker does not get to become the owner.
+    profile = tmp_path / "wiki.json"
+    profile.write_text(json.dumps({"command": [sys.executable, str(Path(base.__file__).parent.joinpath(
+        "fixtures/personal_mcp_adapter.py").resolve())], "read_tools": ["read_ticket"]}))
+    apps = applications({"callback": CALLBACK, "pair_port": 8796, "boss_user": "Owner@example.test",
+                         "connectors": {"wiki": {"profile": str(profile), "issuer": ISSUER}}}, tmp_path)
+    with TestClient(apps[8796], base_url=ORIGIN) as browser:
+        params = {"client_id": "boss-host-companion", "redirect_uri": CALLBACK, "resource": ISSUER + "/mcp",
+                  "response_type": "code", "code_challenge_method": "S256", "code_challenge": CHALLENGE,
+                  "state": "state-minted-for-other-003"}
+        assert browser.get("/connect/wiki/authorize", params={**params, "login_hint": "other@example.test"}).status_code == 403
+        page = browser.get("/connect/wiki/authorize", params={**params, "login_hint": "owner@example.test"})
+        assert page.status_code == 200 and "owner@example.test" in page.text
