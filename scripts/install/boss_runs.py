@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""`boss runs`: find, follow, stop and purge workflow runs from a terminal or a script (BOSSAPP-1519).
+"""`boss runs`: find, follow, inspect, stop and purge runs from a terminal or a script (BOSSAPP-1519, BOSSAPP-1517).
 
-    boss runs list   [--tag k=v]... [--status S]... [--workflow KEY]... [--limit N] [--cursor C] [--all]
-    boss runs show   RUN_ID
-    boss runs follow RUN_ID [--interval SECONDS]
-    boss runs tag    RUN_ID k=v... [--remove KEY]...
-    boss runs cancel [filters] [RUN_ID...] [--reason TEXT] [--limit N] [--dry-run] [--yes]
-    boss runs purge  [filters] [RUN_ID...] --reason TEXT [--limit N] [--dry-run] [--yes]
+    boss runs list    [--tag k=v]... [--status S]... [--workflow KEY]... [--limit N] [--cursor C] [--all]
+    boss runs show    RUN_ID
+    boss runs inspect RUN_ID [--kind workflow|build|meeting|deploy]
+    boss runs follow  RUN_ID [--interval SECONDS]
+    boss runs tag     RUN_ID k=v... [--remove KEY]...
+    boss runs cancel  [filters] [RUN_ID...] [--reason TEXT] [--limit N] [--dry-run] [--yes]
+    boss runs purge   [filters] [RUN_ID...] --reason TEXT [--limit N] [--dry-run] [--yes]
 
 Every command takes --project (else the working copy's project, else BOSS_PROJECT) and --json.
 
@@ -149,6 +150,121 @@ def cmd_show(boss: Boss, args) -> int:
     return 0
 
 
+def _format_cost_usd(micros: Any) -> str:
+    try:
+        val = max(0, int(micros or 0))
+    except (TypeError, ValueError):
+        val = 0
+    usd = val / 1_000_000
+    if usd == 0:
+        return "$0.00"
+    if usd < 0.01:
+        return f"${usd:.4f}"
+    return f"${usd:.2f}"
+
+
+def _format_duration_ms(ms: Any) -> str:
+    if ms is None:
+        return "-"
+    try:
+        val = int(ms)
+    except (TypeError, ValueError):
+        return "-"
+    if val < 0:
+        return "-"
+    if val < 1000:
+        return f"{val}ms"
+    secs = val / 1000.0
+    if secs < 60:
+        return f"{secs:.1f}s"
+    mins = int(secs // 60)
+    rem = int(round(secs % 60))
+    return f"{mins}m {rem}s" if rem else f"{mins}m"
+
+
+def format_inspect_text(body: dict[str, Any]) -> str:
+    """Format a unified run inspection payload for terminal display (BOSSAPP-1517)."""
+    lines: list[str] = []
+    run_id = body.get("run_id") or body.get("id") or ""
+    run_kind = body.get("run_kind") or "workflow"
+    status = body.get("status") or "unknown"
+    title = body.get("title") or ""
+    cost = _format_cost_usd(body.get("cost_usd_micros"))
+    dur = _format_duration_ms(body.get("duration_ms"))
+    header = f"  [{run_kind}] {run_id}  status={status}  duration={dur}  cost={cost}"
+    if title and title != run_id:
+        header += f"  ({title})"
+    lines.append(header)
+
+    steps = body.get("steps") or []
+    lines.append("  Steps:")
+    if not steps:
+        lines.append("    (none)")
+    for step in steps:
+        sid = step.get("step_id") or ""
+        st = step.get("status") or ""
+        att = int(step.get("attempt") or 0)
+        max_att = int(step.get("max_attempts") or 1)
+        retries = int(step.get("retries") or 0)
+        retry_tag = f"  retries={retries}" if retries else ""
+        prov = f"  by={step['provenance']}" if step.get("provenance") else ""
+        step_cost = (
+            f"  cost={_format_cost_usd(step.get('cost_usd_micros'))}"
+            if step.get("cost_usd_micros")
+            else ""
+        )
+        lines.append(
+            f"    {sid:<22} {st:<12} attempt={att}/{max_att}{retry_tag}{step_cost}{prov}"
+        )
+        preview = str(step.get("output_preview") or "").strip()
+        if preview:
+            lines.append(f"      output: {preview[:120]}")
+        if step.get("error"):
+            lines.append(f"      error: {step['error']}")
+
+    waits = body.get("waits") or []
+    if waits:
+        lines.append("  Waits:")
+        for w in waits:
+            w_kind = w.get("wait_kind") or "wait"
+            w_step = w.get("step_id") or "-"
+            w_status = w.get("status") or ""
+            w_on = f"  waiting_on={w['waiting_on']}" if w.get("waiting_on") else ""
+            w_reason = f"  reason={w['reason']}" if w.get("reason") else ""
+            lines.append(f"    {w_kind:<10} step={w_step:<18} status={w_status}{w_on}{w_reason}")
+
+    receipts = body.get("receipts") or []
+    if receipts:
+        lines.append("  Receipts:")
+        for r in receipts:
+            rid = r.get("receipt_id") or ""
+            eff = r.get("effect_kind") or r.get("kind") or ""
+            rst = r.get("status") or ""
+            dk = r.get("dedupe_key") or ""
+            lines.append(f"    {rid:<24} {eff:<24} {rst:<12} dedupe={dk}")
+
+    lines.append(f"  Cost: {cost} ({int(body.get('cost_usd_micros') or 0)} usd_micros)")
+    return "\n".join(lines)
+
+
+def cmd_inspect(boss: Boss, args) -> int:
+    query: list[tuple[str, Any]] = [("project_id", args.project)]
+    if getattr(args, "kind", None):
+        query.append(("run_kind", args.kind))
+    code, body = boss.call(
+        "GET",
+        f"/v1/runs/{urllib.parse.quote(args.run_id)}/inspect",
+        query=query,
+    )
+    if code != 200:
+        return fail(body, code, args.json)
+    if args.json:
+        print(json.dumps(body, indent=2))
+        return 0
+    print(format_inspect_text(body))
+    return 0
+
+
 def cmd_follow(boss: Boss, args) -> int:
     last: dict[str, str] = {}
     status = ""
@@ -284,6 +400,10 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("run_id")
         if name == "follow":
             p.add_argument("--interval", type=float, default=2.0)
+    p = sub.add_parser("inspect", parents=[common])
+    p.add_argument("run_id")
+    p.add_argument("--kind", choices=("workflow", "build", "meeting", "deploy"),
+                   help="Optional run kind hint")
     p = sub.add_parser("tag", parents=[common])
     p.add_argument("run_id")
     p.add_argument("tags", nargs="*")
@@ -310,7 +430,8 @@ def main(argv: Optional[list] = None, *, stdin=None) -> int:
         print("boss: no token on stdin (boss runs is started by boss.sh).", file=sys.stderr)
         return EXIT_REFUSED
     boss = Boss(os.environ.get("BOSS_RUNS_API") or "http://127.0.0.1:8000", token)
-    handler = {"list": cmd_list, "show": cmd_show, "follow": cmd_follow, "tag": cmd_tag,
+    handler = {"list": cmd_list, "show": cmd_show, "inspect": cmd_inspect,
+               "follow": cmd_follow, "tag": cmd_tag,
                "cancel": cmd_bulk, "purge": cmd_bulk}[args.command]
     try:
         return handler(boss, args)
