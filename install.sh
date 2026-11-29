@@ -1385,6 +1385,7 @@ BOSS_DOCKER_CONTEXT="${BOSS_DOCKER_CONTEXT:-${DOCKER_CONTEXT:-}}"
 # Docker this run resolved. An operator's value, exported or already in .env, is kept. Docker's
 # memory unreadable: the line is left empty (compose's 512m); the next update fills it.
 # The LAST line, as compose reads it (the helper appends; an operator's later edit wins).
+BOSS_WORKER_MEM_LIMIT="${BOSS_WORKER_MEM_LIMIT:-}"
 if [ -f scripts/install/worker_mem_limit.sh ]; then
   # shellcheck source=scripts/install/worker_mem_limit.sh
   . scripts/install/worker_mem_limit.sh
