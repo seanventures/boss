@@ -8,7 +8,7 @@ SHELL := /bin/sh
 DOCKER := $(shell if docker info >/dev/null 2>&1; then printf 'docker'; elif command -v sudo >/dev/null 2>&1 && sudo -n docker info >/dev/null 2>&1; then printf 'sudo -n docker'; fi)
 COMPOSE := $(DOCKER) compose -f scripts/install/community-compose.yml --env-file .env
 
-.PHONY: help dev seed status check stop metatron mcp-setup mcp docker-ready e2e e2e-selftest eval-decisions go-test sandbox-guest-sync
+.PHONY: help dev seed status check stop metatron mcp-setup mcp docker-ready e2e e2e-selftest eval-decisions go-test sandbox-guest-sync merge-gate
 
 docker-ready:
 	@test -n '$(DOCKER)' || { printf '%s\n' 'Docker is unavailable to this user. Start Docker or grant noninteractive sudo access to Docker; a new login also activates docker-group access.' >&2; exit 1; }
@@ -26,6 +26,7 @@ help:
 	  '  make mcp    Start a scoped MCP stdio session for an agent client' \
 	  '  make stop    Stop services and keep data' \
 	  '  make e2e     Boot a disposable authed stack and drive every template (tests/e2e)' \
+	  '  make merge-gate  Run the reproducible boss/merge-gate checks (MERGE_GATE_ARGS=...)' \
 	  'Install first: see docs/community/QUICKSTART.md for the reviewed-commit command'
 
 dev: .env docker-ready
@@ -104,3 +105,9 @@ go-test:
 # enforces byte equality: internal/backend TestEmbeddedGuestAgentMatchesSandboxHostCopy).
 sandbox-guest-sync:
 	cp sandbox-host/guest/in_guest_agent.py services/sandbox-service/internal/backend/guest/in_guest_agent.py
+
+# Reproducible in-repo CI merge gate (BOSSAPP-1547, docs/maintainers/MERGE_GATE.md).
+#   make merge-gate
+#   make merge-gate MERGE_GATE_ARGS="--only markers,schema-x2,py3.11"
+merge-gate:
+	./scripts/boss-merge-gate.sh $(MERGE_GATE_ARGS)
