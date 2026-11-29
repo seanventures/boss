@@ -297,7 +297,8 @@ def precheck(connection: Connection, decision: Mapping[str, Any], choose: Option
 
             why = run_code_pins.refusal_to_choose(connection, str(decision["project_id"]),
                                                   str(effect.get("run_id") or ""), actor,
-                                                  decision_id=str(decision["id"]))
+                                                  decision_id=str(decision["id"]),
+                                                  choice=str(effect.get("choice") or ""))
             if why:
                 raise OptionError(why)
 
@@ -369,7 +370,20 @@ def carry_out(connection: Connection, settings: Any, decision: Mapping[str, Any]
     runs: list[dict[str, Any]] = []
     for index, effect in enumerate(option.get("effects") or []):
         touched = set(_target_ids(effect))
-        if touched & stale:
+        if effect.get("type") in SYSTEM_EFFECT_TYPES:
+            # BOSS'S OWN ANSWER IS ALL OR NOTHING: an answer that cannot be carried out refuses
+            # the approval (the card stays open, with the reason), never "approved, effect
+            # failed" with the run still held and nobody told.
+            try:
+                with connection.begin_nested():
+                    detail = _run_effect(connection, settings, project_id, effect, actor,
+                                         decision_id)
+            except Exception as error:  # noqa: BLE001 — said back to the chooser
+                raise OptionError(
+                    f"{describe_effect(effect)} could not be carried out, so nothing was "
+                    f"approved: {error}"[:600]) from error
+            status = "done"
+        elif touched & stale:
             status, detail = "skipped_stale", {"changed": sorted(touched & stale)}
         else:
             try:

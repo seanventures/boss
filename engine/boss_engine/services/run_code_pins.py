@@ -531,9 +531,17 @@ def _may_review(connection: Connection, project_id: str, actor: str) -> Optional
     return None
 
 
+#: Which run action each of the card's answers is (workflow_run_actions decides each).
+CHOICE_ACTIONS = {"accept": "accept_code_change", "migrate": "migrate_to_running_code",
+                  "cancel": "stop"}
+
+
 def refusal_to_choose(connection: Connection, project_id: str, run_id: str, actor: str, *,
-                      decision_id: str) -> Optional[str]:
-    """Why this card's answer must not be carried out — or None. Checked before the approval."""
+                      decision_id: str, choice: str = "") -> Optional[str]:
+    """Why this card's answer must not be carried out — or None. Checked BEFORE the approval is
+    recorded, with the answer's own preconditions: what the run page would refuse (the run's
+    actions), and a migration while a step of the run is still executing (a parallel sibling
+    holds a live lease), which migrate_run refuses."""
     row = connection.execute(text(
         "SELECT status, code_hold FROM workflow_runs WHERE id = :r AND project_id = :p"),
         {"r": run_id, "p": project_id}).mappings().first()
@@ -542,6 +550,23 @@ def refusal_to_choose(connection: Connection, project_id: str, run_id: str, acto
         return "This run is no longer held for a BOSS code change, so there is nothing to answer."
     if card.get("decision_id") and card["decision_id"] != decision_id:
         return "This run's hold has a newer card; answer that one."
+    key = CHOICE_ACTIONS.get(choice)
+    if key:
+        from . import workflow_run_actions
+
+        loaded = workflow_run_actions.load_runs(connection, project_id, [run_id]).get(run_id)
+        if loaded is not None:
+            said = workflow_run_actions.decide(loaded[0], loaded[1], {}, key, None)
+            if said["state"] != workflow_run_actions.ENABLED:
+                return str(said.get("reason") or "This answer is not available on this run now.")
+    if choice == "migrate":
+        live = connection.execute(text(
+            "SELECT step_id FROM workflow_step_runs WHERE workflow_run_id = :r "
+            "AND status IN ('leased', 'running') ORDER BY step_id"), {"r": run_id}).scalars().all()
+        if live:
+            return (f"{', '.join(live)} of this run {'is' if len(live) == 1 else 'are'} still "
+                    "executing, and a run cannot be migrated while a step runs. Answer again "
+                    "once it has finished; the card stays open.")
     return _may_review(connection, project_id, actor)
 
 
