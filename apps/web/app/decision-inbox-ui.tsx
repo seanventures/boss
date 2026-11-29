@@ -1554,6 +1554,7 @@ export function DecisionCard({
             {autoApproved ? "AUTO-APPROVED" : decision.status.toUpperCase()}
           </span>
           <span className="dq-note" data-testid="decision-resolved-note">{decisionStatusDetail(decision)}</span>
+          {decision.separation?.waivedWords ? <SeparationLine separation={decision.separation} /> : null}
           {occurrences > 1 ? (
             <span className="cap-badge tone-amber" title="The same cause re-raised this while it stayed open">
               seen {occurrences}×
@@ -1622,10 +1623,7 @@ export function DecisionCard({
       </p>
       {decision.separation ? (
         // SEPARATION OF DUTIES (BOSSAPP-1527): the engine refuses the requester's own approval.
-        <p className="dq-sod" data-testid="decision-separation" data-category={decision.separation.category}>
-          <UsersThree size={14} weight="duotone" aria-hidden="true" />
-          <span>{decision.separation.rule}</span>
-        </p>
+        <SeparationLine separation={decision.separation} />
       ) : null}
       <div className="dq-card-act">
         {packet && packet.verdict.state === "invalid" ? <RebuildPacket projectId={projectId} change={packet.work.change} /> : null}
@@ -1635,6 +1633,19 @@ export function DecisionCard({
       </div>
       <div id={detailsId} className="dq-details" hidden={!open} data-testid="decision-details">{body}</div>
     </article>
+  );
+}
+
+/** SEPARATION OF DUTIES (BOSSAPP-1527): the rule, or — once the requester approved it under an
+ *  exception (the only person on the install, or break-glass) — that it was, which is logged. */
+function SeparationLine({ separation }: { separation: NonNullable<DecisionFeedItem["separation"]> }) {
+  const waived = separation.waivedWords ?? null;
+  return (
+    <p className="dq-sod" data-testid="decision-separation" data-category={separation.category}
+       data-waived={waived ? "1" : undefined}>
+      <UsersThree size={14} weight="duotone" aria-hidden="true" />
+      <span>{waived ?? separation.rule}</span>
+    </p>
   );
 }
 

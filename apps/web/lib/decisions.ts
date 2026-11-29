@@ -68,6 +68,9 @@ export type DecisionSeparation = {
   rule: string;
   category: "production" | "code" | "money";
   kind: string;
+  /** Set once the requester approved it under an exception (the only person on the install, or
+   *  a break-glass grant): the words the card shows. The approval is also in the audit log. */
+  waivedWords?: string | null;
 };
 
 /** The separation-of-duties rule a card carries, read defensively (the generated type predates it). */
@@ -77,7 +80,8 @@ export function parseSeparation(raw: unknown): DecisionSeparation | null {
   const category = value.category;
   if (typeof value.rule !== "string" || !value.rule
       || (category !== "production" && category !== "code" && category !== "money")) return null;
-  return { rule: value.rule, category, kind: typeof value.kind === "string" ? value.kind : "" };
+  return { rule: value.rule, category, kind: typeof value.kind === "string" ? value.kind : "",
+           waivedWords: typeof value.waived_words === "string" && value.waived_words ? value.waived_words : null };
 }
 
 export type DecisionAttention = "needs_action" | "expired" | "resolved";

@@ -797,8 +797,8 @@ class DecisionService:
             # SEPARATION OF DUTIES (BOSSAPP-1527, R8): the person who asked for a change of
             # production, code or money never also approves it — every card kind, every surface,
             # whoever answers for whom (a delegate answers as its person). A setting is not a
-            # person and has its own limits (autonomy never answers production). The solo-dev
-            # and break-glass exceptions are recorded inside (separation_of_duties.refusal).
+            # person and has its own limits (autonomy never answers production). The single-person
+            # install and break-glass exceptions are recorded inside, and stamped on the card.
             if not system_policy:
                 from . import separation_of_duties
                 from ..identity.approvals import MCP_REVIEWER
