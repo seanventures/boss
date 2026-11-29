@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowSquareOut, CheckCircle, IdentificationBadge } from "@phosphor-icons/react";
+import { ArrowSquareOut, CheckCircle, IdentificationBadge, StopCircle } from "@phosphor-icons/react";
 import { GatedButton } from "../../components/gated";
 import { mcpApi, type McpServer } from "../../lib/kit-api";
 import { shortError } from "./kit-copy";
@@ -102,7 +102,7 @@ export function McpAccountSetup({ projectId, actor, servers, onDiscovered }: {
       </GatedButton>
       {busy && <button type="button" className="kit-btn" onClick={() => {
         stop(); setLink(""); setBusy(false); setProgress("Setup stopped.");
-      }}>Stop setup</button>}
+      }}><StopCircle size={15} aria-hidden="true"/>Stop setup</button>}
       {link && <a href={link} target="_blank" rel="noopener noreferrer">Continue sign-in</a>}
     </div>
     <div role="status" aria-live="polite">{progress}</div>

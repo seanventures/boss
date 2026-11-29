@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowsClockwise, CheckCircle, Desktop, LinkSimple, ShieldCheck, Power, SlidersHorizontal } from "@phosphor-icons/react";
+import { ArrowSquareOut, ArrowsClockwise, CheckCircle, Copy, Desktop, LinkSimple, Plug, ShieldCheck, Power, SlidersHorizontal } from "@phosphor-icons/react";
 import { GatedButton } from "../../components/gated";
 import { mcpApi, type McpInventoryEntry, type CrewMember, type McpServer } from "../../lib/kit-api";
 import { McpConnectionRow, McpConnectionView, sourceName, transport } from "./mcp-connection-view";
@@ -67,7 +67,8 @@ export function ImportDrawer({ row, servers, projectId, actor, onClose, onConnec
         </select></label>
         {!target && <label className="kit-field"><span className="kit-field-label">MCP endpoint</span><input type="url" placeholder="https://server.example/mcp" value={url} onChange={e => setUrl(e.target.value)} /></label>}
         <GatedButton type="button" className="kit-btn kit-btn-primary" permission="mcp_server:review" onClick={() => void connect()}
-          disabled={busy || (!target && !url.trim())}>{busy ? "Connecting…" : "Connect to BOSS"}</GatedButton>
+          disabled={busy || (!target && !url.trim())} title="Register this connector in the project; each person then signs in with their own account">
+          <Plug size={15} aria-hidden="true"/>{busy ? "Connecting…" : "Connect to BOSS"}</GatedButton>
         {error && <p role="alert">{error}</p>}
       </>}
     </>}
@@ -120,17 +121,19 @@ export function McpSync({ projectId, actor, onSynced, onOpen, onInspect, onInven
   const filtered = matching.filter(row => view === "All" || (view === "Registered" ? Boolean(row.server_id) : !row.server_id && row.state !== "disabled"));
   return <section className="mcp-import" aria-label="Workstation MCP inventory">
     <header><Desktop size={21} aria-hidden/><h3>Workstation connectors</h3><span className="mcp-import-count">{items.length}</span>
-      <GatedButton permission="mcp_server:review" type="button" className="kit-btn" disabled={busy} onClick={() => void sync()}>
+      <GatedButton permission="mcp_server:review" type="button" className="kit-btn" disabled={busy} onClick={() => void sync()}
+        title="Import the linked workstation inventory; no enterprise tool is called">
         <ArrowsClockwise size={15} aria-hidden/> {busy ? "Syncing…" : "Sync MCP"}
       </GatedButton></header>
     <details className="mcp-inventory-setup"><summary><LinkSimple size={16} aria-hidden/> Pair a workstation</summary>
       <small>Run in your workstation terminal</small>
       <div className="mcp-pair-actions"><code>boss mcp pair --copy</code>
-        <button type="button" className="kit-btn" onClick={async () => {
+        <button type="button" className="kit-btn" title="Copy the pairing command" onClick={async () => {
           try { await navigator.clipboard.writeText("boss mcp pair --copy"); setCopyMessage("Command copied."); }
           catch { setCopyMessage("Select and copy the command."); }
-        }}>Copy command</button>
-        <a className="kit-btn" href="https://localhost:8796/" target="_blank" rel="noreferrer">Open companion ↗</a></div>
+        }}><Copy size={15} aria-hidden="true"/>Copy command</button>
+        <a className="kit-btn" href="https://localhost:8796/" target="_blank" rel="noreferrer" title="Opens the workstation companion on this computer">
+          <ArrowSquareOut size={15} aria-hidden="true"/>Open companion</a></div>
       <div role="status">{copyMessage || "Paste the code in the companion."}</div>
       <small>Direct HTTPS? Use Add MCP.</small>
     </details>

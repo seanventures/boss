@@ -70,8 +70,12 @@ function sseResponse(signal?: AbortSignal | null): Response {
   return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
 }
 
+// The agents that hold an MCP server: their Ask opens in connected-tools mode.
+let mcpHolders: string[] = ["qa"];
+
 beforeEach(() => {
   calls = [];
+  mcpHolders = ["qa"];
   streams = [];
   conversations = {};
   startReply = () => Response.json({ run_id: "wfr_new", conversation: {} });
@@ -81,6 +85,8 @@ beforeEach(() => {
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
     const path = url.pathname.replace("/api/conversations", "");
     calls.push({ method, path, body });
+    if (path === "/api/mcp") return Response.json({ items: [{ id: "mcp_docs", name: "personal-docs", enabled: true, tools: [],
+      references: { agents: mcpHolders.map(role_key => ({ role_key, tools: [] })), skills: [], custom_steps: [] } }] });
     if (path === "/api/agent-chat") return Response.json({ thread_id: "connected_t", reply: "Search tool requires tier 0", tool_calls: [{ tool: "discover_mcp_read_tools", ok: true }] });
     if (method === "GET" && path === "/presets") {
       return Response.json({ items: PRESETS, agents: Object.values(SEATS) });
@@ -201,6 +207,16 @@ describe("talking to one agent", () => {
     expect(calls.filter(call => call.path.endsWith("/turns") && call.body.message === "Search Confluence")).toHaveLength(0);
     expect(q('[data-testid="ag-talk"]')).not.toBeNull();
     expect(panel.textContent).toContain("Search tool requires tier 0");
+  });
+  it("an agent that holds no MCP server keeps the advisory talk as its default", async () => {
+    mcpHolders = [];
+    await mountHost();
+    await act(async () => { converse.openTalk("qa", { from: "passport" }, { draft: "What did this step make?" }); });
+    await settle();
+    expect(q('[aria-label="Message mode"] [aria-pressed="true"]')?.textContent).toContain("Advice only");
+    await act(async () => q<HTMLButtonElement>('[data-testid="ag-send"]')!.click());
+    await settle();
+    expect(calls.filter(call => call.path === "/api/agent-chat")).toHaveLength(0);
   });
   it("Enter in the normal composer uses connected reads by default", async () => {
     await mountHost();

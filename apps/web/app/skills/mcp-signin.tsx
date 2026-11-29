@@ -15,7 +15,7 @@
  */
 import { GatedButton } from "../../components/gated";
 import React, { useRef, useCallback, useEffect, useState } from "react";
-import { UserCircle, ArrowSquareOut, LinkBreak, CheckCircle } from "@phosphor-icons/react";
+import { UserCircle, ArrowSquareOut, ArrowsClockwise, LinkBreak, CheckCircle, FloppyDisk } from "@phosphor-icons/react";
 
 import {
   mcpApi, type AccessGrant, type CredentialPolicy, type CrewMember, type McpCredential, type McpCredentials,
@@ -205,7 +205,7 @@ export function SignInSection({ projectId, actor, server, crew, onChanged }: {
           {oauth && connectionResult && <div role="status">{connectionResult}</div>}
           {oauth && mine?.status === "active" && !server.tools.length && connectionResult &&
             !connectionResult.startsWith("Discovering tools") &&
-            <button type="button" className="kit-btn" onClick={() => setDiscoveryTry(n => n + 1)}>Retry discovery</button>}
+            <button type="button" className="kit-btn" onClick={() => setDiscoveryTry(n => n + 1)} title="Ask the server for its tools again"><ArrowsClockwise size={15} aria-hidden="true" />Retry discovery</button>}
           <span className="kit-faint">Tool calls use the permissions granted by your provider.</span>
         </div>
       ) : null}
@@ -233,7 +233,7 @@ export function SignInSection({ projectId, actor, server, crew, onChanged }: {
                  onChange={(event) => setPersonalToken(event.target.value)} />
           <GatedButton permission="connection:use_own" type="button" className="kit-btn kit-btn-primary"
                        disabled={busy || !personalToken.trim()} data-testid="kit-mcp-save-personal-token"
-                       onClick={() => void savePersonalToken()}>{busy ? "Saving and testing…" : "Save & test my connection"}</GatedButton>
+                       onClick={() => void savePersonalToken()}><FloppyDisk size={15} aria-hidden="true" />{busy ? "Saving and testing…" : "Save & test my connection"}</GatedButton>
           {connectionResult ? <div role="status" data-testid="kit-mcp-personal-result">{connectionResult}</div> : null}
           <span className="kit-faint">Saved only for your signed-in BOSS account, not shared. For a host bridge,
             use its connection key, not your SSO password or browser cookies.</span>

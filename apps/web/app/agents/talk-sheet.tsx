@@ -7,6 +7,7 @@
  * scopes the work and ends in a start card (§0.2 A.2).
  */
 
+import { ChatCircleText, PlugsConnected } from "@phosphor-icons/react";
 import { GatedButton } from "../../components/gated";
 import { ChatFullscreenButton, useChatFullscreen } from "../../components/chat-fullscreen";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -21,6 +22,7 @@ import type { SeatInfo } from "../../lib/agent-converse";
 import { conversationInvestigation } from "../../lib/conversation-investigation";
 import { openDockAbout } from "../../lib/dock-subject";
 import { ConnectedToolSearch, type ConnectedToolSearchHandle } from "./connected-tool-search";
+import { mcpApi } from "../../lib/kit-api";
 
 export function TalkSheet({ projectId, actor, conversationId, greet, draft, book, onClose, onPlan, onNew }: {
   projectId: string; actor: string; conversationId: string;
@@ -36,10 +38,24 @@ export function TalkSheet({ projectId, actor, conversationId, greet, draft, book
 }) {
   const live = useConversation(projectId, conversationId, actor);
   const connectedSearch = useRef<ConnectedToolSearchHandle>(null);
-  const [readMode, setReadMode] = useState(true);
+  // null until we know whether this agent holds any MCP server. An agent with none keeps the
+  // ordinary advisory talk as its default: connected mode can only discover and read MCP tools,
+  // so making it everyone's default answered every other question with "no read tools".
+  const [chosenMode, setReadMode] = useState<boolean | null>(null);
+  const [holdsMcp, setHoldsMcp] = useState(false);
   const [readBusy, setReadBusy] = useState(false);
   const { conversation, busy, answering, speaking, thinking, problem, setProblem } = live;
   const roleKey = conversation?.seats[0] ?? "";
+  const readMode = chosenMode ?? holdsMcp;
+  useEffect(() => {
+    if (!roleKey) return;
+    let live = true;
+    void mcpApi.list(projectId).then((r) => {
+      if (live && r.ok) setHoldsMcp((r.data.items ?? []).some((s) =>
+        s.enabled && (s.references?.agents ?? []).some((a) => a.role_key === roleKey)));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [projectId, roleKey]);
   const merged = useMemo(() => {
     const m = new Map(book);
     for (const s of conversation?.seatInfo ?? []) m.set(s.roleKey, s);
@@ -112,9 +128,9 @@ export function TalkSheet({ projectId, actor, conversationId, greet, draft, book
         {problem ? <ProblemNote problem={problem} onClose={() => setProblem(null)} /> : null}
         {!plan ? <div className="ag-talk-tools-note" role="group" aria-label="Message mode">
           <button type="button" className="ag-btn" aria-pressed={readMode} disabled={busy || readBusy}
-            onClick={() => setReadMode(true)}>Connected tools · Read-only</button>
+            onClick={() => setReadMode(true)} title="Answer with this agent's granted, read-only MCP tools"><PlugsConnected size={15} aria-hidden="true"/>Connected tools · Read-only</button>
           <button type="button" className="ag-btn" aria-pressed={!readMode} disabled={busy || readBusy}
-            onClick={() => setReadMode(false)}>Advice only</button>
+            onClick={() => setReadMode(false)} title="Talk without calling any tool"><ChatCircleText size={15} aria-hidden="true"/>Advice only</button>
           <span title="Connected mode uses only authorized read tools. Advice mode cannot call tools.">{readMode ? "Send uses connected tools" : "Send uses no tools"}</span>
         </div> : null}
         <Composer

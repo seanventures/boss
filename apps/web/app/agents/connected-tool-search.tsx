@@ -1,6 +1,7 @@
 "use client";
 
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { MagnifyingGlass, X } from "@phosphor-icons/react";
 import { GatedButton } from "../../components/gated";
 import { apiWrite } from "../../lib/api-write";
 import { awaitTurn, resumeFrom, startedTurnOf } from "../../lib/chat-turn";
@@ -106,6 +107,7 @@ export const ConnectedToolSearch = forwardRef<ConnectedToolSearchHandle, {
   return <section className="ag-connected-search" data-testid="ag-connected-search">
     {!integrated ? <GatedButton permission="assistant:chat" className="ag-btn" type="button"
       disabled={busy} onClick={() => { setOpen(!open); if (!open) setDraft(question); }}>
+      {open ? <X size={15} aria-hidden="true"/> : <MagnifyingGlass size={15} aria-hidden="true"/>}
       {open ? "Close connected search" : "Search connected tools"}
     </GatedButton> : null}
     {open || integrated ? <div>
@@ -114,7 +116,7 @@ export const ConnectedToolSearch = forwardRef<ConnectedToolSearchHandle, {
         onChange={(event) => setDraft(event.target.value)} />
       <GatedButton permission="assistant:chat" type="button" className="ag-btn"
         disabled={busy || !draft.trim()} onClick={() => void search()}>
-        {busy ? "Searching connected tools…" : "Search"}
+        <MagnifyingGlass size={15} aria-hidden="true"/>{busy ? "Searching connected tools…" : "Search"}
       </GatedButton></> : null}
       <a className="ag-link" href={`/?area=skills&project_id=${encodeURIComponent(projectId)}`}>Connection settings</a>
       {history.map((turn, index) => <MessagePair key={index} question={turn.question} answer={turn.reply} agent={agentName} />)}

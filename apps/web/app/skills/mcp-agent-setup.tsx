@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { ShieldCheck } from "@phosphor-icons/react";
 import { GatedButton } from "../../components/gated";
 import { mcpApi, type McpInventoryEntry } from "../../lib/kit-api";
 
@@ -31,7 +32,8 @@ export function McpAgentSetup({ row, projectId, actor, onEnabled }: {
     <small>Every project agent can use these reads with the requesting person’s connected account. Agents switched off stay off.</small>
     <code>{row.properties?.runtime_tools?.join(", ")}</code>
     <GatedButton permission="mcp_server:review" type="button" className="kit-btn kit-btn-primary"
-      onClick={() => void enable()}>{busy ? "Applying…" : "Apply to project agents"}</GatedButton>
+      onClick={() => void enable()} title="Mark these tools read-only and grant them to every project agent">
+      <ShieldCheck size={15} aria-hidden="true"/>{busy ? "Applying…" : "Apply to project agents"}</GatedButton>
     {message && <span role="status">{message}</span>}
   </fieldset>;
 }
