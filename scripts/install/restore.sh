@@ -270,7 +270,10 @@ for name in boss infisical; do
   if [[ "$name" == infisical && "$("${COMPOSE[@]}" exec -T db psql -U boss -d boss -Atc "SELECT 1 FROM pg_database WHERE datname='infisical'" </dev/null)" != 1 ]]; then
     "${COMPOSE[@]}" exec -T db createdb -U boss infisical </dev/null
   fi
-  "${COMPOSE[@]}" exec -T db pg_restore -U boss -d "$name" --exit-on-error --single-transaction --no-owner < "$BACKUP/$name.dump"
+  # --no-acl: a dump of an install whose API is the app role carries its grants (GRANT … TO
+  # boss_app), and a fresh volume has no such role yet. The API's entrypoint migration makes the
+  # roles and grants again before anything connects (BOSSAPP-1535).
+  "${COMPOSE[@]}" exec -T db pg_restore -U boss -d "$name" --exit-on-error --single-transaction --no-owner --no-acl < "$BACKUP/$name.dump"
 done
 # Recheck database key metadata after actual restore, before any application can boot.
 IDENTITY_TABLES="$("${COMPOSE[@]}" exec -T db psql -v ON_ERROR_STOP=1 -U boss -d boss -Atc "SELECT to_regclass('public.identity_vault_keks') IS NOT NULL" </dev/null)"

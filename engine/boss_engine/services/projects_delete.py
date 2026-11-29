@@ -523,7 +523,8 @@ def _drop_age(connection: Any, project_id: str) -> bool:
     if not name:
         return False
     connection.execute(text("LOAD 'age'"))
-    connection.execute(text("SELECT ag_catalog.drop_graph(:g, true)"), {"g": name})
+    # The owner's function (schema.sql), so the app role may drop it too (BOSSAPP-1535).
+    connection.execute(text("SELECT boss_kg_drop_graph(:g)"), {"g": name})
     return True
 
 

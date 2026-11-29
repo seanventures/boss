@@ -1529,8 +1529,8 @@ async def lifespan(_: FastAPI):
     except Exception as exc:  # noqa: BLE001 — never stops the API booting
         print(f"[lifespan] database wait failed: {exc}")
     try:
-        ensure_schema(engine, settings)
-        print("[lifespan] ensure_schema applied (idempotent schema sync)")
+        if ensure_schema(engine, settings) is not False:
+            print("[lifespan] ensure_schema applied (idempotent schema sync)")
     except Exception as exc:  # noqa: BLE001
         print(f"[lifespan] ensure_schema skipped — DB not ready or migration error: {exc}")
     _install_shipped_cast()
