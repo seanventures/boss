@@ -350,6 +350,24 @@ def test_a_credential_straddling_a_limit_is_redacted_whole_before_the_cut():
         assert "ghp_" not in clip(planted), limit
 
 
+def test_the_pre_scan_cut_never_lands_inside_a_token():
+    """Reviewer's probe (#399): redaction shrinks ~30 KB of PEM keys far below the chunk limit,
+    so a token cut by the 32 KB pre-scan would survive as its prefix (`ghp_A1b2C3…`)."""
+    pem = ("-----BEGIN RSA PRIVATE KEY-----\n" + "MIIEow" * 490
+           + "\n-----END RSA PRIVATE KEY-----\n")
+    body = pem * 10
+    probe = body + "f" * (step_output.SCAN_CHARS - 11 - len(body)) + " " + SECRET + " tail"
+    assert len(probe) > step_output.SCAN_CHARS
+    out = step_output.redact_chunk(probe)
+    assert len(out) < step_output.MAX_CHUNK_CHARS         # redaction did shrink it below the cut
+    assert "ghp_" not in out and SECRET[:10] not in out
+    assert "MIIEow" * 10 not in out                        # the keys were redacted
+    # The cut goes back to a break; text with no break in the window is dropped, never split.
+    assert step_output.word_cut("abc def" + "x" * 50, 10) == "abc"
+    assert step_output.word_cut("x" * 50, 10) == ""
+    assert step_output.word_cut("short", 10) == "short"
+
+
 def test_an_unreadable_last_event_id_is_a_resync_not_a_broken_stream(engine, world):
     interest = es.Interest.parse(None, world.project_a, "event,turn,output", world.build_a)
     for bad in ("c1:|not-a-time~turn_x|", "c1:|2026-01-01~t|nan", "c1:|no-tilde|"):

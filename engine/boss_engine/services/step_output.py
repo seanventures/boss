@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from typing import Any, Optional
 
@@ -61,9 +62,28 @@ class StepOutputRefused(ValueError):
     the stream ended, or the step's output capped. Raised only by `append` (the HTTP door)."""
 
 
+#: The last character that cannot be inside a credential (whitespace, a quote, a bracket, a
+#: comma …): a pre-scan cut goes back to it, so it never ends inside a token.
+_TOKEN_BREAK = re.compile(r"[^A-Za-z0-9_\-+/=.:~%@]")
+
+
+def word_cut(raw: str, limit: int) -> str:
+    """`raw` cut to at most `limit` characters, and back to the last token break before that, so
+    the cut never lands inside a credential (whose prefix a pattern would no longer recognize).
+    Text with no break at all in its first `limit` characters is dropped whole."""
+    if len(raw) <= limit:
+        return raw
+    head = raw[:limit]
+    breaks = list(_TOKEN_BREAK.finditer(head))
+    return head[:breaks[-1].start()] if breaks else ""
+
+
 def redact_chunk(raw: str) -> str:
-    """Redact, then cut (module doc): the order the polling reads use."""
-    text = redact(raw[:SCAN_CHARS])[0]
+    """Redact, then cut (module doc): the order the polling reads use. A text longer than
+    SCAN_CHARS is first cut back to a token break (`word_cut`), never inside a token: redaction
+    can shrink the text below MAX_CHUNK_CHARS, and a token cut by the pre-scan would then reach
+    the reader as its unrecognized prefix."""
+    text = redact(word_cut(raw, SCAN_CHARS))[0]
     return text[:MAX_CHUNK_CHARS] + ("…" if len(text) > MAX_CHUNK_CHARS or len(raw) > SCAN_CHARS
                                      else "")
 
