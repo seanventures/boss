@@ -368,6 +368,8 @@ def capabilities() -> list[str]:
         "openai.plan",
         "meeting.step",
         "code.task",
+        # BOSSAPP-1515: worker-side resumable recorded build steps (runs in worker, not API).
+        "code.task.step",
         # Quick Lane (BOSSAPP-795): one warm agent session on its own per-host queue.
         "quick.fix",
         # A real debugging session: shell, repo, read-only SQL, the fleet. Declared here or the
@@ -700,6 +702,66 @@ def agent_module_id_from_payload(payload: dict[str, Any]) -> Any:
     return None
 
 
+_WORKER_BUILD_STEP_HANDLERS: dict[str, Callable[[Any], Any]] = {}
+
+
+def register_worker_build_step_handlers(
+    handlers: dict[str, Callable[[Any], Any]],
+) -> None:
+    """Register step handlers executed directly inside the worker process (BOSSAPP-1515)."""
+    _WORKER_BUILD_STEP_HANDLERS.clear()
+    _WORKER_BUILD_STEP_HANDLERS.update(handlers)
+
+
+def get_worker_build_step_handlers() -> dict[str, Callable[[Any], Any]]:
+    return dict(_WORKER_BUILD_STEP_HANDLERS)
+
+
+def execute_build_step_in_worker(
+    engine: Any,
+    *,
+    project_id: str,
+    run_id: str,
+    worker_id: str,
+    handlers: dict[str, Callable[[Any], Any]] | None = None,
+    single_step: bool = False,
+    initial_context: dict[str, Any] | None = None,
+    step_order: tuple[str, ...] | list[str] | None = None,
+    on_step_event: Callable[[str, dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Run resumable recorded build steps in the worker process (BOSSAPP-1515).
+
+    Executes steps directly against Postgres via ``boss_engine.services.build_steps``
+    rather than blocking an API HTTP request (``POST /v1/code-tasks/step``) for 7200 s.
+    Each completed step is committed durably before advancing so a restart resumes at
+    the exact interrupted step without repeating finished steps.
+    """
+    from boss_engine.services.build_steps import BUILD_STEP_ORDER, BuildStepRunner
+
+    effective_handlers = handlers if handlers is not None else get_worker_build_step_handlers()
+    effective_order = tuple(step_order) if step_order is not None else BUILD_STEP_ORDER
+    step_runner = BuildStepRunner(engine, worker_id=worker_id)
+    if single_step:
+        return step_runner.run_next_step(
+            project_id=project_id,
+            run_id=run_id,
+            handlers=effective_handlers,
+            worker_id=worker_id,
+            initial_context=initial_context,
+            step_order=effective_order,
+            on_step_event=on_step_event,
+        )
+    return step_runner.run(
+        project_id=project_id,
+        run_id=run_id,
+        handlers=effective_handlers,
+        worker_id=worker_id,
+        initial_context=initial_context,
+        step_order=effective_order,
+        on_step_event=on_step_event,
+    )
+
+
 def execute_job(job: LeasedJob, client: ControlPlaneClient) -> dict[str, Any]:
     if job.kind == "skill.execute":
         skill_id = str(job.payload.get("skill_id") or "").strip()
@@ -851,6 +913,23 @@ def execute_job(job: LeasedJob, client: ControlPlaneClient) -> dict[str, Any]:
                 return result
             raise RuntimeError(result.get("error") or "Meeting step failed.")
         return result
+    if job.kind == "code.task.step":
+        # BOSSAPP-1515: execute recorded build steps in the worker process instead of
+        # blocking POST /v1/code-tasks/step inside the API process.
+        from boss_engine.db import get_engine
+
+        run_id = str(job.payload.get("run_id") or "").strip()
+        if not run_id:
+            raise ValueError("code.task.step requires payload.run_id")
+        db_engine = getattr(client, "engine", None) or get_engine()
+        return execute_build_step_in_worker(
+            db_engine,
+            project_id=job.project_id,
+            run_id=run_id,
+            worker_id=client.worker_id,
+            single_step=bool(job.payload.get("single_step", False)),
+            initial_context=dict(job.payload.get("context") or {}),
+        )
     if job.kind == "code.task":
         # Send the lease token so the pipeline can FENCE its writes: a worker whose lease
         # was reclaimed must not be able to mutate the run any more. Without this the

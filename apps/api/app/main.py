@@ -33921,6 +33921,12 @@ app.include_router(build_mcp_oauth_router())
 from .routers.quick_lane import router as quick_lane_router  # noqa: E402  (BOSSAPP-795..799)
 
 app.include_router(quick_lane_router)
+from .routers.build_steps import router as build_steps_router  # noqa: E402  (BOSSAPP-1515)
+
+app.include_router(build_steps_router)
+from .routers.step_output import router as step_output_router  # noqa: E402  (BOSSAPP-1541)
+
+app.include_router(step_output_router)
 
 paid_router = None
 mount_edition_routers(app, settings.boss_edition, paid_router=paid_router)

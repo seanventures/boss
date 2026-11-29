@@ -438,17 +438,32 @@ def classify_gate_faults(
     return faults
 
 
-def mark_stage_done(engine, project_id: str, run_id: str, stage: str) -> bool:
+def mark_stage_done(
+    engine,
+    project_id: str,
+    run_id: str,
+    stage: str,
+    *,
+    result: Optional[dict] = None,
+    checkpoint: Optional[dict] = None,
+    worker_id: Optional[str] = None,
+) -> bool:
     """Record that a stage finished, so a resumed attempt can skip it. Never raises.
 
     Paired with the pipeline's _checkpoint: the checkpoint preserves the WORK, this preserves
     the KNOWLEDGE of what is already done. Without both, a retry after a provider spend-limit
     re-derives stages whose output is already sitting on the branch.
 
+    BOSSAPP-1515: In addition to ``code_task_runs.finalize_ctx.completed_stages``, durably
+    records the canonical build step in ``build_recorded_steps`` so mid-build restarts
+    resume from the last finished step without repeating completed work.
+
     The cast is CAST(:s AS text), never `:s::text`: a SQLAlchemy text clause does not read `:s::`
     as a bind parameter, so that spelling reached Postgres as a syntax error on every build
     (test_no_text_sql_uses_a_colon_cast guards the whole engine).
     """
+    from . import build_steps as _build_steps
+
     try:
         with _transaction(engine) as c:
             c.execute(sql(
@@ -458,12 +473,52 @@ def mark_stage_done(engine, project_id: str, run_id: str, stage: str) -> bool:
                 "  COALESCE(finalize_ctx->'completed_stages','[]'::jsonb) || to_jsonb(CAST(:s AS text))"
                 "), updated_at=now() WHERE id=:id"),
                 {"s": stage, "id": run_id})
+            try:
+                with c.begin_nested():
+                    _build_steps.record_stage_completion_idempotent(
+                        c,
+                        project_id=project_id,
+                        run_id=run_id,
+                        stage=stage,
+                        result=result,
+                        checkpoint=checkpoint,
+                        worker_id=worker_id,
+                    )
+            except Exception:  # noqa: BLE001 — minimal unit-test DBs may omit build_recorded_steps
+                _log_caught(logger)
         return True
     except Exception:  # noqa: BLE001 — bookkeeping must never fail a run, but a resume
         # that cannot see this marker redoes the stage, so it is never silent either.
         _record_swallowed(logger, f"mark_stage_done:{stage}", project_id=project_id,
                           run_id=run_id, transaction=lambda: _transaction(engine))
         return False
+
+
+def recorded_completed_stages(engine, run_id: str) -> set[str]:
+    """Return completed stage names recorded in ``build_recorded_steps`` for ``run_id`` (BOSSAPP-1515).
+
+    Returns both canonical step names (``workspace``, ``design``, ``plan``, ``write``,
+    ``test``, ``review``, ``repair``, ``pr``) and their legacy governed-stage aliases
+    (``implement``, ``write_tests``) so a resumed governed build never repeats a finished step.
+    """
+    from . import build_steps as _build_steps
+
+    _CANONICAL_TO_LEGACY = {
+        "write": ("implement",),
+        "test": ("write_tests",),
+        "pr": ("open_pr",),
+    }
+    stages: set[str] = set()
+    try:
+        with engine.connect() as c:
+            completed = _build_steps.load_completed_steps(c, run_id)
+        for step_name in completed:
+            stages.add(step_name)
+            for alias in _CANONICAL_TO_LEGACY.get(step_name, ()):
+                stages.add(alias)
+    except Exception:  # noqa: BLE001 — table may not exist in legacy unit-test stubs
+        _log_caught(logger)
+    return stages
 
 
 def take_pending_guidance(engine, run_id: str, stage: Optional[str] = None) -> list[dict]:
@@ -9223,8 +9278,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # crun_c867b12a was re-entered twice, correctly skipped the design chain both times,
         # and then re-ran write_tests both times because completed_stages was consulted only
         # for retries. A stage this run already finished is finished.
+        _recorded_done = recorded_completed_stages(engine, run_id)
         _resume_done = set(fctx.get("resume_completed_stages") or [])
         _resume_done |= {str(s) for s in (fctx.get("completed_stages") or [])}
+        _resume_done |= _recorded_done
         # `preexisting_tests` means THE REPO HAS TESTS — not that THIS LINEAGE wrote any.
         # Skipping on it alone shipped a calculator and a stock tracker straight to implement
         # with no tests of their own, because boss-sandbox's main branch happens to contain 18
@@ -9235,7 +9292,11 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         _lineage_wrote_tests = bool(
             "write_tests" in _resume_done or fctx.get("prior_failing_gates"))
         # This run finishing write_tests is direct evidence — it does not need a lineage.
-        _own_tests_done = "write_tests" in {str(s) for s in (fctx.get("completed_stages") or [])}
+        _own_tests_done = (
+            "write_tests" in {str(s) for s in (fctx.get("completed_stages") or [])}
+            or "write_tests" in _recorded_done
+            or "test" in _recorded_done
+        )
         if _recheck:
             # A re-check writes no tests: the branch's own suite is the oracle.
             do_separate_tests = False

@@ -18175,3 +18175,56 @@ DO $$ DECLARE t text; c text; BEGIN
     END IF;
   END LOOP;
 END $$;
+-- ── BOSSAPP-1515: A build is a sequence of recorded steps, resumable mid-build ─────────────────
+-- Each governed build phase (workspace -> design -> plan -> write -> test -> review -> repair -> pr)
+-- records its attempt, durable result, and checkpoint before advancing. After a worker or API
+-- restart, the build resumes from the first step without a completed result and never repeats
+-- finished steps.
+CREATE TABLE IF NOT EXISTS build_recorded_steps (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL REFERENCES code_task_runs(id) ON DELETE CASCADE,
+  step_name TEXT NOT NULL
+    CHECK (step_name IN ('workspace', 'design', 'plan', 'write', 'test', 'review', 'repair', 'pr')),
+  step_index INTEGER NOT NULL CHECK (step_index >= 0),
+  attempt INTEGER NOT NULL DEFAULT 1 CHECK (attempt >= 1),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'running', 'completed', 'failed', 'skipped')),
+  input_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  result JSONB NOT NULL DEFAULT '{}'::jsonb,
+  checkpoint JSONB NOT NULL DEFAULT '{}'::jsonb,
+  worker_id TEXT,
+  started_at TIMESTAMPTZ,
+  completed_at TIMESTAMPTZ,
+  error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (run_id, step_name, attempt)
+);
+CREATE INDEX IF NOT EXISTS idx_build_recorded_steps_run
+  ON build_recorded_steps(run_id, step_index, attempt DESC);
+CREATE INDEX IF NOT EXISTS idx_build_recorded_steps_project_run
+  ON build_recorded_steps(project_id, run_id, status);
+
+-- ── BOSSAPP-1541: Step output provenance and run-token write authorization ─────────────────────
+-- Each output chunk written by a running workflow step records its canonical writer provenance
+-- (`principal:step:id#attempt`) and writer principal. Writes require the step's own cryptographic
+-- run token (bound to run_id, step_id, attempt) or the capability's in-process writer context.
+CREATE TABLE IF NOT EXISTS workflow_step_output_chunks (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  workflow_run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+  step_id TEXT NOT NULL,
+  attempt INTEGER NOT NULL CHECK (attempt >= 1),
+  seq INTEGER NOT NULL CHECK (seq >= 1),
+  stream TEXT NOT NULL DEFAULT 'stdout'
+    CHECK (stream IN ('stdout', 'stderr', 'event')),
+  content TEXT NOT NULL,
+  writer_provenance TEXT NOT NULL,
+  writer_principal TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (workflow_run_id, step_id, attempt, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_step_output_chunks_step
+  ON workflow_step_output_chunks(project_id, workflow_run_id, step_id, attempt, seq);
+
