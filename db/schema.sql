@@ -2912,16 +2912,18 @@ CREATE TABLE IF NOT EXISTS agent_threads (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   -- 'agent': a domain agent's turns on a record (AgentService.decide, BOSSAPP-759) — the
   -- on-call agent on an incident, the inbox on a decision. Never on the chat rail.
-  CHECK (surface IN ('chat', 'github', 'agent')),
+  CHECK (surface IN ('chat', 'github', 'agent', 'connected_read')),
   CHECK (status IN ('active', 'closed'))
 );
 DO $$ BEGIN
   ALTER TABLE agent_threads DROP CONSTRAINT IF EXISTS agent_threads_surface_check;
   ALTER TABLE agent_threads ADD CONSTRAINT agent_threads_surface_check
-    CHECK (surface IN ('chat', 'github', 'agent'));
+    CHECK (surface IN ('chat', 'github', 'agent', 'connected_read'));
 END $$;
 CREATE INDEX IF NOT EXISTS idx_agent_threads_project_actor
   ON agent_threads(project_id, actor, updated_at DESC);
+UPDATE agent_threads SET external_ref = NULL, surface = 'connected_read'
+ WHERE surface = 'chat' AND external_ref = 'connected-read:' || agent_role;
 -- A SHARED TASK THREAD IS SHARED PER AGENT. Two agents discussing one task each keep their
 -- own thread on it; without agent_role here the second to speak would adopt the first's.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_threads_surface_external
@@ -3159,6 +3161,16 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
   -- probe so an operator fixing a server can still see what it offered.
   tools JSONB NOT NULL DEFAULT '[]'::jsonb
 );
+CREATE TABLE IF NOT EXISTS mcp_inventory_entries (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,
+  name TEXT NOT NULL,
+  state TEXT NOT NULL,
+  server_id TEXT REFERENCES mcp_servers(id) ON DELETE SET NULL,
+  binding TEXT,
+  PRIMARY KEY (project_id, source, name)
+);
+ALTER TABLE mcp_inventory_entries ADD COLUMN IF NOT EXISTS properties JSONB NOT NULL DEFAULT '{}'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_mcp_servers_project ON mcp_servers(project_id, enabled);
 -- ONE NAME, ONE SERVER. The agent loop namespaces tools by the server's NAME, so a second
 -- server with the same name silently replaced the first's tools; a double-pressed Register was
@@ -13679,6 +13691,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_connection_credentials_subject
   ON connection_credentials (project_id, (COALESCE(server_id, connection_id)), subject_kind, subject_id);
 CREATE INDEX IF NOT EXISTS idx_connection_credentials_server
   ON connection_credentials (server_id, status);
+ALTER TABLE connection_credentials ADD COLUMN IF NOT EXISTS renewal_after TIMESTAMPTZ;
 -- 848 (services/tool_access_requests.py): tools an agent asked for and a person granted (a
 -- decision with recommendation.action 'grant_tool_access'). One row per tool per agent, pinned to
 -- the schema hash the person saw; a schema that changed since DROPS the grant (status 'dropped'),

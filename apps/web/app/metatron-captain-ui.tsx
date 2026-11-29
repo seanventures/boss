@@ -297,10 +297,10 @@ export function MetatronCaptainView({
         ) : null}
         {state.messages.map((message, index) => (
           <article
-            className={`agent-message ${message.role}`}
+            className={`agent-message ${message.role}`} data-chat-turn={message.role}
             key={message.id || `${message.role}-${index}`}
           >
-            <span>
+            <span data-chat-label>
               {message.role === "assistant"
                 ? "Metatron"
                 : message.role === "user"

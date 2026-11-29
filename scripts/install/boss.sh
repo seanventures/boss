@@ -20,6 +20,12 @@ boss — manage this BOSS Community install
 Usage: boss [--dir PATH] COMMAND [options]
 
 Commands:
+  mcp companion --config FILE [--check|--install]   Verify, run or install the workstation companion
+  mcp pair [--copy]                 Pair this browser with the workstation companion
+  mcp sync CLIENT --project ID [--config FILE] [--bind SOURCE=BOSS_NAME] [--apply]
+                      Discover local Codex or Claude MCP servers. Default: export inventory JSON.
+                      --link keeps the Mac inventory current. --publish takes a snapshot. --watch runs in foreground.
+                      --apply publishes it to this BOSS project using your personal BOSS login.
   status              Install directory, release, services, and API health
   open                Print the Mission Control address
   stop                Stop every service of this install: web, monitoring and the optional
@@ -2173,7 +2179,42 @@ cmd_runs() {
     python3 "$SELF_DIR/boss_runs.py" "${args[@]+"${args[@]}"}"
 }
 
+cmd_mcp() {
+  if [[ "${1:-}" == companion ]]; then
+    shift
+    local py="${BOSS_MCP_PYTHON:-$HOME/.local/share/boss-personal-mcp/venv/bin/python}"
+    [[ -x "$py" ]] || py="$(command -v python3)"
+    (cd "$INSTALL_DIR" && "$py" -m tools.mcp_workstation "$@")
+    return
+  fi
+  if [[ "${1:-}" == pair ]]; then
+    shift
+    python3 "$SELF_DIR/mcp_pair.py" "$@"
+    return
+  fi
+  [[ "${1:-}" == sync ]] || die "use boss mcp sync codex|claude|other --project ID"
+  shift
+  local manifest token result code opt apply=false
+  export BOSS_INSTALL_DIR="$INSTALL_DIR"
+  for opt in "$@"; do
+    case "$opt" in
+      --watch|--publish|--link|--unlink) python3 "$SELF_DIR/mcp_sync.py" "$@"; return ;;
+      --apply) apply=true ;;
+    esac
+  done
+  manifest="$(python3 "$SELF_DIR/mcp_sync.py" "$@")" || return $?
+  if [[ "$apply" == false ]]; then printf '%s\n' "$manifest"; return; fi
+  token="$(person_token)"
+  result="$(api_call "$token" POST /v1/mcp/sync "$manifest")"
+  code="${result##*$'\n'}"
+  if [[ "$code" != 200 ]]; then
+    die "MCP sync returned HTTP $code. Check your BOSS permissions. For browser authorization, publish the inventory with --publish and select Sync MCP in the project’s MCP library."
+  fi
+  printf '%s\n' "${result%$'\n'*}" | python3 -m json.tool
+}
+
 case "$COMMAND" in
+  mcp) cmd_mcp "$@" ;;
   clone) cmd_clone "$@" ;;
   login) cmd_login "$@" ;;
   review) cmd_review "$@" ;;

@@ -76,13 +76,13 @@ export async function awaitTurn(
   turnId: string,
   { intervalMs = 1500, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
     shouldStop = () => false }: {
-    intervalMs?: number; sleep?: (ms: number) => Promise<void>; shouldStop?: () => boolean;
+    intervalMs?: number | ((poll: number) => number); sleep?: (ms: number) => Promise<void>; shouldStop?: () => boolean;
   } = {},
 ): Promise<TurnOutcome | null> {
-  for (;;) {
+  for (let poll = 0; ; poll++) {
     if (shouldStop()) return null;
     const ended = outcomeOf(await readTurn(turnId));
     if (ended) return ended;
-    await sleep(intervalMs);
+    await sleep(typeof intervalMs === "function" ? intervalMs(poll) : intervalMs);
   }
 }

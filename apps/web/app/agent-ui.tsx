@@ -1426,14 +1426,14 @@ export function AgentChat({ projectId, actor, initialTaskId, initialMessage, rol
                 : `Ask ${roleName ?? "BOSS"} about this work.`}</p>
             </div>
           ) : messages.map((m, i) => (
-            <article className={`agent-message ${m.role}`} key={i}
+            <article className={`agent-message ${m.role}`} data-chat-turn={m.role} key={i}
                      data-testid={`agent-message-${m.role}`}>
               {m.role === "assistant" && dockFace ? (
-                <span className="ag-dock-gutter" data-testid="ag-dock-gutter">
+                <span data-chat-label className="ag-dock-gutter" data-testid="ag-dock-gutter">
                   <DockGutterFace roleKey={dockFace} />{nameOf(dockFace).name}
                 </span>
               ) : (
-                <span>{m.role === "assistant" ? "BOSS" : m.role === "user" ? "You" : "tool"}</span>
+                <span data-chat-label>{m.role === "assistant" ? roleName ?? "BOSS" : m.role === "user" ? "You" : "tool"}</span>
               )}
               {/* WHAT WAS SENT WITH IT. Without this the transcript shows "Look at what I've
                   attached." over nothing, and neither the operator nor a later reader can tell
@@ -1596,9 +1596,9 @@ export function AgentChat({ projectId, actor, initialTaskId, initialMessage, rol
               message you cannot see is one you cannot tell was accepted, and the operator
               would retype it. */}
           {queued.map((q, i) => (
-            <article key={`queued-${i}`} className="agent-message user agent-queued"
+            <article key={`queued-${i}`} className="agent-message user agent-queued" data-chat-turn="user"
                      data-testid="agent-queued">
-              <span>You</span>
+              <span data-chat-label>You</span>
               <p>{q}</p>
               <span className="detail agent-queued-note">
                 queued, sends when this turn finishes

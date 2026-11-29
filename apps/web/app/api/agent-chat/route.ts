@@ -44,16 +44,18 @@ export async function POST(req: Request) {
         actor,
         message,
         surface: "chat",
+        background: body.mode === "connected_read",
         // WHAT THIS CONVERSATION IS FOR. "discuss" is the idea surface: it asks the questions
         // that decide, disagrees when it has reason to, and starts nothing.
-        mode: String(body.mode ?? "").trim() === "discuss" ? "discuss" : undefined,
+        mode: body.mode === "connected_read" ? "connected_read"
+          : String(body.mode ?? "").trim() === "discuss" ? "discuss" : undefined,
         // WHO IS BEING ASKED. Without it the reply comes from BOSS-in-general even when the
         // operator clicked "Ask" on a named member of the workforce.
         role: String(body.role ?? "").trim() || undefined,
         thread_id: String(body.thread_id ?? "").trim() || undefined,
         // Scopes the turn to one agent, so a conversation with the CTO stays with the CTO
         // rather than joining one shared thread.
-        external_ref: String(body.agent_id ?? "").trim() || undefined,
+        external_ref: body.mode === "connected_read" ? undefined : String(body.agent_id ?? "").trim() || undefined,
       }),
       cache: "no-store",
     });

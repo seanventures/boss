@@ -172,8 +172,8 @@ export function LiveFrame({
             {chat.length === 0
               ? <li><span className="blf-empty">No messages yet.</span></li>
               : chat.map((line, index) => (
-                <li key={`${line.role}-${index}`} className={line.role === "you" ? "blf-you" : "blf-boss"}>
-                  <span className="blf-who">{line.role === "you" ? "You" : "BOSS"}</span>
+                <li key={`${line.role}-${index}`} data-chat-turn={line.role === "you" ? "user" : "assistant"} className={line.role === "you" ? "blf-you" : "blf-boss"}>
+                  <span data-chat-label className="blf-who">{line.role === "you" ? "You" : "BOSS"}</span>
                   <p data-user-text>{line.text}</p>
                 </li>
               ))}

@@ -48,6 +48,12 @@ boss_compose_files() {
   local dir="$1" env_file="${2:-$1/.env}" mode abs overlay tmp prefix
   prefix="${dir%/}/"; [[ "$dir" != . ]] || prefix=""
   BOSS_COMPOSE_FILES=(-f "${prefix}scripts/install/community-compose.yml")
+  # Preserve the local host companion's existing trust configuration on lifecycle operations.
+  if [[ -f "$env_file" ]] && grep -qx 'BOSS_PERSONAL_MCP_OVERLAY=1' "$env_file"; then
+    local personal="${prefix}.boss/personal-mcp.compose.yml"
+    [[ -f "$personal" ]] || { echo "Configured host companion overlay is missing: $personal" >&2; return 1; }
+    BOSS_COMPOSE_FILES+=(-f "$personal")
+  fi
   mode="$(boss_engine_sandbox_mode "$env_file")" || return 1
   [[ "$mode" != off ]] || return 0
   abs="$(cd "$dir" && pwd -P)" || return 1

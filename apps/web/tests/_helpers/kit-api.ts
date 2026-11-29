@@ -76,6 +76,7 @@ export function installKitApi(kit: KitWithCrew = clone(KITS.fresh), on?: Handler
       return answer(key ? ability(kit, key) : {});
     }
     if (url.startsWith("/api/mcp") && method === "GET") {
+      if (url.includes("view=sync")) return answer({ items: [] });
       if (url.includes("view=catalogue")) return answer({ items: CATALOGUE });
       if (url.includes("view=grants")) return answer({ assignments: [] });
       return answer({ items: SERVERS });

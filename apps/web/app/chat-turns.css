@@ -1,0 +1,97 @@
+/* Shared by live chat, restored conversations and transcripts. The label names the
+   actual speaker, including a different person when viewing a recorded conversation. */
+:root {
+  --chat-paper: var(--surface);
+  --chat-ink: var(--ink);
+  --chat-user: var(--boss-c-a5b4fc);
+  --chat-agent: var(--boss-c-5eead4);
+}
+:root[data-theme="light"], .blf, .bcp, .nd-bench {
+  --chat-paper: var(--boss-c-ffffff);
+  --chat-ink: var(--boss-c-101a30);
+  --chat-user: color-mix(in srgb, var(--boss-c-818cf8) 55%, black);
+  --chat-agent: color-mix(in srgb, var(--boss-c-2ec5c5) 48%, black);
+}
+
+[data-chat-turn]:is([data-chat-turn="user"], [data-chat-turn="assistant"]) {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  inline-size: fit-content;
+  padding: 10px 15px 12px;
+  border: 1px solid color-mix(in srgb, var(--chat-tone) 24%, var(--chat-paper));
+  background: color-mix(in srgb, var(--chat-tone) var(--chat-tint), var(--chat-paper));
+  color: var(--chat-ink);
+  font-size: var(--fs-body);
+  line-height: 1.55;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+[data-chat-turn="user"] {
+  --chat-tone: var(--chat-user);
+  --chat-tint: 14%;
+  align-self: end;
+  justify-self: end;
+  margin-inline: auto 0;
+  max-inline-size: min(92%, 66ch);
+  border-radius: 15px 15px 4px 15px;
+}
+[data-chat-turn="assistant"] {
+  --chat-tone: var(--chat-agent);
+  --chat-tint: 4%;
+  align-self: start;
+  justify-self: start;
+  max-inline-size: min(100%, 82ch);
+  margin-inline: 0 auto;
+  border-radius: 4px 14px 14px 4px;
+}
+[data-chat-turn="assistant"][data-chat-turn] {
+  border-inline-start: 3px solid color-mix(in srgb, var(--chat-agent) 68%, var(--chat-paper));
+}
+[data-chat-turn] [data-chat-label],
+.agent-message[data-chat-turn] > [data-chat-label]:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--chat-tone, var(--muted));
+  font: 650 max(.62rem, 12px)/1.3 var(--sans, sans-serif);
+  letter-spacing: .015em;
+  text-transform: none;
+}
+[data-chat-turn] > [data-chat-label]:first-child {
+  display: flex;
+  margin-block: 0 4px;
+}
+[data-chat-turn] :where(pre, .md-table-wrap) {
+  max-inline-size: 100%;
+  overflow-x: auto;
+}
+[data-chat-turn] .md { min-width: 0; white-space: normal; }
+[data-chat-turn] .md > :first-child { margin-top: 0; }
+[data-chat-turn] .md > :last-child { margin-bottom: 0; }
+[data-chat-turn] .md a { text-underline-offset: .17em; }
+
+.agent-message[data-chat-turn="user"] { align-items: stretch; }
+.agent-message[data-chat-turn="user"] > p,
+.agent-message[data-chat-turn="assistant"] > .agent-md,
+.cv-ask[data-chat-turn] .cv-bubble {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+}
+.ag-turn-body[data-chat-turn] { flex: 0 1 auto; }
+.ag-turn-agent > .ag-turn-body[data-chat-turn] { min-width: 0; }
+.askboss-exchange { display: grid; gap: 12px; margin-block-start: 12px; }
+.askboss-exchange > [data-chat-turn="user"] p { margin: 0; white-space: pre-wrap; }
+.ag-read-turn { grid-template-columns: minmax(0, 1fr); }
+
+.ag-search-wait { margin-block: .5rem; }
+.ag-search-wait small { display: block; color: var(--muted); margin-block-start: .25rem; }
+.ag-search-pulse { display: inline-flex; gap: 3px; margin-inline-end: .6rem; vertical-align: middle; }
+.ag-search-pulse i { background: var(--chat-agent); border-radius: 50%; width: 5px; height: 5px; animation: boss-search-pulse 1.3s ease-in-out infinite; }
+.ag-search-pulse i:nth-child(2) { animation-delay: .15s; }
+.ag-search-pulse i:nth-child(3) { animation-delay: .3s; }
+@keyframes boss-search-pulse { 0%, 70%, 100% { transform: translateY(0); opacity: .55; } 35% { transform: translateY(-3px); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .ag-search-pulse i { animation: none; } }

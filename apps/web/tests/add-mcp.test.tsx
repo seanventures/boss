@@ -106,17 +106,19 @@ describe("adding an MCP server", () => {
   });
 
   it("OAuth needs no test: Add & sign in stores it and opens the sign-in", async () => {
-    const open = vi.fn();
+    const page = { opener: {}, location: { replace: vi.fn() }, closed: false };
+    const open = vi.fn(() => page);
     vi.stubGlobal("open", open);
     const calls = installKitApi(clone(KITS.fresh), (url, body) =>
       body?.action === "register" ? { ...SERVERS[0], id: "mcp_o", name: "o" }
-        : body?.action === "oauth_start" ? { redirect: "https://idp.example/authorize" } : undefined);
+        : body?.action === "oauth_mine" ? { redirect: "https://idp.example/authorize" } : undefined);
     await render(<AddMcpSheet projectId="p1" actor="ceo" onClose={() => {}} onAdded={() => {}} />);
     await type('[data-testid="kit-custom-url"]', "https://mcp.o.example.com/mcp");
     await click('[data-testid="kit-custom-auth-oauth"]');
     expect($('[data-testid="kit-add-test"]')).toBeNull();
     await click('[data-testid="kit-add-save"]');
-    expect(actions(calls)).toEqual(expect.arrayContaining(["register", "oauth_start"]));
+    expect(actions(calls)).toEqual(expect.arrayContaining(["register", "oauth_mine"]));
+    expect(page.location.replace).toHaveBeenCalledWith("https://idp.example/authorize");
   });
 
   it("a token typed under Token is never sent as the OAuth client secret", async () => {
@@ -191,4 +193,26 @@ describe("adding an MCP server", () => {
     expect($('[data-testid="kit-mcp-secret-set"]')!.textContent).toContain("Set, …a1f3");
     expect($('[data-testid="kit-mcp-secret"]')).toBeNull();
   });
+});
+
+it("registers an OAuth endpoint for each person and opens that person's consent", async () => {
+  const page = { opener: {}, location: { replace: vi.fn() }, closed: false };
+  const open = vi.spyOn(window, "open").mockReturnValue(page as unknown as Window);
+  const calls = installKitApi(clone(KITS.fresh), (_url, body) => {
+    if (body?.action === "register") return { ...SERVERS[1], id: "native-docs" };
+    if (body?.action === "oauth_mine") return { redirect: "https://login.example.org/authorize" };
+  });
+  try {
+    await render(<AddMcpSheet projectId="p1" actor="ceo" onClose={() => {}} onAdded={() => {}} />);
+    await type('[data-testid="kit-custom-name"]', "docs");
+    await type('[data-testid="kit-custom-url"]', "https://mcp.example.org/docs");
+    await click('[data-testid="kit-custom-auth-oauth"]');
+    await click('[data-testid="kit-add-save"]');
+    expect(calls.find(c => c.body?.action === "register")?.body?.server).toMatchObject({
+      auth: { type: "oauth" }, credential_policy: "per_user", risk_tier: 1,
+    });
+    expect(calls.filter(c => c.body?.action === "oauth_mine")).toHaveLength(1);
+    expect(page.opener).toBeNull();
+    expect(page.location.replace).toHaveBeenCalledWith("https://login.example.org/authorize");
+  } finally { open.mockRestore(); }
 });

@@ -1,5 +1,7 @@
 "use client";
 
+import { Markdown } from "../../app/markdown";
+
 // esbuild uses the classic JSX runtime here (no vitest config, tsconfig jsx=preserve),
 // so a component rendered in a test must have React in scope, see app/previews-ui.tsx.
 import { GatedButton, useGate } from "../gated";
@@ -128,21 +130,21 @@ export function AgentChat({
           </p>
         ) : (
           turns.map((t, i) => (
-            <p
+            <div
               key={i}
               className="v2-chat-turn"
-              data-role={t.role}
+              data-role={t.role} data-chat-turn={t.role === "you" ? "user" : t.role === "agent" ? "assistant" : undefined}
               data-testid={`v2-chat-turn-${i}`}
             >
-              <span className="v2-chat-who">{t.role === "you" ? "you" : t.role === "agent" ? agent.name : "error"}</span>
-              {t.text}
+              <span data-chat-label className="v2-chat-who">{t.role === "you" ? "You" : t.role === "agent" ? agent.name : "error"}</span>
+              {t.role === "agent" ? <Markdown text={t.text} /> : t.text}
               {t.technical ? (
                 <details className="v2-chat-technical" data-testid={`v2-chat-technical-${i}`}>
                   <summary>Details</summary>
                   {t.technical}
                 </details>
               ) : null}
-            </p>
+            </div>
           ))
         )}
         {/* T4 (BOSSAPP-1047): the last answer names a ticket — its brief, with one Start. This
