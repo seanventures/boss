@@ -863,7 +863,8 @@ services:
     init: true
     # The worker leases jobs and waits on HTTP; it runs no builds itself — but a workflow's
     # agent steps think HERE (agent.run), a CLI brain ~300 MB each, so its cap follows "Agents
-    # at once": install.sh derives BOSS_WORKER_MEM_LIMIT (35% of Docker's memory), and light
+    # at once": scripts/install/worker_mem_limit.sh writes BOSS_WORKER_MEM_LIMIT (35% of Docker's
+    # memory) into .env on every path that (re)creates the worker (BOSSAPP-1540), and light
     # admission counts agents against the cap the worker reports (BOSSAPP-1512).
     mem_limit: ${BOSS_WORKER_MEM_LIMIT:-512m}
     oom_score_adj: -200

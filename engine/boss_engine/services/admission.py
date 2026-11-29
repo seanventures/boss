@@ -603,15 +603,17 @@ _REPORTED: dict[str, float] = {}
 
 def note_worker_room(connection: Any, room: Optional[WorkerRoom]) -> None:
     import time as _time
+    from datetime import datetime, timezone
 
     if room is None or _time.monotonic() - _REPORTED.get(room.worker, -1e9) < 60:
         return
     _REPORTED[room.worker] = _time.monotonic()
     try:
         with connection.begin_nested():
-            set_state(connection, "worker_memory", {"worker": room.worker,
-                                                    "limit_mb": room.limit_mb,
-                                                    "used_mb": room.used_mb})
+            set_state(connection, "worker_memory", {
+                "worker": room.worker, "limit_mb": room.limit_mb, "used_mb": room.used_mb,
+                # When: the system doctor ignores a report from a worker that is gone.
+                "at": datetime.now(timezone.utc).isoformat()})
     except Exception:  # noqa: BLE001 — a note for Setup, never a reason to fail a claim
         pass
 
@@ -683,7 +685,11 @@ def _agents_for_setup(connection: Any, cap: Capacity, builds: int, request_mb: f
         out = {"value": held,
                "why": (f"The worker's {_gb(room.limit_mb)} cap (BOSS_WORKER_MEM_LIMIT) holds "
                        f"{held} at {_gb(light_mb)} each beside its own "
-                       f"{_gb(WORKER_BASE_MB)}; raise it to run more. Machine: {out['why']}")}
+                       f"{_gb(WORKER_BASE_MB)}; raise it to run more"
+                       + ("; 512 MB is compose's default, so .env has no BOSS_WORKER_MEM_LIMIT: "
+                          "`boss update` (or `remote.sh update`) writes it"
+                          if abs(room.limit_mb - 512.0) <= 8 else "")
+                       + f". Machine: {out['why']}")}
     return out
 
 

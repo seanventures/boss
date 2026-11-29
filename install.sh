@@ -1380,21 +1380,22 @@ BOSS_DOCKER_CONTEXT="${BOSS_DOCKER_CONTEXT:-${DOCKER_CONTEXT:-}}"
 
 # THE WORKER'S MEMORY FOLLOWS "AGENTS AT ONCE" (BOSSAPP-1512). A workflow's parallel agent steps
 # run in the worker container, and a CLI brain is ~300 MB there, so a fixed 512m held about one.
-# 35% of the Docker engine's memory (16 GB → room for 16 CLI-sized agents), between 512 MiB
-# and 8 GiB; light admission counts agents
-# against this cap (what the worker reports on each poll). An operator's value, exported or
-# already in .env, is kept.
-if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ] && [ -f "$ENV_FILE" ]; then
-  BOSS_WORKER_MEM_LIMIT="$(grep -m 1 '^BOSS_WORKER_MEM_LIMIT=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true)"
-fi
-if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ]; then
-  _docker_mem_bytes="$(docker info --format '{{.MemTotal}}' 2>/dev/null || true)"
-  case "$_docker_mem_bytes" in ''|*[!0-9]*) _docker_mem_bytes=0 ;; esac
-  _docker_mem_mb=$(( _docker_mem_bytes / 1048576 ))
-  _worker_mb=$(( _docker_mem_mb * 35 / 100 ))
-  [ "$_worker_mb" -lt 512 ] && _worker_mb=512
-  [ "$_worker_mb" -gt 8192 ] && _worker_mb=8192
-  BOSS_WORKER_MEM_LIMIT="${_worker_mb}m"
+# The one derivation (scripts/install/worker_mem_limit.sh, shared with every path that recreates
+# the worker): 35% of the Docker engine's memory, between 512 MiB and 8 GiB, measured on the
+# Docker this run resolved. An operator's value, exported or already in .env, is kept. Docker's
+# memory unreadable: the line is left empty (compose's 512m); the next update fills it.
+# The LAST line, as compose reads it (the helper appends; an operator's later edit wins).
+if [ -f scripts/install/worker_mem_limit.sh ]; then
+  # shellcheck source=scripts/install/worker_mem_limit.sh
+  . scripts/install/worker_mem_limit.sh
+  if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ] && [ -f "$ENV_FILE" ]; then
+    BOSS_WORKER_MEM_LIMIT="$(boss_worker_mem_limit_in "$ENV_FILE")"
+  fi
+  if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ]; then
+    BOSS_WORKER_MEM_LIMIT="$(BOSS_DOCKER_CMD="${DOCKER[*]}" boss_worker_mem_limit_derive)"
+  fi
+elif [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ] && [ -f "$ENV_FILE" ]; then
+  BOSS_WORKER_MEM_LIMIT="$(grep -E '^[[:space:]]*(export[[:space:]]+)?BOSS_WORKER_MEM_LIMIT=' "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
 fi
 
 _new_env="$INSTALL_DIR/.env.writing.$$"
