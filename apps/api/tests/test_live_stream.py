@@ -1,0 +1,316 @@
+"""The transcript, step state, meeting state and a step's own output, pushed with their payload
+(BOSSAPP-1510).
+
+  * each source is announced on `boss_events` at commit (the triggers), with the run it belongs
+    to — a turn filed only under its act included — and a rolled-back row never is;
+  * a stream gets a live source only when it asks, and a transcript or an output stream only for
+    the runs it names (never project-wide): an events-only stream never reads a transcript row;
+  * the payload is the polling read's projection: the tool log's clipped, credential-redacted
+    argument and output, never a prompt's body; an event's large data is clipped;
+  * every row is authorized per viewer at its own project for its OWN read permission: a viewer
+    of one project never sees another's transcript, and activity:read alone is not code_task:read;
+  * Last-Event-ID (a cursor over events, turns and output) resumes each from where it was;
+  * a step's output stream is redacted, clipped and capped on the way in and never raises;
+    GET/POST .../output read and append it, and the route refuses an unscoped transcript.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from datetime import datetime, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from apps.api.app import main
+from apps.api.tests import log_seed
+from apps.api.tests.identity_fixtures import IdentityWorld
+from apps.api.tests.test_event_stream import _collect, _sse_events
+from boss_engine.services import event_stream as es
+from boss_engine.services import step_output
+from boss_engine.services.core import emit_event
+
+SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+
+
+@pytest.fixture(scope="module")
+def world(engine) -> IdentityWorld:
+    w = IdentityWorld.create(engine)
+    w.viewer_a = w.person("live-viewer-a")
+    w.bind(w.viewer_a, "viewer", project=w.project_a)
+    w.owner = w.person("live-owner")
+    w.bind(w.owner, "owner")
+    # Reads the activity log of project A, and nothing else: not a build's transcript.
+    w.activity_only = w.person("live-activity-only")
+    w.bind(w.activity_only, w.custom_role("live_activity_only", ("activity:read",)),
+           project=w.project_a)
+    w.claimed()
+    return w
+
+
+@pytest.fixture(autouse=True)
+def runs(engine, world):
+    """A build in each project and a workflow run in A (the tables are reset per test)."""
+    with engine.begin() as c:
+        world.build_a = log_seed.build(c, project=world.project_a)
+        world.build_b = log_seed.build(c, project=world.project_b)
+        world.wf_a = log_seed.workflow(c, project=world.project_a)
+
+
+def _viewer(engine, principal):
+    from boss_engine.identity.principal import AuthContext, AuthMethod
+
+    return es.IdentityViewer(AuthContext(principal, AuthMethod.SESSION), engine)
+
+
+def _turn(engine, project, run, *, direction="tool_call", tool="Bash", content=None,
+          act_id=None, ok=True) -> str:
+    tid = f"turn_{uuid.uuid4().hex[:12]}"
+    with engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO agent_turns (id, project_id, code_task_run_id, stage, direction, "
+            "tool_name, content, ok, act_id) VALUES (:i, :p, :r, 'implement', :d, :t, :c, :ok, :a)"),
+            {"i": tid, "p": project, "r": run, "d": direction, "t": tool, "ok": ok, "a": act_id,
+             "c": content if isinstance(content, str) else json.dumps(content or {})})
+    return tid
+
+
+def _listen(engine, seconds, write):
+    """Notifications the real listener hears while `write` runs."""
+    hub = es.Hub()
+    got: list[dict] = []
+    hub.publish = lambda note: got.append(note)          # type: ignore[assignment]
+    listener = es.PgListener(es.libpq_dsn(engine), hub, poll=0.1)
+    listener.start()
+    try:
+        assert listener.ready.wait(10)
+        marks = write()
+        deadline = time.time() + seconds
+        while time.time() < deadline and not all(any(m(n) for n in got) for m in marks):
+            time.sleep(0.05)
+        time.sleep(0.2)
+    finally:
+        listener.stop()
+        listener.join(5)
+    return got
+
+
+# ---- the triggers ------------------------------------------------------------------------------
+
+def test_each_live_source_is_announced_at_commit_with_its_run(engine, world):
+    from boss_engine.services import agent_acts
+
+    ids: dict[str, str] = {}
+
+    def write():
+        ids["turn"] = _turn(engine, world.project_a, world.build_a, content={"command": "ls"})
+        with engine.begin() as c:
+            act = agent_acts.stage_act(c, project_id=world.project_a,
+                                       code_task_run_id=world.build_a, stage="implement")
+        ids["act_turn"] = _turn(engine, world.project_a, None, act_id=act["act_id"],
+                                content={"command": "pwd"})
+        with engine.connect() as c:
+            tx = c.begin()
+            c.execute(text("INSERT INTO agent_turns (id, project_id, code_task_run_id, direction) "
+                           "VALUES ('turn_rolled_back_live', :p, :r, 'tool_call')"),
+                      {"p": world.project_a, "r": world.build_a})
+            tx.rollback()
+        with engine.begin() as c:
+            ids["step"] = log_seed.step(c, workflow_run_id=world.wf_a, step_id="plan",
+                                        status="running", project=world.project_a,
+                                        created_at=datetime.now(timezone.utc))
+            c.execute(text("UPDATE workflow_step_runs SET status = 'succeeded' WHERE id = :i"),
+                      {"i": ids["step"]})
+            c.execute(text("UPDATE workflow_step_runs SET heartbeat_at = now() WHERE id = :i"),
+                      {"i": ids["step"]})               # not a state change: not announced
+            ids["meeting"] = f"mrun_{uuid.uuid4().hex[:10]}"
+            c.execute(text("INSERT INTO meeting_runs (id, project_id, directive) VALUES (:i, :p, 'x')"),
+                      {"i": ids["meeting"], "p": world.project_a})
+        with step_output.writable(engine, project_id=world.project_a, run_id=world.wf_a,
+                                  step_id="plan") as out:
+            assert out.write("pulling image")
+        return [lambda n: n.get("source") == "output"]
+
+    got = _listen(engine, 10, write)
+    turns = [n for n in got if n.get("source") == "turn"]
+    assert {n["id"] for n in turns} == {ids["turn"], ids["act_turn"]}
+    assert all(n["run_id"] == world.build_a and n["event_type"] == "agent_turn.tool_call"
+               for n in turns)                          # the act's turn belongs to the act's run
+    steps = [n for n in got if n.get("source") == "step"]
+    assert [n["id"].split(":")[2] for n in steps] == ["running", "succeeded"]
+    assert all(n["run_id"] == world.wf_a and n["row_id"] == ids["step"] for n in steps)
+    assert [n["row_id"] for n in got if n.get("source") == "meeting"] == [ids["meeting"]]
+    outputs = [n for n in got if n.get("source") == "output"]
+    assert len(outputs) == 2 and all(n["run_id"] == world.wf_a for n in outputs)  # chunk + end
+
+
+# ---- interest ------------------------------------------------------------------------------------
+
+def test_a_stream_gets_live_rows_only_when_it_asks_and_transcripts_only_for_named_runs():
+    turn = {"source": "turn", "id": "t1", "project_id": "p", "event_type": "agent_turn.tool_call",
+            "run_id": "r1"}
+    step = {"source": "step", "id": "s1", "project_id": "p", "event_type": "workflow.step_state",
+            "run_id": "r9"}
+    event = {"id": "e1", "project_id": "p", "event_type": "code_task.started"}
+    events_only = es.Interest.parse(None, "p")
+    assert events_only.matches(event) and not events_only.matches(turn)
+    assert not events_only.matches(step) and not events_only.live
+    live = es.Interest.parse(None, "p", "event,turn,step", "r1")
+    assert live.live and live.matches(turn) and live.matches(event)
+    assert live.matches(step)                            # state is project-wide
+    assert not live.matches({**turn, "run_id": "r2"})
+    assert not es.Interest.parse(None, "p", "turn", None).matches(turn)
+    assert es.Interest.parse(None, "p", "bogus,step", None).sources == {"step"}
+    # A callback listener (the run plane's host waiters) asks for events: no transcript reaches it.
+    hub, heard = es.Hub(), []
+    hub.listen(es.Interest.parse("agent.run_admitted", None), heard.append)
+    hub.publish({**turn, "event_type": "agent.run_admitted"})
+    assert heard == []
+
+
+# ---- payloads ------------------------------------------------------------------------------------
+
+def test_a_turn_is_the_tool_logs_projection_redacted_and_clipped(engine, world):
+    call = _turn(engine, world.project_a, world.build_a,
+                 content={"command": f"curl -H 'Authorization: token {SECRET}' https://x"})
+    result = _turn(engine, world.project_a, world.build_a, direction="tool_result",
+                   content="x" * 5000 + f" {SECRET}", ok=False)
+    prompt = _turn(engine, world.project_a, world.build_a, direction="prompt", tool="",
+                   content="the customer's whole source file")
+    c = es.fetch_turn(engine, call)
+    assert c["source"] == "turn" and c["entity_id"] == world.build_a
+    assert c["data"]["arg"].startswith("curl") and SECRET not in json.dumps(c, default=str)
+    r = es.fetch_turn(engine, result)
+    assert r["data"]["error"] and len(r["data"]["error"]) <= 2_001 and r["data"]["ok"] is False
+    assert SECRET not in json.dumps(r, default=str)
+    p = es.fetch_turn(engine, prompt)
+    assert "source file" not in json.dumps(p, default=str)
+    assert es.permission_for_row(c) == "code_task:read"
+    big = {"output": "y" * 40_000, "step_id": "build", "ok": True}
+    clipped = es.bounded_data(big)
+    assert clipped["_clipped"] and clipped["step_id"] == "build" and "output" not in clipped
+    assert es.bounded_data({"a": 1}) == {"a": 1}
+
+
+# ---- authorization -------------------------------------------------------------------------------
+
+def test_a_transcript_reaches_only_a_viewer_who_may_read_that_build(engine, world):
+    mine = _turn(engine, world.project_a, world.build_a, content={"command": "make"})
+    theirs = _turn(engine, world.project_b, world.build_b, content={"command": "make"})
+    interest = es.Interest.parse(None, None, "turn", f"{world.build_a},{world.build_b}")
+    hub = es.Hub()
+
+    def feed():
+        for tid, run in ((mine, world.build_a), (theirs, world.build_b)):
+            hub.publish({"source": "turn", "id": tid, "run_id": run,
+                         "project_id": world.project_a if run == world.build_a else world.project_b,
+                         "event_type": "agent_turn.tool_call"})
+
+    def ids(principal):
+        seen = asyncio.run(_collect(engine, hub, _viewer(engine, principal), interest, feed))
+        return [e["id"] for e in seen if e["kind"] == "message"]
+
+    assert ids(world.viewer_a) == [mine]
+    assert ids(world.owner) == [mine, theirs]
+    assert ids(world.activity_only) == []               # activity:read is not code_task:read
+
+
+# ---- resuming --------------------------------------------------------------------------------------
+
+def test_last_event_id_resumes_turns_and_output_where_they_were(engine, world):
+    first = _turn(engine, world.project_a, world.build_a, content={"command": "one"})
+    with step_output.writable(engine, project_id=world.project_a, run_id=world.build_a,
+                              step_id="build", run_kind="code_task") as out:
+        out.write("chunk one")
+    interest = es.Interest.parse(None, world.project_a, "event,turn,output", world.build_a)
+    owner = _viewer(engine, world.owner)
+    hub = es.Hub()
+    row = es.fetch_turn(engine, first)
+    with engine.connect() as c:
+        first_seq = max(i["seq"] for i in step_output.read(
+            c, run_id=world.build_a, step_id="build")["items"])
+    cur = es.Cursor(turn=(row["_cursor_at"].isoformat(), first), output=first_seq)
+    later_turn = _turn(engine, world.project_a, world.build_a, content={"command": "two"})
+    step_output.writable(engine, project_id=world.project_a, run_id=world.build_a,
+                         step_id="build", run_kind="code_task").write("chunk two")
+    seen = asyncio.run(_collect(engine, hub, owner, interest, lambda: None,
+                                last_event_id=cur.encode(), seconds=0.3))
+    body = asyncio.run(_raw(engine, hub, owner, interest, cur.encode()))
+    msgs = [e for e in seen if e["kind"] == "message"]
+    assert [m["id"] for m in msgs if m["source"] == "turn"] == [later_turn]
+    assert [m["data"]["chunk"] for m in msgs if m["source"] == "output"] == ["chunk two"]
+    # Every live message's id is the cursor, and `ready` follows the replay.
+    assert "id: c1:" in body and body.index("event: ready") > body.index("chunk two")
+    assert es.Cursor.decode(es.Cursor(event="evt_1", turn=("2026-01-01T00:00:00+00:00", "t"),
+                                      output=7).encode()) == es.Cursor(
+        "evt_1", ("2026-01-01T00:00:00+00:00", "t"), 7)
+    assert es.Cursor.decode("evt_9") == es.Cursor(event="evt_9")
+
+
+async def _raw(engine, hub, viewer, interest, last):
+    out = []
+    async for chunk in es.stream(engine, hub, viewer, interest, last_event_id=last,
+                                 max_seconds=0.2, heartbeat=0.1):
+        out.append(chunk)
+    return "".join(out)
+
+
+# ---- the output stream -----------------------------------------------------------------------------
+
+def test_a_step_output_stream_is_redacted_clipped_capped_and_never_raises(engine, world, monkeypatch):
+    run = world.wf_a
+    out = step_output.writable(engine, project_id=world.project_a, run_id=run, step_id="capped")
+    assert out.write(f"token {SECRET}") and out.write({"progress": 0.5})
+    assert out.write("z" * (step_output.MAX_CHUNK_CHARS + 50))
+    monkeypatch.setattr(step_output, "MAX_CHUNKS", 5)
+    assert out.write("four") is True
+    assert out.write("five") is False                    # the cap: one marker, then nothing
+    assert out.write("six") is False
+    with engine.connect() as c:
+        got = step_output.read(c, run_id=run, step_id="capped")["items"]
+    assert [i["kind"] for i in got] == ["text", "json", "text", "text", "truncated"]
+    assert SECRET not in json.dumps(got) and got[1]["chunk"] == '{"progress": 0.5}'
+    assert len(got[2]["chunk"]) <= step_output.MAX_CHUNK_CHARS + 1
+    broken = step_output.writable(engine, project_id=world.project_a, run_id=run,
+                                  step_id="broken")
+    monkeypatch.setattr(broken, "_usage", lambda conn: (_ for _ in ()).throw(RuntimeError("db")))
+    assert broken.write("anything") is False             # observability never fails the step
+
+
+def test_the_output_routes_read_and_append_and_the_stream_refuses_an_unscoped_transcript(
+        engine, world):
+    client = TestClient(main.app, raise_server_exceptions=False)
+    with engine.begin() as c:
+        log_seed.step(c, workflow_run_id=world.wf_a, step_id="deploy", status="running",
+                      project=world.project_a, created_at=datetime.now(timezone.utc))
+    with world.acting_as(world.ctx(world.owner)):
+        wrote = client.post(f"/v1/workflow-runs/{world.wf_a}/steps/deploy/output",
+                            json={"chunk": f"pushed with {SECRET}"})
+        nostep = client.post(f"/v1/workflow-runs/{world.wf_a}/steps/nope/output",
+                             json={"chunk": "x"})
+        read = client.get(f"/v1/workflow-runs/{world.wf_a}/steps/deploy/output")
+        unscoped = client.get("/v1/events/stream", params={
+            "project_id": world.project_a, "sources": "turn", "max_seconds": 1})
+        scoped = client.get("/v1/events/stream", params={
+            "project_id": world.project_a, "sources": "event,step,output", "run_id": world.wf_a,
+            "max_seconds": 1})
+    with world.acting_as(world.ctx(world.viewer_a)):
+        refused_write = client.post(f"/v1/workflow-runs/{world.wf_a}/steps/deploy/output",
+                                    json={"chunk": "x"})
+    assert wrote.status_code == 200 and wrote.json()["kept"] is True, wrote.text
+    assert nostep.status_code == 404
+    items = read.json()["items"]
+    assert [i["step_id"] for i in items] == ["deploy"] and SECRET not in read.text
+    assert unscoped.status_code == 400
+    assert scoped.status_code == 200 and "event: ready" in scoped.text
+    assert refused_write.status_code in (401, 403)
+
+
+def test_cleanup(engine, world):
+    with engine.begin() as c:
+        for table in ("agent_turns", "step_output_chunks", "events", "meeting_runs"):
+            c.execute(text(f"DELETE FROM {table} WHERE project_id IN (:a, :b)"),
+                      {"a": world.project_a, "b": world.project_b})

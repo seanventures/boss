@@ -17021,3 +17021,123 @@ CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_decision
   ON workflow_step_runs(decision_id) WHERE decision_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_awaited
   ON workflow_step_runs((output->'await'->>'id')) WHERE status IN ('waiting', 'failed');
+
+-- ── BOSSAPP-1510: LIVE TRANSCRIPT, STEP STATE AND STEP OUTPUT ON THE EVENT STREAM ───────────────
+-- The console and the CLI polled the transcript (agent_turns), step state and meeting progress
+-- every 3-15 s because only `events` rows were announced. These announce on the SAME channel as
+-- events (`boss_events`), with a `source` the stream reads its row by, and each carries the run
+-- it belongs to so a stream asked for one run never reads another's rows. Same shape as
+-- boss_events_notify: identity only (8000-byte cap), delivered at COMMIT, so a rolled-back row is
+-- never announced; the stream reads the row, authorizes it for each viewer and redacts it as the
+-- polling read does (services/event_stream.py) before writing a byte. A stream that did not ask
+-- for these sources never sees them (Interest.sources), so nothing that listens for events pays
+-- for a transcript.
+CREATE OR REPLACE FUNCTION boss_turn_notify() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  run TEXT := NEW.code_task_run_id;
+BEGIN
+  IF NEW.project_id IS NULL THEN RETURN NULL; END IF;
+  -- A turn filed only under its act (an inline build, a workflow step's agent, a panel seat)
+  -- belongs to the act's run.
+  IF run IS NULL AND NEW.act_id IS NOT NULL THEN
+    SELECT COALESCE(code_task_run_id, workflow_run_id, meeting_run_id) INTO run
+      FROM agent_acts WHERE act_id = NEW.act_id;
+  END IF;
+  PERFORM pg_notify('boss_events', json_build_object(
+    'source', 'turn', 'id', NEW.id, 'project_id', NEW.project_id,
+    'event_type', 'agent_turn.' || NEW.direction, 'run_id', run)::text);
+  RETURN NULL;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'agent_turns_notify_boss_events'
+                 AND tgrelid = 'agent_turns'::regclass) THEN
+    CREATE TRIGGER agent_turns_notify_boss_events AFTER INSERT ON agent_turns
+      FOR EACH ROW EXECUTE FUNCTION boss_turn_notify();
+  END IF;
+END $$;
+
+-- A step's state, announced when it CHANGES (never on a heartbeat): the runs view and `/follow`
+-- see a step start, wait and finish as it happens, not on their next read.
+CREATE OR REPLACE FUNCTION boss_step_state_notify() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_notify('boss_events', json_build_object(
+    'source', 'step', 'id', 'step:' || NEW.id || ':' || NEW.status || ':' || NEW.attempt,
+    'row_id', NEW.id, 'project_id', NEW.project_id, 'event_type', 'workflow.step_state',
+    'run_id', NEW.workflow_run_id)::text);
+  RETURN NULL;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'workflow_step_runs_notify_boss_events'
+                 AND tgrelid = 'workflow_step_runs'::regclass) THEN
+    CREATE TRIGGER workflow_step_runs_notify_boss_events
+      AFTER INSERT OR UPDATE OF status ON workflow_step_runs
+      FOR EACH ROW WHEN (NEW.status IS NOT NULL)
+      EXECUTE FUNCTION boss_step_state_notify();
+  END IF;
+END $$;
+
+-- A panel's progress (a round saved, the meeting finished), announced when its phase or status
+-- changes: the meeting room shows a seat's turn as it lands.
+CREATE OR REPLACE FUNCTION boss_meeting_state_notify() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF OLD.phase IS NOT DISTINCT FROM NEW.phase AND OLD.status IS NOT DISTINCT FROM NEW.status
+       AND OLD.state IS NOT DISTINCT FROM NEW.state THEN
+      RETURN NULL;
+    END IF;
+  END IF;
+  PERFORM pg_notify('boss_events', json_build_object(
+    'source', 'meeting',
+    'id', 'mtg:' || NEW.id || ':' || NEW.phase || ':' || NEW.status || ':'
+          || (extract(epoch FROM NEW.updated_at) * 1000)::bigint,
+    'row_id', NEW.id, 'project_id', NEW.project_id, 'event_type', 'meeting.state',
+    'run_id', NEW.id)::text);
+  RETURN NULL;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'meeting_runs_notify_boss_events'
+                 AND tgrelid = 'meeting_runs'::regclass) THEN
+    CREATE TRIGGER meeting_runs_notify_boss_events AFTER INSERT OR UPDATE ON meeting_runs
+      FOR EACH ROW EXECUTE FUNCTION boss_meeting_state_notify();
+  END IF;
+END $$;
+
+-- A STEP'S OWN OUTPUT STREAM (getWritable-style; services/step_output.py). A workflow step or
+-- an agent writes chunks while it works; an authorized viewer reads them live over the event
+-- stream and resumes with Last-Event-ID (the id is the row's sequence). Redacted and clipped on
+-- the way in, capped per step (step_output.MAX_CHUNKS / MAX_BYTES), kept 14 days
+-- (telemetry_retention `step_output_chunks`).
+CREATE TABLE IF NOT EXISTS step_output_chunks (
+  id TEXT PRIMARY KEY,
+  -- The stream's order and its Last-Event-ID (event_stream.Cursor.output).
+  seq BIGSERIAL NOT NULL UNIQUE,
+  project_id TEXT NOT NULL,
+  run_kind TEXT NOT NULL DEFAULT 'workflow_run' CHECK (run_kind IN ('workflow_run', 'code_task')),
+  run_id TEXT NOT NULL,
+  step_id TEXT NOT NULL,
+  stream TEXT NOT NULL DEFAULT 'default',
+  kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'json', 'end', 'truncated')),
+  chunk TEXT NOT NULL DEFAULT '',
+  bytes INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_step_output_chunks_run ON step_output_chunks (run_id, step_id, seq);
+CREATE INDEX IF NOT EXISTS idx_step_output_chunks_created ON step_output_chunks (created_at);
+CREATE OR REPLACE FUNCTION boss_step_output_notify() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_notify('boss_events', json_build_object(
+    'source', 'output', 'id', NEW.seq::text, 'project_id', NEW.project_id,
+    'event_type', 'workflow.step_output', 'run_id', NEW.run_id)::text);
+  RETURN NULL;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'step_output_chunks_notify_boss_events'
+                 AND tgrelid = 'step_output_chunks'::regclass) THEN
+    CREATE TRIGGER step_output_chunks_notify_boss_events AFTER INSERT ON step_output_chunks
+      FOR EACH ROW EXECUTE FUNCTION boss_step_output_notify();
+  END IF;
+END $$;

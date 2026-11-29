@@ -17,7 +17,7 @@
  * chain and this panel cannot name three different people for one step.
  */
 import { WhyThisModel, type RouteRow } from "../why-this-model";
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 
 import type { Act, AvatarVariant, StepSpend } from "../../lib/agent-world-types";
 import type { StepView } from "../../lib/workflow-editor-types";
@@ -25,6 +25,8 @@ import type { ActivityLog, ActivityLogItem } from "../../lib/activity-log";
 import { useConsoleLive } from "../../lib/console-live";
 import { fetchLogPage } from "../../lib/log-api";
 import { usePolledRead } from "../../lib/log-stream";
+import { LIVE_FALLBACK_MS } from "../../lib/live-stream";
+import { useLive } from "../use-live";
 import { clock as logClock, utcTitle } from "../../lib/log-time";
 import { logHref } from "../../lib/log-url";
 import { isLoopbackPreviewUrl } from "../../lib/code-tasks";
@@ -339,15 +341,29 @@ export function summariseStepActivity(items: ActivityLogItem[]): Omit<StepActivi
 }
 
 /** The step's log, read in ONE bounded query (`summary=1`: the newest non-verbose rows, errors
- *  first, with the error/warn counts and the step's model calls), re-read every 5s while the
- *  step is live with its ETag, a 304 when nothing happened, and never while the console is
- *  Paused or the tab hidden. It used to page 100 rows through a 50,000-row scan every 5s. */
+ *  first, with the error/warn counts and the step's model calls) with its ETag, a 304 when
+ *  nothing happened, and never while the console is Paused or the tab hidden. It used to page
+ *  100 rows through a 50,000-row scan every 5s. While the step is live it is re-read when the
+ *  live stream (BOSSAPP-1510) says this step moved (its agent's turns, its state, its output),
+ *  coalesced; it polls, slowly, only while the stream is down. */
 export function useStepActivity(projectId: string, workflowRunId: string | undefined, stepId: string,
                                 live: boolean, version: string): StepActivityState {
   const consoleLive = useConsoleLive();
+  const reload = useRef<() => void>(() => {});
+  const soon = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const streamUp = useLive({
+    enabled: live && Boolean(workflowRunId),
+    sources: ["turn", "step", "output"],
+    runIds: [workflowRunId],
+    match: (row) => row.data.step_id === stepId,
+    onRow: () => {
+      if (soon.current) return;
+      soon.current = setTimeout(() => { soon.current = null; reload.current(); }, 400);
+    },
+  });
   const read = usePolledRead<ActivityLog>({
     key: `${projectId}|${workflowRunId ?? ""}|${stepId}|${version}`,
-    pollMs: live ? 5000 : null,
+    pollMs: live && !streamUp ? LIVE_FALLBACK_MS : null,
     paused: !consoleLive,
     enabled: Boolean(workflowRunId),
     read: async (etag, signal) => {
@@ -358,6 +374,7 @@ export function useStepActivity(projectId: string, workflowRunId: string | undef
         : { ok: true as const, notModified: true, etag: got.etag };
     },
   });
+  reload.current = read.reload;
   if (!workflowRunId) return { ...EMPTY, loaded: true };
   if (!read.data) return { ...EMPTY, loaded: !read.loading };
   const summary = summariseStepActivity(read.data.items);

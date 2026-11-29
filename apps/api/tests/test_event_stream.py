@@ -42,13 +42,14 @@ def _emit(engine, project_id, event_type, entity_type="thing", data=None) -> str
                           f"ent_{uuid.uuid4().hex[:8]}", data or {})
 
 
-def _sse_events(body: str) -> list[dict]:
+def _sse_events(body: str, *, ready: bool = False) -> list[dict]:
+    """The messages of an SSE body; `event: ready` (BOSSAPP-1510) only when asked."""
     out = []
     for block in body.split("\n\n"):
         lines = block.strip().splitlines()
         kind = next((ln[7:] for ln in lines if ln.startswith("event: ")), "message")
         data = next((ln[6:] for ln in lines if ln.startswith("data: ")), None)
-        if data is not None:
+        if data is not None and (ready or kind != "ready"):
             out.append({"kind": kind, **json.loads(data)})
     return out
 

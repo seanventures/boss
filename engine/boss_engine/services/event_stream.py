@@ -33,6 +33,24 @@ lost (duplicates are dropped by id). An unknown anchor, or more than REPLAY_MAX 
 the client refetches what it shows. Ordering is by insert time; an event inserted earlier but
 committed later than the anchor can be missed by a replay — the console treats events as
 invalidations (idempotent), and polling stays on as the fallback.
+
+LIVE SOURCES (BOSSAPP-1510). The same channel also announces rows that are not events, each with
+a `source` the stream reads its row by: `turn` (an agent_turns row: the transcript and its tool
+calls), `step` (a workflow step's state changed), `meeting` (a panel's phase or state changed)
+and `output` (a step's own output stream, services/step_output.py). A connection gets them only
+when it asks (`?sources=`), so an events-only stream and every callback listener are untouched.
+They come WITH THEIR PAYLOAD, built by the same projection the polling read uses (the tool log's
+clipped, credential-redacted argument and output; a step's state; a meeting's phase), bounded in
+size, and authorized per row exactly as that read is: a transcript needs code_task:read (or
+workflow_run:read / meeting:read for a step's or a seat's agent), a step's state and output
+workflow_run:read, a meeting meeting:read, each at the row's own project. The high-volume ones
+(`turn`, `output`) are only streamed for named runs (`?run_id=`), never project-wide; step and
+meeting state is small and comes for the whole project (or org) the stream is for.
+
+A live stream's SSE id is a cursor over its replayable sources (`c1:<event>|<turn>|<output>`):
+Last-Event-ID resumes each from where it was. State sources (`step`, `meeting`) are not
+replayed — the client refetches what it shows on `event: ready`, which every stream sends once
+it is subscribed and caught up.
 """
 from __future__ import annotations
 
@@ -58,6 +76,23 @@ AUTHZ_CACHE_SECONDS = 10.0
 #: A sentinel queued instead of events the client must refetch (overflow, listener gap).
 RESYNC = {"__resync__": True}
 
+#: Where a notification's row lives. `event` is the default and the only source a stream gets
+#: unless it asks for more (module doc, LIVE SOURCES).
+SOURCES = ("event", "turn", "step", "meeting", "output")
+#: Streamed only for named runs: a transcript or an output stream is never project-wide.
+RUN_SCOPED = frozenset({"turn", "output"})
+#: A log a client resumes (Last-Event-ID); the others are state, refetched on `ready`.
+REPLAYABLE = ("event", "turn", "output")
+MAX_RUNS = 8
+#: A live payload's text, at most (a tool result, a completion, an output chunk).
+LIVE_TEXT_CHARS = 2_000
+#: An event's `data`, at most, serialized. Larger is sent as its small fields and `_clipped`.
+EVENT_DATA_MAX_BYTES = 16_000
+
+
+def _csv(raw: Optional[str], limit: int) -> tuple[str, ...]:
+    return tuple(sorted({v.strip() for v in (raw or "").split(",") if v.strip()}))[:limit]
+
 
 def permission_for(event_type: str, entity_type: str = "") -> str:
     """The catalogue permission a viewer needs to see one event of this kind."""
@@ -79,11 +114,23 @@ class Interest:
     projects. Empty means everything the viewer may see."""
     kinds: tuple[str, ...] = ()
     project_ids: frozenset[str] = frozenset()
+    #: Which rows (module doc, LIVE SOURCES). Events only unless asked.
+    sources: frozenset[str] = frozenset({"event"})
+    #: The runs a RUN_SCOPED source (turn, output) is streamed for; required for those.
+    run_ids: frozenset[str] = frozenset()
 
     @classmethod
-    def parse(cls, kinds: Optional[str], project_id: Optional[str]) -> "Interest":
-        ks = tuple(sorted({k.strip() for k in (kinds or "").split(",") if k.strip()}))[:50]
-        return cls(ks, frozenset({project_id}) if project_id else frozenset())
+    def parse(cls, kinds: Optional[str], project_id: Optional[str],
+              sources: Optional[str] = None, run_ids: Optional[str] = None) -> "Interest":
+        ks = _csv(kinds, 50)
+        src = frozenset(s for s in _csv(sources, len(SOURCES)) if s in SOURCES) or {"event"}
+        return cls(ks, frozenset({project_id}) if project_id else frozenset(),
+                   frozenset(src), frozenset(_csv(run_ids, MAX_RUNS)))
+
+    @property
+    def live(self) -> bool:
+        """Asked for anything but events: the SSE id is a cursor (module doc)."""
+        return self.sources != {"event"}
 
     def _kind_ok(self, event_type: str) -> bool:
         if not self.kinds:
@@ -100,7 +147,15 @@ class Interest:
         return False
 
     def matches(self, note: dict) -> bool:
+        source = str(note.get("source") or "event")
+        if source not in self.sources:
+            return False
         if self.project_ids and str(note.get("project_id") or "") not in self.project_ids:
+            return False
+        # A transcript or an output stream only for the runs named; state (a step's, a
+        # meeting's) is small and project-wide, so one connection serves a runs list and an open
+        # build at once (the client keeps the rows it shows).
+        if source in RUN_SCOPED and str(note.get("run_id") or "") not in self.run_ids:
             return False
         return self._kind_ok(str(note.get("event_type") or ""))
 
@@ -393,6 +448,26 @@ def get_hub(engine: Any) -> Hub:
 _COLUMNS = "id, project_id, event_type, actor, entity_type, entity_id, data, created_at"
 
 
+def _iso(value: Any) -> Any:
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
+def bounded_data(data: dict, max_bytes: int = EVENT_DATA_MAX_BYTES) -> dict:
+    """An event's data as the stream sends it: whole when small; otherwise its small scalar
+    fields and `_clipped` (a step's whole output does not ride every connection — the client
+    reads it from the run when it shows it)."""
+    try:
+        size = len(json.dumps(data, default=str))
+    except (TypeError, ValueError):
+        size = max_bytes + 1
+    if size <= max_bytes:
+        return data
+    small = {k: v for k, v in data.items()
+             if isinstance(v, (bool, int, float)) or v is None
+             or (isinstance(v, str) and len(v) <= 200)}
+    return {**small, "_clipped": True, "_bytes": size}
+
+
 def _row_out(row: Any) -> dict:
     d = dict(row)
     data = d.get("data")
@@ -401,11 +476,10 @@ def _row_out(row: Any) -> dict:
             data = json.loads(data)
         except ValueError:
             data = {}
-    created = d.get("created_at")
     return {"id": d["id"], "project_id": d["project_id"], "event_type": d["event_type"],
             "actor": d["actor"], "entity_type": d["entity_type"], "entity_id": d["entity_id"],
-            "data": data if isinstance(data, dict) else {},
-            "created_at": created.isoformat() if isinstance(created, datetime) else created}
+            "data": bounded_data(data) if isinstance(data, dict) else {},
+            "created_at": _iso(d.get("created_at"))}
 
 
 def fetch_event(engine: Any, event_id: str) -> Optional[dict]:
@@ -413,6 +487,273 @@ def fetch_event(engine: Any, event_id: str) -> Optional[dict]:
         row = conn.execute(sql(f"SELECT {_COLUMNS} FROM events WHERE id = :i"),
                            {"i": event_id}).mappings().first()
     return _row_out(row) if row else None
+
+
+# ── live sources: one row, as its polling read would show it ─────────────────────────────────
+
+def _clip(value: Any, limit: int = LIVE_TEXT_CHARS) -> str:
+    from .redaction import redact_secrets
+
+    raw = str(value or "")
+    return redact_secrets(raw[:limit] + ("…" if len(raw) > limit else ""))
+
+
+_TURN_COLUMNS = ("t.id, t.project_id, t.code_task_run_id, t.act_id, t.stage, t.role_key, "
+                 "t.direction, t.tool_name, t.content, t.ok, t.level, t.latency_ms, "
+                 "t.turn_index, t.truncated, t.created_at, "
+                 "a.code_task_run_id AS act_code_task, a.workflow_run_id AS act_workflow, "
+                 "a.meeting_run_id AS act_meeting, a.step_id AS act_step")
+
+
+def _turn_out(r: Any) -> dict:
+    """One agent_turns row as the transcript reads show it: a tool call's one-line argument and
+    a tool result's output as the build page's tool log builds them (build_detail: clipped,
+    credentials redacted), a completion's text clipped and redacted, never a prompt's body."""
+    from .build_detail import ERROR_CHARS, call_arg, exit_code_of, result_text
+
+    d = dict(r)
+    direction = str(d.get("direction") or "")
+    tool = str(d.get("tool_name") or "") or None
+    body: dict[str, Any] = {}
+    if direction == "tool_call":
+        body["arg"] = call_arg(tool, d.get("content"))
+    elif direction == "tool_result":
+        out = _clip(result_text(d.get("content")), ERROR_CHARS)
+        body["exit_code"] = exit_code_of(out)
+        body["output" if d.get("ok") and body["exit_code"] in (None, 0) else "error"] = out
+    elif direction == "completion":
+        body["text"] = _clip(d.get("content"))
+    run = d.get("code_task_run_id") or d.get("act_code_task")
+    kind = ("code_task" if run else "workflow_run" if d.get("act_workflow")
+            else "meeting_run" if d.get("act_meeting") else "code_task")
+    run = run or d.get("act_workflow") or d.get("act_meeting")
+    return {"source": "turn", "id": d["id"], "project_id": d["project_id"],
+            "event_type": f"agent_turn.{direction}", "entity_type": kind, "entity_id": run,
+            "created_at": _iso(d.get("created_at")), "_cursor_at": d.get("created_at"),
+            "data": {"run_id": run, "act_id": d.get("act_id"), "step_id": d.get("act_step"),
+                     "stage": d.get("stage"), "role_key": d.get("role_key"),
+                     "direction": direction, "tool": tool, "ok": d.get("ok"),
+                     "level": d.get("level"), "ms": int(d.get("latency_ms") or 0) or None,
+                     "turn_index": d.get("turn_index"), "clipped": bool(d.get("truncated")),
+                     **body}}
+
+
+def fetch_turn(engine: Any, turn_id: str) -> Optional[dict]:
+    with engine.connect() as conn:
+        row = conn.execute(sql(
+            f"SELECT {_TURN_COLUMNS} FROM agent_turns t "
+            "LEFT JOIN agent_acts a ON a.act_id = t.act_id WHERE t.id = :i"),
+            {"i": turn_id}).mappings().first()
+    return _turn_out(row) if row else None
+
+
+def fetch_step(engine: Any, step_run_id: str) -> Optional[dict]:
+    with engine.connect() as conn:
+        r = conn.execute(sql(
+            "SELECT id, project_id, workflow_run_id, step_id, step_kind, iteration, status, "
+            "attempt, max_attempts, last_error, started_at, completed_at, updated_at "
+            "FROM workflow_step_runs WHERE id = :i"), {"i": step_run_id}).mappings().first()
+    if not r:
+        return None
+    return {"source": "step", "id": f"step:{r['id']}:{r['status']}:{r['attempt']}",
+            "project_id": r["project_id"], "event_type": "workflow.step_state",
+            "entity_type": "workflow_run", "entity_id": r["workflow_run_id"],
+            "created_at": _iso(r["updated_at"]),
+            "data": {"run_id": r["workflow_run_id"], "step_run_id": r["id"],
+                     "step_id": r["step_id"], "step_kind": r["step_kind"],
+                     "iteration": int(r["iteration"] or 0), "status": r["status"],
+                     "attempt": int(r["attempt"] or 0), "max_attempts": int(r["max_attempts"] or 0),
+                     "started_at": _iso(r["started_at"]), "completed_at": _iso(r["completed_at"]),
+                     "last_error": _clip(r["last_error"], 500) if r["last_error"] else None}}
+
+
+def fetch_meeting(engine: Any, meeting_run_id: str) -> Optional[dict]:
+    with engine.connect() as conn:
+        r = conn.execute(sql(
+            "SELECT id, project_id, status, phase, meeting_id, updated_at FROM meeting_runs "
+            "WHERE id = :i"), {"i": meeting_run_id}).mappings().first()
+    if not r:
+        return None
+    at = r["updated_at"]
+    stamp = int(at.timestamp() * 1000) if isinstance(at, datetime) else 0
+    return {"source": "meeting", "id": f"mtg:{r['id']}:{r['phase']}:{r['status']}:{stamp}",
+            "project_id": r["project_id"], "event_type": "meeting.state",
+            "entity_type": "meeting_run", "entity_id": r["id"], "created_at": _iso(at),
+            "data": {"run_id": r["id"], "status": r["status"], "phase": r["phase"],
+                     "meeting_id": r["meeting_id"]}}
+
+
+_OUTPUT_COLUMNS = "seq, project_id, run_kind, run_id, step_id, stream, kind, chunk, created_at"
+
+
+def _output_out(r: Any) -> dict:
+    return {"source": "output", "id": str(r["seq"]), "project_id": r["project_id"],
+            "event_type": "workflow.step_output", "entity_type": r["run_kind"],
+            "entity_id": r["run_id"], "created_at": _iso(r["created_at"]),
+            "data": {"run_id": r["run_id"], "step_id": r["step_id"], "stream": r["stream"],
+                     "kind": r["kind"], "seq": int(r["seq"]),
+                     "chunk": _clip(r["chunk"], 8_000)}}
+
+
+def fetch_output(engine: Any, seq: str) -> Optional[dict]:
+    try:
+        n = int(seq)
+    except (TypeError, ValueError):
+        return None
+    with engine.connect() as conn:
+        r = conn.execute(sql(f"SELECT {_OUTPUT_COLUMNS} FROM step_output_chunks WHERE seq = :n"),
+                         {"n": n}).mappings().first()
+    return _output_out(r) if r else None
+
+
+#: What reads one live row, by source. Every one returns the payload the stream sends.
+FETCHERS: dict[str, Callable[[Any, str], Optional[dict]]] = {
+    "turn": fetch_turn, "step": fetch_step, "meeting": fetch_meeting, "output": fetch_output}
+
+
+def permission_for_row(row: dict) -> str:
+    """The permission a viewer needs to see this row: the one its polling read declares."""
+    source = row.get("source") or "event"
+    if source == "event":
+        return permission_for(row["event_type"], row.get("entity_type") or "")
+    if source == "meeting":
+        return "meeting:read"
+    if source == "step":
+        return "workflow_run:read"
+    kind = row.get("entity_type")
+    if kind == "workflow_run":
+        return "workflow_run:read"
+    if kind == "meeting_run":
+        return "meeting:read"
+    return "code_task:read"
+
+
+class RowCache:
+    """The rows several connections are about to read (two tabs on one build): one query, not
+    one per connection. Bounded and short-lived; authorization is still per viewer per row."""
+
+    def __init__(self, maxlen: int = 512, ttl: float = 10.0,
+                 clock: Callable[[], float] = time.monotonic):
+        self.maxlen, self.ttl, self.clock = maxlen, ttl, clock
+        self._rows: "dict[tuple[str, str], tuple[float, Optional[dict]]]" = {}
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple[str, str], load: Callable[[], Optional[dict]]) -> Optional[dict]:
+        now = self.clock()
+        with self._lock:
+            hit = self._rows.get(key)
+            if hit is not None and now - hit[0] < self.ttl and hit[1] is not None:
+                return hit[1]
+        row = load()
+        with self._lock:
+            self._rows[key] = (now, row)
+            while len(self._rows) > self.maxlen:
+                self._rows.pop(next(iter(self._rows)))
+        return row
+
+
+_ROWS = RowCache()
+
+
+def fetch_row(engine: Any, note: dict) -> Optional[dict]:
+    """The row a notification names, as the stream sends it."""
+    source = str(note.get("source") or "event")
+    key = str(note.get("row_id") or note.get("id") or "")
+    if not key:
+        return None
+    if source == "event":
+        return fetch_event(engine, key)
+    fetch = FETCHERS.get(source)
+    if fetch is None:
+        return None
+    # A state row is read fresh (its id names the change, the row is its latest state).
+    if source in ("step", "meeting"):
+        return fetch(engine, key)
+    return _ROWS.get((source, key), lambda: fetch(engine, key))
+
+
+# ── the cursor of a live stream ──────────────────────────────────────────────────────────────
+
+@dataclass
+class Cursor:
+    """Where a live stream is in each replayable source: the last event id, the last turn's
+    (created_at, id), the last output seq. Sent as every live message's SSE id."""
+    event: Optional[str] = None
+    turn: Optional[tuple[str, str]] = None
+    output: Optional[int] = None
+
+    PREFIX = "c1:"
+
+    def encode(self) -> str:
+        turn = f"{self.turn[0]}~{self.turn[1]}" if self.turn else ""
+        return f"{self.PREFIX}{self.event or ''}|{turn}|{'' if self.output is None else self.output}"
+
+    @classmethod
+    def decode(cls, raw: Optional[str]) -> "Cursor":
+        raw = (raw or "").strip()
+        if not raw:
+            return cls()
+        if not raw.startswith(cls.PREFIX):
+            return cls(event=raw)              # an events-only stream's id
+        parts = (raw[len(cls.PREFIX):].split("|") + ["", "", ""])[:3]
+        turn = tuple(parts[1].split("~", 1)) if "~" in parts[1] else None
+        try:
+            output = int(parts[2]) if parts[2] else None
+        except ValueError:
+            output = None
+        return cls(event=parts[0] or None, turn=turn, output=output)  # type: ignore[arg-type]
+
+    def advance(self, row: dict) -> None:
+        source = row.get("source") or "event"
+        if source == "event":
+            self.event = str(row["id"])
+        elif source == "turn":
+            at = row.get("_cursor_at")
+            self.turn = (at.isoformat() if isinstance(at, datetime) else str(row.get("created_at")),
+                         str(row["id"]))
+        elif source == "output":
+            self.output = int(row["data"]["seq"])
+
+
+def replay_turns(engine: Any, after: tuple[str, str], interest: Interest,
+                 limit: int = REPLAY_MAX) -> list[dict]:
+    """The named runs' turns after (created_at, id), oldest first, at most limit + 1."""
+    runs = sorted(interest.run_ids)
+    if not runs:
+        return []
+    # Two index-led branches (idx_agent_turns_run; the acts' run indexes + idx_agent_turns_act),
+    # never an OR across the join, which reads the whole transcript table.
+    with engine.connect() as conn:
+        rows = conn.execute(sql(
+            f"SELECT * FROM ("
+            f" SELECT {_TURN_COLUMNS} FROM agent_turns t "
+            "  LEFT JOIN agent_acts a ON a.act_id = t.act_id "
+            "  WHERE t.code_task_run_id = ANY(:runs) "
+            "  AND (t.created_at, t.id) > (CAST(:c AS timestamptz), :i)"
+            " UNION"
+            f" SELECT {_TURN_COLUMNS} FROM agent_turns t "
+            "  JOIN agent_acts a ON a.act_id = t.act_id "
+            "  WHERE t.act_id IN (SELECT act_id FROM agent_acts WHERE code_task_run_id = ANY(:runs) "
+            "     UNION SELECT act_id FROM agent_acts WHERE workflow_run_id = ANY(:runs) "
+            "     UNION SELECT act_id FROM agent_acts WHERE meeting_run_id = ANY(:runs)) "
+            "  AND (t.created_at, t.id) > (CAST(:c AS timestamptz), :i)"
+            ") x ORDER BY created_at, id LIMIT :n"),
+            {"c": after[0], "i": after[1], "runs": runs, "n": limit + 1}).mappings().all()
+    return [_turn_out(r) for r in rows]
+
+
+def replay_output(engine: Any, after: int, interest: Interest,
+                  limit: int = REPLAY_MAX) -> list[dict]:
+    """The named runs' output chunks after seq `after`, oldest first, at most limit + 1."""
+    runs = sorted(interest.run_ids)
+    if not runs:
+        return []
+    with engine.connect() as conn:
+        rows = conn.execute(sql(
+            f"SELECT {_OUTPUT_COLUMNS} FROM step_output_chunks WHERE run_id = ANY(:runs) "
+            "AND seq > :s ORDER BY seq LIMIT :n"),
+            {"runs": runs, "s": int(after), "n": limit + 1}).mappings().all()
+    return [_output_out(r) for r in rows]
 
 
 def replay(engine: Any, last_event_id: str, interest: Interest,
@@ -433,45 +774,71 @@ def replay(engine: Any, last_event_id: str, interest: Interest,
     return [_row_out(r) for r in rows]
 
 
-def sse(event: dict) -> str:
-    body = json.dumps(event, default=str, separators=(",", ":"))
-    return f"id: {event['id']}\ndata: {body}\n\n"
+def sse(event: dict, sse_id: Optional[str] = None) -> str:
+    body = json.dumps({k: v for k, v in event.items() if not k.startswith("_")}, default=str,
+                      separators=(",", ":"))
+    return f"id: {sse_id or event['id']}\ndata: {body}\n\n"
 
 
 def sse_resync(reason: str) -> str:
     return f"event: resync\ndata: {json.dumps({'reason': reason})}\n\n"
 
 
+#: Sent once the subscription is open and any replay written: what a client shows can be read
+#: now and nothing after it will be missed (the console refetches its snapshot on it).
+SSE_READY = "event: ready\ndata: {}\n\n"
+
+
 async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
                  last_event_id: Optional[str] = None, max_seconds: float = 600.0,
                  heartbeat: float = HEARTBEAT_SECONDS, queue_max: int = QUEUE_MAX,
                  to_thread: Optional[Callable[..., Any]] = None) -> AsyncIterator[str]:
-    """The SSE body for one connection. Every event written has passed `interest` and
-    `viewer.allowed` for its own project and kind."""
+    """The SSE body for one connection. Every row written has passed `interest` and
+    `viewer.allowed` for its own project and kind (its source's read permission)."""
     run = to_thread or asyncio.to_thread
     loop = asyncio.get_running_loop()
     sub = hub.subscribe(interest, loop, queue_max)
     seen: set[str] = set()
+    cursor = Cursor.decode(last_event_id)
 
-    async def visible(ev: dict) -> bool:
-        if not interest.matches(ev):
+    async def visible(row: dict) -> bool:
+        if not interest.matches({**row, "run_id": (row.get("data") or {}).get("run_id")
+                                 if row.get("source") else None}):
             return False
-        return bool(await run(viewer.allowed, ev["project_id"],
-                              permission_for(ev["event_type"], ev.get("entity_type") or "")))
+        return bool(await run(viewer.allowed, row["project_id"], permission_for_row(row)))
+
+    def out(row: dict) -> str:
+        if not interest.live:
+            return sse(row)
+        cursor.advance(row)
+        return sse(row, cursor.encode())
+
+    def key(row: dict) -> str:
+        return f"{row.get('source') or 'event'}:{row['id']}"
 
     try:
         yield "retry: 3000\n: connected\n\n"
-        if last_event_id:
-            rows = await run(replay, engine, last_event_id, interest)
+        replays: list[tuple[str, Callable[[], Any]]] = []
+        if cursor.event and "event" in interest.sources:
+            replays.append(("event", lambda: replay(engine, cursor.event, interest)))
+        if cursor.turn and "turn" in interest.sources:
+            after = cursor.turn
+            replays.append(("turn", lambda: replay_turns(engine, after, interest)))
+        if cursor.output is not None and "output" in interest.sources:
+            after_seq = cursor.output
+            replays.append(("output", lambda: replay_output(engine, after_seq, interest)))
+        for source, read in replays:
+            rows = await run(read)
             if rows is None:
                 yield sse_resync("unknown_last_event_id")
-            else:
-                for ev in rows[:REPLAY_MAX]:
-                    seen.add(ev["id"])
-                    if await visible(ev):
-                        yield sse(ev)
-                if len(rows) > REPLAY_MAX:
-                    yield sse_resync("too_far_behind")
+                continue
+            for row in rows[:REPLAY_MAX]:
+                seen.add(key(row))
+                if await visible(row):
+                    yield out(row)
+            if len(rows) > REPLAY_MAX:
+                yield sse_resync("too_far_behind")
+        yield SSE_READY
         deadline = loop.time() + max_seconds
         while loop.time() < deadline:
             item = await sub.next(min(heartbeat, max(0.05, deadline - loop.time())))
@@ -482,19 +849,21 @@ async def stream(engine: Any, hub: Hub, viewer: Any, interest: Interest, *,
                 seen.clear()
                 yield sse_resync("overflow" if sub.overflowed else "gap")
                 continue
-            event_id = str(item.get("id") or "")
-            if not event_id or event_id in seen:
+            note_key = f"{item.get('source') or 'event'}:{item.get('id') or ''}"
+            if not item.get("id") or note_key in seen:
                 continue
-            seen.add(event_id)
+            seen.add(note_key)
             if len(seen) > 4 * queue_max:
                 seen = set(list(seen)[-queue_max:])
-            ev = await run(fetch_event, engine, event_id)
-            if ev is not None and await visible(ev):
-                yield sse(ev)
+            row = await run(fetch_row, engine, item)
+            if row is not None and await visible(row):
+                yield out(row)
     finally:
         hub.unsubscribe(sub)
 
 
-__all__ = ["CHANNEL", "Hub", "IdentityViewer", "Interest", "LegacyViewer", "PgListener",
-           "QUEUE_MAX", "REPLAY_MAX", "RESYNC", "Subscription", "fetch_event", "get_hub",
-           "libpq_dsn", "permission_for", "replay", "sse", "stream"]
+__all__ = ["CHANNEL", "Cursor", "FETCHERS", "Hub", "IdentityViewer", "Interest", "LegacyViewer",
+           "PgListener", "QUEUE_MAX", "REPLAY_MAX", "RESYNC", "RUN_SCOPED", "SOURCES",
+           "Subscription", "bounded_data", "fetch_event", "fetch_row", "get_hub", "libpq_dsn",
+           "permission_for", "permission_for_row", "replay", "replay_output", "replay_turns",
+           "sse", "stream"]
