@@ -5,10 +5,12 @@ only install.sh derived BOSS_WORKER_MEM_LIMIT. `remote.sh update` never runs ins
 upgraded host kept compose's `${BOSS_WORKER_MEM_LIMIT:-512m}`: one CLI-sized agent at a time
 instead of ~16.
 
-The derivation now lives once, in scripts/install/worker_mem_limit.sh, and the one compose-file
-resolver (compose_files.sh) that every lifecycle path runs calls it; remote.sh update also runs
-it by name on the host. An operator's value is kept. And when a worker still reports the bare
-512m on a machine with far more memory, the system doctor says so, naming the setting and the fix.
+The derivation now lives once, in scripts/install/worker_mem_limit.sh, called by name from every
+path that (re)creates the worker (install.sh, `boss` before `compose up`, rollback.sh, checkup.sh
+--repair, self_fix_installer.py's `up`, remote.sh update on the host) and never from read-only
+ones. .env holds every secret, so the helper only APPENDS one line, under a lock, with no temporary
+copy. An operator's value is kept. And when a worker still reports the bare 512m on a machine with
+far more memory, the system doctor says so, naming the setting and the fix.
 """
 from __future__ import annotations
 
@@ -30,11 +32,13 @@ GIB = 1024 ** 3
 #: `docker info --format {{.MemTotal}}` answers FAKE_MEM_BYTES (nothing and exit 1 when unset);
 #: every other call is logged, and a build records the --env-file it was given.
 FAKE_DOCKER = """#!/usr/bin/env bash
-if [[ "$1" == info ]]; then
+log="${FAKE_LOG:-/dev/null}"
+if [[ " $* " == *" info "* ]]; then
+  printf 'docker %s\n' "$*" >> "$log"
+  [[ " $* " == *MemTotal* ]] || exit 0
   [[ -n "${FAKE_MEM_BYTES:-}" ]] || exit 1
   echo "$FAKE_MEM_BYTES"; exit 0
 fi
-log="${FAKE_LOG:-/dev/null}"
 env_file=""
 args=("$@")
 for ((i=0; i<${#args[@]}; i++)); do
@@ -64,7 +68,8 @@ def _bin(tmp_path: Path, **extra: str) -> Path:
 
 
 def _env(bin_dir: Path, mem_gib: float | None, **extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k != "BOSS_WORKER_MEM_LIMIT"}
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("BOSS_WORKER_MEM_LIMIT", "BOSS_DOCKER_CMD")}
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     env.pop("FAKE_MEM_BYTES", None)
     if mem_gib is not None:
@@ -101,10 +106,12 @@ def test_an_absent_cap_is_derived_from_dockers_memory_within_bounds(
     assert want in done.stderr and "35% of Docker's" in done.stderr
 
 
-def test_an_empty_line_counts_as_absent_and_is_replaced(tmp_path: Path) -> None:
-    done, env_file = _helper(tmp_path, "BOSS_WORKER_MEM_LIMIT=\nBOSS_API_KEY=x\n", 16)
+def test_an_empty_line_counts_as_absent_and_the_appended_one_wins(tmp_path: Path) -> None:
+    text = "BOSS_WORKER_MEM_LIMIT=\nBOSS_API_KEY=x\n"
+    done, env_file = _helper(tmp_path, text, 16)
     assert done.returncode == 0, done.stderr
-    assert _lines(env_file) == ["BOSS_WORKER_MEM_LIMIT=5734m"]
+    # Appended, never rewritten: the empty line stays; compose reads the last one.
+    assert env_file.read_text() == text + "BOSS_WORKER_MEM_LIMIT=5734m\n"
 
 
 @pytest.mark.parametrize("value", ["2g", "1536m", '"6g"'])
@@ -129,38 +136,144 @@ def test_an_unreadable_docker_writes_nothing_rather_than_seal_in_512m(tmp_path: 
     assert "could not be read" in done.stderr and "BOSS_WORKER_MEM_LIMIT" in done.stderr
 
 
-def test_the_resolver_every_lifecycle_path_runs_writes_it(tmp_path: Path) -> None:
-    """compose_files.sh is the one call boss.sh, install.sh, upgrade.sh, rollback.sh, restore.sh,
-    checkup.sh --repair, self_fix_installer.py, mcp_access.py and remote.sh make before compose."""
+def test_an_exported_line_in_env_is_the_operators_and_wins(tmp_path: Path) -> None:
+    text = "BOSS_API_KEY=x\nexport BOSS_WORKER_MEM_LIMIT=6g\n"
+    done, env_file = _helper(tmp_path, text, 16)
+    assert done.returncode == 0, done.stderr
+    assert env_file.read_text() == text
+
+
+def test_it_measures_the_docker_boss_uses(tmp_path: Path) -> None:
+    log = tmp_path / "log"
+    # The context saved in .env, when the shell names none.
+    done, _ = _helper(tmp_path, "BOSS_DOCKER_CONTEXT=colima-boss\n", 16, FAKE_LOG=str(log),
+                      DOCKER_CONTEXT="", DOCKER_HOST="")
+    assert done.returncode == 0, done.stderr
+    assert "docker --context colima-boss info" in log.read_text()
+    # The command the caller resolved (boss.sh, remote.sh, rollback.sh pass it).
+    log.write_text("")
+    done, _ = _helper(tmp_path, "BOSS_API_KEY=x\n", 16, FAKE_LOG=str(log),
+                      BOSS_DOCKER_CMD="docker --host unix:///tmp/other.sock")
+    assert "docker --host unix:///tmp/other.sock info" in log.read_text()
+
+
+# ---- .env holds every secret: never rewritten, never lost ------------------------------------
+
+def test_a_failed_write_leaves_env_byte_identical(tmp_path: Path) -> None:
+    text = "BOSS_DB_PASSWORD=not-a-real-secret\nBOSS_API_KEY=x"   # no trailing newline
+    env_file = tmp_path / ".env"
+    env_file.write_text(text)
+    env_file.chmod(0o400)                       # the append fails, as on a full or read-only disk
+    try:
+        done = subprocess.run(["bash", str(HELPER), str(env_file)], text=True,
+                              capture_output=True, env=_env(_bin(tmp_path), 16), timeout=30)
+        assert done.returncode == 0, done.stderr
+        assert env_file.read_text() == text
+        assert "could not append" in done.stderr and "written" not in done.stderr
+    finally:
+        env_file.chmod(0o600)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".env", "bin"]   # no copy, no lock
+
+
+def test_the_helper_never_rewrites_or_copies_env() -> None:
+    text = HELPER.read_text()
+    code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    import re
+
+    assert not re.search(r'(?<!>)> ?"\$env_file"', code), "the helper must only append"
+    assert "mv " not in code and "mktemp" not in code
+    assert '>> "$env_file"' in code
+
+
+def test_four_concurrent_runs_on_a_big_env_never_lose_a_line(tmp_path: Path) -> None:
+    secrets = "".join(f"BOSS_SECRET_{i}=value-{i}\n" for i in range(3000))
+    env = _env(_bin(tmp_path), 16)
+    env_file = tmp_path / ".env"
+    for round_ in range(40):
+        env_file.write_text(secrets)
+        runs = [subprocess.Popen(["bash", str(HELPER), str(env_file)], env=env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for _ in range(4)]
+        assert all(r.wait(timeout=60) == 0 for r in runs)
+        lines = env_file.read_text().splitlines()
+        assert lines[:3000] == secrets.splitlines(), f"round {round_}: a line was lost"
+        assert lines[3000:] == ["BOSS_WORKER_MEM_LIMIT=5734m"], f"round {round_}: {lines[3000:]}"
+        assert not (tmp_path / ".env.workermem.lock").exists()
+
+
+# ---- which paths call it ------------------------------------------------------------------------
+
+def test_the_resolver_stays_pure(tmp_path: Path) -> None:
+    """compose_files.sh runs on every compose call (status, logs, CI): no Docker info, no write."""
     install = tmp_path / "install"
     (install / "scripts" / "install").mkdir(parents=True)
     for src in (HELPER, RESOLVER):
         (install / "scripts" / "install" / src.name).write_text(src.read_text())
     env_file = install / ".env"
     env_file.write_text("BOSS_API_KEY=x\n")
+    log = tmp_path / "log"
     done = subprocess.run(["bash", str(install / "scripts/install/compose_files.sh"), ".", ".env"],
                           cwd=install, text=True, capture_output=True,
-                          env=_env(_bin(tmp_path), 16), timeout=30)
+                          env=_env(_bin(tmp_path), 16, FAKE_LOG=str(log)), timeout=30)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.split() == ["-f", "scripts/install/community-compose.yml"]
-    assert _lines(env_file) == ["BOSS_WORKER_MEM_LIMIT=5734m"]
-    # A second call is a no-op: the value is now the operator's.
-    again = subprocess.run(["bash", str(install / "scripts/install/compose_files.sh"), ".", ".env"],
-                           cwd=install, text=True, capture_output=True,
-                           env=_env(_bin(tmp_path), 64), timeout=30)
-    assert again.returncode == 0 and again.stderr == ""
-    assert _lines(env_file) == ["BOSS_WORKER_MEM_LIMIT=5734m"]
+    assert env_file.read_text() == "BOSS_API_KEY=x\n"
+    assert not log.exists() or "MemTotal" not in log.read_text()
+    assert "worker_mem_limit" not in RESOLVER.read_text()
 
 
-def test_every_lifecycle_script_reaches_compose_through_the_resolver() -> None:
+def _boss(tmp_path: Path, command: str) -> tuple[subprocess.CompletedProcess, Path, str]:
+    install = tmp_path / "install"
+    (install / "scripts" / "install").mkdir(parents=True, exist_ok=True)
+    for name in ("boss.sh", "compose_files.sh", "worker_mem_limit.sh", "community-compose.yml"):
+        (install / "scripts" / "install" / name).write_text(
+            (ROOT / "scripts" / "install" / name).read_text())
+    env_file = install / ".env"
+    # Port 1: nothing answers, so status's API probe fails fast.
+    env_file.write_text("BOSS_API_KEY=x\nBOSS_API_PORT=1\nBOSS_COMMUNITY_WEB_ENABLED=0\n")
+    log = tmp_path / "log"
+    log.write_text("")
+    done = subprocess.run(["bash", str(install / "scripts/install/boss.sh"), "--dir", str(install),
+                           command], text=True, capture_output=True, timeout=120,
+                          env=_env(_bin(tmp_path), 16, FAKE_LOG=str(log)), stdin=subprocess.DEVNULL)
+    return done, env_file, log.read_text()
+
+
+def test_boss_status_never_measures_or_writes_env(tmp_path: Path) -> None:
+    done, env_file, log = _boss(tmp_path, "status")
+    assert env_file.read_text() == "BOSS_API_KEY=x\nBOSS_API_PORT=1\nBOSS_COMMUNITY_WEB_ENABLED=0\n"
+    assert "MemTotal" not in log, done.stdout + done.stderr
+
+
+def test_boss_start_writes_it_before_compose_up(tmp_path: Path) -> None:
+    done, env_file, log = _boss(tmp_path, "start")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _lines(env_file) == ["BOSS_WORKER_MEM_LIMIT=5734m"]
+    assert log.index("MemTotal") < log.index(" up -d")
+
+
+def test_every_path_that_recreates_the_worker_calls_the_helper() -> None:
     install = ROOT / "scripts" / "install"
-    for name in ("boss.sh", "upgrade.sh", "rollback.sh", "restore.sh", "checkup.sh",
-                 "remote.sh", "self_fix_installer.py", "mcp_access.py"):
-        assert "compose_files" in (install / name).read_text(), name
-    assert "boss_ensure_worker_mem_limit" in RESOLVER.read_text()
-    # install.sh derives through the helper: one formula, not a copy.
+    for name in ("boss.sh", "rollback.sh", "checkup.sh", "remote.sh", "self_fix_installer.py"):
+        assert "worker_mem_limit.sh" in (install / name).read_text(), name
+    # install.sh derives through the helper: one formula, not a copy. upgrade.sh and
+    # `boss update` run install.sh.
     text = (ROOT / "install.sh").read_text()
     assert "boss_worker_mem_limit_derive" in text and "* 35 / 100" not in text
+    assert "install.sh" in (install / "upgrade.sh").read_text()
+
+
+def test_the_doctor_uses_the_helpers_numbers() -> None:
+    import re
+
+    text = HELPER.read_text()
+    pct = int(re.search(r"^BOSS_WORKER_MEM_SHARE_PCT=(\d+)$", text, re.M).group(1))
+    low = int(re.search(r"^BOSS_WORKER_MEM_MIN_MB=(\d+)$", text, re.M).group(1))
+    high = int(re.search(r"^BOSS_WORKER_MEM_MAX_MB=(\d+)$", text, re.M).group(1))
+    assert system_doctor.WORKER_MEM_SHARE == pytest.approx(pct / 100)
+    assert system_doctor.COMPOSE_DEFAULT_WORKER_MB == low
+    assert system_doctor.WORKER_MEM_MAX_MB == high
+    compose = (ROOT / "scripts" / "install" / "community-compose.yml").read_text()
+    assert f"${{BOSS_WORKER_MEM_LIMIT:-{low}m}}" in compose
 
 
 # ---- remote.sh update, on the remote host ---------------------------------------------------
@@ -234,6 +347,7 @@ def test_remote_update_derives_the_cap_on_the_host_before_the_build(tmp_path: Pa
     assert done.returncode == 0, done.stdout + done.stderr
     # Over the ssh session, in the shipped tree, against the .env the build reads.
     assert "bash scripts/install/worker_mem_limit.sh '.env.worker-next." in ssh_log
+    assert "BOSS_DOCKER_CMD='docker'" in ssh_log
     assert _lines(env_file) == ["BOSS_WORKER_MEM_LIMIT=5734m"]
     build_env = log.split("--- build env\n", 1)[1]
     assert "BOSS_WORKER_MEM_LIMIT=5734m" in build_env.splitlines()

@@ -220,6 +220,10 @@ for repo in "${IMAGES[@]}"; do
   fi
   "${DOCKER[@]}" tag "$repo:$PREV_TAG" "$repo:$TAG" </dev/null
 done
+# The worker's memory cap (BOSSAPP-1540): written into .env when absent, before the recreate.
+if [[ -f "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" ]]; then
+  BOSS_DOCKER_CMD="${DOCKER[*]}" bash "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" "$ENV_FILE" </dev/null || true
+fi
 "${COMPOSE[@]}" up -d --no-build --pull never --no-deps --force-recreate "${SERVICES[@]}" </dev/null >&2
 
 # 4. The install record follows the release that runs.

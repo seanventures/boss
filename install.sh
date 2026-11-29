@@ -1360,17 +1360,17 @@ BOSS_DOCKER_CONTEXT="${BOSS_DOCKER_CONTEXT:-${DOCKER_CONTEXT:-}}"
 
 # THE WORKER'S MEMORY FOLLOWS "AGENTS AT ONCE" (BOSSAPP-1512). A workflow's parallel agent steps
 # run in the worker container, and a CLI brain is ~300 MB there, so a fixed 512m held about one.
-# The one derivation (scripts/install/worker_mem_limit.sh, shared with every lifecycle path
-# through compose_files.sh): 35% of the Docker engine's memory, between 512 MiB and 8 GiB. An
-# operator's value, exported or already in .env, is kept. Docker's memory unreadable: the line
-# is left empty (compose's 512m) and the resolver below fills it once Docker answers.
+# The one derivation (scripts/install/worker_mem_limit.sh, shared with every path that recreates
+# the worker): 35% of the Docker engine's memory, between 512 MiB and 8 GiB, measured on the
+# Docker this run resolved. An operator's value, exported or already in .env, is kept. Docker's
+# memory unreadable: the line is left empty (compose's 512m); the next update fills it.
 if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ] && [ -f "$ENV_FILE" ]; then
   BOSS_WORKER_MEM_LIMIT="$(grep -m 1 '^BOSS_WORKER_MEM_LIMIT=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true)"
 fi
 if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ] && [ -f scripts/install/worker_mem_limit.sh ]; then
   # shellcheck source=scripts/install/worker_mem_limit.sh
   . scripts/install/worker_mem_limit.sh
-  BOSS_WORKER_MEM_LIMIT="$(boss_worker_mem_limit_derive)"
+  BOSS_WORKER_MEM_LIMIT="$(BOSS_DOCKER_CMD="${DOCKER[*]}" boss_worker_mem_limit_derive)"
 fi
 
 _new_env="$INSTALL_DIR/.env.writing.$$"

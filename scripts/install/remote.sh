@@ -466,11 +466,11 @@ ensure_dedicated_mark() {
 # THE WORKER'S MEMORY CAP (BOSSAPP-1540). `update` never runs install.sh, so before this an
 # upgraded host kept compose's bare 512m worker cap: one CLI-sized agent at a time (boss-1,
 # 2026-11-29). The one derivation (scripts/install/worker_mem_limit.sh) runs ON THE HOST, in the
-# shipped tree, against the .env the build and recreate read, measuring that host's Docker. An
-# operator's value is kept. compose_files.sh runs it too; calling it by name here says the line.
+# shipped tree, against the .env the build and recreate read, measuring that host's Docker (the
+# command preflight resolved). An operator's value is kept; .env is appended to, never rewritten.
 ensure_worker_mem_limit() {
   local env_file="$1" out
-  out="$(rsh "cd '$DIR' && if [ -f scripts/install/worker_mem_limit.sh ]; then bash scripts/install/worker_mem_limit.sh '$env_file' 2>&1; else echo 'no-helper'; fi")" \
+  out="$(rsh "cd '$DIR' && if [ -f scripts/install/worker_mem_limit.sh ]; then BOSS_DOCKER_CMD='$REMOTE_DOCKER' bash scripts/install/worker_mem_limit.sh '$env_file' 2>&1; else echo 'no-helper'; fi")" \
     || { warn "BOSS_WORKER_MEM_LIMIT was not checked on $HOST; the worker may keep compose's 512m (one agent at a time)"; return 0; }
   if [[ "$out" == no-helper ]]; then
     warn "this BOSS tree has no worker_mem_limit.sh; BOSS_WORKER_MEM_LIMIT on $HOST is left as it is"

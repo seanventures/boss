@@ -19,11 +19,6 @@
 # api, worker and runner, the services that run coding engines, and adds only security_opt and
 # one environment variable: never a capability, privileged, or an unconfined profile.
 #
-# THE WORKER'S MEMORY CAP rides on the same call (worker_mem_limit.sh, BOSSAPP-1540): every path
-# that reaches compose through here writes BOSS_WORKER_MEM_LIMIT into that .env when it is
-# absent (35% of Docker's memory; an operator's value is kept), so no lifecycle path recreates
-# the worker at compose's bare 512m. Messages go to stderr; stdout stays the -f arguments.
-#
 # Sourced: boss_compose_files INSTALL_DIR [ENV_FILE] sets the array BOSS_COMPOSE_FILES.
 # Run:     compose_files.sh INSTALL_DIR [ENV_FILE] prints the arguments, one per line.
 # INSTALL_DIR is used as given in the -f paths ("." gives relative ones).
@@ -49,15 +44,8 @@ _boss_yaml_path() {  # a YAML double-quoted scalar Compose will not interpolate
   printf '"%s"' "$s"
 }
 
-_BOSS_COMPOSE_FILES_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)"
-
 boss_compose_files() {
   local dir="$1" env_file="${2:-$1/.env}" mode abs overlay tmp prefix
-  if [[ -f "$_BOSS_COMPOSE_FILES_HERE/worker_mem_limit.sh" ]]; then
-    # shellcheck source=worker_mem_limit.sh
-    source "$_BOSS_COMPOSE_FILES_HERE/worker_mem_limit.sh"
-    boss_ensure_worker_mem_limit "$env_file" || true
-  fi
   prefix="${dir%/}/"; [[ "$dir" != . ]] || prefix=""
   BOSS_COMPOSE_FILES=(-f "${prefix}scripts/install/community-compose.yml")
   mode="$(boss_engine_sandbox_mode "$env_file")" || return 1

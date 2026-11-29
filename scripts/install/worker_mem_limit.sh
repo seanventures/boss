@@ -8,35 +8,61 @@
 # install.sh) kept 512m — boss-1, 2026-11-29: one agent at once instead of ~16.
 #
 # The derivation lives here, once: 35% of the Docker engine's memory (16 GB → room for 16
-# CLI-sized agents), between 512 MiB and 8 GiB. The one compose-file resolver
-# (compose_files.sh), which every lifecycle path runs before compose, calls
-# boss_ensure_worker_mem_limit, so install.sh, upgrade.sh, boss.sh, rollback.sh, restore.sh,
-# checkup.sh --repair, self_fix_installer.py, mcp_access.py and remote.sh update (on the remote
-# host, in the shipped tree) all write it into .env when it is absent. remote.sh update also
-# calls it by name, before the build, so the line is said.
+# CLI-sized agents), between 512 MiB and 8 GiB. It is called by name from the paths that create
+# or recreate the worker: install.sh (and so upgrade.sh and `boss update`), `boss` when it runs
+# `compose up`, rollback.sh, checkup.sh --repair, self_fix_installer.py's `up`, and remote.sh
+# update (on the remote host). Read-only commands (`boss status`, logs, the resolver
+# compose_files.sh) never call it, so they never touch Docker's info or .env.
 #
-# AN OPERATOR'S VALUE IS KEPT: a non-empty BOSS_WORKER_MEM_LIMIT line in .env is never changed;
-# with none, an exported BOSS_WORKER_MEM_LIMIT is what gets written. When Docker's memory cannot
-# be read nothing is written (compose's 512m stays, and Setup's system doctor names it), so an
-# unreadable Docker never seals the small default into .env.
+# AN OPERATOR'S VALUE IS KEPT: a non-empty BOSS_WORKER_MEM_LIMIT line in .env (`export ` prefix
+# allowed) is never changed; with none, an exported BOSS_WORKER_MEM_LIMIT is what gets written.
+# When Docker's memory cannot be read nothing is written (compose's 512m stays, and Setup's system
+# doctor names it), so an unreadable Docker never seals the small default into .env.
+#
+# .ENV HOLDS EVERY SECRET, SO IT IS NEVER REWRITTEN: the line is APPENDED (compose reads the last
+# one, so an earlier empty line is harmless), after a newline when the file lacks a final one,
+# under a mkdir lock, with no temporary copy. A failed append leaves at most that newline.
+#
+# Which Docker: BOSS_DOCKER_CMD (the command the caller resolved, e.g. "sudo -n docker --host
+# unix:///var/run/docker.sock"); else `docker` on DOCKER_CONTEXT, or the .env's
+# BOSS_DOCKER_CONTEXT when the shell names none; else `sudo -n docker` on the default socket.
 #
 # Sourced: boss_worker_mem_limit_derive [DOCKER_MB]   prints e.g. 5734m (measures when no arg;
 #                                                     prints nothing when it cannot measure)
-#          boss_ensure_worker_mem_limit ENV_FILE      writes the line when absent; never fails
+#          boss_ensure_worker_mem_limit ENV_FILE      appends the line when absent; never fails
 # Run:     worker_mem_limit.sh ENV_FILE               the same as ensure; says what it did.
-# Messages go to stderr only: compose_files.sh's stdout is compose's -f arguments.
+# Messages go to stderr only.
 
 BOSS_WORKER_MEM_SHARE_PCT=35
 BOSS_WORKER_MEM_MIN_MB=512
 BOSS_WORKER_MEM_MAX_MB=8192
+_BOSS_WML_KEY='^[[:space:]]*(export[[:space:]]+)?BOSS_WORKER_MEM_LIMIT='
 
-# The Docker engine's memory in MiB (`docker info` MemTotal: the VM's on Docker Desktop/Colima,
-# the host's on Linux); nothing when it cannot be read. Tries sudo -n the way upgrade.sh does.
+_boss_wml_info() {  # MemTotal bytes from `<docker words...> info`, or nothing
+  "$@" info --format '{{.MemTotal}}' 2>/dev/null </dev/null || true
+}
+
+# The Docker engine's memory in MiB (the VM's on Docker Desktop/Colima, the host's on Linux);
+# nothing when it cannot be read. ENV_FILE (optional) supplies BOSS_DOCKER_CONTEXT.
 boss_docker_mem_mb() {
-  local bytes
-  bytes="$(docker info --format '{{.MemTotal}}' 2>/dev/null </dev/null || true)"
-  if ! [[ "$bytes" =~ ^[0-9]+$ ]] || [[ "$bytes" -eq 0 ]]; then
-    bytes="$(sudo -n docker info --format '{{.MemTotal}}' 2>/dev/null </dev/null || true)"
+  local env_file="${1:-}" bytes="" ctx
+  if [[ -n "${BOSS_DOCKER_CMD:-}" ]]; then
+    # shellcheck disable=SC2086 # the caller's resolved command, as words
+    bytes="$(_boss_wml_info $BOSS_DOCKER_CMD)"
+  else
+    ctx="${DOCKER_CONTEXT:-}"
+    if [[ -z "$ctx" && -z "${DOCKER_HOST:-}" && -n "$env_file" ]]; then
+      ctx="$(grep -E '^[[:space:]]*(export[[:space:]]+)?BOSS_DOCKER_CONTEXT=' "$env_file" 2>/dev/null \
+             | tail -n 1 | cut -d= -f2- | tr -d "\"' \t\r" || true)"
+    fi
+    if [[ -n "$ctx" ]]; then
+      bytes="$(_boss_wml_info docker --context "$ctx")"
+    else
+      bytes="$(_boss_wml_info docker)"
+      if ! [[ "$bytes" =~ ^[0-9]+$ ]] || [[ "$bytes" -eq 0 ]]; then
+        bytes="$(_boss_wml_info sudo -n docker --host unix:///var/run/docker.sock)"
+      fi
+    fi
   fi
   [[ "$bytes" =~ ^[0-9]+$ ]] && [[ "$bytes" -gt 0 ]] || return 0
   echo $(( bytes / 1048576 ))
@@ -56,39 +82,55 @@ boss_worker_mem_limit_derive() {
 # quotes and spaces stripped; empty when absent or empty.
 boss_worker_mem_limit_in() {
   local raw
-  raw="$(grep -E '^[[:space:]]*BOSS_WORKER_MEM_LIMIT=' "$1" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
+  raw="$(grep -E "$_BOSS_WML_KEY" "$1" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
   raw="${raw%%#*}"
   printf '%s' "$raw" | tr -d "\"' \t\r"
 }
 
+_boss_wml_append() {  # ENV_FILE VALUE: append only, never rewrite; 0 only when the line landed
+  local env_file="$1" value="$2"
+  if [[ -s "$env_file" ]] && [[ -n "$(tail -c 1 "$env_file" 2>/dev/null)" ]]; then
+    printf '\n' >> "$env_file" 2>/dev/null || return 1
+  fi
+  printf 'BOSS_WORKER_MEM_LIMIT=%s\n' "$value" >> "$env_file" 2>/dev/null || return 1
+  # Prove it: the last value must now be the one written.
+  [[ "$(boss_worker_mem_limit_in "$env_file")" == "$value" ]]
+}
+
 boss_ensure_worker_mem_limit() {
-  local env_file="$1" value how tmp
+  local env_file="$1" value how lock i rc=0
   [[ -f "$env_file" ]] || return 0
   [[ -z "$(boss_worker_mem_limit_in "$env_file")" ]] || return 0
   if [[ -n "${BOSS_WORKER_MEM_LIMIT:-}" ]]; then
     value="$BOSS_WORKER_MEM_LIMIT"; how="the value exported in this shell"
   else
-    local mb; mb="$(boss_docker_mem_mb)"
+    local mb; mb="$(boss_docker_mem_mb "$env_file")"
     value="$(boss_worker_mem_limit_derive "$mb")"
     if [[ -z "$value" ]]; then
-      echo "BOSS_WORKER_MEM_LIMIT: Docker's memory could not be read, so the worker keeps compose's 512m (one agent at a time); set BOSS_WORKER_MEM_LIMIT in $env_file (e.g. 4g) and run boss update." >&2
+      echo "BOSS_WORKER_MEM_LIMIT: Docker's memory could not be read, so the worker keeps compose's 512m (one agent at a time); set BOSS_WORKER_MEM_LIMIT in $(basename "$env_file") (e.g. 4g) and run boss update." >&2
       return 0
     fi
     how="${BOSS_WORKER_MEM_SHARE_PCT}% of Docker's $(awk -v m="$mb" 'BEGIN { printf "%.1f", m / 1024 }') GB"
   fi
-  tmp="$env_file.workermem.$$"
-  if { grep -vE '^[[:space:]]*BOSS_WORKER_MEM_LIMIT=' "$env_file" || true; } > "$tmp" 2>/dev/null; then
-    if [[ -s "$tmp" ]] && [[ -n "$(tail -c 1 "$tmp")" ]]; then printf '\n' >> "$tmp"; fi
-    printf 'BOSS_WORKER_MEM_LIMIT=%s\n' "$value" >> "$tmp"
-    # cat >, not mv: the file keeps its owner and mode (.env is 600).
-    if cat "$tmp" > "$env_file" 2>/dev/null; then
-      rm -f "$tmp"
-      echo "BOSS_WORKER_MEM_LIMIT=$value written to $(basename "$env_file") ($how): the worker's cap for agents at once." >&2
-      return 0
-    fi
+  # ONE WRITER AT A TIME (mkdir is atomic). A lock older than a minute is a killed writer's.
+  lock="$env_file.workermem.lock"
+  for i in $(seq 1 100); do
+    mkdir "$lock" 2>/dev/null && break
+    if [[ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then rmdir "$lock" 2>/dev/null; fi
+    sleep 0.1
+    [[ "$i" -lt 100 ]] || { echo "BOSS_WORKER_MEM_LIMIT: $(basename "$env_file") is being written by another run; left as it is." >&2; return 0; }
+  done
+  # Another run may have written it while this one waited.
+  if [[ -n "$(boss_worker_mem_limit_in "$env_file")" ]]; then
+    rmdir "$lock" 2>/dev/null; return 0
   fi
-  rm -f "$tmp"
-  echo "BOSS_WORKER_MEM_LIMIT: could not write $env_file; the worker keeps compose's 512m (one agent at a time)." >&2
+  _boss_wml_append "$env_file" "$value" || rc=1
+  rmdir "$lock" 2>/dev/null
+  if [[ "$rc" -eq 0 ]]; then
+    echo "BOSS_WORKER_MEM_LIMIT=$value written to $(basename "$env_file") ($how): the worker's cap for agents at once." >&2
+  else
+    echo "BOSS_WORKER_MEM_LIMIT: could not append to $(basename "$env_file"); the worker keeps compose's 512m (one agent at a time)." >&2
+  fi
   return 0
 }
 

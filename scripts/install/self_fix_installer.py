@@ -296,6 +296,20 @@ class Host:
         files[1] = base
         return files
 
+    def ensure_worker_mem_limit(self) -> None:
+        """`up` (re)creates the worker: its memory cap goes into .env first when absent
+        (scripts/install/worker_mem_limit.sh, BOSSAPP-1540), measured on this install's Docker.
+        Best effort: the helper never fails and never rewrites .env."""
+        helper = self.dir / "scripts/install/worker_mem_limit.sh"
+        if not helper.is_file():
+            return
+        try:
+            subprocess.run(["bash", str(helper), str(self.env_file)], text=True,
+                           capture_output=True, timeout=60, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "BOSS_DOCKER_CMD": " ".join(self.docker)})
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
     def compose(self, *args: str, compose_file: Optional[Path] = None,
                 project_dir: Optional[Path] = None, env: Optional[dict[str, str]] = None
                 ) -> tuple[int, str]:
@@ -308,6 +322,8 @@ class Host:
             files = self.compose_files(compose_file)
         except RuntimeError as error:
             return 1, str(error)
+        if args and args[0] == "up":
+            self.ensure_worker_mem_limit()
         argv = [*self.docker, "compose", *files,
                 *(["--project-directory", str(project_dir)] if project_dir else []),
                 "--env-file", str(self.env_file), *profiles, *args]
