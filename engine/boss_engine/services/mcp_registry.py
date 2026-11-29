@@ -2056,7 +2056,48 @@ class PersonalReadDeferred(RuntimeError):
     retryable = False
 
 
-def call_tool_with_receipt(
+def _personal_read_slots() -> int:
+    """How many personal reads may wait on a person at once in this process.
+
+    A personal read can wait up to BOSS_MCP_PERSONAL_READ_TIMEOUT_SECONDS for the person to
+    finish a provider sign-in, and its caller's database connection stays checked out the whole
+    time. Unbounded, a handful of slow sign-ins exhausted the pool for everything else; the cap
+    is a quarter of the pool (pool + overflow), at least one, and never above the setting."""
+    import os
+
+    def _int(name: str, default: int) -> int:
+        try:
+            return int(os.environ.get(name) or default)
+        except ValueError:
+            return default
+
+    pool = _int("BOSS_DB_POOL_SIZE", 5) + _int("BOSS_DB_MAX_OVERFLOW", 10)
+    return max(1, min(_int("BOSS_MCP_PERSONAL_READS_MAX", 2), pool // 4))
+
+
+_PERSONAL_READS = threading.BoundedSemaphore(_personal_read_slots())
+
+
+def call_tool_with_receipt(connection: Connection, settings: Any, project_id: str,
+                           server: dict[str, Any], tool_name: str, inputs: dict[str, Any],
+                           **kwargs: Any) -> dict[str, Any]:
+    """:func:`_call_tool_with_receipt`, with a long personal read admitted only while a slot is
+    free (:func:`_personal_read_slots`): a read that cannot get one is deferred at once, before
+    any receipt is written, instead of holding another connection."""
+    if _personal_read_timeout(settings, server, tool_name) is None:
+        return _call_tool_with_receipt(connection, settings, project_id, server, tool_name,
+                                       inputs, **kwargs)
+    if not _PERSONAL_READS.acquire(blocking=False):
+        raise PersonalReadDeferred("Other personal reads are waiting on a sign-in right now. "
+                                   "Try again in a minute.")
+    try:
+        return _call_tool_with_receipt(connection, settings, project_id, server, tool_name,
+                                       inputs, **kwargs)
+    finally:
+        _PERSONAL_READS.release()
+
+
+def _call_tool_with_receipt(
     connection: Connection,
     settings: Any,
     project_id: str,
@@ -2459,13 +2500,29 @@ def _with_stored_tools(connection: Connection, project_id: str,
     return {**server, "tools": tools if isinstance(tools, list) else []}
 
 
-def _declared_tier(server: dict[str, Any], tool_name: str) -> Any:
-    """The tier a server's last tool list said this tool claims, if any (it may only raise)."""
+def declares_not_read_only(server: dict[str, Any], tool_name: str) -> bool:
+    """Does the tool's own MCP annotation say it is NOT read-only (readOnlyHint false, or
+    destructiveHint true)? Such a claim may only raise its tier: nothing automatic makes it 0."""
     for tool in server.get("tools") or []:
         if isinstance(tool, dict) and tool.get("name") == tool_name:
             annotations = tool.get("annotations") or {}
-            return tool.get("risk_tier", annotations.get("risk_tier")
-                            if isinstance(annotations, dict) else None)
+            if isinstance(annotations, dict):
+                return (annotations.get("readOnlyHint") is False
+                        or annotations.get("destructiveHint") is True)
+    return False
+
+
+def _declared_tier(server: dict[str, Any], tool_name: str) -> Any:
+    """The tier a server's last tool list said this tool claims, if any (it may only raise).
+    A tool that says it is not read-only claims at least tier 1."""
+    for tool in server.get("tools") or []:
+        if isinstance(tool, dict) and tool.get("name") == tool_name:
+            annotations = tool.get("annotations") or {}
+            claimed = tool.get("risk_tier", annotations.get("risk_tier")
+                               if isinstance(annotations, dict) else None)
+            if claimed is None and declares_not_read_only(server, tool_name):
+                return 1
+            return claimed
     return None
 
 

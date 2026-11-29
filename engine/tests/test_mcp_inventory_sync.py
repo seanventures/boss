@@ -258,6 +258,9 @@ def test_console_sync_applies_crew_defaults_and_keeps_disabled_agents_off(tmp_pa
         require_write_actor=lambda *args: "operator", require_reader=lambda *args: None))
     client = TestClient(app)
     profile = {"source": "codex", "name": entry.name, "url": entry.url, "tools": entry.runtime_tools}
+    # Review of #409: a sync grants nobody unless it says one agent or, explicitly, every agent.
+    unnamed = {"project_id": project, "agent_reads": [profile]}
+    profile = dict(profile, all_agents=True)
     request = {"project_id": project, "agent_reads": [profile, dict(profile, name="stale")]}
     try:
         with engine.begin() as c:
@@ -265,6 +268,10 @@ def test_console_sync_applies_crew_defaults_and_keeps_disabled_agents_off(tmp_pa
             for role in ("dev", "qa"):
                 c.execute(text("INSERT INTO roles (id,project_id,role_key,display_name) VALUES (:id,:p,:r,:r)"),
                           {"id": project + role, "p": project, "r": role})
+        refused, = client.post("/v1/mcp/sync/workstation", json=unnamed).json()["agent_access"]
+        assert "Choose one agent" in refused["error"]
+        with engine.begin() as c:
+            assert agents.list_role_mcp(c, project) == []
         result = client.post("/v1/mcp/sync/workstation", json=request)
         assert result.status_code == 200, result.text
         applied, stale = result.json()["agent_access"]
@@ -274,9 +281,28 @@ def test_console_sync_applies_crew_defaults_and_keeps_disabled_agents_off(tmp_pa
             assert {g["role_key"] for g in agents.list_role_mcp(c, project)} == {"dev", "qa"}
             agents.revoke_mcp(c, project, actor="operator", role_key="qa", mcp_server_id=sid)
         assert client.post("/v1/mcp/sync/workstation", json=request).status_code == 200
-        assert permissions == ["agent_ability:assign"] * 2
+        assert permissions == ["agent_ability:assign"] * 3
         with engine.begin() as c:
             grant, = agents.list_role_mcp(c, project)
             assert (grant["role_key"], grant["tools"]) == ("dev", ["search"])
     finally:
         engine.dispose()
+
+
+def test_a_workstation_endpoint_belongs_to_the_person_who_synced_it():
+    # Review of #409: the companion behind a workstation endpoint serves one person's upstream
+    # session, so its server records that person and only they may sign in (mcp_oauth).
+    engine = create_engine(os.environ["BOSS_TEST_DATABASE_URL"])
+    project = "owner-" + uuid.uuid4().hex
+    with engine.connect() as conn:
+        conn.begin()
+        conn.execute(text("INSERT INTO projects (id,workspace_id,name,slug) VALUES (:p,'workspace_test',:p,:p)"), {"p": project})
+        batch = sync.Inventory(project_id=project, source="codex", entries=[
+            sync.Entry(name="desk", kind="stdio", auth="oauth", url="https://localhost:8791/mcp", runtime_tools=["search"]),
+            sync.Entry(name="docs", kind="https", auth="oauth", url="https://docs.example/mcp")])
+        rows = {r["name"]: r for r in sync.sync(conn, None, project, "operator", [batch], owner="usr_owner_409")}
+        servers = {s["id"]: s for s in mcp_registry.list_mcp_servers(conn, project)}
+        assert servers[rows["desk"]["server_id"]]["provenance"]["owner_principal"] == "usr_owner_409"
+        assert "owner_principal" not in servers[rows["docs"]["server_id"]]["provenance"]
+        conn.rollback()
+    engine.dispose()

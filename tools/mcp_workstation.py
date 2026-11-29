@@ -40,6 +40,9 @@ class Pairing:
         self.browser_digest = ""
         self.expires = 0
         self.selected = set()
+        # THE ONE BOSS PERSON this workstation serves: bound at the first approved consent, and
+        # every later consent must be asked for by the same person (login_hint from BOSS).
+        self.user = ""
 
     def claim(self, code, selected):
         if not selected or not isinstance(selected, list) or not all(isinstance(n, str) and n in self.names for n in selected):
@@ -62,9 +65,26 @@ class Pairing:
         self.browser_digest = digest(key)
         self.selected = set(selected)
         self.expires = time.time() + 8 * 3600
-        if self.store:
-            self.store.save({"browser": self.browser_digest, "selected": sorted(self.selected), "expires": self.expires})
+        self.save()
         return key
+
+    def save(self):
+        if self.store:
+            self.store.save({"browser": self.browser_digest, "selected": sorted(self.selected),
+                             "expires": self.expires, "user": self.user})
+
+    def bind_check(self, user):
+        if not isinstance(user, str) or not user or len(user) > 320:
+            raise ValueError("BOSS did not say which person is asking. Start the sign-in from BOSS.")
+        if self.user and not hmac.compare_digest(self.user, user):
+            raise ValueError("This workstation serves another BOSS person. Only they can connect it.")
+
+    def bind(self, user):
+        """Refuse a consent asked for by anyone but the bound person; bind the first one."""
+        self.bind_check(user)
+        if not self.user:
+            self.user = user
+            self.save()
 
     def valid(self, key):
         return (isinstance(key, str) and bool(key) and self.expires > time.time() and
@@ -83,6 +103,7 @@ def browser_app(origin, pairing, resources):
                 pairing.browser_digest = state.get("browser", "")
                 pairing.selected = set(state.get("selected", []))
                 pairing.expires = state.get("expires", 0)
+                pairing.user = state.get("user", "")
             yield
 
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
@@ -144,6 +165,7 @@ def browser_app(origin, pairing, resources):
                 if pairing.store:
                     pairing.store.save({})
                 pairing.expires = 0
+                pairing.user = ""  # Unpairing also releases the person this workstation served.
             return {"forgotten": True}
         return Response(status_code=404)
 
@@ -263,11 +285,16 @@ def publish(config):
                 os.replace(f.name, folder / (name + ".json"))
             finally:
                 Path(f.name).unlink(missing_ok=True)
+    # Where this workstation's companion page is, for the console's "Open companion".
+    companion = f"https://localhost:{config['pair_port']}/" if config.get("pair_port") else None
+    if companion:
+        (folder.parent / f"{project}--companion.json").write_text(json.dumps({"url": companion}))
     if destination.get("inventory"):
         rows = [{"name": name, "kind": "stdio"} for name in config["connectors"]]
         apply_runtimes(rows, folder.parent / (folder.name + ".json"))
         write_snapshot(Path(destination["install"]), project, source, json.dumps({
-            "project_id": project, "source": source, "entries": rows}))
+            "project_id": project, "source": source, "entries": rows,
+            **({"companion_url": companion} if companion else {})}))
 
 
 

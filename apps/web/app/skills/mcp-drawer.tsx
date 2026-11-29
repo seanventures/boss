@@ -291,7 +291,7 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
       </>}
       agents={<>
           {imported && hasPublishedReads(imported) && <details className="mcp-advanced"><summary>Project access defaults</summary>
-            <McpAgentSetup row={imported} projectId={projectId} actor={actor} onEnabled={() => onChanged()}/>
+            <McpAgentSetup row={imported} projectId={projectId} actor={actor} crew={crew} onEnabled={() => onChanged()}/>
           </details>}
           <AccessGrantsList projectId={projectId} actor={actor} serverId={server.id} onChanged={() => onChanged()} />
           <ul className="kit-agent-grid">

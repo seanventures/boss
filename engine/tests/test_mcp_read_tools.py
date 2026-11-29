@@ -222,3 +222,30 @@ def test_absent_jira_instance_does_not_blame_an_unrelated_grant(configured, monk
         result = mcp_read_tools.discover(ctx, project_id="p", actor="alice", args={"_role": "Helm", **args})
         assert result["tools"] == result["blocked"] == []
         assert result["servers"] == {}
+
+
+def test_a_tool_that_says_it_is_not_read_only_is_never_tier_zero_on_its_own(configured):
+    # Review of #409: the MCP readOnlyHint is honoured. A tool that says it writes claims tier 1 on
+    # a tier-0 server, so it drops out of the reads; only a person's explicit override lowers it.
+    ctx, server, calls = configured
+    server["tools"][0]["annotations"] = {"readOnlyHint": False}
+    assert mcp_registry.declares_not_read_only(server, "confluence_search")
+    assert mcp_registry.tool_tier(server, "confluence_search", mcp_registry._declared_tier(server, "confluence_search")) == 1
+    assert read(ctx)["status"] == "access_required"
+    assert not calls
+
+
+def test_personal_reads_beyond_the_cap_are_deferred_before_any_receipt(monkeypatch):
+    # Review of #409: a personal read holds its caller's connection while the person signs in,
+    # so only a few may wait at once; one more is deferred before it touches the database.
+    import threading
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(mcp_registry, "_PERSONAL_READS", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(mcp_registry, "_call_tool_with_receipt", lambda *a, **k: pytest.fail("no slot, no call"))
+    server = {"credential_policy": "per_user", "risk_tier": 0, "tools": [{"name": "search"}]}
+    settings = SimpleNamespace(mcp_personal_read_timeout_seconds=180)
+    assert mcp_registry._PERSONAL_READS.acquire(blocking=False)
+    with pytest.raises(mcp_registry.PersonalReadDeferred):
+        mcp_registry.call_tool_with_receipt(None, settings, "p", server, "search", {},
+                                            dedupe_key="k", tenant_scope=("o", "w"))

@@ -995,3 +995,30 @@ def test_a_sign_in_completes_only_for_whoever_started_it(eng, project, fake, peo
         assert creds.list_credentials(c, project, server_id=shared) == []
     done, _ = _sign_in(eng, project, fake, shared, started_by=PERSON, completed_by=PERSON)
     assert done["credential"]["subject_kind"] == "org"
+
+
+def test_a_workstation_server_signs_in_only_its_owner(eng, project, fake):
+    # Review of #409: a companion serves its owner's upstream session behind one grant, so a
+    # credential for it held by anyone else reads as the owner. Only the owner may sign in —
+    # refused when a sign-in starts and again at the callback; the owner's start names them.
+    sid = _oauth_server(eng, project, fake, name="workstation-wiki", policy="per_user")
+    with eng.begin() as c:
+        c.execute(text("UPDATE mcp_servers SET provenance = provenance || "
+                       "jsonb_build_object('owner_principal', 'usr_owner_409') WHERE id = :id"), {"id": sid})
+    for kind, subject in (("user", "usr_other_409"), ("org", None), ("agent", "pm")):
+        with pytest.raises(mcp_oauth.McpOAuthError) as refused:
+            _sign_in(eng, project, fake, sid, subject_kind=kind, subject_id=subject)
+        assert refused.value.code == "not_the_owner"
+    _, started = _sign_in(eng, project, fake, sid, subject_kind="user", subject_id="usr_owner_409")
+    assert "login_hint=usr_owner_409" in started["redirect"]
+    # A sign-in started while it was still the owner's is refused if the owner changed since.
+    redirect = "https://boss.example.test" + mcp_oauth.CALLBACK_PATH
+    again = mcp_oauth.begin_sign_in(eng.begin, None, project, sid, subject_kind="user",
+                                    subject_id="usr_owner_409", redirect_uri=redirect, actor="operator")
+    code, state = fake.issue_code(again["redirect"])
+    with eng.begin() as c:
+        c.execute(text("UPDATE mcp_servers SET provenance = provenance || "
+                       "jsonb_build_object('owner_principal', 'usr_new_owner_409') WHERE id = :id"), {"id": sid})
+    with pytest.raises(mcp_oauth.McpOAuthError) as refused:
+        mcp_oauth.complete(eng.begin, None, state=state, code=code, completed_by="usr_owner_409")
+    assert refused.value.code == "not_the_owner"

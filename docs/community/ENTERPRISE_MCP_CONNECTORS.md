@@ -103,10 +103,13 @@ row opens account settings, discovered tools, reviews and agent assignments.
 Configured tool names describe the host profile. Discovery and authorization
 determine which tools BOSS can use. Each connector's own upstream grants apply.
 
-Expand **Sync enables listed reads for all project agents** to inspect the named tools.
-**Sync MCP** registers the displayed personal endpoints and applies these reads to the current project crew.
-An operator needs both server review and agent assignment rights. The console reports any connector whose
-profile changed or whose existing policy blocks access. Inventory-only CLI sync does not grant agent access.
+**Sync MCP** registers the displayed personal endpoints and grants no agent. Open a connector and use
+**Agent access** to mark its published reads read-only and grant them to one named agent, or to every
+agent only when you pick **Every agent (N)**. That needs both server review and agent assignment rights,
+and a tool whose MCP annotations say it is not read-only is refused.
+
+A workstation endpoint belongs to the person who synced it: only that person can sign in to it, and the
+companion serves only the BOSS person it first approved (shown on its consent page). Unpair to release it.
 
 In a connector’s **Agents** section, the avatar switches show the saved assignments. Switch any agent off to
 revoke its grant. Later syncs preserve that choice and any existing per-agent tool restrictions.

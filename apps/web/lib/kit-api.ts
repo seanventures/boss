@@ -69,15 +69,16 @@ export const kitApi = {
 export type McpInventoryEntry = { source: string; name: string; state: string; server_id: string | null; properties?: { kind?: string; launcher?: string; url?: string; auth?: string; runtime_tools?: string[] } };
 
 export const mcpApi = {
-  enableImportedReads: (projectId: string, actor: string, row: McpInventoryEntry) =>
+  enableImportedReads: (projectId: string, actor: string, row: McpInventoryEntry, to: { role: string } | { all_agents: true }) =>
     write<{ server_id: string }>("/api/mcp", { action: "enable_import_reads", project_id: projectId, actor,
-      source: row.source, name: row.name, url: row.properties?.url, tools: row.properties?.runtime_tools, all_agents: true }, "Enable agent reads"),
+      source: row.source, name: row.name, url: row.properties?.url, tools: row.properties?.runtime_tools,
+      ...("role" in to ? { role: to.role } : { all_agents: true }) }, "Enable agent reads"),
   configureImport: (projectId: string, actor: string, row: McpInventoryEntry, target: string | null, url: string | null) =>
     write<{ server_id: string }>("/api/mcp", { action: "configure_import", project_id: projectId, actor, source: row.source, name: row.name, target, url }, "Connect imported server"),
-  inventory: (projectId: string) => read<{ items: McpInventoryEntry[] }>(`/api/mcp?view=sync&project_id=${enc(projectId)}`),
-  syncWorkstation: (projectId: string, actor: string, profiles: McpInventoryEntry[] = []) => write<{ items: McpInventoryEntry[]; agent_access?: {name: string; error?: string}[] }>("/api/mcp",
-    { action: "sync_workstation", project_id: projectId, actor, agent_reads: profiles.map(row => ({
-      source: row.source, name: row.name, url: row.properties?.url, tools: row.properties?.runtime_tools })) }, "Sync MCP"),
+  inventory: (projectId: string) => read<{ items: McpInventoryEntry[]; companion_url?: string | null }>(`/api/mcp?view=sync&project_id=${enc(projectId)}`),
+  // Sync registers what the workstation published; it never grants an agent (Agent access does).
+  syncWorkstation: (projectId: string, actor: string) => write<{ items: McpInventoryEntry[] }>("/api/mcp",
+    { action: "sync_workstation", project_id: projectId, actor }, "Sync MCP"),
   list: (projectId: string, check: "none" | "stale" | "now" = "none", serverId?: string) =>
     read<{ items: McpServer[] }>(`/api/mcp?project_id=${enc(projectId)}&check=${check}${serverId ? "&server_id=" + enc(serverId) : ""}`),
   catalogue: (projectId: string) => read<{ items: McpCatalogueEntry[] }>(`/api/mcp?view=catalogue&project_id=${enc(projectId)}`),

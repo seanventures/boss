@@ -485,6 +485,35 @@ def _state_hash(state: str) -> str:
     return hashlib.sha256(str(state).encode("utf-8")).hexdigest()
 
 
+def workstation_owner(server: dict[str, Any]) -> Optional[str]:
+    """The one person a workstation companion's server belongs to, or None for any other server.
+
+    A companion serves its OS account's upstream session behind ONE grant. A credential for it
+    held by anybody else reads as the owner, so only the owner may sign in to it — refused when a
+    sign-in starts AND when it completes, whoever approved the consent page."""
+    owner = (server.get("provenance") or {}).get("owner_principal")
+    return str(owner) if owner else None
+
+
+def _refuse_other_than_owner(server: dict[str, Any], subject_kind: str, subject_id: str) -> None:
+    owner = workstation_owner(server)
+    if owner and (subject_kind != "user" or str(subject_id) != owner):
+        raise McpOAuthError("not_the_owner", f"{server.get('name') or 'This server'} runs on another "
+                                             "person's workstation. Only they can sign in to it; "
+                                             "connect your own workstation instead.")
+
+
+def _login_hint(connection: Connection, principal: str) -> str:
+    """What the companion's consent page shows as the BOSS person asking: their email, else id."""
+    try:
+        with connection.begin_nested():
+            email = connection.execute(text("SELECT email FROM identity_users WHERE principal_id = :p"),
+                                       {"p": principal}).scalar()
+    except Exception:  # noqa: BLE001 — an install without identity tables
+        email = None
+    return str(email or principal)
+
+
 def start(connection: Connection, settings: Any, project_id: str, server_id: str, *,
           subject_kind: str, subject_id: str, redirect_uri: str, actor: str,
           started_by: Optional[str] = None) -> dict[str, Any]:
@@ -499,7 +528,8 @@ def start(connection: Connection, settings: Any, project_id: str, server_id: str
         raise McpOAuthError("bad_subject", "Say whose sign-in this is.")
     if subject_kind == "user":
         started_by = subject_id
-    _, auth = _server_and_auth(connection, project_id, server_id)
+    server, auth = _server_and_auth(connection, project_id, server_id)
+    _refuse_other_than_owner(server, subject_kind, subject_id)
     oauth = auth.get("oauth") or {}
     if not oauth.get("authorization_endpoint") or not oauth.get("client_id"):
         raise McpOAuthError("not_prepared", "Sign-in is not set up for this server yet.")
@@ -520,6 +550,9 @@ def start(connection: Connection, settings: Any, project_id: str, server_id: str
              "resource": oauth.get("resource") or ""}
     if oauth.get("scope"):
         query["scope"] = oauth["scope"]
+    if workstation_owner(server):
+        # The companion shows who is asking and serves only the person it is bound to.
+        query["login_hint"] = _login_hint(connection, subject_id)
     query = {k: v for k, v in query.items() if v}
     sep = "&" if urlsplit(endpoint).query else "?"
     emit_event(connection, project_id, "mcp.oauth_started", actor, "mcp_server", server_id,
@@ -622,6 +655,8 @@ def complete(begin: Begin, settings: Any, *, state: str, code: str = "", error: 
     with begin() as connection:
         server, auth = _server_and_auth(connection, project_id, server_id)
         client_secret = _client_secret(connection, settings, auth)
+    # Again at the callback: the owner may have changed since this sign-in started.
+    _refuse_other_than_owner(server, str(pending["subject_kind"]), str(pending["subject_id"]))
     oauth = auth.get("oauth") or {}
     body = _tokens(_token_request(oauth, client_secret, {
         "grant_type": "authorization_code", "code": str(code),
