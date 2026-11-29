@@ -251,18 +251,14 @@ def test_codex_login_stays_in_the_proxy(upstream, sandbox):
     assert "OPENAI_API_KEY" not in env
     _assert_nothing_readable(env, sandbox)
 
-    login = json.loads((home / "auth.json").read_text())
-    run_token = login["tokens"]["access_token"]
-    assert login["auth_mode"] == "chatgpt" and run_token.startswith(mp.TOKEN_PREFIX)
-    assert login["tokens"]["refresh_token"] == subscription_shield.RUN_REFRESH_TOKEN
-    assert login["tokens"]["account_id"] == "acct-123"
-    claims = subscription_shield._jwt_claims(login["tokens"]["id_token"])
-    assert claims["https://api.openai.com/auth"] == {"chatgpt_account_id": "acct-123",
-                                                     "chatgpt_plan_type": "pro"}
+    assert not (home / "auth.json").exists()
+    run_token = env["BOSS_CODEX_PROXY_TOKEN"]
+    assert run_token.startswith(mp.TOKEN_PREFIX)
     config = tomllib.loads((home / "config.toml").read_text())
     provider = config["model_providers"][config["model_provider"]]
     assert provider == {"name": "ChatGPT via BOSS", "wire_api": "responses",
-                        "requires_openai_auth": True,
+                        "env_key": "BOSS_CODEX_PROXY_TOKEN",
+                        "http_headers": {"ChatGPT-Account-ID": "acct-123"},
                         "base_url": f"http://127.0.0.1:{proxy.port}/codex_subscription"}
     # State links to the run's persistent .codex, so `codex exec resume` finds its thread.
     assert (home / "sessions").resolve() == (sandbox.home / ".codex" / "sessions").resolve()
@@ -286,9 +282,9 @@ def test_codex_session_ends_with_its_token_and_home(upstream, control_plane):
         env = _codex_env(_settings())
         home = Path(env["CODEX_HOME"])
         assert home != control_plane / ".codex"
-        assert not (home / "auth.json").is_symlink()
-        token = json.loads((home / "auth.json").read_text())["tokens"]["access_token"]
-        assert CODEX_ACCESS not in (home / "auth.json").read_text()
+        assert not (home / "auth.json").exists()
+        token = env["BOSS_CODEX_PROXY_TOKEN"]
+        assert CODEX_ACCESS not in json.dumps(env)
         assert _request(proxy, "POST", "/codex_subscription/responses", token) == 200
     assert not home.exists()
     assert _request(proxy, "POST", "/codex_subscription/responses", token) == 401
@@ -410,7 +406,7 @@ def test_a_planted_fifo_or_link_inside_the_state_home_is_not_read_or_chmod_ed(up
     assert "boss_chatgpt" in config.read_text()
     login = home / "auth.json"
     assert not login.is_symlink()
-    assert json.loads(login.read_text())["tokens"]["access_token"].startswith(mp.TOKEN_PREFIX)
+    assert not login.exists() and env["BOSS_CODEX_PROXY_TOKEN"].startswith(mp.TOKEN_PREFIX)
 
 
 def test_a_refused_login_answers_in_boss_words(upstream, control_plane):
@@ -548,8 +544,7 @@ def test_a_symlinked_codex_home_on_an_unsandboxed_host_keeps_its_sessions(upstre
         home = Path(env["CODEX_HOME"])
         assert (home / "sessions").is_symlink() and (home / "sessions").resolve() == (
             real / "sessions").resolve()
-        assert mp.held_for(json.loads((home / "auth.json").read_text())["tokens"][
-            "access_token"]) == CODEX_ACCESS
+        assert mp.held_for(env["BOSS_CODEX_PROXY_TOKEN"]) == CODEX_ACCESS
 
 
 def test_a_session_ending_after_its_run_was_released_still_removes_its_home(upstream, sandbox):

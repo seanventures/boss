@@ -181,6 +181,9 @@ class WorkflowStartBody(ProjectBody):
     accept: list[str] | None = None
     skip_steps: list[Any] | None = None
     precheck_reason: str | None = None
+    #: key=value labels for the run (services/run_tags.py): searched by the runs list, the bulk
+    #: actions and `boss runs`. Bounded: 32 tags, keys [a-z][a-z0-9_.:-]* up to 64, values 256.
+    tags: dict[str, Any] | None = None
 
 
 class WorkflowScheduleBody(ProjectBody):
@@ -687,6 +690,7 @@ class CodeTaskStepBody(OpenRequestBody):
     run_id: SkipValidation[str | None] = None
     actor: SkipValidation[str | None] = None
     fencing_token: SkipValidation[str | None] = Field(default=None, json_schema_extra={"writeOnly": True})
+    job_id: SkipValidation[str | None] = None
 
 class InvestigationDbBody(OpenRequestBody):
     sql: SkipValidation[str | None] = None

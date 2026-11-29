@@ -856,8 +856,11 @@ services:
     # leave, so each one becomes a zombie holding a pid until the container restarts. `init`
     # runs Docker's tini, which reaps them and forwards SIGTERM.
     init: true
-    # The worker leases jobs and waits on HTTP; it runs no builds itself.
-    mem_limit: 512m
+    # The worker leases jobs and waits on HTTP; it runs no builds itself — but a workflow's
+    # agent steps think HERE (agent.run), a CLI brain ~300 MB each, so its cap follows "Agents
+    # at once": install.sh derives BOSS_WORKER_MEM_LIMIT (35% of Docker's memory), and light
+    # admission counts agents against the cap the worker reports (BOSSAPP-1512).
+    mem_limit: ${BOSS_WORKER_MEM_LIMIT:-512m}
     oom_score_adj: -200
     # The worker hands a leased job back on SIGTERM (job.handed_back); give it time to.
     stop_grace_period: 60s

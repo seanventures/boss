@@ -86,7 +86,7 @@ import logging
 import re
 import shlex
 from datetime import timedelta
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -112,6 +112,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     # The deploy step's repair build itself failed: build it again, fix again, BOSS, a person.
     "deploy_repair": (RETRY, FIX_APP, WAIT_FOR_BOSS, FIX_BOSS, ASK_PERSON),
     "build": (RETRY, FIX_APP, WAIT_FOR_BOSS, FIX_BOSS, ASK_PERSON),
+    "preview": (RETRY, FIX_APP, WAIT_FOR_BOSS, FIX_BOSS, ASK_PERSON),
     # A build (or a deploy's repair build) PARKED FOR A WAIVER: its reviewers left findings
     # open. The agent fixes them in a repair build; only if that does not hold is a person
     # asked to waive. Nothing else answers it: a retry rebuilds the same findings, and a BOSS
@@ -381,9 +382,38 @@ def runs_queued_seconds(connection: Connection, run_ids, *, since: Any = "epoch"
                 {"ids": builds, "since": str(since or "epoch")}).scalar()
     except Exception:  # noqa: BLE001
         return 0.0
+    # AND EVERY WAIT FOR THE HEAVY-BUILD SLOT MID-BUILD (heavy_slot): a build that gave its
+    # slot back while it thought and queued to take it again was waiting in line, not working.
+    waited = float(waited or 0.0) + heavy_slot_waited_seconds(connection, builds, since=since)
     # Never more than a ceiling: a repair build no worker ever takes must not hold the window
     # open forever (its own job lifecycle ends it; this ends the window's patience).
     return min(max(0.0, float(waited or 0.0)), MAX_QUEUE_EXCLUDED_SECONDS)
+
+
+def heavy_slot_waited_seconds(connection: Connection, run_ids, *, since: Any = "epoch") -> float:
+    """Seconds these builds waited mid-run to take their heavy-build slot back: every finished
+    wait (`code_task.heavy_slot_acquired`) since `since`, and the one still going. 0 when
+    unreadable: an unknown wait is never subtracted."""
+    builds = [str(b) for b in run_ids or [] if b]
+    if not builds:
+        return 0.0
+    try:
+        with connection.begin_nested():
+            done = connection.execute(text(
+                "SELECT COALESCE(SUM((data->>'waited_seconds')::float), 0) FROM events "
+                "WHERE event_type = 'code_task.heavy_slot_acquired' AND entity_id = ANY(:ids) "
+                "AND created_at >= CAST(:since AS timestamptz)"),
+                {"ids": builds, "since": str(since or "epoch")}).scalar()
+            going = connection.execute(text(
+                "SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (now() - GREATEST(h.waiting_since, "
+                "CAST(:since AS timestamptz))))), 0) FROM heavy_slot_releases h "
+                "JOIN jobs j ON j.id = h.job_id AND j.fence_epoch = h.fence_epoch "
+                "WHERE h.state = 'waiting' AND h.waiting_since IS NOT NULL "
+                "AND h.run_id = ANY(:ids) AND j.status IN ('leased', 'running')"),
+                {"ids": builds, "since": str(since or "epoch")}).scalar()
+    except Exception:  # noqa: BLE001
+        return 0.0
+    return max(0.0, float(done or 0.0)) + max(0.0, float(going or 0.0))
 
 
 def _money(micros: int) -> str:
@@ -406,6 +436,14 @@ def port_held(failure: Mapping[str, Any]) -> Optional[int]:
     return int(next(g for g in found.groups() if g))
 
 
+def cause_gate(gates: Iterable[str]) -> str:
+    """THE ONE GATE that names why a build stopped on its checks (lineage_cap.cause_gate: the
+    same rule the lineage's attempt cap counts by)."""
+    from .lineage_cap import cause_gate as _cause_gate
+
+    return _cause_gate(gates)
+
+
 def cause_signature(kind: str, failure: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     """A stable name for WHY it failed — the same cause gets the same signature across attempts
     and runs ("deploy:port_held:8000", "deploy:missing_tool:npm", "build:secret_scan"), and a
@@ -420,8 +458,9 @@ def cause_signature(kind: str, failure: Mapping[str, Any]) -> tuple[str, dict[st
         # First: a review finding can quote anything (a port, a host name, "secret"), and it
         # is still the reviewers' finding, not that.
         gates = sorted({str(g) for g in failure.get("failing_gates") or [] if g}) or ["review"]
-        return (f"build:open_findings:{'+'.join(gates)}",
-                {"pattern": "open_findings", "gates": gates})
+        cause = cause_gate(gates)
+        return (f"build:open_findings:{cause}",
+                {"pattern": "open_findings", "gates": gates, "cause": cause})
     said = _failure_text(failure)
     port = port_held(failure)
     if port:
@@ -606,6 +645,27 @@ def build_evidence(connection: Connection, build_run_id: str, why: str) -> dict[
     if str(build.get("phase") or "") == GATE_WAIT_PHASE:
         failure.update(open_findings(connection, build_run_id, str(build.get("error") or "")))
     return {"failure": failure, "build": build, "events": events, "own_projects": []}
+
+
+def preview_evidence(connection: Connection, project_id: str, preview_id: str,
+                     why: str) -> Optional[dict[str, Any]]:
+    row = connection.execute(text(
+        "SELECT p.run_id, p.failure_kind, p.error FROM app_previews p JOIN code_task_runs b "
+        "ON b.id=p.run_id AND b.project_id=p.project_id "
+        "WHERE p.id=:id AND p.project_id=:project AND p.status='failed'"),
+        {"id": preview_id, "project": project_id}).mappings().first()
+    if not row:
+        return None
+    reason = _scrub(why, 2000)
+    evidence = build_evidence(connection, row["run_id"], reason)
+    # App stderr can discuss BOSS itself. Only a failure from the launcher's
+    # clone or exposure operation can send this preview into platform repair.
+    prefix = {"clone_failed": "git clone failed:", "expose_failed": "expose:"}.get(row["failure_kind"])
+    evidence["preview_host_failure"] = bool(prefix and str(row["error"] or "").startswith(prefix))
+    evidence["failure"] = {"build_run_id": row["run_id"], "preview_id": preview_id,
+                           "headline": reason, "why": reason, "phase": "preview",
+                           "status": "failed", "reason_code": row["failure_kind"]}
+    return evidence
 
 
 def open_findings(connection: Connection, build_run_id: str, error: str) -> dict[str, Any]:
@@ -904,7 +964,7 @@ def ask_model(adapter: Any, *, raw_adapter: Any = None, agent: str, evidence: Ma
         choices=choices, context=pack, hints=list(hints), brief=SYSTEM_PROMPT.format(agent=agent),
         check=check, read=ReadPhase(tools=list(tools or []) if run_tool else [], run=run_tool,
                                     max_turns=max_turns, max_usd_micros=max_usd_micros,
-                                    result_chars=MAX_TOOL_RESULT_CHARS),
+                                    result_chars=MAX_TOOL_RESULT_CHARS, reserve_format_retry=True),
         adapter=adapter, min_confidence=0.0, context_limit=MAX_PACK_CHARS)
     by = {k: str(got.by.get(k) or "") for k in ("engine", "model", "source")}
     if not by["engine"]:
@@ -920,7 +980,8 @@ def ask_model(adapter: Any, *, raw_adapter: Any = None, agent: str, evidence: Ma
     if got.error:
         return {"decision": None, "error": got.error, "provider": provider, **out}
     return {"decision": None, "refused": got.refused or got.reason or "no decision",
-            "provider": provider, **out}
+            "provider": provider, **({"answered": got.answered} if getattr(got, "answered", "")
+                                     else {}), **out}
 
 
 # ── BOSS's coded triage: a hint handed to the model as `boss_triage`, never the decider ──────
@@ -998,6 +1059,11 @@ def coded_decision(kind: str, evidence: Mapping[str, Any], *, signature: str,
                               "is not a 5xx or a timeout, and BOSS will not retry it. Allow the "
                               "repository, or point the build at one egress will clone?",
                   "after": "BOSS stops. It will not start this build again for the same refusal."}
+    elif kind == "preview" and failure.get("reason_code") in (
+            "boot_crash", "command_missing", "no_page_at_root", "no_health_route"):
+        choice = {"action": FIX_APP, "cause": "the built app failed its preview startup check",
+                  "note": str(failure.get("why") or "")[:1500],
+                  "reasoning": "repair the app on its existing branch and verify its preview"}
     elif kind in ("build", "deploy_repair") and not last:
         choice = {"action": RETRY, "backoff_seconds": 0, "cause": "the build failed",
                   "reasoning": "one fresh attempt of the same lineage before asking anyone"}
@@ -1027,6 +1093,91 @@ def coded_decision(kind: str, evidence: Mapping[str, Any], *, signature: str,
                            "BOSS does not start another one.",
                   "evidence": [AUTHORITY_ENDED]}
     return choice
+
+
+# ── Known start failures: BOSS's own repair when the model's answer is unusable ──────────────
+
+#: Each cause a fresh start of a built app is known to fail on, with the repair the app's own
+#: build makes. Only these are repaired without a usable model answer (ENT-REC-54): the cause
+#: is in the app's start output itself, and the repair is the app's code on its own branch.
+KNOWN_START_FAILURES: tuple[tuple[str, re.Pattern, str], ...] = (
+    ("missing_build_output", re.compile(
+        r"could not find a production build|production build in the ['\"]?\.next|"
+        r"\.next/BUILD_ID|cannot find module ['\"][^'\"]*/(?:dist|build|\.next)/|"
+        r"ENOENT[^\n]*/(?:dist|build|\.next)/", re.I),
+     "The app's start command runs build output that a fresh checkout does not have (it is "
+     "ignored by git). Make the declared start command produce it first — for example "
+     "`npm run build && npm start`, or `next build` before `next start` — or start the "
+     "development server, so the app starts from a clean clone."),
+    ("missing_dependencies", re.compile(
+        r"(?:\.?venv|virtualenv)/bin/[\w.-]+[^\n]{0,40}(?:no such file|not found)|"
+        r"no such file or directory[^\n]{0,80}(?:\.?venv|virtualenv)/bin/|"
+        r"modulenotfounderror: no module named|importerror: no module named|"
+        r"cannot find module ['\"](?![./])[^'\"]+['\"]|"
+        r"\b(?:tsc|next|vite|uvicorn|gunicorn|flask|ts-node|tsx)\b[^\n]{0,20}(?:command )?not found",
+        re.I),
+     "The app's start needs dependencies a fresh checkout does not have. Declare every "
+     "runtime dependency (requirements.txt / pyproject.toml, or package.json) and make the "
+     "declared start command create the virtualenv and install them (for a Python app, "
+     "`python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/python "
+     "<entry>`), so the app starts from a clean clone."),
+    # The proof's failure ("listening on 5000, expected $PORT (41234)", prove_app_serves) and the
+    # preview's note ("listening on 5000, not $PORT (41234)", wrong_port_note). Not the deploy's
+    # "nothing is listening on N": that is a stale port on the target, not the app's code.
+    ("wrong_port", re.compile(r"listening on \d+, (?:expected|not) \$PORT\b", re.I),
+     "The app listens on a fixed port instead of the one it is given. Read the port from the "
+     "PORT environment variable and bind 0.0.0.0."),
+)
+
+
+def _this_window(state: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The decisions since the window opened (open_window's marker), oldest first."""
+    out: list[dict[str, Any]] = []
+    for item in list((state or {}).get("decisions") or []):
+        if isinstance(item, dict) and item.get("action") == "window":
+            out = []
+        elif isinstance(item, dict):
+            out.append(item)
+    return out
+
+
+def known_start_repair(kind: str, failure: Mapping[str, Any], *, allowed: tuple[str, ...],
+                       last: Mapping[str, Any], signature: str, refused: str = "",
+                       state: Optional[Mapping[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """BOSS's deterministic repair for a KNOWN start failure, or None.
+
+    For when the recovery model answered and its answer stayed unusable after the bounded
+    format correction. The Recipe Box preview failed on a missing Next.js production build,
+    the model's answer was refused, and BOSS handed off with no repair — for a cause whose
+    repair is known. A cause outside KNOWN_START_FAILURES (or a repair already tried for the
+    same cause in this window, whatever was decided in between) is still a person's question,
+    never a guess on a pattern: fix_app → the model's retry → unusable again → fix_app again
+    would alternate until the budget ran out."""
+    if kind not in ("preview", "build", "deploy", "deploy_repair") or FIX_APP not in allowed:
+        return None
+    if last.get("signature") == signature and last.get("action") == FIX_APP:
+        return None
+    said = _failure_text(failure)
+    if _PERSON_SECRET.search(said) or authority_message(said):
+        return None
+    tried = _this_window(state)
+    for name, pattern, note in KNOWN_START_FAILURES:
+        found = pattern.search(said)
+        if not found:
+            continue
+        if any(d.get("action") == FIX_APP and (d.get("signature") == signature
+                                               or d.get("known_cause") == name) for d in tried):
+            return None
+        line = found.group(0).strip()[:200]
+        return {"action": FIX_APP, "cause": f"a known start failure ({name.replace('_', ' ')}): "
+                                            f"{line}"[:300],
+                "note": note, "known_cause": name,
+                "reasoning": ("The recovery model's answer was unusable"
+                              + (f" ({str(refused)[:200]})" if refused else "")
+                              + "; the start output names a known cause, so BOSS repairs the app "
+                                "on its own branch the way it repairs that cause.")[:600],
+                "evidence": [line]}
+    return None
 
 
 def recovery_threshold(connection: Connection, settings: Any, project_id: str) -> float:
@@ -1232,6 +1383,8 @@ def decide(connection: Connection, settings: Any, *, project_id: str, run_id: st
     "why": <reason>} when nothing could be delegated — the agent then decides from the evidence
     it was handed, and the entry records why. None (a direct caller): the read tools, as before."""
     allowed = KINDS[kind]
+    if kind == "preview" and not evidence.get("preview_host_failure"):
+        allowed = (RETRY, FIX_APP, ASK_PERSON)
     signature, pattern = cause_signature(kind, evidence.get("failure") or {})
     evidence = {**evidence, "pattern": pattern}
     last = last_decision(state)
@@ -1289,7 +1442,24 @@ def decide(connection: Connection, settings: Any, *, project_id: str, run_id: st
                       "cost_usd_micros": 0, "by": {}}
         decision = result.get("decision")
         by = dict(result.get("by") or {})
-        if decision is None:
+        if decision is not None and decision.get("action") not in allowed:
+            # The allowed set is the authority (an app-side preview failure never reaches
+            # FIX_BOSS), so whatever produced the answer, an action outside it is never acted on.
+            result = {**result, "refused": f"'{decision.get('action')}' is not allowed for this "
+                                           f"step (allowed: {', '.join(allowed)})"}
+            decision = None
+        known = (known_start_repair(kind, evidence.get("failure") or {}, allowed=allowed,
+                                    last=last, signature=signature,
+                                    refused=str(result.get("refused") or ""), state=state)
+                 if decision is None and result.get("refused") else None)
+        if known is not None:
+            # THE MODEL ANSWERED, UNUSABLY, ABOUT A KNOWN START FAILURE (ENT-REC-54): BOSS's
+            # own repair for that cause, never a silent hand-off. Anything else still goes to
+            # a person, below.
+            decision = known
+            by = {"engine": "coded", "model": "", "source": "known start failure",
+                  "model_said": result.get("refused")}
+        elif decision is None:
             # NO MODEL DECIDED, SO NOTHING IS DONE. The coded triage used to act here — retry,
             # repair build, clean — on a pattern alone. Now the step goes to a person with what
             # BOSS saw, what its triage would suggest, and why no model decided.
@@ -1311,6 +1481,9 @@ def decide(connection: Connection, settings: Any, *, project_id: str, run_id: st
     entry = {"n": len(decisions) + 1, "at": now_utc().isoformat(), "signature": signature,
              "pattern": pattern.get("pattern"), **decision, "by": by, "cost_usd_micros": cost,
              "agent": agent.get("name"),
+             # WHAT THE MODEL SAID when its answer was refused (redacted, capped): the record
+             # of why a recovery was not the model's (ENT-REC-54).
+             **({"model_answer": str(result["answered"])} if result.get("answered") else {}),
              **({"reads": dict(reads)} if reads is not None else {})}
     entry["sentence"] = sentence(agent.get("name") or "BOSS", entry)
     state.update({"spent_usd_micros": int(state.get("spent_usd_micros") or 0) + cost,
@@ -1322,7 +1495,9 @@ def decide(connection: Connection, settings: Any, *, project_id: str, run_id: st
                {"step_id": step_id, "action": entry["action"], "signature": signature,
                 "cause": entry.get("cause"), "reasoning": str(entry.get("reasoning") or "")[:500],
                 "by": by, "cost_usd_micros": cost, "sentence": entry["sentence"],
-                "decision": entry["n"], **({"reads": dict(reads)} if reads is not None else {})})
+                "decision": entry["n"], **({"reads": dict(reads)} if reads is not None else {}),
+                **({"model_answer": entry["model_answer"][:2000]}
+                   if entry.get("model_answer") else {})})
     return entry
 
 
@@ -1447,7 +1622,8 @@ __all__ = ["ACTIONS", "ASK_PERSON", "AWAIT_KIND", "BOSS_SIDE_ACTIONS", "CLEAN_AN
            "FINDINGS_KIND", "GATE_WAIT_PHASE", "findings_note", "open_findings", "waiver_ask",
            "KINDS", "PENDING_KEY", "RESUMED_EVENT", "RETRY", "STATE_KEY", "WAIT_FOR_BOSS",
            "agent_of", "ask_model", "boss_build", "boss_update_handle", "budget_left",
-           "build_evidence", "cause_signature", "coded_decision", "decide", "deploy_evidence",
+           "build_evidence", "cause_gate", "cause_signature", "coded_decision", "decide",
+           "deploy_evidence",
            "due", "enabled", "host_state", "last_decision", "limits", "open_window",
            "flatten", "ask_error", "record_ask", "resumes_on_update",
            "recommend_boss_fix", "routed_adapter", "run_again_handle", "sentence", "spent",

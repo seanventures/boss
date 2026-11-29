@@ -656,7 +656,11 @@ class JobLeaseService:
         worker_id: str,
         capabilities: list[str],
         lease_ttl_seconds: int,
+        worker_memory: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
+        """`worker_memory`: what the polling worker's container holds ({limit_mb, used_mb,
+        unreclaimable_mb, worker}); a light agent is admitted against THAT container's room,
+        since it runs there, not in this API (BOSSAPP-1512)."""
         if not capabilities:
             return None
         # A DRAINING API LEASES NOTHING (stability spec §4a.5): it is about to stop, and work
@@ -740,6 +744,10 @@ class JobLeaseService:
         )
 
         admission_cap = None
+        # One light-admission verdict per claim: nothing is leased between two candidates of
+        # one claim (the first admitted is leased and returned), so the next would read the
+        # same numbers again under the global admission lock.
+        light_verdict: Any = None
         # A WORK TREE ON HOLD (BOSSAPP-878, mode pause): its jobs stay queued, untouched, and
         # are claimable again the moment the tree is restored.
         from . import work_holds
@@ -824,6 +832,26 @@ class JobLeaseService:
                         continue
                     if verdict is not None:
                         self._note_disk_recovered(connection, candidate, verdict)
+                elif admission.light_profile_for_job(candidate["kind"]) is not None:
+                    # AN AGENT THAT ONLY THINKS IS ADMITTED TOO (BOSSAPP-1512): a workflow's
+                    # parallel agent steps run as many at once as the machine has memory for,
+                    # and the rest wait queued, saying why — never past memory admission.
+                    if light_verdict is None:
+                        try:
+                            if admission_cap is None:
+                                admission_cap = admission.sample()
+                            with connection.begin_nested():
+                                light_verdict = admission.admit_light_job(
+                                    connection, candidate["kind"], cap=admission_cap,
+                                    worker=admission.worker_room(worker_memory, worker_id))
+                        except Exception:  # noqa: BLE001 — an unreadable host never blocks work
+                            light_verdict = False
+                    verdict = light_verdict or None
+                    if verdict is not None and not verdict.admitted:
+                        self._defer_for_host_capacity(
+                            connection, candidate, verdict,
+                            seconds=admission.LIGHT_DEFER_SECONDS, what="agents")
+                        continue
             allocated, allocation_reason = (
                 self.work_orchestration.reserve_job_slot(
                     connection,
@@ -2630,16 +2658,24 @@ class JobLeaseService:
                        {"kind": candidate["kind"], "waiting_for": waiting})
         return True
 
-    def _defer_for_host_capacity(self, connection: Connection, candidate, verdict) -> None:
+    def _defer_for_host_capacity(self, connection: Connection, candidate, verdict, *,
+                                 seconds: int = 20, what: str = "builds") -> None:
         """Leave the job queued with WHY in the operator's words; the event once per wait,
-        not once per poll (a poll every few seconds would otherwise flood the log)."""
-        run_after = now_utc() + timedelta(seconds=20)
+        not once per poll (a poll every few seconds would otherwise flood the log). `what`:
+        "builds" (a heavy job) or "agents" (a light agent, asked again sooner)."""
         previous = candidate.get("last_error") or {}
         if isinstance(previous, str):
             try:
                 previous = json.loads(previous)
             except ValueError:
                 previous = {}
+        # A LIGHT AGENT'S WAIT BACKS OFF: 5, 10, 20, 40 s, then every 60 s while the room stays
+        # short, instead of asking every 5 s under the admission lock for as long as it lasts.
+        deferrals = (int(previous.get("deferrals") or 0) + 1
+                     if previous.get("code") == "host_capacity" else 1)
+        if what == "agents":
+            seconds = min(60, seconds * 2 ** min(deferrals - 1, 4))
+        run_after = now_utc() + timedelta(seconds=seconds)
         disk_low = bool(getattr(verdict, "disk_low", False))
         if disk_low:
             # THE DISK, NOT THE BUILD, IS THE PROBLEM (BOSSAPP-1150): say so on the run, and
@@ -2664,9 +2700,16 @@ class JobLeaseService:
                 "run_after": run_after,
                 "last_error": json.dumps({
                     "code": "host_capacity", "deferred_reason": "host_capacity",
+                    # When THIS wait began (the first deferral since it was last queued): a
+                    # job retried after hours is not "waiting for hours" (capacity_steward).
+                    "deferred_since": (previous.get("deferred_since")
+                                       if previous.get("code") == "host_capacity"
+                                       and previous.get("deferred_since")
+                                       else now_utc().isoformat()),
                     "message": message, "shortfall": verdict.shortfall,
                     "slots": verdict.slots, "in_flight": verdict.in_flight,
-                    "disk_low": disk_low,
+                    "disk_low": disk_low, "admission": what, "deferrals": deferrals,
+                    "retry_in_seconds": seconds,
                 }),
             },
         )

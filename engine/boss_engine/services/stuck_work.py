@@ -32,6 +32,8 @@ from typing import Any, Mapping, Optional
 
 from sqlalchemy import text
 
+from .run_payload import lean_finalize_ctx, run_columns
+
 log = logging.getLogger("boss.stuck_work")
 
 #: A build that has not left the queue, or not moved, for this long is investigated.
@@ -56,6 +58,7 @@ WHY_NOT: dict[str, str] = {
     "failed": "The failure is in the work itself; trying again needs a person's go-ahead.",
     "quiet": "BOSS restarted the step and it still does not reach its agent.",
     "capped": "BOSS already tried its fixes and the work still does not move.",
+    "executing_wedged": "Ending a live execution could lose its work; that is a person's call.",
 }
 #: An event a build writes every time a step starts over. The same one seen this many times in
 #: its recent events, with no agent turn between, is a step that keeps restarting.
@@ -68,6 +71,9 @@ AGENT = "Shepherd"
 ACTOR = "agent:shepherd"
 
 LIVE_STATUSES = ("running", "queued", "repairing")
+#: Moves that end or replace a build's job; never taken while its attempt is executing.
+REPLACES_THE_JOB = frozenset({"restart_job", "restart_step", "retry_on_this_version",
+                              "stop_crash_loop"})
 ENDED_STATUSES = ("failed", "blocked")
 WAITING_ON_PERSON = "waiting_on_person"
 #: A build that finished while GitHub was down (BOSSAPP-922), said the same on every surface.
@@ -211,7 +217,8 @@ def _lineage_root(ctx: Mapping[str, Any], run_id: str) -> str:
 def _running_builds(connection: Any, project_id: Optional[str], exclude: str) -> list[dict[str, Any]]:
     rows = connection.execute(text(
         "SELECT r.id, r.title, r.project_id, j.created_at AS job_at, j.heartbeat_at, "
-        "r.finalize_ctx->>'root_run_id' AS root "
+        "r.finalize_ctx->>'root_run_id' AS root, NOT EXISTS (SELECT 1 FROM heavy_slot_releases h "
+        "WHERE h.job_id = j.id AND h.fence_epoch = j.fence_epoch) AS holding "
         "FROM jobs j JOIN code_task_runs r ON r.id = j.payload->>'run_id' "
         "WHERE j.kind = 'code.task' AND j.status IN ('leased', 'running') "
         "AND j.lease_expires_at > now() AND r.id <> :x ORDER BY j.created_at LIMIT 20"),
@@ -406,6 +413,20 @@ def wait_reason(connection: Any, run: Mapping[str, Any], *, job: Any = "load",
     if jstatus in ("leased", "running"):
         if phase in ("queued", "provisioning", ""):
             return out("starting", "boss", "Starting: a worker has it", "", job.get("heartbeat_at"))
+        # IT GAVE ITS HEAVY-BUILD SLOT BACK WHILE IT THOUGHT AND WAITS TO TAKE IT AGAIN
+        # (heavy_slot): said, with who holds it, never "working".
+        from .heavy_slot import waiting_row
+
+        wait = waiting_row(connection, run_id)
+        if wait is not None:
+            holders = [r for r in _running_builds(connection, run.get("project_id"), run_id)
+                       if r.get("holding")]
+            names = _names([_short_title(r["title"]) for r in holders[:2]])
+            return out("heavy_slot", "queue",
+                       "Waiting for the heavy-build slot" + (f": in use by {names}" if names else ""),
+                       "It thinks without the slot and takes it back, in order, before it runs "
+                       "installs, tests or the app. This wait does not count against its time.",
+                       wait.get("waiting_since"))
         return None  # an agent is on it: working, not waiting
 
     # Queued: what it waits for, from what the claim path wrote.
@@ -450,6 +471,18 @@ def wait_reason(connection: Any, run: Mapping[str, Any], *, job: Any = "load",
             eta_slot = max(1, typical - _mins((now - oldest).total_seconds()))
     in_use = (f"{len(running)} in use by {names}" if running else "")
     if code == "host_capacity":
+        # WHY THE DOCTOR IS NOT ADDING A SLOT (capacity_steward), on the item that waits.
+        from .capacity_steward import busy_note
+
+        _note = busy_note(connection)
+        if _note:
+            err = {**err, "message": f"{err.get('message') or ''} {_note}.".strip()}
+    if code == "host_capacity":
+        # The builds that hold the heavy slot are what it waits for; the ones thinking with
+        # their slot given back are not in its way (heavy_slot).
+        holding = [r for r in running if r.get("holding", True)]
+        if holding and len(holding) < len(running):
+            in_use = f"{len(holding)} in use by {_names([_short_title(r['title']) for r in holding[:2]])}"
         return out("host", "queue",
                    "Waiting for room on this machine" + (f": {in_use}" if in_use else ""),
                    _clip(err.get("message") or "", 300), job.get("updated_at"), eta_slot)
@@ -470,6 +503,11 @@ def wait_reason(connection: Any, run: Mapping[str, Any], *, job: Any = "load",
         words = (f"Waiting for a build slot: {in_use}"
                  + (f" · next in about {span_words(eta_slot)}" if eta_slot else ""))
         detail = f"Place {place} of {total} in the queue." if place else ""
+        from .capacity_steward import busy_note
+
+        _note = busy_note(connection)
+        if _note:
+            detail = f"{detail} {_note}.".strip()
         return out("slot", "queue", words, detail, job.get("created_at"), eta_slot)
     if waited >= STUCK_MINUTES:
         return out("no_worker", "stuck",
@@ -598,6 +636,8 @@ def evidence(connection: Any, run_id: str, *, now: Optional[datetime] = None) ->
         "SELECT status, count(*) AS n FROM jobs WHERE kind = 'code.task' AND payload->>'run_id' = :r "
         "GROUP BY status ORDER BY status"), {"r": run_id}).mappings().all()
     return {
+        "executing": executing_now(connection, run_id),
+        "executing_horizon_minutes": _turn_horizon_minutes(),
         "run": {"id": run_id, "project_id": run.get("project_id"), "title": _short_title(run.get("title")),
                 "status": run.get("status"), "phase": run.get("phase"),
                 "error": _clip(run.get("error"), 400),
@@ -636,6 +676,25 @@ def evidence(connection: Any, run_id: str, *, now: Optional[datetime] = None) ->
     }
 
 
+def _turn_horizon_minutes() -> int:
+    """How long an executing attempt may go without a sign of progress before a person is asked:
+    one agent turn's horizon (run_liveness.stall_horizon_seconds)."""
+    from . import run_liveness
+    from ..config import get_settings
+
+    try:
+        return int(run_liveness.stall_horizon_seconds(get_settings()) // 60)
+    except Exception:  # noqa: BLE001 — the default horizon
+        return int(run_liveness.MIN_HORIZON_SECONDS // 60)
+
+
+def executing_now(connection: Any, run_id: str) -> bool:
+    """run_liveness.executing_now: the one answer every remedy reads."""
+    from . import run_liveness
+
+    return run_liveness.executing_now(connection, run_id)
+
+
 def _older_boss(job: Mapping[str, Any], ctx: Mapping[str, Any]) -> bool:
     """Every lost attempt of this job happened while an OLDER BOSS ran: its last sign of life and
     its last recorded crash both predate this process. Then those attempts say nothing about the
@@ -663,6 +722,27 @@ def triage(ev: Mapping[str, Any]) -> dict[str, Any]:
         return {"cause_code": cause_code, "cause": cause, "proof": proof, "moves": moves,
                 "pick": pick, "next": nxt, "who": who, "why_not": WHY_NOT.get(cause_code, "")}
 
+    if ev.get("executing") and run.get("status") in LIVE_STATUSES:
+        # NO REMEDY REPLACES A LIVE EXECUTION (REC-34, run_liveness): after a worker restart the
+        # build went on in the API, and two "restart the step" fixes cancelled its job twice.
+        # But a live execution silent past one agent turn's horizon is wedged, not working:
+        # a person is asked (BOSS never ends a live execution itself).
+        horizon = int(ev.get("executing_horizon_minutes") or 0)
+        quiet = int(run.get("minutes_without_progress") or 0)
+        if horizon and quiet >= horizon:
+            return t("executing_wedged",
+                     f"It is executing in BOSS but has shown no progress for {span_words(quiet)}",
+                     f"The attempt is still live in this BOSS, longer than one agent turn may take "
+                     f"({span_words(horizon)}) with no agent turn or state change.",
+                     ["ask_person"], "ask_person",
+                     "Open its log: if it is stuck, cancel it or press Retry. BOSS does not end a "
+                     "live execution on its own.", "you")
+        return t("executing", "It is running inside BOSS now",
+                 "BOSS is executing this attempt at this moment (an agent or its tests are inside "
+                 "a long step); a worker restart or a quiet step does not stop it.",
+                 ["wait"], "wait",
+                 "Nothing: BOSS leaves it running and looks again once that execution ends.",
+                 "boss")
     if pw.get("blocker_type") == "always_on_review":
         return t("review", f"Waiting for your review before {pw.get('builder') or 'its builder'} starts",
                  "An always-on squad decided it; this project reviews always-on builds before they "
@@ -921,6 +1001,9 @@ def _act(connection: Any, settings: Any, run_id: str, move: str,
     run = _load(connection, run_id) or {}
     project = run.get("project_id")
     job = ev.get("job") or {}
+    if move in REPLACES_THE_JOB and executing_now(connection, run_id):
+        # Checked again at the moment of acting, whatever chose the move (a model's turn too).
+        return False, "It is executing in BOSS right now, so its job was left as it is."
     if move == "restart_job":
         if run.get("status") not in LIVE_STATUSES:
             return False, "It is no longer running, so no job was restarted."
@@ -937,13 +1020,13 @@ def _act(connection: Any, settings: Any, run_id: str, move: str,
     if move == "restart_step":
         if run.get("status") not in LIVE_STATUSES:
             return False, "It is no longer running, so the step was not restarted."
-        ended = connection.execute(text(
-            "UPDATE jobs SET status = 'cancelled', lease_owner = NULL, lease_token_hash = NULL, "
-            "lease_expires_at = NULL, updated_at = now(), last_error = CAST(:e AS jsonb) "
-            "WHERE kind = 'code.task' AND payload->>'run_id' = :r AND status IN "
-            "('queued', 'leased', 'running', 'failed_retryable')"),
-            {"r": run_id, "e": json.dumps({"message": "replaced: the Shepherd restarted the step"})}
-        ).rowcount
+        from .run_liveness import StillExecuting, end_build_jobs
+
+        try:
+            ended = end_build_jobs(connection, run_id,
+                                   reason="replaced: the Shepherd restarted the step")
+        except StillExecuting:
+            return False, "It is executing in BOSS right now, so its job was left as it is."
         enqueue_job(connection, project, "code.task", {"run_id": run_id},
                     task_id=run.get("task_id"), priority=JOB_PRIORITY_INTERACTIVE)
         emit_event(connection, project, "code_task.step_restarted", ACTOR, "code_task_run",
@@ -954,12 +1037,13 @@ def _act(connection: Any, settings: Any, run_id: str, move: str,
         if _as_dict(run.get("finalize_ctx")).get("retried_after_upgrade"):
             return False, "Already tried once on this version."
         # The old job's attempt count belongs to the old version: end it and start a fresh one.
-        connection.execute(text(
-            "UPDATE jobs SET status = 'cancelled', lease_owner = NULL, lease_token_hash = NULL, "
-            "lease_expires_at = NULL, updated_at = now(), last_error = CAST(:e AS jsonb) "
-            "WHERE kind = 'code.task' AND payload->>'run_id' = :r AND status IN "
-            "('queued', 'leased', 'running', 'failed_retryable')"),
-            {"r": run_id, "e": json.dumps({"message": "replaced: every attempt was lost on an older BOSS"})})
+        from .run_liveness import StillExecuting, end_build_jobs
+
+        try:
+            end_build_jobs(connection, run_id,
+                           reason="replaced: every attempt was lost on an older BOSS")
+        except StillExecuting:
+            return False, "It is executing in BOSS right now, so its job was left as it is."
         connection.execute(text(
             "UPDATE code_task_runs SET finalize_ctx = (COALESCE(finalize_ctx, '{}'::jsonb) - "
             "'redelivered_attempts' - 'last_crash') || jsonb_build_object('retried_after_upgrade', "
@@ -1368,7 +1452,7 @@ def clear_recovered(connection: Any, *, now: Optional[datetime] = None) -> list[
 
     now = now or _now()
     rows = connection.execute(text(
-        "SELECT id, project_id, status, phase, created_at, finalize_ctx FROM code_task_runs "
+        "SELECT id, project_id, status, phase, created_at, " + lean_finalize_ctx() + " FROM code_task_runs "
         "WHERE finalize_ctx ? 'diagnosis' AND status IN ('running', 'queued', 'repairing', "
         "'completed') ORDER BY updated_at DESC LIMIT 200")).mappings().all()
     out: list[str] = []
@@ -1416,7 +1500,7 @@ def runs_of_item(connection: Any, work_item_id: str) -> list[dict[str, Any]]:
     """The builds an always-on agent's work item started (directly, or through a workflow run it
     launched), newest first."""
     rows = connection.execute(text(
-        "SELECT c.* FROM code_task_runs c WHERE c.id IN (SELECT ref FROM work_item_links "
+        "SELECT " + run_columns("c") + " FROM code_task_runs c WHERE c.id IN (SELECT ref FROM work_item_links "
         "WHERE work_item_id = :w AND kind IN ('code_task', 'code_task_run', 'build')) "
         "OR c.finalize_ctx->>'workflow_run_id' IN (SELECT ref FROM work_item_links "
         "WHERE work_item_id = :w AND kind = 'workflow_run') ORDER BY c.created_at DESC LIMIT 10"),
@@ -1490,7 +1574,7 @@ def board(connection: Any, project_id: Optional[str] = None, *,
     or every project when `project_id` is None (the Shepherd scans them all)."""
     now = now or _now()
     rows = connection.execute(text(
-        "SELECT * FROM code_task_runs WHERE (finalize_ctx->'diagnosis' IS NOT NULL "
+        "SELECT " + run_columns() + " FROM code_task_runs WHERE (finalize_ctx->'diagnosis' IS NOT NULL "
         "OR finalize_ctx->'last_diagnosis' IS NOT NULL) AND (CAST(:p AS TEXT) IS NULL OR project_id = :p) AND updated_at > :since "
         "ORDER BY updated_at DESC LIMIT 200"),
         {"p": project_id, "since": now - timedelta(days=BOARD_DAYS)}).mappings().all()

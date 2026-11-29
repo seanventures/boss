@@ -35,6 +35,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Optional, Sequence
 
 from . import build_budget as _build_budget
+from . import lineage_cap as _lineage_cap
 from . import brief_items as _brief_items
 from . import brief_tests as _brief_tests
 from . import input_fidelity as _input_fidelity
@@ -52,6 +53,7 @@ from ..templates import run_env as _run_env
 from . import agent_acts, baseline_verify, ci_gate, design_prompts, plane_sync, review_comments, verification_target
 from . import red_first, repair_review_scope, review_input, review_panel, review_tools
 from . import approved_prd_design
+from . import start_profile as _start_profile
 from .checks_failing import wait_for_person as _checks_failing_wait
 from . import quality_bar as _quality_bar
 from . import plan_coverage as _plan_coverage
@@ -96,7 +98,6 @@ from .factory_quality_loop import (
 )
 from .pipeline_profiles import (
     apply_budget_pressure,
-    infer_risk_tier,
     materialize_route,
     plan_gate_explanation,
     route_for_step,
@@ -213,9 +214,14 @@ def auto_preview_after_pr(engine, settings: Settings, *, project_id: str, run_id
 
     def _preview() -> None:
         try:
+            from . import heavy_slot as _heavy_slot
             from .preview_service import start_preview_for_run
-            _pv = start_preview_for_run(engine, settings, run_id, ttl_minutes=120,
-                                        ready_timeout=AUTO_PREVIEW_READY_SECONDS)
+
+            # Installing and starting the app works the machine: under the build's heavy slot
+            # while the build is still tracked here (a no-op once it has ended).
+            with _heavy_slot.heavy(run_id):
+                _pv = start_preview_for_run(engine, settings, run_id, ttl_minutes=120,
+                                            ready_timeout=AUTO_PREVIEW_READY_SECONDS)
             with _transaction(engine) as c:
                 emit_event(c, project_id, "code_task.auto_preview", "boss", "code_task_run",
                            run_id, {"status": _pv.get("status"), "url": _pv.get("url"),
@@ -837,7 +843,7 @@ _TEST_GATES = frozenset({
 # Every gate the pipeline can report. Used to detect a gate name this build does not know.
 _ALL_GATE_NAMES = _TEST_GATES | frozenset({
     "code_written", "code_review_passed", "security_clean", "nothing_broke", "consistent",
-    "app_serves",
+    "app_serves", "stayed_in_app",
 })
 
 
@@ -962,7 +968,9 @@ _FAIL_CLOSED_TEST_GATES = ("written_tests_pass", "nothing_broke", "coder_did_not
 # `acceptance_met` is here so an advisory build gets its repair rounds and then a labelled
 # checks-failing draft PR with a follow-up carrying the missing items — never a clean card.
 _ADVISORY_HARD_FLOOR = ("code_written", "app_serves", "template_tests", "no_committed_secrets",
-                        *_FAIL_CLOSED_TEST_GATES, "acceptance_met")
+                        *_FAIL_CLOSED_TEST_GATES, "acceptance_met",
+                        # Another app's files in the diff are a fact, not a reviewer's opinion.
+                        "stayed_in_app")
 
 # Gates no autonomy setting may ship past. `app_serves` is not a reviewer's opinion: BOSS
 # started the build's own run command and nothing answered HTTP. The Lead Triage Inbox build
@@ -1334,6 +1342,15 @@ def serve_proof_known_service(spec: Optional[dict], fctx: Optional[dict]) -> boo
     an if/elif or a --serve flag, and blocked it (third review of b63717c).
     """
     return bool(verification_target.official_app_id(spec or {}, fctx or {}))
+
+
+def _app_serves_headline_of(record: Optional[dict]) -> Optional[str]:
+    """The failed start check's one line for a person's card (app_serves_headline), or None."""
+    if not record or record.get("ok") or record.get("skipped"):
+        return None
+    from .preview_service import app_serves_headline
+
+    return app_serves_headline(record)
 
 
 def _app_serves_sentence(record: Optional[dict]) -> str:
@@ -2814,6 +2831,92 @@ FIRST_PASS_CHECKLIST = (
     + "- " + verification_target.WEB_GATE_RULE + "\n"
     + "- " + _run_env.OPTIONAL_SETTINGS_RULE + "\n"
 )
+
+
+class AppScopedAgent:
+    """A code agent whose WRITING turns carry the build's app scope (`scope(prompt)`,
+    app_scope_rule): every other attribute — and every read-only turn — is the agent's own."""
+
+    def __init__(self, agent: Any, scope: Callable[[str], str]) -> None:
+        object.__setattr__(self, "_agent", agent)
+        object.__setattr__(self, "_scope", scope)
+
+    def run_role(self, prompt: str, cwd: Any, *args: Any, **kwargs: Any) -> Any:
+        if not kwargs.get("read_only"):
+            prompt = self._scope(prompt)
+        return self._agent.run_role(prompt, cwd, *args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._agent, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._agent, name, value)
+
+
+def _lineage_brief(engine, spec: dict, fctx: dict, run: Optional[dict]) -> str:
+    """The brief the lineage was started with: this run's own, else (a findings follow-up, or a
+    retry of one, whose instructions are findings) its root's. Iteration notes are cut."""
+    text = str((spec or {}).get("instructions") or "")
+    root_id = str((fctx or {}).get("root_run_id") or "")
+    if verification_target.is_continuation_of_findings(fctx) and root_id:
+        try:
+            with _transaction(engine) as c:
+                root_run = load_code_task_run(c, root_id) or {}
+            text = str((root_run.get("spec") or {}).get("instructions") or "")
+        except Exception:  # noqa: BLE001 — no root brief: none is named
+            _log_caught(logger)
+            text = ""
+    return text.split("\n\n=== ITERATION FEEDBACK", 1)[0]
+
+
+def _scope_for_writing(engine, run_id: str, project_id: str, root, spec: dict, fctx: dict,
+                       run: Optional[dict], app_id: Optional[str], scope: Optional[str],
+                       exempt: list) -> Optional[str]:
+    """The app every writing turn stays in, or None. A brief that names OTHER deployable apps
+    beside it ("move the login from `crm/` to `helpdesk/`") is cross-app work by design: no
+    scope then (a pinned benchmark app keeps its own). Every folder the brief names is recorded
+    in `exempt` — never another app's for the gate."""
+    from . import app_root
+
+    if not scope:
+        return None
+    try:
+        named = app_root.named_folders(root, _lineage_brief(engine, spec, fctx, run))
+    except Exception:  # noqa: BLE001 — nothing named: the scope stands
+        _log_caught(logger)
+        named = []
+    exempt[:] = named
+    apps = set(app_root.subfolder_apps(root))
+    others = sorted(d for d in named if d in apps and d != scope
+                    and not d.startswith(scope + "/") and not scope.startswith(d + "/")
+                    and not app_root.is_shared_package(root, d))
+    if others and not app_id:
+        try:
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.app_scope_off", "boss", "code_task_run",
+                           run_id, {"app": scope, "also_named": others[:10],
+                                    "why": "the brief names several apps: cross-app work"})
+        except Exception:  # noqa: BLE001
+            _log_caught(logger)
+        return None
+    return scope
+
+
+#: The gate a diff that changes another app's files fails (ENT-REC-51).
+STAYED_IN_APP_GATE = "stayed_in_app"
+
+
+def app_scope_rule(scope: Optional[str], prompt: str) -> str:
+    """`prompt` with the app scope ahead of it: the app's folder, and that other apps' files are
+    not this change's. Unchanged with no scope, or when the prompt already says it."""
+    if not scope:
+        return prompt
+    scope = scope.strip("/")
+    if f"Work ONLY under `{scope}/`" in (prompt or ""):
+        return prompt
+    return (f"APP SCOPE: this change is to the app in `{scope}/`.\n"
+            f"- Work ONLY under `{scope}/`. Do not edit sibling apps: a change to another app's "
+            f"files fails BOSS's `{STAYED_IN_APP_GATE}` check.\n\n" + (prompt or ""))
 
 
 def _impl_prompt(title, instructions, test_files, test_cmd, *, criteria=(), iac=False, ui=False, app_root=None):
@@ -4354,6 +4457,15 @@ def _spawn_deferred_findings_task(
     When the ledger cannot be read the task is built from ``findings`` as before.
     """
     from .code_task_service import start_code_task
+    # ONE CAP PER CAUSE (lineage_cap): the follow-up would be one attempt too many at the
+    # cause its parent stopped on.
+    with _transaction(engine) as c:
+        _made, _cap = _lineage_cap.standing(c, parent_run_id)
+        if _made >= _cap:
+            emit_event(c, project_id, "code_task.followup_skipped", "boss", "code_task_run",
+                       parent_run_id, {"reason": _lineage_cap.words(_made),
+                                       "attempts": _made, "cap": _cap})
+            return None
     limit = 40 if checks_failing else 20
     plan = _ledger_followup(engine, project_id=project_id, parent_run_id=parent_run_id,
                             parent_root=parent_root or parent_run_id, findings=findings)
@@ -4395,6 +4507,7 @@ def _spawn_deferred_findings_task(
         _pfctx = (_parent.get("finalize_ctx") if isinstance(_parent, dict) else None) or {}
         _app_identity = str(_pfctx.get("app_id") or _pfctx.get("root_run_id")
                             or parent_root or parent_run_id)
+        _lineage_tier = _lineage_cap.risk_tier(_parent if isinstance(_parent, dict) else {}, spec)
         new_run = start_code_task(
             c, project_id=project_id, task_id=task_id,
             title=f"{title_lead} — {parent_title}"[:160],
@@ -4420,6 +4533,7 @@ def _spawn_deferred_findings_task(
             # follow-up), and it cloned the base branch instead of the branch holding the code
             # it was sent to fix. Carrying the root fixes both at the source.
             finalize_ctx={"deferred_from_run": parent_run_id, "is_followup": True,
+                          _lineage_cap.STARTED_BY: _lineage_cap.BOSS,
                           "root_run_id": parent_root or parent_run_id,
                           "parent_run_id": parent_run_id,
                           "app_id": _app_identity,
@@ -4444,6 +4558,12 @@ def _spawn_deferred_findings_task(
                           # The ledger rows it was sent to fix (acceptance/ledger.py).
                           **({"ledger_ids": plan["ledger_ids"]} if plan is not None else {})},
             jobs=jobs, profile=spec.get("profile"),
+            # THE LINEAGE'S RISK TIER, never one re-decided from the findings' wording. BOSS's
+            # own finding text says "none on a P0 path (startup, auth, health)", and the keyword
+            # rule read "auth" as sensitive work: the follow-up of a tier-1 change became tier 3
+            # and parked on a plan approval (ENT-REC-52). A security finding still blocks it at
+            # its gate; it does not make the same change a different one.
+            risk_tier=_lineage_tier,
             # THE SAME REPOSITORY HOST as the build it follows: a follow-up of a build on this
             # machine's local repository is local too (crun_47c3aea2 lost it, 2026-11-18).
             repo_host=spec.get("repo_host") or None,
@@ -4898,7 +5018,7 @@ def existing_suite_stands(app_tests: list[str]) -> list[str]:
     return [str(p) for p in (app_tests or []) if str(p).strip()]
 
 
-def write_tests_exhausted_message(*, stronger_lane: bool, last_words: str = "",
+def write_tests_exhausted_message(*, stronger_lane: bool, same_lane_retry: bool = False, last_words: str = "",
                                   changed: Optional[Sequence[str]] = None) -> str:
     """What the operator reads when the test author wrote nothing.
 
@@ -4913,6 +5033,8 @@ def write_tests_exhausted_message(*, stronger_lane: bool, last_words: str = "",
     lead = ("The test author wrote no test files, even after escalating to a frontier model."
             if stronger_lane else
             "The test author wrote no test files, and no stronger lane is configured to try.")
+    if same_lane_retry and not stronger_lane:
+        lead = "The test author wrote no test files after a correction attempt on the same model."
     said = short(last_words, 160).replace("'", "’")
     words = f" It ended by saying: '{said}'." if said else " It ended without a summary."
     paths = [str(p) for p in (changed or []) if str(p).strip()]
@@ -5751,6 +5873,22 @@ def _run_flaky_reruns(
     return again, again_output, again_command, again_cwd
 
 
+def _leased_at(connection, run_id: str, project_id: Optional[str]):
+    """When this attempt's job was last leased (its `job.leased` event), or None."""
+    if not project_id:
+        return None
+    try:
+        with connection.begin_nested():
+            return connection.execute(sql(
+                "SELECT max(e.created_at) FROM jobs j JOIN events e ON e.project_id = j.project_id "
+                "AND e.entity_id = j.id AND e.event_type = 'job.leased' WHERE j.project_id = :p "
+                "AND j.kind = 'code.task' AND j.payload->>'run_id' = :r "
+                "AND j.status IN ('leased', 'running')"),
+                {"p": project_id, "r": str(run_id)}).scalar()
+    except Exception:  # noqa: BLE001 — measured from the attempt's entry instead
+        return None
+
+
 def run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                            *, fencing_token: Optional[str] = None) -> dict:
     """One governed attempt, with the MCP servers of the agent it runs as (skills-mcp E6).
@@ -5763,6 +5901,8 @@ def run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     mcp = None
     with _transaction(engine) as c:
         run = load_code_task_run(c, run_id)
+        # THE START PATH IS MEASURED FROM THE JOB'S LEASE (start_profile, BOSSAPP-1513).
+        _start_profile.begin(run_id, leased_at=_leased_at(c, run_id, (run or {}).get("project_id")))
         role = str(((run or {}).get("spec") or {}).get("role_key") or "").strip()
         if run is not None and role:
             mcp = prepare(c, settings, run["project_id"], role)
@@ -5793,6 +5933,8 @@ def run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                              fencing_token=fencing_token, mcp=mcp)
         return _hold_for_github(engine, run_id, result)
     finally:
+        _start_profile.finish(engine, run_id, (run or {}).get("project_id"),
+                              fencing_token=fencing_token)
         if mcp is not None:
             mcp.cleanup()
         # Its runtime services' teardown runs while they are still up (BOSSAPP-856); a build that
@@ -5860,7 +6002,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     # code written — every writing stage gets a NoWriteAgent, no design, no repair round.
     from . import change_recheck as _change_recheck
 
-    _recheck = _change_recheck.is_recheck(fctx)
+    # A REVIEW OF A BRANCH A PERSON PUSHED is judged the same way (ENT-REC-01/02): its gates run
+    # on the person's head and BOSS writes nothing onto their branch; what fails is a Fix card
+    # whose follow-up a person starts.
+    _recheck = _change_recheck.is_recheck(fctx) or _change_recheck.is_submitted_review(fctx)
     # VAG Phase 0: publish the run's identity so every run_role call below records an
     # llm_calls row with the right attribution (stage is set before each step).
     set_llm_context(db_engine=engine, project_id=project_id, run_id=run_id)
@@ -6004,33 +6149,15 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     # decisions backend every other typed decision rides) existed and nothing called it. Its
     # own fallback keeps the keyword answer when the model cannot answer, an explicit spec tier
     # still wins inside it, and any failure here degrades to the old call outright.
-    try:
-        from . import scripted_engine as _se
-        from .pipeline_profiles import model_risk_tier
-        from .typed_decisions import make_decider
+    # DECIDED BESIDE THE WORKSPACE (risk_decision, BOSSAPP-1513): the model call runs while the
+    # checkout is cloned and its services start, once per lineage, and not at all when its
+    # answer cannot change the tier. `risk_tier` is set from it once the sandbox is ready;
+    # nothing before that reads it (the allowance check asks `_risk` itself).
+    from . import risk_decision as _risk_decision
 
-        _run_eng = str(spec.get("engine") or getattr(settings, "code_agent_engine", "") or "").lower()
-        if _run_eng == _se.ENGINE and _se.enabled():
-            risk_tier = infer_risk_tier({**spec, "title": title}, profile)
-        else:
-            _rt = model_risk_tier({**spec, "title": title}, profile, make_decider(settings))
-            risk_tier = int(_rt["tier"])
-            with _transaction(engine) as c:
-                emit_event(c, project_id, "code_task.risk_tier_decided", "boss", "code_task_run",
-                           run_id, {"tier": risk_tier, "sensitive": bool(_rt.get("sensitive")),
-                                    "by": "model" if _rt.get("ok") else "keyword_fallback"})
-    except Exception:  # noqa: BLE001 — the keyword tier is the floor this never falls below
-        _log_caught(logger)
-        risk_tier = infer_risk_tier({**spec, "title": title}, profile)
-    # WEB-APP TIER: a scaffolded marketing/web build carries innocent words ("design tokens",
-    # "deployability", "no auth/secret handling") that the substring-based sensitive-marker check
-    # false-positives on, forcing tier 2 (strict review + mutation gates) and blocking the PR. For
-    # web_app builds, honor the caller's intended tier instead (review=False -> 0, review=True ->
-    # 2); if none was passed (decomposed slices), cap rigor at tier 1. `npm run build` is the gate.
-    if fctx.get("web_app_build"):
-        _intended = spec.get("risk_tier")
-        risk_tier = (_intended if isinstance(_intended, int) and 0 <= _intended <= 3
-                     else min(risk_tier, 1))
+    _risk = _risk_decision.start(engine, settings, project_id=project_id, run_id=run_id,
+                                 spec={**spec, "title": title}, profile=profile, fctx=fctx)
+    risk_tier: Optional[int] = None
     # Resume support (Wire-Phase 2b): if this run already passed plan approval, its design was
     # persisted — reuse it and skip the design phase + the gate.
     prior_state = run.get("state") or {}
@@ -6271,6 +6398,15 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                detail={"run_id": run_id, "data_boundary": data_boundary})
 
     agents: dict[str, object] = {}  # one CodeAgent per engine name, reused across steps
+    #: THE APP THIS BUILD MAY WRITE IN (ENT-REC-51): the named app, the brief's folder, else the
+    #: folder the lineage recorded — set once the checkout says which. Every writing turn of
+    #: every engine is told it (_scoped_prompt), and `stayed_in_app` gates the diff on it.
+    _write_scope: list[Optional[str]] = [None]
+    #: The folders the lineage's brief names: never "another app's" (stayed_in_app).
+    _write_exempt: list[str] = []
+
+    def _scoped_prompt(prompt: str) -> str:
+        return app_scope_rule(_write_scope[0], prompt)
     stage_routes: dict[str, dict] = {}  # step -> {"engine", "model"} resolved (evidence)
 
     _agents_lock = threading.RLock()
@@ -6318,7 +6454,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         its money spent and the tightest period cap's headroom."""
         money = _money_billed(agent)
         out = {"list_spent_micros": 0, "money": money, "build_money_spent_micros": 0,
-               "period_headroom_micros": None, "risk_tier": risk_tier,
+               "period_headroom_micros": None,
+               "risk_tier": risk_tier if risk_tier is not None else _risk.peek(),
                "repo_files": _repo_file_count()}
         try:
             with _transaction(engine) as c:
@@ -6408,6 +6545,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 )
             )
             a.session_budget_releaser = _release_session_hold
+            # EVERY WRITING TURN IS TOLD WHICH APP IT IS IN (ENT-REC-51): the build, each repair
+            # and fix round, a follow-up and a person's Retry, on every engine. Only the pinned
+            # benchmark app's implement and solo prompts used to say it.
+            a = AppScopedAgent(a, _scoped_prompt)
             agents[engine_name] = a
         # A LOCAL REPOSITORY'S reviewers read the tree, never a GitHub connector (BOSSAPP-1350).
         a.local_repo = _is_local_owner_early(owner)
@@ -6447,7 +6588,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         transaction=lambda: _transaction(engine), settings=settings, project_id=project_id,
         run_id=run_id, spec=spec, title=title, profile=profile, build_engine=build_engine,
         review_engine=review_engine, budget_state=_budget_state, fctx=fctx,
-        risk_tier=risk_tier)
+        risk_tier=_risk.peek())
 
     def _take(step: str, decision) -> tuple:
         if decision.refused:
@@ -6630,7 +6771,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # nothing — no checkpoint, rescue, partial PR, preview declaration or PRD record —
         # whatever gate preparation left in the checkout (change_recheck.push_hold_reason).
         reason = _change_recheck.push_hold_reason(
-            _recheck, template_push_hold(_tpl_applies, _tpl_gates))
+            _recheck, template_push_hold(_tpl_applies, _tpl_gates),
+            submitted_review=bool(fctx.get("local_review_of_push")), where=where)
         if reason is None:
             return False
         try:
@@ -6665,8 +6807,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             "task_id": f"{run_id}-{step}", "owner": owner, "repo": repo,
             "base_branch": guest_base, "work_branch": work_branch,
             "title": stage_title,
-            "instructions": (f"{prompt}\n\nWhen your role's work is complete, set done=true "
-                             "in your JSON reply."),
+            "instructions": (f"{_scoped_prompt(prompt)}\n\nWhen your role's work is complete, "
+                             "set done=true in your JSON reply."),
             "acceptance_criteria": [], "test_commands": test_cmds,
             "token": token, "timeout": settings.code_agent_timeout_seconds,
             "github_web": guest_web,
@@ -6703,7 +6845,12 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # latency — and no record said which part of it was queueing. These two numbers are how
         # that question gets answered from data instead of by inference.
         _stage_started = time.monotonic()
-        with limiter.slot(provider) as _slot:
+        # A guest stage (a writer, the regression seat's suite) works the machine: it holds the
+        # build's heavy-build slot, taken BEFORE the model lane so a build waiting for its slot
+        # never sits on a lane another build could use (heavy_slot).
+        from . import heavy_slot as _heavy_slot
+
+        with _heavy_slot.heavy(run_id), limiter.slot(provider) as _slot:
             _work_started = time.monotonic()
             res = mv.run_code_task(guest_spec, tenant_id=project_id)
             _work_ms = int((time.monotonic() - _work_started) * 1000)
@@ -7005,6 +7152,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # write_tests and implement, so a build stopped during its checks ran on through review
         # and opened its PR. Reads only (MVCC): it never waits on the row `c` may hold.
         _abort_if_cancelled(f"phase->{name}", spends=name not in _DELIVERY_PHASES)
+        _start_profile.mark(f"phase:{name}", run_id)
         from .run_fencing import guarded_update
         guarded_update(
             c, run_id, _fence,
@@ -7167,11 +7315,18 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             inputs = _ceiling_inputs(next(iter(agents.values()), None))
             with _transaction(engine) as c:
                 override = _build_budget.override_money(c, project_id, run_id)
-            used = _build_budget.allowance_reached(
-                settings, list_spent_micros=inputs["list_spent_micros"], money=inputs["money"],
-                build_money_spent_micros=inputs["build_money_spent_micros"],
-                override_micros=override, risk_tier=inputs["risk_tier"],
-                repo_files=inputs["repo_files"])
+            def _used(tier):
+                return _build_budget.allowance_reached(
+                    settings, list_spent_micros=inputs["list_spent_micros"], money=inputs["money"],
+                    build_money_spent_micros=inputs["build_money_spent_micros"],
+                    override_micros=override, risk_tier=tier, repo_files=inputs["repo_files"])
+
+            if inputs["risk_tier"] is None:
+                # THE TIER IS STILL BEING DECIDED (risk_decision): the allowance stops nothing
+                # under ANY tier the decision can return, or the build waits for it.
+                used = (_used(_risk.tier()) if any(_used(t) for t in (0, 1, 2, 3)) else None)
+            else:
+                used = _used(inputs["risk_tier"])
         except Exception:  # noqa: BLE001 — never let the check itself break a run
             _log_caught(logger)
             return
@@ -7540,6 +7695,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # brief names a stack this install cannot build, the repository is cloned (no model, no
         # agent) and judged by the languages it actually uses; an empty one keeps the refusal.
         _brief_refused = not _stack_ctx["verdict"].ok
+        _start_profile.mark("sandbox_acquire", run_id)
         sandbox = provider.acquire(task_id=run_id, tenant_id=project_id)
         with _transaction(engine) as c:
             _phase(c, "provisioning")
@@ -7597,17 +7753,70 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                            {"brief_said": _stack_ctx["verdict"].message[:300],
                             "repository_ok": True})
         root = sandbox.path
+        _start_profile.mark("workspace_ready", run_id)
+        submitted_paths = []
+        document_route = None
+        reviewed_document_head = None
+        if fctx.get("local_review_of_push") and _is_local_owner(owner):
+            from . import local_repo, local_review, pushed_review
+
+            with _transaction(engine) as c:
+                change = local_review.change_by_id(c, str(fctx.get("local_change_set_id") or ""))
+            if (not change or change["project_id"] != project_id
+                    or change["repository"] != f"{owner}/{repo}" or change["state"] != "open"
+                    or change["branch"] != work_branch
+                    or change["head_sha"] != getattr(sandbox, "base_sha", None)):
+                raise RuntimeError("The pushed change or its head has moved. Request a review of its current head.")
+            repo_base_branch = change["base_branch"]
+            submitted = pushed_review.inspect(local_repo.bare_path(owner, repo, settings),
+                                              change["base_sha"], change["head_sha"])
+            submitted_paths = submitted.paths
+            if submitted.documents_only and not use_microvm:
+                reviewed_document_head = change["head_sha"]
+                _recheck = True
+                # Check the full submitted range, including intermediate commits in a shallow
+                # worktree. The bare repository is BOSS's and both revisions are stored SHAs.
+                from .sandbox import CommandResult
+                check_args = ["diff", "--check", "--no-ext-diff",
+                              f"{change['base_sha']}...{change['head_sha']}", "--"]
+                started_check = time.monotonic()
+                check_ok, message = pushed_review.check_documents(
+                    local_repo.bare_path(owner, repo, settings), change["base_sha"],
+                    change["head_sha"])
+                _document_check = CommandResult(command="git diff --check", argv=["git", *check_args],
+                    exit_code=0 if check_ok else 1, duration_ms=int((time.monotonic()-started_check)*1000),
+                    timed_out=False, stdout=message if check_ok else "", stderr="" if check_ok else message)
+
+                def _documents_revoked(head=change["head_sha"]):
+                    # THE CHECKOUT MOVED OFF THE REVIEWED DOCUMENTS (anything written, added,
+                    # ignored or hidden from git during the run): the classification no longer
+                    # describes the tree.
+                    with _transaction(engine) as c:
+                        emit_event(c, project_id, "code_task.pushed_documents_review_revoked",
+                                   "boss", "code_task_run", run_id, {"head": head})
+
+                document_route = pushed_review.DocumentRoute(
+                    root, change["head_sha"], _document_check, on_revoked=_documents_revoked)
+                with _transaction(engine) as c:
+                    emit_event(c, project_id, "code_task.pushed_documents_review", "boss",
+                               "code_task_run", run_id, {"head": change["head_sha"],
+                               "files": len(submitted_paths)})
         # NEVER BUILD A SECOND APP FROM SCRATCH (AR-54, build_checkout): a checkout with no app
         # files in a repository BOSS already built an app in (a workflow's build step that
         # carried no base branch cloned the README-only mainline) fails here with the branches
         # that hold it, before any model call.
-        if not use_microvm and not _is_repair and not fctx.get("seed_workspace_from"):
+        if not use_microvm and not _is_repair and not submitted_paths and not fctx.get("seed_workspace_from"):
+            from . import app_scope as _which_app
             from . import build_checkout as _build_checkout
 
             with _transaction(engine) as c:
+                # THIS APP'S builds (app_scope): a declared new app is never stopped by
+                # another app's unmerged branch (ENT-FEAT-01).
                 _no_app = _build_checkout.problem(
                     c, root, owner=owner, repo=repo, run_id=run_id, root_run=root_run,
                     base_branch=str(base_branch or ""),
+                    app_id=str(fctx.get("app_id") or ""),
+                    new_app=_which_app.declared_new_app(fctx),
                     branch_exists=getattr(sf.github, "branch_exists", None))
             if _no_app:
                 with _transaction(engine) as c:
@@ -7692,6 +7901,12 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                      if _known.path != Path(root) else "."))
         except Exception:  # noqa: BLE001 — recording is a convenience; the plan above stands
             _log_caught(logger)
+        # THE APP EVERY WRITING TURN STAYS IN (ENT-REC-51): named or the brief's folder, else
+        # the folder this lineage recorded (a follow-up's brief is findings, never a folder).
+        _write_scope[0] = _scope_for_writing(
+            engine, run_id, project_id, root, spec, fctx, run, _app_id,
+            _app_root_mod.clean_rel(_app_id or _app_scope)
+            or _app_root_mod.clean_rel(_recorded_app), _write_exempt)
         # CONTINUE FROM THE FAILED ATTEMPT'S WORKSPACE (saved_workspace_files). Seeded after the
         # verify manifest is pinned, exactly as the parent's agents wrote after it. A seeded run
         # skips the design chain, write_tests and the first implement: its first pass is the
@@ -7798,6 +8013,12 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             use_microvm=use_microvm)
         if _runtime is not None:
             instructions = f"{instructions}\n\n{_runtime.brief()}"
+        # Commands can run in the checkout now: its services are up (start_profile).
+        _start_profile.mark("sandbox_ready", run_id)
+        # THE RISK TIER, decided while the workspace was prepared (risk_decision).
+        risk_tier = _risk.tier()
+        stage_router.risk_tier = risk_tier
+        _start_profile.mark("risk_tier_ready", run_id)
         # INPUT FIDELITY (input_fidelity): a build that remediates an input file is held to a
         # minimal, evidenced edit of THAT file. The contract and its base snapshot (the input,
         # the output as it stood, the answer files) are taken here, before any agent runs; every
@@ -7956,7 +8177,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
 
         def _changed_paths() -> list[str]:
             """Every path this run has changed: what is checkpointed plus the live tree."""
-            paths = set(accumulated)
+            paths = set(accumulated).union(submitted_paths)
             # A REPAIR SEEDED FROM A SAVED WORKSPACE: the seeded files are this lineage's work
             # against the base branch, even when the live diff reports nothing (crun_cc365333
             # planned its tests at the repository root: changed was empty, so the app folder
@@ -8385,6 +8606,16 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             _halt_if_needs_person()
             if record:
                 _manifest_tampered[0] = None
+            # ONE HEAVY STEP, not one per command: the build keeps its slot for the whole
+            # verify (install, suite, flaky reruns) instead of handing it to another build
+            # between commands while the review seats think beside it (heavy_slot).
+            from . import heavy_slot as _heavy_slot
+
+            with _heavy_slot.heavy(run_id):
+                return _run_verify_held(record=record)
+
+        def _run_verify_held(*, record: bool = True):
+            nonlocal last_verify_output, last_verify_command, last_verify_cwd
             result = _run_verify_once(record=record)
             if (record and not result.ok and not verification_target.install_failure(result)
                     and not getattr(result, "timed_out", False)):
@@ -8461,6 +8692,15 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
 
         def _run_verify_once(*, record: bool = True):
             nonlocal last_verify_cwd, last_verify_output, last_verify_command
+            # Re-proven at every use (pushed_review.DocumentRoute): a checkout that moved before
+            # the check answered falls through to the full suite below.
+            document_check = document_route.current() if document_route is not None else None
+            if document_check is not None:
+                if record:
+                    last_verify_command = document_check.command
+                    last_verify_output = document_check.stdout or document_check.stderr
+                    last_verify_cwd = "."
+                return document_check
             tampered_manifest = verification_target.verify_manifest_tampered(
                 _pinned_manifest, root)
             if tampered_manifest:
@@ -8800,17 +9040,23 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 d2 = {"summary": parts["spec"], "cost_usd_micros": 0}
                 d3 = {"summary": parts["plan"], "cost_usd_micros": 0}
                 d4 = {"summary": parts["plan_review"], "cost_usd_micros": 0}
+                # A PART THE JOINT SESSION LEFT OUT is asked of that same session where the engine
+                # can continue it (it has read the repository already; BOSSAPP-1513), else of a
+                # fresh session, as before.
+                _joint_sid = joint.get("session_id")
                 if not parts["standards"]:
                     set_llm_context(stage="standards")
                     a, m = _route("standards")
-                    d1 = a.run_role(_standards_prompt(), root, read_only=True, model=m)
+                    d1 = a.run_role(_standards_prompt(), root, read_only=True, model=m,
+                                    resume_session_id=_joint_sid, resume_fallback="fresh")
                     d1["cost_usd_micros"] = int(d1.get("cost_usd_micros") or 0) + int(
                         joint.get("cost_usd_micros") or 0)
                 if not parts["spec"]:
                     set_llm_context(stage="spec")
                     a, m = _route("spec")
                     d2 = a.run_role(_spec_prompt(title, _design_brief, criteria), root,
-                                    read_only=True, model=m)
+                                    read_only=True, model=m, resume_session_id=_joint_sid,
+                                    resume_fallback="fresh")
                 if not parts["plan"]:
                     # The plan's own session self-checks too; its sections replace the joint
                     # answer's (which had no plan to review).
@@ -8818,7 +9064,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     a, m = _route("plan")
                     d3 = a.run_role(_plan_prompt(title, d2.get("summary", ""),
                                                 instructions=instructions, criteria=criteria), root,
-                                    read_only=True, model=m)
+                                    read_only=True, model=m, resume_session_id=_joint_sid,
+                                    resume_fallback="fresh")
                     plan_parts = _split_design(d3.get("summary", ""))
                     if plan_parts["plan"]:
                         d3 = {**d3, "summary": plan_parts["plan"]}
@@ -9133,16 +9380,20 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             # The operator-facing failure reads this (BOSSAPP-1032).
             _tests_escalation = {"stronger": False, "skipped": False}
 
-            def _attempt_write_tests(escalate: bool):
+            def _attempt_write_tests(escalate: bool, prior_summary: str = ""):
                 """One QA/write-tests pass → (r1, test_files, test_changes|None). escalate
-                retries on a stronger lane when one is configured. The same engine and
-                model is not run again and is not called a frontier pass."""
+                requests a stronger route, or one correction on the available route
+                when there is no existing suite."""
                 nonlocal cost
                 prompt = _qa_prompt(
                     title, instructions, criteria, test_cmd,
                     iac=iac_task, web=_web_verify, app_root=_app_id, stack_note=_stack_note,
                 ) + _placed_tests_note(_placed_tpl_tests) + _brief_tests.brief_note(_named_tests) \
                     + _items_note
+                prompt += ("\nFor a new app, inspect the brief for independently testable behavior. "
+                           "Write tests for agreed cases even if another case needs clarification. "
+                           "Do not invent an authorization policy, route, or success criterion. "
+                           "Identify remaining decisions in the summary.")
                 # AUGMENT, DON'T RE-AUTHOR. On a repair the prior attempt's tests are ALREADY in
                 # the working tree (the retry clones the lineage branch), and the review names the
                 # exact gap — e.g. "the defects are all in app.js, which no test covers". Sending
@@ -9199,18 +9450,25 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                 "whole suite green. Touch as few files as possible."
                                 + _items_note)
                 if escalate:
+                    from .failure_words import short
+
                     prompt = (
-                        "Your previous attempt produced NO recognizable test files. Author "
-                        "real, runnable tests NOW as actual FILES in this project's test "
-                        "convention and directory (e.g. *.test.ts, *_test.py, tests/…), not a "
-                        "description or plan.\n\n" + prompt
+                        "Your previous attempt produced no recognizable test files. Inspect the "
+                        "checkout and the accepted criteria. Choose the smallest specified "
+                        "observable behavior and write one executable test for it in the "
+                        "project's test directory. It may fail until implementation. If the only "
+                        "remaining case needs an undefined identity or authorization contract, "
+                        "identify that missing decision. Never invent permissions or add a "
+                        "placeholder test.\n"
+                        f"Prior test-author observation: {short(prior_summary, 600) or 'none recorded'}"
+                        "\n\n" + prompt
                     )
                 if use_microvm:
                     before = dict(stage_routes.get("write_tests") or {})
                     override = ""
                     if escalate and not stage_router.is_smart():
                         # Fixed mode names the hard-problems engine here. The same
-                        # engine and model is not a second lane — skip it.
+                        # engine and model can still make one focused correction.
                         override = str(settings.code_agent_strong_engine or "").strip()
                         strong_model = str(settings.code_agent_strong_model or "").strip() or None
                         if (override and override.lower()
@@ -9221,12 +9479,11 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                      "model": strong_model or before.get("model")}
                         else:
                             after = before
-                        if not escalation_reached_a_stronger_lane(before, after):
-                            _tests_escalation["stronger"] = False
+                        moved = escalation_reached_a_stronger_lane(before, after)
+                        if not moved and _app_tests:
                             _tests_escalation["skipped"] = True
                             return {"escalation": "skipped", "route": after}, [], None
-                        _tests_escalation["stronger"] = True
-                        _tests_escalation["skipped"] = False
+                        _tests_escalation["stronger"] = moved
                     elif escalate:
                         override = _vm_escalation("write_tests", True, "no_output")
                     res = _guest_stage(
@@ -9238,7 +9495,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         after = dict(stage_routes.get("write_tests") or {})
                         moved = escalation_reached_a_stronger_lane(before, after)
                         _tests_escalation["stronger"] = moved
-                        _tests_escalation["skipped"] = not moved
+                        _tests_escalation["skipped"] = False
                     r = {"cost_usd_micros": res.cost_usd_micros, "summary": res.summary,
                          "usage": res.usage, "model": stage_routes["write_tests"]["model"]}
                     changes = [fc for fc in res.diff if _is_test_path(fc.path)]
@@ -9249,12 +9506,11 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     decision = _await_route(
                         "write_tests", signal="no_output", previous=before)
                     after = {"engine": decision.engine, "model": decision.model}
-                    if not escalation_reached_a_stronger_lane(before, after):
-                        _tests_escalation["stronger"] = False
+                    moved = escalation_reached_a_stronger_lane(before, after)
+                    if not moved and _app_tests:
                         _tests_escalation["skipped"] = True
                         return {"escalation": "skipped", "route": after}, [], None
-                    _tests_escalation["stronger"] = True
-                    _tests_escalation["skipped"] = False
+                    _tests_escalation["stronger"] = moved
                     a, m = _routed_agent("write_tests", decision)
                 else:
                     a, m = _route("write_tests")
@@ -9317,31 +9573,33 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                     "why": "a config-only change needs no test that pins the "
                                            "file's contents"})
             if not test_files and not _remediation:
-                # SELF-HEAL once, on a stronger lane when one is configured. The same
-                # engine and model is not a frontier retry (BOSSAPP-1032).
+                # Retry once with feedback while the budget and harness still permit it.
                 # (A config-only change: writing no new test file is the expected outcome.)
-                r1, test_files, test_changes = _attempt_write_tests(escalate=True)
-                if _tests_escalation["stronger"]:
-                    with _transaction(engine) as c:
-                        emit_event(c, project_id, "code_task.step_escalating", "boss",
-                                   "code_task_run", run_id,
-                                   {"step": "write_tests", "reason": "no_test_files",
-                                    "action": "retry_on_frontier"})
-                    if test_files:
-                        with _transaction(engine) as c:
-                            emit_event(c, project_id, "code_task.step_recovered", "boss",
-                                       "code_task_run", run_id,
-                                       {"step": "write_tests",
-                                        "recovered_by": "frontier_retry"})
-                else:
-                    with _transaction(engine) as c:
+                _stop_on_harness_failure("write_tests")
+                _abort_if_cancelled("write_tests correction")
+                retry_result, test_files, test_changes = _attempt_write_tests(
+                    escalate=True, prior_summary=str(r1.get("summary") or ""))
+                if retry_result.get("escalation") != "skipped":
+                    r1 = retry_result
+                with _transaction(engine) as c:
+                    route = escalation_route_record(stage_routes.get("write_tests"), r1)
+                    if _tests_escalation["skipped"]:
                         emit_event(c, project_id, "code_task.escalation_skipped", "boss",
-                                   "code_task_run", run_id,
-                                   {"step": "write_tests", "reason": "no_stronger_lane",
-                                    "engine": (stage_routes.get("write_tests") or {}).get(
-                                        "engine"),
-                                    "model": (stage_routes.get("write_tests") or {}).get(
-                                        "model")})
+                                   "code_task_run", run_id, {"step": "write_tests",
+                                   "reason": "no_stronger_lane", **route})
+                    else:
+                        method = ("frontier_retry" if _tests_escalation["stronger"]
+                                  else "same_model_correction")
+                        event = ("code_task.step_escalating" if _tests_escalation["stronger"]
+                                 else "code_task.step_retry")
+                        action = "retry_on_frontier" if _tests_escalation["stronger"] else method
+                        emit_event(c, project_id, event, "boss", "code_task_run", run_id,
+                                   {"step": "write_tests", "reason": "no_test_files",
+                                    "action": action, **route})
+                        if test_files:
+                            emit_event(c, project_id, "code_task.step_recovered", "boss",
+                                       "code_task_run", run_id, {"step": "write_tests",
+                                       "recovered_by": method})
             # THE ENGINE COULD NOT RUN (harness_failures): a test author whose sandbox did not
             # start, or whose organisation's policy held it to read-only, wrote nothing because
             # it COULD not. That ends the build with the harness verdict and its evidence — never
@@ -9431,13 +9689,6 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                     "left": _left[:10]})
                 except Exception:  # noqa: BLE001 — the gate still judges what QA left
                     _log_caught(logger)
-            if use_microvm:
-                # Commit ONLY test files — anything else the QA role wrote is discarded.
-                _commit_stage(test_changes or [], f"governed: tests-first (qa) — {title[:60]}")
-                _replan_microvm()
-            else:
-                _checkpoint("write_tests")
-            _mark_stage_done("write_tests")
             if not test_files:
                 with _transaction(engine) as c:
                     emit_event(c, project_id, "code_task.step_exhausted", "boss",
@@ -9445,7 +9696,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                {"step": "write_tests",
                                 "reason": ("no_test_files_after_escalation"
                                            if _tests_escalation["stronger"]
-                                           else "no_test_files_no_stronger_lane")})
+                                           else "no_test_files_after_same_model_correction"
+                                           if not _remediation else "no_test_files")})
                     _release(budget, c, project_id, reservation_id, "no independent tests authored", run_id=run_id)
                 _rescue_pr("the test author produced no test files")
                 # WHAT WAS OBSERVED, for the sentence: the author's last words and what it did
@@ -9460,9 +9712,17 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         c, run_id, project_id,
                         write_tests_exhausted_message(
                             stronger_lane=_tests_escalation["stronger"],
+                            same_lane_retry=not _tests_escalation["skipped"] and not _remediation,
                             last_words=str((r1 or {}).get("summary") or ""),
                             changed=_author_changed),
                         failure_class="needs_human", reason_code="no_test_files")
+            if use_microvm:
+                # Commit ONLY test files — anything else the QA role wrote is discarded.
+                _commit_stage(test_changes or [], f"governed: tests-first (qa) — {title[:60]}")
+                _replan_microvm()
+            else:
+                _checkpoint("write_tests")
+            _mark_stage_done("write_tests")
             if not use_microvm:
                 # The placed template tests are frozen with QA's own.
                 test_files = list(test_files) + [p for p in _placed_tpl_tests
@@ -10402,10 +10662,18 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 else:
                     set_llm_context(stage="quality")
                     qa, qm = _route("implement")
-                    qa.run_role(q_prompt, root, model=qm)
+                    # THE IMPLEMENTER'S OWN SESSION GOES ON (BOSSAPP-1513): it already holds the
+                    # tree it wrote, so it improves it without re-reading it. FORKED: this pass
+                    # may be reverted below, and a reverted pass must not live on in the session
+                    # later fix rounds resume. An engine that cannot fork, or has no sessions,
+                    # starts the pass fresh, on the same complete prompt, as before.
+                    _qr = qa.run_role(q_prompt, root, model=qm, resume_session_id=impl_session_id,
+                                      resume_fallback="fresh", fork_session=True)
                     q_test = _run_verify()
                     q_ok = bool(q_test.ok)
                     if q_ok:
+                        # Only a kept pass carries on: a reverted one's edits are not the tree.
+                        impl_session_id = (_qr or {}).get("session_id") or impl_session_id
                         tests_passed = True
                         test_exit_code = q_test.exit_code
                         official_tests_passed = True
@@ -11043,7 +11311,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         gates = {
             "code_written": (bool(impl_files) or (_is_repair_iteration and tests_passed)
                              # A re-check writes nothing; the change is the lineage's.
-                             or (_recheck and bool(_lineage_paths))),
+                             or (_recheck and bool(_lineage_paths or submitted_paths))),
             "written_tests_pass": tests_passed,
             # An existing test that was edited or deleted is the one way a green suite can
             # still mean "we broke something" — so this gate holds at tier 0 too.
@@ -11180,7 +11448,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # failing a declaration, what the preview would start) and requires an HTTP answer.
         # A failure is a WORK gate with the app's own error, fed back to the implementer.
         def _check_app_serves(files: dict) -> dict:
-            from .preview_service import lineage_impl_files, prove_app_serves
+            from .preview_service import (lineage_impl_files, lineage_start_failure,
+                                          prove_app_serves)
             # BOSS copies dist/ and node_modules/ to prove the app serves: everything the run
             # made must be readable to it first (crun_8e9b3b0e: Permission denied on both).
             from . import workspace_perms as _wsp
@@ -11194,6 +11463,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             # the same file list the preview uses (lineage_impl_files) plus this diff.
             try:
                 lineage = lineage_impl_files(engine, run)
+                # WHAT THIS BUILD SITS ON, if it is known not to start (ENT-REC-09): a repair
+                # that wrote nothing runnable is proved again, never passed as "unchanged".
+                base_failed = lineage_start_failure(engine, run)
             except Exception as exc:  # noqa: BLE001 — a fact about BOSS, not about the code
                 _log_caught(logger)
                 record = {"ok": False, "harness": True, "command": None, "source": "none",
@@ -11218,7 +11490,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     probe_paths=_connector_probe_paths(engine, run) or None,
                     # WHAT THE APP DECLARES, so a session key BOSS generates is there (fresh,
                     # throwaway) and a secret only a person sets is named, not crashed on.
-                    needs=_run_needs, bound=_run_bound,
+                    needs=_run_needs, bound=_run_bound, base_failed=base_failed,
                 )
             with _transaction(engine) as c:
                 emit_event(c, project_id, "code_task.app_serve_checked", "boss",
@@ -11324,6 +11596,91 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         if do_separate_tests:
             gates["tests_written_first"] = bool(test_files)
             gates["coder_did_not_edit_tests"] = tests_untouched
+        _other_app_files: list[str] = []
+        _app_scope_note: list[Optional[str]] = [None]
+        _app_scope_said = [False]
+
+        def _app_scope_record() -> dict:
+            return {"app": _write_scope[0], "other_app_files": _other_app_files[:40],
+                    **({"unjudged": _app_scope_note[0]} if _app_scope_note[0] else {})}
+
+        def _whole_change_paths() -> Optional[list[str]]:
+            """THE PULL REQUEST'S WHOLE CHANGE, not this attempt's (whole_change): the tree
+            against the merge base of the PR's base branch and the work, renames off — never a
+            two-dot diff against the base's tip, which counts what other apps merged since. A
+            shallow checkout is deepened to reach it. None without one (the micro-VM substrate,
+            no history to be had): what still differs cannot be told, so the gate is not judged
+            rather than judged on paths an earlier attempt may have restored."""
+            fallback = None
+            base = str((_release_target or {}).get("pr_base") or repo_base_branch or "").strip()
+            if use_microvm or not base or sandbox is None:
+                return fallback
+            ref = f"refs/remotes/origin/{base}"
+            from . import whole_change
+            from .git_safety import tree_git
+
+            def _fetch(*args: str) -> None:
+                sandbox._git(["fetch", *args], redact=token or None)  # noqa: SLF001
+
+            try:
+                have = tree_git(root, "rev-parse", "--verify", "--quiet", ref, timeout=20)
+                if have is None or have.returncode != 0:
+                    _fetch("--depth", "50", "origin", f"{base}:{ref}")
+
+                def _deepen() -> None:
+                    _fetch("--deepen", "200", "origin", f"{base}:{ref}")
+                    try:
+                        _fetch("--deepen", "200", "origin", work_branch)
+                    except Exception:  # noqa: BLE001 — a first build's branch is not pushed yet
+                        pass
+
+                paths = whole_change.paths_since_base(root, ref, deepen=_deepen)
+            except Exception:  # noqa: BLE001 — the lineage's own record still judges
+                _log_caught(logger)
+                paths = None
+            return paths if paths is not None else fallback
+
+        def _judge_stayed_in_app() -> None:
+            """THE DIFF STAYS IN ITS APP (ENT-REC-51): a change to another app's files — a
+            sibling of the app this build is for, in a repository of several — fails
+            `stayed_in_app`, whichever turn wrote it. No scope, no gate."""
+            if not _write_scope[0]:
+                return
+            _change = _whole_change_paths()
+            if _change is None:
+                # NOT JUDGED, SAID SO: no merge base to measure the pull request's change from.
+                _app_scope_note[0] = ("not judged: BOSS could not find where this branch left "
+                                      "its base, so it cannot tell which files the pull request "
+                                      "still changes")
+                gates.pop(STAYED_IN_APP_GATE, None)
+                if not _app_scope_said[0]:
+                    _app_scope_said[0] = True
+                    with _transaction(engine) as c:
+                        emit_event(c, project_id, "code_task.app_scope_unjudged", "boss",
+                                   "code_task_run", run_id,
+                                   {"app": _write_scope[0], "why": _app_scope_note[0]})
+                return
+            _app_scope_note[0] = None
+            _other_app_files[:] = _app_root_mod.foreign_app_paths(
+                root, _change, _write_scope[0], exempt=_write_exempt)
+            gates[STAYED_IN_APP_GATE] = not _other_app_files
+            try:
+                evidence["app_scope"] = _app_scope_record()
+            except NameError:  # the first judgement runs before `evidence` exists (below)
+                pass
+            if _other_app_files:
+                with _transaction(engine) as c:
+                    emit_event(c, project_id, "code_task.other_app_changed", "boss",
+                               "code_task_run", run_id,
+                               {"app": _write_scope[0], "files": _other_app_files[:40]})
+
+        def _other_app_note() -> str:
+            return (f"THE CHANGE EDITS ANOTHER APP'S FILES. This build is for `{_write_scope[0]}/`;"
+                    " restore each of these to the base branch and make the change inside "
+                    f"`{_write_scope[0]}/` instead:\n"
+                    + "\n".join(f"- {f}" for f in _other_app_files[:40]))
+
+        _judge_stayed_in_app()
         _brief_missing: list[str] = []
         if _named_tests and not _recheck:
             # HELD TO ITS OWN BRIEF (BOSSAPP-1330): every test the brief or its plan names exists
@@ -11453,6 +11810,15 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     _items = _acceptance_gate.acceptance_items(_acc_spec)
                     _dropped = _acceptance_gate.items_dropped(_acc_spec)
                     _stack = _acceptance_gate.stack_manifest_check(review_root, _acc_spec)
+                    document_check = (document_route.current()
+                                      if document_route is not None else None)
+                    if document_check is not None and not _source.get("ticket_id"):
+                        record = pushed_review.documentation_acceptance(
+                            _items, stack=_stack, source=_source, dropped=_dropped,
+                            head=reviewed_document_head, paths=submitted_paths, check=document_check,
+                            verdict=verdict, votes=votes, suspect=_suspect_seats)
+                        if record is not None:
+                            return record, 0
                     if not _items:
                         return _acceptance_gate.judge([], None, _stack, root=review_root,
                                                       source=_source), 0
@@ -11529,9 +11895,13 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             _reviewer_independence = {'passed': False, 'level': 'unknown',
                                        'required': 'family', 'reasons': ['not measured']}
 
+        # The document route is re-proven for the record too: a checkout that moved after the
+        # check answered fails the run here (DocumentRouteBroken), never a PR body about it.
+        document_check = document_route.current() if document_route is not None else None
         evidence = {
             "risk_tier": risk_tier,
             "profile": profile["name"],
+            **({"app_scope": _app_scope_record()} if _write_scope[0] else {}),
             **({"web_package_contract": _web_contract} if _web_contract is not None else {}),
             # A multi-service app: its services, the backend BOSS started and what ran against it.
             **({"stack_verify": dict(_stack_record)} if _stack_record else {}),
@@ -11650,7 +12020,13 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             # WHAT THE APP IS, from its own tree (preview_service.app_tree_kind): a service or
             # library's failed workflow Preview is skipped, never an app's (BOSSAPP-1308).
             "app_kind": _app_kind_of(root, _app_scope),
-            "test_command": test_cmd, "test_exit_code": official_test_exit,
+            **({"documentation_review": {"submitted_paths": submitted_paths,
+                                         "check": document_check.command,
+                                         "exit_code": document_check.exit_code,
+                                         "application_tests": "not_applicable"}}
+               if document_check is not None else {}),
+            "test_command": document_check.command if document_check is not None else test_cmd,
+            "test_exit_code": official_test_exit,
             "verify_cwd": last_verify_cwd,
             "last_verify_output": official_verify_output or last_verify_output,
             "tests": (
@@ -11831,6 +12207,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                             "branch; deliver each one for real — no stubs, no hard-coded demo "
                             "answers, in the required stack):\n"
                             + _acceptance_gate.findings_summary(_acceptance_record))
+                    if STAYED_IN_APP_GATE in failing and _other_app_files:
+                        finding_bits.append(_other_app_note())
                     if "app_serves" in failing:
                         # The app's OWN error, not "preview timed out": this is what lets the
                         # implementer fix an ImportError instead of guessing at a port.
@@ -11971,6 +12349,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     gates["written_tests_pass"] = tests_passed
                     if "nothing_broke" in gates:
                         _set_nothing_broke(tests_passed)
+                    _judge_stayed_in_app()
                     if tests_passed and "app_serves" in gates:
                         # Green again: re-prove the app against the code as it now stands.
                         app_serves_record = _check_app_serves(
@@ -12424,6 +12803,21 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             # THE LIGHT LANE: at most one cold repair round below production, then hand over.
             max_repair_rounds = _quality_bar.fix_rounds(getattr(gates, "bar", _qbar),
                                                         max_repair_rounds)
+            # ONE CAP PER CAUSE (lineage_cap, ENT-REC-52). `attempt` restarts at 1 on a
+            # follow-up, so its rounds read as unspent and the same broken test took a fourth
+            # build. This build records the cause it stopped on, and the lineage's count of
+            # builds that stopped on it decides: at the cap no repair child starts, and the PR
+            # opens with no follow-up for a person to decide (_env_stop below).
+            _stop_cause = _lineage_cap.cause_gate(failing)
+            with _transaction(engine) as c:
+                c.execute(sql(
+                    "UPDATE code_task_runs SET finalize_ctx = COALESCE(finalize_ctx,'{}'::jsonb) "
+                    "|| jsonb_build_object(CAST(:k AS text), CAST(:v AS text)) WHERE id = :id"),
+                    {"k": _lineage_cap.STOP_CAUSE, "v": _stop_cause, "id": run_id})
+                _lineage_made, _lineage_cap_n = _lineage_cap.standing(c, run_id, _stop_cause)
+            _lineage_spent = _lineage_made >= _lineage_cap_n
+            if _lineage_spent:
+                rounds_used = max(rounds_used, max_repair_rounds)
             gate_faults = classify_gate_faults(failing=failing, evidence=evidence)
             if verification_target.install_environment_failure(_install_fail[0]):
                 evidence["install_failure"] = _install_fail[0]
@@ -12727,6 +13121,15 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             _env_stop = (_checks_failing.environment_stop(failing, faults=gate_faults,
                                                           reason=_sup_reason)
                          if action == _checks_failing.ACTION else None)
+            if action == _checks_failing.ACTION and _env_stop is None and _lineage_spent:
+                _env_stop = _lineage_cap.REASON
+                with _transaction(engine) as c:
+                    emit_event(c, project_id, "code_task.lineage_attempts_spent", "boss",
+                               "code_task_run", run_id,
+                               {"attempts": _lineage_made, "cap": _lineage_cap_n,
+                                "cause": _stop_cause, "failing_gates": failing,
+                                "why": _lineage_cap.words(_lineage_made),
+                                "next_step": _lineage_cap.NEXT_STEP})
             if action == "ship" and failing and advisory_gate:
                 # ADVISORY first pass: surface the failing checks (their verdicts are already
                 # recorded on the run, so the UI shows exactly which failed) but PROCEED to open the
@@ -12765,6 +13168,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         _install_fail[0])[:700]
                 if "app_serves" in failing:
                     _details["app_serves"] = _app_serves_sentence(app_serves_record)[:700]
+                if STAYED_IN_APP_GATE in failing and _other_app_files:
+                    _details[STAYED_IN_APP_GATE] = ("another app's files changed: "
+                                                    + ", ".join(_other_app_files[:5]))[:700]
                 if "existing_tests_intact" in failing and _weakened:
                     # "Old tests broke" NAMES the tests: a file deleted, or fewer tests in it.
                     _details["existing_tests_intact"] = "; ".join(_weakened[:5])
@@ -12781,11 +13187,13 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     "hard": action == _checks_failing.ACTION,
                     "rounds_used": rounds_used, "quality_gate_id": qg_id,
                     **({"stopped": _checks_failing.stopped_record(
-                        _env_stop, failing,
+                        _env_stop, failing, attempts=(_lineage_made if _lineage_spent else None),
                         needs=((app_serves_record or {}).get("needs_secret")
                                if "app_serves" in failing
                                and gate_faults.get("app_serves") == "PERSON" else None),
-                        why=str((_sup_decision or {}).get("reason") or ""))}
+                        why=str((_sup_decision or {}).get("reason") or ""),
+                        headline=(_app_serves_headline_of(app_serves_record)
+                                  if "app_serves" in failing else None))}
                        if _env_stop else {}),
                 }
                 evidence[_checks_failing.KEY] = checks_record
@@ -12901,6 +13309,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                               + (" 'app_serves' failed: "
                                  + _app_serves_sentence(app_serves_record)[:1600]
                                  if "app_serves" in failing else "")
+                              # The other app's files, by name, so the repair restores them.
+                              + ("\n\n" + _other_app_note()
+                                 if STAYED_IN_APP_GATE in failing and _other_app_files else "")
                               # The must-haves the acceptance check found undelivered.
                               + ("\n\nMUST-HAVES NOT DELIVERED (the acceptance check read the "
                                  "whole branch; deliver each one for real):\n"

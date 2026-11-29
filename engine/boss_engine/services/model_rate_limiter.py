@@ -14,14 +14,15 @@ Three levers, all per-provider (anthropic / openai / openrouter / azure / …):
      LEARNS the ceiling and self-throttles instead of hammering.
 
 Default is PACED. Set BOSS_MODEL_BURST_MODE=true to remove the throttle entirely (customers who
-don't care about usage limits). The limiter is process-global; cross-process coordination (a
-shared/distributed limiter) is a future enhancement — noted in the spec.
+don't care about usage limits). The limiter is process-global; ACROSS processes the calls are
+counted by model_call_slots (BOSSAPP-1512): a slot taken here also holds one on the provider's
+install-wide lane, and a rate limit reported here backs every process off.
 """
 from __future__ import annotations
 
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Callable, Optional
 
@@ -108,6 +109,9 @@ class ModelRateLimiter:
         self._sleep = sleep_fn
         self._cond = threading.Condition()
         self._lanes: dict[str, _Lane] = {}
+        #: The install-wide lanes (model_call_slots.SharedModelSlots), when there are any: a
+        #: local slot also holds one there, and rate-limit signals are shared.
+        self.shared: Optional[object] = None
 
     def _lane(self, provider: str) -> _Lane:
         lane = self._lanes.get(provider)
@@ -165,9 +169,12 @@ class ModelRateLimiter:
         """
         started = self._time()
         self._acquire(provider)
-        handle = SlotHandle(waited_seconds=max(0.0, self._time() - started))
         try:
-            yield handle
+            shared = self.shared
+            # A LONG SESSION (a CLI stage) holds its slot on the provider's `:sessions` lane:
+            # never one a short kernel turn or meeting seat is waiting for (model_call_slots).
+            with (shared.slot(provider, session=True) if shared is not None else nullcontext()):
+                yield SlotHandle(waited_seconds=max(0.0, self._time() - started))
         finally:
             self._release(provider)
 
@@ -182,9 +189,13 @@ class ModelRateLimiter:
             wait = min(wait, self.max_backoff_s)   # never sleep out a quota-reset window
             lane.backoff_until = max(lane.backoff_until, self._time() + wait)
             self._cond.notify_all()
+        if self.shared is not None:
+            self.shared.report_rate_limited(provider + ":sessions", retry_after_s)
 
     def report_ok(self, provider: str) -> None:
         """A call succeeded: additively INCREASE the cap after sustained success (the 'AI')."""
+        if self.shared is not None:
+            self.shared.report_ok(provider + ":sessions")
         with self._cond:
             lane = self._lane(provider)
             if lane.limit >= self.max_concurrency:
@@ -332,6 +343,12 @@ def get_rate_limiter(settings) -> object:
                 min_interval_s=key[2] / 1000.0,
                 default_backoff_s=key[3],
             )
+            try:
+                from .model_call_slots import shared_for
+
+                _singleton.shared = shared_for(settings)
+            except Exception:  # noqa: BLE001 — the local lane alone, as before
+                _singleton.shared = None
         _singleton_key = key
         return _singleton
 
@@ -347,6 +364,11 @@ def rate_limiter_observability(settings, *, project_id: Optional[str] = None) ->
         "config": {},
         "lanes": [],
     }
+    shared = getattr(limiter, "shared", None)
+    if shared is not None and hasattr(shared, "snapshot"):
+        # The install-wide lanes (model_call_slots): what every process has in flight.
+        snap = {**snap, "shared": {"scope": "install", "limit": shared.limit,
+                                   "lanes": shared.snapshot()}}
     return {
         "project_id": project_id,
         **snap,

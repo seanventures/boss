@@ -33,6 +33,9 @@ DEFAULTS: dict[str, Profile] = {
     "discovery": Profile("discovery", 300, 1024, cpus=1.0),
     "chromium": Profile("chromium", 400, 1024, cpus=1.0),
     "sandbox": Profile("sandbox", 1200, 2048, cpus=2.0, pids=512),
+    # One agent that thinks: a kernel loop on the worker, or one CLI brain (~300 MB, spec
+    # appendix C). What a workflow's parallel agent steps each cost (LIGHT_AGENT_JOB_KINDS).
+    "light_agent": Profile("light_agent", 300, 1024, cpus=0.5),
 }
 
 #: Job kinds that start heavy local work. Everything else (meeting steps, decisions, tracker
@@ -44,6 +47,15 @@ HEAVY_JOB_KINDS = {
     "preview.start": "preview_node",
 }
 
+#: AGENT WORK THAT ONLY THINKS (BOSSAPP-1512): a workflow's agent steps (and their resumes) run
+#: as these jobs on the worker. They never take a heavy slot and are not counted as builds, but
+#: they are not free either — sixteen of them at once are sixteen agents in memory — so they
+#: pass a light admission (admission.admit_light_job): memory, pressure and "agents at once".
+LIGHT_AGENT_JOB_KINDS = {
+    "agent.run": "light_agent",
+    "agent.resume": "light_agent",
+}
+
 #: Weight of a new observation in the EWMA.
 EWMA_ALPHA = 0.3
 #: An observed peak never shrinks the request below this fraction of the seeded default.
@@ -52,6 +64,11 @@ FLOOR_FRACTION = 0.5
 
 def profile_for_job(kind: str) -> Optional[str]:
     return HEAVY_JOB_KINDS.get(str(kind or ""))
+
+
+def light_profile_for_job(kind: str) -> Optional[str]:
+    """The light-agent profile of a job kind, or None (heavy kinds and plain light work)."""
+    return LIGHT_AGENT_JOB_KINDS.get(str(kind or ""))
 
 
 def load(connection: Any, kind: str) -> Profile:

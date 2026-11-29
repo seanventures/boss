@@ -140,8 +140,15 @@ def _register_read_tools(reg: ToolRegistry) -> None:
             def n(sql: str) -> int:
                 return int(c.execute(_text(sql), {"p": pid}).scalar() or 0)
 
+            from ..services.run_liveness import executing_sql, waiting_for_worker_sql
+
+            # OBS-02: running = executing; a build no worker holds yet is queued.
             running_code = n(
-                "SELECT count(*) FROM code_task_runs WHERE project_id=:p AND status='running'"
+                f"SELECT count(*) FROM code_task_runs c WHERE c.project_id=:p AND {executing_sql('c')}"
+            )
+            queued_code = n(
+                "SELECT count(*) FROM code_task_runs c WHERE c.project_id=:p AND "
+                f"{waiting_for_worker_sql('c')}"
             )
             running_disc = n(
                 "SELECT count(*) FROM discovery_runs WHERE project_id=:p AND status='running'"
@@ -158,6 +165,7 @@ def _register_read_tools(reg: ToolRegistry) -> None:
         return {
             "project_id": pid,
             "running_code_tasks": running_code,
+            "queued_code_tasks": queued_code,
             "running_discovery": running_disc,
             "running_meetings": running_meet,
             "active_jobs": len(active_jobs),
@@ -698,23 +706,39 @@ def _register_read_tools(reg: ToolRegistry) -> None:
         _obj({"project_id": {"type": "string"}}), permission="job:read",
         exposure=Exposure(tags=("builds", "runs"), core_for=("chat",)))
     def list_running_work(ctx, *, project_id, actor, args):
+        from ..services.run_liveness import executing_sql, waiting_for_worker_sql
+
         pid = args.get("project_id") or project_id
         with ctx.begin() as c:
+            # OBS-02: one definition of running vs queued (run_liveness), as every screen uses.
             runs = c.execute(
                 _text(
-                    "SELECT id,title,phase,created_at FROM code_task_runs "
-                    "WHERE project_id=:p AND status='running' ORDER BY created_at DESC"
+                    "SELECT c.id,c.title,c.phase,c.created_at FROM code_task_runs c "
+                    f"WHERE c.project_id=:p AND {executing_sql('c')} ORDER BY c.created_at DESC"
+                ),
+                {"p": pid},
+            ).mappings().all()
+            queued = c.execute(
+                _text(
+                    "SELECT c.id,c.title,c.phase,c.created_at FROM code_task_runs c "
+                    f"WHERE c.project_id=:p AND {waiting_for_worker_sql('c')} "
+                    "ORDER BY c.created_at"
                 ),
                 {"p": pid},
             ).mappings().all()
             jobs = ctx.jobs.list_jobs(c, pid, include_terminal=False, limit=200)
+        # A build's own job is the build (listed above), not a second piece of work.
+        others = [j for j in jobs if j.get("kind") != "code.task"]
+        running_jobs = [j for j in others if j.get("status") in ("leased", "running")]
         return {
             "running_code_tasks": [_json_safe(dict(r)) for r in runs],
+            "queued_code_tasks": [_json_safe(dict(r)) for r in queued],
             "active_jobs": [
                 {"id": j.get("id"), "kind": j.get("kind"), "status": j.get("status")}
-                for j in jobs
+                for j in others
             ],
-            "count": len(runs) + len(jobs),
+            "count": len(runs) + len(running_jobs),
+            "queued": len(queued) + len(others) - len(running_jobs),
         }
 
     @reg.tool(
@@ -1328,6 +1352,29 @@ def _titled_for_the_app(connection, cts, run_id: str, title) -> str:
     return f"{app}: {feature or 'a change'}"
 
 
+def _new_app_from_a_person(asked: bool) -> bool:
+    """A NEW APP SAID BY A PERSON (app_scope.NEW_APP_KEY), never a model's argument: a workflow
+    build step's trusted value (the run was started with start_run's declared_new_app, written
+    under workflows.NEW_APP_INPUT), or `new_app` from a person calling directly (MCP, CLI) — a person
+    principal, no run token, outside any chat turn or step. An agent's `new_app` only skips the
+    app question; the empty-checkout guard still treats its build as naming no app."""
+    from ..services import agent_acts
+    from ..services.workflow_capability_runner import _IN_STEP_AUTHORITY
+    from .registry import CURRENT_TOOL_AUTH, trusted_step_arg
+
+    if trusted_step_arg("new_app") is True:
+        return True
+    if not asked or _IN_STEP_AUTHORITY.get():
+        return False
+    found = agent_acts.current_origin()
+    if found.get("act_id") or found.get("step_run_id"):
+        return False                     # a chat turn's or a step's model wrote it
+    auth = CURRENT_TOOL_AUTH.get()
+    principal = getattr(auth, "principal", None)
+    return bool(principal is not None and getattr(principal, "is_person", False)
+                and getattr(auth, "run_token", None) is None)
+
+
 def _building_agent(connection, project_id: str, actor: str) -> dict | None:
     """{role_key, agent_id} when `actor` is an agent on this project (not a person), else None."""
     from sqlalchemy import text as _text
@@ -1542,6 +1589,11 @@ def _register_write_tools(reg: ToolRegistry) -> None:
         if new_app and (extends or preview_id):
             return {"ok": False, "error": ("Name the app to change (extends_run_id or preview_id) "
                                            "or ask for a new app (new_app), not both.")}
+        if _new_app_from_a_person(new_app):
+            # Recorded on the build (app_scope.NEW_APP_KEY): it starts from the default branch,
+            # and another app's unmerged branch in the repository is no reason to stop it. Only
+            # a person's word does that; a model's `new_app` only answers the app question below.
+            finalize_ctx["new_app"] = True
         if preview_id and not extends:
             with ctx.begin() as connection:
                 preview = _preview_in_project(connection, preview_id, pid)
@@ -1575,8 +1627,10 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                 with ctx.begin() as connection:
                     new_work.require_app_choice(connection, pid, (
                         "Which one should this change? Name it as extends_run_id (or the "
-                        "preview_id the person was looking at), or pass new_app: true to "
-                        "create a new app. list_code_tasks shows each app's build."))
+                        "preview_id the person was looking at); list_code_tasks shows each "
+                        "app's build. If the person did not say which, ask them. new_app is "
+                        "only for an app the person asked to create, and it never lets a "
+                        "build start beside another app's unmerged code."))
             except new_work.AppChoiceNeeded as asked:
                 return {"ok": False, "needs_app_choice": True, "error": str(asked),
                         "app_choices": asked.choices}
@@ -1763,7 +1817,8 @@ def _register_write_tools(reg: ToolRegistry) -> None:
             ctx.engine, ctx.settings, ctx.jobs, run_id,
             fix_note=(args.get("fix_note") or ""),
             profile=(args.get("profile") or None),
-            repair_retries=(int(rr) if isinstance(rr, int) else None),
+            # The schema's bound, held here too: a caller's figure is never past 5.
+            repair_retries=(min(5, max(0, int(rr))) if isinstance(rr, int) else None),
         )
         return {"status": "retried", "result": _json_safe(result)}
 
@@ -2519,6 +2574,13 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                                    "(the brief asks for a language BOSS cannot build here). "
                                    "Only when the operator said so; never on your own.",
                 },
+                "tags": {
+                    "type": "object", "additionalProperties": {"type": "string"},
+                    "description": "key=value labels for the run, to find it later by "
+                                   "(e.g. {\"ticket\": \"42\", \"release\": \"r7\"}). At most 32; "
+                                   "keys a-z 0-9 _ . : - up to 64 characters, values up to 256. "
+                                   "Never a credential.",
+                },
                 "project_id": {"type": "string"},
             },
             ["directive", "workflow_key"],
@@ -2534,6 +2596,11 @@ def _register_write_tools(reg: ToolRegistry) -> None:
         key = (args.get("workflow_key") or "").strip()
         title = (args.get("title") or directive[:120] or "New work").strip()
         wf = services_module("workflows")
+        run_tags = services_module("run_tags")
+        try:
+            start_tags = run_tags.clean_tags(args.get("tags"))
+        except run_tags.RunTagError as error:
+            return {"ok": False, "error": str(error)}
         with ctx.begin() as c:
             # Active version, not the highest number. A revert reactivates an earlier
             # spec without minting a newer one; version DESC would start the one replaced.
@@ -2586,6 +2653,12 @@ def _register_write_tools(reg: ToolRegistry) -> None:
             # `start_run` now drops them for every caller; they are named here so the reply
             # says what was ignored rather than dropping it in silence.
             ignored = sorted(k for k in run_input if str(k).startswith(wf.ADOPT_PREFIX))
+            # NOR THAT IT IS A NEW APP (app_scope.NEW_APP_KEY): only a person's door declares one,
+            # and a declared new app is never stopped beside another app's unmerged code.
+            # start_run drops it for every caller too; it is named here so the reply says so.
+            if "new_app" in run_input:
+                run_input.pop("new_app")
+                ignored = sorted({*ignored, "new_app"})
             adoption: dict = {}
             if adopted:
                 # The same research rule the console's start uses: a COMPLETED dossier WITH
@@ -2647,6 +2720,8 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                 )
             except Exception as error:  # noqa: BLE001 — the reason belongs in the reply
                 return {"ok": False, "error": f"{type(error).__name__}: {str(error)[:300]}"}
+            if start_tags and not run.get("duplicate"):
+                run_tags.set_tags(c, pid, str(run.get("id") or ""), actor=actor, tags=start_tags)
             _ready.record_started_anyway(c, pid, actor, run.get("id") or "", readiness)
         # A second start of the same once_per answers with that run AS IT IS (it may have
         # finished, failed or be waiting on a person), never "running" by default.
@@ -2658,6 +2733,7 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                 **({"built_on_research": adopted} if adopted else {}),
                 **({"ignored_input": ignored} if ignored else {}),
                 "ignored_args": unknown_args,
+                **({"tags": start_tags} if start_tags and not run.get("duplicate") else {}),
                 **({"started_without": readiness.get("started_anyway")}
                    if readiness.get("started_anyway") else {})}
 
@@ -6181,7 +6257,7 @@ def _slim_run(r: dict) -> dict:
 #: start_workflow's own arguments (its schema): never carried into the run as workflow inputs.
 _START_WORKFLOW_ARGS = frozenset({"directive", "workflow_key", "title", "from_discovery", "inputs",
                                   "start_anyway", "allow_unsupported_stack", "project_id",
-                                  "once_per", PROJECT_ARG})
+                                  "once_per", "tags", PROJECT_ARG})
 
 
 def _start_dedupe_key(workflow_key: str, once_per: Any, fresh: Any) -> str:

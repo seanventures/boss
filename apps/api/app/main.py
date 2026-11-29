@@ -1839,6 +1839,16 @@ async def lifespan(_: FastAPI):
         _server_key()
     except ServerKeyMissing as exc:
         print(f"[identity] NO SERVER KEY: {exc}", flush=True)
+    # THE WORKFLOW ADVANCER (BOSSAPP-1508): product workflow runs move the moment what they wait
+    # on settles (NOTIFY on boss_workflow_wake), not on the worker's tick. BOSS_WORKFLOW_ADVANCER=0
+    # turns it off; the worker's run-capabilities tick then runs steps as before.
+    try:
+        from boss_engine.services import workflow_advancer as _workflow_advancer
+
+        if _workflow_advancer.start_for_api(engine, begin_with=begin) is not None:
+            print("[lifespan] workflow advancer started (runs advance on events)")
+    except Exception as exc:  # noqa: BLE001 — the worker's tick still moves every run
+        print(f"[lifespan] workflow advancer not started: {type(exc).__name__}: {exc}")
     # IDENTITY (S1-3): an install with no Owner prints its one-hour claim link at boot, and a
     # fresh one whenever the last expires, until it is claimed. The token rides in the URL
     # fragment, so it never reaches an access log. Here, never on a GET (R5: every GET is
@@ -1865,6 +1875,12 @@ async def lifespan(_: FastAPI):
     finally:
         try:
             _claim_link_task.cancel()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from boss_engine.services import workflow_advancer as _workflow_advancer
+
+            _workflow_advancer.stop_for_api()
         except Exception:  # noqa: BLE001
             pass
         # A subscription sign-in still waiting for its person dies with the API.
@@ -7717,7 +7733,10 @@ def start_code_task_endpoint(payload: CodeTaskStartBody):
                 # that dict through to the run row, and the engine pops the id, resolves it
                 # against THIS project, and records the workflow it names.
                 finalize_ctx={
-                    **(payload.get("finalize_ctx") or {}),
+                    # NOT a caller's to say (app_scope.NEW_APP_KEY): only a person's new-app
+                    # door declares one, and this raw dict is any API caller's.
+                    **{k: v for k, v in (payload.get("finalize_ctx") or {}).items()
+                       if k != "new_app"},
                     **({"workflow_version_id": payload["workflow_version_id"]}
                        if payload.get("workflow_version_id") else {}),
                     # A DIRECT CHANGE: no workflow picked and no panel, discovery or decision
@@ -8048,6 +8067,9 @@ def start_qa_benchmark_app_endpoint(benchmark_id: str, payload: open_bodies.Benc
             "benchmark": {"id": task["benchmark"]["id"], "name": task["benchmark"]["name"]},
         }
     finalize_ctx = dict(task.get("finalize_ctx") or {})
+    # A BENCHMARK IS ITS OWN APP, built from the default branch whatever other benchmarks left on
+    # their unmerged branches in the same repository (app_scope.NEW_APP_KEY).
+    finalize_ctx["new_app"] = True
     if official:
         finalize_ctx["official"] = True
         bench = dict(finalize_ctx.get("qa_benchmark") or {})
@@ -8640,8 +8662,10 @@ def run_code_task_step_endpoint(payload: open_bodies.CodeTaskStepBody):
                 )
         from .services.code_task_service import run_code_task
         try:
+            job_id = str(payload.get("job_id") or "")
             return run_code_task(engine, settings, jobs, run_id,
-                                 fencing_token=payload.get("fencing_token"))
+                                 fencing_token=payload.get("fencing_token"),
+                                 **({"job_id": job_id} if job_id else {}))
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -9097,6 +9121,16 @@ def code_task_redelivered_endpoint(run_id: str, payload: open_bodies.CodeTaskRed
                 ),
                 {"run_id": run_id, "attempt": attempt},
             )
+            # WHO PICKED IT UP, AND WHEN (REC-34): after a worker restart the run's records must
+            # show the restarted worker taking the same job back, and whether the attempt was
+            # still executing here (its redelivery then joins it, never starts it twice).
+            from boss_engine.services import run_liveness
+
+            emit_event(connection, run_project, "code_task.picked_up", "boss",
+                       "code_task_run", run_id,
+                       {"worker_id": worker_id, "job_id": job_id, "attempt": attempt,
+                        "redelivered": True,
+                        "still_executing": run_liveness.executing_here(run_id)})
     return {"run_id": run_id, "attempt": attempt, "recorded": True}
 
 
@@ -12873,6 +12907,8 @@ def without_internal_bulk(run: dict) -> dict:
     if not isinstance(pending, list):
         return run
     summarised = [
+        # A list read already summarised it in SQL (run_payload.lean_finalize_ctx): keep that.
+        f if isinstance(f, dict) and "content" not in f and "bytes" in f else
         {"path": f.get("path"), "bytes": len(f.get("content") or "")}
         if isinstance(f, dict) else f
         for f in pending
@@ -13568,11 +13604,13 @@ def list_sandboxes_endpoint():
             "host": {"connected": False, "claims_frozen": frozen},
             "unavailable": str(e)[:200],
         }
+    from boss_engine.services.run_payload import lean_finalize_ctx
+
     cards = []
     try:
         with begin(engine) as c:
             rows = c.execute(text(
-                "SELECT id, title, project_id, status, spec, state, finalize_ctx, "
+                "SELECT id, title, project_id, status, spec, state, " + lean_finalize_ctx() + ", "
                 "EXTRACT(EPOCH FROM (now()-updated_at))::int AS age "
                 "FROM code_task_runs WHERE status IN ('failed','blocked') "
                 "AND finalize_ctx->>'sandbox_task_id' IS NOT NULL "
@@ -24722,6 +24760,7 @@ async def worker_poll(payload: WorkerPollRequest) -> WorkerPollResponse:
                     payload.worker_id,
                     payload.capabilities,
                     payload.lease_ttl_seconds,
+                    worker_memory=payload.memory,
                 )
 
     with background():
@@ -27144,8 +27183,15 @@ def list_delivery_runs(
     limit: int = 25,
     include_test: bool = False,
     scope: str = "project",
+    tag: Optional[list[str]] = Query(default=None),
+    status: Optional[list[str]] = Query(default=None),
+    workflow: Optional[list[str]] = Query(default=None),
 ) -> dict:
     """Live and recent delivery runs, each with where it has got to.
+
+    FILTERS (BOSSAPP-1519): `tag` (repeatable `k=v`, or a bare `k` for "has k"), `status` and
+    `workflow` narrow the list with the same RunFilter the bulk actions and `boss runs` use, so
+    the console's chips and a bulk preview select the same runs. Each run carries its `tags`.
 
     TEST RUNS (workflow_test_runs) are left out unless `include_test`; each run says its `mode`
     and, for a run started from a step of another, `rerun_of`. When `scope == "org"`, returns
@@ -27176,13 +27222,35 @@ def list_delivery_runs(
             scoped_ids = [project_id]
         project_ids = scoped_ids
 
+    from boss_engine.services import run_tags as _run_tags
+
+    try:
+        # include_test stays the query's own clause below; the filter adds only what was asked.
+        run_filter = _run_tags.parse_filter(tag=tag, status=status, workflow=workflow,
+                                            include_test=True)
+    except _run_tags.RunTagError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     with begin(engine) as connection:
+        # RUNS ON WORK ITEMS THIS VIEWER MAY NOT READ ARE NOT LISTED (BOSSAPP-876), exactly as
+        # search and the bulk actions leave them out: a chip must never show a run that a bulk
+        # action would then silently skip.
+        _items = connection.execute(
+            text("SELECT DISTINCT project_id, work_item_id FROM workflow_runs "
+                 "WHERE project_id = ANY(:p) AND work_item_id IS NOT NULL"),
+            {"p": project_ids}).all()
+        _by_project: dict[str, list[str]] = {}
+        for _pid, _item in _items:
+            _by_project.setdefault(str(_pid), []).append(str(_item))
+        run_filter.hidden_work_items = sorted(
+            {h for _pid, _ids in _by_project.items()
+             for h in _hidden_work_items(connection, _pid, _ids)})
+        filter_sql, filter_params = _run_tags.where_sql(run_filter)
         runs = connection.execute(
             text(
                 """
                 SELECT r.id, r.project_id, p.name AS project_name,
                        r.dedupe_key, r.status, r.actor, r.input, r.blocked_reason, r.error,
-                       r.created_at, r.updated_at, r.completed_at, r.mode, r.rerun_of,
+                       r.created_at, r.updated_at, r.completed_at, r.mode, r.rerun_of, r.tags,
                        d.workflow_key, d.name AS workflow_name, v.version, v.spec
                 FROM workflow_runs r
                 JOIN projects p ON p.id = r.project_id
@@ -27191,12 +27259,13 @@ def list_delivery_runs(
                 WHERE r.project_id = ANY(:project_ids)
                   AND COALESCE(d.namespace, 'system') = 'product'
                   AND (CAST(:include_test AS BOOLEAN) OR r.mode <> 'test')
+                  AND """ + filter_sql + """
                 ORDER BY r.updated_at DESC
                 LIMIT :limit
                 """
             ),
             {"project_ids": project_ids, "limit": max(1, min(100, limit)),
-             "include_test": bool(include_test)},
+             "include_test": bool(include_test), **filter_params},
         ).mappings().all()
         if not runs:
             return {"project_id": project_id, "runs": []}
@@ -27485,6 +27554,7 @@ def list_delivery_runs(
             # A TEST RUN says so, and a re-run says where it came from (workflow_test_runs).
             "mode": run["mode"] or "normal",
             "rerun_of": run["rerun_of"],
+            "tags": _run_tags.tags_of(run["tags"]),
             "workflow_key": run["workflow_key"],
             "workflow_name": run["workflow_name"],
             "version": run["version"],
@@ -28501,6 +28571,14 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
     actor = _delivery_workflow_actor(payload)
     if not project_id:
         raise HTTPException(status_code=400, detail="project_id is required")
+    # THE RUN'S LABELS (BOSSAPP-1519), refused before anything is spent when they break the
+    # rules; written on the run below, in the transaction that starts it.
+    from boss_engine.services import run_tags as _run_tags
+
+    try:
+        start_tags = _run_tags.clean_tags(payload.get("tags"))
+    except _run_tags.RunTagError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     if payload.get("agreement_content_hash") or payload.get("agreement_binding_token"):
         if any(payload.get(key) for key in ("from_run", "from_discovery", "replaces_run", "rerun_of", "sample")):
             raise HTTPException(409, "This agreement is for new work. Review a separate intent before adopting or replacing work.")
@@ -28680,6 +28758,20 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
                 "A preview repair that sets base_branch or release_base_sha must also name "
                 "extends_run_id, the build to repair. Start it from that build's page instead."))
     run_input.pop("extends_run_id", None)
+    # A NEW APP (app_scope.NEW_APP_KEY) is the person's word at this door (New work's Create a
+    # new app, a template's New app, the composer's new app), only ever `true`. Naming the app to
+    # build onto as well is a contradiction, refused before anything is spent. (An agent's
+    # start_workflow drops a model's `new_app` before it reaches start_run.)
+    new_app_asked = run_input.pop("new_app", None) is True
+    if new_app_asked and extends_run_id:
+        raise HTTPException(status_code=422, detail=(
+            "Name the app to change or ask for a new app, not both."))
+    # ONLY A PERSON'S WORD (app_scope.a_person_asked): an agent's run token reaching this door,
+    # or a service, asks for a new app in vain — the run is not declared one (start_run drops a
+    # caller's `new_app`; `declared_new_app` is the only way in).
+    from boss_engine.services.app_scope import a_person_asked as _a_person_asked
+
+    declared_new_app = new_app_asked and _a_person_asked(identity_guard.presented_identity())
     if extends_run_id:
         from boss_engine.services.code_task_service import (
             is_simulated_run, load_code_task_run, work_branch_for,
@@ -28870,6 +28962,7 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
                 connection, project_id=project_id, actor=actor, input_data=run_input,
                 checked_replaces=checked_items or None,
                 quality_bar_override=bar_override,
+                declared_new_app=declared_new_app,
                 # IDEMPOTENT WHEN THE CALLER SAYS SO: the same dedupe_key returns the run it
                 # already started. The console sends one per intent ("replace run X"), so a
                 # second press of Stop-and-run-again cannot start a second workflow.
@@ -28910,6 +29003,10 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
 
             _tickets.bind_run(connection, project_id=project_id, run_id=str(run.get("id") or ""),
                               ticket=ticket, actor=actor)
+        if start_tags and not run.get("duplicate"):
+            _run_tags.set_tags(connection, project_id, str(run.get("id") or ""), actor=actor,
+                               tags=start_tags)
+            run["tags"] = start_tags
         if not run.get("duplicate"):
             from boss_engine.services.workflow_precheck import record_on_run
 
@@ -29205,11 +29302,22 @@ def _advance_delivery_capabilities(ctx: Any, project_id: str, worker_id: str) ->
     # run is touched: a step that dies rolls back alone, its siblings stay done and are never
     # re-run. Gate timeouts are swept after, in their own transaction.
     # Guard: apps/api/tests/test_the_tick_stays_inside_its_transaction_limit.py.
+    # THE ADVANCER RUNS STEPS (BOSSAPP-1508): with it on in this process, this call is only the
+    # safety sweep — every live run gets a pass, and work due that no event moved is counted
+    # (`workflow.advance_missed`). Without it, the tick runs steps here as it always has.
+    from boss_engine.services import workflow_advancer
+
+    advancer = workflow_advancer.running()
+    if advancer is not None:
+        swept = advancer.sweep(projects)
     for pid in projects:
         try:
-            result = workflow_capability_runner.tick_per_step(
-                engine, ctx, project_id=pid, worker_id=worker_id,
-                begin=lambda: begin(engine))
+            result = (
+                {"project_id": pid, "performed": [], "count": 0, "advancer": swept}
+                if advancer is not None else
+                workflow_capability_runner.tick_per_step(
+                    engine, ctx, project_id=pid, worker_id=worker_id,
+                    begin=lambda: begin(engine)))
             with begin(engine) as connection:
                 # Same tick: a gate whose SLA has run out is as much "work that is ready" as a
                 # step waiting to execute, and running it on a separate schedule would mean two
@@ -29247,7 +29355,10 @@ def _advance_delivery_capabilities(ctx: Any, project_id: str, worker_id: str) ->
             cleared = withdraw_cleared(connection, actor="boss")
     except Exception:  # noqa: BLE001 — a question left open never stops the tick
         cleared = []
-    return {**advanced, "gate_timeouts": timeouts, **({"other_projects": others} if others else {}),
+    return {**advanced, "gate_timeouts": timeouts,
+            "advancer": advancer is not None,
+            # 60 s while the advancer hears its events, the old 20 s while its listener is down.
+            "sweep_seconds": (advancer.sweep_seconds() if advancer is not None else None), **({"other_projects": others} if others else {}),
             **({"change_sets": moved} if moved else {}),
             **({"cleared_decisions": cleared} if cleared else {})}
 

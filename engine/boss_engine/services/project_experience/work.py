@@ -383,7 +383,7 @@ def _steps(connection: Connection, run_ids: list[str]) -> dict[str, dict[str, di
 #: One build attempt's facts (alias `c`), shared by the workflow-run and the standalone read so
 #: both call a build Running, Stalled or Done by the same rule (run_liveness.stalled_since).
 def _attempt_sql() -> str:
-    from ..run_liveness import LAST_ACTIVITY_SQL, live_job_sql
+    from ..run_liveness import LAST_ACTIVITY_SQL, live_job_sql, waiting_for_worker_sql
 
     return (
         "SELECT c.id, c.status, c.phase, c.title, c.pull_request_url, c.pull_request_number, "
@@ -406,6 +406,7 @@ def _attempt_sql() -> str:
         # What the merge card leads with (checks_failing.for_work), else the run's own record.
         "COALESCE(dd.recommendation->'checks_failing', c.finalize_ctx->'checks_failing') "
         "AS checks_failing, "
+        f"{waiting_for_worker_sql('c')} AS waiting_for_worker, "
         f"{LAST_ACTIVITY_SQL} AS last_activity, {live_job_sql('c')} AS live_job "
         "FROM code_task_runs c LEFT JOIN decisions dd ON dd.id = c.decision_id ")
 
@@ -533,7 +534,9 @@ def attempt_state(r: Mapping[str, Any], now: datetime, horizon: float
         state = "failed"
     elif status in ("completed", "cancelled"):
         state = "done"
-    elif status == "queued":
+    elif status == "queued" or r.get("waiting_for_worker"):
+        # OBS-02: no worker holds its job yet (run_liveness.waiting_for_worker_sql) — queued,
+        # never Running, on every surface.
         state = "planned"
     elif status == "waiting_for_github":
         # BOSSAPP-922: built and committed on this machine, the push waits for GitHub. Never

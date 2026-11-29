@@ -195,6 +195,29 @@ def _stop_active(connection: Connection, thread: dict, active: str, status: Opti
             {"k": JOB_KIND, "r": active})
 
 
+def stop_run(connection: Connection, run_id: str) -> None:
+    """Stop one run because the work it serves was stopped (a cancelled workflow run's agent
+    step, BOSSAPP-1512): one a worker is executing stops at its next step boundary; one queued,
+    drained or waiting on a person ends `cancelled` now and its job with it; one waiting behind
+    another run on its thread never starts."""
+    row = connection.execute(text(
+        "SELECT thread_id, status FROM agent_runs WHERE id = :r"), {"r": run_id}
+    ).mappings().first()
+    if row is None or str(row["status"] or "") in ENDED:
+        return
+    thread = _thread(connection, row["thread_id"], lock=True) if row["thread_id"] else None
+    if thread is not None and thread["active_run_id"] == run_id:
+        _stop_active(connection, thread, run_id, row["status"], rollback=False)
+        return
+    connection.execute(text(
+        "UPDATE agent_runs SET status = 'cancelled', updated_at = now() WHERE id = :r"),
+        {"r": run_id})
+    connection.execute(text(
+        "UPDATE jobs SET status = 'cancelled', updated_at = now() WHERE kind = :k "
+        "AND payload->>'run_id' = :r AND status IN ('queued', 'failed_retryable')"),
+        {"k": JOB_KIND, "r": run_id})
+
+
 def stop_requested(connection: Connection, run_id: str) -> bool:
     """The kernel's cancel hook for a run on a thread: True once a double-text interrupt or
     rollback asked this run to stop."""
@@ -300,6 +323,6 @@ def thread_history(connection: Connection, thread_id: str, *, before_run: str) -
     return [m for m in messages if isinstance(m, dict) and m.get("role") != "system"]
 
 
-__all__ = ["ACTIVE", "ENDED", "ENQUEUE", "INTERRUPT", "JOB_KIND", "POLICIES", "REJECT",
+__all__ = ["ACTIVE", "ENDED", "ENQUEUE", "INTERRUPT", "JOB_KIND", "POLICIES", "REJECT", "stop_run",
            "ROLLBACK", "ThreadBusy", "admit", "ensure_thread", "finish", "release",
            "stop_requested", "thread_history"]

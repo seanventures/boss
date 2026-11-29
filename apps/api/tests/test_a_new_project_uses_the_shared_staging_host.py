@@ -75,7 +75,8 @@ def test_use_for_staging_makes_the_target_on_the_shared_host_in_place(world, cli
     shared = _host(engine, world.project_a)
     pid = _onboarded(world, client, engine, checkout)
     run = _view(engine, pid)
-    assert run["state"] == "needs_you" and [i["key"] for i in run["only_you"]] == ["deploy_target"]
+    # The host is offered, never waited on (SETUP-04): the project is already ready for work.
+    assert run["state"] == "ready" and run["only_you"] == []
     action = {i["key"]: i for i in run["checklist"]}["deploy_target"]["action"]
     # The action is done ON the page: a confirm sheet that POSTs, not a trip to Infra.
     assert action["do"] == "staging_target" and action["host_id"] == shared

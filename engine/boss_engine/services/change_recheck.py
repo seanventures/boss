@@ -201,10 +201,29 @@ def request(engine: Any, settings: Any, jobs: Any, run_id: str, *, project_id: s
 PUSH_HOLD = "a re-check commits nothing: it only judges the change as it stands"
 
 
-def push_hold_reason(recheck: bool, template_reason: Optional[str]) -> Optional[str]:
+#: Why a review of a branch a person pushed holds every push.
+SUBMITTED_HOLD = ("a review of a pushed change commits nothing to the person's branch: it judges "
+                  "the change as it stands")
+
+
+def is_submitted_review(fctx: Optional[Mapping[str, Any]]) -> bool:
+    """A review of a branch a PERSON pushed (local_git_hooks.queue_review_of). It is judged like
+    a re-check: no writing stage, no repair round, no commit — the branch stays the person's."""
+    return bool((fctx or {}).get("local_review_of_push"))
+
+
+def push_hold_reason(recheck: bool, template_reason: Optional[str], *, submitted_review: bool = False,
+                     where: str = "") -> Optional[str]:
     """Why a push is held, or None: a re-check holds EVERY commit and upsert (a checkpoint, a
     rescue, a partial PR, the preview declaration, the PRD record, a stage commit), whatever its
-    label; otherwise an applied template's hold, as before (#168 review R2)."""
+    label; otherwise an applied template's hold, as before (#168 review R2).
+
+    A REVIEW OF A PUSHED CHANGE holds every one too (ENT-REC-01/02). Only checkpoints were held
+    for it, so the preview declaration (boss.preview.app), a stage commit and the repair hand-off
+    still landed on the person's branch with `git update-ref` — no push, so no hook moved the
+    change's recorded head — and the change listed two files where the person changed one."""
+    if submitted_review:
+        return SUBMITTED_HOLD
     return PUSH_HOLD if recheck else template_reason
 
 
@@ -407,4 +426,5 @@ def start_fix(engine: Any, settings: Any, jobs: Any, rec: Mapping[str, Any], *,
 __all__ = ["CHECK_STAGES", "GATES", "KEY", "NOTE", "NoWriteAgent", "OF_KEY", "RecheckRefused",
            "WRITING_STAGES", "estimate", "is_recheck", "preview", "refusal", "request",
            "FIX_ACTION", "PUSH_HOLD", "fix_estimate", "may_start_fix", "push_hold_reason",
-           "raise_fix_card", "seed_acceptance", "start_fix", "fix_refusal"]
+           "raise_fix_card", "seed_acceptance", "start_fix", "fix_refusal", "SUBMITTED_HOLD",
+           "is_submitted_review"]

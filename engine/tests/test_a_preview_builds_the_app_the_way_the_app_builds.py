@@ -119,7 +119,8 @@ def test_a_declared_command_runs_with_its_dependencies_installed(tmp_path):
     (app / "boss.preview.command").write_text("npm run build && node server/dist/index.js\n")
     command = " ".join(ps.run_declared_command("board", "npm run build && node server/dist/index.js",
                                                workdir=tmp_path))
-    assert re.search(r"cd board && npm install --include=dev [^&]*&& npm run build", command), command
+    # The declared command runs as written, grouped after the install (start_recipe).
+    assert re.search(r"cd board && npm install --include=dev [^&]*&& \{\s*npm run build", command), command
 
 
 def test_a_declared_command_that_installs_for_itself_is_left_alone(tmp_path):

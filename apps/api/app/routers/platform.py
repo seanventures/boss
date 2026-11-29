@@ -10,6 +10,13 @@ from fastapi import FastAPI
 
 def mount_platform_routers(app: FastAPI) -> None:
     """Include optional platform domain routers when present."""
+    # Run tags, run search and bulk stop / run again / purge (BOSSAPP-1519). Unguarded: the
+    # console's filter chips and `boss runs` read it, and a purge's audit rule lives behind it.
+    # BEFORE the test runs' router: its `/runs/{run_id}/rerun` would otherwise take
+    # `/runs/bulk/rerun` as a run called "bulk".
+    from .workflow_run_bulk import router as workflow_run_bulk_router
+
+    app.include_router(workflow_run_bulk_router)
     # Workflow test runs with pinned data, and re-running a run from a step (#512). Imported
     # unguarded: a test run's safety rules live behind it, and a route that silently vanished
     # on an ImportError would leave the designer's Test run button pointing at nothing.

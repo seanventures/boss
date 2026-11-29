@@ -26,6 +26,10 @@ from .jobs import JOB_PRIORITY_INTERACTIVE
 
 _log = logging.getLogger(__name__)
 
+#: How long an approved plan's resume waits when an attempt of the run is still live (it parked
+#: and is ending): long enough for it to finish, short enough that nobody notices.
+RESUME_BEHIND_LIVE_ATTEMPT_S = 30
+
 
 class DecisionNotFoundError(Exception):
     pass
@@ -1351,7 +1355,7 @@ class DecisionService:
             )
             # Meeting PRD publish → auto-start a governed code task so the
             # approved outcome advances into coding (previously a dead-end).
-            self._start_code_task_after_prd(connection, row, actor, recommendation)
+            self._start_code_task_after_prd(connection, row, actor, recommendation, note=note)
         elif action == "resume_agent_run":
             # A durable agent run paused for approval — resume it via a worker job
             # so the conversation continues with the approved tool's result.
@@ -1386,15 +1390,20 @@ class DecisionService:
             # THE APPROVAL'S RESUME IS THE RUN'S ONLY EXECUTION (BOSSAPP-1364): a job from
             # before the run parked (a redelivery left live, its lease lapsing) is superseded
             # here, so it can neither claim the run nor fence the resume.
-            connection.execute(
-                text("UPDATE jobs SET status = 'cancelled', lease_owner = NULL, "
-                     "lease_token_hash = NULL, lease_expires_at = NULL, updated_at = now(), "
-                     "last_error = CAST(:why AS JSONB) WHERE kind = 'code.task' "
-                     "AND payload->>'run_id' = :id "
-                     "AND status IN ('queued', 'leased', 'running', 'failed_retryable')"),
-                {"id": run_id, "why": json.dumps(
-                    {"reason": "superseded", "by": "the approved plan's resume"})},
-            )
+            # Never while an attempt of it executes (run_liveness.end_build_jobs, REC-34). The
+            # plan gate does not poll: an attempt still tearing down after it parked would leave
+            # the approved run "running" with no job. So the resume job is made either way; while
+            # an attempt is live it waits a moment, and a redelivery that joins the parked
+            # attempt runs the resume itself (code_task_service.run_code_task).
+            from .run_liveness import StillExecuting, end_build_jobs
+
+            delay = 0
+            try:
+                end_build_jobs(connection, str(run_id),
+                               reason="superseded by the approved plan's resume",
+                               detail={"reason": "superseded", "by": "the approved plan's resume"})
+            except StillExecuting:
+                delay = RESUME_BEHIND_LIVE_ATTEMPT_S
             self.jobs.create_job(
                 connection,
                 project_id=row["project_id"],
@@ -1405,6 +1414,7 @@ class DecisionService:
                 # sitting in front of it. Same inversion as I6, one layer further in.
                 priority=JOB_PRIORITY_INTERACTIVE,
                 payload={"run_id": run_id},
+                run_after_seconds=delay,
             )
             emit_event(
                 connection,
@@ -1413,7 +1423,7 @@ class DecisionService:
                 actor,
                 "code_task_run",
                 str(run_id),
-                {"decision_id": row["id"]},
+                {"decision_id": row["id"], **({"behind_live_attempt": True} if delay else {})},
             )
         elif action == "retry_when_secret_set":
             # RETRY ONCE SET (checks_failing.wait_for_person): the person set the secret the
@@ -2079,6 +2089,7 @@ class DecisionService:
         row: dict[str, Any],
         actor: str,
         recommendation: dict[str, Any],
+        note: Optional[str] = None,
     ) -> None:
         """After a meeting's PRD publish decision is approved, auto-start a
         governed code task seeded from the PRD so the task advances into coding
@@ -2211,7 +2222,10 @@ class DecisionService:
             return
         raw_title = str(args.get("title") or "Code task")
         title = raw_title[5:].strip() if raw_title.startswith("PRD: ") else raw_title
-        prd_markdown = args.get("markdown") or ""
+        from .meeting_service import with_requester_answer
+
+        prd_markdown = with_requester_answer(
+            args.get("markdown") or "", recommendation.get("build_readiness_question"), note)
         directive = prd_markdown or f"Implement the approved plan: {title}"
 
         # The beginning of this outcome, recorded so the build can be drawn as the continuation
@@ -3435,10 +3449,19 @@ def launch_prd_build(engine, settings: Settings, jobs, *, project_id: str, decis
                 directive=directive, owner=owner, repo=repo, review=False, origin=origin,
                 github=github)
         else:
+            # A NEW APP only when nothing says otherwise: an empty repository AND no app in the
+            # project yet (an approved PRD beside one app may be that app's feature, so it is
+            # not declared, and the empty-checkout guard still protects it).
+            new_app = False
+            if not has_code:
+                from .project_experience import new_work
+
+                with begin(engine) as connection:
+                    new_app = not new_work.app_choices(connection, project_id)
             result = pd.start_decomposed_build(
                 engine, settings, jobs, project_id=project_id, task_id=task_id,
                 prd_or_directive=directive, owner=owner, repo=repo, base_branch=None,
-                seed_scaffold=not has_code, origin=origin, github=github)
+                seed_scaffold=not has_code, origin=origin, github=github, new_app=new_app)
     except Exception as error:  # noqa: BLE001 — recorded below, never silent
         _log.exception("PRD build for %s did not start", decision_id)
         result = {"started": False, "reason": "build_launch_failed",

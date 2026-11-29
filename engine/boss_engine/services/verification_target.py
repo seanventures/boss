@@ -1095,9 +1095,9 @@ def _required_toolchain_plan(required: str, app_dir: Path) -> GatePlan:
     """The Go or Java gate for an app whose brief requires it (required_app_stack), in its
     folder. A package.json, a Vite config or a Playwright harness beside it never makes it npm;
     without the toolchain it is toolchain_missing, a person's to fix (GatePlan.needs_human)."""
-    from . import toolchains
+    from . import app_root, toolchains
 
-    build = toolchains.detect_java(app_dir) if required == "java" else None
+    _, build = app_root.java_build(app_dir) if required == "java" else (None, None)
     if not toolchains.has(required):
         manifest = "go.mod" if required == "go" else toolchains.build_file(build or "maven")
         message = toolchains.missing_message(required, manifest)

@@ -1220,7 +1220,8 @@ def share_bundle(connection, project_id: str, unit_kind: str, unit_id: str) -> d
     if unit_kind in ("build", "quick_change"):
         run = connection.execute(text(
             "SELECT status, phase, error, state->>'last_verify_output' AS verify, created_at, "
-            "updated_at FROM code_task_runs WHERE id = :id AND project_id = :p"),
+            "updated_at, finalize_ctx->'package_sources' AS sources FROM code_task_runs "
+            "WHERE id = :id AND project_id = :p"),
             {"id": unit_id, "p": project_id}).mappings().first()
         if not run:
             raise LookupError("No such build.")
@@ -1228,6 +1229,12 @@ def share_bundle(connection, project_id: str, unit_kind: str, unit_id: str) -> d
                      f"({run['created_at']:%Y-%m-%d %H:%M} → {run['updated_at']:%H:%M})")
         if run["error"]:
             lines.append(f"error: {run['error']}")
+        if isinstance(run["sources"], dict):
+            # BUILD-03: which registry, proxy and CA each package manager was given.
+            from .enterprise_network import package_sources_words
+
+            lines.append("package sources:")
+            lines.extend(f"  {line}" for line in package_sources_words(run["sources"]))
         for t in connection.execute(text("""
                 SELECT stage, role_key, direction, tool_name, LEFT(content, 600) AS content
                 FROM agent_turns WHERE code_task_run_id = :id ORDER BY created_at DESC LIMIT 60"""),

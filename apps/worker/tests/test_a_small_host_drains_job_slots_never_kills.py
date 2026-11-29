@@ -71,14 +71,15 @@ def test_the_small_host_gets_its_saved_job_slots_not_its_build_limit(monkeypatch
     body = _small_host_admission(monkeypatch, saved_slots=3)
     assert body["admission"]["builds_at_once"]["value"] == 2
     assert worker_main.worker_slots(_HealthClient(body), _Settings()) == 3
-    # Until the operator saves slots, the old rule: one per build at once, so an upgrade
-    # never raises concurrency by itself.
+    # Until the operator saves slots, measured on the host (admission.derived_worker_slots):
+    # 2 heavy builds plus agents that think, two per core on 4 cores (BOSSAPP-1512).
     body = _small_host_admission(monkeypatch)
-    assert worker_main.worker_slots(_HealthClient(body), _Settings()) == 2
+    assert body["admission"]["worker_slots_auto"] is True
+    assert worker_main.worker_slots(_HealthClient(body), _Settings()) == 10
 
 
 def test_job_slots_are_bounded_and_an_unreadable_api_means_one(monkeypatch):
-    assert worker_main.worker_slots(_HealthClient({"admission": {"worker_slots": 9}}),
+    assert worker_main.worker_slots(_HealthClient({"admission": {"worker_slots": 40}}),
                                     _Settings()) == worker_main.MAX_WORKER_SLOTS
     # An older API without worker_slots: its build limit.
     assert worker_main.worker_slots(
@@ -143,3 +144,57 @@ def _restore_slots():
     yield
     worker_main._SLOTS.clear()
     worker_main._SLOTS.update(before)
+
+
+def test_lease_threads_start_when_the_slots_need_them_and_never_past_the_ceiling():
+    """BOSSAPP-1512: up to sixteen job slots, but an idle install holds no thread it does not
+    use — the extra lease loops start when the measured slots first need them, and a lowered
+    count keeps the started ones (they drain; none is stopped)."""
+    started_with: list[int] = []
+    gate = threading.Event()
+
+    def loop(_settings, index):
+        started_with.append(index)
+        gate.wait(5)
+
+    threads: list = []
+    worker_main.ensure_lease_threads(threads, _Settings(), 1, target=loop)
+    assert threads == [], "one slot is the main loop alone"
+    worker_main.ensure_lease_threads(threads, _Settings(), 4, target=loop)
+    assert len(threads) == 3
+    worker_main.ensure_lease_threads(threads, _Settings(), 2, target=loop)
+    assert len(threads) == 3, "lowering never stops a slot"
+    worker_main.ensure_lease_threads(threads, _Settings(), 99, target=loop)
+    assert len(threads) == worker_main.MAX_WORKER_SLOTS - 1 == 15
+    gate.set()
+    for t in threads:
+        t.join(5)
+    assert sorted(started_with) == list(range(1, 16))
+
+
+def test_every_poll_says_how_much_room_the_worker_container_has(monkeypatch):
+    """Light agents run in the worker container, so the API admits them against what the worker
+    reports, never against the API's own view of the machine (BOSSAPP-1512 review)."""
+    from apps.worker.boss_worker import control_plane
+    from boss_engine.services import self_observability
+
+    monkeypatch.setattr(self_observability, "memory_snapshot",
+                        lambda: {"limit_mb": 512.0, "used_mb": 140.0, "unreclaimable_mb": 101.0})
+    assert control_plane.worker_memory("w_small-s3") == {
+        "worker": "w_small", "limit_mb": 512.0, "used_mb": 140.0, "unreclaimable_mb": 101.0}
+    monkeypatch.setattr(self_observability, "memory_snapshot", lambda: {"used_mb": 140.0})
+    assert control_plane.worker_memory("w_small") is None, "no cap: it shares the machine"
+
+    sent = {}
+
+    class _Http:
+        def post(self, _path, json, timeout):
+            sent.update(json)
+            return type("R", (), {"raise_for_status": lambda s: None,
+                                  "json": lambda s: {"status": "idle"}})()
+
+    monkeypatch.setattr(control_plane, "worker_memory", lambda wid: {"worker": wid, "limit_mb": 1})
+    client = control_plane.ControlPlaneClient.__new__(control_plane.ControlPlaneClient)
+    client._client = _Http()
+    client.poll("w_small-s1", ["agent.run"], 60)
+    assert sent["memory"]["limit_mb"] == 1

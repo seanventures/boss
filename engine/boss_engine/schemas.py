@@ -2160,6 +2160,9 @@ class WorkerPollRequest(BaseModel):
     # P9a-5 (boss-eventing-lld.md §8.2): hold the request up to this long for a job to appear
     # (an asyncio wait on the API's job hub; no thread, no polling). 0 = answer at once.
     wait_ms: int = Field(default=0, ge=0, le=25000)
+    # BOSSAPP-1512: the polling worker's own container memory ({limit_mb, used_mb,
+    # unreclaimable_mb, worker}); light agents are admitted against it. Absent: an older worker.
+    memory: Optional[dict[str, Any]] = None
 
 
 class WorkerRegistrationRequest(BaseModel):
@@ -3729,6 +3732,8 @@ class WorkflowRunSummary(BaseModel):
     allow_live: list[str] = Field(default_factory=list)
     #: {run_id, from_step} when this run was started from a step of an earlier run.
     rerun_of: Optional[dict[str, Any]] = None
+    #: key=value labels (BOSSAPP-1519).
+    tags: dict[str, str] = Field(default_factory=dict)
 
 
 class WorkflowRunDetail(WorkflowRunSummary):

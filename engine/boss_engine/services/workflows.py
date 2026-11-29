@@ -748,6 +748,15 @@ def normalise_workflow_spec(
             bad("max_attempts", f"step '{step_id}' max_attempts must be between 1 and 25.")
         else:
             step["max_attempts"] = attempts
+        # THE LABELS THIS STEP PUTS ON ITS RUN (BOSSAPP-1519): refused here, by the run tag
+        # rules, rather than dropped at run time.
+        if "run_tags" in step:
+            from .run_tags import RunTagError, clean_tags
+
+            try:
+                step["run_tags"] = clean_tags(step["run_tags"])
+            except RunTagError as error:
+                bad("run_tags", f"step '{step_id}' run_tags: {error}")
         # ERROR HANDLING (#512): how long between automatic attempts, how long one attempt may
         # run, and where the run goes when the step fails for good. All optional, and a step
         # without them behaves exactly as before. An unset value (null, or an empty on_error) is
@@ -3417,9 +3426,14 @@ CHECKED_REPLACES_KEY = "_checked_replaces"
 #: deploy step's own binding; `skip_without_deploy_ask` is `fast_fix`'s own binding; a caller's
 #: input never reaches a deploy step with either.
 SPEC_BY_START_KEY = "_spec_approved_by_start"
+#: A NEW APP (app_scope.NEW_APP_KEY): written only through start_run's `declared_new_app`, by a
+#: door that decided it — a person's (app_scope.a_person_asked) or a launch Into a project. A
+#: caller's input (a webhook's signed payload, an agent's start_workflow `inputs`, a run token's
+#: start) never sets it: the build step hands it to its build as a trusted value.
+NEW_APP_INPUT = "new_app"
 SERVER_ONLY_INPUTS = frozenset({"replaces", CHECKED_REPLACES_KEY, "quality_bar",
                                 "quality_bar_gates", "_quality_bar_by", "_quality_bar_raised",
-                                SPEC_BY_START_KEY,
+                                SPEC_BY_START_KEY, NEW_APP_INPUT,
                                 "skip_without_host", "skip_without_deploy_ask"})
 
 
@@ -3476,8 +3490,12 @@ def start_run(
     quality_bar_override: Optional[dict[str, Any]] = None,
     inherit_authority: Any = None,
     spec_approved_by_start: Optional[str] = None,
+    declared_new_app: bool = False,
 ) -> dict[str, Any]:
     """Start a run.
+
+    `declared_new_app`: the door decided this run builds a NEW app (NEW_APP_INPUT); never read
+    from `input_data`, which drops it for every caller.
 
     `quality_bar_override` ({bar?, gates?, by}): a quality bar / per-gate map a PERSON with
     settings:update asked for at the start door (quality_bar.check_override_permission, already
@@ -3524,6 +3542,8 @@ def start_run(
         input_data[PRECHECK_KEY] = dict(precheck_record)
     if str(spec_approved_by_start or "").strip():
         input_data[SPEC_BY_START_KEY] = str(spec_approved_by_start).strip()
+    if declared_new_app is True:
+        input_data[NEW_APP_INPUT] = True
     for key, value in (adopted or {}).items():
         if not str(key).startswith(ADOPT_PREFIX):
             raise WorkflowValidationError(f"{key!r} is not an adoption key")
@@ -4306,6 +4326,8 @@ def _serialize_run(row: Any) -> dict[str, Any]:
         "pins": _json(row.get("pins"), {}),
         "allow_live": _json(row.get("allow_live"), []),
         "rerun_of": _json(row.get("rerun_of"), None),
+        # key=value labels (services/run_tags.py, BOSSAPP-1519).
+        "tags": _json(row.get("tags"), {}) or {},
         "blocked_reason": row.get("blocked_reason"),
         "error": row.get("error"),
         "paused_at": _iso(row.get("paused_at")),
@@ -5489,6 +5511,33 @@ def a_wait_is_over(connection: Connection, run_id: str) -> bool:
     return any(_outcome_of(step, now) is not None for step in _waiting_steps(connection, run_id))
 
 
+def record_resumed(connection: Connection, run: Any, step_id: str, decision_id: Any) -> None:
+    """THE ANSWER-TO-RESUME RECORD (BOSSAPP-1509): when the person's (or a policy's) answer was
+    recorded, when the run took it up, and the milliseconds between — a `workflow.resumed` event
+    the latency budget and Observability read. Never raises: a measurement never stops a run."""
+    if not decision_id:
+        return
+    try:
+        with connection.begin_nested():
+            row = connection.execute(text(
+                "SELECT d.status, COALESCE(d.approved_at, d.updated_at) AS decided_at, "
+                "clock_timestamp() AS resumed_at FROM decisions d WHERE d.id = :d"),
+                {"d": decision_id}).mappings().first()
+            if not row or row["decided_at"] is None:
+                return
+            emit_event(connection, run["project_id"], "workflow.resumed", "system",
+                       "workflow_run", run["id"], {
+                           "step_id": step_id, "decision_id": decision_id,
+                           "decision_status": row["status"],
+                           "decided_at": _iso(row["decided_at"]),
+                           "resumed_at": _iso(row["resumed_at"]),
+                           "resume_ms": max(0, int((row["resumed_at"] - row["decided_at"])
+                                                   .total_seconds() * 1000)),
+                       })
+    except Exception:  # noqa: BLE001
+        logger.debug("resume of %s not recorded", run.get("id"), exc_info=True)
+
+
 def advance_run(connection: Connection, project_id: str, run_id: str) -> dict[str, Any]:
     run = _run_row(connection, run_id, lock=True)
     if run["project_id"] != project_id:
@@ -5528,6 +5577,7 @@ def advance_run(connection: Connection, project_id: str, run_id: str) -> dict[st
                 output = {"decision_id": step["decision_id"], "outcome": "approved"}
                 _record_gate_answer(connection, run_id, step_id,
                                     decision_id=str(step["decision_id"]), outcome="approved")
+                record_resumed(connection, run, step_id, step["decision_id"])
             else:
                 output = {
                     "child_workflow_run_id": step["child_workflow_run_id"],
@@ -6176,7 +6226,11 @@ def claim_step(
     run_id: str,
     worker_id: str,
     lease_seconds: int = 60,
+    step_run_id: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
+    """Lease the run's next claimable step to `worker_id` — or, with `step_run_id`, that one step
+    if it is claimable (the advancer claims every ready branch of a run in one pass, BOSSAPP-1508).
+    FOR UPDATE SKIP LOCKED: a step another transaction holds is never claimed twice."""
     if lease_seconds < 5 or lease_seconds > 3600:
         raise WorkflowValidationError("lease_seconds must be between 5 and 3600.")
     run = _run_row(connection, run_id, lock=True)
@@ -6215,11 +6269,12 @@ def claim_step(
                 status='ready'
                 OR (status IN ('leased','running') AND lease_expires_at < now())
               )
+              AND (CAST(:step_run_id AS TEXT) IS NULL OR id = CAST(:step_run_id AS TEXT))
             ORDER BY run_after, created_at, iteration, step_id
             FOR UPDATE SKIP LOCKED LIMIT 1
             """
         ),
-        {"run_id": run_id},
+        {"run_id": run_id, "step_run_id": step_run_id},
     ).mappings().first()
     if not row:
         return None
@@ -7148,6 +7203,13 @@ def complete_step(
     )
     spec = _run_spec(connection, row["workflow_run_id"])
     template = _step_map(spec)[row["step_id"]]
+    if not not_run and (template.get("run_tags") or (output or {}).get("run_tags")):
+        # A STEP LABELS ITS RUN (BOSSAPP-1519): `run_tags` in its spec and in its output. Bounded
+        # and never fatal — see run_tags.merge_from_step.
+        from .run_tags import merge_from_step
+
+        merge_from_step(connection, row["workflow_run_id"], template.get("run_tags"),
+                        (output or {}).get("run_tags"))
     contract_raw = template.get("contract")
     if contract_raw and not not_run:   # a step that did not run produced nothing
         from .knowledge import context_graph
@@ -7571,7 +7633,11 @@ def _time_out_overdue_steps(connection: Connection, run_id: str) -> int:
             WHERE workflow_run_id=:run_id AND status IN ('leased','running')
               AND attempt_timeout_at IS NOT NULL AND attempt_timeout_at < now()
             ORDER BY attempt_timeout_at, created_at
-            FOR UPDATE
+            -- SKIP LOCKED: a row another transaction holds is a step its executor is still
+            -- running (the advancer holds it for the whole attempt, BOSSAPP-1508); it records the
+            -- timeout itself (complete_step refuses a late result), and waiting here would hold
+            -- the run's row against that executor's own record.
+            FOR UPDATE SKIP LOCKED
             """
         ),
         {"run_id": run_id},
@@ -7889,8 +7955,17 @@ def cancel_run(
             -- a cancelled run; when its tool returned, the worker parked it against the build
             -- it had just started — work set going after Stop. Cancelled here, the worker's
             -- complete/park is refused (it no longer holds a lease) and rolls its step back.
-            WHERE workflow_run_id=:run_id
-              AND status IN ('pending','ready','waiting','leased','running')
+            --
+            -- EXCEPT A ROW ITS EXECUTOR HOLDS (SKIP LOCKED, BOSSAPP-1508). The advancer runs a
+            -- step holding its row and records it holding the run's: waiting here for that row
+            -- while holding the run deadlocked the two, and Postgres rolled back finished work.
+            -- That executor sees the run cancelled when it takes the run's row, rolls its whole
+            -- attempt back and cancels the step itself (workflow_capability_runner.RunEnded).
+            WHERE id IN (
+              SELECT id FROM workflow_step_runs
+              WHERE workflow_run_id=:run_id
+                AND status IN ('pending','ready','waiting','leased','running')
+              FOR UPDATE SKIP LOCKED)
             """
         ),
         {"run_id": run_id},
@@ -7983,6 +8058,9 @@ _WORK_TABLES: dict[str, str] = {
     # Verify recovery parks on an incident_recovery_checks row that ticks on BOSS's own monitor
     # like a CI wait; cancelling the run stops that watch so nothing keeps polling for it.
     "recovery_check": "incident_recovery_checks",
+    # An agent step's run on a worker (AP-P2): a cancelled run's parallel agent branches stop
+    # with it, not only their step rows (BOSSAPP-1512; thread_runs.stop_run).
+    "agent_run": "agent_runs",
 }
 
 #: How a table records "this was stopped", where it differs from status='cancelled' and
@@ -8147,6 +8225,17 @@ def _cancel_work_this_run_started(
                 )
         except Exception:  # noqa: BLE001 — a job that will not stop must not block the cancel
             logger.exception("could not cancel jobs for %s %s", kind, work_id)
+
+        if kind == "agent_run":
+            # The agent's thread too: a run a worker is driving stops at its next step boundary,
+            # a queued one never starts, and the thread is free again.
+            try:
+                from .thread_runs import stop_run
+
+                with connection.begin_nested():
+                    stop_run(connection, work_id)
+            except Exception:  # noqa: BLE001 — the job cancel above is what matters
+                logger.exception("could not stop agent run %s", work_id)
 
         # Then the record, so the console and every resume path agree it is over.
         table = _WORK_TABLES[kind]

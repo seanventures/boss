@@ -47,6 +47,18 @@ beforeEach(() => { window.history.replaceState(null, "", `/?project_id=${P}&area
 afterEach(() => { unmount(); });
 
 describe("Use for staging, on the onboarding page", () => {
+  it("offers the host on a skipped row without marking it as needing you (SETUP-04)", async () => {
+    stubFetch(() => undefined);
+    const skipped = (r: { key: string }) => (r.key === "deploy_target" ? { ...r, owner: "you", state: "skipped", action: ACTION } : r);
+    const ob = parseOnboarding({ ...REAL, ready: REAL.ready.map(skipped), checklist: REAL.checklist.map(skipped), only_you: [] });
+    await mountAs(<OnboardingView projectId={P} ob={ob} />, "owner");
+    const row = tid("px-ob-item-deploy_target")!;
+    expect(row.getAttribute("data-s")).toBe("skipped");
+    expect(row.textContent).toContain("on first deploy");
+    expect(row.textContent).not.toContain("needs you");
+    expect(tid("px-ob-act-deploy_target")!.textContent).toBe("Use for staging");
+  });
+
   it("opens one confirm sheet with What · Where · Port · Manifest and creates the target in place", async () => {
     const calls = stubFetch((c: Call) => {
       if (c.method === "GET" && c.path === `/v1/projects/${P}/onboarding/deploy-target`) return { body: PLAN };

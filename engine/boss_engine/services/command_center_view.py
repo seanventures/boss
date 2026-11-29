@@ -46,6 +46,8 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
+from .run_payload import lean_finalize_ctx
+
 from .included_spend import INCLUDED_SQL, MONEY_SQL
 
 #: THE PULSE (Command Center v2): the team's last 14 weeks of finished agent steps, by day.
@@ -430,7 +432,7 @@ def pulse(connection: Any, project_id: str, tz: str, now: datetime) -> dict[str,
     builds: dict[str, dict[str, Any]] = {}
     if builds_ids:
         builds = {str(r["id"]): dict(r) for r in connection.execute(
-            text("SELECT id, title, spec, state, finalize_ctx FROM code_task_runs "
+            text("SELECT id, title, spec, state, " + lean_finalize_ctx() + " FROM code_task_runs "
                  "WHERE id = ANY(:ids)"),
             {"ids": builds_ids}).mappings()}
     runs: dict[str, dict[str, Any]] = {}
@@ -1093,9 +1095,9 @@ def build(connection: Any, settings: Any, project_id: str, *, tz: Optional[str] 
                    now=now)
 
     counts = {**board["counts"], "expired_answerable": int(cc["counts"].get("expired_answerable") or 0)}
-    moving = sum(1 for m in board["missions"]
-                 if m["state"] not in ("done", "stopped", "stalled", "waiting_you",
-                                       "waiting_person"))
+    from .agents_live_board import NOT_RUNNING
+
+    moving = sum(1 for m in board["missions"] if m["state"] not in NOT_RUNNING)
     waiting_you_runs = sum(1 for m in board["missions"] if m["state"] == "waiting_you")
     runs_24h = int(today.get("runs_finished") or 0) + int(today.get("runs_failed") or 0) + moving
     old_total = _quiet(connection, "old questions", old_questions, connection, project_id, now,

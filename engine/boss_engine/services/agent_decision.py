@@ -170,6 +170,7 @@ class ReadPhase:
     max_turns: int = 4
     max_usd_micros: int = 300_000
     result_chars: int = 8_000
+    reserve_format_retry: bool = False
 
 
 @dataclass(frozen=True)
@@ -212,6 +213,9 @@ class AgentDecision:
     refused: str = ""
     #: Model turns spent (a read phase takes several).
     turns: int = 0
+    #: THE MODEL'S OWN LAST ANSWER when it was refused, redacted and capped (answered_text):
+    #: "an unusable structured answer" with nothing kept could not be explained (ENT-REC-54).
+    answered: str = ""
 
     @property
     def decided(self) -> bool:
@@ -225,6 +229,7 @@ class AgentDecision:
                 **({"arguments": dict(self.arguments)} if self.arguments else {}),
                 **({"evidence": list(self.evidence)} if self.evidence else {}),
                 **({"refused": self.refused} if self.refused else {}),
+                **({"answered": self.answered} if self.answered else {}),
                 **({"error": self.error} if self.error else {})}
 
 
@@ -543,6 +548,26 @@ def _through(envelope: SpendEnvelope, system: str, prompt: str) -> tuple[str, di
     return str(text_out or ""), (usage if isinstance(usage, Mapping) else {})
 
 
+#: How much of a refused answer is kept for the record.
+ANSWERED_CAP = 4000
+
+
+def answered_text(value: Any) -> str:
+    """A model's answer as it may be kept on a record: secrets redacted by value pattern and by
+    shape (the same net as everything a build or a model is shown, deploy_repair._scrub), at
+    most ANSWERED_CAP."""
+    from .agent_baseline import redact_for_agent
+    from .redaction import redact_secrets
+
+    said = str(value or "").strip()
+    if not said:
+        return ""
+    said = redact_secrets(said)
+    shaped = redact_for_agent(said)
+    said = shaped if isinstance(shaped, str) else said
+    return said if len(said) <= ANSWERED_CAP else said[:ANSWERED_CAP] + " …[cut]"
+
+
 def _ask_model(adapter: Any, system: str, prompt: str,
                envelope: Optional[SpendEnvelope] = None) -> dict:
     if envelope is not None:
@@ -557,7 +582,7 @@ def _ask_model(adapter: Any, system: str, prompt: str,
     usage = usage if isinstance(usage, Mapping) else {}
     raw = parse(str(text_out or ""))
     return {"raw": raw, "by": {"backend": "model", "model": str(usage.get("model") or "")},
-            "cost": int(usage.get("cost_usd_micros") or 0),
+            "cost": int(usage.get("cost_usd_micros") or 0), "text": str(text_out or ""),
             "error": "" if raw else "the model did not answer with the JSON object asked for"}
 
 
@@ -662,6 +687,7 @@ def _ask_structured(adapter: Any, system: str, prompt: str, *, candidates: Seque
         cost += int(got.get("cost") or 0)
         by = dict(got.get("by") or {})
         raw = got.get("raw")
+        said = got.get("text") or ""
         if raw is None:
             why = "not the JSON object asked for"
         else:
@@ -669,7 +695,8 @@ def _ask_structured(adapter: Any, system: str, prompt: str, *, candidates: Seque
             if answer is not None:
                 return {"answer": answer, "cost": cost, "by": by, "turns": n + 1}
         asked = prompt + "\n\n" + _refused_again(why)
-    return {"answer": None, "refused": why, "cost": cost, "by": by, "turns": asks}
+    return {"answer": None, "refused": why, "cost": cost, "by": by, "turns": asks,
+            "answered": answered_text(said)}
 
 
 def _ask_reading(adapter: Any, system: str, prompt: str, *, read: ReadPhase,
@@ -688,12 +715,16 @@ def _ask_reading(adapter: Any, system: str, prompt: str, *, read: ReadPhase,
                                       {"role": "user", "content": prompt}]
     tools = [dict(t) for t in (read.tools or ())]
     can_tool = bool(tools) and read.run is not None
-    spent, turns, asked_again, why, model_seen = 0, 0, 0, "", ""
+    spent, turns, asked_again, why, model_seen, said = 0, 0, 0, "", "", ""
     while turns < read.max_turns:
         # The LAST turn is always an answer without tools: the turn cap, or the spend cap
         # reached by the reads. A read phase that spent its budget used to end with no answer
         # at all (boss-dogfood 2026-11-07: a squad lead read, ran past $0.15, and "passed").
-        final = turns == read.max_turns - 1 or spent >= read.max_usd_micros
+        if read.reserve_format_retry and asked_again and spent >= read.max_usd_micros:
+            break
+        answer_at = read.max_turns - (2 if read.reserve_format_retry else 1)
+        correcting = read.reserve_format_retry and asked_again > 0
+        final = turns >= answer_at or spent >= read.max_usd_micros or correcting
         if final and messages[-1].get("role") == "tool":
             messages.append({"role": "user", "content": ANSWER_NOW})
         try:
@@ -732,7 +763,8 @@ def _ask_reading(adapter: Any, system: str, prompt: str, *, read: ReadPhase,
                 messages.append({"role": "tool", "tool_call_id": call.get("id"),
                                  "content": body})
             continue
-        raw = parse(str(message.get("content") or ""))
+        said = str(message.get("content") or "")
+        raw = parse(said)
         if raw is None:
             why = "not the JSON object asked for"
         else:
@@ -745,7 +777,7 @@ def _ask_reading(adapter: Any, system: str, prompt: str, *, read: ReadPhase,
         asked_again += 1
         messages.append({"role": "user", "content": _refused_again(why)})
     return {"answer": None, "refused": why or "no answer within the turn cap", "cost": spent,
-            "turns": turns, "by": who}
+            "turns": turns, "by": who, "answered": answered_text(said)}
 
 
 def _ledger_sink(connection: Any) -> Any:
@@ -802,7 +834,8 @@ def _ask_reading_on_kernel(adapter: Any, system: str, prompt: str, *, read: Read
     result = kernel.run(kernel.RunSpec(
         engine=engine, tools=tools,
         policies=decision_preset(max_turns=read.max_turns, max_usd_micros=read.max_usd_micros,
-                                 result_chars=read.result_chars, accept=accept),
+                                 result_chars=read.result_chars, accept=accept,
+                                 reserve_format_retry=read.reserve_format_retry),
         project_id=project_id or "", system=system,
         messages=[{"role": "user", "content": prompt}],
         actor="agent_decision", stage=ROUTE_STEP, gate=gate, sink=sink,
@@ -815,10 +848,10 @@ def _ask_reading_on_kernel(adapter: Any, system: str, prompt: str, *, read: Read
     if result.status == "completed":
         # The closing turn asked for tools it was not offered instead of answering.
         return {"answer": None, "refused": result.error or "not the JSON object asked for",
-                "cost": cost, "turns": turns, "by": who}
+                "cost": cost, "turns": turns, "by": who, "answered": answered_text(result.text)}
     if result.stopped in ("refused", "steps", "cost"):
         return {"answer": None, "refused": result.error or "no answer within the turn cap",
-                "cost": cost, "turns": turns, "by": who}
+                "cost": cost, "turns": turns, "by": who, "answered": answered_text(result.text)}
     # A model failure is a result, in _ask_reading's words: a budget deferral is said as such
     # (never waited for here — a caller may be inside a runner's tick), and nothing is decided.
     deferred = result.stopped == "budget_wait_limit"
@@ -961,7 +994,8 @@ def _structured_result(got: Mapping[str, Any], candidates: Sequence[Candidate], 
                              error=str(got["error"])[:300], provider=_provider_name(adapter))
     if not isinstance(answer, Mapping):
         return AgentDecision(NO_MODEL, by=by, cost_usd_micros=cost, turns=turns,
-                             refused=str(got.get("refused") or "no answer")[:600])
+                             refused=str(got.get("refused") or "no answer")[:600],
+                             answered=str(got.get("answered") or ""))
     action = str(answer["action"])
     chosen = next(c for c in candidates if c.key == action)
     confidence = _confidence(answer.get("confidence"))

@@ -377,18 +377,51 @@ def _rigor_questions():
     ]
 
 
-def model_risk_tier(spec: dict, profile: dict, decider) -> dict:
+def risk_context(spec: dict) -> str:
+    """What the typed risk decision is asked about: the task's own words and whether it modifies
+    an app that already exists. Two attempts with the same context get the same answer."""
+    haystack = _task_haystack(spec)
+    existing = _is_incremental_change("", spec)  # only the structural signals, not the wording
+    return haystack + ("\n\n(This modifies an app that already exists.)" if existing else "")
+
+
+def risk_context_key(spec: dict) -> str:
+    import hashlib
+
+    return hashlib.sha256(risk_context(spec).encode("utf-8")).hexdigest()[:32]
+
+
+def risk_tier_outcomes(spec: dict, profile: dict) -> set[int]:
+    """Every tier `model_risk_tier` can return for this task and profile, over every answer the
+    model may give (and no answer). One element: the model's answer cannot change the tier, so
+    no model needs to be asked (BOSSAPP-1513)."""
+    answers = [None] + [{"tier": t, "sensitive": s} for t in ("0", "1", "2", "3")
+                        for s in ("yes", "no")]
+    return {int(model_risk_tier(spec, profile, None, answers=a or {})["tier"]) for a in answers}
+
+
+def model_risk_tier(spec: dict, profile: dict, decider, *,
+                    answers: Optional[dict] = None) -> dict:
     """infer_risk_tier, judged by a model instead of keyword lists.
 
     Same precedence and the same safety floor: an explicit tier still wins, and a task the model
     calls sensitive never runs below tier 2 whatever the profile says. Returns the clamped tier
     plus the raw judgement, so a caller can log why and fall back when the model fails.
+
+    `answers` ({"tier", "sensitive"}: the model's answers to these questions, from an earlier
+    attempt of the same task — see risk_context_key) are used instead of asking again; `{}` is
+    "the model gave no answer". `answers` in the result carries what the model said, for reuse.
     """
-    haystack = _task_haystack(spec)
-    existing = _is_incremental_change("", spec)  # only the structural signals, not the wording
-    context = haystack + ("\n\n(This modifies an app that already exists.)" if existing else "")
-    batch = decider.decide(context, _rigor_questions())
-    tier_d, sens_d = batch.decisions.get("tier"), batch.decisions.get("sensitive")
+    if answers is not None:
+        from .typed_decisions import Decision
+
+        tier_d = Decision(answers.get("tier"), None) if answers.get("tier") is not None else None
+        sens_d = (Decision(answers.get("sensitive"), None)
+                  if answers.get("sensitive") is not None else None)
+        batch = None
+    else:
+        batch = decider.decide(risk_context(spec), _rigor_questions())
+        tier_d, sens_d = batch.decisions.get("tier"), batch.decisions.get("sensitive")
     ok = bool(tier_d and tier_d.answer is not None and sens_d and sens_d.answer is not None)
     sensitive = bool(sens_d and sens_d.answer == "yes")
     explicit = spec.get("risk_tier")
@@ -405,7 +438,9 @@ def model_risk_tier(spec: dict, profile: dict, decider) -> dict:
         clamped = max(clamped, 2)
     if isinstance(explicit, int) and explicit >= 3:
         clamped = 3  # a requested human plan gate is never capped away (see infer_risk_tier)
-    return {"tier": clamped, "raw_tier": tier, "sensitive": sensitive, "ok": ok, "batch": batch}
+    said = ({"tier": str(tier_d.answer), "sensitive": str(sens_d.answer)} if ok else {})
+    return {"tier": clamped, "raw_tier": tier, "sensitive": sensitive, "ok": ok, "batch": batch,
+            "answers": said}
 
 
 def model_for_step(profile: dict, step: str) -> str:

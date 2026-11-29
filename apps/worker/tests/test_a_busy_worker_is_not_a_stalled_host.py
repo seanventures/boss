@@ -84,7 +84,7 @@ def test_lease_slots_follow_the_control_planes_measure_or_a_pin():
 
     auto = SimpleNamespace(worker_slots="auto")
     assert worker_main.worker_slots(client(3), auto) == 3
-    assert worker_main.worker_slots(client(9), auto) == worker_main.MAX_WORKER_SLOTS
+    assert worker_main.worker_slots(client(40), auto) == worker_main.MAX_WORKER_SLOTS
     assert worker_main.worker_slots(client(2), SimpleNamespace(worker_slots="1")) == 1
 
     broken = SimpleNamespace(_client=SimpleNamespace(get=lambda *_a, **_k: 1 / 0))

@@ -141,7 +141,7 @@ describe("#11 a removed line shows the partner's line", () => {
 });
 
 describe("#14 the change page's Merge follows the packet", () => {
-  async function decide(packetJson: unknown) {
+  async function decide(packetJson: unknown, recommendation?: Record<string, unknown>) {
     const { Decide } = await import("../app/changes/[projectId]/[number]/change-set-view");
     const { parseChangeSet } = await import("../lib/repo-links");
     const { mountAs, stubFetch } = await import("./_helpers/multirepo-fixtures");
@@ -150,7 +150,7 @@ describe("#14 the change page's Merge follows the packet", () => {
     const cs = parseChangeSet({ number: 11, state: "open", source: "local", base_branch: "main",
       merge: { how: "approve", decision_id: "dec_m1", ...(hold ? { held: hold } : {}) }, decision: { id: "dec_m1", status: "pending", question: "Merge?" } });
     const calls = stubFetch(() => ({ status: 200, body: { ok: true } }));
-    await mountAs(<Decide cs={cs} projectId="northgate-gateway" number="11" reread={async () => cs} packet={packet} compact />);
+    await mountAs(<Decide cs={cs} projectId="northgate-gateway" number="11" reread={async () => cs} packet={packet} recommendation={recommendation} compact />);
     return calls;
   }
   const btn = () => document.querySelector('[data-testid="change-set-merge"]') as HTMLButtonElement;
@@ -171,6 +171,16 @@ describe("#14 the change page's Merge follows the packet", () => {
     expect(post).toHaveLength(1);
     expect(post[0].path).toBe("/v1/projects/northgate-gateway/local-changes/11/merge");
     expect(post[0].body).toEqual({ note: "Partner launch; V-03 tracked in a follow-up", force: true });
+  });
+
+  it("requires a reason for a failed test gate even without a review packet", async () => {
+    const calls = await decide(null, { checks_failing: { gates: [{ gate: "written_tests_pass", label: "New tests pass" }] } });
+    expect(btn().textContent).toContain("Merge anyway");
+    await press(btn());
+    expect(document.querySelector('[data-testid="change-set-merge-anyway"]')!.textContent).toContain("New tests fail");
+    const send = document.querySelector('[data-testid="change-set-merge-anyway-send"]') as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
   });
 
   it("stale: the checks ran on an older commit than the head — held, never Merge anyway", () => {

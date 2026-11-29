@@ -51,3 +51,53 @@ it("says why capacity could not be read and what to do", async () => {
     host.remove();
   }
 });
+
+it("says why the machine runs that many builds, and what the doctor added", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const state = { worker_slots: 4, worker_slots_why: "2 heavy at 1.2 GB each leaves 4.1 GB for builds that are thinking",
+    builds_at_once: { value: 3, auto: true, pinned: null, warning: null, boost: 1,
+      why: "7.7 GB memory, 1.2 GB kept free: room for 5 at 1.2 GB each; 4 CPU cores: 2 (one per 2 cores)" },
+    next_build: { admitted: true, shortfall: null } };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ admission: state }) }));
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<AgentCapacityRow />));
+    expect(host.textContent).toContain("Now: 3 heavy builds (+1 by the system doctor)");
+    const why = host.querySelector('[data-testid="su-capacity-why"]')!;
+    expect(why.textContent).toContain("measured on this machine");
+    expect(why.getAttribute("data-tip")).toContain("4 CPU cores: 2 (one per 2 cores)");
+    expect(why.getAttribute("data-tip")).toContain("Job slots: 2 heavy at 1.2 GB");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("offers Auto job slots up to sixteen and saves Auto as auto (BOSSAPP-1512)", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const state = { worker_slots: 16, worker_slots_auto: true,
+    worker_slots_why: "4 heavy at 1.2 GB each, plus 16 agents thinking at once",
+    builds_at_once: { value: 4, auto: true, pinned: null, warning: null },
+    next_build: { admitted: true, shortfall: null } };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ admission: state }) }));
+  write.mockClear();
+  write.mockResolvedValue(state);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<AgentCapacityRow />));
+    const slots = host.querySelectorAll("select")[0] as HTMLSelectElement;
+    expect(slots.value).toBe("auto");
+    expect(slots.options[0].textContent).toBe("Auto (16)");
+    expect(Array.from(slots.options).map(option => option.value).at(-1)).toBe("16");
+    await act(async () => host.querySelector("button")!.click());
+    expect(write).toHaveBeenCalledWith("local-project", "agent_capacity", { value: "auto", worker_slots: "auto" },
+      { label: "Save agent capacity" });
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

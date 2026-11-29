@@ -255,6 +255,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["delivery-workflows/custom-steps", "workflow:read"],
   ["delivery-workflows/marketplace", "workflow:read"],
   ["delivery-workflows/runs", "workflow:read"],
+  ["delivery-workflows/runs/search", "workflow_run:read"],
   ["delivery-workflows/schedules", "workflow:read"],
   ["delivery-workflows/schedules/{}/firings", "workflow:read"],
   ["delivery-workflows/test-runs", "workflow_run:read"],

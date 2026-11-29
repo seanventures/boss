@@ -48,6 +48,24 @@ def _detail_of(response: Any) -> str:
     return str(body)[:300]
 
 
+def worker_memory(worker_id: str) -> Optional[dict[str, Any]]:
+    """This container's memory for light admission (BOSSAPP-1512): its cgroup cap and what it
+    holds that the kernel cannot take back; None without a cap (it shares the machine)."""
+    import re
+
+    try:
+        from boss_engine.services.self_observability import memory_snapshot
+
+        snap = memory_snapshot()
+    except Exception:  # noqa: BLE001 — a poll never fails for want of this
+        return None
+    if not snap.get("limit_mb"):
+        return None
+    return {"worker": re.sub(r"-s\d+$", "", str(worker_id or "")),
+            "limit_mb": snap.get("limit_mb"), "used_mb": snap.get("used_mb"),
+            "unreclaimable_mb": snap.get("unreclaimable_mb")}
+
+
 class ControlPlaneClient:
     def __init__(
         self, base_url: str, timeout: float = 30.0, api_key: Optional[str] = None
@@ -98,6 +116,10 @@ class ControlPlaneClient:
         }
         if wait_ms and wait_ms > 0:
             body["wait_ms"] = int(wait_ms)
+        memory = worker_memory(worker_id)
+        if memory:
+            # Light agents run in THIS container: the API admits them against its room.
+            body["memory"] = memory
         # Only a poll that answers can say the API held it. A refused or failed poll must not
         # inherit the last success's flag: the idle loop would skip its sleep and retry at once
         # (16,000 traces in two minutes while the API restarted).

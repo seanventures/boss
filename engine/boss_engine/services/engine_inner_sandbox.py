@@ -48,8 +48,12 @@ _MOUNT_DENIED = ("failed to make / slave", "mount", "pivot_root")
 FIX_RECREATE = ("Run `boss start`: it recreates the containers whose settings changed, with "
                 "what .env asks for.")
 FIX_APPARMOR = ("Load the profile on the Docker host: `sudo scripts/sandbox/load_apparmor.sh` "
-                "(Colima: `colima --profile boss ssh -- sudo \"$PWD/scripts/sandbox/"
+                "(Colima: `colima --profile <your VM> ssh -- sudo \"$PWD/scripts/sandbox/"
                 "load_apparmor.sh\"` from the install directory), then `boss start`.")
+#: First what most often causes it: a profile from an older release, still loaded after an upgrade.
+CHECK_STALE = ("First check it is this release's profile: `sudo scripts/sandbox/load_apparmor.sh "
+               "--check` says `stale` when an older one is still loaded (the usual cause after an "
+               "upgrade); reload it then. ")
 
 
 def mode(env: Optional[Mapping[str, str]] = None) -> str:
@@ -178,8 +182,8 @@ def diagnose(*, expected: str, actual: str, label: Optional[str],
             return {"ok": False, "layer": "apparmor",
                     "sentence": ("AppArmor on the Docker host refused Codex's sandbox (its "
                                  "namespaces or mounts): " + _first(out)),
-                    "fix": ("Have a host administrator inspect AppArmor audit denials and compare "
-                            "the loaded profile with this release. Reload only if it is stale. "
+                    "fix": (CHECK_STALE + "If it is current, have a host administrator "
+                            "inspect AppArmor audit denials. "
                             "An exec denial marked 'no new privs' is a profile-transition "
                             "conflict, not evidence of a missing helper path; do not disable "
                             "no-new-privileges or AppArmor. After correcting the host setup, "

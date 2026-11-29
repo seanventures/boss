@@ -244,6 +244,42 @@ def rotate_master_key(new_key_file: str, *, db: Any) -> str:
     return f"re-wrapped {count} vault item(s); {where}. Keep {new_key_file} until BOSS restarts cleanly."
 
 
+def run_data_keys_command(args: Any, *, db: Any, begin: Any) -> dict:
+    """`boss identity run-data-keys status|rotate|rewrap|retire|backup-keyring` (docs/design/RUN_DATA_ENCRYPTION.md
+    §9). Prints ids, counts and states only: no key material, ever."""
+    from . import run_data_keys as rdk
+
+    if args.action == "rotate":
+        new_id = rdk.rotate(db, to_provider=args.to, to_key_ref=args.key_ref, mint=args.mint,
+                            actor_principal_id=HOST_CLI_PRINCIPAL)
+        return {"active": new_id, "next": "boss identity run-data-keys rewrap"}
+    if args.action == "rewrap":
+        # Each step commits in its OWN transaction: a lock held by this command's outer one (a
+        # promotion's FOR UPDATE on the active key) would block the batches behind it.
+        with begin() as side:
+            rdk.ensure_active_master_key(side)
+        retried = 0
+        if args.retry_errors:
+            with begin() as side:
+                retried = rdk.retry_rewrap_errors(side, actor_principal_id=HOST_CLI_PRINCIPAL)
+        done = rdk.rewrap_all(begin, batch=args.batch)
+        return {"rewrapped": done.rewrapped, "failed": done.failed, "stalled": done.stalled,
+                "errors_retried": retried}
+    if args.action == "backup-keyring":
+        from . import key_providers as kp
+
+        if not args.out:
+            raise ValueError("backup-keyring needs --out FILE")
+        count = kp.export_keyring(kp.keyring_dir(), args.out)
+        rdk._audit(db, "run_data.keyring_exported", target_id="keyring",  # noqa: SLF001
+                   actor_principal_id=HOST_CLI_PRINCIPAL, details={"keys": count})
+        return {"keys": count, "out": args.out, "next": "store it apart from the database backups"}
+    if args.action == "retire":
+        return {"retired": rdk.retire_drained(db, actor_principal_id=HOST_CLI_PRINCIPAL)}
+    rdk.ensure_active_master_key(db)
+    return rdk.status(db)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     from ..db import begin
     from . import audit, migration, posture, shadow_report
@@ -272,6 +308,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     rmk = sub.add_parser("rotate-master-key", help="re-wrap every vault key under a new master key")
     rmk.add_argument("--new-key-file", required=True,
                      help="a file holding the new 32-byte key, base64 (never printed)")
+    rdk = sub.add_parser("run-data-keys", help="run data encryption keys: status, rotate, rewrap, retire")
+    rdk.add_argument("action", choices=("status", "rotate", "rewrap", "retire", "backup-keyring"))
+    rdk.add_argument("--to", default=None, help="rotate to this provider (file, vault-transit, aws-kms, "
+                                                "gcp-kms, azure-keyvault); default: the current one")
+    rdk.add_argument("--key-ref", default=None, help="the target key at the provider (an id, not a secret)")
+    rdk.add_argument("--mint", action="store_true", help="have the provider make a new key (file, vault-transit)")
+    rdk.add_argument("--batch", type=int, default=200, help="data keys re-wrapped per transaction")
+    rdk.add_argument("--retry-errors", action="store_true",
+                     help="rewrap: try again the rows an earlier re-wrap could not open")
+    rdk.add_argument("--out", default=None, help="backup-keyring: the file to write (0600, never overwritten)")
     sub.add_parser("setup-link", help="a new single-use claim link, while the install has no Owner")
     hk = sub.add_parser("host-key", help="mint the host tools' key (shown once)")
     hk.add_argument("--quiet", action="store_true", help="print the key alone (for boss.sh)")
@@ -299,6 +345,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(recovery_summary(done))
             elif args.cmd == "rotate-master-key":
                 print(rotate_master_key(args.new_key_file, db=db))
+            elif args.cmd == "run-data-keys":
+                _print(run_data_keys_command(args, db=db, begin=begin))
             elif args.cmd == "self-installer-key":
                 from . import tokens
 

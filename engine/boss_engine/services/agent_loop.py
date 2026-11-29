@@ -498,7 +498,10 @@ def _invoke_mcp_skill(
     approval_about: Optional[dict[str, Any]] = None,
     mcp_reach: Optional[str] = None,
     agent: Optional[str] = None,
+    step_attempt: Any = None,
 ) -> dict[str, Any]:
+    """`step_attempt` (step_attempt.StepAttempt): the workflow step attempt a custom step's
+    tool call serves. The tool is told it (`_meta`, headers) and the receipt is per attempt."""
     tool_name = str(tool.get("name") or "tool")
     skill_spec = _mcp_skill_spec(server, tool)
     if mcp_reach is None and caller == "agent_loop":
@@ -515,6 +518,7 @@ def _invoke_mcp_skill(
         approved_by=approved_by,
         approval_about=approval_about,
         mcp_reach=mcp_reach,
+        step_attempt=step_attempt,
     )
 
     def execute(inputs: dict[str, Any]) -> dict[str, Any]:
@@ -527,6 +531,11 @@ def _invoke_mcp_skill(
         args_digest = sha256(
             json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()[:20]
+        occasion = f"{run_id}:{step}"
+        if step_attempt is not None:
+            # ONE RECEIPT PER ATTEMPT of a workflow step: a failed attempt's receipt must not
+            # refuse the retry, and the tool deduplicates the WORK on the stable key it is sent.
+            occasion = f"step:{step_attempt.work_id}:a{step_attempt.attempt}"
         return call_tool_with_receipt(
             connection,
             settings,
@@ -534,7 +543,8 @@ def _invoke_mcp_skill(
             server,
             tool_name,
             inputs,
-            dedupe_key=f"mcp:{run_id}:{step}:{server['id']}:{tool_name}:{args_digest}",
+            dedupe_key=f"mcp:{occasion}:{server['id']}:{tool_name}:{args_digest}",
+            step_attempt=step_attempt,
             tenant_scope=context.tenant_scope(),
             approved_by=approved_by,
             approval_about=approval_about,
@@ -1867,6 +1877,7 @@ def _invoke_agent_skill(
     approved_by: Optional[str] = None,
     approval_about: Optional[dict[str, Any]] = None,
     mcp_reach: Optional[str] = None,
+    step_attempt: Any = None,
 ) -> dict[str, Any]:
     return SkillRuntimeService(settings).invoke(
         connection,
@@ -1883,6 +1894,7 @@ def _invoke_agent_skill(
             approved_by=approved_by,
             approval_about=approval_about,
             mcp_reach=mcp_reach,
+            step_attempt=step_attempt,
         ),
         skill_spec=skill_spec,
         actor=actor,
@@ -2774,6 +2786,14 @@ def _drive_run_on_kernel(connection: Connection, settings: Settings, run_id: str
     if gate is None and held is not raw and engine is not raw:
         # A governed adapter with no gate face (a test double): it governs its own calls.
         engine = _kernel_engine_for(held)
+    # EVERY ROUND-TRIP HOLDS A SLOT ON ITS PROVIDER'S SHARED LANE (BOSSAPP-1512): sixteen
+    # parallel agent steps on the worker share one install-wide cap with the API's calls, and a
+    # 429 anywhere backs them all off (model_call_slots).
+    from .model_call_slots import shared_engine
+
+    choice = getattr(raw, "_boss_choice", None)
+    engine = shared_engine(engine, settings, engine=getattr(connection, "engine", None),
+                           name=str(getattr(choice, "engine", "") or "") or None)
     sink = None
     try:
         from ..kernel import ledger as kernel_ledger

@@ -33,6 +33,7 @@ from ..config import Settings
 from ..ports import get_engine_ports, sql
 from .code_agent import CodeTaskSpec, RepoContext, make_code_agent
 from . import build_budget as _build_budget
+from .run_payload import lean_finalize_ctx
 from .run_terminal import on_status_written
 from .jobs import JOB_PRIORITY_BACKGROUND, JOB_PRIORITY_REQUESTED
 from .core import emit_event
@@ -44,6 +45,7 @@ from .agent_acts import pr_trailers as _pr_trailers
 from .sandbox import SandboxError
 from .sandbox_provider import make_sandbox_provider
 from . import lineage_sandbox
+from . import lineage_cap as _lineage_cap
 from . import build_base_branch as _build_base
 from .software_factory import SoftwareFactoryService
 
@@ -172,6 +174,9 @@ def list_code_task_runs(connection, project_id: str, limit: int = 50,
 
     Raising the limit again does not fix it; it only moves it, and this response is already
     1.41 MB at 200. Filtering before the LIMIT means the window holds real work by construction.
+
+    A list row never carries the builds' files (run_payload.lean_finalize_ctx, BOSSAPP-1506):
+    with them this read moved 23.8 MB per poll on the laptop install, 1.26 MB without.
     """
     if hasattr(connection, "list_runs"):
         return connection.list_runs(project_id, limit)
@@ -187,8 +192,8 @@ def list_code_task_runs(connection, project_id: str, limit: int = 50,
         where += " AND " + " AND ".join(clauses)
     rows = connection.execute(
         sql("SELECT id, project_id, task_id, status, phase, title, spec, state, usage, "
-            "finalize_ctx, reservation_id, pull_request_url, pull_request_number, decision_id, error, "
-             "created_at, updated_at "
+            + lean_finalize_ctx() + ", reservation_id, pull_request_url, pull_request_number, "
+            "decision_id, error, created_at, updated_at "
             f"FROM code_task_runs WHERE {where} ORDER BY created_at DESC LIMIT :lim"),
         params,
     ).mappings().all()
@@ -213,8 +218,8 @@ def list_internal_code_task_runs(connection, project_id: str, limit: int = 10) -
         params[f"pre{i}"] = f"{prefix}%"
     rows = connection.execute(
         sql("SELECT id, project_id, task_id, status, phase, title, spec, state, usage, "
-            "finalize_ctx, reservation_id, pull_request_url, pull_request_number, decision_id, "
-            "error, created_at, updated_at "
+            + lean_finalize_ctx() + ", reservation_id, pull_request_url, pull_request_number, "
+            "decision_id, error, created_at, updated_at "
             f"FROM code_task_runs WHERE project_id = :p AND ({' OR '.join(clauses)}) "
             "ORDER BY created_at DESC LIMIT :lim"),
         params,
@@ -2419,6 +2424,18 @@ def retry_code_task(
         refuse_second_owner(lineage_branch_owner(c, prev["project_id"], root,
                                                  exclude=(run_id,)))
 
+    # ONE CAP PER LINEAGE (lineage_cap, ENT-REC-52): BOSS's own attempts at a lineage — its
+    # repairs, follow-ups, CI repairs, a recovery agent's repair build — stop at CAP, and the
+    # next one is a person's. A platform retry (BOSS's own error) and a re-check attempt no
+    # code and keep their own bounds.
+    if automatic and not platform_retry and not recheck:
+        with _transaction(engine) as c:
+            # At the cause this build stopped on, against its window's cap.
+            _made, _cap = _lineage_cap.standing(c, run_id)
+        if _made >= _cap:
+            raise RetryNeedsPerson(
+                f"{_lineage_cap.words(_made)}. {_lineage_cap.NEXT_STEP}.")
+
     # ---- Failure-loop guardrails (release blocker fix) -----------------------------------
     # An `infra` failure is NOT the task's fault, so re-running the same task on the same
     # broken substrate is a blind loop. Two mechanisms:
@@ -2621,6 +2638,20 @@ def retry_code_task(
             role_key=spec.get("role_key"),
             finalize_ctx={"parent_run_id": run_id, "root_run_id": root, "attempt": attempt,
                           **({"infra_breaker_bypasses": next_bypasses} if next_bypasses else {}),
+                          # WHO STARTED THIS ATTEMPT (lineage_cap): BOSS's own attempts share
+                          # one cap per lineage; a person's Retry starts a new window.
+                          _lineage_cap.STARTED_BY: _lineage_cap.started_by(
+                              automatic=automatic, by_person=by_person,
+                              platform_retry=platform_retry),
+                          # A VERIFIED PERSON'S repair budget is their window's cap (clamped);
+                          # any other caller's figure never moves it.
+                          **({_lineage_cap.PERSON_BUDGET: _budget}
+                             if (_budget := _lineage_cap.person_budget(
+                                 repair_retries, person=bool(by_person and not automatic)))
+                             is not None else {}),
+                          **({key: fctx_prev[key] for key in ("local_review_of_push",
+                              "local_change_branch", "local_change_set_id") if key in fctx_prev}
+                             if fctx_prev.get("local_review_of_push") and not fix_note else {}),
                           # WHICH AUTOMATIC PLATFORM RETRY THIS IS, written WITH the row — never
                           # after the job is queued (a fast-failing attempt read it as 0).
                           **({"auto_infra_retry": int(auto_retry_attempt)}
@@ -2688,6 +2719,9 @@ def retry_code_task(
                           # Same app across every attempt; see start_followup_task.
                           "app_id": (fctx_prev.get("app_id") or fctx_prev.get("root_run_id")
                                      or run_id),
+                          # A NEW APP STAYS ONE on every attempt (app_scope): its retry is never
+                          # stopped by another app's unmerged branch in the repository.
+                          **({"new_app": True} if fctx_prev.get("new_app") is True else {}),
                           **({"official": True} if fctx_prev.get("official") else {}),
                           **({"qa_benchmark": dict(fctx_prev["qa_benchmark"])}
                              if isinstance(fctx_prev.get("qa_benchmark"), dict)
@@ -2741,7 +2775,11 @@ def retry_code_task(
                                   steer_notes=fctx_prev.get("steer_notes") or [])}
                              if (fctx_prev.get("completed_stages") and not fresh
                                  and _is_system_failure(prev.get("error"))) else {})},
-            jobs=jobs, profile=profile or spec.get("profile"), risk_tier=spec.get("risk_tier"),
+            jobs=jobs, profile=profile or spec.get("profile"),
+            # BOSS'S OWN ATTEMPT KEEPS THE LINEAGE'S TIER: its brief now carries the findings,
+            # and re-deciding the tier from their wording ("auth", "secret") raised a tier-1
+            # change to a plan approval (ENT-REC-52). A person's Retry is decided afresh.
+            risk_tier=(_lineage_cap.risk_tier(prev) if automatic else spec.get("risk_tier")),
             model_config=spec.get("model_config"), open_pr=spec.get("open_pr"),
             repair_retries=(repair_retries if isinstance(repair_retries, int)
                             else spec.get("repair_retries")),
@@ -3612,7 +3650,7 @@ def _clone_token(engine, settings: Settings, *, owner: str, repo: str, project_i
 
 
 def run_code_task(engine, settings: Settings, jobs, run_id: str,
-                  *, fencing_token: Optional[str] = None) -> dict:
+                  *, fencing_token: Optional[str] = None, job_id: Optional[str] = None) -> dict:
     """Execute one full code-task attempt. Safe to re-run after a crash.
 
     ONCE PER PROCESS. A redelivered job for a run this api is STILL executing (its lease lapsed
@@ -3622,7 +3660,10 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
     minutes, "claude code agent exited 143" (run_liveness)."""
     from . import run_liveness
 
+    joined: list[bool] = []
+
     def _joined() -> None:
+        joined.append(True)
         logger.warning("code_task_redelivery_joined run_id=%s — this run is already executing "
                        "here; the redelivery waits for it instead of starting it again", run_id)
         with _transaction(engine) as c:
@@ -3632,10 +3673,73 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
                            "code_task_run", run_id,
                            {"reason": "already executing in this process; not started twice"})
 
-    return run_liveness.run_once(
-        run_id,
-        lambda: _run_code_task_once(engine, settings, jobs, run_id, fencing_token=fencing_token),
-        on_join=_joined)
+    def execute() -> dict:
+        # THE JOB IS STILL THIS EXECUTION'S (review of #387): checked once this process counts
+        # the run as executing (run_once registered it), under a shared lock on the job row.
+        # run_liveness.end_build_jobs locks the same row for update and then asks whether the
+        # run executes: whichever comes first, a live execution never loses its job and a
+        # replaced job never starts.
+        if job_id and fencing_token and not _job_still_ours(engine, job_id, fencing_token):
+            logger.warning("code_task_step_stood_down run_id=%s job_id=%s — its job was replaced",
+                           run_id, job_id)
+            return {"status": "cancelled", "done": True, "reason": "job_replaced"}
+        return _run_code_task_once(engine, settings, jobs, run_id, fencing_token=fencing_token)
+
+    result = run_liveness.run_once(run_id, execute, on_join=_joined)
+    if joined and _resumed_after_park(engine, run_id, result):
+        # A JOINED PARK OR STAND-DOWN IS NOT THIS JOB'S ANSWER (review of #387): the attempt this
+        # redelivery joined parked on a person (the plan gate) and the person approved while it
+        # ended, or it stood down because its own job was replaced. The run is running; this
+        # job runs it.
+        return run_liveness.run_once(run_id, execute, on_join=_joined)
+    return result
+
+
+def _job_still_ours(engine, job_id: str, fencing_token: str) -> bool:
+    """The worker's job is live and still holds this lease (FOR SHARE: a replacement waits)."""
+    import hashlib
+
+    with _transaction(engine) as c:
+        row = c.execute(sql(
+            "SELECT status, lease_token_hash FROM jobs WHERE id = :j FOR SHARE"),
+            {"j": job_id}).mappings().first()
+    if row is None:
+        return True     # an unknown id is not evidence of a replacement (dev and direct paths)
+    return (row["status"] in ("leased", "running") and row["lease_token_hash"] ==
+            hashlib.sha256(fencing_token.encode("utf-8")).hexdigest())
+
+
+def _resumed_after_park(engine, run_id: str, result: Any) -> bool:
+    """The joined attempt's answer is not this job's: it parked the run on a person yet the run
+    is running now (the person answered while that attempt was ending), or it stood down because
+    its own job was replaced (job_replaced) while the run still runs."""
+    if not isinstance(result, dict):
+        return False
+    stood_down = result.get("status") == "cancelled" and result.get("reason") == "job_replaced"
+    if not stood_down and result.get("status") not in ("blocked", "waiting_on_person"):
+        return False
+    with _transaction(engine) as c:
+        run = load_code_task_run(c, run_id)
+    return bool(run) and run.get("status") == "running"
+
+
+def _record_package_sources(engine, run_id: str) -> None:
+    """BUILD-03 (enterprise validation): where this attempt's npm, pip, Go and Maven fetch from,
+    the proxy and the CA they trust, on the run (finalize_ctx.package_sources) for its
+    diagnostics. Hosts and fingerprints only. Never stops a build."""
+    try:
+        import os
+
+        from .enterprise_network import package_sources
+
+        found = package_sources(os.environ)
+        with _transaction(engine) as c:
+            c.execute(sql(
+                "UPDATE code_task_runs SET finalize_ctx = COALESCE(finalize_ctx, '{}'::jsonb) || "
+                "jsonb_build_object('package_sources', CAST(:f AS jsonb)) WHERE id = :id"),
+                {"f": json.dumps(found), "id": run_id})
+    except Exception:  # noqa: BLE001 — evidence, never a reason a build fails
+        logger.debug("package_sources_not_recorded run_id=%s", run_id, exc_info=True)
 
 
 def _run_code_task_once(engine, settings: Settings, jobs, run_id: str,
@@ -3647,12 +3751,17 @@ def _run_code_task_once(engine, settings: Settings, jobs, run_id: str,
     from ..app_links.run_env import for_run as _link_env
 
     from .sandbox_identity import SandboxUnavailable
+    from . import heavy_slot
     from . import transient_retry as _transient_retry
 
     try:
-        with owned_process.owner_scope("code_run", run_id, fresh=True), _sandbox_bind(run_id), \
+        # The job's heavy-build slot follows the work (heavy_slot): given back while the build
+        # only thinks, taken back, in order, before it works the machine again.
+        with heavy_slot.tracking(engine, run_id, lease_token=fencing_token), \
+                owned_process.owner_scope("code_run", run_id, fresh=True), _sandbox_bind(run_id), \
                 _link_env(engine, run_id, _run_project(engine, run_id)), \
                 _transient_retry.reporting(_transient_retry_recorder(engine, run_id)):
+            _record_package_sources(engine, run_id)
             return _run_code_task(engine, settings, jobs, run_id, fencing_token=fencing_token)
     except GitHubNotConnected as exc:
         # ONLY "no credential anywhere" -- a token-issue 5xx, a missing private key or a missing

@@ -2246,3 +2246,99 @@ def test_a_step_whose_work_finished_while_the_run_was_stopped_ends_when_the_work
             {"i": sid}).one()
     assert abs((completed - ended).total_seconds()) < 1
     assert completed - started == timedelta(minutes=20)
+
+
+def test_failed_preview_repairs_the_app_then_waits_for_the_repaired_preview(eng, project, monkeypatch):
+    """Completing the repair build alone cannot complete the preview step."""
+    # Unique per run: these rows are committed, so a fixed id fails a rerun on the same database.
+    tag = uuid.uuid4().hex[:8]
+    old, new = f"crun_preview_old_{tag}", f"crun_preview_fixed_{tag}"
+    first, second = f"prev_boot_failure_{tag}", f"prev_after_repair_{tag}"
+    tool = RecordingTool("start_preview", {"preview": {"id": first, "status": "starting"}})
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([tool]))
+    brief = []
+
+    def decision(connection, ctx, **kw):
+        failure = kw["evidence"]["failure"]
+        assert kw["kind"] == "preview" and failure["build_run_id"] == old
+        assert kw["evidence"]["preview_host_failure"] is False
+        assert "production build" in failure["why"]
+        return ({"action": "fix_app", "note": "Build before serving", "sentence": "Repair the preview"},
+                {"started_at": "2026-01-01T00:00:00Z", "decisions": []}, {"name": "Builder"})
+
+    def start_repair(connection, ctx, **kw):
+        brief.append((kw["build_run_id"], kw["note"]))
+        return new, ""
+
+    monkeypatch.setattr(runner, "_recovery_begin", decision)
+    monkeypatch.setattr(runner, "_start_recovery_build", start_repair)
+    with eng.begin() as c:
+        _finish_code_task(c, project, old, "completed")
+        _, version = _publish(c, project, "preview_recovery", [
+            {"id": "preview", "kind": "capability",
+             "binding": {"capability": "preview", "inputs": {"run_id": old}}, "next": []}], "preview")
+        run = _start(c, project, version["id"])
+        ctx = Ctx(eng)
+        runner.tick(c, ctx, project_id=project)
+        c.execute(text("INSERT INTO app_previews(id,project_id,run_id,status,error,failure_kind) "
+                       "VALUES(:i,:p,:r,'failed','missing production build','boot_crash')"),
+                  {"i": first, "p": project, "r": old})
+        runner.tick(c, ctx, project_id=project)
+        parked = _steps(c, run["id"])["preview"]
+        assert parked["output"]["await"] == {"kind": "code_task", "id": new, "then": "preview_repaired_build"}, parked
+        assert len(brief) == 1 and brief[0][0] == old and "production build" in brief[0][1]
+        _finish_code_task(c, project, new, "completed")
+        tool._returns = {"preview": {"id": second, "status": "starting"}}
+        for _ in range(2):
+            runner.tick(c, ctx, project_id=project)
+        assert tool.calls[-1]["args"]["run_id"] == new
+        parked = _steps(c, run["id"])["preview"]
+        assert parked["status"] == "waiting" and parked["output"]["await"]["id"] == second
+        assert parked["output"]["recovery"]["build_ids"] == [new]
+        c.execute(text("INSERT INTO app_previews(id,project_id,run_id,status,url) "
+                       "VALUES(:i,:p,:r,'running','http://preview.test')"),
+                  {"i": second, "p": project, "r": new})
+        runner.tick(c, ctx, project_id=project)
+        assert _steps(c, run["id"])["preview"]["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("action", ["retry", "fix_boss"])
+def test_preview_recovery_reuses_the_same_build_after_backoff_or_self_fix(eng, project, monkeypatch, action):
+    tag = uuid.uuid4().hex[:8]   # committed rows: a fixed id fails a rerun on the same database
+    old = f"crun_preview_resume_{action}_{tag}"
+    preview = f"prev_platform_failure_{action}_{tag}"
+    relaunched = f"prev_relaunched_{tag}"
+    tool = RecordingTool("start_preview", {"preview": {"id": preview, "status": "starting"}})
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([tool]))
+    decision = {"n": 1, "action": action, "sentence": "Retry preview", "signature": "preview:test",
+                "backoff_seconds": 0}
+    monkeypatch.setattr(runner, "_recovery_begin", lambda *args, **kw:
+                        (decision, {"agent": "Helm", "decisions": [decision]}, {"name": "Helm"}))
+    def self_fix_wait(connection, ctx, **kw):
+        assert kw["kind"] == "preview" and kw["build_run_id"] == old
+        return ({"kind": runner.self_fix.AWAIT_KIND, "id": "sfx_test", "step_kind": "preview",
+                 "build_run_id": old}, {"self_fix_id": "sfx_test"})
+    monkeypatch.setattr(runner, "_boss_side_wait", self_fix_wait)
+    with eng.begin() as c:
+        _finish_code_task(c, project, old, "completed")
+        _, v = _publish(c, project, "test_preview_route", [{"id": "p", "kind": "capability",
+            "binding": {"capability": "preview", "inputs": {"run_id": old}}, "next": []}], "p")
+        run = _start(c, project, v["id"])
+        ctx = Ctx(eng)
+        runner.tick(c, ctx, project_id=project)
+        c.execute(text("INSERT INTO app_previews(id,project_id,run_id,status,error,failure_kind) "
+                       "VALUES(:i,:p,:r,'failed','git clone failed: repository unavailable','clone_failed')"),
+                  {"i": preview, "p": project, "r": old})
+        runner.resume_awaited(c, ctx=ctx, project_id=project, run_id=run["id"], worker_id="test")
+        out = _steps(c, run["id"])["p"]["output"]
+        assert out["await"]["build_run_id"] == old
+        assert out["await"]["kind"] == (runner.self_fix.AWAIT_KIND if action == "fix_boss"
+                                       else runner.step_recovery.AWAIT_KIND)
+        step = c.execute(text("select id,step_id from workflow_step_runs where workflow_run_id=:r"),
+                         {"r": run["id"]}).mappings().one()
+        runner._resume_recovery(c, ctx, project_id=project, run_id=run["id"], step=step,
+                                output=out, handle=out["await"])
+        tool._returns = {"preview": {"id": relaunched, "status": "starting"}}
+        runner.tick(c, ctx, project_id=project)
+        assert tool.calls[-1]["args"]["run_id"] == old
+        assert _steps(c, run["id"])["p"]["output"]["await"]["id"] == relaunched

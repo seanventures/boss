@@ -54,7 +54,7 @@ turn, to exercise the fix rounds:
 SELF-FIX STAGES (`self_fix_*`, BOSSAPP-571) play the scripts of self_fix_scripts.py, chosen by
 BOSS_SCRIPTED_SELF_FIX=<script>:<fixture dir>.
 
-CAPABILITIES (BOSS_SCRIPTED_CAPS, comma-separated, default none): "resume", "read_only",
+CAPABILITIES (BOSS_SCRIPTED_CAPS, comma-separated, default none): "resume", "fork_session", "read_only",
 "turn_limit", "reports_cost", "streams_turns", "plain_completion". The default is the poorest
 engine — no sessions, no read-only mode, no plain completion — so BOSS's fallbacks are what run;
 the conformance tests also run it with every capability, and the two must behave the same.
@@ -185,6 +185,7 @@ class ScriptedEngine:
         stage = str(ctx.get("stage") or "").strip().lower() or _stage_from_prompt(prompt)
         state = run_state(ctx.get("run_id"))
         state.calls.append({"stage": stage, "read_only": read_only, "resumed": resume_session_id,
+                            "fork": bool(_extra.get("fork_session")),
                             "max_turns": max_turns,
                             "max_budget_usd": _extra.get("max_budget_usd"), "prompt_head": (prompt or "")[:4000],
                             # The whole prompt, so a conformance test can see what reached it.
@@ -231,8 +232,10 @@ class ScriptedEngine:
             # A resumed session keeps its id, as on every real engine (Claude's --resume answers
             # with the same session_id): what lets a conformance test assert a repair round
             # REUSED the builder's session instead of cold-starting (BOSSAPP-1001).
-            "session_id": ((resume_session_id or f"scr-{uuid.uuid4().hex[:12]}")
+            "session_id": (((None if _extra.get("fork_session") else resume_session_id)
+                            or f"scr-{uuid.uuid4().hex[:12]}")
                            if self.capabilities.resume else None),
+            "resumed": bool(resume_session_id and self.capabilities.resume),
             "stop_reason": stop,
             **({"budget_ceiling_usd": float(ceiling)} if ceiling is not None else {}),
         }
@@ -345,8 +348,14 @@ class ScriptedEngine:
             for rel, body in tests.items():
                 self._write(root, rel, body, turns, written)
             return self._test_plan(tests), written
+        # A REVIEWER NAMES WHAT IT WAS SHOWN (review_input.reviewed_clause): the files the
+        # prompt lists as changed, else the app's. Naming only the fixture's app files made the
+        # review of a follow-up whose change is one brief-item note read as hollow, and its
+        # security seat "not reviewed", although the scripted seat answered CLEAN.
+        seen = sorted(set(_changed_files(text)) | set(impl)) or sorted(impl)
+
         def _review_reply() -> str:
-            names = ", ".join(sorted(impl)) or "the change"
+            names = ", ".join(seen) or "the change"
             target0 = next(iter(sorted(impl)), "src/slug.js")
             if "review_blocker_stays" in self.faults:
                 return (f"Reviewed {names}.\nFINDING: BLOCKER {target0}:1 — scripted fault: the "
@@ -373,7 +382,7 @@ class ScriptedEngine:
                 return (f"Reviewed {', '.join(sorted(impl))}.\nFINDING: HIGH {target}:1 — "
                         "scripted fault: the query string reaches the response unescaped "
                         "(security_finding).\nVERDICT: ISSUES")
-            return (f"Reviewed {', '.join(sorted(impl))}: no injection, auth, secret or "
+            return (f"Reviewed {', '.join(seen)}: no injection, auth, secret or "
                     "traversal issue reachable from input.\nVERDICT: CLEAN")
 
         def _consistency_reply() -> str:
@@ -404,7 +413,7 @@ class ScriptedEngine:
 
             replies = {"review_code": _review_reply, "security_check": _security_reply,
                        "consistency_check": _consistency_reply}
-            parts = [f"REVIEWED: {', '.join(sorted(impl)) or 'the change'}"]
+            parts = [f"REVIEWED: {', '.join(seen) or 'the change'}"]
             parts += [f"=== {_rp.SECTION_HEADS[seat]} ===\n{replies[seat]()}"
                       for seat in _rp.SEATS if f"=== {_rp.SECTION_HEADS[seat]} ===" in text]
             return "\n".join(parts), written
@@ -519,6 +528,15 @@ class ScriptedEngine:
             for name in re.findall(r'test\("([^"]+)"', body):
                 cases.append(f"- {rel}: {name}")
         return "TEST PLAN:\n" + "\n".join(cases or ["- (none)"])
+
+
+def _changed_files(prompt: str) -> list[str]:
+    """The paths a review prompt lists under CHANGED FILES (review_input.render)."""
+    block = re.search(r"(?m)^CHANGED FILES:\n((?:  - .*\n?)+)", prompt or "")
+    if not block:
+        return []
+    return [ln[4:].split("  (", 1)[0].strip() for ln in block.group(1).splitlines()
+            if ln.startswith("  - ")]
 
 
 def _stage_from_prompt(prompt: str) -> str:

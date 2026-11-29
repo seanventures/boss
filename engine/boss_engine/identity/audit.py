@@ -85,6 +85,10 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # vault
     "vault.connection.linked", "vault.connection.refreshed", "vault.connection.needs_reauth",
     "vault.connection.revoked", "vault.decrypt_failed", "vault.master_key_rotated",
+    # run data encryption (BOSSAPP-1522, identity/run_data_keys.py): a master key registered,
+    # rotated (by BOSS or by the provider), retired once drained, and a data key that would not open
+    "run_data.master_key_registered", "run_data.master_key_rotated", "run_data.master_key_retired",
+    "run_data.decrypt_failed", "run_data.rewrap_retried", "run_data.keyring_exported",
     # authorization
     "authz.denied", "authz.shadow_deny", "authz.allowed_critical", "authz.mode_changed",
     "access.requested", "access.request_granted", "access.request_declined",
@@ -145,6 +149,9 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # BOSSAPP-1248: one row per builder prompt, and the commit a publish put on the live URL.
     # A publish with no commit still uses publish.live; the details say so. No new hash step.
     "builder.prompt", "publish.live",
+    # BOSSAPP-1519: a bulk purge of workflow runs by filter — the ids, counts, filter, reason and
+    # who (services/run_bulk.py), appended at the commit that deleted them
+    "workflow_run.purged",
 })
 
 #: hash of "no previous event" for the first row of an org's chain.

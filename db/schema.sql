@@ -4051,12 +4051,52 @@ CREATE INDEX IF NOT EXISTS idx_owned_resources_owner ON owned_resources (owner_i
 -- What a kind of work costs the machine (stability spec §4b.2): the memory it must find free to
 -- start (request) and the most it may take (limit), seeded from measured footprints and moved by
 -- the observed peaks of real runs (EWMA of memory.peak). Admission at lease reads this.
+-- MODEL CALLS COUNTED ACROSS PROCESSES (BOSSAPP-1512, services/model_call_slots.py): one row per
+-- model call in flight or waiting, per lane, install-wide (the API's and every worker's), renewed
+-- while held and expiring within a minute of a dead holder; and the lane's shared learned cap
+-- and backoff (a 429 in any process halves it for all; sustained success adds one back).
+CREATE TABLE IF NOT EXISTS model_call_slots (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  holder TEXT NOT NULL,
+  acquired_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL
+);
+-- `held` (a call in flight) or `waiting` (in line, FIFO by waiting_since); `provider` is the LANE
+-- (anthropic:subscription, anthropic:api, anthropic:sessions, ...).
+ALTER TABLE model_call_slots ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'held';
+ALTER TABLE model_call_slots ADD COLUMN IF NOT EXISTS waiting_since TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_model_call_slots_lane ON model_call_slots (provider, expires_at);
+CREATE TABLE IF NOT EXISTS model_call_lanes (
+  provider TEXT PRIMARY KEY,
+  cap INTEGER NOT NULL,
+  backoff_until TIMESTAMPTZ,
+  successes INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS workload_profiles (
   kind TEXT PRIMARY KEY,
   request_mb INTEGER NOT NULL,
   limit_mb INTEGER NOT NULL,
   observed_peak_mb INTEGER,
   samples INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- THE HEAVY-BUILD SLOT IS HELD FOR HEAVY WORK, NOT FOR THINKING (heavy_slot.py). A leased heavy
+-- job holds its slot unless it has a row here for its CURRENT lease (fence_epoch): `light` while
+-- it runs read-only model sessions (design, review seats) and gave the slot back, `waiting` while
+-- it wants it back (in-progress builds go before new leases, oldest first). A new lease moves
+-- fence_epoch on, so a row left by a process that died never counts.
+CREATE TABLE IF NOT EXISTS heavy_slot_releases (
+  job_id TEXT PRIMARY KEY,
+  fence_epoch BIGINT NOT NULL,
+  project_id TEXT,
+  run_id TEXT,
+  state TEXT NOT NULL DEFAULT 'light',
+  released_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  waiting_since TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -4603,6 +4643,14 @@ ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS allow_live JSONB NOT NULL DEF
 ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS rerun_of JSONB;
 CREATE INDEX IF NOT EXISTS idx_workflow_runs_project_mode
   ON workflow_runs(project_id, mode, updated_at DESC);
+-- RUN TAGS (BOSSAPP-1519, services/run_tags.py): key=value labels set at start (API, MCP
+-- start_workflow) and by steps (`run_tags` in a step's output or spec), searched by the runs
+-- list, the bulk actions and `boss runs`. Always a flat object of strings, bounded by run_tags
+-- (32 tags, 64-char keys, 256-char values). The GIN index (default jsonb_ops) serves both
+-- `tags @> '{"k":"v"}'` and the key test `tags ? 'k'` (a "has k" filter, the purge's hold check).
+ALTER TABLE workflow_runs ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '{}'::jsonb
+  CHECK (jsonb_typeof(tags) = 'object');
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_tags_keys ON workflow_runs USING GIN (tags);
 
 -- A STEP WHOSE WORK FAILED WAS NEVER SUCCEEDED. Until 2026-10-02 the runner recorded research
 -- that died as status 'succeeded' with output.status 'failed_continued' (boss-1: research failed,
@@ -17533,3 +17581,112 @@ DO $$ BEGIN
       ));
   END IF;
 END $$;
+
+-- RUN DATA ENCRYPTION (BOSSAPP-1522, docs/design/RUN_DATA_ENCRYPTION.md). One data key per run
+-- (scope), wrapped by a master key a provider holds (file keyring, Vault Transit, AWS KMS, GCP KMS,
+-- Azure Key Vault). Only boss_engine/identity/run_data_keys.py unwraps. A master key row names a
+-- key VERSION, never material; exactly one is active. Rotation re-wraps run_data_keys rows only.
+CREATE TABLE IF NOT EXISTS run_data_master_keys (
+  master_key_id TEXT PRIMARY KEY,                -- file:<kcv> | vault-transit:<mount>/<name>:vN | aws-kms:<arn> | …
+  provider      TEXT NOT NULL
+    CHECK (provider IN ('file', 'vault-transit', 'aws-kms', 'gcp-kms', 'azure-keyvault')),
+  key_ref       TEXT NOT NULL,                   -- which key at the provider (an id, not a secret)
+  -- pending: a newer version a writer met at the provider, promoted by the next registry change
+  status        TEXT NOT NULL CHECK (status IN ('pending', 'active', 'retiring', 'retired')),
+  registration_audited BOOLEAN NOT NULL DEFAULT false,  -- false until an org's audit log has it
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  retired_at    TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS run_data_master_keys_one_active
+  ON run_data_master_keys ((1)) WHERE status = 'active';
+CREATE TABLE IF NOT EXISTS run_data_keys (
+  id            TEXT PRIMARY KEY,                -- rdk_
+  project_id    TEXT NOT NULL,                   -- project delete removes these: crypto-shredding
+  scope_kind    TEXT NOT NULL
+    CHECK (scope_kind IN ('workflow_run', 'code_task_run', 'agent_run', 'conversation')),
+  scope_id      TEXT NOT NULL,
+  master_key_id TEXT NOT NULL REFERENCES run_data_master_keys(master_key_id),
+  wrapped       BYTEA NOT NULL,                  -- the data key, wrapped (AAD = rdk|kind|id|project)
+  binding       BYTEA NOT NULL,                  -- HMAC(data key, AAD)[:16], checked after unwrap
+  rewrap_error  TEXT,                            -- a re-wrap that could not open this key; audited
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  rewrapped_at  TIMESTAMPTZ,
+  UNIQUE (scope_kind, scope_id)
+);
+CREATE INDEX IF NOT EXISTS run_data_keys_by_master ON run_data_keys (master_key_id);
+CREATE INDEX IF NOT EXISTS run_data_keys_by_project ON run_data_keys (project_id);
+-- ── BOSSAPP-1508/1509: a workflow run advances on the event, not on a 20 s tick ─────────────────
+-- WHAT A WAITING RUN DEPENDS ON, ANNOUNCED AT COMMIT on `boss_workflow_wake`
+-- (services/workflow_advancer.py listens in the API and advances the run at once): a step row
+-- added or changing status (a step done, a branch ready, a gate opened), a run changing status
+-- (a child run over wakes its parent), and the work a step waits on settling — a build, a panel,
+-- a preview, a deployment, a decision (an approval gate, a plan, a merge card, a PRD), a scan, CI.
+-- NOTIFY is transactional: a rolled-back change announces nothing. The payload is identity only;
+-- the advancer reads everything else. The 60 s safety sweep catches a note lost to a reconnect.
+CREATE OR REPLACE FUNCTION boss_workflow_wake_step() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status THEN
+    PERFORM pg_notify('boss_workflow_wake', json_build_object(
+      'run', NEW.workflow_run_id, 'project_id', NEW.project_id)::text);
+  END IF;
+  RETURN NULL;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'workflow_step_runs_wake'
+                 AND tgrelid = 'workflow_step_runs'::regclass) THEN
+    CREATE TRIGGER workflow_step_runs_wake AFTER INSERT OR UPDATE OF status ON workflow_step_runs
+      FOR EACH ROW EXECUTE FUNCTION boss_workflow_wake_step();
+  END IF;
+END $$;
+CREATE OR REPLACE FUNCTION boss_workflow_wake_run() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status THEN
+    PERFORM pg_notify('boss_workflow_wake', json_build_object(
+      'run', NEW.id, 'project_id', NEW.project_id)::text);
+    IF NEW.parent_run_id IS NOT NULL THEN
+      PERFORM pg_notify('boss_workflow_wake', json_build_object(
+        'run', NEW.parent_run_id, 'project_id', NEW.project_id)::text);
+    END IF;
+  END IF;
+  RETURN NULL;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'workflow_runs_wake'
+                 AND tgrelid = 'workflow_runs'::regclass) THEN
+    CREATE TRIGGER workflow_runs_wake AFTER INSERT OR UPDATE OF status ON workflow_runs
+      FOR EACH ROW EXECUTE FUNCTION boss_workflow_wake_run();
+  END IF;
+END $$;
+CREATE OR REPLACE FUNCTION boss_workflow_wake_awaited() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_notify('boss_workflow_wake', json_build_object(
+    'awaited', TG_TABLE_NAME, 'id', NEW.id)::text);
+  RETURN NULL;
+END $$;
+-- The tables a waiting step's work lives in: workflow_capability_runner._AWAIT_TABLES, with the
+-- column each keeps its status in (test_a_workflow_advances_on_the_event keeps the two equal).
+DO $$ DECLARE t text; c text; BEGIN
+  FOR t, c IN SELECT * FROM (VALUES
+      ('code_task_runs', 'status'), ('discovery_runs', 'status'), ('meeting_runs', 'status'),
+      ('decisions', 'status'), ('app_previews', 'status'), ('agent_runs', 'status'),
+      ('deployment_runs', 'status'), ('stack_deployments', 'status'),
+      ('security_scans', 'status'), ('architecture_reviews', 'status'), ('ci_waits', 'status'),
+      ('incident_recovery_checks', 'status'), ('repo_change_sets', 'state')) AS v(t, c) LOOP
+    IF to_regclass(t) IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM pg_trigger WHERE tgname = t || '_wake_workflows'
+          AND tgrelid = to_regclass(t)) THEN
+      EXECUTE format('CREATE TRIGGER %I AFTER UPDATE OF %I ON %I FOR EACH ROW '
+                     'WHEN (OLD.%I IS DISTINCT FROM NEW.%I) '
+                     'EXECUTE FUNCTION boss_workflow_wake_awaited()',
+                     t || '_wake_workflows', c, t, c, c);
+    END IF;
+  END LOOP;
+END $$;
+-- Which runs wait on a settled decision or piece of work (workflow_advancer.runs_awaiting).
+CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_decision
+  ON workflow_step_runs(decision_id) WHERE decision_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_workflow_step_runs_awaited
+  ON workflow_step_runs((output->'await'->>'id')) WHERE status IN ('waiting', 'failed');

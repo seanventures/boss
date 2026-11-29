@@ -378,6 +378,8 @@ GATE_LABELS: dict[str, tuple[str, str]] = {
     # An applied template's two gates (F2 §2.3; unwaivable, see UNWAIVABLE_GATES).
     "template_tests": ("Template tests", "check"),
     "no_committed_secrets": ("No secrets", "check"),
+    # The diff stays inside the app the build is for (ENT-REC-51).
+    "stayed_in_app": ("Stayed in app", "build"),
 }
 #: Gates a waiver can never open a PR past: the app must start, and an applied template's own
 #: tests must pass and its diff must hold no secret (governed_code_task_service.TEMPLATE_GATES).
@@ -422,6 +424,7 @@ GATE_NOUNS: dict[str, str] = {
     "web_package_honest": "package",
     "template_tests": "template tests",
     "no_committed_secrets": "secrets",
+    "stayed_in_app": "app scope",
 }
 def gate_noun(name: str) -> str:
     """A failing gate in one or two lower-case words ("review", "must-haves", "infra: vpc")."""
@@ -507,6 +510,7 @@ from sqlalchemy import text  # noqa: E402
 
 from . import seat_policy as _seat_policy  # noqa: E402
 from .build_detail import kept_stations, kept_word, now_summary  # noqa: E402
+from .run_payload import lean_finalize_ctx  # noqa: E402
 
 CORE_STATIONS: tuple[str, ...] = ("plan", "tests", "build", "check", "review", "pr", "ship")
 #: Stations where an agent stands. The rest are BOSS's machinery (Check when no qa act ran it).
@@ -1450,8 +1454,8 @@ def build_attention_rows(connection: Any, project_id: str,
     blocked = [dict(r) for r in connection.execute(
         text(
             """
-            SELECT r.id, r.title, r.status, r.phase, r.spec, r.state, r.finalize_ctx, r.error,
-                   r.created_at, r.updated_at, r.pull_request_url, r.pull_request_number,
+            SELECT r.id, r.title, r.status, r.phase, r.spec, r.state, """ + lean_finalize_ctx("r") + """,
+                   r.error, r.created_at, r.updated_at, r.pull_request_url, r.pull_request_number,
                    r.decision_id
             FROM code_task_runs r
             WHERE r.project_id = :p AND r.status = 'blocked'
@@ -1509,7 +1513,7 @@ def build_attention_rows(connection: Any, project_id: str,
     plan_runs.pop("", None)
     if ids:
         for r in connection.execute(
-            text("SELECT r.id, r.title, r.spec, r.finalize_ctx, r.decision_id, r.pull_request_url, "
+            text("SELECT r.id, r.title, r.spec, " + lean_finalize_ctx("r") + ", r.decision_id, r.pull_request_url, "
                  "r.pull_request_number, r.status, r.phase, "
                  "(SELECT id FROM app_previews p WHERE p.run_id = r.id AND p.status = 'running' "
                  " ORDER BY p.created_at DESC LIMIT 1) AS preview_id "
@@ -2039,8 +2043,8 @@ def _lineage(connection: Any, project_id: str, run: Mapping[str, Any], now: date
     except Exception:  # noqa: BLE001 — a missing sibling list is not a missing build
         siblings = [str(run["id"])]
     rows = [dict(r) for r in connection.execute(
-        text("SELECT id, project_id, status, phase, title, spec, state, finalize_ctx, error, "
-             "decision_id, pull_request_url, pull_request_number, created_at, updated_at "
+        text("SELECT id, project_id, status, phase, title, spec, state, " + lean_finalize_ctx() + ", "
+             "error, decision_id, pull_request_url, pull_request_number, created_at, updated_at "
              "FROM code_task_runs WHERE project_id = :p "
              "AND (id = :root OR finalize_ctx->>'root_run_id' = :root OR id = ANY(:ids)) "
              "ORDER BY created_at DESC LIMIT :n"),
@@ -2693,6 +2697,24 @@ def _gate_failed(g: Mapping[str, Any]) -> bool:
             and not g.get("waived_by"))
 
 
+def _card_checks_failing(connection: Any, run: Mapping[str, Any],
+                         fctx: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The failed checks the merge card leads with (checks_failing.for_work): the decision's
+    record, else the run's own. None when nothing is failing. Never raises."""
+    from .checks_failing import for_work
+
+    raw: Any = None
+    if run.get("decision_id"):
+        try:
+            with connection.begin_nested():
+                raw = connection.execute(text(
+                    "SELECT recommendation->'checks_failing' FROM decisions WHERE id = :d"),
+                    {"d": run["decision_id"]}).scalar()
+        except Exception:  # noqa: BLE001 — the run's own record still answers
+            raw = None
+    return for_work(raw if raw else fctx.get("checks_failing"))
+
+
 def _outputs(connection: Any, run: Mapping[str, Any], facts: Facts, st: BuildState,
              stations: list[Station], comments: list[dict[str, Any]],
              decision: Optional[Mapping[str, Any]], now: datetime) -> dict[str, Any]:
@@ -2856,7 +2878,11 @@ def _outputs(connection: Any, run: Mapping[str, Any], facts: Facts, st: BuildSta
         # quality-bar follow-up are not failures. The header said "Not ready · 3 checks failed"
         # beside "All 9 passed · 2 skipped · 1 follow-up" (park-bench-map change #2, 2026-11-19).
         n_failed = sum(1 for g in (checks or {}).get("gates") or [] if _gate_failed(g))
-        failed_checks = bool(n_failed)
+        # ...AND THE MERGE CARD'S RECORD (ENT-FEAT-05): the card leads with the change's failed
+        # checks across its builds (acceptance_gate.merge_card_checks), so a later build whose
+        # own gates passed said "Ready to merge" beside a card saying written_tests_pass failed.
+        card_failing = _card_checks_failing(connection, run, fctx) if not n_failed else None
+        failed_checks = bool(n_failed) or bool(card_failing)
         tests_ok = not commands or all(c["ok"] for c in commands)
         # MERGED ONLY WHEN IT WAS. A deployed build is not a merged one: the OUTPUTS header said
         # "Merged" while PR #223 was open, because the build had been deployed from its branch.
@@ -2876,6 +2902,9 @@ def _outputs(connection: Any, run: Mapping[str, Any], facts: Facts, st: BuildSta
             # THE REASON, NOT A BARE "Not ready" (lead's ask a).
             ready = {"ready": False,
                      "word": f"Not ready · {_plural(n_failed, 'check failed', 'checks failed')}"}
+        elif card_failing:
+            ready = {"ready": False, "word": f"Not ready · {card_failing.get('words') or 'checks'} "
+                                             "failing"}
         elif not tests_ok:
             ready = {"ready": False, "word": "Not ready · tests failed"}
         elif st["state"] != "pr_open":

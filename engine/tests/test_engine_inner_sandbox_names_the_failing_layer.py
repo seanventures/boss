@@ -65,6 +65,9 @@ def test_a_missing_binary_or_a_hang_is_reported_not_raised():
     # Under boss-engine, bubblewrap still refused: AppArmor is the layer.
     ("seccomp+apparmor", "seccomp+apparmor", "boss-engine (enforce)",
      {"ok": False, "output": BWRAP}, "apparmor", "load_apparmor.sh"),
+    # ... and the first thing it says is the usual cause: an older profile still loaded.
+    ("seccomp+apparmor", "seccomp+apparmor", "boss-engine (enforce)",
+     {"ok": False, "output": BWRAP}, "apparmor", "load_apparmor.sh --check` says `stale`"),
     # No AppArmor, seccomp applied, still refused: the host kernel.
     ("seccomp", "seccomp", None, {"ok": False, "output": BWRAP}, "kernel",
      "user.max_user_namespaces"),
@@ -148,3 +151,13 @@ def test_checkup_runs_the_probe_where_builds_start_codex_only_when_env_opts_in()
     api = compose[compose.index("\n  api:\n"):compose.index("\n  worker:\n")]
     assert "/var/lib/boss/sandboxes" in api
     assert 'engine_mode="$(env_value BOSS_ENGINE_INNER_SANDBOX' in checkup
+
+
+def test_the_loader_check_tells_a_stale_profile_from_this_releases():
+    """rc10.31 workstation (enterprise validation): an older boss-engine stayed loaded after the
+    upgrade, and `--check` said "loaded". It now compares the installed file with this release's
+    profile (full or AppArmor 3 variant) and says `stale` with the reload command."""
+    src = (Path(__file__).resolve().parents[2] / "scripts" / "sandbox" / "load_apparmor.sh").read_text()
+    check = src[src.index("--check)"):src.index("--remove)")]
+    assert 'cmp -s "$SRC" "$DEST"' in check and "variant3 | cmp -s - \"$DEST\"" in check
+    assert "stale:" in check and "exit 1" in check

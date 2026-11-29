@@ -41,3 +41,4 @@ tmp/
 /scripts/case-study/repos/
 .claude/
 enterprise-lane-report.md
+sbom-out/
