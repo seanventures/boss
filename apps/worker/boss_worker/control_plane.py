@@ -642,6 +642,13 @@ class ControlPlaneClient:
         response.raise_for_status()
         return response.json()
 
+    def migrate_run_data(self) -> dict[str, Any]:
+        """Run data encryption's background batch (BOSSAPP-1522): seal legacy rows, re-wrap keys
+        during a rotation. Through the API, like every sweep: one place owns the work."""
+        response = self._client.post("/v1/run-data/migrate", json={})
+        response.raise_for_status()
+        return response.json()
+
     def acquire_model_gateway_lease(self, payload: dict[str, Any]) -> dict[str, Any]:
         response = self._client.post("/v1/model-gateway/leases", json=payload)
         response.raise_for_status()

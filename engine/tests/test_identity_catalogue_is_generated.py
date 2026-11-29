@@ -70,9 +70,11 @@ def test_the_built_in_roles_are_the_reviewed_sizes():
     # Library. Org scope: owner and admin; a project operator publishes only in their project.
     # +1 run_hook:resume (BOSSAPP-1516): hand a run waiting on a hook its payload, when the hook
     # names a person or a service account. Owner, admin, operator; project scope; delegable.
-    assert len(Permission) == 215
+    # +1 run_content:read (BOSSAPP-1522): open a run's sealed content (build files, step outputs,
+    # run inputs, trace payloads). Owner, admin, operator; never viewer or auditor; delegable.
+    assert len(Permission) == 216
     sizes = {role: len(perms) for role, perms in ROLE_PERMISSIONS.items()}
-    assert sizes == {"owner": 207, "admin": 198, "operator": 103, "viewer": 52, "auditor": 66,
+    assert sizes == {"owner": 208, "admin": 199, "operator": 104, "viewer": 52, "auditor": 66,
                      "system_worker": 3, "system_collector": 1, "system_scim": 1,
                      "system_self_installer": 2, "system_host": 1}
 
@@ -137,4 +139,4 @@ def test_a_catalogue_that_breaks_a_rule_is_refused(mutate, message):
 
 
 def test_the_source_loads():
-    assert len(load().permissions) == 215
+    assert len(load().permissions) == 216

@@ -81,7 +81,7 @@ def test_saving_is_local_only_and_keeps_no_secret():
              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
     assert not calls & {"upsert_file", "ensure_branch", "propose_pull_request",
                         "create_pull_request"}, "saving the workspace must never push"
-    assert "'saved_workspace'" in save
+    assert '"saved_workspace"' in save and "_put_build_files(" in save   # build_files.put (BOSSAPP-1522)
     # A failed secret gate keeps the tree with each flagged value redacted, never the secret
     # (and never nothing: test_a_retry_builds_onto_the_kept_work).
     assert '.get("no_committed_secrets") is False' in save and "without_secrets(" in save

@@ -339,6 +339,19 @@ expected = json.loads(Path(sys.argv[2]).read_text())['identity_state']
 if actual['items'] != expected['items'] or sorted(actual['kcvs']) != sorted(expected['kcvs']):
     raise SystemExit('Restored database identity metadata differs from the archive; application must stay stopped.')
 PY
+python3 - "$BACKUP/manifest.json" <<'PY'
+import json, sys
+from pathlib import Path
+keys = json.loads(Path(sys.argv[1]).read_text())['identity_state'].get('run_data_master_keys') or []
+if any(k.get('provider') == 'file' for k in keys):
+    print('Run data in this backup is sealed under the file keyring, which is not in it (by design). '
+          'Before the application starts, put the keyring back: '
+          'scripts/install/backup-run-data-keys.sh --restore <its backup file>. Without it, start with '
+          'BOSS_RUN_DATA_METADATA_ONLY=1 to see runs without their content.')
+elif keys:
+    print('Run data in this backup is sealed under: ' + ', '.join(sorted({k.get("provider", "?") for k in keys}))
+          + '. That key service must be reachable, with the same key, before the application starts.')
+PY
 printf 'Recovery data restored into project %s. Application startup remains HELD.\n' "$PROJECT"
 if [[ "$OFFLINE" -eq 1 ]]; then
   printf 'Offline data-only recovery: base Compose declares only the database. Archived application source is retained separately.\n'

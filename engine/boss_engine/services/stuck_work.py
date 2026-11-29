@@ -537,7 +537,7 @@ def wait_reasons(connection: Any, runs: list[Mapping[str, Any]]) -> dict[str, Op
 
 
 def _load(connection: Any, run_id: str) -> Optional[dict[str, Any]]:
-    row = connection.execute(text("SELECT * FROM code_task_runs WHERE id = :id"),
+    row = connection.execute(text("SELECT " + run_columns() + " FROM code_task_runs WHERE id = :id"),
                              {"id": run_id}).mappings().first()
     return dict(row) if row else None
 

@@ -17671,7 +17671,7 @@ CREATE TABLE IF NOT EXISTS run_data_keys (
   id            TEXT PRIMARY KEY,                -- rdk_
   project_id    TEXT NOT NULL,                   -- project delete removes these: crypto-shredding
   scope_kind    TEXT NOT NULL
-    CHECK (scope_kind IN ('workflow_run', 'code_task_run', 'agent_run', 'conversation')),
+    CHECK (scope_kind IN ('workflow_run', 'code_task_run', 'agent_run', 'conversation', 'install')),
   scope_id      TEXT NOT NULL,
   master_key_id TEXT NOT NULL REFERENCES run_data_master_keys(master_key_id),
   wrapped       BYTEA NOT NULL,                  -- the data key, wrapped (AAD = rdk|kind|id|project)
@@ -18744,3 +18744,32 @@ DO $$ DECLARE f TEXT; s TEXT := current_schema(); BEGIN
     EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, ag_catalog, %I, pg_temp', f, s);
   END LOOP;
 END $$;
+-- A BUILD'S FILES, SEALED (BOSSAPP-1522 part 2, services/build_files.py). With run data
+-- encryption on, finalize_ctx's saved_workspace / pending_diff / inherited_design live here:
+-- AES-256-GCM under the run's data key (run_data_keys), zlib first; the meta is the capped
+-- summary a list shows (paths and sizes, has_plan), never content. Multi-row reads never select
+-- the sealed column (run_payload.run_columns / lean_finalize_ctx).
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_enc BYTEA;
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_meta JSONB;
+-- Why the background migration could not seal a build's files (build_files.migrate_batch): the row
+-- is skipped until retried, and the system doctor shows it. A reason code, never content.
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS finalize_files_error TEXT;
+-- A per-install key (scope 'install', run_data_keys.install_key): widened in place on an install
+-- whose table predates it.
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'run_data_keys_scope_kind_check'
+             AND pg_get_constraintdef(oid) NOT LIKE '%install%') THEN
+    ALTER TABLE run_data_keys DROP CONSTRAINT run_data_keys_scope_kind_check;
+    ALTER TABLE run_data_keys ADD CONSTRAINT run_data_keys_scope_kind_check
+      CHECK (scope_kind IN ('workflow_run', 'code_task_run', 'agent_run', 'conversation', 'install'));
+  END IF;
+END $$;
+
+-- TRACE PAYLOADS, SEALED (BOSSAPP-1522 part 2, services/trace_payloads.py). With run data
+-- encryption on, a hot payload's body is here (AES-256-GCM under its run's data key) and `body`
+-- is NULL; a cold one is the same ciphertext in the payload store. `sha256` then holds
+-- 'hmac-sha256:<hex>', keyed by the install's trace-digest key, not a plaintext digest.
+ALTER TABLE trace_payloads ADD COLUMN IF NOT EXISTS body_enc BYTEA;
+-- Why a trace payload is not sealed: the migration could not seal it (skipped until retried), or
+-- it was written while the run data key was unavailable (content not stored). A code, never content.
+ALTER TABLE trace_payloads ADD COLUMN IF NOT EXISTS seal_error TEXT;

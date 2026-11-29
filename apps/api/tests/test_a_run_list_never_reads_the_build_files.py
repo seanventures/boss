@@ -37,12 +37,10 @@ ALLOWED = {
     "apps/api/app/main.py::_warm",
     # One sandbox's runs, read to find its stored plan when it is destroyed.
     "apps/api/app/main.py::sandbox_destroy_endpoint",
-    # They need the files themselves: the app's written files
-    # and held diffs (app_root), the verifier ratchet's re-apply, template apply/secret scan of
-    # what builds wrote, and the share scrubber (it must see every byte it scrubs).
-    "engine/boss_engine/services/app_root.py",
+    # They need the files themselves: the verifier ratchet's re-apply, the template secret scan
+    # of what builds wrote, and the share scrubber (it must see every byte it scrubs). (app_root
+    # and templates/apply read only paths: lean reads since BOSSAPP-1522.)
     "engine/boss_engine/services/verifier_ratchet.py",
-    "engine/boss_engine/templates/apply.py",
     "engine/boss_engine/templates/secrets.py",
     "engine/boss_engine/services/share_scrub.py",
     # One subject's few runs, on a person's click (not a tick, not a polled list): one change set,

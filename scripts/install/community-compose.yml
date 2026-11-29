@@ -651,6 +651,27 @@ services:
       BOSS_MASTER_KEY_FILE: ${BOSS_MASTER_KEY_FILE:-/var/lib/boss/identity/master.key}
       BOSS_IDENTITY_SERVER_KEY: ${BOSS_IDENTITY_SERVER_KEY:-}
       BOSS_AUTHZ_MODE: ${BOSS_AUTHZ_MODE:-enforce}
+      # RUN DATA ENCRYPTION (BOSSAPP-1522, docs/design/RUN_DATA_ENCRYPTION.md), OPT-IN: set
+      # BOSS_RUN_DATA_ENCRYPTION=on in .env to seal a build's saved files and trace payloads at
+      # rest under a per-run key, wrapped by a master key held
+      # in its OWN volume (boss_community_run_data_keys), deliberately NOT in the backup of the
+      # database: back it up apart with scripts/install/backup-run-data-keys.sh. Or keep the
+      # master key in a KMS (BOSS_RUN_DATA_KMS: vault-transit, aws-kms, gcp-kms, azure-keyvault).
+      # Transcripts, briefs and conversations stay plaintext so search across runs keeps working.
+      # BOSS_RUN_DATA_METADATA_ONLY=1 is the recovery flag when the key is lost: start, see runs,
+      # never open or write their content.
+      BOSS_RUN_DATA_ENCRYPTION: ${BOSS_RUN_DATA_ENCRYPTION:-}
+      BOSS_RUN_DATA_KEYRING_DIR: ${BOSS_RUN_DATA_KEYRING_DIR:-/var/lib/boss/run-data-keys}
+      BOSS_RUN_DATA_METADATA_ONLY: ${BOSS_RUN_DATA_METADATA_ONLY:-}
+      BOSS_RUN_DATA_KMS: ${BOSS_RUN_DATA_KMS:-file}
+      BOSS_RUN_DATA_VAULT_ADDR: ${BOSS_RUN_DATA_VAULT_ADDR:-}
+      BOSS_RUN_DATA_VAULT_TOKEN_FILE: ${BOSS_RUN_DATA_VAULT_TOKEN_FILE:-}
+      BOSS_RUN_DATA_VAULT_KEYS: ${BOSS_RUN_DATA_VAULT_KEYS:-}
+      BOSS_RUN_DATA_VAULT_NAMESPACE: ${BOSS_RUN_DATA_VAULT_NAMESPACE:-}
+      BOSS_RUN_DATA_AWS_KMS_KEY_ID: ${BOSS_RUN_DATA_AWS_KMS_KEY_ID:-}
+      BOSS_RUN_DATA_AWS_REGION: ${BOSS_RUN_DATA_AWS_REGION:-}
+      BOSS_RUN_DATA_GCP_KMS_KEY: ${BOSS_RUN_DATA_GCP_KMS_KEY:-}
+      BOSS_RUN_DATA_AZURE_KEY_ID: ${BOSS_RUN_DATA_AZURE_KEY_ID:-}
       # The harness kernel, per surface (BOSSAPP-961; AP-P1b decision D3): each flag defaults
       # ON, matching engine/boss_engine/kernel/flags.py; set one to 0 in .env to put that
       # surface back on its old loop. Compose must forward them or .env could never turn one off.
@@ -797,6 +818,8 @@ services:
       - boss_community_recovery:/var/lib/boss/recovery:ro
       - boss_community_artifacts:/var/lib/boss/artifacts
       - boss_community_identity:/var/lib/boss/identity
+      # The run data keyring, on its own volume (not in the database backup; see above).
+      - boss_community_run_data_keys:/var/lib/boss/run-data-keys
       # Scheduled self-backups (BOSSAPP-838, services/backup_scheduler.py).
       - boss_community_backups:/var/lib/boss/backups
       # The bundled Grafana's per-app dashboards (bundled_monitoring.write_dashboards).
@@ -1030,6 +1053,27 @@ services:
       # link of a laptop install): identity/authn_support.local_console_origin.
       BOSS_WEB_PORT: ${BOSS_WEB_PORT:-3000}
       BOSS_AUTHZ_MODE: ${BOSS_AUTHZ_MODE:-enforce}
+      # RUN DATA ENCRYPTION (BOSSAPP-1522, docs/design/RUN_DATA_ENCRYPTION.md), OPT-IN: set
+      # BOSS_RUN_DATA_ENCRYPTION=on in .env to seal a build's saved files and trace payloads at
+      # rest under a per-run key, wrapped by a master key held
+      # in its OWN volume (boss_community_run_data_keys), deliberately NOT in the backup of the
+      # database: back it up apart with scripts/install/backup-run-data-keys.sh. Or keep the
+      # master key in a KMS (BOSS_RUN_DATA_KMS: vault-transit, aws-kms, gcp-kms, azure-keyvault).
+      # Transcripts, briefs and conversations stay plaintext so search across runs keeps working.
+      # BOSS_RUN_DATA_METADATA_ONLY=1 is the recovery flag when the key is lost: start, see runs,
+      # never open or write their content.
+      BOSS_RUN_DATA_ENCRYPTION: ${BOSS_RUN_DATA_ENCRYPTION:-}
+      BOSS_RUN_DATA_KEYRING_DIR: ${BOSS_RUN_DATA_KEYRING_DIR:-/var/lib/boss/run-data-keys}
+      BOSS_RUN_DATA_METADATA_ONLY: ${BOSS_RUN_DATA_METADATA_ONLY:-}
+      BOSS_RUN_DATA_KMS: ${BOSS_RUN_DATA_KMS:-file}
+      BOSS_RUN_DATA_VAULT_ADDR: ${BOSS_RUN_DATA_VAULT_ADDR:-}
+      BOSS_RUN_DATA_VAULT_TOKEN_FILE: ${BOSS_RUN_DATA_VAULT_TOKEN_FILE:-}
+      BOSS_RUN_DATA_VAULT_KEYS: ${BOSS_RUN_DATA_VAULT_KEYS:-}
+      BOSS_RUN_DATA_VAULT_NAMESPACE: ${BOSS_RUN_DATA_VAULT_NAMESPACE:-}
+      BOSS_RUN_DATA_AWS_KMS_KEY_ID: ${BOSS_RUN_DATA_AWS_KMS_KEY_ID:-}
+      BOSS_RUN_DATA_AWS_REGION: ${BOSS_RUN_DATA_AWS_REGION:-}
+      BOSS_RUN_DATA_GCP_KMS_KEY: ${BOSS_RUN_DATA_GCP_KMS_KEY:-}
+      BOSS_RUN_DATA_AZURE_KEY_ID: ${BOSS_RUN_DATA_AZURE_KEY_ID:-}
       # The harness kernel, per surface (BOSSAPP-961; AP-P1b decision D3): each flag defaults
       # ON, matching engine/boss_engine/kernel/flags.py; set one to 0 in .env to put that
       # surface back on its old loop. Compose must forward them or .env could never turn one off.
@@ -1131,6 +1175,8 @@ services:
       - boss_community_recovery:/var/lib/boss/recovery:ro
       - boss_community_artifacts:/var/lib/boss/artifacts
       - boss_community_identity:/var/lib/boss/identity
+      # The run data keyring, on its own volume (not in the database backup; see above).
+      - boss_community_run_data_keys:/var/lib/boss/run-data-keys
       # The bundled Grafana's per-app dashboards (bundled_monitoring.write_dashboards).
       - boss_community_grafana_dashboards:/var/lib/boss/grafana-dashboards
       # Per-project Maven/Gradle downloads the build sandbox keeps between runs (toolchains).
@@ -1635,6 +1681,9 @@ volumes:
   boss_community_grafana_dashboards:
   boss_community_artifacts:
   boss_community_identity:
+  # The run data keyring (BOSSAPP-1522): kept OUT of backup.sh's archive on purpose, so a
+  # stolen backup does not hold the key with the data. scripts/install/backup-run-data-keys.sh.
+  boss_community_run_data_keys:
   # Per-project Maven/Gradle downloads: a cache, refilled by the next build that needs it.
   # `_v2`: the labelled successor of boss_community_toolchain_cache (BOSSAPP-1193, see above).
   boss_community_toolchain_cache_v2:

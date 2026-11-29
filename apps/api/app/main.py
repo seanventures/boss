@@ -1845,6 +1845,23 @@ async def lifespan(_: FastAPI):
     except Exception as exc:  # noqa: BLE001 — e.g. identity tables not migrated yet
         print(f"[identity] VAULT NOT READY: {type(exc).__name__}: {exc}. Delegated runs, TOTP "
               "and connected accounts are unavailable until the master key is fixed.", flush=True)
+    # RUN DATA ENCRYPTION (BOSSAPP-1522, docs/design/RUN_DATA_ENCRYPTION.md §12, §14 Q5): sealed run
+    # data under a key this install cannot use REFUSES BOOT, like the vault; the recovery flag
+    # BOSS_RUN_DATA_METADATA_ONLY=1 starts it with every content read and sealed write refused.
+    from boss_engine.identity import run_data_keys as _run_data_keys
+
+    try:
+        with begin(engine) as _connection:
+            _rdk = _run_data_keys.boot(_connection)
+        # ensure_active_master_key itself warns, every boot, when the keyring sits with the backups.
+        print(f"[run-data] {_rdk}")
+    except _run_data_keys.BootRefused as exc:
+        print(f"[run-data] REFUSING TO START: {exc.code}. Restore the run data key (the keyring "
+              "volume, or the KMS key) this data was sealed with, or start once with "
+              "BOSS_RUN_DATA_METADATA_ONLY=1 to see runs while you do.", flush=True)
+        raise
+    except Exception as exc:  # noqa: BLE001 — e.g. the tables are not migrated yet
+        print(f"[run-data] not checked at boot: {type(exc).__name__}", flush=True)
     # THE SERVER KEY (CSRF, hashed identifiers, rate limits) must exist before anything below uses it.
     # It comes from BOSS_IDENTITY_SERVER_KEY or the vault master key, which vault.boot just created
     # on a first compose install. Neither: say exactly what to set (identity refuses to sign anyone
@@ -12929,6 +12946,11 @@ def without_internal_bulk(run: dict) -> dict:
     Paths and sizes are kept, so a diff view can still say what changed and fetch a body when
     someone actually opens one.
     """
+    meta = run.get("finalize_files_meta")
+    if isinstance(meta, dict) and meta.get("sealed") and isinstance(run.get("finalize_ctx"), dict):
+        # SEALED FILES (services/build_files.py): their summary stands in for them, same shape.
+        run = {**run, "finalize_ctx": {**run["finalize_ctx"], **{
+            k: meta[k] for k in ("pending_diff", "inherited_design") if k in meta}}}
     fctx = run.get("finalize_ctx")
     if not isinstance(fctx, dict) or "pending_diff" not in fctx:
         return run

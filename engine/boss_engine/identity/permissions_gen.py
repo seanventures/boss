@@ -7,7 +7,7 @@ from enum import StrEnum
 from .catalogue import AccessRoleMeta, PassportPreset, PermissionMeta, SystemPrincipalMeta
 
 CATALOGUE_VERSION = 1
-CATALOGUE_FINGERPRINT = "dd29b092cbb21352"
+CATALOGUE_FINGERPRINT = "e26d8c7d0d4f86b3"
 
 
 class Permission(StrEnum):
@@ -70,6 +70,7 @@ class Permission(StrEnum):
     SETTINGS_READ = "settings:read"
     SETTINGS_UPDATE = "settings:update"
     CODE_TASK_READ = "code_task:read"
+    RUN_CONTENT_READ = "run_content:read"
     CODE_TASK_CREATE = "code_task:create"
     CODE_TASK_STEER = "code_task:steer"
     CODE_TASK_CANCEL = "code_task:cancel"
@@ -291,6 +292,7 @@ PERMISSION_META: dict[str, PermissionMeta] = {
     "settings:read": PermissionMeta(key="settings:read", title="View settings", description="Read BOSS settings (non-secret values).", category="Org and projects", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),
     "settings:update": PermissionMeta(key="settings:update", title="Edit settings", description="Change BOSS settings.", category="Org and projects", roles=('owner', 'admin'), scope='project', step_up=True, delegable=False, critical=False, system_only=False, readonly_post=False),
     "code_task:read": PermissionMeta(key="code_task:read", title="View builds", description="See builds, their activity, gates, chain, live view and retrospective.", category="Factory and code", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
+    "run_content:read": PermissionMeta(key="run_content:read", title="Read run content", description="Open what a run produced, sealed at rest: a build's saved files and diff, step outputs, run inputs and trace payloads. Seeing a run, its status and its metadata needs only the run's own read permission; every opening is audited (run_data.decrypted).", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "code_task:create": PermissionMeta(key="code_task:create", title="Start builds", description="Start a build.", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "code_task:steer": PermissionMeta(key="code_task:steer", title="Steer builds", description="Steer, follow up, comment on and resolve review comments on a build.", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "code_task:cancel": PermissionMeta(key="code_task:cancel", title="Cancel builds", description="Cancel a build (throws away work in flight).", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),
@@ -466,7 +468,7 @@ ACCESS_ROLES: dict[str, AccessRoleMeta] = {
 
 #: Built-in role -> its permissions. Derived ONLY from each entry's `roles`.
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
-    "owner": frozenset({  # 207
+    "owner": frozenset({  # 208
         "directory:read",
         "user:read",
         "user:invite",
@@ -523,6 +525,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "settings:read",
         "settings:update",
         "code_task:read",
+        "run_content:read",
         "code_task:create",
         "code_task:steer",
         "code_task:cancel",
@@ -675,7 +678,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "knowledge:manage",
         "knowledge:review",
     }),
-    "admin": frozenset({  # 198
+    "admin": frozenset({  # 199
         "directory:read",
         "user:read",
         "user:invite",
@@ -726,6 +729,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "settings:read",
         "settings:update",
         "code_task:read",
+        "run_content:read",
         "code_task:create",
         "code_task:steer",
         "code_task:cancel",
@@ -875,7 +879,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "knowledge:manage",
         "knowledge:review",
     }),
-    "operator": frozenset({  # 103
+    "operator": frozenset({  # 104
         "directory:read",
         "access_role:read",
         "api_key:manage_own",
@@ -889,6 +893,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "project:read",
         "settings:read",
         "code_task:read",
+        "run_content:read",
         "code_task:create",
         "code_task:steer",
         "code_task:cancel",
