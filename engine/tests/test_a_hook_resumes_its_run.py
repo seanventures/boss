@@ -92,7 +92,8 @@ def _sender(eng, hook):  # noqa: F811
 def _signed(token, secret, body: bytes, *, ts=None, delivery=None, sig=None):
     ts = int(time.time()) if ts is None else ts
     headers = {"x-boss-timestamp": str(ts),
-               "x-boss-signature": sig if sig is not None else run_hooks.sign(secret, ts, body)}
+               "x-boss-signature": (sig if sig is not None
+                                    else run_hooks.sign(secret, ts, token, body))}
     if delivery:
         headers["x-boss-delivery"] = delivery
     return headers
@@ -377,45 +378,66 @@ def test_a_service_account_hook_needs_the_scope_and_the_named_account(
     assert ok["status"] == "received"
 
 
-def test_a_github_event_resumes_only_its_own_projects_hook(eng, hooked, monkeypatch):  # noqa: F811
+def _inbound(eng, project_id, event, body):  # noqa: F811
+    with eng.begin() as c:
+        iid = f"iwh_{uuid.uuid4().hex[:10]}"
+        c.execute(text(
+            "INSERT INTO inbound_webhooks (id, project_id, source, delivery_key, "
+            "repo_full_name, provider_event, action, status, signature_status, payload_hash, "
+            "payload) VALUES (:i, :p, 'github', :d, 'O/App', :e, 'completed', "
+            "'accepted', 'valid', 'h', CAST(:b AS JSONB))"),
+            {"i": iid, "p": project_id, "d": f"d-{uuid.uuid4().hex[:8]}", "e": event,
+             "b": json.dumps({event: body})})
+        return run_hooks.route_github_event(c, inbound_webhook_id=iid)
+
+
+def _github_run(eng, project_id, sha="abc123"):  # noqa: F811
+    with eng.begin() as c:
+        _, version = _publish(c, project_id, f"gh_{uuid.uuid4().hex[:6]}", [
+            {"id": "h", "kind": "hook", "caller": {"policy": "github"},
+             "token": "github:check:{input.repository}:{input.sha}:Build / Test",
+             "next": ["b"]},
+            _noop("b", [])], "h")
+        return _start(c, project_id, version["id"], {"repository": "o/app", "sha": sha})["id"]
+
+
+def test_a_github_event_resumes_only_its_own_projects_hook_for_the_named_check(
+        eng, hooked, monkeypatch):  # noqa: F811
     monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([Costs()]))
     with eng.begin() as c:
         run_id = _run(c, hooked, "gh", [
             {"id": "h", "kind": "hook", "caller": {"policy": "github"},
-             "token": "github:ci:{input.repository}:{input.sha}", "next": ["b"]},
+             "token": "github:check:{input.repository}:{input.sha}:build", "next": ["b"]},
             _noop("b", [])], entry="h")
     # The token resolves from the run's input; this run had none, so the step says why.
     assert "repository" in (_steps_now(eng, run_id)["h"]["last_error"] or "")
-    with eng.begin() as c:
-        _, version = _publish(c, hooked, f"gh2_{uuid.uuid4().hex[:6]}", [
-            {"id": "h", "kind": "hook", "caller": {"policy": "github"},
-             "token": "github:ci:{input.repository}:{input.sha}", "next": ["b"]},
-            _noop("b", [])], "h")
-        run_id = _start(c, hooked, version["id"], {"repository": "o/app", "sha": "abc123"})["id"]
-
-    def inbound(project_id, delivery):
-        with eng.begin() as c:
-            iid = f"iwh_{uuid.uuid4().hex[:10]}"
-            c.execute(text(
-                "INSERT INTO inbound_webhooks (id, project_id, source, delivery_key, "
-                "repo_full_name, provider_event, action, status, signature_status, payload_hash, "
-                "payload) VALUES (:i, :p, 'github', :d, 'o/app', 'check_suite', 'completed', "
-                "'accepted', 'valid', 'h', CAST(:b AS JSONB))"),
-                {"i": iid, "p": project_id, "d": delivery, "b": json.dumps({
-                    "check_suite": {"head_sha": "ABC123", "conclusion": "success",
-                                    "status": "completed"}})})
-            return run_hooks.route_github_event(c, inbound_webhook_id=iid)
-
+    run_id = _github_run(eng, hooked)
+    passed = {"head_sha": "ABC123", "conclusion": "success", "status": "completed"}
+    # ANOTHER CHECK FINISHING FIRST (a ten-second lint) releases nothing; nor does a check suite.
+    assert _inbound(eng, hooked, "check_run", {**passed, "name": "lint"}) == []
+    assert _inbound(eng, hooked, "check_suite", passed) == []
     with eng.begin() as c:
         other_project = c.execute(text("SELECT id FROM projects WHERE id <> :p LIMIT 1"),
                                   {"p": hooked}).scalar()
     if other_project:
-        assert inbound(other_project, f"d-{uuid.uuid4().hex[:6]}") == []
-        assert _steps_now(eng, run_id)["h"]["status"] == "waiting"
-    done = inbound(hooked, f"d-{uuid.uuid4().hex[:6]}")
+        assert _inbound(eng, other_project, "check_run", {**passed, "name": "Build / Test"}) == []
+    assert _steps_now(eng, run_id)["h"]["status"] == "waiting"
+    done = _inbound(eng, hooked, "check_run", {**passed, "name": "Build / Test"})
     assert [d["status"] for d in done] == ["received"], done
     out = _steps_now(eng, run_id)["h"]["output"]
-    assert out["payload"]["conclusion"] == "success" and out["received_via"] == "github"
+    assert out["payload"]["conclusion"] == "success" and out["payload"]["passed"] is True
+    assert out["received_via"] == "github"
+
+
+def test_a_failed_check_fails_the_step_it_never_reads_as_success(eng, hooked, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([Costs()]))
+    run_id = _github_run(eng, hooked, sha="def456")
+    done = _inbound(eng, hooked, "check_run", {"head_sha": "def456", "conclusion": "failure",
+                                               "status": "completed", "name": "Build / Test"})
+    assert [d["status"] for d in done] == ["received"], done
+    step = _steps_now(eng, run_id)["h"]
+    assert step["status"] == "failed" and "concluded failure" in step["last_error"]
+    assert (_steps_now(eng, run_id).get("b") or {}).get("status") in (None, "pending")
 
 
 def test_an_internal_hook_is_never_a_workflows_to_open_or_a_networks_to_answer():
@@ -526,3 +548,147 @@ def test_the_signing_secret_is_never_in_an_event_a_step_or_a_log(
         assert value not in caplog.text
     assert "hook.created" in events and "hook.received" in events
     assert token not in hooks_row   # the hook keeps only the token's hash
+
+
+# ── the security review of #402 ─────────────────────────────────────────────────────────────
+
+
+def _named_secret(eng, project_id, name="partner_key"):  # noqa: F811
+    from boss_engine.config import get_settings
+    from boss_engine.services.secret_backends import default_secret_backend
+    from boss_engine.services.secrets_service import put_secret
+
+    value = "rhsec_shared_" + uuid.uuid4().hex
+    with eng.begin() as c:
+        settings = get_settings()
+        put_secret(c, settings, project_id=project_id, name=name, value=value,
+                   backend=default_secret_backend(settings), actor="test")
+    return value
+
+
+def _fixed_token_run(eng, project_id, token):  # noqa: F811
+    with eng.begin() as c:
+        return _run(c, project_id, "fixed", [
+            {"id": "h", "kind": "hook", "caller": {"policy": "hmac", "secret": "partner_key"},
+             "token": token, "next": ["b"]}, _noop("b", [])], entry="h")
+
+
+def test_a_delivery_signed_for_one_hook_never_verifies_at_another_sharing_its_secret(
+        eng, hooked, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([Costs()]))
+    secret = _named_secret(eng, hooked)
+    staging = f"deploy-staging-{uuid.uuid4().hex[:6]}"
+    prod = f"deploy-prod-{uuid.uuid4().hex[:6]}"
+    staging_run, prod_run = _fixed_token_run(eng, hooked, staging), _fixed_token_run(eng, hooked, prod)
+    body = b'{"go": true}'
+    captured = _signed(staging, secret, body, delivery="evt-stage")
+    # Replayed at production's URL: the token is inside the signature, so it does not verify.
+    assert _post(eng, prod, body, captured) == run_hooks.REFUSED
+    assert _steps_now(eng, prod_run)["h"]["status"] == "waiting"
+    assert _post(eng, staging, body, captured)["status"] == "received"
+    assert _steps_now(eng, staging_run)["h"]["status"] == "succeeded"
+
+
+def test_a_delivery_replayed_into_a_later_hook_with_the_same_token_is_refused(
+        eng, hooked, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([Costs()]))
+    secret = _named_secret(eng, hooked)
+    token = f"order-{uuid.uuid4().hex[:8]}"
+    first = _fixed_token_run(eng, hooked, token)
+    body = b'{"paid": true}'
+    for delivery in ("evt-1", None):        # with a delivery id, and keyed by the signature
+        captured = _signed(token, secret, body, delivery=delivery)
+        if delivery is None:
+            first = _fixed_token_run(eng, hooked, token)
+        assert _post(eng, token, body, captured)["status"] == "received"
+        later = _fixed_token_run(eng, hooked, token)     # the same token, answered again later
+        assert _post(eng, token, body, captured) == run_hooks.REFUSED, delivery
+        assert _steps_now(eng, later)["h"]["status"] == "waiting"
+        # A FRESH delivery from the sender is taken.
+        fresh = _signed(token, secret, body, delivery=f"new-{delivery}")
+        assert _post(eng, token, body, fresh)["status"] == "received"
+    assert _steps_now(eng, first)["h"]["status"] == "succeeded"
+
+
+def test_a_late_delivery_past_expiry_is_refused_before_any_sweep(eng, hooked, monkeypatch):  # noqa: F811
+    run_id, _tool = _waiting_hook_run(eng, hooked, monkeypatch, on_expiry="block")
+    hook = _open_hook(eng, run_id)
+    token, secret = _sender(eng, hook)
+    with eng.begin() as c:
+        c.execute(text("UPDATE run_hooks SET expires_at = now() - interval '1 second' "
+                       "WHERE id = :h"), {"h": hook["id"]})
+    assert _post(eng, token, b"{}", _signed(token, secret, b"{}")) == run_hooks.REFUSED
+    assert _steps_now(eng, run_id)["h"]["status"] == "waiting"   # left for on_expiry: block
+
+
+def test_a_permission_no_legacy_capability_carries_is_held_by_no_legacy_member(
+        eng, hooked):  # noqa: F811
+    assert run_hooks._legacy_permission("deployment:production") is None  # noqa: SLF001
+    assert run_hooks._legacy_permission("run_hook:resume") == "workflow_execute"  # noqa: SLF001
+    with eng.connect() as c:
+        # 'ceo' holds every legacy capability; a narrow permission still is not widened.
+        assert not run_hooks._member_holds(c, "boss-dogfood", "ceo",  # noqa: SLF001
+                                           "deployment:production")
+
+
+def test_a_token_is_unique_per_project_and_the_refusal_names_no_other_project(
+        eng, hooked, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([Costs()]))
+    token = f"shared-{uuid.uuid4().hex[:8]}"
+    with eng.begin() as c:
+        mine = _run(c, hooked, "u1", [{"id": "h", "kind": "hook", "caller": "hmac",
+                                       "token": token, "next": []}], entry="h")
+        other = c.execute(text("SELECT id FROM projects WHERE id <> :p LIMIT 1"),
+                          {"p": hooked}).scalar()
+        theirs = run_hooks.create_hook(c, run_id=mine, project_id=other, step_run_id=None,
+                                       policy="internal", token=token) if other else None
+    assert theirs is None or theirs["id"]        # another project may hold the same token
+    with eng.begin() as c:
+        again = _run(c, hooked, "u2", [{"id": "h", "kind": "hook", "caller": "hmac",
+                                        "token": token, "next": []}], entry="h")
+    error = _steps_now(eng, again)["h"]["last_error"]
+    assert "in this project" in error and (other or "x") not in error
+    if theirs:
+        with eng.begin() as c:
+            c.execute(text("DELETE FROM run_hooks WHERE id = :h"), {"h": theirs["id"]})
+
+
+def test_a_body_nested_past_the_parser_is_invalid_not_an_error(eng, hooked, monkeypatch):  # noqa: F811
+    run_id, _tool = _waiting_hook_run(eng, hooked, monkeypatch)
+    token, secret = _sender(eng, _open_hook(eng, run_id))
+    deep = b"[" * 100_000 + b"]" * 100_000
+    answer = _post(eng, token, deep, _signed(token, secret, deep))
+    assert answer["status"] == "invalid", answer
+
+
+def test_a_url_hook_token_with_a_slash_is_refused_at_publish():
+    step = {"id": "h", "kind": "hook", "caller": "hmac", "token": "order/{input.id}"}
+    assert any(f == "token" and "'/'" in d for f, d in run_hooks.step_spec_problems(step))
+    assert run_hooks.github_key("github:check:O/App:ABC:Build / Test") == \
+        "github:check:o/app:abc:build-/-test"
+
+
+def test_a_miss_takes_as_long_as_a_forged_signature_for_a_real_hook(
+        eng, hooked, monkeypatch):  # noqa: F811
+    """No timing oracle: an unknown token and a real token with a forged signature do the same
+    work (a secret read or its dummy derivation, one HMAC) and write nothing on the request
+    path. Medians of interleaved samples, each in its own transaction as the route has it."""
+    import statistics
+
+    run_id, _tool = _waiting_hook_run(eng, hooked, monkeypatch)
+    token, _secret = _sender(eng, _open_hook(eng, run_id))
+    body = b'{"x": 1}'
+    times: dict[str, list[float]] = {"unknown": [], "forged": []}
+    for i in range(60):
+        for name, target in (("unknown", run_hooks.new_token()), ("forged", token)):
+            headers = _signed(target, "rhsec_forged", body)
+            noted: list = []
+            started = time.perf_counter()
+            with eng.begin() as c:
+                answer = run_hooks.receive_signed(c, target, body, headers, refusals=noted)
+            if i >= 10:                          # warm-up samples dropped
+                times[name].append((time.perf_counter() - started) * 1000)
+            assert answer == run_hooks.REFUSED
+    medians = {k: statistics.median(v) for k, v in times.items()}
+    print(f"\nrun hook refusal timing (ms, median of 50): {medians}")
+    assert abs(medians["unknown"] - medians["forged"]) < 1.5, medians

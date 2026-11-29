@@ -89,12 +89,22 @@ class RunHookWithSecret(RunHook):
 
 
 def _client_ip(request: Request) -> str:
-    return str(getattr(request.client, "host", "") or "unknown")
+    """The address the limit counts: the real peer, or behind a TRUSTED proxy the right-most
+    X-Forwarded-For hop that is not itself one (routers/improve.client_ip) — a client cannot
+    pick its bucket by writing the header. Blocking (a proxy named by host): threadpool only."""
+    from ..config import get_settings
+    from .improve import client_ip
+
+    return client_ip(request.client.host if request.client else "",
+                     request.headers.get("x-forwarded-for") or "",
+                     str(getattr(get_settings(), "trusted_proxies", "") or "")) or "unknown"
 
 
-def _limited(request: Request, token: str) -> bool:
-    """Counted before anything is looked up, per address and per token, in a transaction of its
-    own so the count stands even when the request is refused."""
+def _limited(request: Request) -> bool:
+    """Counted per caller address before anything is looked up, in a transaction of its own so
+    the count stands even when the request is refused. The PER-TOKEN limit is counted only for
+    a request whose signature verified (run_hooks.receive_signed): knowing a deterministic URL
+    never lets anyone spend the real sender's allowance."""
     from boss_engine.identity import ratelimit
 
     try:
@@ -102,10 +112,7 @@ def _limited(request: Request, token: str) -> bool:
             by_ip = ratelimit.hit("run_hook.ip", _client_ip(request),
                                   limit=hooks.IP_LIMIT_PER_MINUTE, window_seconds=60,
                                   db=connection)
-            by_token = ratelimit.hit("run_hook.token", hooks.token_hash(token),
-                                     limit=hooks.TOKEN_LIMIT_PER_MINUTE, window_seconds=60,
-                                     db=connection)
-        return not (by_ip.allowed and by_token.allowed)
+        return not by_ip.allowed
     except Exception:  # noqa: BLE001 — a limiter that cannot count lets the request be judged
         log.debug("run hook rate limit unavailable", exc_info=True)
         return False
@@ -143,6 +150,8 @@ def _wake(result: dict[str, Any]) -> None:
 
 def _answer(result: dict[str, Any]) -> JSONResponse:
     status = result.get("status")
+    if status == "rate_limited":
+        return JSONResponse(status_code=429, content={"detail": "Too Many Requests"})
     if status == "refused":
         return JSONResponse(status_code=404, content=dict(_NOT_FOUND))
     if status == "invalid":
@@ -163,21 +172,29 @@ async def receive_run_hook(token: str, request: Request):
     (optional) is the dedupe key. 202 received, 200 duplicate, 422 a body the hook's schema
     refuses; 404 for everything else a sender can get wrong, whatever it was."""
     from fastapi.concurrency import run_in_threadpool
+    from starlette.background import BackgroundTask
 
-    if _limited(request, token):
+    if await run_in_threadpool(_limited, request):
         return JSONResponse(status_code=429, content={"detail": "Too Many Requests"})
     raw_body, too_large = await _read_bounded(request)
     if too_large:
         return JSONResponse(status_code=413, content={"detail": "Payload Too Large"})
     headers = {key.lower(): value for key, value in request.headers.items()}
+    refusals: list[tuple[str, str]] = []
 
     def _receive() -> dict[str, Any]:
         with begin(get_engine()) as connection:
-            return hooks.receive_signed(connection, token, raw_body, headers)
+            return hooks.receive_signed(connection, token, raw_body, headers,
+                                        refusals=refusals)
 
     result = await run_in_threadpool(_receive)
     _wake(result)
-    return _answer(result)
+    answer = _answer(result)
+    if refusals:
+        # COUNTED AFTER THE ANSWER LEFT: a refusal for a real hook costs the request no write,
+        # so it takes as long as one for a token nobody holds.
+        answer.background = BackgroundTask(hooks.note_refusals, get_engine(), list(refusals))
+    return answer
 
 
 def _caller(request: Request, actor: str) -> hooks.Caller:
@@ -186,11 +203,16 @@ def _caller(request: Request, actor: str) -> hooks.Caller:
     identity credential, the legacy member the request carries (the guard has already put the
     signed-in principal's name in `actor` when identity is enforced)."""
     from apps.api.app import identity_guard
+    from apps.api.app.main import current_api_principal
 
     ctx = identity_guard.presented_identity()
     if ctx is None or getattr(ctx, "legacy", None):
-        name = identity_guard.actor_for(ctx) if ctx is not None else actor
-        return hooks.Caller(kind="person", actor=str(name or actor), via="legacy")
+        # THE AUTHENTICATED NAME, never the body's when there is one: the legacy key's member,
+        # or the guard's bound actor. Only an install with no transport auth at all (a laptop
+        # in development) is left with the name the request gives.
+        name = (identity_guard.actor_for(ctx) if ctx is not None else None) \
+            or identity_guard.request_actor() or current_api_principal.get() or actor
+        return hooks.Caller(kind="person", actor=str(name), via="legacy")
     principal = ctx.principal
     credential = getattr(ctx, "credential", None)
     scopes = frozenset(credential.scopes) if credential is not None else None
@@ -230,7 +252,7 @@ async def resume_run_hook(run_id: str, hook_id: str, request: Request):
         return JSONResponse(status_code=413, content={"detail": "Payload Too Large"})
     try:
         body = RunHookResumeBody(**(json.loads(raw_body or b"{}") or {}))
-    except Exception:  # noqa: BLE001
+    except (Exception, RecursionError):  # noqa: BLE001 — a body nested past the parser: 422
         raise HTTPException(status_code=422, detail="body must be {payload, delivery_id}") from None
     caller = _caller(request, body.actor)
 
@@ -269,18 +291,28 @@ def list_run_hooks(run_id: str, actor: str = "executive_console") -> dict:
 @router.post("/v1/runs/{run_id}/hooks/{hook_id}/rotate-secret",
              response_model=RunHookWithSecret)
 @permit(P.WORKFLOW_RUN_CONTROL, scope=Scope.of("workflow_run", path="run_id"))
-def rotate_run_hook_secret(run_id: str, hook_id: str, payload: RunHookActionBody) -> dict:
-    """A new signing secret for an open signed hook, shown once; the old one stops verifying."""
+def rotate_run_hook_secret(run_id: str, hook_id: str, payload: RunHookActionBody,
+                           request: Request) -> dict:
+    """A new signing secret for an open signed hook, shown once; the old one stops verifying.
+
+    Whoever is handed a hook's secret can resume it, so this needs `run_hook:resume` as well as
+    the route's `workflow_run:control`, and it is audited under the AUTHENTICATED principal."""
     from apps.api.app.main import require_project_actor
 
+    from .identity_access import require_permission
+
+    caller = _caller(request, payload.actor)
     with begin(get_engine()) as connection:
         project_id = _run_project(connection, run_id)
         if project_id is None or (payload.project_id and payload.project_id != project_id):
             raise HTTPException(status_code=404, detail="workflow run not found")
-        require_project_actor(connection, project_id, payload.actor, "workflow_execute")
+        require_permission(request, P.RUN_HOOK_RESUME, project_id, label="rotate-secret")
+        if caller.principal_id is None:
+            # No identity credential: the legacy member check, on the authenticated name.
+            require_project_actor(connection, project_id, caller.actor, "workflow_execute")
         try:
             return hooks.rotate_secret(connection, project_id=project_id, run_id=run_id,
-                                       hook_id=hook_id, actor=payload.actor)
+                                       hook_id=hook_id, actor=caller.actor)
         except hooks.HookRefused:
             raise HTTPException(status_code=404, detail="Not Found") from None
 

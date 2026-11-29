@@ -17727,8 +17727,12 @@ CREATE TABLE IF NOT EXISTS run_hooks (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_run_hooks_open_token
-  ON run_hooks(token_hash) WHERE status = 'open';
+-- ONE OPEN HOOK PER TOKEN PER PROJECT: a project can never squat (or learn of) a token another
+-- project's run waits on. The public door tries every open signed hook with the token, and
+-- only the one whose own secret signed the request answers.
+DROP INDEX IF EXISTS uq_run_hooks_open_token;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_run_hooks_open_project_token
+  ON run_hooks(project_id, token_hash) WHERE status = 'open';
 CREATE INDEX IF NOT EXISTS idx_run_hooks_token ON run_hooks(token_hash, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_run_hooks_run ON run_hooks(run_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_run_hooks_step ON run_hooks(step_run_id);
@@ -17747,3 +17751,16 @@ CREATE TABLE IF NOT EXISTS run_hook_deliveries (
   received_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (hook_id, delivery_id)
 );
+-- ONE SIGNED DELIVERY PER SECRET (BOSSAPP-1516 review): a delivery signed by a secret is taken
+-- once, by whichever hook it was for, so it cannot be replayed into another hook the same
+-- secret signs for (a named project secret, a fixed token answered by a later hook). Kept only
+-- for twice the timestamp window; past it the timestamp refuses a replay (run_hooks.sweep).
+CREATE TABLE IF NOT EXISTS run_hook_signed_deliveries (
+  secret_ref_id TEXT NOT NULL,
+  delivery_key TEXT NOT NULL,
+  hook_id TEXT NOT NULL REFERENCES run_hooks(id) ON DELETE CASCADE,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (secret_ref_id, delivery_key)
+);
+CREATE INDEX IF NOT EXISTS idx_run_hook_signed_deliveries_age
+  ON run_hook_signed_deliveries(received_at);

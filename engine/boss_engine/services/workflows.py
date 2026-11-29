@@ -5427,6 +5427,17 @@ def _open_hook_step(connection: Connection, run: Any, row: Any, template: dict[s
                 "does not have")
             return
         token = rendered.strip()
+        kind_of = str((policy if isinstance(policy, dict) else {"policy": policy}).get("policy")
+                      or "").lower()
+        if kind_of == "github":
+            # The event's tokens are spelled one way (run_hooks.github_key); so is this one.
+            token = run_hooks.github_key(token)
+        elif "/" in token:
+            _fail_waiting_control_step(
+                connection, run, row,
+                f"the hook's token '{token[:80]}' contains '/', and a hook's token is part of "
+                "its URL; build it from values without '/'")
+            return
     try:
         made = run_hooks.create_hook(
             connection, run_id=run["id"], project_id=run["project_id"], step_run_id=row["id"],

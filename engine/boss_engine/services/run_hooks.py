@@ -15,12 +15,15 @@ WHO MAY RESUME ONE (`caller_policy`; one is required, and THE TOKEN ALONE NEVER 
                    rule a gate's `approval.distinct_from` holds)
   service_account  a service account or API key whose effective permissions include
                    `run_hook:resume` in the project (optionally one named principal)
-  hmac             a sender holding the hook's own signing secret, kept in the secret backend:
-                   the scheme inbound triggers use (services/workflow_webhooks.py) —
-                   `X-BOSS-Timestamp`, `X-BOSS-Signature: v1=<hmac(secret, "<ts>.<body>")>`,
-                   `X-BOSS-Delivery`
+  hmac             a sender holding the hook's signing secret (its own, or a named project
+                   secret), kept in the secret backend. The inbound triggers' headers
+                   (`X-BOSS-Timestamp`, `X-BOSS-Signature`, `X-BOSS-Delivery`), but the
+                   signature also covers the TOKEN — `v1=<hmac(secret, "<ts>.<token>.<body>")>`
+                   — so a delivery for one hook never verifies at another sharing the secret,
+                   and a signed delivery is taken once per secret (run_hook_signed_deliveries)
   github / slack   a provider event BOSS already verified (the GitHub App signature), routed to
-                   the hook by a deterministic token in the same project (`route_github_event`)
+                   the hook by a deterministic token naming the ONE check it waits on, in the
+                   same project (`route_github_event`); a failed conclusion fails the step
   internal         BOSS itself, in process: a child run ending (the "Run another workflow" step
                    waits on one), a job, the kernel. No network caller ever passes it.
 
@@ -88,12 +91,20 @@ DEFAULT_RETAIN_SECONDS = 30 * 24 * 3600
 MAX_RETAIN_SECONDS = 365 * 24 * 3600
 #: The largest body either door reads. A hook's payload is an answer, not a file.
 MAX_BODY_BYTES = 256 * 1024
-TIMESTAMP_TOLERANCE_SECONDS = 300
+#: How far a signed delivery's timestamp may be from now, either way. Tight: within it the
+#: per-secret receipt (run_hook_signed_deliveries) stops a replay; past it the timestamp does.
+TIMESTAMP_TOLERANCE_SECONDS = 120
 MAX_DELIVERY_ID_LENGTH = 200
 #: Requests per minute the public door takes from one address, and for one token.
 IP_LIMIT_PER_MINUTE = 120
 TOKEN_LIMIT_PER_MINUTE = 60
+#: PBKDF2 rounds of a miss's dummy secret (see `_dummy_secret`).
+DUMMY_ROUNDS = 2000
+#: Every refusal at the public door is answered no sooner than this after it arrived, so a real
+#: hook's secret read (measured ~3.5 ms more than a miss) is not a timing oracle.
+REFUSAL_FLOOR_SECONDS = 0.025
 
+SIGNATURE_SCHEME = "v1"
 SIGNATURE_HEADER = "x-boss-signature"
 TIMESTAMP_HEADER = "x-boss-timestamp"
 DELIVERY_HEADER = "x-boss-delivery"
@@ -103,9 +114,6 @@ DELIVERY_HEADER = "x-boss-delivery"
 REFUSED: dict[str, Any] = {"status": "refused"}
 
 _TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/@+-]{0,199}$")
-#: A dummy key the public door verifies against when no hook matched, so a miss costs the same
-#: work as a hit. Not a secret: it verifies nothing.
-_DUMMY_KEY = "run-hook-miss"
 
 
 class HookRefused(Exception):
@@ -168,15 +176,20 @@ def public_path(token: str) -> str:
     return f"{PUBLIC_PATH_PREFIX}{token}"
 
 
-def sign(secret: str, timestamp: int | str, raw_body: bytes) -> str:
-    """X-BOSS-Signature for a delivery: the inbound triggers' scheme, byte for byte."""
-    from .workflow_webhooks import sign as _sign
+def sign(secret: str, timestamp: int | str, token: str, raw_body: bytes) -> str:
+    """X-BOSS-Signature for a delivery to ONE hook: HMAC-SHA256 over
+    ``"<timestamp>.<token>.<raw body>"``. The token is inside the signature, so a delivery
+    captured for one hook never verifies at another that shares its secret (a named project
+    secret used by a staging and a production hook)."""
+    message = (str(timestamp).encode("ascii") + b"." + str(token).encode("utf-8") + b"."
+               + raw_body)
+    digest = _hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    return f"{SIGNATURE_SCHEME}={digest}"
 
-    return _sign(secret, timestamp, raw_body)
 
-
-def _signature_matches(secret: str, timestamp: str, raw_body: bytes, header: str) -> bool:
-    expected = sign(secret, timestamp, raw_body)
+def _signature_matches(secret: str, timestamp: str, token: str, raw_body: bytes,
+                       header: str) -> bool:
+    expected = sign(secret, timestamp, token, raw_body)
     matched = False
     for candidate in (part.strip() for part in str(header).split(",")):
         # Every candidate compared, in constant time, whether or not one already matched.
@@ -403,8 +416,16 @@ def step_spec_problems(step: dict[str, Any]) -> list[tuple[str, str]]:
         found.append(("token", f"hook step '{step_id}' token is a template string."))
     if policy in PROVIDER_POLICIES and not str(token or "").strip():
         found.append(("token", f"hook step '{step_id}': a {policy} hook is found by the event "
-                               "that resumes it, so it needs a token template, e.g. "
-                               "github:ci:{input.repository}:{input.sha}."))
+                               "that resumes it, so it needs a token template naming the one "
+                               "check it waits on, e.g. "
+                               "github:ci:{input.repository}:{input.sha}:build."))
+    if policy == "github" and str(token or "").strip() and not re.match(
+            r"^github:(ci|check|pr_merged|push):", str(token).strip().lower()):
+        found.append(("token", f"hook step '{step_id}': a github token starts github:ci:, "
+                               "github:check:, github:pr_merged: or github:push:."))
+    if policy in ("hmac", "person", "service_account") and "/" in str(token or ""):
+        found.append(("token", f"hook step '{step_id}': a hook token is part of a URL, so it "
+                               "cannot contain '/'."))
     for problem in schema_problems(step.get("payload_schema")):
         found.append(("payload_schema", f"hook step '{step_id}': {problem}"))
     for name, default, ceiling in (("expires_in_seconds", DEFAULT_EXPIRES_SECONDS,
@@ -494,8 +515,9 @@ def create_hook(connection: Connection, *, run_id: str, project_id: str,
                     "retain": (expires_at or now) + retain_for,
                     "actor": actor})
     except Exception as error:  # noqa: BLE001 — a token another open hook holds
-        if "uq_run_hooks_open_token" in str(error):
-            raise HookSpecError("another open hook already answers to this token.") from None
+        if "uq_run_hooks_open_project_token" in str(error):
+            raise HookSpecError("another open hook in this project already answers to this "
+                                "token.") from None
         raise
     emit_event(connection, project_id, "hook.created", actor, "workflow_run", run_id, {
         "hook_id": hook_id, "step_run_id": step_run_id, "policy": stored_policy["policy"],
@@ -586,8 +608,11 @@ def _principal_holds(connection: Connection, project_id: str, principal_id: str,
         return False
 
 
-def _legacy_permission(permission: str) -> str:
-    """The legacy member permission that carries a catalogue one (identity/migration.py)."""
+def _legacy_permission(permission: str) -> Optional[str]:
+    """The legacy member permission that carries a catalogue one (identity/migration.py), or
+    None. FAIL CLOSED: a permission no legacy capability carries (deployment:production,
+    github:merge, changeset:approve, …) is held by no legacy member — never widened to
+    workflow_execute."""
     try:
         from ..identity.migration import CAPABILITY_PERMISSIONS
 
@@ -596,7 +621,7 @@ def _legacy_permission(permission: str) -> str:
                 return legacy
     except Exception:  # noqa: BLE001
         pass
-    return LEGACY_PERMISSION
+    return None
 
 
 def _member_holds(connection: Connection, project_id: str, actor: str, permission: str) -> bool:
@@ -605,9 +630,12 @@ def _member_holds(connection: Connection, project_id: str, actor: str, permissio
         MemberDirectoryService, ProjectMemberNotFoundError, ProjectMemberPermissionError,
     )
 
+    legacy = _legacy_permission(permission)
+    if legacy is None:
+        return False
     try:
         MemberDirectoryService(get_settings()).require_member(
-            connection, project_id, actor, permission=_legacy_permission(permission))
+            connection, project_id, actor, permission=legacy)
         return True
     except (ProjectMemberNotFoundError, ProjectMemberPermissionError):
         return False
@@ -730,6 +758,13 @@ def deliver(connection: Connection, hook_id: str, payload: Any, *, caller: Calle
                               {"h": hook_id}).mappings().first()
     if hook is None or run is None or hook["status"] != "open":
         raise HookRefused("hook_closed")
+    # PAST ITS EXPIRY IS CLOSED, whether or not a pass has applied `on_expiry` yet: a late
+    # delivery never slips in ahead of `block` or `default`. An `escalate` hook stays answerable
+    # past its expiry on purpose (still waiting, now loudly), as an escalated gate does.
+    if str(hook["on_expiry"] or "block") != "escalate" and connection.execute(text(
+            "SELECT expires_at IS NOT NULL AND expires_at <= clock_timestamp() "
+            "FROM run_hooks WHERE id = :h"), {"h": hook_id}).scalar():
+        raise HookRefused("hook_expired")
     from .workflows import TERMINAL_RUN_STATES
 
     if run["status"] in TERMINAL_RUN_STATES:
@@ -789,6 +824,19 @@ def _release_step(connection: Connection, hook: Mapping[str, Any], payload: dict
                 connection, str(hook["run_id"]),
                 f"subworkflow {payload.get('child_workflow_run_id')} ended in "
                 f"{payload.get('status')}")
+        return
+    if caller.kind == "github" and payload.get("passed") is False:
+        # A CHECK THAT DID NOT PASS IS NOT A RESUME WITH GOOD NEWS: the step fails with what
+        # GitHub said, and the run stops for a person, as a failed CI wait does.
+        try:
+            workflows.force_fail_waiting_step(
+                connection, project_id=str(hook["project_id"]), step_run_id=step_run_id,
+                error=(f"GitHub {payload.get('event')} '{payload.get('name')}' concluded "
+                       f"{payload.get('conclusion') or 'without a conclusion'}")[:500],
+                output={"hook_id": hook["id"], "payload": payload,
+                        "received_via": caller.via or caller.kind, "delivery_id": delivery_id})
+        except workflows.WorkflowNotFoundError:
+            log.info("hook %s was received but its step is no longer waiting", hook["id"])
         return
     try:
         workflows.force_complete_waiting_step(
@@ -873,13 +921,22 @@ def close_for_step(connection: Connection, step_run_id: str, status: str = "disp
 
 
 def receive_signed(connection: Connection, token: str, raw_body: bytes,
-                   headers: Mapping[str, str], *, now: Optional[float] = None) -> dict[str, Any]:
+                   headers: Mapping[str, str], *, now: Optional[float] = None,
+                   refusals: Optional[list[tuple[str, str]]] = None) -> dict[str, Any]:
     """THE PUBLIC DOOR (`POST /v1/run-hooks/{token}`): an hmac hook resumed by a signed request.
 
     Returns REFUSED (the one refusal) for an unknown, closed or other-policy token, a missing,
-    stale or forged signature; {"status": "invalid", "problems": [...]} for a signed body that is
-    not a JSON object or does not match the schema; else what `deliver` returns. `headers` are
-    lower-cased. Never raises for anything a sender controls."""
+    stale or forged signature, or a signed delivery already received by another hook under the
+    same secret; {"status": "invalid", "problems": [...]} for a signed body that is not a JSON
+    object or does not match the schema; {"status": "rate_limited"} for a VERIFIED sender past
+    the per-token limit; else what `deliver` returns. `headers` are lower-cased.
+
+    EQUAL WORK FOR A MISS: whatever matched, the same number of secret reads (a dummy derivation
+    of a secret's size for a token with no signed hook) and HMACs is done, and nothing is
+    written for a refusal on this path: `refusals` collects (hook id, reason) for the caller to
+    count OFF the request path (the route does it after answering). With `refusals` None they
+    are counted here (in-process callers). Never raises for anything a sender controls."""
+    started = time.perf_counter()
     token = str(token or "").strip()
     signature = str(headers.get(SIGNATURE_HEADER) or "").strip()
     timestamp = str(headers.get(TIMESTAMP_HEADER) or "").strip()
@@ -895,37 +952,102 @@ def receive_signed(connection: Connection, token: str, raw_body: bytes,
     except ValueError:
         fresh = False
     matched = None
-    for hook in candidates:
-        try:
-            secret = _read_secret(connection, str(hook["project_id"]), str(hook["secret_ref_id"]))
-        except Exception:  # noqa: BLE001 — an unreadable secret verifies nothing
-            continue
-        if signature and timestamp and _signature_matches(secret, timestamp, raw_body, signature):
-            matched = matched or hook
-    if not candidates:
-        # THE SAME WORK FOR A MISS: one HMAC, so a guesser cannot time the difference.
-        _signature_matches(_DUMMY_KEY, timestamp or "0", raw_body, signature or "v1=0")
-    if matched is None or not fresh:
+    for hook in candidates or [None]:
+        if hook is None:
+            secret = _dummy_secret()            # the same derivation a real read costs
+        else:
+            try:
+                secret = _read_secret(connection, str(hook["project_id"]),
+                                      str(hook["secret_ref_id"]))
+            except Exception:  # noqa: BLE001 — an unreadable secret verifies nothing
+                secret = _dummy_secret()
+        ok = _signature_matches(secret, timestamp or "0", token, raw_body, signature or "v1=0")
+        if hook is not None and ok and signature and timestamp and matched is None:
+            matched = hook
+    noted = refusals if refusals is not None else []
+
+    def refuse(reason: str) -> dict[str, Any]:
         for hook in candidates[:1]:
-            _note_refusal(connection, str(hook["id"]),
-                          "stale_timestamp" if matched is not None else "bad_signature")
+            noted.append((str(hook["id"]), reason))
+        if refusals is None:
+            for hook_id, why in noted:
+                _note_refusal(connection, hook_id, why)
+        # EVERY REFUSAL TAKES THE SAME TIME: a real hook's secret read (and its access-log row)
+        # costs a few milliseconds a miss does not, so each refusal is held to the floor.
+        left = REFUSAL_FLOOR_SECONDS - (time.perf_counter() - started)
+        if left > 0:
+            time.sleep(left)
         return dict(REFUSED)
-    try:
-        payload = json.loads(raw_body)
-    except (ValueError, UnicodeDecodeError):
-        payload = None
+
+    if matched is None:
+        return refuse("bad_signature")
+    if not fresh:
+        return refuse("stale_timestamp")
     delivery_id = (str(headers.get(DELIVERY_HEADER) or "").strip()[:MAX_DELIVERY_ID_LENGTH]
                    or "sig:" + hashlib.sha256(timestamp.encode() + b"." + raw_body).hexdigest())
+    # THE PER-TOKEN LIMIT COUNTS ONLY PROVEN SENDERS: someone who merely knows a deterministic
+    # URL cannot spend the real sender's allowance.
+    from ..identity import ratelimit
+
+    if not ratelimit.hit("run_hook.token", f"{matched['id']}", limit=TOKEN_LIMIT_PER_MINUTE,
+                         window_seconds=60, db=connection).allowed:
+        return {"status": "rate_limited"}
+    try:
+        payload = json.loads(raw_body)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        payload = None
     caller = Caller(kind="hmac", actor="signed_sender", via="hmac")
     try:
         if not isinstance(payload, dict):
             raise PayloadRefused(["body must be a JSON object."])
+        already = connection.execute(text(
+            "SELECT 1 FROM run_hook_deliveries WHERE hook_id = :h AND delivery_id = :d"),
+            {"h": matched["id"], "d": delivery_id}).first()
+        if already is None:
+            # ONE SIGNED DELIVERY PER SECRET: the same delivery, replayed within the window to
+            # another hook signed by the same secret (a later hook answering to a fixed token),
+            # is refused. Rolled back with the delivery if it is refused further on.
+            receipt = connection.begin_nested()
+            claimed = connection.execute(text(
+                "INSERT INTO run_hook_signed_deliveries (secret_ref_id, delivery_key, hook_id) "
+                "VALUES (:s, :k, :h) ON CONFLICT DO NOTHING RETURNING hook_id"),
+                {"s": matched["secret_ref_id"], "k": delivery_id, "h": matched["id"]}).first()
+            if claimed is None:
+                receipt.rollback()
+                return refuse("replayed_to_another_hook")
+            try:
+                answered = deliver(connection, str(matched["id"]), payload, caller=caller,
+                                   delivery_id=delivery_id, body_bytes=len(raw_body))
+            except (HookRefused, PayloadRefused):
+                receipt.rollback()
+                raise
+            receipt.commit()
+            return answered
         return deliver(connection, str(matched["id"]), payload, caller=caller,
                        delivery_id=delivery_id, body_bytes=len(raw_body))
-    except HookRefused:
-        return dict(REFUSED)
+    except HookRefused as refused:
+        return refuse(refused.reason)
     except PayloadRefused as refused:
         return {"status": "invalid", "problems": refused.problems}
+
+
+def _dummy_secret() -> str:
+    """A miss's stand-in for reading a secret: a key derivation of a real secret's size and
+    roughly a backend read's cost, so a token with no signed hook takes as long as one with."""
+    derived = hashlib.pbkdf2_hmac("sha256", b"run-hook-miss", b"run-hook", DUMMY_ROUNDS)
+    return "rhsec_" + derived.hex()[:43]
+
+
+def note_refusals(engine: Any, refusals: list[tuple[str, str]]) -> None:
+    """Count the public door's refusals after the answer went (routers/run_hooks.py)."""
+    if not refusals:
+        return
+    try:
+        with engine.begin() as connection:
+            for hook_id, reason in refusals[:5]:
+                _note_refusal(connection, hook_id, reason)
+    except Exception:  # noqa: BLE001 — a count never matters more than the door
+        log.debug("could not count run hook refusals", exc_info=True)
 
 
 def resume_authenticated(connection: Connection, *, run_id: str, hook_id: str,
@@ -949,37 +1071,67 @@ def resume_authenticated(connection: Connection, *, run_id: str, hook_id: str,
 # ── provider events ──────────────────────────────────────────────────────────────────────────
 
 
+#: Conclusions a GitHub check or workflow run passes with. Anything else — failure, cancelled,
+#: timed_out, action_required, stale, startup_failure — is not a pass, and fails the step.
+GITHUB_PASSING = frozenset({"success", "neutral", "skipped"})
+
+
+def github_key(value: str) -> str:
+    """ONE SPELLING for a GitHub routing token, used for the event's tokens and for a hook's
+    rendered template alike: lower case, whitespace as '-', nothing outside the token alphabet.
+    A check called "Build / Test (3.11)" is `build-/-test-3.11`."""
+    lowered = re.sub(r"\s+", "-", str(value or "").strip().lower())
+    return re.sub(r"[^a-z0-9:._/@+-]", "", lowered)[:200]
+
+
 def github_tokens(event: str, action: Optional[str], payload: Mapping[str, Any],
                   repository: str) -> list[str]:
-    """The hook tokens a verified GitHub event answers to. Deterministic, so a workflow can
-    name the one it waits on (`github:ci:{input.repository}:{input.sha}`)."""
-    repo = str(repository or "").strip().lower()
+    """The hook tokens a verified GitHub event answers to. Deterministic, so a workflow names the
+    ONE check it waits on — never "anything finished for this commit", which a ten-second lint
+    or another app's check would satisfy first:
+
+      github:ci:<repo>:<sha>:<workflow name>     a GitHub Actions workflow run completed
+      github:check:<repo>:<sha>:<check name>     a check run completed (any CI app)
+      github:pr_merged:<repo>:<number>           a pull request merged
+      github:push:<repo>:<ref>                   a push
+
+    A check suite carries no name, so it routes nothing."""
+    repo = github_key(repository)
     if not repo:
         return []
     out: list[str] = []
-    if event in ("check_suite", "workflow_run") and action == "completed":
-        body = payload.get(event) or {}
-        sha = str(body.get("head_sha") or "").strip().lower()
-        if sha:
-            out.append(f"github:ci:{repo}:{sha}")
+    if event == "workflow_run" and action == "completed":
+        body = payload.get("workflow_run") or {}
+        sha, name = str(body.get("head_sha") or "").strip(), str(body.get("name") or "").strip()
+        if sha and name:
+            out.append(github_key(f"github:ci:{repo}:{sha}:{name}"))
+    elif event == "check_run" and action == "completed":
+        body = payload.get("check_run") or {}
+        sha, name = str(body.get("head_sha") or "").strip(), str(body.get("name") or "").strip()
+        if sha and name:
+            out.append(github_key(f"github:check:{repo}:{sha}:{name}"))
     elif event == "pull_request" and action == "closed":
         pr = payload.get("pull_request") or {}
         if pr.get("merged") and pr.get("number"):
-            out.append(f"github:pr_merged:{repo}:{pr['number']}")
+            out.append(github_key(f"github:pr_merged:{repo}:{pr['number']}"))
     elif event == "push":
         ref = str(payload.get("ref") or "").strip()
         if ref:
-            out.append(f"github:push:{repo}:{ref}")
+            out.append(github_key(f"github:push:{repo}:{ref}"))
     return out
 
 
 def _github_payload(event: str, payload: Mapping[str, Any]) -> dict[str, Any]:
-    """What a waiting step is handed from a GitHub event: the facts, never the whole body."""
-    if event in ("check_suite", "workflow_run"):
+    """What a waiting step is handed from a GitHub event: the facts, never the whole body. A
+    check's `conclusion` passes through, and `passed` says whether it is a pass: the step fails
+    on anything else (`_release_step`)."""
+    if event in ("workflow_run", "check_run"):
         body = payload.get(event) or {}
-        return {"event": event, "head_sha": body.get("head_sha"),
-                "status": body.get("status"), "conclusion": body.get("conclusion"),
-                "url": body.get("html_url") or body.get("url")}
+        conclusion = str(body.get("conclusion") or "").lower() or None
+        return {"event": event, "name": body.get("name"), "head_sha": body.get("head_sha"),
+                "status": body.get("status"), "conclusion": conclusion,
+                "passed": conclusion in GITHUB_PASSING,
+                "url": body.get("html_url") or body.get("details_url") or body.get("url")}
     if event == "pull_request":
         pr = payload.get("pull_request") or {}
         return {"event": event, "number": pr.get("number"), "merged": bool(pr.get("merged")),
@@ -1112,6 +1264,12 @@ def sweep(connection: Connection, *, project_id: str) -> dict[str, Any]:
     if disposed:
         connection.execute(text("DELETE FROM run_hook_deliveries WHERE hook_id = ANY(:h)"),
                            {"h": list(disposed)})
+    # A signed receipt outlives its timestamp window only to be dropped.
+    connection.execute(text(
+        "DELETE FROM run_hook_signed_deliveries WHERE hook_id IN "
+        "(SELECT id FROM run_hooks WHERE project_id = :p) "
+        "AND received_at < now() - make_interval(secs => :keep)"),
+        {"p": project_id, "keep": TIMESTAMP_TOLERANCE_SECONDS * 2})
     return {"expired": expired, "disposed": len(disposed)}
 
 

@@ -279,8 +279,10 @@ def _deliver_waiting_hooks(c, run_ids: list[str]) -> None:
         secret = run_hooks._read_secret(c, row["project_id"], row["secret_ref_id"])  # noqa: SLF001
         body = b'{"ok": true}'
         ts = int(time.time())
-        result = run_hooks.receive_signed(c, row["path"].rsplit("/", 1)[-1], body, {
-            "x-boss-timestamp": str(ts), "x-boss-signature": run_hooks.sign(secret, ts, body)})
+        token = row["path"].rsplit("/", 1)[-1]
+        result = run_hooks.receive_signed(c, token, body, {
+            "x-boss-timestamp": str(ts),
+            "x-boss-signature": run_hooks.sign(secret, ts, token, body)})
         assert result["status"] == "received", result
 
 

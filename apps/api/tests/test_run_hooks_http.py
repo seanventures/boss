@@ -70,7 +70,8 @@ def signed_run(engine):
 def _send(client, path, body: bytes, secret: str, *, ts=None, delivery=None, sig=None):
     ts = int(time.time()) if ts is None else ts
     headers = {"Content-Type": "application/json", "X-BOSS-Timestamp": str(ts),
-               "X-BOSS-Signature": sig if sig is not None else run_hooks.sign(secret, ts, body)}
+               "X-BOSS-Signature": sig if sig is not None else run_hooks.sign(
+                   secret, ts, path.rsplit("/", 1)[-1], body)}
     if delivery:
         headers["X-BOSS-Delivery"] = delivery
     return client.post(path, content=body, headers=headers)
@@ -122,16 +123,34 @@ def test_a_body_the_schema_refuses_is_422_and_changes_nothing(client, engine, si
     assert _step(engine, run_id, "h")["status"] == "waiting"
 
 
-def test_an_oversized_body_and_a_flood_are_refused_before_any_lookup(
-        client, signed_run, monkeypatch):
+def test_an_oversized_body_is_413_before_any_lookup(client, signed_run):
     _run_id, path, secret = signed_run
     big = b'{"ok": "' + b"x" * (run_hooks.MAX_BODY_BYTES + 10) + b'"}'
     assert _send(client, path, big, secret).status_code == 413
+
+
+def test_only_a_proven_sender_spends_the_tokens_allowance(client, engine, signed_run,
+                                                          monkeypatch):
+    """Knowing a hook's URL is not enough to block its real sender: forged requests are the
+    one 404 however many arrive, and the per-token limit counts only signature-valid ones."""
+    run_id, path, secret = signed_run
     monkeypatch.setattr(run_hooks, "TOKEN_LIMIT_PER_MINUTE", 2)
-    token = run_hooks.new_token()
-    codes = [_send(client, run_hooks.public_path(token), b"{}", secret).status_code
-             for _ in range(4)]
-    assert codes[:2] == [404, 404] and codes[2:] == [429, 429], codes
+    forged = [_send(client, path, b'{"ok": 1}', "rhsec_forged").status_code for _ in range(6)]
+    assert forged == [404] * 6, forged
+    real = [_send(client, path, b'{"ok": 1}', secret, delivery=f"d{i}").status_code
+            for i in range(3)]
+    assert real == [202, 404, 429], real   # received; then answered (closed); then limited
+    assert _step(engine, run_id, "h")["status"] == "succeeded"
+
+
+def test_a_resume_body_nested_past_the_parser_is_422(client, engine):
+    run_id = _start(engine, [{"id": "h", "kind": "hook", "caller": {"policy": "person"},
+                              "next": []}])
+    hook = _hook(engine, run_id)
+    deep = b'{"payload": ' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+    answered = client.post(f"/v1/runs/{run_id}/hooks/{hook['id']}/resume", content=deep,
+                           headers={"Content-Type": "application/json"})
+    assert answered.status_code == 422, answered.text
 
 
 def test_a_person_hook_is_resumed_by_a_member_and_refused_alike_for_everyone_else(
