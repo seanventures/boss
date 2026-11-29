@@ -92,7 +92,7 @@ def mcp_calls(monkeypatch):
     monkeypatch.setattr(MCPClient, "list_tools",
                         lambda self, url, headers=None: [dict(_LISTED)])
     monkeypatch.setattr(MCPClient, "call_tool",
-                        lambda self, url, tool, args, headers=None: calls.append((tool, args))
+                        lambda self, url, tool, args, headers=None, **_: calls.append((tool, args))
                         or {"issue": 42})
     return calls
 

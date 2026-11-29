@@ -352,7 +352,8 @@ def test_a_safe_custom_step_runs_through_the_governed_skill_path(eng, project, m
     seen = {}
 
     def fake_invoke(connection, settings, project_id, skill_id, caller, args, *, actor,
-                    skill_spec=None, approved_by=None, approval_about=None):
+                    skill_spec=None, approved_by=None, approval_about=None,
+                    step_attempt=None):
         seen.update({"skill_id": skill_id, "caller": caller, "args": dict(args)})
         return {"status": "succeeded", "result": {"issue_url": "https://tracker/T-1"}}
 
@@ -437,7 +438,8 @@ def test_approving_the_gate_actually_lets_the_step_run(eng, project, monkeypatch
     called = []
 
     def fake_invoke(connection, settings, project_id, skill_id, caller, args, *, actor,
-                    skill_spec=None, approved_by=None, approval_about=None):
+                    skill_spec=None, approved_by=None, approval_about=None,
+                    step_attempt=None):
         called.append(skill_id)
         return {"status": "succeeded", "result": {"reset": True}}
 
@@ -578,7 +580,8 @@ def _recording_invoke(monkeypatch):
     passed: dict = {}
 
     def fake_invoke(connection, settings, project_id, skill_id, caller, args, *, actor,
-                    skill_spec=None, approved_by=None, approval_about=None):
+                    skill_spec=None, approved_by=None, approval_about=None,
+                    step_attempt=None):
         passed.update({"spec": skill_spec, "caller": caller, "actor": actor})
         return {"status": "succeeded", "result": {}}
 
