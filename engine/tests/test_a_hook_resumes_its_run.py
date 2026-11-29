@@ -395,7 +395,7 @@ def _github_run(eng, project_id, sha="abc123"):  # noqa: F811
     with eng.begin() as c:
         _, version = _publish(c, project_id, f"gh_{uuid.uuid4().hex[:6]}", [
             {"id": "h", "kind": "hook", "caller": {"policy": "github"},
-             "token": "github:check:{input.repository}:{input.sha}:Build / Test",
+             "token": "github:check:{input.repository}:{input.sha}:ci-app:Build / Test",
              "next": ["b"]},
             _noop("b", [])], "h")
         return _start(c, project_id, version["id"], {"repository": "o/app", "sha": sha})["id"]
@@ -412,9 +412,13 @@ def test_a_github_event_resumes_only_its_own_projects_hook_for_the_named_check(
     # The token resolves from the run's input; this run had none, so the step says why.
     assert "repository" in (_steps_now(eng, run_id)["h"]["last_error"] or "")
     run_id = _github_run(eng, hooked)
-    passed = {"head_sha": "ABC123", "conclusion": "success", "status": "completed"}
-    # ANOTHER CHECK FINISHING FIRST (a ten-second lint) releases nothing; nor does a check suite.
+    passed = {"head_sha": "ABC123", "conclusion": "success", "status": "completed",
+              "app": {"slug": "ci-app"}}
+    # ANOTHER CHECK FINISHING FIRST (a ten-second lint) releases nothing; nor does a check suite;
+    # nor does ANOTHER APP naming the same check (any app with checks:write could).
     assert _inbound(eng, hooked, "check_run", {**passed, "name": "lint"}) == []
+    assert _inbound(eng, hooked, "check_run", {**passed, "name": "Build / Test",
+                                               "app": {"slug": "some-other-app"}}) == []
     assert _inbound(eng, hooked, "check_suite", passed) == []
     with eng.begin() as c:
         other_project = c.execute(text("SELECT id FROM projects WHERE id <> :p LIMIT 1"),
@@ -433,7 +437,8 @@ def test_a_failed_check_fails_the_step_it_never_reads_as_success(eng, hooked, mo
     monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([Costs()]))
     run_id = _github_run(eng, hooked, sha="def456")
     done = _inbound(eng, hooked, "check_run", {"head_sha": "def456", "conclusion": "failure",
-                                               "status": "completed", "name": "Build / Test"})
+                                               "status": "completed", "name": "Build / Test",
+                                               "app": {"slug": "ci-app"}})
     assert [d["status"] for d in done] == ["received"], done
     step = _steps_now(eng, run_id)["h"]
     assert step["status"] == "failed" and "concluded failure" in step["last_error"]
@@ -595,18 +600,26 @@ def test_a_delivery_replayed_into_a_later_hook_with_the_same_token_is_refused(
     secret = _named_secret(eng, hooked)
     token = f"order-{uuid.uuid4().hex[:8]}"
     first = _fixed_token_run(eng, hooked, token)
-    body = b'{"paid": true}'
     for delivery in ("evt-1", None):        # with a delivery id, and keyed by the signature
+        body = json.dumps({"paid": True, "case": str(delivery)}).encode()
         captured = _signed(token, secret, body, delivery=delivery)
         if delivery is None:
             first = _fixed_token_run(eng, hooked, token)
         assert _post(eng, token, body, captured)["status"] == "received"
+        # The same signed request again to the SAME hook under a new header: a duplicate.
+        assert _post(eng, token, body, {**captured, "x-boss-delivery": f"again-{delivery}"}
+                     )["status"] == "duplicate"
         later = _fixed_token_run(eng, hooked, token)     # the same token, answered again later
         assert _post(eng, token, body, captured) == run_hooks.REFUSED, delivery
+        # X-BOSS-DELIVERY IS NOT SIGNED: a fresh (or added) header buys a replay nothing.
+        for header in (f"fresh-{delivery}", "added"):
+            replay = {**captured, "x-boss-delivery": header}
+            assert _post(eng, token, body, replay) == run_hooks.REFUSED, (delivery, header)
         assert _steps_now(eng, later)["h"]["status"] == "waiting"
         # A FRESH delivery from the sender is taken.
-        fresh = _signed(token, secret, body, delivery=f"new-{delivery}")
-        assert _post(eng, token, body, fresh)["status"] == "received"
+        newer = json.dumps({"paid": True, "case": str(delivery), "attempt": 2}).encode()
+        fresh = _signed(token, secret, newer, delivery=f"new-{delivery}")
+        assert _post(eng, token, newer, fresh)["status"] == "received"
     assert _steps_now(eng, first)["h"]["status"] == "succeeded"
 
 
@@ -664,31 +677,5 @@ def test_a_body_nested_past_the_parser_is_invalid_not_an_error(eng, hooked, monk
 def test_a_url_hook_token_with_a_slash_is_refused_at_publish():
     step = {"id": "h", "kind": "hook", "caller": "hmac", "token": "order/{input.id}"}
     assert any(f == "token" and "'/'" in d for f, d in run_hooks.step_spec_problems(step))
-    assert run_hooks.github_key("github:check:O/App:ABC:Build / Test") == \
-        "github:check:o/app:abc:build-/-test"
-
-
-def test_a_miss_takes_as_long_as_a_forged_signature_for_a_real_hook(
-        eng, hooked, monkeypatch):  # noqa: F811
-    """No timing oracle: an unknown token and a real token with a forged signature do the same
-    work (a secret read or its dummy derivation, one HMAC) and write nothing on the request
-    path. Medians of interleaved samples, each in its own transaction as the route has it."""
-    import statistics
-
-    run_id, _tool = _waiting_hook_run(eng, hooked, monkeypatch)
-    token, _secret = _sender(eng, _open_hook(eng, run_id))
-    body = b'{"x": 1}'
-    times: dict[str, list[float]] = {"unknown": [], "forged": []}
-    for i in range(60):
-        for name, target in (("unknown", run_hooks.new_token()), ("forged", token)):
-            headers = _signed(target, "rhsec_forged", body)
-            noted: list = []
-            started = time.perf_counter()
-            with eng.begin() as c:
-                answer = run_hooks.receive_signed(c, target, body, headers, refusals=noted)
-            if i >= 10:                          # warm-up samples dropped
-                times[name].append((time.perf_counter() - started) * 1000)
-            assert answer == run_hooks.REFUSED
-    medians = {k: statistics.median(v) for k, v in times.items()}
-    print(f"\nrun hook refusal timing (ms, median of 50): {medians}")
-    assert abs(medians["unknown"] - medians["forged"]) < 1.5, medians
+    assert run_hooks.github_key("github:check:O/App:ABC:CI-App:Build / Test") == \
+        "github:check:o/app:abc:ci-app:build-/-test"

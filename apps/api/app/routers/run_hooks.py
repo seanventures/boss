@@ -171,9 +171,14 @@ async def receive_run_hook(token: str, request: Request):
     "<timestamp>.<raw body>")>`` and ``X-BOSS-Timestamp: <unix seconds>``; ``X-BOSS-Delivery``
     (optional) is the dedupe key. 202 received, 200 duplicate, 422 a body the hook's schema
     refuses; 404 for everything else a sender can get wrong, whatever it was."""
+    import asyncio
+    import secrets as _secrets
+    import time as _time
+
     from fastapi.concurrency import run_in_threadpool
     from starlette.background import BackgroundTask
 
+    arrived = _time.perf_counter()
     if await run_in_threadpool(_limited, request):
         return JSONResponse(status_code=429, content={"detail": "Too Many Requests"})
     raw_body, too_large = await _read_bounded(request)
@@ -189,10 +194,19 @@ async def receive_run_hook(token: str, request: Request):
 
     result = await run_in_threadpool(_receive)
     _wake(result)
+    if result.get("status") == "refused":
+        # EVERY REFUSAL ANSWERS AT THE SAME TIME: a real hook's secret read costs a few ms a miss
+        # does not. Waited out HERE, after the transaction ended (no thread, no row lock held),
+        # with a little jitter, never inside the verifier.
+        floor = hooks.REFUSAL_FLOOR_SECONDS + (
+            _secrets.randbelow(1000) / 1000 * hooks.REFUSAL_JITTER_SECONDS)
+        left = floor - (_time.perf_counter() - arrived)
+        if left > 0:
+            await asyncio.sleep(left)
     answer = _answer(result)
-    if refusals:
-        # COUNTED AFTER THE ANSWER LEFT: a refusal for a real hook costs the request no write,
-        # so it takes as long as one for a token nobody holds.
+    if result.get("status") == "refused":
+        # COUNTED AFTER THE ANSWER LEFT: a refusal for a real hook costs the request no write.
+        # Every refusal carries the task, an empty one for a miss, so the two finish alike.
         answer.background = BackgroundTask(hooks.note_refusals, get_engine(), list(refusals))
     return answer
 

@@ -65,6 +65,11 @@ _GITHUB_RECONCILIATION_EVENTS = {
     "branch_protection_rule",
     "repository",
 }
+#: GitHub events a waiting run's hook can be resumed by (services/run_hooks.github_tokens):
+#: accepted for a bound repository so run_hooks.route_github_event sees them. `workflow_run` is
+#: here alone — it is not a reconciliation signal — and was stored `unrouted`, so a github:ci
+#: hook could never fire.
+_GITHUB_HOOK_EVENTS = {"workflow_run", "check_run", "pull_request", "push"}
 _GITHUB_COMMUNITY_ACTIONS = {
     "issues": {"opened", "edited", "reopened"},
     "issue_comment": {"created"},
@@ -1251,7 +1256,13 @@ class InboundWebhookService:
             and (community_event_type or legacy_routed)
             and not own_sender
         )
-        routed = bool(community_routed or reconciliation_routed)
+        hook_routed = bool(
+            normalized_source == "github"
+            and not gh_handshake
+            and project_id
+            and provider_event in _GITHUB_HOOK_EVENTS
+        )
+        routed = bool(community_routed or reconciliation_routed or hook_routed)
         target_project_id = project_id or audit_project_id
         status = (
             "accepted"
@@ -1331,9 +1342,13 @@ class InboundWebhookService:
                     "github.repository_signal"
                     if reconciliation_routed
                     else (
-                        "webhook.inbound.ignored"
-                        if own_sender
-                        else "webhook.inbound.unrouted"
+                        "github.run_hook_signal"
+                        if hook_routed
+                        else (
+                            "webhook.inbound.ignored"
+                            if own_sender
+                            else "webhook.inbound.unrouted"
+                        )
                     )
                 )
             )
