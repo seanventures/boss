@@ -33,6 +33,8 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from .redaction import redact_secrets
+
 STEP_RUN_TOKEN_HEADER = "X-Step-Run-Token"
 TOKEN_VERSION = 1
 DEFAULT_TOKEN_TTL_SECONDS = 3600
@@ -365,6 +367,12 @@ def append_step_output_chunk(
         raise StepOutputValidationError(
             f"Chunk exceeds maximum size of {MAX_CHUNK_BYTES} bytes."
         )
+    # REDACTED BEFORE IT IS STORED (BOSSAPP-1510 review of #419). Every writer comes through here
+    # (the run-token POST, the in-process writer), and what is stored is what GET .../output and
+    # every live subscriber read: a step that prints `echo $GITHUB_TOKEN` must not publish it.
+    # Credentials only (as the tool log reads output), the whole chunk (bounded by MAX_CHUNK_BYTES
+    # above), never cut first.
+    content = redact_secrets(content)
 
     step_row = connection.execute(
         text(

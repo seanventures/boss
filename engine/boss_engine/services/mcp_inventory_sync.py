@@ -50,6 +50,11 @@ class Inventory(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project_id: str = Field(pattern=NAME)
     source: Source
+    # The workstation companion's own page (loopback only), for the console's "Open companion".
+    companion_url: str | None = Field(default=None, pattern=r"^https://(localhost|127\.0\.0\.1):[0-9]{1,5}/$")
+    # THE PERSON WHOSE WORKSTATION THIS IS: the companion's boss_user (their BOSS email or usr_ id),
+    # published from the workstation. Their companion endpoints are theirs alone (mcp_oauth).
+    owner: str | None = Field(default=None, max_length=320, pattern=r"^[^\s<>\"']+$")
     entries: list[Entry] = Field(max_length=256)
 
     @model_validator(mode="after")
@@ -139,22 +144,58 @@ def _resolve(entry, servers, templates, previous):
     return ("needs_runtime" if entry.kind == "stdio" else "unsupported"), None, None
 
 
-def _register(connection, settings, project, actor, source, entry, servers, templates, prior):
+def _register(connection, settings, project, actor, source, entry, servers, templates, prior, owner=None):
     state, server, new = _resolve(entry, servers, templates, prior)
     if new:
         addr, auth = new
+        provenance = {"source": "client_sync", "client": source}
+        if entry.kind == "stdio" and entry.url and owner:
+            # A WORKSTATION ENDPOINT IS ONE PERSON'S. The companion behind it serves its owner's
+            # upstream session, so only that person may ever hold a credential for it
+            # (mcp_oauth.workstation_owner): the person the workstation published, never
+            # whoever pressed Sync.
+            provenance["owner_principal"] = owner
         try:
             with connection.begin_nested():
                 server = mcp_registry.register_mcp_server(connection, project, entry.name, addr,
                     transport="stdio" if addr.startswith("stdio://") else "http", risk_tier=2,
                     auth={"type": auth}, actor=actor, settings=settings,
-                    provenance={"source": "client_sync", "client": source})
+                    provenance=provenance)
                 connection_credentials.set_policy(connection, project, server["id"], "per_user", actor=actor)
         except mcp_registry.McpServerConflict:
             state, server = "conflict", None
         else:
             servers.append({**server, "credential_policy": "per_user"})
+    elif server and entry.kind == "stdio" and entry.url and owner:
+        _backfill_owner(connection, project, server, owner)
     return state, server
+
+
+def _backfill_owner(connection, project, server, owner):
+    """A companion endpoint registered before owners were recorded (or linked, or added by hand)
+    learns its owner from the workstation that publishes it; an existing owner is never replaced."""
+    if (server.get("provenance") or {}).get("owner_principal"):
+        return
+    connection.execute(text("""UPDATE mcp_servers SET provenance = COALESCE(provenance, '{}'::jsonb)
+        || jsonb_build_object('owner_principal', CAST(:o AS TEXT)) WHERE project_id = :p AND id = :id
+        AND NOT (COALESCE(provenance, '{}'::jsonb) ? 'owner_principal')"""),
+        {"o": owner, "p": project, "id": server["id"]})
+
+
+def owner_principal(connection, published_owner):
+    """The usr_ principal a workstation's published owner names (an id, or a BOSS email), or None."""
+    who = str(published_owner or "").strip()
+    if not who:
+        return None
+    if who.startswith("usr_"):
+        return who
+    try:
+        with connection.begin_nested():
+            found = connection.execute(text("SELECT principal_id FROM identity_users WHERE lower(email) = lower(:e)"),
+                                       {"e": who}).scalars().all()
+    except Exception:  # noqa: BLE001 — an install without identity tables
+        return None
+    return str(found[0]) if len(found) == 1 else None
 
 
 def _store(connection, project, source, entry, state, server, prior):
@@ -169,7 +210,7 @@ def _store(connection, project, source, entry, state, server, prior):
          "binding": entry.bind or (prior and prior["binding"] if entry.kind in {"stdio", "unsupported"} else None)})
 
 
-def sync(connection, settings, project, actor, inventories):
+def sync(connection, settings, project, actor, inventories, owner=None):
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:p))"), {"p": "mcp-sync:" + project})
     servers = mcp_registry.list_mcp_servers(connection, project)
     templates = {t["name"]: t for t in mcp_stdio_templates.list_templates(connection, project)
@@ -181,14 +222,16 @@ def sync(connection, settings, project, actor, inventories):
         # Dropped client entries leave inventory. Registrations and grants remain independently owned.
         connection.execute(text("DELETE FROM mcp_inventory_entries WHERE project_id=:p AND source=:s"),
                            {"p": project, "s": batch.source})
+        batch_owner = owner_principal(connection, batch.owner) or owner
         for entry in batch.entries:
             prior = previous.get(entry.name)
-            state, server = _register(connection, settings, project, actor, batch.source, entry, servers, templates, prior)
+            state, server = _register(connection, settings, project, actor, batch.source, entry, servers, templates,
+                                      prior, batch_owner)
             _store(connection, project, batch.source, entry, state, server, prior)
     return history(connection, project)
 
 
-def configure(connection, settings, project, actor, source, name, target, url):
+def configure(connection, settings, project, actor, source, name, target, url, owner=None):
     """Finish a pending import using a personal registration or OAuth endpoint."""
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:p))"), {"p": "mcp-sync:" + project})
     params = {"p": project, "s": source, "n": name}
@@ -202,7 +245,7 @@ def configure(connection, settings, project, actor, source, name, target, url):
         raise ValueError("Choose one personal connection or one HTTPS MCP endpoint for an enabled source.")
     entry = Entry(name=name, kind="https" if url else "stdio", auth="oauth" if url else None, url=url, bind=target)
     servers = mcp_registry.list_mcp_servers(connection, project)
-    state, server = _register(connection, settings, project, actor, source, entry, servers, {}, None)
+    state, server = _register(connection, settings, project, actor, source, entry, servers, {}, None, owner)
     if not server:
         raise ValueError("Choose an existing per-person connection with a matching endpoint and name.")
     connection.execute(text("""UPDATE mcp_inventory_entries SET state=:state,server_id=:id,binding=:binding
@@ -211,17 +254,23 @@ def configure(connection, settings, project, actor, source, name, target, url):
     return server["id"]
 
 
-def enable_workstation_reads(connection, settings, project, actor, source, name, url, tools, role=None, *, all_agents=False):
+def enable_workstation_reads(connection, settings, project, actor, source, name, url, tools, role=None, *,
+                             all_agents=False, owner=None):
     """Review the published reads and grant a role or the current crew, preserving explicit opt-outs."""
+    if all_agents == bool(role):
+        # Nobody by default (review of #409): one named agent, or every agent said explicitly.
+        raise ValueError("Choose one agent, or every agent explicitly.")
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:p))"), {"p": "mcp-sync:" + project})
-    entry = next((e for b in published(project) if b.source == source for e in b.entries if e.name == name), None)
+    batch = next((b for b in published(project) if b.source == source), None)
+    entry = next((e for e in (batch.entries if batch else []) if e.name == name), None)
+    owner = owner_principal(connection, batch.owner) if batch else None
     if (not entry or entry.kind != "stdio" or entry.auth != "oauth" or entry.url != url
             or not tools or set(tools) != set(entry.runtime_tools)):
         raise ValueError("The workstation profile changed. Refresh and review its endpoint and tools.")
     prior = connection.execute(text("""SELECT binding FROM mcp_inventory_entries
         WHERE project_id=:p AND source=:s AND name=:n"""), {"p":project,"s":source,"n":name}).mappings().first()
     servers = mcp_registry.list_mcp_servers(connection, project)
-    state, server = _register(connection, settings, project, actor, source, entry, servers, {}, prior)
+    state, server = _register(connection, settings, project, actor, source, entry, servers, {}, prior, owner)
     if not server or state not in {"created", "linked"}:
         raise ValueError("Resolve the connection conflict before assigning an agent.")
     sid = server["id"]
@@ -232,6 +281,9 @@ def enable_workstation_reads(connection, settings, project, actor, source, name,
             or server["credential_policy"] != "per_user" or server["auth"]["type"] != "oauth"):
         raise ValueError("Enable this personal OAuth server at the reviewed endpoint first.")
     overrides = dict(server.get("tool_risk_overrides") or {})
+    if (not_read_only := sorted(t for t in tools if mcp_registry.declares_not_read_only(server, t))):
+        raise ValueError(f"{', '.join(not_read_only)} says it is not read-only. Review it in Tools; "
+                         "it is never made a read here.")
     for tool in tools:
         if (server.get("tool_policy", {}).get(tool) in {"ask", "off"}
                 or overrides.get(tool, 0) != 0 or mcp_registry.tool_quarantined(server, tool)):
@@ -245,8 +297,6 @@ def enable_workstation_reads(connection, settings, project, actor, source, name,
     for tool in tools:
         if server.get("tool_policy", {}).get(tool) != "allow":
             mcp_registry.set_tool_policy(connection, project, sid, tool, "allow", actor=actor)
-    if all_agents == bool(role):
-        raise ValueError("Choose the project crew or one agent.")
     assigned = {r["role_key"]: r["tools"] for r in agents.list_role_mcp(connection, project, role)
                 if r["mcp_server_id"] == sid}
     if all_agents:

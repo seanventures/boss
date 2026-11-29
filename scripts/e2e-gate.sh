@@ -172,13 +172,20 @@ if [ -n "$ENT_ENV" ]; then
   fi
 fi
 
+# An install directory as --boss-root holds the install's own .env (0600, the host user): the
+# gate's processes run as another uid and pydantic's env_file read hit "Permission denied: '.env'"
+# (boss-1, v1.0.1). The gate must never read an install's settings or credentials anyway, so the
+# file is masked with an empty one.
+MASK_ENV=()
+[ -e "$BOSS_ROOT/.env" ] && MASK_ENV=(-v /dev/null:/boss/.env:ro)
+
 echo "== e2e-gate $TIER: BOSS $(git -C "$BOSS_ROOT" rev-parse --short HEAD 2>/dev/null || echo '?') in $IMAGE$([ "$INNER" = off ] || echo " (inner sandbox $INNER)")"
 docker run --name "$GATE" --network "$NET" --label boss-e2egate=1 ${SECURITY[@]+"${SECURITY[@]}"} ${ENTERPRISE[@]+"${ENTERPRISE[@]}"} \
   --entrypoint "" -w /tmp --env-file "$WORK/gate.env" \
   -e BOSS_SANDBOX_ISOLATION=required -e BOSS_SANDBOX_NETWORK=off \
   -e BOSS_BUILD_SERVICES_PREFIX=boss_e2egate_ -e BOSS_ARTIFACTS_DIR=/tmp/boss-e2egate-artifacts \
   -e PYTHONPATH=/boss:/boss/engine -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 \
-  -v "$BOSS_ROOT":/boss:ro -v "$ROOT":/gate-src:ro \
+  -v "$BOSS_ROOT":/boss:ro ${MASK_ENV[@]+"${MASK_ENV[@]}"} -v "$ROOT":/gate-src:ro \
   "$IMAGE" sh -c 'mkdir -p /tmp/boss-gate-output && exec "$@"' sh \
   ${ENTRY[@]+"${ENTRY[@]}"} python3 "/gate-src/tests/e2e/gate/$TIER.py" \
   --out /tmp/boss-gate-output/results.json > "$WORK/out/gate.log" 2>&1

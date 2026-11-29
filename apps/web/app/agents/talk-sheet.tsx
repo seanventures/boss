@@ -7,7 +7,7 @@
  * scopes the work and ends in a start card (§0.2 A.2).
  */
 
-import { ChatCircleText, PlugsConnected } from "@phosphor-icons/react";
+import { ArrowSquareOut, ChatCircleText, PlugsConnected } from "@phosphor-icons/react";
 import { GatedButton } from "../../components/gated";
 import { ChatFullscreenButton, useChatFullscreen } from "../../components/chat-fullscreen";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -99,7 +99,7 @@ export function TalkSheet({ projectId, actor, conversationId, greet, draft, book
                         const question = [...(conversation?.turns ?? [])].reverse().find((turn) => turn.speakerKind === "person")?.content ?? draft ?? "";
                         onClose();
                         openDockAbout({ subject: null, question, role: roleKey || null, roleKey: roleKey || null, fresh: true });
-                      }}>Continue in Talk to BOSS</button>
+                      }}><ArrowSquareOut size={15} aria-hidden="true"/>Continue in Talk to BOSS</button>
               <span title="Your question is carried over. Tool access requires a configured connection and permission.">Review your question before sending</span>
             </div>
           ) : null}

@@ -6,11 +6,12 @@ import { McpSync } from "../app/skills/mcp-sync";
 
 const api = vi.hoisted(() => ({ inventory: vi.fn(), syncWorkstation: vi.fn(), configureImport: vi.fn(), enableImportedReads: vi.fn() }));
 vi.mock("../lib/kit-api", () => ({ mcpApi: api }));
-vi.mock("../components/gated", () => ({ GatedButton: ({ permission, ...props }: any) => <button {...props} /> }));
+vi.mock("../components/gated", () => ({ GatedButton: ({ permission, projectId, ...props }: any) => <button {...props} />,
+  useGate: () => ({ allowed: true, reason: "", props: {}, sr: null, guard: (f: any) => f }) }));
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 it("syncs the project with one click and distinguishes registrations from host-only entries", async () => {
-  api.inventory.mockResolvedValue({ ok: true, data: { items: [] } });
+  api.inventory.mockResolvedValue({ ok: true, data: { items: [], companion_url: "https://localhost:8796/" } });
   api.syncWorkstation.mockResolvedValue({ ok: true, data: { items: [
     { name: "wiki", source: "codex", state: "linked", server_id: "abc" },
     { name: "tickets", source: "codex", state: "needs_runtime", server_id: null },
@@ -20,7 +21,7 @@ it("syncs the project with one click and distinguishes registrations from host-o
   try {
     await act(async () => root.render(<McpSync projectId="p" actor="user" onSynced={reload} onOpen={open} onInspect={inspect} />));
     await act(async () => host.querySelector("button")!.click());
-    expect(api.syncWorkstation).toHaveBeenCalledWith("p", "user", []);
+    expect(api.syncWorkstation).toHaveBeenCalledWith("p", "user");
     expect(host.querySelector('a[href="https://localhost:8796/"]')?.textContent).toContain("Open companion");
     expect(host.textContent).toContain("boss mcp pair --copy");
     expect(reload).toHaveBeenCalledOnce();
@@ -56,7 +57,7 @@ it("shows source properties for a disabled entry and connects a pending entry fr
   } finally { act(() => root.unmount()); host.remove(); }
 });
 
-it("shows published endpoints and assigns the published reads to the project crew", async () => {
+it("grants the published reads only to the agent the admin names", async () => {
   const { ImportDrawer } = await import("../app/skills/mcp-sync");
   const host = document.createElement("div"), root = createRoot(host);
   document.body.appendChild(host);
@@ -68,25 +69,32 @@ it("shows published endpoints and assigns the published reads to the project cre
       projectId="p" actor="operator" onClose={vi.fn()} onConnected={connected} />));
     const panel = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(panel.querySelector<HTMLInputElement>('input[type=url]')?.value).toBe(row.properties.url);
-    expect(panel.textContent).toContain("Every project agent");
+    // Review of #409: nobody by default — the grant waits for a named agent.
+    const grant = panel.querySelector<HTMLButtonElement>("fieldset button")!;
+    expect(grant.disabled).toBe(true);
+    const pick = panel.querySelector<HTMLSelectElement>('select[aria-label="Agent to grant"]')!;
+    expect([...pick.options].map(o => o.value)).toEqual(["", "engineering_captain"]);
+    await act(async () => { pick.value = "engineering_captain"; pick.dispatchEvent(new Event("change", { bubbles: true })); });
     api.enableImportedReads.mockResolvedValue({ok:true, data:{server_id:"registered"}});
-    await act(async () => panel.querySelector<HTMLButtonElement>("fieldset button")!.click());
-    expect(api.enableImportedReads).toHaveBeenCalledWith("p", "operator", row);
+    await act(async () => grant.click());
+    expect(api.enableImportedReads).toHaveBeenCalledWith("p", "operator", row, { role: "engineering_captain" });
     expect(connected).toHaveBeenCalledWith("registered");
   } finally {act(() => root.unmount()); host.remove();}
 });
 
-it("sync includes the displayed read profiles and reports a connector whose policy blocked assignment", async () => {
+it("sync registers the published servers and grants no agent", async () => {
   const row = { name:"tickets", source:"codex", state:"available", server_id:null,
     properties:{ kind:"stdio", url:"https://tickets.example/mcp", auth:"oauth", runtime_tools:["search"] } };
   const disabled = { ...row, name:"disabled", state:"disabled" };
   api.inventory.mockResolvedValue({ok:true, data:{items:[row, disabled]}});
-  api.syncWorkstation.mockResolvedValue({ok:true, data:{items:[row, disabled], agent_access:[{name:"tickets",error:"Review the policy"}]}});
+  api.syncWorkstation.mockResolvedValue({ok:true, data:{items:[row, disabled]}});
   const host = document.createElement("div"), root = createRoot(host);
   try {
     await act(async () => root.render(<McpSync projectId="p" actor="user" onSynced={vi.fn()} onOpen={vi.fn()} onInspect={vi.fn()}/>));
     await act(async () => host.querySelector("header button")!.dispatchEvent(new MouseEvent("click",{bubbles:true})));
-    expect(api.syncWorkstation).toHaveBeenCalledWith("p","user",[row]);
-    expect(host.textContent).toContain("tickets — Review the policy");
+    expect(api.syncWorkstation).toHaveBeenCalledWith("p","user");
+    expect(host.textContent).not.toContain("Agent access on sync");
+    // No companion published, so no hard-coded companion link.
+    expect(host.querySelector('a[href*="localhost"]')).toBeNull();
   } finally {act(() => root.unmount());}
 });

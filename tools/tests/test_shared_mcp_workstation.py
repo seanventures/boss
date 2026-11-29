@@ -39,7 +39,7 @@ def test_pair_once_consent_and_read_two_independent_resources(tmp_path):
             issuer = profiles[name]["issuer"]
             params = {"client_id":"boss-host-companion","redirect_uri":CALLBACK,"resource":issuer+"/mcp",
                       "response_type":"code","code_challenge_method":"S256","code_challenge":CHALLENGE,
-                      "state":"state-from-boss-1234"}
+                      "state":"state-from-boss-1234","login_hint":"owner@example.test"}
             page = browser.get("/connect/"+name+"/authorize", params=params)
             import re
             nonce = re.search(r'name="request" value="([^"]+)"',page.text)[1]

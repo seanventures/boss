@@ -33,13 +33,18 @@ from scripts.install.mcp_sync import apply_runtimes, write_snapshot
 
 
 class Pairing:
-    def __init__(self, directory, names, binding=None):
+    def __init__(self, directory, names, binding=None, user=""):
+        # The workstation's person as configured (boss_user): bound from the start, never TOFU.
+        self.configured_user = user or ""
         self.store = GrantStore(directory / "paired-browser.json", binding) if binding else None
         self.code_file = directory / "pairing-request.json"
         self.names = tuple(names)
         self.browser_digest = ""
         self.expires = 0
         self.selected = set()
+        # THE ONE BOSS PERSON this workstation serves: bound at the first approved consent, and
+        # every later consent must be asked for by the same person (login_hint from BOSS).
+        self.user = ""
 
     def claim(self, code, selected):
         if not selected or not isinstance(selected, list) or not all(isinstance(n, str) and n in self.names for n in selected):
@@ -62,9 +67,27 @@ class Pairing:
         self.browser_digest = digest(key)
         self.selected = set(selected)
         self.expires = time.time() + 8 * 3600
-        if self.store:
-            self.store.save({"browser": self.browser_digest, "selected": sorted(self.selected), "expires": self.expires})
+        self.save()
         return key
+
+    def save(self):
+        if self.store:
+            self.store.save({"browser": self.browser_digest, "selected": sorted(self.selected),
+                             "expires": self.expires, "user": self.user})
+
+    def bind_check(self, user):
+        if not isinstance(user, str) or not user or len(user) > 320:
+            raise ValueError("BOSS did not say which person is asking. Start the sign-in from BOSS.")
+        bound = self.configured_user or self.user
+        if bound and not hmac.compare_digest(bound.lower().encode(), user.lower().encode()):
+            raise ValueError("This workstation serves another BOSS person. Only they can connect it.")
+
+    def bind(self, user):
+        """Refuse a consent asked for by anyone but the bound person; bind the first one."""
+        self.bind_check(user)
+        if not self.user and not self.configured_user:
+            self.user = user
+            self.save()
 
     def valid(self, key):
         return (isinstance(key, str) and bool(key) and self.expires > time.time() and
@@ -83,6 +106,7 @@ def browser_app(origin, pairing, resources):
                 pairing.browser_digest = state.get("browser", "")
                 pairing.selected = set(state.get("selected", []))
                 pairing.expires = state.get("expires", 0)
+                pairing.user = state.get("user", "")
             yield
 
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
@@ -144,6 +168,7 @@ def browser_app(origin, pairing, resources):
                 if pairing.store:
                     pairing.store.save({})
                 pairing.expires = 0
+                pairing.user = ""  # Unpairing also releases the person this workstation served.
             return {"forgotten": True}
         return Response(status_code=404)
 
@@ -208,7 +233,11 @@ def applications(config, directory):
     adapters = config["connectors"]
     if not adapters or len(adapters) > 64 or not all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}", n) for n in adapters):
         raise ValueError("Configure named workstation connectors.")
-    pairing = Pairing(directory, adapters, digest(json.dumps([origin, config["callback"], adapters], sort_keys=True)))
+    owner = config.get("boss_user", "")
+    if owner and (not isinstance(owner, str) or len(owner) > 320 or not re.fullmatch(r"[^\s<>\"']+", owner)):
+        raise ValueError("boss_user must be your BOSS sign-in email")
+    pairing = Pairing(directory, adapters, digest(json.dumps([origin, config["callback"], adapters, owner], sort_keys=True)),
+                      user=owner)
     resources = {}
     apps = {}
     for name, entry in adapters.items():
@@ -263,11 +292,19 @@ def publish(config):
                 os.replace(f.name, folder / (name + ".json"))
             finally:
                 Path(f.name).unlink(missing_ok=True)
+    # Where this workstation's companion page is, for the console's "Open companion".
+    companion = f"https://localhost:{config['pair_port']}/" if config.get("pair_port") else None
+    owner = config.get("boss_user") or None
+    if companion:
+        # The page, and WHOSE workstation this is: BOSS records that person as the owner of every
+        # endpoint published here (Inventory.owner), not whoever presses Sync.
+        (folder.parent / f"{project}--companion.json").write_text(json.dumps({"url": companion, "owner": owner}))
     if destination.get("inventory"):
         rows = [{"name": name, "kind": "stdio"} for name in config["connectors"]]
         apply_runtimes(rows, folder.parent / (folder.name + ".json"))
         write_snapshot(Path(destination["install"]), project, source, json.dumps({
-            "project_id": project, "source": source, "entries": rows}))
+            "project_id": project, "source": source, "entries": rows,
+            **({"companion_url": companion} if companion else {}), **({"owner": owner} if owner else {})}))
 
 
 

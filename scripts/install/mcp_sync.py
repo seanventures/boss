@@ -208,7 +208,16 @@ def export(args):
         indexed[name]["bind"] = target
     if not NAME.fullmatch(args.project) or len(rows) > 256:
         raise ValueError("Invalid project or more than 256 servers.")
-    data = json.dumps({"project_id": args.project, "source": args.source, "entries": rows}, indent=2)
+    snapshot = {"project_id": args.project, "source": args.source, "entries": rows}
+    companion = Path(install) / ".boss/mcp-runtimes" / f"{args.project}--companion.json" if install else None
+    if companion is not None and companion.is_file():
+        published = json.loads(companion.read_text())
+        url, owner = published.get("url"), published.get("owner")
+        if isinstance(url, str) and re.fullmatch(r"https://(localhost|127\.0\.0\.1):[0-9]{1,5}/", url):
+            snapshot["companion_url"] = url
+        if isinstance(owner, str) and re.fullmatch(r"[^\s<>\"']{1,320}", owner):
+            snapshot["owner"] = owner  # whose workstation this is (the companion's boss_user)
+    data = json.dumps(snapshot, indent=2)
     if not (args.publish or args.watch or args.link):
         print(data)
         return

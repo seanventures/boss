@@ -731,7 +731,7 @@ class Shell:
 
     def _print_output(self, run_id: str, msg: dict[str, Any]) -> None:
         data = msg.get("data") or {}
-        if data.get("source") != "output" or (data.get("data") or {}).get("kind") not in ("text", "json"):
+        if data.get("source") != "output":
             return
         body = data.get("data") or {}
         text = self.tui.redact(str(body.get("chunk") or ""), self.client.config.api_key)

@@ -235,6 +235,14 @@ class HostAuthorization:
                 return failure()
             if len(self.pending) >= 16 or self.failed_approvals >= 5:
                 return failure("temporarily_unavailable", 429)
+            # WHO IS ASKING. BOSS names the person whose sign-in this is (login_hint); the page
+            # shows it, and a paired workstation serves only the person it is bound to.
+            asker = params.get("login_hint", "")
+            if self.pairing is not None:
+                try:
+                    self.pairing.bind_check(asker)
+                except ValueError as refused:
+                    return failure("access_denied", 403, str(refused))
             nonce = secrets.token_urlsafe(32)
             browser_secret = secrets.token_urlsafe(32)
             self.pending[digest(nonce)] = {"params": params, "browser": digest(browser_secret),
@@ -245,6 +253,8 @@ class HostAuthorization:
             content = ui.pair_form(self.pairing.names) if paired else ""
             renewal = (f"BOSS renews this connection for up to {self.renewal_hours} hours after approval."
                        if self.renewal_hours else "This connection requires approval again when access expires.")
+            content += (f'<p class="asker">Requested by BOSS user <strong>{escape(asker)}</strong></p>'
+                        if asker else '<p class="asker">BOSS did not say which person is asking.</p>')
             content += (f'<form id="consent" method="post" action="{self.browser_path}/consent"'
                         + (' hidden' if paired else '') + '>'
                         f'<p>Allow BOSS to use these read tools.</p><ul class="tool-list">{tool_list}</ul>'
@@ -297,6 +307,11 @@ class HostAuthorization:
             elif (values.get("decision") == "allow" and self.failed_approvals < 5
                   and (self.pairing.allowed(values.get("paired_session", ""), self.connector) if self.pairing else
                        hmac.compare_digest(digest(values.get("approval_code", "")), self.approval_hash))):
+                if self.pairing is not None:
+                    try:
+                        self.pairing.bind(params.get("login_hint", ""))
+                    except ValueError as refused:
+                        return failure("access_denied", 403, str(refused))
                 code = secrets.token_urlsafe(32)
                 self.tokens.clear()
                 self.codes.clear()

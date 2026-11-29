@@ -51,6 +51,7 @@ import dataclasses
 import inspect
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -978,7 +979,11 @@ def check_local_first(bg: Optional[Background]) -> str:
         raise CheckFailed("this BOSS has no local-first suites: "
                           + ", ".join(LOCAL_FIRST_SUITES))
     code, out = bg.wait(420)
-    last = _tail(out, 1)
+    # pytest's summary line, not whatever a teardown printed after it (an identity shadow
+    # flush warning at exit read as "the suites did not run" once they all passed).
+    summaries = [ln for ln in out.splitlines()
+                 if re.search(r"\b\d+ (passed|failed|skipped|error)|no tests ran", ln)]
+    last = summaries[-1].strip("= ") if summaries else _tail(out, 1)
     if code != 0:
         failed = [ln for ln in out.splitlines() if ln.startswith(("FAILED", "ERROR"))]
         detail = bg.signal_detail or format_child_exit(code, timed_out=bg.timed_out)

@@ -453,6 +453,13 @@ describe("every answer sends what it sent before", () => {
     expect(q(row, '[data-testid="decision-separation"]')?.dataset.category).toBe("code");
     expect(q(one({ ...READY, id: "dec_plain" } as unknown as DecisionFeedItem),
              '[data-testid="decision-separation"]')).toBeNull();
+    const waivedWords = "Approved by the person who asked for it: the only person on this install (logged)";
+    const waived = { ...READY, id: "dec_sod_w",
+      separation: parseSeparation({ rule, category: "production", kind: "deploy_stack", waived_words: waivedWords }),
+      allowedActions: MERGE_OFFERS.slice(0, 2) } as unknown as DecisionFeedItem;
+    const shown = q(one(waived), '[data-testid="decision-separation"]');
+    expect(shown?.textContent).toBe(waivedWords);
+    expect(shown?.dataset.waived).toBe("1");
     expect(parseSeparation({ rule: "", category: "code" })).toBeNull();
     expect(parseSeparation({ rule: "x", category: "anything" })).toBeNull();
   });

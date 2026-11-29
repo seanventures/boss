@@ -2,38 +2,51 @@
 
 import React, { useState } from "react";
 import { ShieldCheck } from "@phosphor-icons/react";
-import { GatedButton } from "../../components/gated";
-import { mcpApi, type McpInventoryEntry } from "../../lib/kit-api";
+import { GatedButton, useGate } from "../../components/gated";
+import { mcpApi, type CrewMember, type McpInventoryEntry } from "../../lib/kit-api";
 
 export function hasPublishedReads(row: McpInventoryEntry) {
   return Boolean((row.server_id || row.state === "available") && row.properties?.auth === "oauth"
     && row.properties?.url && row.properties.runtime_tools?.length);
 }
 
-export function McpAgentSetup({ row, projectId, actor, onEnabled }: {
-  row: McpInventoryEntry; projectId: string; actor: string; onEnabled: (id: string) => void;
+export function McpAgentSetup({ row, projectId, actor, crew = [], onEnabled }: {
+  row: McpInventoryEntry; projectId: string; actor: string; crew?: CrewMember[]; onEnabled: (id: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  // NOBODY BY DEFAULT (review of #409): the admin names one agent, or picks "every agent"
+  // knowing how many that is. Sync itself never grants.
+  const [target, setTarget] = useState("");
+  const reviewGate = useGate("mcp_server:review", projectId);
   if (!hasPublishedReads(row)) return null;
+  const agents = crew.filter(m => m.role_key !== "human");
   async function enable() {
+    if (!target) return;
     setBusy(true);
     setMessage("");
     try {
-      const result = await mcpApi.enableImportedReads(projectId, actor, row);
+      const result = await mcpApi.enableImportedReads(projectId, actor, row, target === "*" ? { all_agents: true } : { role: target });
       if (result.ok) {
-        setMessage("Project defaults applied. Individual opt-outs are preserved.");
+        setMessage(target === "*" ? `Granted to all ${agents.length} agents. Agents switched off stay off.` : "Granted.");
         onEnabled(result.data.server_id);
       } else setMessage(result.error);
     } finally { setBusy(false); }
   }
   return <fieldset className="mcp-agent-setup" disabled={busy}>
-    <legend>Project agent access</legend>
-    <small>Every project agent can use these reads with the requesting person’s connected account. Agents switched off stay off.</small>
+    <legend>Agent access</legend>
+    <small>Marks these tools read-only and grants them to the agent you choose. Each person still uses their own account.</small>
     <code>{row.properties?.runtime_tools?.join(", ")}</code>
-    <GatedButton permission="mcp_server:review" type="button" className="kit-btn kit-btn-primary"
-      onClick={() => void enable()} title="Mark these tools read-only and grant them to every project agent">
-      <ShieldCheck size={15} aria-hidden="true"/>{busy ? "Applying…" : "Apply to project agents"}</GatedButton>
+    <label className="kit-field"><span className="kit-field-label">Agent</span>
+      <select value={target} onChange={e => setTarget(e.target.value)} aria-label="Agent to grant">
+        <option value="">Choose an agent</option>
+        {agents.map(m => <option key={m.role_key} value={m.role_key}>{m.display_name || m.role_key}</option>)}
+        {agents.length > 1 && <option value="*">Every agent ({agents.length})</option>}
+      </select></label>
+    <GatedButton permission="agent_ability:assign" projectId={projectId} type="button" className="kit-btn kit-btn-primary"
+      disabled={!target || !reviewGate.allowed} onClick={() => void enable()}
+      title={reviewGate.allowed ? "Mark these tools read-only and grant them to the chosen agent" : reviewGate.reason}>
+      <ShieldCheck size={15} aria-hidden="true"/>{busy ? "Applying…" : "Grant reads"}</GatedButton>
     {message && <span role="status">{message}</span>}
   </fieldset>;
 }

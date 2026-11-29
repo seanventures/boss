@@ -287,6 +287,7 @@ def withdraw_orphaned(connection, project_id: Optional[str] = None, *,
     """
     where = ["status IN :open",
              "(recommendation->>'workflow_run_id' IS NOT NULL "
+             " OR recommendation->>'held_run_id' IS NOT NULL "
              " OR recommendation->>'action' = 'resume_workflow')"]
     params: dict[str, Any] = {"open": list(UNANSWERED)}
     if project_id:

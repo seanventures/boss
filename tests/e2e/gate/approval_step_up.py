@@ -185,7 +185,20 @@ def main() -> int:
         return me.post(f"/v1/delivery-workflows/{path}", headers=csrf(me),
                        json={"project_id": PROJECT, "actor": "ceo", **body})
 
-    worker = {"Authorization": f"Bearer {os.environ['BOSS_E2E_GATE_WORKER_KEY']}"}
+    # The worker as an install's worker authenticates: a fresh install retires the static
+    # BOSS_WORKER_API_KEY at the claim (BOSSAPP-1536), and the worker ticks with a short-lived
+    # rotating credential minted from the vault. An older BOSS has no such credential: its
+    # static key still works after the claim.
+    worker_token = os.environ["BOSS_E2E_GATE_WORKER_KEY"]
+    try:
+        from boss_engine.services import worker_credentials
+    except ImportError:
+        worker_credentials = None
+    if worker_credentials is not None:
+        with engine.begin() as db:
+            worker_token = worker_credentials.mint_worker_credential(
+                worker_id="e2egate-worker", db=db).token
+    worker = {"Authorization": f"Bearer {worker_token}"}
 
     def tick() -> None:
         r = client().post("/v1/delivery-workflows/run-capabilities", headers=worker,

@@ -121,7 +121,7 @@ CSA STAR registration or penetration-test letter exists for BOSS or for the vend
 | IAM-e | Least privilege / RBAC | Yes | BOSS | IA-8. |
 | IAM-f | Provisioning and de-provisioning | Yes | Shared | IA-7 (SCIM). |
 | IAM-g | Access reviews | N/A | Customer | Customer process; BOSS lists roles and bindings (IA-10). |
-| IAM-h | Segregation of duties | Yes | BOSS | Two-person tier 3; the requester never approves their own production, code or money change (R8 resolved); solo-development and break-glass exceptions are audited. |
+| IAM-h | Segregation of duties | Yes | BOSS | Two-person tier 3; the requester never approves their own production, code or money change (R8 resolved); a single-person install may self-approve, and that and break-glass are audited. |
 | IAM-i | Privileged access management | Partial | BOSS | MFA for admins; `run_on_host` off by default (IA-13); approval delegations cannot cover merges, deploys, budget or security changes (identity/approval_delegations.py:275). |
 | IAM-j | Machine / service identities | Yes | BOSS | IA-11, IA-12. |
 | IAM-k | Session management | Yes | BOSS | IA-6. |
