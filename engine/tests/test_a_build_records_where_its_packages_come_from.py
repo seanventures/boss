@@ -117,3 +117,17 @@ def test_goproxy_is_validated_entry_by_entry_on_both_separators():
     assert not en.problems({"BOSS_GOSUMDB": "sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh"})
     assert en.registry_endpoints({"BOSS_GOPROXY": "https://go.example|https://go2.example:8443,direct"}) \
         == [("go.example", 443), ("go2.example", 8443)]
+
+
+@pytest.mark.parametrize("url,origin", [
+    ("https://nexus_int.example/repository/pypi/simple", "https://nexus_int.example"),
+    ("https://mirror.example./simple", "https://mirror.example."),
+    ("https://[2001:db8::10]:8443/simple", "https://[2001:db8::10]:8443"),
+])
+def test_real_registry_hosts_stay_accepted(tmp_path, url, origin):
+    """Review of #387: the host rule must not refuse what worked before (package_environment
+    fails closed): an `_` in a label, a trailing dot. An IPv6 origin keeps its brackets."""
+    assert not en.problems({"BOSS_PIP_INDEX_URL": url})
+    assert en.package_environment({"BOSS_PIP_INDEX_URL": url})["PIP_INDEX_URL"] == url
+    found = en.package_sources({"BOSS_PIP_INDEX_URL": url}, ca_path=str(tmp_path / "x"), trust_env={})
+    assert found["pip"] == {"origin": origin, "from": "BOSS_PIP_INDEX_URL"}

@@ -170,14 +170,15 @@ def end_build_jobs(connection, run_id: str, *, reason: str,
     Shepherd's restart, a retry on a new version, a manager's takeover, an approved resume).
     Raises StillExecuting, and ends nothing, while the attempt executes (executing_now):
     replacing a live execution's job is how REC-34 cancelled a build twice. The jobs are locked
-    first and the check made under that lock, so a worker cannot claim one between the check
-    and the cancel. Returns how many jobs were ended."""
+    first, in id order (two remedies on one run never deadlock), and the check made under that
+    lock, so a worker cannot claim one between the check and the cancel. Returns how many jobs were ended."""
     import json
 
     run_id = str(run_id)
     ids = [r[0] for r in connection.execute(sql(
         "SELECT id FROM jobs WHERE kind = 'code.task' AND payload->>'run_id' = :r AND status IN "
-        "('queued', 'leased', 'running', 'failed_retryable') FOR UPDATE"), {"r": run_id}).all()]
+        "('queued', 'leased', 'running', 'failed_retryable') ORDER BY id FOR UPDATE"),
+        {"r": run_id}).all()]
     if executing_now(connection, run_id):
         raise StillExecuting(run_id)
     if not ids:

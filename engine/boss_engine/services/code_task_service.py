@@ -3633,9 +3633,10 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
 
     result = run_liveness.run_once(run_id, execute, on_join=_joined)
     if joined and _resumed_after_park(engine, run_id, result):
-        # A JOINED PARK IS NOT THIS JOB'S ANSWER (review of #387): the attempt this redelivery
-        # joined parked on a person (the plan gate) and, while it ended, the person approved:
-        # the run is running again. Its "blocked" result is history; this job runs the resume.
+        # A JOINED PARK OR STAND-DOWN IS NOT THIS JOB'S ANSWER (review of #387): the attempt this
+        # redelivery joined parked on a person (the plan gate) and the person approved while it
+        # ended, or it stood down because its own job was replaced. The run is running; this
+        # job runs it.
         return run_liveness.run_once(run_id, execute, on_join=_joined)
     return result
 
@@ -3655,9 +3656,13 @@ def _job_still_ours(engine, job_id: str, fencing_token: str) -> bool:
 
 
 def _resumed_after_park(engine, run_id: str, result: Any) -> bool:
-    """The joined attempt's result parked the run on a person, yet the run is running now (the
-    person answered while that attempt was ending)."""
-    if not isinstance(result, dict) or result.get("status") not in ("blocked", "waiting_on_person"):
+    """The joined attempt's answer is not this job's: it parked the run on a person yet the run
+    is running now (the person answered while that attempt was ending), or it stood down because
+    its own job was replaced (job_replaced) while the run still runs."""
+    if not isinstance(result, dict):
+        return False
+    stood_down = result.get("status") == "cancelled" and result.get("reason") == "job_replaced"
+    if not stood_down and result.get("status") not in ("blocked", "waiting_on_person"):
         return False
     with _transaction(engine) as c:
         run = load_code_task_run(c, run_id)

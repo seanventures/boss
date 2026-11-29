@@ -80,6 +80,10 @@ CA_MAX_BYTES = 500 * 1024
 CA_CONTAINER_PATH = "/etc/boss/extra-ca.pem"
 #: The install's copy the containers mount, relative to the directory that holds .env.
 CA_INSTALL_COPY = os.path.join(".boss", "extra-ca.pem")
+#: A URL's host as registries are really named: labels of letters, digits, `-` and `_` (an
+#: internal `nexus_int.corp`), an optional trailing dot (`mirror.corp.`). Never `%`, `;`, `@`.
+_URL_HOST_RE = re.compile(r"^(?=.{1,254}$)[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
+                          r"(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*\.?$")
 _HOST_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
 _GO_PATTERN_RE = re.compile(r"^[A-Za-z0-9._~*/-]+$")
 _PEM_CERT = re.compile(rb"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----")
@@ -111,7 +115,7 @@ def check_url(name: str, value: str, *, allow_http: bool = False) -> None:
     # THE HOST IS A HOST NAME OR AN ADDRESS, nothing else: `mirror%40TOKEN` or `mirror;TOKEN`
     # is a token riding in the host part (review of #387).
     host = parts.hostname.strip("[]")
-    if not (_HOST_RE.match(host) or _is_ip(host)):
+    if not (_URL_HOST_RE.match(host) or _is_ip(host)):
         raise SettingError(f"{name} ({what}) has an invalid host name")
     if _is_loopback(parts.hostname):
         raise SettingError(
@@ -290,7 +294,7 @@ def problems(env: Mapping[str, str]) -> list[str]:
         words = gosumdb.split()
         if (words[0].lower() == "off" or len(words) > 2
                 or not re.match(r"^[A-Za-z0-9.+/-]+$", words[0])
-                or not _HOST_RE.match(words[0].split("+")[0].lower())):
+                or not _URL_HOST_RE.match(words[0].split("+")[0].lower())):
             out.append("BOSS_GOSUMDB must name a checksum database (`sum.golang.org`, optionally "
                        "followed by its https mirror URL); it cannot turn checking off")
         elif len(words) == 2:
@@ -436,7 +440,8 @@ def _origin(name: str, url: str, *, allow_http: bool = False) -> Optional[str]:
     except SettingError:
         return None
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
+    host = f"[{parts.hostname}]" if ":" in str(parts.hostname) else parts.hostname
+    return f"{parts.scheme}://{host}" + (f":{parts.port}" if parts.port else "")
 
 
 def ca_evidence(path: str = CA_CONTAINER_PATH,
