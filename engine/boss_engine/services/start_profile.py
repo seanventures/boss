@@ -57,6 +57,8 @@ class _Session:
     first_event: Optional[float] = None
     ended: Optional[float] = None
     gap: Optional[float] = None
+    #: Of the gap: seconds in sandbox commands (gates, installs) and waiting for the heavy slot.
+    gap_work: dict[str, float] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         def r(v: Optional[float]) -> Optional[float]:
@@ -69,7 +71,8 @@ class _Session:
                 "to_first_event": r(None if self.first_event is None
                                     else self.first_event - self.asked),
                 "seconds": r(None if self.ended is None else self.ended - self.asked),
-                "gap_from_previous": r(self.gap)}
+                "gap_from_previous": r(self.gap),
+                **{f"gap_{k}": r(v) for k, v in self.gap_work.items()}}
 
 
 @dataclass
@@ -81,6 +84,8 @@ class _Profile:
     prep: list[tuple[str, float]] = field(default_factory=list)
     sessions: list[_Session] = field(default_factory=list)
     reuse: dict[str, Any] = field(default_factory=dict)
+    #: Work since the last session ended, handed to the next session's gap.
+    pending: dict[str, float] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -160,6 +165,16 @@ def note_reuse(key: str, value: Any, run_id: Optional[str] = None) -> None:
             prof.reuse[key] = value
 
 
+def spent(kind: str, seconds: float, run_id: Optional[str] = None) -> None:
+    """Time between sessions that is work, not start overhead: `commands` (a sandbox command)
+    or `slot_wait` (waiting for the heavy-build slot)."""
+    prof = _profile(run_id)
+    if prof is None:
+        return
+    with prof.lock:
+        prof.pending[kind] = prof.pending.get(kind, 0.0) + max(0.0, float(seconds))
+
+
 def session_asked(*, stage: Optional[str], read_only: bool, resumed: bool) -> Optional[tuple]:
     """An engine session of the current run is asked (ContractedAgent.run_role, every engine).
     Returns the session's handle (for `first_event` / `session_ended`), or None."""
@@ -173,7 +188,9 @@ def session_asked(*, stage: Optional[str], read_only: bool, resumed: bool) -> Op
         last_end = max((s.ended for s in prof.sessions if s.ended is not None), default=None)
         sess = _Session(stage=str(stage or ""), read_only=bool(read_only), asked=at,
                         resumed=bool(resumed),
-                        gap=None if last_end is None else max(0.0, at - last_end))
+                        gap=None if last_end is None else max(0.0, at - last_end),
+                        gap_work=dict(prof.pending) if last_end is not None else {})
+        prof.pending = {}
         if len(prof.sessions) < _SESSIONS_CAP:
             prof.sessions.append(sess)
     _OPEN.session = (prof, sess)
@@ -237,6 +254,11 @@ def summary(run_id: str) -> Optional[dict[str, Any]]:
         return round(pts[b] - pts[a], 3) if a in pts and b in pts else None
 
     gaps = sorted(s["gap_from_previous"] for s in sessions if s["gap_from_previous"] is not None)
+    # The gap less the work done in it (gates, installs, the slot wait): what a stage boundary
+    # itself costs.
+    overhead = sorted(max(0.0, s["gap_from_previous"] - (s.get("gap_commands") or 0.0)
+                          - (s.get("gap_slot_wait") or 0.0))
+                      for s in sessions if s["gap_from_previous"] is not None)
     ttfe = sorted(s["to_first_event"] for s in sessions if s["to_first_event"] is not None)
     return {
         "claimed_at": prof.claimed_at.isoformat(),
@@ -253,6 +275,8 @@ def summary(run_id: str) -> Optional[dict[str, Any]]:
         "session_to_first_event_p50": _pct(ttfe, 0.5),
         "stage_gap_p50": _pct(gaps, 0.5),
         "stage_gap_p90": _pct(gaps, 0.9),
+        "stage_overhead_p50": _pct(overhead, 0.5),
+        "stage_overhead_p90": _pct(overhead, 0.9),
         "prep": prep,
         "reuse": reuse,
     }
@@ -300,4 +324,4 @@ def finish(engine: Any, run_id: str, project_id: Optional[str]) -> Optional[dict
 
 
 __all__ = ["POINTS", "begin", "engine_started", "finish", "first_event", "mark", "note_reuse",
-           "session_asked", "session_ended", "summary"]
+           "session_asked", "session_ended", "spent", "summary"]

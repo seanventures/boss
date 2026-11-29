@@ -718,10 +718,14 @@ class EphemeralSandbox:
         credential: a credential-shaped name is dropped."""
         # A build/test command works the machine: it runs holding the build's heavy slot
         # (heavy_slot; a no-op outside a tracked build).
-        from . import heavy_slot
+        from . import heavy_slot, start_profile
 
         with heavy_slot.heavy():
-            return self._run(command, timeout=timeout, cwd=cwd, env=env)
+            started = time.monotonic()
+            try:
+                return self._run(command, timeout=timeout, cwd=cwd, env=env)
+            finally:
+                start_profile.spent("commands", time.monotonic() - started)
 
     def _run(self, command: str, *, timeout: Optional[int] = None, cwd: Optional[str] = None,
              env: Optional[dict[str, str]] = None) -> CommandResult:

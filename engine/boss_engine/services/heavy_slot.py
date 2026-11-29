@@ -414,6 +414,9 @@ def _acquire(track: _Track) -> None:
                               {"j": track.job_id})
                     waited = time.monotonic() - started
                     track.waited_total += waited
+                    from . import start_profile
+
+                    start_profile.spent("slot_wait", waited, track.run_id)
                     if track.project_id:
                         emit_event(c, track.project_id, "code_task.heavy_slot_acquired",
                                    "admission", "code_task_run", track.run_id,
