@@ -168,6 +168,7 @@ NOT_GUARDED: dict[str, str] = {
     "use_settled_conclusion_or_reopen_with_new_evidence": _ANSWER,
     "attach_required_evidence": _ANSWER, "resolve_assurance_case": _ANSWER,
     "restore_verifier_preconditions": _ANSWER, "reopen_and_investigate": _ANSWER,
+    "design_assumptions": "a record of the readings a build's architect chose; already decided",
     "storage_rule": "a retention rule; deleting under it is its own card",
     "self_fix.remove": "taking a self-fix off puts back the release that was already approved",
     "capacity_raise": "BOSS's own heavy-slot setting, decided by the system doctor",
