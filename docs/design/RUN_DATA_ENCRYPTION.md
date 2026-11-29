@@ -1,9 +1,24 @@
 # Run data encryption at rest, with a customer-managed key
 
-Ticket: BOSSAPP-1522. Status: **Part 1 (this design, plus key management) is in review.** Part 2
-(encrypting the columns, the decrypt permission, the audit of reads and the migration) is built
-after this design is approved. The first security review's findings are folded in (§16), and
-the reviewer's answers to the open questions are adopted (§14).
+Ticket: BOSSAPP-1522. Status:
+
+- **Part 1 is merged** (#393): this design, plus key management.
+- **Part 2** is built in steps:
+  - **PR A:** the in-SQL guard test, `run_content:read` with its audit, and the first sealed
+    column, a build's files.
+  - **PR B:** the remaining columns, with their migrations.
+  - **PR C:** the installer, the backup and the recovery flag.
+
+The security reviews' findings are folded in (§16), the reviewer's answers to the open questions
+are adopted (§14), and the operator's decision of 2026-11-29 keeps transcripts and briefs
+plaintext (§2, §5.3).
+
+**Switches**
+
+- `BOSS_RUN_DATA_ENCRYPTION=on` seals the columns that are wired, and runs the background
+  migration. With it off, nothing changes. A row sealed earlier stays readable after it is
+  turned off.
+- `BOSS_RUN_DATA_ENCRYPT_TRANSCRIPTS` is off and has only an off path (§5.3).
 
 ## 1. The problem
 
