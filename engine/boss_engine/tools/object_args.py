@@ -32,11 +32,9 @@ CONFINED: dict[str, dict[str, str | tuple[str, ...]]] = {
     "decide": {"decision_id": "decision"},
     "deploy_app": {"run_id": CODE_TASK, "target_id": "deployment_target", "host_id": "deployment_host",
                    "approval_decision_id": "decision"},
-    "deploy_config": {"target_id": "deployment_target", "approval_decision_id": "decision",
-                      "code_task_run_id": CODE_TASK},
+    "deploy_config": {"target_id": "deployment_target", "code_task_run_id": CODE_TASK},
     "promote_config": {"deployment_run_id": "deployment_run", "deployment_id": "deployment_run",
-                       "target_id": "deployment_target",
-                       "approval_decision_id": "decision"},
+                       "target_id": "deployment_target"},
     "rollback_config": {"deployment_run_id": "deployment_run"},
     "create_config_target": {"host_id": "deployment_host"},
     "describe_deployment_target": {"target_id": "deployment_target"},
@@ -111,6 +109,15 @@ CONFINED: dict[str, dict[str, str | tuple[str, ...]]] = {
     "kg_why": {"node_id": "kg_node"},
     "kg_callers": {"node_id": "kg_node"},
     "kg_blast_radius": {"node_id": "kg_node"},
+    # BOSS 1.0.2: ids that had no rule. Each handler also filters by the call's project today;
+    # confined here so the identity gate answers first, the same way for every tool.
+    "cancel_workflow_run": {"run_id": "workflow_run"},
+    "start_fresh_build": {"from_run_id": CODE_TASK},
+    "read_mcp_tool": {"server_id": "mcp_server"},
+    "verify_and_close_escalation": {"escalation_id": "shepherd_escalation",
+                                    "target_id": (CODE_TASK, "workflow_run", "workflow_step_run",
+                                                  "self_fix", "job")},
+    "watch": {"entity_id": ("workflow_run", "workflow_step_run", CODE_TASK, "self_fix")},
 }
 
 _SUBAGENT = ("a Task id this kernel run started: refused unless it is in the run's own "

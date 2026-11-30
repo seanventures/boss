@@ -378,6 +378,10 @@ KINDS: tuple[ObjectKind, ...] = (
     AccessRequestKind(),
     # Build L: console deep links resolve a self-fix to its own project before rendering.
     ObjectKind("self_fix", "self_fixes"),
+    #: a workflow run's hook (BOSS 1.0.2): resume / rotate-secret name it beside its run
+    ObjectKind("run_hook", "run_hooks"),
+    #: an area agent's milestone (ambient area agents): readings are posted against it
+    ObjectKind("area_agent_milestone", "area_agent_milestones"),
     # A gap in BOSS filed for a self-fix (brec_…): one project's recommendation (request_self_fix).
     ObjectKind("boss_recommendation", "boss_recommendations"),
     # F2 coverage, 2026-11-23: the ids routes had added since the retrofit, each checked against
@@ -683,6 +687,9 @@ ID_PARAM_KINDS: dict[str, tuple[str, ...]] = {
     #: a workflow key, name, definition id or version id (a key or a name names no row)
     "workflow_id": ("workflow_definition", "workflow_version"),
     "workspace_id": ("workspace",),
+    # BOSS 1.0.2 security guards (each read against its handler)
+    "hook_id": ("run_hook",),
+    "milestone_id": ("area_agent_milestone",),
 }
 
 _IDENTITY = ("an identity-module object (principal, group, key, grant, provider, invitation): the "
@@ -741,6 +748,9 @@ NON_OBJECT_IDS: dict[str, str] = {
     "element_id": _CHILD,
     "banner_id": ("one of the caller's own console banners (identity.banner_policy, self-only): "
                   "a banner key, not a project row"),
+    #: a tool call of the turn named in the path: matched only against that turn's own
+    #: pending_tool_calls (metatron_turns.submit_tool_result), never a row
+    "call_id": _CHILD,
     "publish_id": ("a label echoed onto a tenant handoff paper (tenant_handoff, no project): "
                    "nothing is read by it"),
 }
