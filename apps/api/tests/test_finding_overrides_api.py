@@ -669,3 +669,14 @@ def test_the_schema_allows_the_remove_action():
     schema = (Path(__file__).resolve().parents[3] / "db" / "schema.sql").read_text()
     assert "finding_overrides_action_check" in schema
     assert "'edit','remove','waive'" in schema
+
+
+def test_reading_a_change_with_nothing_validated_is_an_answer_not_a_404(client):
+    """The work panel asks for every change a work item names; one BOSS cannot resolve (no such
+    change, or a PR with no branch) answers 'nothing validated', not 404 (core smoke 2026-11-29)."""
+    got = client.get(f"/v1/changes/{PID}/987654/validation")
+    assert got.status_code == 200, got.text
+    assert got.json()["validation"] is None and got.json()["packet"] is None
+    refused = client.post(f"/v1/changes/{PID}/987654/validation/revert-all",
+                          json={"head_sha": "abcd1234", "reason": "x"})
+    assert refused.status_code in (403, 404, 409), refused.text

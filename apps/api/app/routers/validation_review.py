@@ -64,6 +64,13 @@ def change_validation(project_id: str, number: int) -> Any:
         try:
             return fo.state(c, _settings, project_id, number)
         except fo.OverrideError as error:
+            if error.code in ("no_change", "no_branch"):
+                # NOTHING VALIDATED IS AN ANSWER, NOT A 404. The Workflows screen and a run's work
+                # panel read this for every change a work item names — a build's PR BOSS keeps no
+                # branch for, one whose run is gone — and a 404 there is a console error on a
+                # healthy page (core smoke, 2026-11-29). Writes still refuse (_override).
+                return {"validation": None, "overrides": [], "rerun": None, "head_sha": None,
+                        "packet": None}
             return _refused(error)
 
 
