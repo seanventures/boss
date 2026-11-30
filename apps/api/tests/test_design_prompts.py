@@ -83,3 +83,4 @@ def test_ui_words_match_whole_words_only():
     assert dp.is_ui_bearing({"instructions": "a responsive design for the settings screen"}, "") is True
     assert dp.is_ui_bearing({}, "Polish the UX of checkout") is True
     assert dp.is_ui_bearing({}, "Refactor the componentry registry") is False
+    assert dp.is_ui_bearing({}, "Add two dashboards and their components") is True

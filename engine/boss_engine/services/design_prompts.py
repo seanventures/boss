@@ -34,7 +34,7 @@ _UI_KEYWORDS = (
 #: a Python repo was gated on `npm install` with no package.json and every Fast Fix ended blocked
 #: (core smoke, 2026-11-29).
 _UI_PATTERN = re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(k.strip()) for k in _UI_KEYWORDS)
-                         + r")(?![a-z0-9])")
+                         + r")s?(?![a-z0-9])")  # plurals count: "components", "dashboards"
 _UI_EXTS = (".tsx", ".jsx", ".css", ".scss", ".html", ".vue", ".svelte")
 _WEB_KINDS = {"web", "spa", "frontend", "site", "landing"}
 
