@@ -35,8 +35,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The forked fast_fix runs its build to a PR on the scripted model, but the build ends blocked
-  # (the stub writes no package.json, so npm install fails): triage, then remove.
+  # The forked fast_fix reaches its deploy gate once #427 lands, then the gate asks "Checks failing:
+  # decide the merge" because the scripted PR's checks fail on the fake GitHub (a harness gap).
   CORE_SMOKE_KNOWN: workflows.from_template_to_completed
 
 jobs:
