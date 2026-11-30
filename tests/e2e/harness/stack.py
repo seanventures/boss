@@ -47,6 +47,11 @@ PASSTHROUGH = ("LANG", "LC_ALL", "TMPDIR", "TERM", "SSL_CERT_FILE", "REQUESTS_CA
 
 
 LATEST_POINTER = REPO_ROOT / "artifacts" / "e2e" / "latest-stack.json"
+# THE BOSS UNDER TEST. The harness's own code, stubs and run records always come from this
+# checkout (REPO_ROOT); the API, worker, seed and console it boots come from BOSS_E2E_BOSS_ROOT
+# when that names another checkout — an older commit, to prove a check catches its bug, or a PR
+# merged onto main by the merge gate (scripts/core-smoke.sh --boss-root).
+BOSS_ROOT = Path(os.environ.get("BOSS_E2E_BOSS_ROOT") or REPO_ROOT).resolve()
 
 
 def free_port() -> int:
@@ -210,7 +215,7 @@ def service_env(state: StackState, *, extra: Optional[dict[str, str]] = None) ->
         "PATH": os.pathsep.join([str(STUB_BIN), str(Path(sys.executable).parent),
                                  "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin",
                                  "/usr/sbin", "/sbin"]),
-        "PYTHONPATH": os.pathsep.join([str(REPO_ROOT), str(REPO_ROOT / "engine")]),
+        "PYTHONPATH": os.pathsep.join([str(BOSS_ROOT), str(BOSS_ROOT / "engine")]),
         "PYTHONUNBUFFERED": "1",
         "DATABASE_URL": state.database_url,
         "BOSS_EDITION": state.edition,
@@ -345,7 +350,7 @@ class LocalStack:
         return self.run_dir / "logs" / f"{name}.log"
 
     def _spawn(self, name: str, argv: list[str], *, env: dict[str, str],
-               cwd: Path = REPO_ROOT) -> subprocess.Popen:
+               cwd: Path = BOSS_ROOT) -> subprocess.Popen:
         handle = open(self._log(name), "ab")
         proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=handle,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -412,7 +417,7 @@ class LocalStack:
         """The installer's seed, the same call install.sh makes after the API is healthy."""
         result = subprocess.run(
             [sys.executable, "-c", "from boss_engine.bootstrap import seed; seed()"],
-            cwd=str(REPO_ROOT), env=service_env(self.state), capture_output=True, text=True)
+            cwd=str(BOSS_ROOT), env=service_env(self.state), capture_output=True, text=True)
         self._log("seed").write_text(result.stdout + result.stderr)
         if result.returncode != 0:
             raise TargetError(f"Seeding the e2e project failed; see {self._log('seed')}\n"
@@ -423,7 +428,7 @@ class LocalStack:
                     env=service_env(self.state))
 
     def start_web(self) -> None:
-        web_dir = REPO_ROOT / "apps" / "web"
+        web_dir = BOSS_ROOT / "apps" / "web"
         next_bin = web_dir / "node_modules" / ".bin" / "next"
         if not next_bin.exists():
             raise TargetError("apps/web/node_modules is missing, so the console cannot start. "
@@ -461,7 +466,7 @@ class LocalStack:
         credential lands only in run_dir/seed-accounts.json (0600); nothing is printed."""
         from . import identity
 
-        host = identity.local_host(service_env(self.state), REPO_ROOT)
+        host = identity.local_host(service_env(self.state), BOSS_ROOT)
         origin = f"http://127.0.0.1:{self.state.web_port}"
         claimant = identity.Claimant(password=identity.claim_password())
         try:
