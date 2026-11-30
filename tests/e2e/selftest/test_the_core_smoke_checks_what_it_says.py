@@ -64,5 +64,5 @@ def test_it_is_a_release_step_and_a_gate_group():
     assert "core) exec" in (ROOT / "scripts" / "e2e-gate.sh").read_text()
     assert (ROOT / "scripts" / "core-smoke.sh").stat().st_mode & 0o111
     installed = ROOT / ".github" / "workflows" / "core-smoke.yml"
-    ci = (installed if installed.exists() else ROOT / "scripts" / "ci" / "core-smoke.yml").read_text()
+    ci = installed.read_text()
     assert "test_schema_applies_clean.py" in ci and "core-smoke.sh --api-only" in ci
