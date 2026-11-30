@@ -19,6 +19,7 @@ This adds the missing **design & product-coherence axis** to the prompts, but on
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 # Signals that a task targets the user-facing surface. Kept broad but frontend-specific so a
@@ -28,6 +29,12 @@ _UI_KEYWORDS = (
     "dashboard", "ui/ux", " ux ", "responsive", "tailwind", "shadcn", "component", "react",
     "next.js", "nextjs", "vite", "css", "design", "visual", "layout", "hero section", "marketing page",
 )
+#: Whole words only. A substring match made every build on an existing app a web build: BOSS's
+#: own brief for those says "do not redesign what exists", and "redesign" contains "design" — so
+#: a Python repo was gated on `npm install` with no package.json and every Fast Fix ended blocked
+#: (core smoke, 2026-11-29).
+_UI_PATTERN = re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(k.strip()) for k in _UI_KEYWORDS)
+                         + r")(?![a-z0-9])")
 _UI_EXTS = (".tsx", ".jsx", ".css", ".scss", ".html", ".vue", ".svelte")
 _WEB_KINDS = {"web", "spa", "frontend", "site", "landing"}
 
@@ -41,7 +48,7 @@ def is_ui_bearing(spec: dict[str, Any], title: str = "", test_files: Optional[li
         if str(f).lower().endswith(_UI_EXTS):
             return True
     hay = f"{title} {spec.get('instructions', '')} {' '.join(spec.get('acceptance_criteria', []))}".lower()
-    return any(k in hay for k in _UI_KEYWORDS)
+    return bool(_UI_PATTERN.search(hay))
 
 
 _ON_DOMAIN_COPY = (

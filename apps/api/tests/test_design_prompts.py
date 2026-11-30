@@ -72,3 +72,14 @@ def test_review_prompt_additive_design_clause():
     ui = _review_prompt("t", ["c"], ui=True)
     assert "DESIGN AXIS" in ui and "in scope" in ui.lower()
     assert "VERDICT: SURVIVED" in ui                              # still ends with the verdict contract
+
+
+def test_ui_words_match_whole_words_only():
+    """BOSS's brief for a build on an existing app says "do not redesign what exists": that must
+    not make a Python repo a web build (npm install with no package.json, core smoke 2026-11-29)."""
+    brief = {"instructions": "Fix the parser. Build inside the app, not a parallel app beside it, "
+                             "and do not redesign what exists.", "acceptance_criteria": ["answer() returns 42"]}
+    assert dp.is_ui_bearing(brief, "E2E fast_fix 1") is False
+    assert dp.is_ui_bearing({"instructions": "a responsive design for the settings screen"}, "") is True
+    assert dp.is_ui_bearing({}, "Polish the UX of checkout") is True
+    assert dp.is_ui_bearing({}, "Refactor the componentry registry") is False
