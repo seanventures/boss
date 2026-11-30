@@ -726,7 +726,7 @@ def check_from_template(f: Flow) -> str:
     outcome = Outcome("template", key, markers=[run_marker(TEMPLATE_KEY, stamp)])
     # The driver names `owner_principal` as the actor on every call; empty, the API binds it.
     driver = Driver(dataclasses.replace(f.u.target, owner_principal=""), install_catalogue=False,
-                    api=f.api)
+                    api=_OthersApprove(f.api))
     # What an operator sets up once before a template that deploys can start: a verified host
     # (the harness's stub `ssh` plays it), through the same API the Setup screen uses.
     driver.fixtures.deploy_host_id = driver.fixtures.attempt(
@@ -786,6 +786,27 @@ def check_template_completed(f: Flow) -> str:
     return f"completed in {got['seconds']}s; steps {got['steps']}; gates {got['gates'] or 'none'}"
 
 
+class _OthersApprove:
+    """The Owner's API for the driver, except that a gate the Owner may not approve — they asked
+    for the code change it releases (separation of duties) — is left to the other people
+    (BuildCards approves it), and the driver hears "already answered", not a failure."""
+
+    def __init__(self, api: Api):
+        self._api = api
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._api, name)
+
+    def post(self, path: str, body: Any = None, **query: Any) -> Any:
+        try:
+            return self._api.post(path, body, **query)
+        except ApiError as exc:
+            if path.endswith("/approve") and exc.status == 409 and "Separation of duties" in str(exc):
+                raise ApiError("POST", path, 409, {"detail": "already answered: another person "
+                               "approves it (separation of duties)"}) from None
+            raise
+
+
 class BuildCards:
     """The cards a build raises, answered as people answer them in Approvals, on the MAIN thread
     while the driver follows the run on another (the browser is not thread-safe):
@@ -838,6 +859,13 @@ class BuildCards:
                     "SELECT r.id, r.decision_id FROM code_task_runs r JOIN decisions d ON "
                     "d.id = r.decision_id WHERE r.finalize_ctx->>'workflow_run_id' = %s AND "
                     "d.status = 'pending'", (self.run_id,)).fetchall()
+                # The run's own gates the Owner may not approve (a deploy after their change),
+                # a few seconds after they wait, so the driver answers the rest first.
+                asks += conn.execute(
+                    "SELECT s.step_id, s.decision_id FROM workflow_step_runs s JOIN decisions d ON "
+                    "d.id = s.decision_id WHERE s.workflow_run_id = %s AND s.status = 'waiting' AND "
+                    "d.status = 'pending' AND s.updated_at < now() - interval '4 seconds'",
+                    (self.run_id,)).fetchall()
                 waits = conn.execute(
                     "SELECT id, finalize_ctx->'person_wait' FROM code_task_runs WHERE "
                     "finalize_ctx->>'workflow_run_id' = %s AND phase = 'awaiting_grant'",
@@ -881,13 +909,13 @@ def check_build(f: Flow) -> str:
     pr = run.get("pull_request_url") or (detail.get("pull_request") or {}).get("url") \
         if isinstance(detail, dict) else None
     status = str(run.get("status"))
-    need(status in ("succeeded", "blocked", "failed", "done"), f"build {build} is still {status} "
+    need(status in ("succeeded", "completed", "blocked", "failed", "done"), f"build {build} is still {status} "
          f"(phase {run.get('phase')}): {str(run.get('error') or '')[:300]}")
     need(pr, f"build {build} ended {status} without a pull request: {str(run.get('error') or '')[:300]}")
     listed = f.api.get("/v1/code-tasks", project_id=PROJECT)
     ids = {str(i.get("id")) for i in (listed.get("code_tasks") or listed.get("items") or [])}
     need(build in ids, f"build {build} is not in GET /v1/code-tasks")
-    note = "" if status == "succeeded" else f" ({str(run.get('error') or '')[:200]})"
+    note = "" if status in ("succeeded", "completed") else f" ({str(run.get('error') or '')[:200]})"
     return f"build {build} ran on the scripted engine to PR {pr}; it ended {status}{note}"
 
 
