@@ -86,6 +86,12 @@ X2_CONFINED = (("offer_options", "work_item_id"), ("watch_work_item", "work_item
                ("request_budget_override", "run_id"), ("list_deployments", "deployment_id"),
                ("kg_why", "node_id"), ("kg_callers", "node_id"), ("kg_blast_radius", "node_id"))
 
+#: The ids BOSS 1.0.2 confined (they had no rule at all; each handler filtered by project).
+R102_CONFINED = (("cancel_workflow_run", "run_id"), ("start_fresh_build", "from_run_id"),
+                 ("read_mcp_tool", "server_id"),
+                 ("verify_and_close_escalation", "escalation_id"),
+                 ("verify_and_close_escalation", "target_id"), ("watch", "entity_id"))
+
 
 # ---- the gate -------------------------------------------------------------------------------------
 
@@ -98,7 +104,7 @@ def gate(monkeypatch):
     reg = ToolRegistry()
     for name in ("extend_code_task", "redeploy", "preflight_deployment_target", "investigate",
                  "deploy_app", "decide", "get_code_task", "list_code_tasks",
-                 *(tool for tool, _arg in X2_CONFINED)):
+                 *{tool for tool, _arg in X2_CONFINED + R102_CONFINED}):
         spec = real.get(name)
         reg.register(replace(spec, handler=lambda ctx, n=name, **kw: calls.append((n, kw)) or {"ran": n},
                              reversibility="safe"))
@@ -177,7 +183,7 @@ def test_what_counts_as_production(env, prod):
     assert object_rules.is_production_environment(env) is prod
 
 
-@pytest.mark.parametrize("tool,arg", X2_CONFINED)
+@pytest.mark.parametrize("tool,arg", X2_CONFINED + R102_CONFINED)
 def test_an_x2_id_of_another_project_is_not_found_before_the_handler(gate, monkeypatch, tool, arg):
     """X2: every id argument that used to reach its handler unchecked is now refused centrally
     when it names another project's object, and passes in the call's own project."""

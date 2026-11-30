@@ -187,6 +187,16 @@ def test_the_generated_suite_is_wide():
     assert len(NAMED) > 300, len(NAMED)
 
 
+def test_the_1_0_2_ids_are_in_the_generated_suite():
+    """hook_id (resume, rotate-secret) and milestone_id had no class; the generated test below
+    now proves another project's hook / milestone is 404 on each route."""
+    named = {(path, name) for _m, path, _a, _w, name in NAMED}
+    for pair in (("/v1/runs/{run_id}/hooks/{hook_id}/rotate-secret", "hook_id"),
+                 ("/v1/runs/{run_id}/hooks/{hook_id}/resume", "hook_id"),
+                 ("/v1/ambient/area-agents/milestones/{milestone_id}/readings", "milestone_id")):
+        assert pair in named, pair
+
+
 def test_another_projects_object_named_anywhere_is_not_found(mirror, world, admin, placed):
     """GENERATED over every classified id of every @permit route (one test, one world: the
     per-test table reset would make ~700 cases take a quarter of an hour)."""
