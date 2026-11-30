@@ -802,6 +802,12 @@ def _create_blocking_decision_postgres(
     return decision_id
 
 
+def _artifact_json_default(value: Any) -> Any:
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
 def create_artifact(
     connection: Any,
     settings: Settings,
@@ -813,6 +819,10 @@ def create_artifact(
     created_by_job_id: Optional[str] = None,
     data_boundary: Optional[str] = None,
 ) -> str:
+    # PLAIN JSON FROM HERE ON: a timestamp in the content (a run report's step times) becomes ISO
+    # text for the file, the row and its hash alike, never a TypeError that dead-letters the
+    # step that wrote it (every Fast Fix report, core smoke 2026-11-29).
+    content = json.loads(json.dumps(content, default=_artifact_json_default))
     boundary_source = data_boundary or content.get("data_boundary")
     if not boundary_source and task_id:
         row = connection.execute(
