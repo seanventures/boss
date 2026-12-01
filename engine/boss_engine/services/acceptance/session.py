@@ -781,6 +781,7 @@ def prepare_dependencies(root: Path, settings: Any = None, *,
 
         env = {**skill_environment(), "HOME": str(root.parent), "CI": "1",
                "npm_config_ignore_scripts": "true", "npm_config_cache": str(root.parent / ".npm")}
+        began = time.monotonic()
         try:
             got = run(argv, cwd=str(root), capture_output=True, text=True,
                       timeout=DEPENDENCY_TIMEOUT, env=env)
@@ -790,7 +791,8 @@ def prepare_dependencies(root: Path, settings: Any = None, *,
             notes.append(f"{' '.join(argv[:2])} could not run ({type(exc).__name__})")
         if ok:
             done.add(target)
-            notes.append(f"{target} installed from {lock}")
+            notes.append(f"{target} installed from {lock} "
+                         f"({int(time.monotonic() - began)} s)")
             with contextlib.suppress(OSError):
                 exclude = root / ".git" / "info" / "exclude"
                 exclude.parent.mkdir(parents=True, exist_ok=True)
@@ -1016,6 +1018,8 @@ def judge_prompt(items: list[dict], *, title: str, record: CommandRecord,
         "An item that can only be proven by EDITING a file (hot reload, a config change taking "
         "effect) is HUMAN for now: the delivered files are read-only here, and BOSS does not "
         "accept evidence from a tree the session changed.\n"
+        "Your budget is small: read only the files an answer needs, then answer every item "
+        "before it runs out (an item you could not verify in time is UNCHECKED).\n"
         "A MET must cite a command from THE RECORD with its exit code and words that appear in "
         "its output, or a file:line in the tree that is code, not a README. BOSS checks every "
         "citation; one it cannot verify makes the item not judged.\n"
@@ -1188,6 +1192,16 @@ ASK_STAGE = "acceptance_step"
 #: budget. The judgement gets the rest.
 PLAN_TURNS = 6
 PLAN_SHARE = 0.3
+#: A judgement that stopped at its cap having answered NO item (Claude Code on Northgate: 14 turns
+#: of reading, then the spend ceiling, an empty reply, 23 items unjudged) is asked ONCE more to
+#: answer now — on the plain completion path when the engine has one, else a session of at most
+#: ANSWER_NOW_TURNS turns — within what is left of the budget.
+ANSWER_NOW_TURNS = 3
+ANSWER_NOW = ("\n\nANSWER NOW. Do not read or run anything more. Answer EVERY item in the form "
+              "above from THE RECORD and what you already know; an item you could not verify "
+              "is UNCHECKED or HUMAN, never a guess. End with the ACCEPTANCE line.")
+_ANY_ANSWER = re.compile(r"(?im)^[\s>*\-•]*\**\s*AC-\d+\s*\**\s*[:.)\-]\s*\**\s*"
+                         r"(?:MET|PARTIAL|MISSING|HUMAN|UNCHECKED)\b")
 
 
 def engine_ask(db_engine: Any, settings: Any, *, project_id: str, root: Any,
@@ -1248,12 +1262,37 @@ def engine_ask(db_engine: Any, settings: Any, *, project_id: str, root: Any,
         else:
             rr = agent.run_role(prompt, Path(root), read_only=True, max_turns=turns,
                                 max_budget_usd=max(0.01, total - spent["usd"])) or {}
+            left = total - spent["usd"] - int(rr.get("cost_usd_micros") or 0) / 1e6
+            if not _ANY_ANSWER.search(str(rr.get("summary") or "")) and left > 0.02:
+                rr = _answer_now(agent, prompt, root, rr, left)
         cost = int(rr.get("cost_usd_micros") or 0)
         spent["usd"] += cost / 1e6
         return {"summary": str(rr.get("summary") or ""), "cost_usd_micros": cost,
                 "model": str(rr.get("model") or lane), "turns": rr.get("turns")}
 
     return ask, lane
+
+
+def _answer_now(agent: Any, prompt: str, root: Any, first: Mapping[str, Any],
+                left_usd: float) -> dict:
+    """The judgement's one retry when it answered nothing: its cost is added to the first's."""
+    from ..engine_contract import capabilities_of
+
+    again: Optional[dict] = None
+    plain = getattr(agent, "run_plain", None)
+    try:
+        if callable(plain) and capabilities_of(agent).plain_completion:
+            again = dict(plain(prompt + ANSWER_NOW) or {})
+        else:
+            again = dict(agent.run_role(prompt + ANSWER_NOW, Path(root), read_only=True,
+                                        max_turns=ANSWER_NOW_TURNS,
+                                        max_budget_usd=max(0.01, left_usd)) or {})
+    except Exception as exc:  # noqa: BLE001 — the first (empty) reply stands, said in the log
+        _log.info("acceptance judge: the answer-now retry failed (%s)", type(exc).__name__)
+        return dict(first)
+    return {**again, "cost_usd_micros": int(first.get("cost_usd_micros") or 0)
+            + int(again.get("cost_usd_micros") or 0),
+            "turns": int(first.get("turns") or 0) + int(again.get("turns") or 0)}
 
 
 def run_job(

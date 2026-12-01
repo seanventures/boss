@@ -262,7 +262,7 @@ def test_locked_dependencies_are_installed_before_the_seal_with_scripts_off(tmp_
     notes = acc_session.prepare_dependencies(root, runner=runner)
     assert calls[0][0][:2] == ["npm", "ci"] and "--ignore-scripts" in calls[0][0]
     assert calls[0][1]["npm_config_ignore_scripts"] == "true"
-    assert notes == ["node_modules installed from package-lock.json"]
+    assert len(notes) == 1 and notes[0].startswith("node_modules installed from package-lock.json (")
     assert "/node_modules/" in (root / ".git" / "info" / "exclude").read_text()
     # Already there, or turned off: nothing runs.
     assert acc_session.prepare_dependencies(root, runner=runner) == [] and len(calls) == 1
@@ -328,3 +328,49 @@ def test_the_brief_lists_the_files_and_reads_the_manifests_not_the_lockfiles(tmp
     assert "package-lock.json" not in brief.split("\n", 1)[1].split("---")[0]
     big = acc_session.repo_brief(tmp_path, [f"f{i}.js" for i in range(5000)])
     assert len(big) <= acc_session.BRIEF_CAP + 200
+
+
+class _SilentJudge(_Agent):
+    """A judge that reads until its spend ceiling and answers nothing (Claude Code, Northgate)."""
+
+    def run_role(self, prompt, cwd, *, read_only=False, max_turns=None, max_budget_usd=None,
+                 **kw):
+        self.calls.append(("role", max_turns, max_budget_usd))
+        if "ANSWER NOW" in prompt:
+            return {"summary": "AC-1: MISSING — E1 exit 1\nACCEPTANCE: NOT MET",
+                    "cost_usd_micros": 30_000, "turns": 1}
+        return {"summary": "(stopped at the session spend ceiling before finishing)",
+                "cost_usd_micros": 200_000, "turns": 14, "stop_reason": "budget_cap"}
+
+    def run_plain(self, prompt, **kw):
+        self.calls.append(("plain", "ANSWER NOW" in prompt, None))
+        return {"summary": "AC-1: MISSING — E1 exit 1\nACCEPTANCE: NOT MET",
+                "cost_usd_micros": 40_000}
+
+
+@pytest.mark.parametrize("plain", [True, False])
+def test_a_judgement_that_answered_nothing_is_asked_once_to_answer_now(eng, proj, monkeypatch,
+                                                                      tmp_path, plain):
+    from boss_engine.config import Settings
+    from boss_engine.services import code_agent
+
+    agent = _SilentJudge(plain)
+    monkeypatch.setattr(code_agent, "make_code_agent", lambda *a, **k: agent)
+    ask, _ = acc_session.engine_ask(eng, Settings(_env_file=None), project_id=proj,
+                                    root=tmp_path, budget_usd=0.60)
+    got = ask("THE RECORD:", phase="judge")
+    assert got["summary"].startswith("AC-1: MISSING")
+    first, retry = agent.calls
+    assert first[0] == "role"
+    if plain:
+        assert retry == ("plain", True, None)
+        assert got["cost_usd_micros"] == 240_000
+    else:
+        assert retry == ("role", acc_session.ANSWER_NOW_TURNS, pytest.approx(0.40))
+        assert got["cost_usd_micros"] == 230_000
+    # Once only, and never when the first reply answered.
+    agent.calls.clear()
+    monkeypatch.setattr(agent, "run_role", lambda *a, **k: agent.calls.append("r") or {
+        "summary": "AC-1: MET — evidence: E1 (exit 0) \"ok\"", "cost_usd_micros": 1})
+    ask("THE RECORD:", phase="judge")
+    assert agent.calls == ["r"]
