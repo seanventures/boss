@@ -47,6 +47,7 @@ import shlex
 import contextlib
 import json
 import shutil
+import stat
 import subprocess
 import time
 import urllib.error
@@ -760,25 +761,162 @@ def _commit_of(root: Path, ref: str) -> str:
 
 #: THE PROJECT'S INSTALLED DEPENDENCIES (B, AA-N): the sealed session has no network, so a
 #: Node project's own CLI crashed on `Cannot find package 'js-yaml'` and the engines marked the
-#: items it proves MISSING. BOSS installs the locked dependencies into the clone BEFORE the seal,
-#: with every install script disabled (no code of the work runs outside the seal), then hides
-#: them from the tree's change check (.git/info/exclude). A failure is said, never raised: the
-#: items it touches then read "couldn't check" (project_checks.env_failure).
+#: items it proves MISSING. BOSS installs the locked dependencies BEFORE the seal, with every
+#: install script disabled, then hides them from the tree's change check (.git/info/exclude).
+#: A failure is said, never raised: the items it touches then read "couldn't check"
+#: (project_checks.env_failure).
+#:
+#: NO CODE OR CONFIG OF THE REPO RUNS HERE (PR #436 review, BLOCKING). This install runs as
+#: BOSS's own user with network, so the package manager must never see anything the repo
+#: controls but its manifests and lockfiles: a repo `.yarnrc` `yarn-path "./evil.js"` ran
+#: evil.js as BOSS; `.pnpmfile.cjs`, a `.npmrc` `git=`/`script-shell=`, `.yarnrc.yml`
+#: `yarnPath`/`plugins` and corepack following `packageManager` are the same class. So:
+#:   - only the tracked manifests (`package.json` at any depth, regular files, never a symlink),
+#:     the lockfile and `pnpm-workspace.yaml` are COPIED into a fresh BOSS-private staging
+#:     directory, `packageManager` stripped; no rc file, hook, plugin or script comes along;
+#:   - that directory and every ancestor is writable by BOSS alone (package managers read rc
+#:     files from every ancestor: a world-writable /tmp could hold one a sealed session
+#:     planted) — otherwise nothing is installed;
+#:   - npm/pnpm user and global config point at an empty BOSS file, yarn reads no default rc
+#:     (`--no-default-rc`, a random rc file name for yarn 2+) and ignores `yarnPath`, pnpm runs
+#:     with `--ignore-pnpmfile`, corepack never pins or switches versions;
+#:   - the node_modules it produced are then moved into the clone.
 DEPENDENCY_INSTALLS = (
     (("package-lock.json", "npm-shrinkwrap.json"), "node_modules",
      ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"]),
     (("pnpm-lock.yaml",), "node_modules",
-     ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"]),
+     ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile",
+      "--config.manage-package-manager-versions=false"]),
     (("yarn.lock",), "node_modules",
-     ["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]),
+     ["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive",
+      "--no-default-rc"]),
 )
 DEPENDENCY_TIMEOUT = 240
+#: Besides every tracked package.json: the only repo files the install may read.
+_STAGED_ROOT_FILES = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
+                      "pnpm-workspace.yaml")
+
+
+def _deps_base(settings: Any = None) -> Path:
+    """Where BOSS stages a dependency install: a directory of BOSS's own (its HOME's cache)."""
+    configured = getattr(settings, "acceptance_deps_dir", None) if settings is not None else None
+    return Path(configured) if configured else Path.home() / ".cache" / "boss-acceptance-deps"
+
+
+def _private_problem(path: Path) -> Optional[str]:
+    """Why `path` (an existing directory) or one of its ancestors could hold a file someone
+    other than BOSS planted, or None."""
+    me = os.geteuid()
+    for p in [path, *path.parents]:
+        try:
+            st = os.stat(p)
+        except OSError as exc:
+            return f"{p} cannot be read ({type(exc).__name__})"
+        if st.st_uid not in (me, 0) or st.st_mode & 0o022:
+            return f"{p} is writable by others"
+    return None
+
+
+def _tracked(root: Path) -> list[str]:
+    try:
+        out = subprocess.run(["git", "ls-files", "-z"], cwd=str(root), capture_output=True,
+                             timeout=60, env=git_env(root)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [x for x in out.decode("utf-8", "replace").split("\0") if x]
+
+
+def _stage_manifests(root: Path, stage: Path, lock: str) -> int:
+    """Copy the manifests and the lockfile (regular files only) into `stage`; returns how many
+    package.json files were staged. `packageManager` is dropped from each staged manifest."""
+    wanted = [rel for rel in _tracked(root)
+              if (Path(rel).name == "package.json" and "node_modules" not in Path(rel).parts)
+              or rel in _STAGED_ROOT_FILES and (rel == lock or rel == "pnpm-workspace.yaml")]
+    if lock not in wanted and (root / lock).is_file():
+        wanted.append(lock)   # an untracked lockfile at the root (a fresh clone has none)
+    manifests = 0
+    root_real = os.path.realpath(root)
+    for rel in wanted:
+        src = root / rel
+        try:
+            st = os.lstat(src)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 64 * 1024 * 1024:
+            continue
+        if not os.path.realpath(src.parent).startswith(root_real):
+            continue          # a symlinked directory on the way out of the clone
+        dst = stage / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        data = src.read_bytes()
+        if src.name == "package.json":
+            try:
+                doc = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(doc, dict):
+                doc.pop("packageManager", None)
+                doc.pop("devEngines", None)
+            data = json.dumps(doc, indent=2).encode()
+            manifests += 1
+        dst.write_bytes(data)
+    return manifests
+
+
+def _install_env(work: Path) -> dict[str, str]:
+    """The package manager's environment: credential-free, every config it reads BOSS's own."""
+    from ..local_fenced import skill_environment
+
+    home, empty = work / "home", work / "empty-rc"
+    home.mkdir(mode=0o700, exist_ok=True)
+    empty.write_text("")
+    real_home = Path.home()
+    corepack_home = os.environ.get("COREPACK_HOME") or str(real_home / ".cache" / "node" /
+                                                           "corepack")
+    rc = f".boss-none-{os.urandom(6).hex()}.yml"
+    env = {**skill_environment(), "HOME": str(home), "CI": "1",
+           "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local"),
+           # npm and pnpm: no user/global/builtin rc of anyone's, no scripts, no git override.
+           "npm_config_userconfig": str(empty), "npm_config_globalconfig": str(empty),
+           "NPM_CONFIG_USERCONFIG": str(empty), "NPM_CONFIG_GLOBALCONFIG": str(empty),
+           "npm_config_ignore_scripts": "true", "npm_config_cache": str(work / ".npm"),
+           "npm_config_store_dir": str(work / ".pnpm-store"),
+           "npm_config_manage_package_manager_versions": "false",
+           "npm_config_pnpmfile": str(empty), "npm_config_global_pnpmfile": str(empty),
+           # yarn 1 and 2+: no yarnPath, no rc file the repo or anyone else could have written.
+           "YARN_IGNORE_PATH": "1", "YARN_RC_FILENAME": rc, "YARN_ENABLE_SCRIPTS": "0",
+           "YARN_ENABLE_GLOBAL_CACHE": "0", "YARN_CACHE_FOLDER": str(work / ".yarn-cache"),
+           # corepack: BOSS's own cache of package-manager versions; never pin or switch.
+           "COREPACK_HOME": corepack_home, "COREPACK_ENABLE_AUTO_PIN": "0",
+           "COREPACK_ENABLE_STRICT": "0", "COREPACK_ENABLE_PROJECT_SPEC": "0",
+           "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
+    return env
+
+
+def _move_node_modules(stage: Path, root: Path) -> list[str]:
+    """Move every node_modules the install made in `stage` to the same place in the clone."""
+    moved: list[str] = []
+    for dirpath, dirnames, _files in os.walk(stage):
+        if "node_modules" in dirnames:
+            src = Path(dirpath) / "node_modules"
+            rel = src.relative_to(stage)
+            dst = root / rel
+            if not dst.exists() and os.path.realpath(dst.parent).startswith(
+                    os.path.realpath(root)):
+                shutil.move(str(src), str(dst))
+                moved.append(rel.as_posix())
+        dirnames[:] = [d for d in dirnames if d not in ("node_modules", ".npm", ".pnpm-store",
+                                                         ".yarn-cache")]
+    return moved
 
 
 def prepare_dependencies(root: Path, settings: Any = None, *,
                          runner: Optional[Callable[..., Any]] = None) -> list[str]:
-    """Install the clone's locked dependencies (scripts off), each kind once; returns plain notes
-    (what was installed or why not). Off with settings.acceptance_install_deps = False."""
+    """Install the clone's locked dependencies (scripts off, no repo config), each kind once;
+    returns plain notes (what was installed or why not). Off with
+    settings.acceptance_install_deps = False."""
+    import tempfile
+
     if settings is not None and getattr(settings, "acceptance_install_deps", True) is False:
         return ["dependencies not installed (turned off for this install)"]
     notes: list[str] = []
@@ -791,30 +929,51 @@ def prepare_dependencies(root: Path, settings: Any = None, *,
         if runner is None and not shutil.which(argv[0]):
             notes.append(f"{argv[0]} is not installed here; {target} was not prepared")
             continue
-        from ..local_fenced import skill_environment
-
-        env = {**skill_environment(), "HOME": str(root.parent), "CI": "1",
-               "npm_config_ignore_scripts": "true", "npm_config_cache": str(root.parent / ".npm")}
-        began = time.monotonic()
+        base = _deps_base(settings)
         try:
-            got = run(argv, cwd=str(root), capture_output=True, text=True,
-                      timeout=DEPENDENCY_TIMEOUT, env=env)
-            ok = getattr(got, "returncode", 1) == 0
-        except Exception as exc:  # noqa: BLE001 — said, never raised
-            ok, got = False, None
-            notes.append(f"{' '.join(argv[:2])} could not run ({type(exc).__name__})")
-        if ok:
-            done.add(target)
-            notes.append(f"{target} installed from {lock} "
-                         f"({int(time.monotonic() - began)} s)")
-            with contextlib.suppress(OSError):
-                exclude = root / ".git" / "info" / "exclude"
-                exclude.parent.mkdir(parents=True, exist_ok=True)
-                with open(exclude, "a", encoding="utf-8") as fh:
-                    fh.write(f"\n/{target}/\n")
-        elif got is not None:
-            notes.append(f"{' '.join(argv[:2])} failed (exit {got.returncode}); "
+            base.mkdir(mode=0o700, parents=True, exist_ok=True)
+            problem = _private_problem(base)
+        except OSError as exc:
+            problem = f"{base} cannot be made ({type(exc).__name__})"
+        if problem:
+            notes.append(f"no private place to install dependencies ({problem}); "
                          f"{target} was not prepared")
+            continue
+        work = Path(tempfile.mkdtemp(prefix="deps-", dir=str(base)))
+        try:
+            stage = work / "project"
+            stage.mkdir()
+            if not _stage_manifests(root, stage, lock) or not (stage / lock).is_file():
+                notes.append(f"{' '.join(argv[:2])}: no readable package.json and {lock}; "
+                             f"{target} was not prepared")
+                continue
+            env = _install_env(work)
+            began = time.monotonic()
+            try:
+                got = run(argv, cwd=str(stage), capture_output=True, text=True,
+                          timeout=DEPENDENCY_TIMEOUT, env=env, stdin=subprocess.DEVNULL)
+                ok = getattr(got, "returncode", 1) == 0
+            except Exception as exc:  # noqa: BLE001 — said, never raised
+                ok, got = False, None
+                notes.append(f"{' '.join(argv[:2])} could not run ({type(exc).__name__})")
+            moved = _move_node_modules(stage, root) if ok else []
+            if ok and moved:
+                done.add(target)
+                notes.append(f"{target} installed from {lock} "
+                             f"({int(time.monotonic() - began)} s)")
+                with contextlib.suppress(OSError):
+                    exclude = root / ".git" / "info" / "exclude"
+                    exclude.parent.mkdir(parents=True, exist_ok=True)
+                    with open(exclude, "a", encoding="utf-8") as fh:
+                        fh.write("".join(f"\n/{m}/" for m in moved) + "\n")
+            elif ok:
+                done.add(target)
+                notes.append(f"{lock} locks no dependencies; nothing to install")
+            elif got is not None:
+                notes.append(f"{' '.join(argv[:2])} failed (exit {got.returncode}); "
+                             f"{target} was not prepared")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     return notes
 
 

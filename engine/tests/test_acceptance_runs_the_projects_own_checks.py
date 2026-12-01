@@ -249,20 +249,33 @@ def test_the_sealed_runner_has_the_read_only_toolset_and_nothing_that_runs_a_pro
 
 
 def test_locked_dependencies_are_installed_before_the_seal_with_scripts_off(tmp_path):
-    root = tmp_path / "clone"
-    (root / ".git" / "info").mkdir(parents=True)
-    (root / "package-lock.json").write_text("{}")
+    def repo(path):
+        path.mkdir()
+        (path / "package.json").write_text('{"name": "x", "packageManager": "npm@1.0.0"}')
+        (path / "package-lock.json").write_text("{}")
+        (path / ".npmrc").write_text("git=./x\n")
+        subprocess.run(["git", "init", "-q"], cwd=path, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=path, check=True)
+        return path
+
+    root = repo(tmp_path / "clone")
     calls: list = []
 
     def runner(argv, **kw):
-        calls.append((argv, kw["env"]))
-        (root / "node_modules").mkdir()
+        staged = sorted(p.name for p in Path(kw["cwd"]).iterdir())
+        calls.append((argv, kw["env"], staged, json.loads((Path(kw["cwd"]) / "package.json")
+                                                          .read_text())))
+        (Path(kw["cwd"]) / "node_modules").mkdir()
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     notes = acc_session.prepare_dependencies(root, runner=runner)
-    assert calls[0][0][:2] == ["npm", "ci"] and "--ignore-scripts" in calls[0][0]
-    assert calls[0][1]["npm_config_ignore_scripts"] == "true"
+    argv, env, staged, manifest = calls[0]
+    assert argv[:2] == ["npm", "ci"] and "--ignore-scripts" in argv
+    assert env["npm_config_ignore_scripts"] == "true"
+    # Only the manifest and the lockfile reach the install; no rc file, no packageManager.
+    assert staged == ["package-lock.json", "package.json"] and "packageManager" not in manifest
     assert len(notes) == 1 and notes[0].startswith("node_modules installed from package-lock.json (")
+    assert (root / "node_modules").is_dir()
     assert "/node_modules/" in (root / ".git" / "info" / "exclude").read_text()
     # Already there, or turned off: nothing runs.
     assert acc_session.prepare_dependencies(root, runner=runner) == [] and len(calls) == 1
@@ -272,9 +285,7 @@ def test_locked_dependencies_are_installed_before_the_seal_with_scripts_off(tmp_
     def failing(argv, **kw):
         return subprocess.CompletedProcess(argv, 1, "", "E404")
 
-    (tmp_path / "c2").mkdir()
-    (tmp_path / "c2" / "package-lock.json").write_text("{}")
-    assert acc_session.prepare_dependencies(tmp_path / "c2", runner=failing) == [
+    assert acc_session.prepare_dependencies(repo(tmp_path / "c2"), runner=failing) == [
         "npm ci failed (exit 1); node_modules was not prepared"]
 
 
