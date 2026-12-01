@@ -183,11 +183,17 @@ def release(connection: Any, *, actor: str, reason: str = "",
                updated_at = now()
           FROM ranked WHERE j.id = ranked.id RETURNING j.id"""),
         {"code": REASON, "at": released_at}).scalars().all()
+    # WORKFLOW STEPS THE HOLD KEPT GO NOW TOO. claim_step left them `ready`; no row changed, so
+    # no trigger announces the release. Woken here, they do not wait for the 60 s sweep.
+    woken: list[str] = []
     if current.get("active"):
+        from .workflow_advancer import wake_runs_with_ready_steps
+
+        woken = wake_runs_with_ready_steps(connection, reason="infra hold released")
         _emit(connection, project_id, "infra.hold.released", actor, incident_id,
               {"incident_id": incident_id, "resumed_jobs": len(resumed),
-               "reason": (reason or "")[:300]})
-    return {"hold": status(connection), "resumed_jobs": len(resumed)}
+               "woken_runs": len(woken), "reason": (reason or "")[:300]})
+    return {"hold": status(connection), "resumed_jobs": len(resumed), "woken_runs": len(woken)}
 
 
 def expired(hold: Mapping[str, Any], max_seconds: int, *, now: Optional[datetime] = None) -> bool:
