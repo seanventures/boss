@@ -238,6 +238,12 @@ P1:
     - engine/tests/test_a_draft_is_reviewed_against_its_requirement.py
     # A re-check starts only with steer; its preview is a read
     - engine/tests/test_a_change_can_be_rechecked.py
+    # THE ACCEPTANCE AGENT'S BATTLE TEST (BOSSAPP-1229 AA-N, LLD §12): the Northgate v1 fixture
+    # is the delivered tree and the person's 12 points; the replay on the scripted conformance
+    # engine must catch >= 11 of 12 with no false MET inside the lean budget, the HelpDesk
+    # known-good app must read met, and the per-profile policy never passes a not-met check
+    - engine/tests/test_acceptance_northgate_fixture.py
+    - engine/tests/test_bossapp_1222_acceptance_step_and_policy.py
   api:
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
     - apps/api/tests/test_identity_authz_read_only.py
