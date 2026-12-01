@@ -88,6 +88,9 @@ class AcceptancePolicy:
     auto_rounds: int = 1
     file: str = "auto"
     max_new_tickets: int = 10
+    #: The project's own checks the Acceptance Agent runs first, beside what the tree declares in
+    #: .boss/validators.yaml (project_checks): `{id, run, applies_to}` each, `{file}` in `run`.
+    checks: tuple = ()
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -125,7 +128,25 @@ class AcceptancePolicy:
             auto_rounds=max(0, int(rounds_val if rounds_val is not None else base["auto_rounds"])),
             file=file_mode,
             max_new_tickets=max(1, int(cap_val if cap_val is not None else base["max_new_tickets"])),
+            checks=_checks(data.get("checks")),
         )
+
+
+def _checks(raw: Any) -> tuple:
+    """Declared checks, kept only when well formed: an id, a `run`, and its `applies_to`
+    (a `run` with `{file}` needs one)."""
+    out = []
+    for c in raw if isinstance(raw, (list, tuple)) else ():
+        if not isinstance(c, Mapping) or not str(c.get("id") or "").strip() \
+                or not str(c.get("run") or "").strip():
+            continue
+        globs = c.get("applies_to") or []
+        globs = [globs] if isinstance(globs, str) else [str(g) for g in globs]
+        if "{file}" in str(c["run"]) and not globs:
+            continue
+        out.append({"id": str(c["id"]).strip(), "run": str(c["run"]).strip(),
+                    "applies_to": globs})
+    return tuple(out)
 
 
 def for_run(
@@ -176,6 +197,9 @@ def for_run(
     file_mode = str(inputs.get("file") or "").strip().lower()
     if file_mode in FILE_MODES:
         merged["file"] = file_mode
+    if isinstance(inputs.get("checks"), (list, tuple)):
+        # The step's own checks join the project's (never replace them).
+        merged["checks"] = [*(merged.get("checks") or []), *inputs["checks"]]
     return AcceptancePolicy.from_mapping(merged, profile=resolved_name)
 
 

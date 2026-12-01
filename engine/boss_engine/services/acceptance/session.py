@@ -120,6 +120,8 @@ class Command:
     headers: Optional[dict] = None
     body: Optional[str] = None
     started_at: float = 0.0
+    #: The project's own declared check this command ran (project_checks), when it is one.
+    check: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in asdict(self).items()
@@ -248,7 +250,10 @@ class _FencedRunner:
             raise SandboxError("Empty command.")
         if looks_like_shell(command):
             raise SandboxError("shell syntax: sandbox commands run without a shell")
-        assert_allowed_executable(argv[0], self.settings)
+        if Path(argv[0]).name != argv[0] or argv[0] not in READ_TOOLS:
+            assert_allowed_executable(argv[0], self.settings)
+        elif any(a in _TOOL_EXEC for a in argv[1:]):
+            raise SandboxError(f"{argv[0]} may not run another program or delete files here")
         return self._spawn(command, argv, timeout=timeout, cwd=cwd)
 
     def request(self, method: str, url: str, *, headers: Optional[Mapping[str, str]],
@@ -302,6 +307,19 @@ class _FencedRunner:
 
 
 OWNER_KIND = "acceptance"
+#: THE STANDARD READ-ONLY TOOLSET (AA-N): what a person checking the work reaches for first. The
+#: build's allow-list (sandbox_validation_allowed_commands) is for building; without these the
+#: sealed session could not `grep` a file or `cp` a config, and the engines marked items MISSING
+#: for want of a tool. Their output is never evidence on its own (calls.plain_call: not a plain
+#: call into the work), and a write they make outside the tracked tree taints the session like
+#: any other command's. The seal (loopback-only network, its own uid) is unchanged.
+READ_TOOLS = frozenset({"cat", "ls", "grep", "egrep", "fgrep", "rg", "find", "head", "tail",
+                        "wc", "diff", "cmp", "sort", "uniq", "cut", "stat", "file", "tree",
+                        "cp", "mkdir", "jq", "sha256sum", "md5sum", "basename", "dirname",
+                        "realpath", "readlink", "which"})
+#: Options that would let a read-only tool run another program or delete: refused.
+_TOOL_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fls",
+                        "--pre", "--pre-glob"})
 #: Files a snapshot around a code-writing command may hold; past it, the command taints.
 SNAPSHOT_CAP = 200_000
 #: Files up to this size are also hashed in a snapshot.
@@ -374,6 +392,8 @@ class AcceptanceSandbox:
     writer_uid: Optional[int] = None
     #: The session's own TMPDIR: writes there never taint (it is the session's scratch).
     own_tmp: Optional[Path] = None
+    #: What BOSS prepared before the seal (dependencies installed, or why not).
+    setup_notes: list = field(default_factory=list)
     _tracked: Optional[frozenset] = None
 
     # -- the fence ---------------------------------------------------------------------------
@@ -724,6 +744,64 @@ def _commit_of(root: Path, ref: str) -> str:
     raise RuntimeError(f"git rev-parse failed ({ref} is not in the clone)")
 
 
+#: THE PROJECT'S INSTALLED DEPENDENCIES (B, AA-N): the sealed session has no network, so a
+#: Node project's own CLI crashed on `Cannot find package 'js-yaml'` and the engines marked the
+#: items it proves MISSING. BOSS installs the locked dependencies into the clone BEFORE the seal,
+#: with every install script disabled (no code of the work runs outside the seal), then hides
+#: them from the tree's change check (.git/info/exclude). A failure is said, never raised: the
+#: items it touches then read "couldn't check" (project_checks.env_failure).
+DEPENDENCY_INSTALLS = (
+    (("package-lock.json", "npm-shrinkwrap.json"), "node_modules",
+     ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"]),
+    (("pnpm-lock.yaml",), "node_modules",
+     ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"]),
+    (("yarn.lock",), "node_modules",
+     ["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"]),
+)
+DEPENDENCY_TIMEOUT = 240
+
+
+def prepare_dependencies(root: Path, settings: Any = None, *,
+                         runner: Optional[Callable[..., Any]] = None) -> list[str]:
+    """Install the clone's locked dependencies (scripts off), each kind once; returns plain notes
+    (what was installed or why not). Off with settings.acceptance_install_deps = False."""
+    if settings is not None and getattr(settings, "acceptance_install_deps", True) is False:
+        return ["dependencies not installed (turned off for this install)"]
+    notes: list[str] = []
+    done: set[str] = set()
+    run = runner or subprocess.run
+    for locks, target, argv in DEPENDENCY_INSTALLS:
+        lock = next((x for x in locks if (root / x).is_file()), None)
+        if lock is None or target in done or (root / target).exists():
+            continue
+        if runner is None and not shutil.which(argv[0]):
+            notes.append(f"{argv[0]} is not installed here; {target} was not prepared")
+            continue
+        from ..local_fenced import skill_environment
+
+        env = {**skill_environment(), "HOME": str(root.parent), "CI": "1",
+               "npm_config_ignore_scripts": "true", "npm_config_cache": str(root.parent / ".npm")}
+        try:
+            got = run(argv, cwd=str(root), capture_output=True, text=True,
+                      timeout=DEPENDENCY_TIMEOUT, env=env)
+            ok = getattr(got, "returncode", 1) == 0
+        except Exception as exc:  # noqa: BLE001 — said, never raised
+            ok, got = False, None
+            notes.append(f"{' '.join(argv[:2])} could not run ({type(exc).__name__})")
+        if ok:
+            done.add(target)
+            notes.append(f"{target} installed from {lock}")
+            with contextlib.suppress(OSError):
+                exclude = root / ".git" / "info" / "exclude"
+                exclude.parent.mkdir(parents=True, exist_ok=True)
+                with open(exclude, "a", encoding="utf-8") as fh:
+                    fh.write(f"\n/{target}/\n")
+        elif got is not None:
+            notes.append(f"{' '.join(argv[:2])} failed (exit {got.returncode}); "
+                         f"{target} was not prepared")
+    return notes
+
+
 def _cut_remotes(root: Path) -> None:
     """NEVER PUSHES: the clone keeps no remote at all."""
     for name in _git(["remote"], root).split():
@@ -795,8 +873,9 @@ def open_sandbox(settings: Any, *, run_id: str, source: Any = None, head_sha: Op
             _git(["checkout", "--quiet", "--detach", _commit_of(root, branch)], root)
         _cut_remotes(root)
         head = _git(["rev-parse", "HEAD"], root)
+        setup = prepare_dependencies(root, settings)
         protect_clone(root)
-        return AcceptanceSandbox(root=root, head_sha=head, egress=egress, target_hosts=targets,
+        return AcceptanceSandbox(setup_notes=setup, root=root, head_sha=head, egress=egress, target_hosts=targets,
                                  runner=_FencedRunner(settings, owner_id, project_id),
                                  owner=eph, identity_owner=owner_id,
                                  watch=(ident.home, ident.tmp),
@@ -851,9 +930,43 @@ def _rows_block(open_rows: Iterable[Mapping[str, Any]]) -> str:
     return "\n".join(lines) or "(none)"
 
 
+#: The repository brief the plan is made from (B, AA-N): the file list and the files a person
+#: opens first, so the plan needs no tour of the tree. Claude Code's plan step read the whole
+#: tree instead (43 turns, $0.58 of lean's $0.60) and left nothing for the judgement.
+BRIEF_FILES = ("README.md", "README", "readme.md", "package.json", "Makefile", "go.mod",
+               "pyproject.toml", "requirements.txt", "Cargo.toml", "pom.xml",
+               "build.gradle", "docker-compose.yml", "compose.yaml", ".boss/validators.yaml",
+               ".boss/contract_tests.yaml", "boss.deploy.yaml")
+BRIEF_LIST_CAP = 400
+BRIEF_FILE_CAP = 3000
+BRIEF_CAP = 24000
+_LOCKS = re.compile(r"(?i)(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|go\.sum|"
+                    r"poetry\.lock|Cargo\.lock|uv\.lock)$")
+
+
+def repo_brief(root: Any, tracked: Iterable[str]) -> str:
+    """What the plan reads instead of the tree: the tracked files (capped) and the head of each
+    manifest / README the tree has. BOSS reads them (no model turns); bounded by BRIEF_CAP."""
+    files = sorted(set(tracked or ()))
+    shown = [f for f in files if not _LOCKS.search(f)][:BRIEF_LIST_CAP]
+    out = [f"FILES ({len(files)} tracked"
+           + (f", first {len(shown)} shown" if len(shown) < len(files) else "") + "):",
+           *shown]
+    for name in BRIEF_FILES:
+        if name not in files:
+            continue
+        try:
+            text = (Path(root) / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        out.append(f"\n--- {name} ---\n{_trim(text, BRIEF_FILE_CAP)}")
+    return _trim("\n".join(out), BRIEF_CAP)
+
+
 def plan_prompt(items: list[dict], *, title: str, head_sha: Optional[str],
                 replayed: Mapping[str, Any], open_rows: Iterable[Mapping[str, Any]] = (),
-                egress: str = LOOPBACK, limit: int = MAX_COMMANDS) -> str:
+                egress: str = LOOPBACK, limit: int = MAX_COMMANDS, brief: str = "",
+                checks: str = "") -> str:
     done = ", ".join(sorted(replayed)) or "(none)"
     return (
         f"You are BOSS's ACCEPTANCE AGENT for \"{title}\". Question: does the work at "
@@ -867,22 +980,28 @@ def plan_prompt(items: list[dict], *, title: str, head_sha: Optional[str],
         "nothing is pushed or kept.\n\n"
         f"ALREADY PROVEN BY REPLAY (skip these): {done}\n"
         f"OPEN LEDGER ROWS:\n{_rows_block(open_rows)}\n\n"
-        f"THE CONTRACT:\n{_items_block(items)}\n\n"
+        + (f"{checks}\n\n" if checks else "")
+        + (f"THE REPOSITORY (BOSS read it for you; plan from this, do not explore the tree):\n"
+           f"{brief}\n\n" if brief else "")
+        + f"THE CONTRACT:\n{_items_block(items)}\n\n"
         "1) PLAN one line per item: RUN <how> | INSPECT <where> | HUMAN <why>.\n"
         f"2) Then list at most {limit} commands, one per line, exactly as:\n"
         "   RUN: <command>\n"
         "   HTTP: <METHOD> <http://127.0.0.1:port/path> [headers {\"Authorization\": \"...\"}]\n"
-        "Follow the README literally where an item is about it.")
+        "Run the project's own checkers (its linter/validator) on the files it SHIPS, not only "
+        "on its examples. Follow the README literally where an item is about it. Answer from "
+        "what is above: this step is a short plan, not a review.")
 
 
 def judge_prompt(items: list[dict], *, title: str, record: CommandRecord,
-                 open_rows: Iterable[Mapping[str, Any]] = ()) -> str:
+                 open_rows: Iterable[Mapping[str, Any]] = (), checks: str = "") -> str:
     return (
         f"You are BOSS's ACCEPTANCE AGENT for \"{title}\". BOSS ran the commands you asked for; "
         "here is its record — the ONLY commands that exist. Judge every item below against "
         "it and the tree.\n\n"
         f"THE RECORD:\n{record.transcript() or '(no commands ran)'}\n\n"
-        f"OPEN LEDGER ROWS (match your findings to these):\n{_rows_block(open_rows)}\n\n"
+        + (f"{checks}\n\n" if checks else "")
+        + f"OPEN LEDGER ROWS (match your findings to these):\n{_rows_block(open_rows)}\n\n"
         f"THE CONTRACT:\n{_items_block(items)}\n\n"
         "Answer EVERY item in this exact form:\n"
         "  AC-<n>: MET — evidence: E<id> (exit <code>) \"<words quoted exactly from its output>\""
@@ -890,6 +1009,10 @@ def judge_prompt(items: list[dict], *, title: str, record: CommandRecord,
         "  AC-<n>: PARTIAL — what works (evidence) / what does not (evidence)\n"
         "  AC-<n>: MISSING — what was run or looked for (evidence) / what is absent\n"
         "  AC-<n>: HUMAN — why a machine cannot judge it\n"
+        "  AC-<n>: UNCHECKED — the tool or dependency that is missing here\n"
+        "A command that failed because a tool or dependency is not installed in this sandbox "
+        "(exit 127, \"not found\", \"Cannot find module/package\", no docker) proves nothing "
+        "about the work: that item is UNCHECKED, never MISSING.\n"
         "An item that can only be proven by EDITING a file (hot reload, a config change taking "
         "effect) is HUMAN for now: the delivered files are read-only here, and BOSS does not "
         "accept evidence from a tree the session changed.\n"
@@ -927,6 +1050,24 @@ class SessionResult:
     cost_usd_micros: int = 0
     model: Optional[str] = None
     stop: Optional[str] = None               # why the session stopped short (infra, guard)
+    #: The project's own checks BOSS ran first (project_checks), and the FINDING lines BOSS
+    #: wrote for each that failed on a shipped file.
+    checks: Any = None
+    check_findings: list[str] = field(default_factory=list)
+
+
+def _ask(ask: Callable[..., Any], prompt: str, phase: str) -> Any:
+    """Ask with the phase ("plan" | "judge") when the ask takes one (engine_ask bounds the plan
+    apart from the judgement); a plain `ask(prompt)` (the tests' own) is called as before."""
+    import inspect
+
+    try:
+        params = inspect.signature(ask).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "phase" in params or any(p.kind == p.VAR_KEYWORD for p in params.values()):
+        return ask(prompt, phase=phase)
+    return ask(prompt)
 
 
 def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Callable[[str], Any]],
@@ -935,6 +1076,7 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
                 changed_files: Any = "_diff", max_commands: int = MAX_COMMANDS,
                 timeout: int = DEFAULT_TIMEOUT, limit_seconds: Optional[float] = None,
                 limit_usd_micros: Optional[int] = None,
+                checks: Iterable[Mapping[str, Any]] = (),
                 clock: Callable[[], float] = time.monotonic) -> SessionResult:
     """One acceptance session (LLD §4.2):
 
@@ -984,6 +1126,17 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
     left = [i for i in items if str(i.get("id") or i["n"]) not in carried]
     result = SessionResult(reply="", record=sbx.record, replayed=replayed, carried=carried,
                            finding_results=finding_results)
+    # THE PROJECT'S OWN CHECKS FIRST (A, AA-N): its declared validators on every file it ships,
+    # run and recorded by BOSS — no model — so a shipped file that fails them is a finding on
+    # every engine, and the plan and judge read the results.
+    from . import project_checks as _project_checks
+
+    result.checks = _project_checks.run(sbx, configured=checks, budget_left=left_s)
+    result.check_findings = result.checks.findings
+    checks_block = result.checks.prompt_block()
+    prepared = [str(n) for n in getattr(sbx, "setup_notes", None) or []]
+    if prepared:
+        checks_block = (f"PREPARED BEFORE THE SEAL: {'; '.join(prepared)}\n" + checks_block).strip()
     if not left or ask is None:
         return result
     if _model_blocked():
@@ -992,8 +1145,13 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
     result.stop = over(0)
     if result.stop:
         return result
-    plan = ask(plan_prompt(left, title=title, head_sha=sbx.head_sha, replayed=carried,
-                           open_rows=rows, egress=sbx.egress, limit=max_commands)) or {}
+    try:
+        brief = repo_brief(sbx.root, sbx.tracked_files())
+    except Exception:  # noqa: BLE001 — no brief: the plan reads the tree itself, as before
+        brief = ""
+    plan = _ask(ask, plan_prompt(left, title=title, head_sha=sbx.head_sha, replayed=carried,
+                                 open_rows=rows, egress=sbx.egress, limit=max_commands,
+                                 brief=brief, checks=checks_block), "plan") or {}
     result.model_calls += 1
     result.cost_usd_micros += int(plan.get("cost_usd_micros") or 0)
     result.model = plan.get("model") or result.model
@@ -1012,7 +1170,8 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
     result.stop = over(result.cost_usd_micros)
     if result.stop:
         return result
-    verdict_reply = ask(judge_prompt(left, title=title, record=sbx.record, open_rows=rows)) or {}
+    verdict_reply = _ask(ask, judge_prompt(left, title=title, record=sbx.record, open_rows=rows,
+                                           checks=checks_block), "judge") or {}
     result.model_calls += 1
     result.cost_usd_micros += int(verdict_reply.get("cost_usd_micros") or 0)
     result.model = verdict_reply.get("model") or result.model
@@ -1023,12 +1182,19 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
 #: The stage the Acceptance Agent's own model calls are recorded under (llm_calls.stage), so the
 #: check's spend reads apart from the build's on every cost surface.
 ASK_STAGE = "acceptance_step"
+#: THE PLAN IS BOUNDED (B, AA-N): a short plan from the repository brief, never a tour of the
+#: tree. On an engine with a plain completion path it is one completion (no tools at all); on
+#: any other, a read-only session of at most PLAN_TURNS turns and PLAN_SHARE of the check's
+#: budget. The judgement gets the rest.
+PLAN_TURNS = 6
+PLAN_SHARE = 0.3
 
 
 def engine_ask(db_engine: Any, settings: Any, *, project_id: str, root: Any,
                budget_usd: float, run_id: Optional[str] = None,
                workflow_run_id: Optional[str] = None,
-               engine: Optional[str] = None) -> tuple[Callable[[str], dict], str]:
+               engine: Optional[str] = None,
+               max_turns: Optional[int] = None) -> tuple[Callable[..., dict], str]:
     """THE ACCEPTANCE AGENT'S OWN MODEL (BOSSAPP-1229): the `ask` a check gets when its caller
     passed none — which is every check the worker runs. Without it the session planned nothing
     and judged nothing: every item came back unjudged, on every engine, while the tests (which
@@ -1048,9 +1214,14 @@ def engine_ask(db_engine: Any, settings: Any, *, project_id: str, root: Any,
     lane = str(engine or getattr(eff, "code_review_engine", "")
                or getattr(eff, "code_agent_engine", "") or "claude_code").strip().lower()
     turns = int(getattr(eff, "code_agent_review_max_turns", 16) or 16)
+    if max_turns:
+        turns = max(1, min(turns, int(max_turns)))
     held: list = []
+    spent = {"usd": 0.0}
 
-    def ask(prompt: str) -> dict:
+    def ask(prompt: str, phase: str = "judge") -> dict:
+        from ..engine_contract import capabilities_of
+
         # Built on the first ask, so a check the replay settles whole never builds an engine.
         if not held:
             with db_engine.begin() as conn:
@@ -1058,11 +1229,29 @@ def engine_ask(db_engine: Any, settings: Any, *, project_id: str, root: Any,
                                             project_id=project_id))
             set_llm_context(db_engine=db_engine, project_id=project_id, run_id=run_id,
                             workflow_run_id=workflow_run_id, stage=ASK_STAGE)
-        rr = held[0].run_role(prompt, Path(root), read_only=True, max_turns=turns,
-                              max_budget_usd=max(0.01, float(budget_usd))) or {}
-        return {"summary": str(rr.get("summary") or ""),
-                "cost_usd_micros": int(rr.get("cost_usd_micros") or 0),
-                "model": str(rr.get("model") or lane)}
+        agent = held[0]
+        total = max(0.01, float(budget_usd))
+        rr: Optional[dict] = None
+        if phase == "plan":
+            plain = getattr(agent, "run_plain", None)
+            if callable(plain) and capabilities_of(agent).plain_completion:
+                try:
+                    rr = dict(plain(prompt) or {})
+                except Exception as exc:  # noqa: BLE001 — any failure: the bounded session
+                    _log.info("acceptance plan: plain completion failed (%s); a bounded "
+                              "session plans", type(exc).__name__)
+                    rr = None
+            if rr is None:
+                rr = agent.run_role(prompt, Path(root), read_only=True,
+                                    max_turns=min(turns, PLAN_TURNS),
+                                    max_budget_usd=max(0.01, total * PLAN_SHARE)) or {}
+        else:
+            rr = agent.run_role(prompt, Path(root), read_only=True, max_turns=turns,
+                                max_budget_usd=max(0.01, total - spent["usd"])) or {}
+        cost = int(rr.get("cost_usd_micros") or 0)
+        spent["usd"] += cost / 1e6
+        return {"summary": str(rr.get("summary") or ""), "cost_usd_micros": cost,
+                "model": str(rr.get("model") or lane), "turns": rr.get("turns")}
 
     return ask, lane
 
@@ -1230,7 +1419,7 @@ def run_job(
             ask, engine_name = engine_ask(
                 db_engine, settings, project_id=project_id, root=sbx.root, budget_usd=pol.usd,
                 run_id=run_id, workflow_run_id=workflow_run_id,
-                engine=str(data.get("engine") or "") or None)
+                engine=str(data.get("engine") or "") or None, max_turns=pol.max_turns)
         sess_result = run_session(
             sbx,
             items=items,
@@ -1242,6 +1431,7 @@ def run_job(
             # The profile's limits, enforced while the session runs (not only judged after).
             limit_seconds=max(1.0, float(pol.minutes) * 60.0 - (time.monotonic() - started_mono)),
             limit_usd_micros=int(round(float(pol.usd) * 1_000_000)),
+            checks=pol.checks,
         )
         stack = _gate.stack_manifest_check(sbx.root, own_spec)
         rec = _verdict.judge(
@@ -1323,7 +1513,9 @@ def run_job(
                 stage="acceptance_step",
                 pr_url=pr_url,
                 contract=contract_row,
-                findings_text=sess_result.reply if sess_result else "",
+                # The agent's FINDING lines, and BOSS's own for each project check that failed.
+                findings_text="\n".join([sess_result.reply, *sess_result.check_findings])
+                if sess_result else "",
                 finding_results=sess_result.finding_results if sess_result else (),
                 probes=extracted_probes,
             )

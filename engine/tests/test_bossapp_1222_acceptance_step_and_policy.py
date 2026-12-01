@@ -631,7 +631,12 @@ def test_a_check_the_worker_runs_asks_the_projects_engine(eng, proj, tmp_path, m
     calls = scripted_engine.run_state(build_id).calls
     assert [c["stage"] for c in calls] == [acc_session.ASK_STAGE] * 2
     assert all(c["read_only"] for c in calls)
-    assert all(c["max_budget_usd"] == acc_policy.DEFAULTS["lean"]["usd"] for c in calls)
+    # The plan is bounded (a short session: PLAN_TURNS turns, PLAN_SHARE of the budget); the
+    # judgement gets what is left of the lean budget.
+    lean = acc_policy.DEFAULTS["lean"]["usd"]
+    assert calls[0]["max_turns"] == acc_session.PLAN_TURNS
+    assert calls[0]["max_budget_usd"] == pytest.approx(lean * acc_session.PLAN_SHARE)
+    assert 0 < calls[1]["max_budget_usd"] <= lean
     assert "PLAN one line per item" in calls[0]["full_prompt"]
     assert "THE RECORD:" in calls[1]["full_prompt"]
     with eng.begin() as c:
