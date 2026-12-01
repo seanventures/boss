@@ -106,9 +106,33 @@ DATA_SUFFIXES = frozenset({".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".
 #: Stages and seats a config-only change does not run, with the words the record keeps.
 CONFIG_ONLY_WHY = ("not run: a config-only change is checked by the repository's validator, "
                    "not by new tests or a consistency review")
-CONFIG_ONLY_SUITE_WHY = ("not applicable: the repository's suite named no failing test on this "
-                         "config-only change (it ran no tests, or could not run here); the "
-                         "validator is its check")
+CONFIG_ONLY_SUITE_WHY = ("not applicable: the repository's suite ran no tests on this "
+                         "config-only change; the validator is its check")
+
+
+def config_only_suite_outcome(output: str) -> tuple[str, str]:
+    """What a config-only change's FAILED suite that named no failing test actually did, and the
+    words for it (PR #436 review: a crashed suite passed as "not applicable"):
+
+      ("no_tests", why)      it ran and collected no tests — not applicable, the validator is
+                             the change's check;
+      ("could_not_run", why) it could not run HERE (a tool, a module, Go modules, docker
+                             missing) — COULDN'T CHECK, said, never a pass;
+      ("crashed", why)       anything else (a crash, a timeout, no result at all) — a config
+                             file can break the app's own load, so "nothing broke" FAILS."""
+    from .acceptance.project_checks import env_failure
+    from .review_packet import ran_no_tests
+
+    text = str(output or "")
+    if text.strip() and ran_no_tests({"ok": False, "output_tail": text}):
+        return "no_tests", CONFIG_ONLY_SUITE_WHY
+    why = env_failure({"cmd": "", "exit": 1, "stdout": text, "stderr": ""})
+    if why:
+        return "could_not_run", (f"couldn't check: the repository's suite could not run here "
+                                 f"({why}), so BOSS cannot say nothing broke")
+    return "crashed", ("the repository's suite crashed or gave no result on this config-only "
+                       "change, with no failing test named: a config file can break the app's "
+                       "own load, so this is not a pass")
 CONFIG_ONLY_SKIPS = ("write_tests", "check_tests", "consistency_check")
 #: The gates those stages feed, skipped with them (the validator's gate decides instead).
 CONFIG_ONLY_GATES = ("written_tests_pass", "tests_written_first", "tests_strong_enough",

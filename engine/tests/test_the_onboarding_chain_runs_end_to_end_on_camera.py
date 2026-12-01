@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 
-from boss_engine.services import config_deploy, quality_bar, review_packet
+from boss_engine.services import config_deploy, quality_bar, remediation_guards, review_packet
 from boss_engine.services.acceptance import report as acc_report
 from boss_engine.services.acceptance import session as acc_session
 
@@ -68,8 +68,36 @@ def test_a_gate_that_does_not_apply_is_not_needed_at_production():
 def test_the_config_only_suite_rule_is_in_the_pipeline():
     src = (REPO / "engine" / "boss_engine" / "services" /
            "governed_code_task_service.py").read_text()
-    assert 'gates.not_applicable_because("nothing_broke", _co_guards.CONFIG_ONLY_SUITE_WHY)' in src
+    i = src.index("_co_guards.config_only_suite_outcome(_suite_out)")
+    rule = src[i:i + 900]
+    # Only "ran no tests" is not applicable; "could not run here" is couldn't check; a crash
+    # FAILS the gate (PR #436 review).
+    assert 'if _outcome == "no_tests":\n                    gates.not_applicable_because(' in rule
+    assert ('elif _outcome == "could_not_run":\n                    gates["nothing_broke"] = True'
+            '\n                    _old_tests.update({"state": "unknown"') in rule
+    assert 'else:\n                    gates["nothing_broke"] = False' in rule
     assert 'evidence["gates_not_applicable"] = dict(gates.not_applicable)' in src
+    # Every re-judgement of the gate goes through the same door.
+    assert 'gates["nothing_broke"] = tests_passed' not in src
+
+
+@pytest.mark.parametrize("output,outcome", [
+    ("collected 0 items\n\nno tests ran in 0.01s", "no_tests"),
+    ("?   example.com/gw [no test files]", "no_tests"),
+    ("Error: Cannot find package 'js-yaml' imported from /w/src/cli.js", "could_not_run"),
+    ("go: downloading example.com/x v1.0.0\ndial tcp: lookup proxy.golang.org", "could_not_run"),
+    ("Traceback (most recent call last):\n  File \"app/config.py\", line 3\n"
+     "yaml.scanner.ScannerError: mapping values are not allowed here", "crashed"),
+    ("", "crashed"),
+    ("[boss] the suite timed out after 600 s", "crashed"),
+])
+def test_a_config_only_suite_that_crashed_is_never_a_pass(output, outcome):
+    got, why = remediation_guards.config_only_suite_outcome(output)
+    assert got == outcome
+    if outcome == "could_not_run":
+        assert why.startswith("couldn't check")
+    if outcome == "crashed":
+        assert "not a pass" in why
 
 
 # ── the config target an environment names ────────────────────────────────────────────────────

@@ -11519,17 +11519,26 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 gates["nothing_broke"] = True
                 _old_tests.clear()
                 return
-            _names = failing_tests(official_verify_output or last_verify_output or "", limit=40)
+            _suite_out = official_verify_output or last_verify_output or ""
+            _names = failing_tests(_suite_out, limit=40)
             if not _names and _config_only and _co_guards.config_only(_remediation, impl_files,
                                                                     root=root):
-                # A CONFIG-ONLY CHANGE WHOSE SUITE NAMED NO FAILING TEST (it ran no tests, or
-                # could not run here): nothing says an old test broke, and a follow-up build to
-                # "fix" an unnamed failure would only fail its own new-tests gate. The
-                # validator is this change's check; a NAMED failing test still blocks.
-                gates.not_applicable_because("nothing_broke", _co_guards.CONFIG_ONLY_SUITE_WHY)
+                # A CONFIG-ONLY CHANGE WHOSE SUITE NAMED NO FAILING TEST. Only a suite that RAN
+                # NO TESTS is not applicable (the validator is this change's check). One that
+                # could not run HERE is "couldn't check" — recorded, no follow-up build to "fix"
+                # an unnamed failure. One that CRASHED or gave no result FAILS: a config file can
+                # break the app's own load (PR #436 review). A NAMED failing test still blocks.
+                _outcome, _said = _co_guards.config_only_suite_outcome(_suite_out)
                 _old_tests.clear()
-                _old_tests.update({"state": "not_applicable",
-                                   "why": _co_guards.CONFIG_ONLY_SUITE_WHY})
+                if _outcome == "no_tests":
+                    gates.not_applicable_because("nothing_broke", _said)
+                    _old_tests.update({"state": "not_applicable", "why": _said})
+                elif _outcome == "could_not_run":
+                    gates["nothing_broke"] = True
+                    _old_tests.update({"state": "unknown", "why": _said})
+                else:
+                    gates["nothing_broke"] = False
+                    _old_tests.update({"state": "crashed", "why": _said})
                 return
             _blocks, _why = _quality_bar.broken_tests_block(gates.bar, _names)
             gates.set_bar_aware("nothing_broke", not _blocks, [_why] if not _blocks else [])
@@ -13751,7 +13760,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     if "written_tests_pass" in gates:
                         gates["written_tests_pass"] = tests_passed
                     if "nothing_broke" in gates:
-                        gates["nothing_broke"] = tests_passed
+                        # The same door as every other re-judgement (a config-only change's
+                        # crashed suite fails, one that ran no tests does not apply).
+                        _set_nothing_broke(tests_passed)
                     if not tests_passed:
                         evidence["gate_integrity_invalidated"] = True
                         evidence["gate_integrity_reason"] = (
