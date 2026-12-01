@@ -39,6 +39,7 @@ import pytest
 from boss_engine.services import api_gateway_onboarding as ago
 from boss_engine.services import workflows
 from boss_engine.services.golden_journeys import definitions as gj_defs
+from boss_engine.services.private_infra import findings
 
 TODAY = date(2026, 12, 1)
 
@@ -210,8 +211,8 @@ def test_product_artifacts_contain_no_customer_branding():
     ]
     for fpath in product_files:
         text = fpath.read_text(encoding="utf-8")
-        assert "amex" not in text.lower(), f"Customer branding found in {fpath}"
-        assert "american express" not in text.lower(), f"Customer branding found in {fpath}"
+        # The customer names live only as hashes (services/private_infra), never spelled here.
+        assert "a customer name" not in findings(text), f"Customer branding found in {fpath}"
 
 
 # ── 2. Validator & Idempotent Auto-Fixer ───────────────────────────────────────────────────

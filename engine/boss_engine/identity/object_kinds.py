@@ -690,6 +690,9 @@ ID_PARAM_KINDS: dict[str, tuple[str, ...]] = {
     # BOSS 1.0.2 security guards (each read against its handler)
     "hook_id": ("run_hook",),
     "milestone_id": ("area_agent_milestone",),
+    #: the BOSS receipt a ServiceNow close cites as its implementation evidence: confined so a
+    #: change in one project cannot cite another project's receipt
+    "implementation_receipt_id": ("receipt",),
 }
 
 _IDENTITY = ("an identity-module object (principal, group, key, grant, provider, invitation): the "
@@ -751,6 +754,14 @@ NON_OBJECT_IDS: dict[str, str] = {
     #: a tool call of the turn named in the path: matched only against that turn's own
     #: pending_tool_calls (metatron_turns.submit_tool_result), never a row
     "call_id": _CHILD,
+    #: a curated crew bundle: a regex-checked file name in the install's shipped crews
+    #: catalogue (agency_crews.get_crew_bundle), installed INTO the request's project
+    "bundle_id": _CATALOGUE,
+    #: client / tenant ids of the customer's own Okta or Entra app, used only by the IAM rehearsal
+    **{n: _EXTERNAL for n in ("okta_client_id", "entra_client_id", "entra_tenant_id")},
+    #: the org's identity-provider binding, a label stored on THAT org's isolation policy (an
+    #: org-level route whose org_id must be the caller's, multi_org._enforce_org_boundary)
+    "idp_binding_id": _IDENTITY,
     "publish_id": ("a label echoed onto a tenant handoff paper (tenant_handoff, no project): "
                    "nothing is read by it"),
 }

@@ -193,7 +193,8 @@ def test_the_1_0_2_ids_are_in_the_generated_suite():
     named = {(path, name) for _m, path, _a, _w, name in NAMED}
     for pair in (("/v1/runs/{run_id}/hooks/{hook_id}/rotate-secret", "hook_id"),
                  ("/v1/runs/{run_id}/hooks/{hook_id}/resume", "hook_id"),
-                 ("/v1/ambient/area-agents/milestones/{milestone_id}/readings", "milestone_id")):
+                 ("/v1/ambient/area-agents/milestones/{milestone_id}/readings", "milestone_id"),
+                 ("/v1/itsm/servicenow/changesets/sync", "implementation_receipt_id")):
         assert pair in named, pair
 
 

@@ -32,6 +32,22 @@ class _Result:
         return next(iter(self._row.values())) if self._row else None
 
 
+class _Savepoint:
+    is_active = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def commit(self):
+        self.is_active = False
+
+    def rollback(self):
+        self.is_active = False
+
+
 class _Conn:
     def __init__(self, *, run_project: Optional[str] = None, decision_project: Optional[str] = None,
                  preview_project: Optional[str] = None, meeting_project: Optional[str] = None):
@@ -42,9 +58,10 @@ class _Conn:
         self.executed: list[tuple[str, dict]] = []
         self.updates = 0
 
-    @contextmanager
     def begin_nested(self):
-        yield self
+        # Both shapes a real Connection's savepoint has: `with c.begin_nested():` and
+        # `point = c.begin_nested(); point.commit()` / `point.rollback()`.
+        return _Savepoint()
 
     def execute(self, statement: Any, params: Optional[dict] = None):
         sql = str(getattr(statement, "text", statement))
