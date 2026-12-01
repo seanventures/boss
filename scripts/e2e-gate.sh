@@ -30,6 +30,13 @@
 #       names: the package mirrors, the outbound proxy and the extra CA (docs/community/
 #       ENTERPRISE_NETWORK.md). Only those settings are read; nothing else in FILE is used. Without
 #       it, a box whose only way out is a proxy fails the gate's dependency installs.
+#   scripts/e2e-gate.sh core [--boss-root DIR] [--api-only] [--known CHECK]
+#       Tier A, no model calls, < 6 min of checks: the core use cases on a disposable stack (the
+#       e2e harness's real API, worker and console; scripts/core-smoke.sh): schema applied with
+#       zero FAILED statements, workflows from a template and from scratch run to completed
+#       (approval, retry, cancel), a build to its PR, statements per page and the latency budget,
+#       and every main console page loaded in a headless browser within its budget — Identity on
+#       an org with 1,100 agent identities. Runs on this machine, not in the gate container.
 #   scripts/e2e-gate.sh agent [--brief <name>] [--with-connector] [--budget-min N] [--keep]
 #       Tier B: ONE real, model-driven build of a known-good brief (tests/e2e/briefs/), started
 #       on the local install as the test owner through BOSS's API, watched to an opened PR,
@@ -53,7 +60,8 @@ case "$TIER" in
   plumbing|engines|journeys) ;;
   agent) exec python3 "$ROOT/scripts/e2e_gate_agent.py" "$@" ;;
   large-repo) exec python3 "$ROOT/scripts/e2e_gate_large_repo.py" "$@" ;;
-  *) echo "usage: scripts/e2e-gate.sh plumbing|engines|journeys [--boss-root DIR] [--image IMAGE] [--keep] [--inner-sandbox MODE]" >&2
+  core) exec "$ROOT/scripts/core-smoke.sh" "$@" ;;
+  *) echo "usage: scripts/e2e-gate.sh plumbing|engines|journeys|core [--boss-root DIR] [--image IMAGE] [--keep] [--inner-sandbox MODE]" >&2
      echo "       scripts/e2e-gate.sh agent [--brief <name>] [--with-connector] [--budget-min N] [--keep]" >&2
      echo "       scripts/e2e-gate.sh large-repo [--project ID] [--binding-branch BRANCH] [--budget-min 20] [--self-check]" >&2; exit 2 ;;
 esac

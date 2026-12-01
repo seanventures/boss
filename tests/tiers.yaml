@@ -135,6 +135,9 @@ P0:
   release:
     - scripts/e2e-gate.sh plumbing
     - scripts/e2e-gate.sh engines
+    # The core use cases (schema, workflows start→approve→complete/retry/cancel, a build to its
+    # PR, statements per page, every main console page) — also on every merge (core-smoke.yml)
+    - scripts/e2e-gate.sh core
     - scripts/enterprise-lane.sh
 
 P1:
