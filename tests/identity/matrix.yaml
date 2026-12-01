@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2571 operations.
+# 2575 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -853,6 +853,7 @@
 "POST /v1/engine/agent/action": ["permit assistant:chat @ project(body=project_id) +confine(body.thread_id->agent_thread)", "OAP"]
 "POST /v1/engine/agent/chat": ["permit assistant:chat @ project(body=project_id)", "OAP"]
 "POST /v1/engine/agent/proposal": ["permit assistant:chat @ project(body=project_id) +confine(body.thread_id->agent_thread)", "OAP"]
+"GET /v1/enterprise/compliance-evidence": ["permit assurance:read @ org", "OAPVU"]
 "GET /v1/enterprise/identity-providers": ["permit identity_provider:read @ org", "OAU"]
 "POST /v1/enterprise/identity-providers": ["permit identity_provider:manage @ org", "O"]
 "GET /v1/enterprise/identity-rollout-policies": ["permit identity_provider:read @ org", "OAU"]
@@ -1698,8 +1699,11 @@
 "POST /v1/org-members": ["permit role_binding:assign @ org", "OA"]
 "GET /v1/orgs": ["authenticated", "OAPVU"]
 "POST /v1/orgs": ["permit org:update @ org", "OA"]
+"POST /v1/orgs/isolation/verify-penetration": ["permit assurance:read @ org", "OAPVU"]
 "GET /v1/orgs/{org_id}/export": ["permit org:update @ org", "OA"]
 "POST /v1/orgs/{org_id}/import": ["permit org:update @ org", "OA"]
+"GET /v1/orgs/{org_id}/isolation-policy": ["permit org:read @ org", "OAPVU"]
+"PUT /v1/orgs/{org_id}/isolation-policy": ["permit org:update @ org", "OA"]
 "GET /v1/orgs/{org_id}/primary-agent": ["authenticated:self:people", "OAPVU"]
 "PUT /v1/orgs/{org_id}/primary-agent": ["authenticated:self:people", "OAPVU"]
 "GET /v1/outputs": ["permit artifact:read @ project(query=project_id)", "OAPVU"]

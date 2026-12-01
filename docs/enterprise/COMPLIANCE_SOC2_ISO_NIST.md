@@ -1,6 +1,6 @@
 # Automated Enterprise Compliance & Assurance Evidence Pack
 
-> **Target Release:** `v1.3.1` · **Schema:** `1.0.0` · **Overall Status:** `verified` · **Evidence Fingerprint (SHA-256):** `3c5690a481a1b4f9e186221c415b7a722bbf8f7a7e1093047288c7616af197bb`
+> **Target Release:** `v1.3.1` · **Schema:** `1.0.0` · **Overall Status:** `verified` · **Evidence Fingerprint (SHA-256):** `7f450e32e2db6734d0b130001baf037ae1e92b20afab5779c147403fda0cd239`
 
 **Disclaimer:** BOSS holds no third-party security certification (no SOC 2 Type II report and no ISO/IEC 27001 certificate). This living evidence pack verifies software-enforced controls, live RBAC operation coverage, and SHA-256 digests of on-disk automated proof suites so self-hosted operators can attach auditable software evidence inside their own compliance programs.
 
@@ -25,9 +25,9 @@ Computed directly from committed repository truth (zero hand-edited counts):
 
 | Metric | Live Value |
 |---|---|
-| Matrix SHA-256 | `9a6bfbe8968fe894da6a2f18ce2e59ea0f48d706a02688150c404bbb99b32272` |
-| Total HTTP Operations | **2571** |
-| Permission-Gated (`permit`) | **2374** |
+| Matrix SHA-256 | `535bd4b87a860532172a771a4b2d8928995e3485d28ff253043be0d95a003884` |
+| Total HTTP Operations | **2575** |
+| Permission-Gated (`permit`) | **2378** |
 | Explicitly Public (`public:*`) | **118** |
 | Session-Authenticated (`authenticated`) | **79** |
 | Undeclared Operations | **0** |
@@ -286,10 +286,10 @@ Every proof test suite, enterprise control document, RBAC matrix, identity catal
 | `implementation` | `scripts/install/backup.sh` | `verified` | 29279 | `9a97854a626f8b7128fed1c2c04315a783131afeb6e9d5ec4fa4ccf21a763143` |
 | `implementation` | `scripts/install/restore.sh` | `verified` | 22414 | `eaa3446f6931f6925c7e573b436f83c9e7a8a9da4908cbfe320d0da4317046ed` |
 | `implementation` | `scripts/sandbox/entrypoint.sh` | `verified` | 22853 | `4160db978d715bd27bfca1f92bbf53c547fe9b8f4050200808352e493f343fe5` |
-| `implementation` | `scripts/sbom.sh` | `verified` | 6673 | `a15cd9b84d95d36a8c20f5f6bedde3895475f7f508d92b370a28f9ab6ef3f97e` |
+| `implementation` | `scripts/sbom.sh` | `verified` | 7209 | `a542f5b1fe85c6aae841ca4815d9c96643b0d422ed48311b651707e525dfd3bf` |
 | `proof_test` | `scripts/tests/test_boss_merge_gate_1547.py` | `verified` | 20598 | `5f8a38269ce0a84f01c7145f8af569032e53e1a5c25b6efd9c22d17333fd5593` |
 | `proof_test` | `scripts/tests/test_encrypted_backups_1530.py` | `verified` | 32631 | `bec54060c844def0e0c26003814590f6e56228d662fcf2bc392e77a0c7c27279` |
-| `rbac_matrix` | `tests/identity/matrix.yaml` | `verified` | 247260 | `9a6bfbe8968fe894da6a2f18ce2e59ea0f48d706a02688150c404bbb99b32272` |
+| `rbac_matrix` | `tests/identity/matrix.yaml` | `verified` | 247583 | `535bd4b87a860532172a771a4b2d8928995e3485d28ff253043be0d95a003884` |
 
 ## Regeneration & CI Drift Detection
 

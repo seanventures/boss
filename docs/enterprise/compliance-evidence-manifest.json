@@ -4,7 +4,7 @@
   "certification_disclaimer": "BOSS holds no third-party security certification (no SOC 2 Type II report and no ISO/IEC 27001 certificate). This living evidence pack verifies software-enforced controls, live RBAC operation coverage, and SHA-256 digests of on-disk automated proof suites so self-hosted operators can attach auditable software evidence inside their own compliance programs.",
   "overall_status": "verified",
   "all_verified": true,
-  "evidence_fingerprint_sha256": "3c5690a481a1b4f9e186221c415b7a722bbf8f7a7e1093047288c7616af197bb",
+  "evidence_fingerprint_sha256": "7f450e32e2db6734d0b130001baf037ae1e92b20afab5779c147403fda0cd239",
   "summary": {
     "frameworks_total": 3,
     "controls_total": 48,
@@ -22,10 +22,10 @@
   "rbac_matrix": {
     "path": "tests/identity/matrix.yaml",
     "exists": true,
-    "sha256": "9a6bfbe8968fe894da6a2f18ce2e59ea0f48d706a02688150c404bbb99b32272",
-    "bytes": 247260,
-    "total": 2571,
-    "permit": 2374,
+    "sha256": "535bd4b87a860532172a771a4b2d8928995e3485d28ff253043be0d95a003884",
+    "bytes": 247583,
+    "total": 2575,
+    "permit": 2378,
     "public": 118,
     "authenticated": 79,
     "undeclared": 0,
@@ -855,8 +855,8 @@
             {
               "path": "scripts/sbom.sh",
               "exists": true,
-              "sha256": "a15cd9b84d95d36a8c20f5f6bedde3895475f7f508d92b370a28f9ab6ef3f97e",
-              "bytes": 6673
+              "sha256": "a542f5b1fe85c6aae841ca4815d9c96643b0d422ed48311b651707e525dfd3bf",
+              "bytes": 7209
             },
             {
               "path": "scripts/deps_audit_strict.py",
@@ -1568,8 +1568,8 @@
             {
               "path": "scripts/sbom.sh",
               "exists": true,
-              "sha256": "a15cd9b84d95d36a8c20f5f6bedde3895475f7f508d92b370a28f9ab6ef3f97e",
-              "bytes": 6673
+              "sha256": "a542f5b1fe85c6aae841ca4815d9c96643b0d422ed48311b651707e525dfd3bf",
+              "bytes": 7209
             },
             {
               "path": "scripts/deps_audit_strict.py",
@@ -2698,8 +2698,8 @@
             {
               "path": "scripts/sbom.sh",
               "exists": true,
-              "sha256": "a15cd9b84d95d36a8c20f5f6bedde3895475f7f508d92b370a28f9ab6ef3f97e",
-              "bytes": 6673
+              "sha256": "a542f5b1fe85c6aae841ca4815d9c96643b0d422ed48311b651707e525dfd3bf",
+              "bytes": 7209
             },
             {
               "path": "scripts/deps_audit_strict.py",
@@ -3540,8 +3540,8 @@
             {
               "path": "scripts/sbom.sh",
               "exists": true,
-              "sha256": "a15cd9b84d95d36a8c20f5f6bedde3895475f7f508d92b370a28f9ab6ef3f97e",
-              "bytes": 6673
+              "sha256": "a542f5b1fe85c6aae841ca4815d9c96643b0d422ed48311b651707e525dfd3bf",
+              "bytes": 7209
             },
             {
               "path": "scripts/deps_audit_strict.py",
@@ -5905,8 +5905,8 @@
     "scripts/sbom.sh": {
       "path": "scripts/sbom.sh",
       "exists": true,
-      "sha256": "a15cd9b84d95d36a8c20f5f6bedde3895475f7f508d92b370a28f9ab6ef3f97e",
-      "bytes": 6673,
+      "sha256": "a542f5b1fe85c6aae841ca4815d9c96643b0d422ed48311b651707e525dfd3bf",
+      "bytes": 7209,
       "kind": "implementation"
     },
     "scripts/tests/test_boss_merge_gate_1547.py": {
@@ -5926,8 +5926,8 @@
     "tests/identity/matrix.yaml": {
       "path": "tests/identity/matrix.yaml",
       "exists": true,
-      "sha256": "9a6bfbe8968fe894da6a2f18ce2e59ea0f48d706a02688150c404bbb99b32272",
-      "bytes": 247260,
+      "sha256": "535bd4b87a860532172a771a4b2d8928995e3485d28ff253043be0d95a003884",
+      "bytes": 247583,
       "kind": "rbac_matrix"
     }
   }
