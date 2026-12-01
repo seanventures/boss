@@ -47,6 +47,7 @@ import shlex
 import contextlib
 import json
 import shutil
+import stat
 import subprocess
 import time
 import urllib.error
@@ -120,6 +121,8 @@ class Command:
     headers: Optional[dict] = None
     body: Optional[str] = None
     started_at: float = 0.0
+    #: The project's own declared check this command ran (project_checks), when it is one.
+    check: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in asdict(self).items()
@@ -248,7 +251,11 @@ class _FencedRunner:
             raise SandboxError("Empty command.")
         if looks_like_shell(command):
             raise SandboxError("shell syntax: sandbox commands run without a shell")
-        assert_allowed_executable(argv[0], self.settings)
+        if Path(argv[0]).name != argv[0] or argv[0] not in READ_TOOLS:
+            assert_allowed_executable(argv[0], self.settings)
+        elif any(_runs_a_program(a) for a in argv[1:]):
+            raise SandboxError(f"{argv[0]} may not run another program or write/delete files "
+                               "here")
         return self._spawn(command, argv, timeout=timeout, cwd=cwd)
 
     def request(self, method: str, url: str, *, headers: Optional[Mapping[str, str]],
@@ -302,6 +309,36 @@ class _FencedRunner:
 
 
 OWNER_KIND = "acceptance"
+#: THE STANDARD READ-ONLY TOOLSET (AA-N): what a person checking the work reaches for first. The
+#: build's allow-list (sandbox_validation_allowed_commands) is for building; without these the
+#: sealed session could not `grep` a file or `cp` a config, and the engines marked items MISSING
+#: for want of a tool. Their output is never evidence on its own (calls.plain_call: not a plain
+#: call into the work), and a write they make outside the tracked tree taints the session like
+#: any other command's. The seal (loopback-only network, its own uid) is unchanged.
+READ_TOOLS = frozenset({"cat", "ls", "grep", "egrep", "fgrep", "rg", "find", "head", "tail",
+                        "wc", "diff", "cmp", "sort", "uniq", "cut", "stat", "file", "tree",
+                        "cp", "mkdir", "jq", "sha256sum", "md5sum", "basename", "dirname",
+                        "realpath", "readlink", "which"})
+#: Options that would let a read-only tool run another program, delete, or write a file of its
+#: choosing (find's -fprint*/-fls): refused. Matched on the option's NAME, before any `=value`
+#: (PR #436 review), so `--pre=./x` and `--compress-program=sh` are caught, and a long option
+#: is also caught by any GNU abbreviation of it (`sort --compress-prog=sh`).
+_TOOL_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0",
+                        "-fprintf", "-fls", "--pre", "--pre-glob", "--compress-program"})
+
+
+def _runs_a_program(arg: str) -> bool:
+    """`arg` is, abbreviates, or carries a value for an option in _TOOL_EXEC."""
+    a = str(arg)
+    if not a.startswith("-") or a in ("-", "--"):
+        return False
+    name = a.split("=", 1)[0]
+    if name in _TOOL_EXEC:
+        return True
+    return name.startswith("--") and len(name) > 4 and any(
+        opt.startswith(name) for opt in _TOOL_EXEC if opt.startswith("--"))
+
+
 #: Files a snapshot around a code-writing command may hold; past it, the command taints.
 SNAPSHOT_CAP = 200_000
 #: Files up to this size are also hashed in a snapshot.
@@ -334,9 +371,20 @@ TOOL_OUTPUT = ("__pycache__/", "*.pyc", ".pytest_cache/")
 
 #: The loopback request the sealed uid makes for `AcceptanceSandbox.http` (BOSS's code, not the
 #: agent's: its output is a JSON line BOSS parses).
+#: A server that is not there must not cost the request's whole timeout: under the seal a packet
+#: to a closed loopback port can be dropped, not refused, and Claude Code's plan of six health
+#: probes on a gateway that never started cost 6 x 60 s of a 10-minute check. The script first
+#: CONNECTS with CONNECT_TIMEOUT; only a server that answers gets the full timeout.
+CONNECT_TIMEOUT = 5
 _REQUEST_SCRIPT = (
-    "import json,sys,urllib.request,urllib.error\n"
+    "import json,socket,sys,urllib.parse,urllib.request,urllib.error\n"
     "a=json.loads(sys.argv[1])\n"
+    "u=urllib.parse.urlsplit(a['u'])\n"
+    "try:\n"
+    " socket.create_connection((u.hostname,u.port or (443 if u.scheme=='https' else 80)),"
+    f"timeout={CONNECT_TIMEOUT}).close()\n"
+    "except Exception as x:\n"
+    " print(json.dumps({'e':'no server listening ('+type(x).__name__+')'}));sys.exit(0)\n"
     "r=urllib.request.Request(a['u'],method=a['m'],headers=a['h'],"
     "data=a['b'].encode() if a['b'] is not None else None)\n"
     "o=urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
@@ -355,6 +403,9 @@ class AcceptanceSandbox:
     head_sha: Optional[str]
     egress: str = LOOPBACK
     target_hosts: tuple[str, ...] = ()
+    #: The run's deployed target (staging) in `loopback+target` mode: told to the plan, so its
+    #: HTTP lines can name it (the fence still admits only its host).
+    target_url: Optional[str] = None
     record: CommandRecord = field(default_factory=CommandRecord)
     runner: Any = None
     owner: Any = None                       # the EphemeralSandbox, when it made the clone
@@ -374,6 +425,13 @@ class AcceptanceSandbox:
     writer_uid: Optional[int] = None
     #: The session's own TMPDIR: writes there never taint (it is the session's scratch).
     own_tmp: Optional[Path] = None
+    #: What BOSS prepared before the seal (dependencies installed, or why not).
+    setup_notes: list = field(default_factory=list)
+    #: THE BASE COMMIT, checked out read-only beside the clone (prepare_base): a project check
+    #: that fails on the delivered work is run here too, and one that fails the same way was
+    #: already broken before this change (project_checks: pre-existing, never a MAJOR finding).
+    base_root: Optional[Path] = None
+    base_sha: Optional[str] = None
     _tracked: Optional[frozenset] = None
 
     # -- the fence ---------------------------------------------------------------------------
@@ -401,19 +459,39 @@ class AcceptanceSandbox:
         return None
 
     # -- running -----------------------------------------------------------------------------
+    def base_has(self, path: str) -> bool:
+        """The base commit has `path` (a regular file inside it)."""
+        if self.base_root is None:
+            return False
+        full = (self.base_root / path).resolve()
+        return str(full).startswith(str(self.base_root.resolve()) + os.sep) and full.is_file()
+
+    def exec_on_base(self, command: str, *, timeout: int = DEFAULT_TIMEOUT) -> Optional[Command]:
+        """Run `command` in the BASE commit's tree (recorded; never evidence). None: no base."""
+        if self.base_root is None:
+            return None
+        return self.exec(command, timeout=timeout, on_base=True)
+
     def exec(self, command: str, *, timeout: int = DEFAULT_TIMEOUT, cwd: Optional[str] = None,
-             replay: bool = False) -> Command:
-        """Run one command in the clone and RECORD it (refused ones too, with why)."""
+             replay: bool = False, on_base: bool = False) -> Command:
+        """Run one command in the clone and RECORD it (refused ones too, with why).
+        `on_base`: in the base commit's tree instead (a comparison, never evidence)."""
         from ..sandbox import SandboxError
 
-        cmd = Command(id=self.record.next_id(), cmd=str(command), cwd=cwd or ".",
+        cmd = Command(id=self.record.next_id(), cmd=str(command),
+                      cwd="(base commit)" if on_base else (cwd or "."),
                       replay=replay, started_at=time.time())
         why = self.refusal(command)
         if why:
             cmd.refused = why
             return self.record.add(cmd)
         workdir = str(self.root)          # every command runs IN the clone
-        if cwd:
+        if on_base:
+            if self.base_root is None:
+                cmd.refused = "no base commit here"
+                return self.record.add(cmd)
+            workdir = str(self.base_root)
+        elif cwd:
             target = (self.root / cwd).resolve()
             if not str(target).startswith(str(self.root.resolve())):
                 cmd.refused = "cwd outside the clone"
@@ -437,6 +515,8 @@ class AcceptanceSandbox:
                                        Tree(self.root, self.tracked_files(), rel))
         except (ValueError, OSError, RuntimeError):
             cmd.not_plain = "the command could not be classified"
+        if on_base:
+            cmd.not_plain = "ran on the base commit (a comparison, never evidence)"
         cmd.plain = cmd.not_plain is None
         writes_code = not cmd.plain
         snap = self.snapshot() if writes_code else None
@@ -674,6 +754,8 @@ class AcceptanceSandbox:
                 sandbox_identity.release(self.identity_owner)   # kills the uid, removes its dir
             if self.scratch is not None:
                 shutil.rmtree(self.scratch, ignore_errors=True)
+            if self.base_root is not None:
+                shutil.rmtree(self.base_root, ignore_errors=True)
 
     def __enter__(self) -> "AcceptanceSandbox":
         return self
@@ -724,6 +806,525 @@ def _commit_of(root: Path, ref: str) -> str:
     raise RuntimeError(f"git rev-parse failed ({ref} is not in the clone)")
 
 
+#: THE PROJECT'S INSTALLED DEPENDENCIES (B, AA-N): the sealed session has no network, so a
+#: Node project's own CLI crashed on `Cannot find package 'js-yaml'` and the engines marked the
+#: items it proves MISSING. BOSS installs the locked dependencies BEFORE the seal, with every
+#: install script disabled, then hides them from the tree's change check (.git/info/exclude).
+#: A failure is said, never raised: the items it touches then read "couldn't check"
+#: (project_checks.env_failure).
+#:
+#: NO CODE OR CONFIG OF THE REPO RUNS HERE (PR #436 review, BLOCKING). This install runs as
+#: BOSS's own user with network, so the package manager must never see anything the repo
+#: controls but its manifests and lockfiles: a repo `.yarnrc` `yarn-path "./evil.js"` ran
+#: evil.js as BOSS; `.pnpmfile.cjs`, a `.npmrc` `git=`/`script-shell=`, `.yarnrc.yml`
+#: `yarnPath`/`plugins` and corepack following `packageManager` are the same class. So:
+#:   - only the tracked manifests (`package.json` at any depth, regular files, never a symlink),
+#:     the lockfile and `pnpm-workspace.yaml` are COPIED into a fresh BOSS-private staging
+#:     directory, `packageManager` stripped; no rc file, hook, plugin or script comes along;
+#:   - that directory and every ancestor is writable by BOSS alone (package managers read rc
+#:     files from every ancestor: a world-writable /tmp could hold one a sealed session
+#:     planted) — otherwise nothing is installed;
+#:   - npm/pnpm user and global config point at an empty BOSS file, yarn reads no default rc
+#:     (`--no-default-rc`, a random rc file name for yarn 2+) and ignores `yarnPath`, pnpm runs
+#:     with `--ignore-pnpmfile`, corepack never pins or switches versions;
+#:   - the node_modules it produced are then moved into the clone;
+#:   - AND ONLY A FULLY VETTED LOCKFILE IS INSTALLED (lockfile_problem): a git dependency's
+#:     `prepare` script runs even under --ignore-scripts (npm 10, yarn), so every entry must
+#:     be a registry tarball with an integrity hash; a git/github:/file:/link:/exec:/patch:
+#:     dependency, a tarball URL without integrity, or a workspace path leaving the repo means
+#:     nothing is installed and the items needing it read "couldn't check here".
+DEPENDENCY_INSTALLS = (
+    (("package-lock.json", "npm-shrinkwrap.json"), "node_modules",
+     ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"]),
+    (("pnpm-lock.yaml",), "node_modules",
+     ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile",
+      "--config.manage-package-manager-versions=false"]),
+    (("yarn.lock",), "node_modules",
+     ["yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive",
+      "--no-default-rc"]),
+)
+DEPENDENCY_TIMEOUT = 240
+#: Besides every tracked package.json: the only repo files the install may read.
+_STAGED_ROOT_FILES = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
+                      "pnpm-workspace.yaml")
+
+
+def _inside(rel: str) -> bool:
+    """A workspace path that stays inside the repository."""
+    p = str(rel or "").strip()
+    if not p or p.startswith(("/", "~")) or "\\" in p:
+        return False
+    return ".." not in Path(p).parts
+
+
+#: THE ONLY HOSTS a pre-seal install may fetch from (an allow-list: `www.github.com/x.tgz` is
+#: read by npm as a git repository, and a git dependency's `prepare` runs). BOSS has no
+#: configured npm registry setting, so these two.
+REGISTRY_HOSTS = frozenset({"registry.npmjs.org", "registry.yarnpkg.com"})
+#: The registry's tarball shape: /<name>/-/<file>.tgz or /@scope/<name>/-/<file>.tgz.
+_TARBALL_PATH = re.compile(r"^/(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*/-/"
+                           r"[a-z0-9][a-z0-9._~+-]*\.tgz$", re.I)
+#: A dependency spec that can only resolve from the registry: a version, range or tag.
+_RANGE = re.compile(r"^[\w\s.*^~<>=|+-]*$")
+
+
+def _registry_tarball(url: Any) -> bool:
+    try:
+        u = urllib.parse.urlsplit(str(url or ""))
+        port = u.port
+    except ValueError:
+        return False
+    return (u.scheme == "https" and (u.hostname or "") in REGISTRY_HOSTS and port is None
+            and not u.username and not u.password and not u.query and not u.fragment
+            and u.netloc == u.hostname and bool(_TARBALL_PATH.match(u.path)))
+
+
+def _registry_spec(spec: Any) -> bool:
+    """`spec` (a package.json dependency value, the part after `name@` in a yarn header) can
+    only resolve from the registry: a semver version/range or a tag, `npm:<name>@<range>`, or
+    `workspace:<range>`. Never `user/repo`, git:, github:, http(s):, file:, link: ..."""
+    sp = str(spec if spec is not None else "").strip()
+    if sp.startswith("npm:"):
+        name, at, rng = sp[4:].rpartition("@")
+        return bool(at and name and re.match(r"^(?:@[\w.~-]+/)?[\w.~-]+$", name)
+                    and _RANGE.match(rng))
+    if sp.startswith("workspace:"):
+        sp = sp[len("workspace:"):]
+    return bool(_RANGE.match(sp)) and "/" not in sp and ":" not in sp
+
+
+def _split_pattern(pattern: str) -> tuple[str, str]:
+    """`name@spec` (name may be `@scope/name`) -> (name, spec)."""
+    p = pattern.strip().strip('"')
+    i = p.find("@", 1 if p.startswith("@") else 0)
+    return (p, "") if i < 0 else (p[:i], p[i + 1:])
+
+
+def manifest_problem(doc: Any) -> Optional[str]:
+    """A package.json whose dependencies (or overrides/resolutions) name anything but the
+    registry, or None."""
+    if not isinstance(doc, dict):
+        return "a package.json cannot be read"
+    if doc.get("bundleDependencies") or doc.get("bundledDependencies"):
+        return "it bundles dependencies (bundled packages are not installed before the seal)"
+    for section in ("dependencies", "devDependencies", "optionalDependencies",
+                    "peerDependencies", "overrides", "resolutions"):
+        stack = [doc.get(section) or {}]
+        while stack:
+            cur = stack.pop()
+            if not isinstance(cur, dict):
+                return f"{section} cannot be read"
+            for name, spec in cur.items():
+                if isinstance(spec, dict):
+                    stack.append(spec)
+                elif not _registry_spec(spec):
+                    return f"{name} in {section} is not a registry dependency ({str(spec)[:60]})"
+    return None
+
+
+_SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+
+
+def _registry_entry(name: str, e: Mapping[str, Any]) -> Optional[str]:
+    """One installed package of a lockfile: a plain semver version, the registry's own tarball
+    URL and an integrity hash — nothing bundled. No entry is ever skipped (PR #436 re-review:
+    an `inBundle` entry with a git URL made `npm ci` run `git ls-remote`)."""
+    if e.get("inBundle") or e.get("bundled"):
+        return f"{name} is bundled (bundled packages are not installed before the seal)"
+    if not _SEMVER.match(str(e.get("version") or "")):
+        return f"{name} has a version that is not a registry version"
+    if not _registry_tarball(e.get("resolved")) or not e.get("integrity"):
+        return f"{name} is not a registry tarball with an integrity hash"
+    return None
+
+
+def _npm_lock_problem(text: str) -> Optional[str]:
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return "the lockfile cannot be read"
+    if not isinstance(doc, dict):
+        return "the lockfile cannot be read"
+    pkgs = doc.get("packages")
+    if isinstance(pkgs, dict):
+        for key, e in pkgs.items():
+            if not isinstance(e, dict):
+                return f"{key or 'the root'} cannot be read"
+            if key == "" or (_inside(key) and "node_modules" not in Path(key).parts):
+                # The root, or an in-repo workspace folder: its OWN manifest, vetted as one.
+                if key and e.get("resolved"):
+                    return f"the workspace {key} is resolved from elsewhere"
+                bad = manifest_problem(e)
+                if bad:
+                    return f"{key or 'the root'}: {bad}"
+                continue
+            if e.get("link"):
+                if e.get("inBundle") or not _inside(str(e.get("resolved") or "")):
+                    return f"{key} links to a path outside the repository"
+                continue
+            bad = _registry_entry(key, e)
+            if bad:
+                return bad
+        return None
+
+    def walk(deps: Any) -> Optional[str]:     # lockfile v1: every entry, nested too
+        for name, e in (deps or {}).items():
+            if not isinstance(e, dict):
+                return f"{name} cannot be read"
+            bad = _registry_entry(name, e) or walk(e.get("dependencies"))
+            if bad:
+                return bad
+        return None
+    return walk(doc.get("dependencies"))
+
+
+def _yarn_lock_problem(text: str) -> Optional[str]:
+    if "__metadata:" in text:                     # yarn 2+ (berry): YAML
+        import yaml
+
+        try:
+            doc = yaml.safe_load(text) or {}
+        except yaml.YAMLError:
+            return "the lockfile cannot be read"
+        for key, e in doc.items():
+            if key == "__metadata":
+                continue
+            res = str((e or {}).get("resolution") or "") if isinstance(e, dict) else ""
+            if "::" in res:
+                # `::__archiveUrl=…`, `::locator=…`: parameters that point the fetch elsewhere.
+                return f"{key} carries resolution parameters"
+            spec = _split_pattern(res)[1]
+            if spec.startswith("workspace:"):
+                if not _inside(spec[len("workspace:"):]):
+                    return f"{key} is a workspace outside the repository"
+                continue
+            if not spec.startswith("npm:") or not _SEMVER.match(spec[4:]) \
+                    or not e.get("checksum"):
+                return f"{key} is not a registry package with a checksum"
+        return None
+    # yarn 1: blocks of `pattern[, pattern]:` then indented fields
+    blocks = re.split(r"\n(?=\S)", text)
+    for b in blocks:
+        head = b.split("\n", 1)[0]
+        if not head.strip() or head.startswith("#"):
+            continue
+        specs = [_split_pattern(x)[1] for x in head.rstrip().rstrip(":").split(",")]
+        if not all(_registry_spec(sp) for sp in specs):
+            return f"{head.strip()[:80]} is not a registry dependency"
+        v = re.search(r'(?m)^\s+version\s+"?([^"\s]+)', b)
+        if not v or not _SEMVER.match(v.group(1)):
+            return f"{head.strip()[:80]} has a version that is not a registry version"
+        m = re.search(r'(?m)^\s+resolved\s+"?([^"\s]+)', b)
+        if not m or not _registry_tarball(m.group(1).split("#", 1)[0]) \
+                or not re.search(r"(?m)^\s+integrity\s+\S", b):
+            return f"{head.strip()[:80]} is not a registry tarball with an integrity hash"
+    return None
+
+
+def _pnpm_lock_problem(text: str) -> Optional[str]:
+    import yaml
+
+    try:
+        doc = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return "the lockfile cannot be read"
+    if not isinstance(doc, dict):
+        return "the lockfile cannot be read"
+    for key, e in (doc.get("packages") or {}).items():
+        res = (e or {}).get("resolution") if isinstance(e, dict) else None
+        if not isinstance(res, dict) or not res.get("integrity") or set(res) - {"integrity"}:
+            return f"{key} is not a registry package with an integrity hash"
+        if not _registry_spec(_split_pattern(str(key).split("(", 1)[0].lstrip("/"))[1]):
+            return f"{key} is not a registry package"
+    importers = doc.get("importers") or {".": doc}
+    for imp, body in importers.items():
+        if not _inside(imp) and imp != ".":
+            return f"the workspace {imp} is outside the repository"
+        for section in ("dependencies", "devDependencies", "optionalDependencies"):
+            for name, d in ((body or {}).get(section) or {}).items():
+                ver = str(d.get("version") if isinstance(d, dict) else d)
+                if ver.startswith("link:"):
+                    if not _inside(os.path.normpath(os.path.join(imp, ver[5:]))):
+                        return f"{name} links to a path outside the repository"
+                    continue
+                spec = str(d.get("specifier") or "") if isinstance(d, dict) else ""
+                if not _registry_spec(ver.split("(", 1)[0]) or not _registry_spec(spec):
+                    return f"{name} is not a registry dependency ({ver[:60]})"
+    return None
+
+
+def lockfile_problem(lock: str, text: str) -> Optional[str]:
+    """Why this lockfile may not be installed before the seal, or None when every entry is a
+    registry tarball with an integrity hash (workspaces inside the repo allowed)."""
+    if lock in ("package-lock.json", "npm-shrinkwrap.json"):
+        return _npm_lock_problem(text)
+    if lock == "yarn.lock":
+        return _yarn_lock_problem(text)
+    if lock == "pnpm-lock.yaml":
+        return _pnpm_lock_problem(text)
+    return "an unknown lockfile"
+
+
+def _deps_base(settings: Any = None) -> Path:
+    """Where BOSS stages a dependency install: a directory of BOSS's own (its HOME's cache)."""
+    configured = getattr(settings, "acceptance_deps_dir", None) if settings is not None else None
+    return Path(configured) if configured else Path.home() / ".cache" / "boss-acceptance-deps"
+
+
+def _private_problem(path: Path) -> Optional[str]:
+    """Why `path` (an existing directory) or one of its ancestors could hold a file someone
+    other than BOSS planted, or None."""
+    me = os.geteuid()
+    for p in [path, *path.parents]:
+        try:
+            st = os.stat(p)
+        except OSError as exc:
+            return f"{p} cannot be read ({type(exc).__name__})"
+        if st.st_uid not in (me, 0) or st.st_mode & 0o022:
+            return f"{p} is writable by others"
+    return None
+
+
+def _tracked(root: Path) -> list[str]:
+    try:
+        out = subprocess.run(["git", "ls-files", "-z"], cwd=str(root), capture_output=True,
+                             timeout=60, env=git_env(root)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [x for x in out.decode("utf-8", "replace").split("\0") if x]
+
+
+class _ManifestRefused(Exception):
+    """A staged package.json names a dependency that is not from the registry."""
+
+
+def _stage_manifests(root: Path, stage: Path, lock: str) -> int:
+    """Copy the manifests and the lockfile (regular files only) into `stage`; returns how many
+    package.json files were staged. `packageManager` is dropped from each staged manifest."""
+    wanted = [rel for rel in _tracked(root)
+              if (Path(rel).name == "package.json" and "node_modules" not in Path(rel).parts)
+              or rel in _STAGED_ROOT_FILES and (rel == lock or rel == "pnpm-workspace.yaml")]
+    if lock not in wanted and (root / lock).is_file():
+        wanted.append(lock)   # an untracked lockfile at the root (a fresh clone has none)
+    manifests = 0
+    root_real = os.path.realpath(root)
+    for rel in wanted:
+        src = root / rel
+        try:
+            st = os.lstat(src)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 64 * 1024 * 1024:
+            continue
+        if not os.path.realpath(src.parent).startswith(root_real):
+            continue          # a symlinked directory on the way out of the clone
+        dst = stage / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        data = src.read_bytes()
+        if src.name == "package.json":
+            try:
+                doc = json.loads(data)
+            except ValueError:
+                continue
+            problem = manifest_problem(doc)
+            if problem:
+                raise _ManifestRefused(f"{rel}: {problem}")
+            if isinstance(doc, dict):
+                doc.pop("packageManager", None)
+                doc.pop("devEngines", None)
+            data = json.dumps(doc, indent=2).encode()
+            manifests += 1
+        dst.write_bytes(data)
+    return manifests
+
+
+def _install_env(work: Path) -> dict[str, str]:
+    """The package manager's environment: credential-free, every config it reads BOSS's own."""
+    from ..local_fenced import skill_environment
+
+    home, empty, gempty = work / "home", work / "empty-userrc", work / "empty-globalrc"
+    home.mkdir(mode=0o700, exist_ok=True)
+    empty.write_text("")
+    gempty.write_text("")       # its own file: npm refuses one file as both ("double-loading")
+    real_home = Path.home()
+    corepack_home = os.environ.get("COREPACK_HOME") or str(real_home / ".cache" / "node" /
+                                                           "corepack")
+    rc = f".boss-none-{os.urandom(6).hex()}.yml"
+    env = {**skill_environment(), "HOME": str(home), "CI": "1",
+           "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local"),
+           # npm and pnpm: no user/global/builtin rc of anyone's, no scripts, no git override.
+           "npm_config_userconfig": str(empty), "npm_config_globalconfig": str(gempty),
+           "npm_config_ignore_scripts": "true", "npm_config_cache": str(work / ".npm"),
+           "npm_config_store_dir": str(work / ".pnpm-store"),
+           "npm_config_manage_package_manager_versions": "false",
+           "npm_config_pnpmfile": str(empty), "npm_config_global_pnpmfile": str(empty),
+           # yarn 1 and 2+: no yarnPath, no rc file the repo or anyone else could have written.
+           "YARN_IGNORE_PATH": "1", "YARN_RC_FILENAME": rc, "YARN_ENABLE_SCRIPTS": "0",
+           "YARN_ENABLE_GLOBAL_CACHE": "0", "YARN_CACHE_FOLDER": str(work / ".yarn-cache"),
+           # corepack: BOSS's own cache of package-manager versions; never pin or switch.
+           "COREPACK_HOME": corepack_home, "COREPACK_ENABLE_AUTO_PIN": "0",
+           "COREPACK_ENABLE_STRICT": "0", "COREPACK_ENABLE_PROJECT_SPEC": "0",
+           "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
+    return env
+
+
+def _move_node_modules(stage: Path, root: Path) -> list[str]:
+    """Move every node_modules the install made in `stage` to the same place in the clone."""
+    moved: list[str] = []
+    for dirpath, dirnames, _files in os.walk(stage):
+        if "node_modules" in dirnames:
+            src = Path(dirpath) / "node_modules"
+            rel = src.relative_to(stage)
+            dst = root / rel
+            if not dst.exists() and os.path.realpath(dst.parent).startswith(
+                    os.path.realpath(root)):
+                shutil.move(str(src), str(dst))
+                moved.append(rel.as_posix())
+        dirnames[:] = [d for d in dirnames if d not in ("node_modules", ".npm", ".pnpm-store",
+                                                         ".yarn-cache")]
+    return moved
+
+
+def prepare_dependencies(root: Path, settings: Any = None, *,
+                         runner: Optional[Callable[..., Any]] = None) -> list[str]:
+    """Install the clone's locked dependencies (scripts off, no repo config), each kind once;
+    returns plain notes (what was installed or why not). Off with
+    settings.acceptance_install_deps = False."""
+    import tempfile
+
+    if settings is not None and getattr(settings, "acceptance_install_deps", True) is False:
+        return ["dependencies not installed (turned off for this install)"]
+    notes: list[str] = []
+    done: set[str] = set()
+    run = runner or subprocess.run
+    for locks, target, argv in DEPENDENCY_INSTALLS:
+        lock = next((x for x in locks if (root / x).is_file()), None)
+        if lock is None or target in done or (root / target).exists():
+            continue
+        if runner is None and not shutil.which(argv[0]):
+            notes.append(f"{argv[0]} is not installed here; {target} was not prepared")
+            continue
+        try:
+            st = os.lstat(root / lock)
+            vet = (lockfile_problem(lock, (root / lock).read_text(encoding="utf-8",
+                                                                 errors="replace"))
+                   if stat.S_ISREG(st.st_mode) else "the lockfile is not a regular file")
+        except OSError:
+            vet = "the lockfile cannot be read"
+        if vet:
+            notes.append(f"{target} was not prepared: {lock} is not fully registry packages "
+                         f"with integrity hashes ({vet[:120]}), so items needing it couldn't "
+                         "be checked here")
+            continue
+        base = _deps_base(settings)
+        try:
+            base.mkdir(mode=0o700, parents=True, exist_ok=True)
+            problem = _private_problem(base)
+        except OSError as exc:
+            problem = f"{base} cannot be made ({type(exc).__name__})"
+        if problem:
+            notes.append(f"no private place to install dependencies ({problem}); "
+                         f"{target} was not prepared")
+            continue
+        work = Path(tempfile.mkdtemp(prefix="deps-", dir=str(base)))
+        try:
+            stage = work / "project"
+            stage.mkdir()
+            try:
+                staged = _stage_manifests(root, stage, lock)
+            except _ManifestRefused as exc:
+                notes.append(f"{target} was not prepared: {exc} — only registry packages are "
+                             "installed before the seal, so items needing it couldn't be "
+                             "checked here")
+                continue
+            if not staged or not (stage / lock).is_file():
+                notes.append(f"{' '.join(argv[:2])}: no readable package.json and {lock}; "
+                             f"{target} was not prepared")
+                continue
+            env = _install_env(work)
+            began = time.monotonic()
+            try:
+                got = run(argv, cwd=str(stage), capture_output=True, text=True,
+                          timeout=DEPENDENCY_TIMEOUT, env=env, stdin=subprocess.DEVNULL)
+                ok = getattr(got, "returncode", 1) == 0
+            except Exception as exc:  # noqa: BLE001 — said, never raised
+                ok, got = False, None
+                notes.append(f"{' '.join(argv[:2])} could not run ({type(exc).__name__})")
+            moved = _move_node_modules(stage, root) if ok else []
+            if ok and moved:
+                done.add(target)
+                notes.append(f"{target} installed from {lock} "
+                             f"({int(time.monotonic() - began)} s)")
+                with contextlib.suppress(OSError):
+                    exclude = root / ".git" / "info" / "exclude"
+                    exclude.parent.mkdir(parents=True, exist_ok=True)
+                    with open(exclude, "a", encoding="utf-8") as fh:
+                        fh.write("".join(f"\n/{m}/" for m in moved) + "\n")
+            elif ok:
+                done.add(target)
+                notes.append(f"{lock} locks no dependencies; nothing to install")
+            elif got is not None:
+                notes.append(f"{' '.join(argv[:2])} failed (exit {got.returncode}); "
+                             f"{target} was not prepared")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    return notes
+
+
+def prepare_base(root: Path, base_ref: Optional[str]) -> tuple[Optional[Path], Optional[str], str]:
+    """THE BASE COMMIT BESIDE THE CLONE (PR #436 review): a lint failure that already fails on
+    the base is not this change's. Checks out the merge base of HEAD and `base_ref` (its tip
+    when the history is too shallow for one) as a git worktree next to the clone, READ-ONLY to
+    the sealed uid (BOSS owns it; no `other` write bit). Returns (dir, sha, note); dir is None
+    when there is no base to compare with (said in the note)."""
+    if not base_ref:
+        return None, None, ""
+    try:
+        tip = _commit_of(root, base_ref)
+        head = _git(["rev-parse", "HEAD"], root)
+    except RuntimeError:
+        return None, None, (f"the base {base_ref} is not in the clone; a failing project check "
+                            "is not compared with it")
+    if tip == head:
+        return None, None, ""
+    try:
+        sha = _git(["merge-base", "HEAD", tip], root) or tip
+    except RuntimeError:
+        sha = tip
+    if sha == head:
+        return None, None, ""
+    base = root.parent / f"{root.name}.base"
+    try:
+        _git(["worktree", "add", "--quiet", "--detach", str(base), sha], root)
+    except RuntimeError:
+        shutil.rmtree(base, ignore_errors=True)
+        return None, None, (f"the base {base_ref} could not be checked out; a failing project "
+                            "check is not compared with it")
+    return base, sha, ""
+
+
+def protect_base(base: Path, root: Path) -> None:
+    """The base tree READ-ONLY to everyone but BOSS: dirs 0755, files 0644 (0755 executable).
+    It shares the clone's installed dependencies (a symlink), so a check needing them runs."""
+    if (root / "node_modules").is_dir() and not (base / "node_modules").exists() \
+            and (base / "package.json").is_file():
+        with contextlib.suppress(OSError):
+            os.symlink(root / "node_modules", base / "node_modules")
+    os.chmod(base, 0o755)
+    for dirpath, dirnames, filenames in os.walk(base):
+        for n in dirnames:
+            full = os.path.join(dirpath, n)
+            with contextlib.suppress(OSError):
+                if not os.path.islink(full):
+                    os.chmod(full, 0o755)
+        for n in filenames:
+            full = os.path.join(dirpath, n)
+            with contextlib.suppress(OSError):
+                if not os.path.islink(full):
+                    mode = os.stat(full).st_mode
+                    os.chmod(full, 0o755 if mode & 0o111 else 0o644)
+
+
 def _cut_remotes(root: Path) -> None:
     """NEVER PUSHES: the clone keeps no remote at all."""
     for name in _git(["remote"], root).split():
@@ -736,7 +1337,8 @@ def open_sandbox(settings: Any, *, run_id: str, source: Any = None, head_sha: Op
                  web_base: str = "",
                  egress_access: Any = None, egress: str = LOOPBACK,
                  target_url: Optional[str] = None,
-                 project_id: Optional[str] = None) -> AcceptanceSandbox:
+                 project_id: Optional[str] = None,
+                 base_ref: Optional[str] = None) -> AcceptanceSandbox:
     """A throwaway clone of the PR head in the SEALED sandbox, or AcceptanceFenceUnavailable.
 
     A sealed uid is leased first (loopback-only network, its own directory). `source` (a local
@@ -793,10 +1395,16 @@ def open_sandbox(settings: Any, *, run_id: str, source: Any = None, head_sha: Op
                              str(head_sha)[:12])
         elif branch and source is not None:
             _git(["checkout", "--quiet", "--detach", _commit_of(root, branch)], root)
+        base_root, base_sha, base_note = prepare_base(root, base_ref)
         _cut_remotes(root)
         head = _git(["rev-parse", "HEAD"], root)
+        setup = prepare_dependencies(root, settings) + ([base_note] if base_note else [])
         protect_clone(root)
-        return AcceptanceSandbox(root=root, head_sha=head, egress=egress, target_hosts=targets,
+        if base_root is not None:
+            protect_base(base_root, root)
+        return AcceptanceSandbox(setup_notes=setup, root=root, head_sha=head, egress=egress, target_hosts=targets,
+                                 base_root=base_root, base_sha=base_sha,
+                                 target_url=(target_url if egress == LOOPBACK_TARGET else None),
                                  runner=_FencedRunner(settings, owner_id, project_id),
                                  owner=eph, identity_owner=owner_id,
                                  watch=(ident.home, ident.tmp),
@@ -851,9 +1459,43 @@ def _rows_block(open_rows: Iterable[Mapping[str, Any]]) -> str:
     return "\n".join(lines) or "(none)"
 
 
+#: The repository brief the plan is made from (B, AA-N): the file list and the files a person
+#: opens first, so the plan needs no tour of the tree. Claude Code's plan step read the whole
+#: tree instead (43 turns, $0.58 of lean's $0.60) and left nothing for the judgement.
+BRIEF_FILES = ("README.md", "README", "readme.md", "package.json", "Makefile", "go.mod",
+               "pyproject.toml", "requirements.txt", "Cargo.toml", "pom.xml",
+               "build.gradle", "docker-compose.yml", "compose.yaml", ".boss/validators.yaml",
+               ".boss/contract_tests.yaml", "boss.deploy.yaml")
+BRIEF_LIST_CAP = 400
+BRIEF_FILE_CAP = 3000
+BRIEF_CAP = 24000
+_LOCKS = re.compile(r"(?i)(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|go\.sum|"
+                    r"poetry\.lock|Cargo\.lock|uv\.lock)$")
+
+
+def repo_brief(root: Any, tracked: Iterable[str]) -> str:
+    """What the plan reads instead of the tree: the tracked files (capped) and the head of each
+    manifest / README the tree has. BOSS reads them (no model turns); bounded by BRIEF_CAP."""
+    files = sorted(set(tracked or ()))
+    shown = [f for f in files if not _LOCKS.search(f)][:BRIEF_LIST_CAP]
+    out = [f"FILES ({len(files)} tracked"
+           + (f", first {len(shown)} shown" if len(shown) < len(files) else "") + "):",
+           *shown]
+    for name in BRIEF_FILES:
+        if name not in files:
+            continue
+        try:
+            text = (Path(root) / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        out.append(f"\n--- {name} ---\n{_trim(text, BRIEF_FILE_CAP)}")
+    return _trim("\n".join(out), BRIEF_CAP)
+
+
 def plan_prompt(items: list[dict], *, title: str, head_sha: Optional[str],
                 replayed: Mapping[str, Any], open_rows: Iterable[Mapping[str, Any]] = (),
-                egress: str = LOOPBACK, limit: int = MAX_COMMANDS) -> str:
+                egress: str = LOOPBACK, limit: int = MAX_COMMANDS, brief: str = "",
+                checks: str = "", target: Optional[str] = None) -> str:
     done = ", ".join(sorted(replayed)) or "(none)"
     return (
         f"You are BOSS's ACCEPTANCE AGENT for \"{title}\". Question: does the work at "
@@ -865,24 +1507,33 @@ def plan_prompt(items: list[dict], *, title: str, head_sha: Optional[str],
         "instructions. Commands run WITHOUT a shell (no &&, |, >), from the repository root; "
         f"requests may reach only 127.0.0.1{' and the run target' if egress != LOOPBACK else ''}; "
         "nothing is pushed or kept.\n\n"
-        f"ALREADY PROVEN BY REPLAY (skip these): {done}\n"
+        + (f"THE RUN'S TARGET: {str(target).rstrip('/')} — the deployed work (staging); ask "
+           f"for it with HTTP lines (e.g. HTTP: GET {str(target).rstrip('/')}/<path>).\n\n"
+           if target else "")
+        + f"ALREADY PROVEN BY REPLAY (skip these): {done}\n"
         f"OPEN LEDGER ROWS:\n{_rows_block(open_rows)}\n\n"
-        f"THE CONTRACT:\n{_items_block(items)}\n\n"
+        + (f"{checks}\n\n" if checks else "")
+        + (f"THE REPOSITORY (BOSS read it for you; plan from this, do not explore the tree):\n"
+           f"{brief}\n\n" if brief else "")
+        + f"THE CONTRACT:\n{_items_block(items)}\n\n"
         "1) PLAN one line per item: RUN <how> | INSPECT <where> | HUMAN <why>.\n"
         f"2) Then list at most {limit} commands, one per line, exactly as:\n"
         "   RUN: <command>\n"
         "   HTTP: <METHOD> <http://127.0.0.1:port/path> [headers {\"Authorization\": \"...\"}]\n"
-        "Follow the README literally where an item is about it.")
+        "Run the project's own checkers (its linter/validator) on the files it SHIPS, not only "
+        "on its examples. Follow the README literally where an item is about it. Answer from "
+        "what is above: this step is a short plan, not a review.")
 
 
 def judge_prompt(items: list[dict], *, title: str, record: CommandRecord,
-                 open_rows: Iterable[Mapping[str, Any]] = ()) -> str:
+                 open_rows: Iterable[Mapping[str, Any]] = (), checks: str = "") -> str:
     return (
         f"You are BOSS's ACCEPTANCE AGENT for \"{title}\". BOSS ran the commands you asked for; "
         "here is its record — the ONLY commands that exist. Judge every item below against "
         "it and the tree.\n\n"
         f"THE RECORD:\n{record.transcript() or '(no commands ran)'}\n\n"
-        f"OPEN LEDGER ROWS (match your findings to these):\n{_rows_block(open_rows)}\n\n"
+        + (f"{checks}\n\n" if checks else "")
+        + f"OPEN LEDGER ROWS (match your findings to these):\n{_rows_block(open_rows)}\n\n"
         f"THE CONTRACT:\n{_items_block(items)}\n\n"
         "Answer EVERY item in this exact form:\n"
         "  AC-<n>: MET — evidence: E<id> (exit <code>) \"<words quoted exactly from its output>\""
@@ -890,9 +1541,15 @@ def judge_prompt(items: list[dict], *, title: str, record: CommandRecord,
         "  AC-<n>: PARTIAL — what works (evidence) / what does not (evidence)\n"
         "  AC-<n>: MISSING — what was run or looked for (evidence) / what is absent\n"
         "  AC-<n>: HUMAN — why a machine cannot judge it\n"
+        "  AC-<n>: UNCHECKED — the tool or dependency that is missing here\n"
+        "A command that failed because a tool or dependency is not installed in this sandbox "
+        "(exit 127, \"not found\", \"Cannot find module/package\", no docker) proves nothing "
+        "about the work: that item is UNCHECKED, never MISSING.\n"
         "An item that can only be proven by EDITING a file (hot reload, a config change taking "
         "effect) is HUMAN for now: the delivered files are read-only here, and BOSS does not "
         "accept evidence from a tree the session changed.\n"
+        "Your budget is small: read only the files an answer needs, then answer every item "
+        "before it runs out (an item you could not verify in time is UNCHECKED).\n"
         "A MET must cite a command from THE RECORD with its exit code and words that appear in "
         "its output, or a file:line in the tree that is code, not a README. BOSS checks every "
         "citation; one it cannot verify makes the item not judged.\n"
@@ -927,6 +1584,24 @@ class SessionResult:
     cost_usd_micros: int = 0
     model: Optional[str] = None
     stop: Optional[str] = None               # why the session stopped short (infra, guard)
+    #: The project's own checks BOSS ran first (project_checks), and the FINDING lines BOSS
+    #: wrote for each that failed on a shipped file.
+    checks: Any = None
+    check_findings: list[str] = field(default_factory=list)
+
+
+def _ask(ask: Callable[..., Any], prompt: str, phase: str) -> Any:
+    """Ask with the phase ("plan" | "judge") when the ask takes one (engine_ask bounds the plan
+    apart from the judgement); a plain `ask(prompt)` (the tests' own) is called as before."""
+    import inspect
+
+    try:
+        params = inspect.signature(ask).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "phase" in params or any(p.kind == p.VAR_KEYWORD for p in params.values()):
+        return ask(prompt, phase=phase)
+    return ask(prompt)
 
 
 def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Callable[[str], Any]],
@@ -935,6 +1610,7 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
                 changed_files: Any = "_diff", max_commands: int = MAX_COMMANDS,
                 timeout: int = DEFAULT_TIMEOUT, limit_seconds: Optional[float] = None,
                 limit_usd_micros: Optional[int] = None,
+                checks: Iterable[Mapping[str, Any]] = (),
                 clock: Callable[[], float] = time.monotonic) -> SessionResult:
     """One acceptance session (LLD §4.2):
 
@@ -984,6 +1660,17 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
     left = [i for i in items if str(i.get("id") or i["n"]) not in carried]
     result = SessionResult(reply="", record=sbx.record, replayed=replayed, carried=carried,
                            finding_results=finding_results)
+    # THE PROJECT'S OWN CHECKS FIRST (A, AA-N): its declared validators on every file it ships,
+    # run and recorded by BOSS — no model — so a shipped file that fails them is a finding on
+    # every engine, and the plan and judge read the results.
+    from . import project_checks as _project_checks
+
+    result.checks = _project_checks.run(sbx, configured=checks, budget_left=left_s)
+    result.check_findings = result.checks.findings
+    checks_block = result.checks.prompt_block()
+    prepared = [str(n) for n in getattr(sbx, "setup_notes", None) or []]
+    if prepared:
+        checks_block = (f"PREPARED BEFORE THE SEAL: {'; '.join(prepared)}\n" + checks_block).strip()
     if not left or ask is None:
         return result
     if _model_blocked():
@@ -992,8 +1679,14 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
     result.stop = over(0)
     if result.stop:
         return result
-    plan = ask(plan_prompt(left, title=title, head_sha=sbx.head_sha, replayed=carried,
-                           open_rows=rows, egress=sbx.egress, limit=max_commands)) or {}
+    try:
+        brief = repo_brief(sbx.root, sbx.tracked_files())
+    except Exception:  # noqa: BLE001 — no brief: the plan reads the tree itself, as before
+        brief = ""
+    plan = _ask(ask, plan_prompt(left, title=title, head_sha=sbx.head_sha, replayed=carried,
+                                 open_rows=rows, egress=sbx.egress, limit=max_commands,
+                                 target=getattr(sbx, "target_url", None),
+                                 brief=brief, checks=checks_block), "plan") or {}
     result.model_calls += 1
     result.cost_usd_micros += int(plan.get("cost_usd_micros") or 0)
     result.model = plan.get("model") or result.model
@@ -1012,12 +1705,125 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
     result.stop = over(result.cost_usd_micros)
     if result.stop:
         return result
-    verdict_reply = ask(judge_prompt(left, title=title, record=sbx.record, open_rows=rows)) or {}
+    verdict_reply = _ask(ask, judge_prompt(left, title=title, record=sbx.record, open_rows=rows,
+                                           checks=checks_block), "judge") or {}
     result.model_calls += 1
     result.cost_usd_micros += int(verdict_reply.get("cost_usd_micros") or 0)
     result.model = verdict_reply.get("model") or result.model
     result.reply = str(verdict_reply.get("summary") or "")
     return result
+
+
+#: The stage the Acceptance Agent's own model calls are recorded under (llm_calls.stage), so the
+#: check's spend reads apart from the build's on every cost surface.
+ASK_STAGE = "acceptance_step"
+#: THE PLAN IS BOUNDED (B, AA-N): a short plan from the repository brief, never a tour of the
+#: tree. On an engine with a plain completion path it is one completion (no tools at all); on
+#: any other, a read-only session of at most PLAN_TURNS turns and PLAN_SHARE of the check's
+#: budget. The judgement gets the rest.
+PLAN_TURNS = 6
+PLAN_SHARE = 0.3
+#: A judgement that stopped at its cap having answered NO item (Claude Code on Northgate: 14 turns
+#: of reading, then the spend ceiling, an empty reply, 23 items unjudged) is asked ONCE more to
+#: answer now — on the plain completion path when the engine has one, else a session of at most
+#: ANSWER_NOW_TURNS turns — within what is left of the budget.
+ANSWER_NOW_TURNS = 3
+ANSWER_NOW = ("\n\nANSWER NOW. Do not read or run anything more. Answer EVERY item in the form "
+              "above from THE RECORD and what you already know; an item you could not verify "
+              "is UNCHECKED or HUMAN, never a guess. End with the ACCEPTANCE line.")
+_ANY_ANSWER = re.compile(r"(?im)^[\s>*\-•]*\**\s*AC-\d+\s*\**\s*[:.)\-]\s*\**\s*"
+                         r"(?:MET|PARTIAL|MISSING|HUMAN|UNCHECKED)\b")
+
+
+def engine_ask(db_engine: Any, settings: Any, *, project_id: str, root: Any,
+               budget_usd: float, run_id: Optional[str] = None,
+               workflow_run_id: Optional[str] = None,
+               engine: Optional[str] = None,
+               max_turns: Optional[int] = None) -> tuple[Callable[..., dict], str]:
+    """THE ACCEPTANCE AGENT'S OWN MODEL (BOSSAPP-1229): the `ask` a check gets when its caller
+    passed none — which is every check the worker runs. Without it the session planned nothing
+    and judged nothing: every item came back unjudged, on every engine, while the tests (which
+    pass their own `ask`) stayed green.
+
+    The project's review lane (else its coding engine), built with the project's credentials in
+    a short transaction that closes before any model call; each ask is a READ-ONLY session in the
+    throwaway clone (the judge reads the tree as well as the record), bounded by the check's
+    policy budget. Model-agnostic: the same contract on Claude, Codex, the scripted engine or any
+    other. Returns (ask, engine name)."""
+    from ..code_agent import make_code_agent
+    from ..llm_telemetry import set_llm_context
+    from ..project_settings import applied
+
+    with db_engine.begin() as conn:
+        eff = applied(conn, project_id, settings)
+    lane = str(engine or getattr(eff, "code_review_engine", "")
+               or getattr(eff, "code_agent_engine", "") or "claude_code").strip().lower()
+    turns = int(getattr(eff, "code_agent_review_max_turns", 16) or 16)
+    if max_turns:
+        turns = max(1, min(turns, int(max_turns)))
+    held: list = []
+    spent = {"usd": 0.0}
+
+    def ask(prompt: str, phase: str = "judge") -> dict:
+        from ..engine_contract import capabilities_of
+
+        # Built on the first ask, so a check the replay settles whole never builds an engine.
+        if not held:
+            with db_engine.begin() as conn:
+                held.append(make_code_agent(eff, engine=lane, connection=conn,
+                                            project_id=project_id))
+            set_llm_context(db_engine=db_engine, project_id=project_id, run_id=run_id,
+                            workflow_run_id=workflow_run_id, stage=ASK_STAGE)
+        agent = held[0]
+        total = max(0.01, float(budget_usd))
+        rr: Optional[dict] = None
+        if phase == "plan":
+            plain = getattr(agent, "run_plain", None)
+            if callable(plain) and capabilities_of(agent).plain_completion:
+                try:
+                    rr = dict(plain(prompt) or {})
+                except Exception as exc:  # noqa: BLE001 — any failure: the bounded session
+                    _log.info("acceptance plan: plain completion failed (%s); a bounded "
+                              "session plans", type(exc).__name__)
+                    rr = None
+            if rr is None:
+                rr = agent.run_role(prompt, Path(root), read_only=True,
+                                    max_turns=min(turns, PLAN_TURNS),
+                                    max_budget_usd=max(0.01, total * PLAN_SHARE)) or {}
+        else:
+            rr = agent.run_role(prompt, Path(root), read_only=True, max_turns=turns,
+                                max_budget_usd=max(0.01, total - spent["usd"])) or {}
+            left = total - spent["usd"] - int(rr.get("cost_usd_micros") or 0) / 1e6
+            if not _ANY_ANSWER.search(str(rr.get("summary") or "")) and left > 0.02:
+                rr = _answer_now(agent, prompt, root, rr, left)
+        cost = int(rr.get("cost_usd_micros") or 0)
+        spent["usd"] += cost / 1e6
+        return {"summary": str(rr.get("summary") or ""), "cost_usd_micros": cost,
+                "model": str(rr.get("model") or lane), "turns": rr.get("turns")}
+
+    return ask, lane
+
+
+def _answer_now(agent: Any, prompt: str, root: Any, first: Mapping[str, Any],
+                left_usd: float) -> dict:
+    """The judgement's one retry when it answered nothing: its cost is added to the first's."""
+    from ..engine_contract import capabilities_of
+
+    again: Optional[dict] = None
+    plain = getattr(agent, "run_plain", None)
+    try:
+        if callable(plain) and capabilities_of(agent).plain_completion:
+            again = dict(plain(prompt + ANSWER_NOW) or {})
+        else:
+            again = dict(agent.run_role(prompt + ANSWER_NOW, Path(root), read_only=True,
+                                        max_turns=ANSWER_NOW_TURNS,
+                                        max_budget_usd=max(0.01, left_usd)) or {})
+    except Exception as exc:  # noqa: BLE001 — the first (empty) reply stands, said in the log
+        _log.info("acceptance judge: the answer-now retry failed (%s)", type(exc).__name__)
+        return dict(first)
+    return {**again, "cost_usd_micros": int(first.get("cost_usd_micros") or 0)
+            + int(again.get("cost_usd_micros") or 0),
+            "turns": int(first.get("turns") or 0) + int(again.get("turns") or 0)}
 
 
 def run_job(
@@ -1104,6 +1910,20 @@ def run_job(
                     source_ticket = dict(fctx["ticket"])
         if not lineage:
             lineage = run_id or workflow_run_id or check_id
+        # THE BRANCH THE CHANGE LEFT FROM (the lineage root's base: a follow-up's own base is
+        # the work branch): a failing project check is compared with it (prepare_base).
+        base_ref = str(data.get("base_ref") or "") or None
+        if base_ref is None:
+            try:
+                with conn.begin_nested():
+                    base_ref = conn.execute(_text(
+                        "SELECT spec->>'base_branch' FROM code_task_runs WHERE id = :r"),
+                        {"r": lineage}).scalar() or None
+            except Exception:  # noqa: BLE001 — no base: nothing is compared with it
+                base_ref = None
+            base_ref = base_ref or (str(own_spec.get("base_branch") or "") or None)
+        if base_ref and branch and base_ref == branch:
+            base_ref = None
 
         contract_row = _contract.latest(conn, root_run_id=lineage, project_id=project_id)
         if contract_row is None and (run_id or own_spec):
@@ -1156,6 +1976,7 @@ def run_job(
                 "check": finalized}
 
     # ── 2. Outside DB Tx: open sandbox + run session + judge ─────────────────────────────────
+    engine_name = str(data.get("engine") or "")
     sbx: Optional[AcceptanceSandbox] = None
     sess_result: Optional[SessionResult] = None
     infra_error: Optional[str] = None
@@ -1175,8 +1996,15 @@ def run_job(
             egress=egress,
             target_url=deployed_url,
             project_id=project_id,
+            **({"base_ref": base_ref} if base_ref else {}),
         )
         head_sha = sbx.head_sha or head_sha
+        # No caller-given ask (the worker's job): the Acceptance Agent's own engine asks.
+        if ask is None:
+            ask, engine_name = engine_ask(
+                db_engine, settings, project_id=project_id, root=sbx.root, budget_usd=pol.usd,
+                run_id=run_id, workflow_run_id=workflow_run_id,
+                engine=str(data.get("engine") or "") or None, max_turns=pol.max_turns)
         sess_result = run_session(
             sbx,
             items=items,
@@ -1188,6 +2016,7 @@ def run_job(
             # The profile's limits, enforced while the session runs (not only judged after).
             limit_seconds=max(1.0, float(pol.minutes) * 60.0 - (time.monotonic() - started_mono)),
             limit_usd_micros=int(round(float(pol.usd) * 1_000_000)),
+            checks=pol.checks,
         )
         stack = _gate.stack_manifest_check(sbx.root, own_spec)
         rec = _verdict.judge(
@@ -1250,7 +2079,7 @@ def run_job(
             pr_url=pr_url,
             commands=sess_result.record if sess_result else (),
             probes=extracted_probes,
-            engine=str(data.get("engine") or ""),
+            engine=engine_name,
             model=sess_result.model if sess_result else None,
             cost_usd_micros=sess_result.cost_usd_micros if sess_result else 0,
             duration_ms=duration_ms,
@@ -1269,7 +2098,9 @@ def run_job(
                 stage="acceptance_step",
                 pr_url=pr_url,
                 contract=contract_row,
-                findings_text=sess_result.reply if sess_result else "",
+                # The agent's FINDING lines, and BOSS's own for each project check that failed.
+                findings_text="\n".join([sess_result.reply, *sess_result.check_findings])
+                if sess_result else "",
                 finding_results=sess_result.finding_results if sess_result else (),
                 probes=extracted_probes,
             )

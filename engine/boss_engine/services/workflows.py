@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection
 
 from . import two_pass
 from .core import emit_event, json_hash, make_id, now_utc
+from ..identity.cascade import halt_words
 from . import run_code_pins
 from .workflow_custom_steps import (
     optional_inputs as custom_step_optional_inputs,
@@ -4463,8 +4464,9 @@ def _serialize_run(row: Any) -> dict[str, Any]:
         # The BOSS code it started on, and the card when it is held for a change (BOSSAPP-1518).
         "code_version": _json(row.get("code_version"), {}),
         "code_hold": _json(row.get("code_hold"), None),
-        "blocked_reason": row.get("blocked_reason"),
-        "error": row.get("error"),
+        # Said in words (cascade.halt_words): never "authority revoked: expired".
+        "blocked_reason": halt_words(row.get("blocked_reason")),
+        "error": halt_words(row.get("error")),
         "paused_at": _iso(row.get("paused_at")),
         "completed_at": _iso(row.get("completed_at")),
         "created_at": _iso(row["created_at"]),
@@ -6373,7 +6375,8 @@ def _maybe_finish_run(connection: Connection, run_id: str) -> None:
     from .run_decisions import withdraw_with_run
 
     withdraw_with_run(connection, run["project_id"], run_id,
-                      why=f"its run {run_id} finished without it", actor=run["actor"] or "workflow")
+                      why=f"its run {run_id} finished without it", actor=run["actor"] or "workflow",
+                      with_builds=(final_status == "rejected"))
     _attribute_knowledge(connection, run["project_id"], run_id, success=(final_status == "completed"))
     # THE RUN'S DONE IS ITS WORK ITEM'S DONE — through the item's execution policy, which may
     # hold it in review (work_items.on_run_completed → execution_policy.apply_transition).
@@ -8393,7 +8396,8 @@ def cancel_run(
     from .run_decisions import withdraw_with_run
 
     withdraw_with_run(connection, project_id, run_id,
-                      why=f"its run {run_id} was cancelled ({reason})", actor=actor)
+                      why=f"its run {run_id} was cancelled ({reason})", actor=actor,
+                      with_builds=True)
     _cancel_child_runs(connection, project_id, run_id, actor, compensate=compensate)
     if compensate:
         compensation_count = connection.execute(

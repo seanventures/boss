@@ -218,7 +218,11 @@ def _withdraw(connection, decision: Mapping[str, Any], run_id: str, *, why: str,
     return True
 
 
-def _decisions_of(connection, project_id: str, run_id: str) -> list[dict[str, Any]]:
+def _decisions_of(connection, project_id: str, run_id: str,
+                  with_builds: bool = False) -> list[dict[str, Any]]:
+    builds = ("OR d.id IN (SELECT decision_id FROM code_task_runs WHERE project_id = :p "
+              "AND decision_id IS NOT NULL AND finalize_ctx->>'workflow_run_id' = :r)"
+              if with_builds else "")
     rows = connection.execute(
         text(
             """
@@ -232,6 +236,7 @@ def _decisions_of(connection, project_id: str, run_id: str) -> list[dict[str, An
                     AND (d.id IN (SELECT decision_id FROM workflow_step_runs
                                   WHERE workflow_run_id = :r AND decision_id IS NOT NULL)
                          OR d.recommendation->>'reason' LIKE :sentence))
+                """ + builds + """
               )
             """
         ).bindparams(bindparam("open", expanding=True)),
@@ -242,15 +247,18 @@ def _decisions_of(connection, project_id: str, run_id: str) -> list[dict[str, An
 
 
 def withdraw_with_run(connection, project_id: str, run_id: str, *, why: str,
-                      actor: str) -> list[str]:
+                      actor: str, with_builds: bool = False) -> list[str]:
     """THE ONE PLACE: close every decision this run raised that nobody answered.
 
     Called by every path that ends a run for good, BEFORE a removal deletes its step rows (the
     link a decision step's card has back to its run). Idempotent: an answered or already
     withdrawn decision is not touched. Returns the ids it withdrew.
     """
+    # `with_builds`: a run that ended REJECTED or CANCELLED also closes the merge cards of the
+    # builds it started (a rejected onboarding left "Merge change #26" open in the queue). A run
+    # that COMPLETED keeps them: a workflow that ends at its pull request still offers the merge.
     withdrawn: list[str] = []
-    for decision in _decisions_of(connection, project_id, run_id):
+    for decision in _decisions_of(connection, project_id, run_id, with_builds=with_builds):
         if _awaited_by_another_live_run(connection, decision["id"], run_id):
             continue
         if _withdraw(connection, decision, run_id, why=why, actor=actor):

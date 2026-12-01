@@ -86,3 +86,96 @@ def pinning_tests(root: Any, test_files: Iterable[str], contract: Mapping[str, A
         if any(t and pins_target(text, t) for t in targets):
             found.append(rel)
     return found
+
+
+# ── 3. A CONFIG-ONLY CHANGE TAKES THE LEAN PATH ───────────────────────────────────────────────
+#
+# "Onboard a config file" (wfr_bd86e029, 2026-12-01): a fix of one tenant YAML ran the whole
+# pipeline — a write-tests stage, the repository's full Go suite as "the build's own tests" and
+# the consistency seat — and ended "New tests fail, Not consistent with the code": the suite
+# could not download its modules, and the consistency reviewer read the findings the rules
+# reserve for a person as drift. Nothing in that verdict was about the file. A change that is
+# only data the repository's validator checks is checked BY THAT VALIDATOR (the input-fidelity
+# gate): validate → fix the file → the validator passes. No test authoring, no new-tests gate,
+# no consistency seat. Security review, the regression floor and the acceptance check still sit.
+
+#: Files that are data, not code: what a validator (not a test suite) checks.
+DATA_SUFFIXES = frozenset({".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".conf",
+                           ".properties", ".xml", ".csv", ".tsv"})
+
+#: Stages and seats a config-only change does not run, with the words the record keeps.
+CONFIG_ONLY_WHY = ("not run: a config-only change is checked by the repository's validator, "
+                   "not by new tests or a consistency review")
+CONFIG_ONLY_SUITE_WHY = ("not applicable: the repository's suite ran no tests on this "
+                         "config-only change; the validator is its check")
+
+
+def config_only_suite_outcome(output: str) -> tuple[str, str]:
+    """What a config-only change's FAILED suite that named no failing test actually did, and the
+    words for it (PR #436 review: a crashed suite passed as "not applicable"):
+
+      ("no_tests", why)      it ran and collected no tests — not applicable, the validator is
+                             the change's check;
+      ("could_not_run", why) it could not run HERE (a tool, a module, Go modules, docker
+                             missing) — COULDN'T CHECK, said, never a pass;
+      ("crashed", why)       anything else (a crash, a timeout, no result at all) — a config
+                             file can break the app's own load, so "nothing broke" FAILS."""
+    from .acceptance.project_checks import env_failure
+    from .review_packet import ran_no_tests
+
+    text = str(output or "")
+    if text.strip() and ran_no_tests({"ok": False, "output_tail": text}):
+        return "no_tests", CONFIG_ONLY_SUITE_WHY
+    why = env_failure({"cmd": "", "exit": 1, "stdout": text, "stderr": ""})
+    if why:
+        return "could_not_run", (f"couldn't check: the repository's suite could not run here "
+                                 f"({why}), so BOSS cannot say nothing broke")
+    return "crashed", ("the repository's suite crashed or gave no result on this config-only "
+                       "change, with no failing test named: a config file can break the app's "
+                       "own load, so this is not a pass")
+CONFIG_ONLY_SKIPS = ("write_tests", "check_tests", "consistency_check")
+#: The gates those stages feed, skipped with them (the validator's gate decides instead).
+CONFIG_ONLY_GATES = ("written_tests_pass", "tests_written_first", "tests_strong_enough",
+                     "consistent")
+
+
+def is_data_file(path: Any, applies_to: Iterable[str] = ()) -> bool:
+    """A data/config file: a data suffix, or a path a declared validator applies to."""
+    import fnmatch
+
+    rel = str(path or "").strip().lstrip("./")
+    if not rel or rel.endswith("/"):
+        return False
+    if any(fnmatch.fnmatch(rel, str(g)) for g in applies_to or ()):
+        return True
+    return PurePosixPath(rel).suffix.lower() in DATA_SUFFIXES
+
+
+def _declared_globs(root: Any) -> list[str]:
+    if root is None:
+        return []
+    try:
+        from . import validators as _validators
+
+        return [g for v in _validators.load(root) for g in v.get("applies_to") or []]
+    except Exception:  # noqa: BLE001 — a broken declaration narrows nothing
+        return []
+
+
+def config_only(contract: Optional[Mapping[str, Any]], changed: Optional[Iterable[str]] = None,
+                *, root: Any = None) -> bool:
+    """Is this build a CONFIG-ONLY change: a remediation (``contract``, input_fidelity) whose
+    validator has a check to run, and whose files — ``changed`` when known (the real diff),
+    else the file it fixes — are all data files? Decided from the contract and file kinds,
+    never from what the file is about."""
+    if not isinstance(contract, Mapping):
+        return False
+    validator = contract.get("validator")
+    if not isinstance(validator, Mapping) or not str(validator.get("check") or "").strip():
+        return False
+    paths = [str(p) for p in (changed if changed is not None else
+                              [contract.get("output") or contract.get("input")]) if p]
+    if not paths:
+        return False
+    globs = _declared_globs(root)
+    return all(is_data_file(p, globs) for p in paths)

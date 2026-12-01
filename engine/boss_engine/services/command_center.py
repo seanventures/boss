@@ -66,6 +66,9 @@ def humanize(key: str) -> str:
 
 
 def _first_line(value: Any, limit: int = 220) -> str:
+    from ..identity.cascade import halt_words
+
+    value = halt_words(value)
     line = str(value or "").strip().splitlines()[0] if str(value or "").strip() else ""
     return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
 

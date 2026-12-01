@@ -159,6 +159,61 @@ def findings(delivery: dict, efficiency: dict, host: dict,
     return out
 
 
+#: A step status that means the step never did its work.
+_NOT_RUN_STEP = ("skipped", "cancelled", "pending", "queued", "waiting")
+
+
+def _halt_words(value: Any) -> Any:
+    from ..identity.cascade import halt_words
+
+    return halt_words(value)
+
+
+def acceptance_step_not_run(spec: Mapping[str, Any], step_rows: Any) -> Optional[str]:
+    """Why this run's Acceptance step did not run, in words — None when the run has no such step
+    or it ran. The step is the one whose capability is `acceptance` (or whose id is)."""
+    ids = {str(s.get("id")) for s in (spec.get("steps") or []) if isinstance(s, Mapping)
+           and (str(s.get("capability") or "") == "acceptance" or str(s.get("id")) == "acceptance")}
+    if not ids:
+        ids = {"acceptance"}
+    rows = [r for r in step_rows or [] if str(r["step_id"]) in ids]
+    if not rows:
+        return None
+    if any(str(r["status"]) not in _NOT_RUN_STEP for r in rows):
+        return None
+    reason = str(_as_dict(rows[-1]["output"]).get("reason") or "")
+    return {"path_not_reached": "the run ended before it", "condition_not_selected":
+            "the run took another path"}.get(reason, "it did not run")
+
+
+def not_checked_banner(why: str) -> dict[str, Any]:
+    """The verdict banner of a run whose Acceptance step never ran: Not checked, never a verdict."""
+    return {"accepted": False, "verdict": "not_run",
+            "headline": f"VERDICT: ! Not checked — the Acceptance step was skipped: {why}",
+            "detail": "", "diff_line": "",
+            "counts": {"met": 0, "partial": 0, "missing": 0, "human": 0, "unjudged": 0}}
+
+
+def _chain_step_spend(connection: Connection, project_id: str,
+                      workflow_run_id: str) -> dict[str, dict[str, Any]]:
+    """What each step of a workflow run spent over every attempt, from its signed acts — the
+    one function (agent_acts.step_spend) the run page's step panel reads. {} when the run has
+    no acts (an older run): the report then keeps its own per-build sums."""
+    try:
+        from . import agent_acts
+
+        with connection.begin_nested():
+            found = agent_acts.chain(connection, project_id, workflow_run_id)
+    except Exception:  # noqa: BLE001 — a report without the chain's split is still a report
+        return {}
+    steps = (found or {}).get("steps") or {}
+    # Only a chain that saw any spend: a chain with no priced acts would zero real build costs.
+    if not any(float(v.get("cost_usd") or 0) or float(v.get("included_usd") or 0)
+               for v in steps.values()):
+        return {}
+    return dict(steps)
+
+
 def assemble(connection: Connection, project_id: str, run_id: str) -> dict[str, Any]:
     """The retrospective for one finished run. Read-only; never raises on missing evidence."""
     row = connection.execute(
@@ -536,7 +591,7 @@ def assemble_workflow(
         text("""
             SELECT r.id, r.status, r.actor, r.input, r.blocked_reason, r.error,
                    r.created_at, r.updated_at,
-                   d.name AS workflow_name, d.workflow_key, v.version
+                   d.name AS workflow_name, d.workflow_key, v.version, v.spec AS version_spec
               FROM workflow_runs r
               LEFT JOIN workflow_definitions d ON d.id = r.workflow_definition_id
               LEFT JOIN workflow_versions v ON v.id = r.workflow_version_id
@@ -705,6 +760,23 @@ def assemble_workflow(
         included_usd = round(included_usd + float(step.get("included_usd") or 0), 6)
         steps.append(step)
 
+    # ONE COST PER STEP, THE CHAIN'S (agent_acts.step_spend): the step panel and the Credits read
+    # it there, so the report reads the same number. Counting only the build a step awaits
+    # missed its earlier attempts (the onboarding run's step said "$3.49 included" over two
+    # attempts while this report said "$1.83 included", the retry alone).
+    by_step = _chain_step_spend(connection, project_id, workflow_run_id)
+    if by_step:
+        total_usd = included_usd = list_usd = 0.0
+        for step in steps:
+            got = by_step.get(str(step["step_id"]))
+            if got is not None:
+                step["usd"] = round(float(got.get("cost_usd") or 0), 6)
+                step["included_usd"] = round(float(got.get("included_usd") or 0), 6)
+                step["list_usd"] = round(step["usd"] + step["included_usd"], 6)
+            total_usd = round(total_usd + float(step["usd"] or 0), 6)
+            included_usd = round(included_usd + float(step.get("included_usd") or 0), 6)
+            list_usd = round(list_usd + float(step.get("list_usd", step["usd"]) or 0), 6)
+
     work_ends = [r["completed_at"] for r in step_rows
                  if r["completed_at"] and str(r.get("step_kind") or "") != "decision"
                  and str(r["status"]) in ("succeeded", "skipped", "failed")]
@@ -744,6 +816,13 @@ def assemble_workflow(
         acceptance_data = None
         ledger_rows = []
 
+    # AN ACCEPTANCE STEP THAT NEVER RAN IS "NOT CHECKED" (the rejected onboarding run's report
+    # read "Not accepted · 4 P1" over a skipped Acceptance step): an older check of the same
+    # change is not this run's verdict.
+    unchecked = acceptance_step_not_run(_as_dict(run.get("version_spec")), step_rows)
+    if acceptance_data and unchecked:
+        acceptance_data = {**acceptance_data, "banner": not_checked_banner(unchecked)}
+
     steps_next = next_steps(product, run_findings, ledger_rows=ledger_rows)
 
     # ONE SOURCE OF TRUTH FOR WHAT THE RUN COST: the Acceptance Agent's checks of this run are
@@ -781,7 +860,7 @@ def assemble_workflow(
         "version": run["version"],
         "status": run["status"],
         "directive": str(_as_dict(run["input"]).get("directive") or "").strip(),
-        "blocked_reason": run["blocked_reason"],
+        "blocked_reason": _halt_words(run["blocked_reason"]),
         "error": run["error"],
         "started_at": started.isoformat() if started else None,
         "elapsed_minutes": round(elapsed_s / 60, 1),

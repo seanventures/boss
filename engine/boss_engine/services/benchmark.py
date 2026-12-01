@@ -199,7 +199,10 @@ def record(connection: Connection, project_id: str, workflow_run_id: str) -> dic
         "models": models,
         "run_id": workflow_run_id,
         "status": status,
-        "result": "success" if status in SUCCESS else "failure" if status in FAILURE else None,
+        # A run that ENDED REJECTED (a workflow's rejection path: the input did not pass) is its
+        # own result, never "still running" and never a failure of BOSS.
+        "result": ("success" if status in SUCCESS else "failure" if status in FAILURE
+                   else "rejected" if status == "rejected" else None),
         "pr_url": pr_url or None,
         "tests_passed": passed,
         "tests_total": total,

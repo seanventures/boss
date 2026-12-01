@@ -2588,7 +2588,7 @@ def findings_summary(record: Optional[Mapping[str, Any]]) -> str:
 #: the inner gate's `ITEM 3: MET — ...`; HUMAN is the fifth answer (a machine cannot judge it).
 _ANSWER_OUTER = re.compile(
     r"(?im)^[\s>*\-•]*\**\s*(?:AC-(\d+)|ITEM\s*#?\s*(\d+))\s*\**\s*[:.)\-]\s*\**\s*"
-    r"(MET|PARTIAL|MISSING|HUMAN)\b\**\s*(?:[—–:\-]+\s*)?(.*)$")
+    r"(MET|PARTIAL|MISSING|HUMAN|UNCHECKED)\b\**\s*(?:[—–:\-]+\s*)?(.*)$")
 #: A command cited as evidence: E<id> as the session's record numbered it.
 _EXEC_REF = re.compile(r"(?<![\w\-/.])E(\d{1,5})\b")
 _QUOTED = re.compile(r'"([^"]{1,600})"|“([^”]{1,600})”|`([^`]{1,600})`')
@@ -2861,6 +2861,14 @@ def parse_exercised(reply: str, items: list[dict], *, root: Any, exec_log: Any =
                                           for c in cmds]})
             continue
         status, why = answers.get(int(it["n"]), (UNJUDGED, ""))
+        unchecked = _unchecked(status, why, exec_log)
+        if unchecked:
+            # COULDN'T CHECK HERE (B, AA-N): a tool or dependency missing in the sandbox is not a
+            # gap in the work — never MISSING; not judged, saying which tool.
+            out.append({**it, "status": UNJUDGED, "unchecked": True, "evidence_refs": [],
+                        "evidence": f"couldn't check here: {unchecked}"
+                                    + (f" ({why})" if why and status != "unchecked" else "")})
+            continue
         row: dict[str, Any] = {**it, "status": status, "evidence": why, "evidence_refs": []}
         dep = None
         if status == MET:
@@ -2923,6 +2931,30 @@ def parse_exercised(reply: str, items: list[dict], *, root: Any, exec_log: Any =
                 row["evidence"] = f"{why} ({reason})".strip()
         out.append(row)
     return out
+
+
+def _unchecked(status: str, why: str, exec_log: Any) -> Optional[str]:
+    """Why an answer is "couldn't check here" rather than a verdict on the work, or None:
+    the agent said UNCHECKED, or it said MISSING/PARTIAL resting ONLY on commands that failed
+    for want of a tool or dependency in the sandbox (project_checks.env_failure) and on no
+    file of the tree."""
+    from .project_checks import env_failure
+
+    if status == "unchecked":
+        return clip(why, 200) or "a tool it needs is not available here"
+    if status not in (MISSING, PARTIAL):
+        return None
+    refs = [m.group(0) for m in _EXEC_REF.finditer(why or "")]
+    if not refs or _LINE_CITE.search(why or ""):
+        return None
+    reasons = []
+    for ref in dict.fromkeys(refs):
+        cmd = _lookup(exec_log, ref)
+        reason = env_failure(cmd) if cmd is not None else None
+        if not reason:
+            return None
+        reasons.append(reason)
+    return "; ".join(dict.fromkeys(reasons))
 
 
 def diff(prev: Optional[Mapping[str, Any]], cur: Mapping[str, Any]) -> dict[str, list[str]]:

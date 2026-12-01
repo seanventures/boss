@@ -342,13 +342,24 @@ def find_target(connection: Connection, project_id: str, *, target_id: Optional[
         return dict(row)
     env = str(environment or "").strip().lower()
     app = str(app_name or "").strip()
-    if not app or not env:
+    if not env:
         raise ConfigDeployError("Name the target: target_id, or app_name and environment.",
                                 "create_config_target makes one.")
     rows = connection.execute(
         text("SELECT * FROM deployment_targets WHERE project_id = :p AND target_kind = :k "
              "AND lower(environment) = :e AND status <> 'retired' ORDER BY created_at"),
         {"p": project_id, "k": TARGET_KIND, "e": env}).mappings().all()
+    if not app:
+        # THE PROJECT'S ONE CONFIG TARGET FOR THIS ENVIRONMENT: a workflow step (Onboard a config
+        # file's Staging / Production) names only the environment; with exactly one target there,
+        # that is the target. None, or several, and it must be named.
+        if len(rows) == 1:
+            return dict(rows[0])
+        names = sorted(str(r["app_name"]) for r in rows)
+        raise ConfigDeployError(
+            f"Name the {env} config target: this project has "
+            + (f"{len(rows)} ({', '.join(names)})" if rows else "none") + ".",
+            "Give the step an app_name, or create_config_target makes one.")
     for row in rows:
         if str(row["app_name"]).strip().lower() == app.lower():
             return dict(row)

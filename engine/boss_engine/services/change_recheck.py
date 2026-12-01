@@ -397,9 +397,14 @@ def fix_refusal(connection: Any, rec: Mapping[str, Any], project_id: str) -> Opt
 
 
 def start_fix(engine: Any, settings: Any, jobs: Any, rec: Mapping[str, Any], *,
-              project_id: str, task_id: Optional[str]) -> Optional[str]:
-    """A person pressed Fix these: the follow-up that fixes the re-check's findings, on the
-    change's branch, like any checks-failing follow-up. Returns its run id."""
+              project_id: str, task_id: Optional[str],
+              person_initiated: bool) -> Optional[str]:
+    """The follow-up that fixes the re-check's findings, on the change's branch, like any
+    checks-failing follow-up. Returns its run id (None when nothing was started).
+
+    ``person_initiated`` (required, no default): True when a person pressed Fix these — that
+    start is theirs and is not refused because the lineage's workflow run has ended; False for
+    anything BOSS starts on its own, which still is (PR #436 review)."""
     from .governed_code_task_service import _spawn_deferred_findings_task
 
     from ..db import begin
@@ -420,7 +425,8 @@ def start_fix(engine: Any, settings: Any, jobs: Any, rec: Mapping[str, Any], *,
         parent_root=str(f.get("parent_root") or "") or None,
         parent_origin=f.get("parent_origin"),
         checks_failing=rec.get("checks_failing") or None,
-        parent_workflow_run_id=f.get("workflow_run_id"))
+        parent_workflow_run_id=f.get("workflow_run_id"),
+        person_initiated=bool(person_initiated))
 
 
 __all__ = ["CHECK_STAGES", "GATES", "KEY", "NOTE", "NoWriteAgent", "OF_KEY", "RecheckRefused",

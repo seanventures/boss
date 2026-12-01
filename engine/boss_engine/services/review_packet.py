@@ -398,12 +398,34 @@ def judge_review_claims(findings: list[dict], test_rows: Sequence[Mapping[str, A
     return out
 
 
+#: A test runner saying it found NO TESTS to run (unittest's "NO TESTS RAN", pytest's exit 5
+#: "no tests ran" / "collected 0 items", go's "no test files"). Every one exits non-zero.
+_NO_TESTS = re.compile(r"(?i)\bno tests ran\b|\bcollected 0 items\b|\bno test files\b|"
+                       r"\bno tests? (?:found|to run)\b")
+
+
+def ran_no_tests(run: Mapping[str, Any]) -> bool:
+    """A suite that collected nothing: there was no test to fail. Read from the run's own record
+    (its failed-check line, else its output tail), never guessed from the command."""
+    if run.get("ok") or run.get("timed_out"):
+        return False
+    said = " ".join(str(x) for x in ((run.get("failed_check") or {}).get("line"),
+                                     run.get("output_tail"), run.get("stdout"),
+                                     run.get("stderr")) if x)
+    return bool(_NO_TESTS.search(said))
+
+
 def from_tests(runs: Iterable[Mapping[str, Any]], head_sha: Optional[str]) -> list[dict]:
+    """The packet's test rows. A suite that RAN NO TESTS is said as such (`no_tests`, ok None):
+    it is not a failing test, so it never holds the merge (verdict reads ok is False) — the
+    repository's validator and contract tests are a config change's checks."""
     out = []
     for n, t in enumerate(runs, start=1):
+        none = ran_no_tests(t)
         out.append({"id": f"T-{n}", "suite": str(t.get("command") or "")[:200],
                     "passed": t.get("passed"), "failed": t.get("failed"),
-                    "exit": t.get("exit_code"), "ok": bool(t.get("ok")),
+                    "exit": t.get("exit_code"), "ok": None if none else bool(t.get("ok")),
+                    **({"no_tests": True} if none else {}),
                     "evidence": f"E-T{n}", "sha": head_sha})
     return out
 

@@ -143,6 +143,14 @@ def _format_diff(diff: Optional[Mapping[str, Any]]) -> str:
     return ", ".join(parts)
 
 
+def plain_headline(banner: Mapping[str, Any]) -> str:
+    """The banner's headline as a sentence for a step's note and a PR comment ("Accepted — 7
+    met"): the report's "VERDICT: ✓" marker belongs to the report, not inside other words."""
+    import re
+
+    return re.sub(r"^\s*VERDICT:\s*[✓✗!]?\s*", "", str(banner.get("headline") or "")).strip()
+
+
 def verdict_banner(check: Mapping[str, Any], *,
                    open_rows: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Verdict banner data for the report and UI, enforcing Invariant I4."""
@@ -153,7 +161,9 @@ def verdict_banner(check: Mapping[str, Any], *,
     items = list(check.get("items") or [])
     open_items = [i for i in items if str(i.get("status") or "") not in (_verdict.MET,)]
 
-    accepted = verdict in ("met", "no_items") and not blocking and not open_items
+    # NOTHING TO HOLD IT TO is not a pass on camera: a check with no contract items checked
+    # nothing, so it reads "Not checked", never "Accepted" (the gates still let it through).
+    accepted = verdict == "met" and not blocking and not open_items
 
     bits: list[str] = []
     met_n = int(c.get(_verdict.MET, 0) or 0)
@@ -184,6 +194,9 @@ def verdict_banner(check: Mapping[str, Any], *,
     counts_text = " · ".join(bits) if bits else (check.get("why") or verdict)
     if accepted:
         headline = f"VERDICT: ✓ Accepted — {counts_text}"
+    elif verdict == "no_items" and not blocking:
+        headline = ("VERDICT: ! Not checked — the run named no acceptance criteria to hold the "
+                    "work to")
     elif verdict == "not_run":
         headline = f"VERDICT: ! Not checked — {check.get('why') or 'check did not run'}"
     else:

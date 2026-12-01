@@ -762,11 +762,25 @@ class BarGates(dict):
         self.bar = normalize(bar) or DEFAULT
         self.overrides = dict(overrides or {})
         self.followups: dict[str, list[str]] = {}
+        #: gate -> why it does not apply to this build (a config-only change's new-tests and
+        #: consistency gates: remediation_guards.config_only). Such a gate holds True at every
+        #: assignment, and the record says skipped, never passed.
+        self.not_applicable: dict[str, str] = {}
         for k, v in (initial or {}).items():
             self[k] = v
 
+    def not_applicable_because(self, gate: str, why: str) -> None:
+        """`gate` does not apply to this build, for `why`, from here on."""
+        self.not_applicable[gate] = str(why)
+        if gate in self:
+            self.followups.pop(gate, None)
+            super().__setitem__(gate, True)
+
     def __setitem__(self, gate: str, value: Any) -> None:
         self.followups.pop(gate, None)
+        if gate in self.not_applicable:
+            super().__setitem__(gate, True)
+            return
         if not value and not gate_blocks(gate, self.bar, self.overrides):
             self.followups[gate] = []
             super().__setitem__(gate, True)
@@ -1022,6 +1036,10 @@ def production_needs(evidence: Optional[Mapping[str, Any]],
         for g in SEAT_GATES_REQUIRED:
             if g not in have:
                 unrun.setdefault(g, "no verdict was recorded for this build")
+    # A gate that does not apply to this kind of change (gates_not_applicable: a config-only
+    # change's new-tests and consistency gates) is not needed at production either.
+    for g in dict(evidence.get("gates_not_applicable") or {}):
+        unrun.pop(g, None)
     for g, why in unrun.items():
         needs.append(f"Gate '{g}' ({_cf._gate_label(g)}) was not run ({why}); "  # noqa: SLF001
                      "production needs it.")

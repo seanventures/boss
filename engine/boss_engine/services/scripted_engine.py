@@ -342,6 +342,14 @@ class ScriptedEngine:
                 self._write(root, target, body.replace(".toLowerCase()", ""), turns, written)
                 return f"Changed one line in {target}: dropped the lower-casing.", written
             return "Nothing to mutate.", written
+        if REMEDIATION_MARKER in text and not read_only:
+            # A REMEDIATION OF ONE FILE (input_fidelity.brief): the scripted engine is the
+            # poorest fixer. It keeps what the repository's own mechanical fixer made (BOSS ran
+            # it before this turn) and edits nothing by hand, so what the rules leave to an agent
+            # or a person stays open for BOSS's checks to say. It never writes its fixture app
+            # into the partner's repository.
+            return ("Kept the mechanical fixer's output; the findings it left need an agent's or "
+                    "a person's edit."), written
         if stage == "write_tests" and not read_only:
             if "--- TEST BUDGET ---" in text:
                 return self._test_plan(tests), written
@@ -352,7 +360,10 @@ class ScriptedEngine:
         # prompt lists as changed, else the app's. Naming only the fixture's app files made the
         # review of a follow-up whose change is one brief-item note read as hollow, and its
         # security seat "not reviewed", although the scripted seat answered CLEAN.
-        seen = sorted(set(_changed_files(text)) | set(impl)) or sorted(impl)
+        # What the reviewer really read: the named files the tree has, else the files this
+        # build changed (a one-file remediation has none of the fixture's), else the fixture's.
+        seen = (sorted(p for p in set(_changed_files(text)) | set(impl) if (root / p).exists())
+                or _tree_changed_files(root) or sorted(impl))
 
         def _review_reply() -> str:
             names = ", ".join(seen) or "the change"
@@ -389,12 +400,23 @@ class ScriptedEngine:
             return (f"{', '.join(sorted(impl))} and {', '.join(sorted(tests))} agree with the "
                     "criteria.\nCONSISTENT: YES")
 
+        if "ACCEPTANCE AGENT" in text:
+            # The Acceptance Agent's own session (acceptance/session.py): plan, then judge.
+            return _acceptance_agent_reply(text), written
         if stage == "acceptance_check" or "ACCEPTANCE REVIEWER" in text:
             # The acceptance check (acceptance_gate.py): every item MET with the fixture's files
             # as evidence. The `acceptance_missing` fault answers item 1 MISSING until a writing
             # turn told the must-haves were not delivered has written ACCEPTANCE_MARKER — so a
             # pass proves the fix round DELIVERED it, not that the fault ran out.
-            evidence = ", ".join(p for p in sorted(impl) if (root / p).exists()) or "the tree"
+            evidence = ", ".join(p for p in sorted(impl) if (root / p).exists()) or ", ".join(
+                # NO FIXTURE APP IN THIS TREE (a remediation of one file): the files the prompt
+                # names that the tree really has are the evidence, cited by file and line (the
+                # gate reads an answer that cites none as a judge that read nothing).
+                f"{p}:1" for p in dict.fromkeys(
+                    [p for p in re.findall(r"`([\w./\-]+\.[A-Za-z]\w{0,8})`", text)
+                     if not p.startswith("/") and ".." not in p and (root / p).is_file()]
+                    + _tree_changed_files(root))) \
+                or "the tree"
             lines = []
             delivered = (root / (prefix + ACCEPTANCE_MARKER)).exists()
             for n in re.findall(r"(?m)^ITEM (\d+) \[", text):
@@ -537,6 +559,90 @@ def _changed_files(prompt: str) -> list[str]:
         return []
     return [ln[4:].split("  (", 1)[0].strip() for ln in block.group(1).splitlines()
             if ln.startswith("  - ")]
+
+
+#: The words every remediation stage is told (input_fidelity.brief).
+REMEDIATION_MARKER = "INPUT FIDELITY (remediation)"
+#: A contract item that names a path on the deployed app ("/healthz returns 200").
+_ITEM_PATH = re.compile(r"(?<![\w.])(/[a-z0-9][\w\-./]*)")
+_HTTP_HEAD = re.compile(r"(?m)^\[(E\d+)\] [^\n]*· HTTP [A-Z]+ (\S+)$")
+_HTTP_STATUS = re.compile(r"^\s*HTTP (\d{3})")
+_REC_HEAD = re.compile(r"(?m)^\[(E\d+)\] (?:exit (-?\d+)|HTTP (\d+)|REFUSED|TIMED OUT)[^\n]*$")
+_CHECK_LINE = re.compile(r"(?m)^\s+\[(E\d+)\] .+?: (passed|FAILED|COULDN'T CHECK)")
+
+
+def _tree_changed_files(root: Path) -> list[str]:
+    """The files this build changed in the tree (uncommitted, else its last commit): what an
+    honest reviewer of a one-file change cites."""
+    import subprocess
+
+    def git(*args: str) -> list[str]:
+        try:
+            got = subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                                 text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        return [x for x in got.stdout.splitlines() if x.strip()] if got.returncode == 0 else []
+
+    found = git("diff", "--name-only", "HEAD") + git("ls-files", "-o", "--exclude-standard")
+    found = found or git("diff", "--name-only", "HEAD~1", "HEAD")
+    return [p for p in dict.fromkeys(found) if (root / p).is_file()][:10]
+
+
+def _acceptance_agent_reply(text: str) -> str:
+    """The Acceptance Agent's contract, played honestly from what BOSS shows it: the plan asks
+    for nothing beyond the project's own checks (BOSS already ran them); the judgement reads
+    THE RECORD. A failing project check leaves every item MISSING, citing it; a passing one
+    proves the item MET, quoting a line of its real output; with nothing run, HUMAN."""
+    contract = text.split("THE CONTRACT:", 1)[-1]
+    items = re.findall(r"(?m)^(AC-\d+) \[", contract)
+    texts = dict(re.findall(r"(?m)^(AC-\d+) \[[^\]]*\]: (.*)$", contract))
+    paths = {i: m.group(1) for i in items
+             for m in [_ITEM_PATH.search(texts.get(i, ""))] if m}
+    if "PLAN one line per item" in text:
+        target = re.search(r"(?m)^THE RUN'S TARGET: (\S+)", text)
+        lines = [f"{i}: " + (f"RUN a request to {paths[i]} on the target" if i in paths and target
+                             else "RUN the project's own checks (BOSS ran them)") for i in items]
+        if target:
+            lines += [f"HTTP: GET {target.group(1)}{p}" for p in dict.fromkeys(paths.values())]
+        return "\n".join(lines)
+    record = (re.split(r"\n\n(?=THE PROJECT'S OWN CHECKS|PREPARED BEFORE|OPEN LEDGER ROWS)",
+                       text.split("THE RECORD:", 1)[1], maxsplit=1)[0]
+              if "THE RECORD:" in text else "")
+    outputs: dict[str, tuple[Optional[int], str]] = {}
+    heads = list(_REC_HEAD.finditer(record))
+    for k, m in enumerate(heads):
+        body = record[m.end(): heads[k + 1].start() if k + 1 < len(heads) else len(record)]
+        lines = [ln.strip() for ln in body.splitlines()
+                 if 6 <= len(ln.strip()) <= 120 and "`" not in ln and "[stderr]" not in ln]
+        outputs[m.group(1)] = (int(m.group(2)) if m.group(2) else None,
+                               max(lines, key=len) if lines else "")
+    asked = {m.group(2).split("?", 1)[0]: m.group(1) for m in _HTTP_HEAD.finditer(record)}
+    states = dict(_CHECK_LINE.findall(text))
+    failed = [e for e, st in states.items() if st == "FAILED"]
+    passed = [e for e, st in states.items() if st == "passed" and outputs.get(e, (None, ""))[1]]
+    lines = []
+    for i in items:
+        path = paths.get(i)
+        e = next((eid for url, eid in asked.items() if path and url.endswith(path)), None)
+        if e is not None:
+            # A REQUEST TO THE TARGET: MET when the item names the status it answered.
+            got = _HTTP_STATUS.search(record.split(f"[{e}]", 1)[1].split("\n", 1)[0])
+            status = got.group(1) if got else ""
+            said = f"{e} (HTTP {status}) \"HTTP {status}\""
+            lines.append(f"{i}: MET — evidence: {said}" if status and status in texts.get(i, "")
+                         else f"{i}: MISSING — {said}: not the answer the item asks for")
+            continue
+        if failed:
+            lines.append(f"{i}: MISSING — the project's own check fails on what it ships: "
+                         f"{failed[0]} (exit {outputs.get(failed[0], (1, ''))[0]})")
+        elif passed:
+            e = passed[0]
+            lines.append(f"{i}: MET — evidence: {e} (exit 0) `{outputs[e][1]}`")
+        else:
+            lines.append(f"{i}: HUMAN — nothing BOSS ran shows it either way")
+    met = bool(items) and all(": MET" in ln for ln in lines)
+    return "\n".join(lines) + "\nACCEPTANCE: " + ("MET" if met else "NOT MET")
 
 
 def _stage_from_prompt(prompt: str) -> str:

@@ -60,6 +60,7 @@ process) starts only with SLOW_STEP_HEADROOM_MB to spare above admission's memor
 from __future__ import annotations
 
 import heapq
+import json
 import logging
 import os
 import socket
@@ -134,6 +135,53 @@ def request_advance(connection: Any, run_id: str) -> None:
         text(f"UPDATE workflow_runs SET advance_requested_at = {now_sql} WHERE id = :r"),
         {"r": run_id},
     )
+
+
+def wake_runs_with_ready_steps(connection: Any, *, reason: str) -> list[str]:
+    """Wake every live product run that has a step ready to claim. For a switch whose lifting
+    changes no step or run row, so the schema's triggers announce nothing.
+
+    WHY. `workflows.claim_step` refuses to claim while the install-wide work hold is on
+    (work_hold, Infra Agent). The step just stays `ready`, so nothing changes and no event
+    fires. When the hold lifted, no event fired either. An approved production deploy then sat
+    `ready` until the worker's 60 s sweep, and that sweep reported it as "an event path is
+    broken". Seen 2026-12-01 when the console's storage watch held the onboarding chain at 6 %
+    free disk. Each run is marked durably (`request_advance`, polled every
+    DURABLE_POLL_SECONDS) and announced on `boss_workflow_wake` at commit, so the advancer that
+    hears it passes the run at once. Returns the woken run ids."""
+    if not _is_postgres(connection):
+        return []
+    rows = connection.execute(text(
+        """
+        SELECT DISTINCT r.id, r.project_id FROM workflow_runs r
+        JOIN workflow_definitions d ON d.id = r.workflow_definition_id
+        JOIN workflow_step_runs s ON s.workflow_run_id = r.id
+        WHERE COALESCE(d.namespace, 'system') = 'product'
+          AND r.status IN ('running', 'waiting')
+          AND s.status = 'ready' AND s.step_kind NOT IN :control
+        LIMIT :n
+        """).bindparams(_expanding("control")),
+        {"control": list(_CONTROL_KINDS), "n": MAX_TRACKED}).mappings().all()
+    woken = []
+    for row in rows:
+        run_id = str(row["id"])
+        request_advance(connection, run_id)
+        connection.execute(text("SELECT pg_notify(:ch, :note)"), {
+            "ch": CHANNEL, "note": json.dumps({"run": run_id, "project_id": row["project_id"],
+                                               "why": reason[:80]})})
+        woken.append(run_id)
+    return woken
+
+
+def _held_from_claiming(connection: Any) -> bool:
+    """Is every step claim refused right now by the install-wide work hold? A ready step it
+    keeps is held, not missed: the sweep must not report it as a broken event path."""
+    try:
+        from . import work_hold
+
+        return work_hold.active(connection, "workflow.step", fresh=True)
+    except Exception:  # noqa: BLE001 — unknown: count as before
+        return False
 
 
 def _env_int(name: str, default: int) -> int:
@@ -1034,6 +1082,9 @@ class Advancer:
         missed: list[dict[str, Any]] = []
         if runs:
             with background(), self._begin() as c:
+                # A READY STEP THE WORK HOLD KEEPS IS HELD, NOT MISSED: the hold's release wakes
+                # its run (wake_runs_with_ready_steps). A due timer is still a miss.
+                held = _held_from_claiming(c)
                 rows = c.execute(text(
                     """
                     SELECT s.workflow_run_id AS run_id, r.project_id, s.step_id, s.step_kind,
@@ -1043,11 +1094,13 @@ class Advancer:
                       AND r.status IN ('running', 'waiting')
                       AND s.updated_at < now() - make_interval(secs => :grace)
                       AND (
-                        (s.status = 'ready' AND s.run_after < now() - make_interval(secs => :grace))
+                        (s.status = 'ready' AND NOT :held
+                         AND s.run_after < now() - make_interval(secs => :grace))
                         OR (s.status = 'waiting' AND s.step_kind = 'timer'
                             AND s.run_after < now() - make_interval(secs => :grace))
                       )
-                    """), {"runs": runs, "grace": MISSED_GRACE_SECONDS}).mappings().all()
+                    """), {"runs": runs, "grace": MISSED_GRACE_SECONDS,
+                                         "held": held}).mappings().all()
                 with self._cond:
                     busy = set(self._inflight) | set(self._dirty)
                 seen: set[str] = set()

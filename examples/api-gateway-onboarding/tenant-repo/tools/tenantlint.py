@@ -2,6 +2,10 @@
 """tenantlint: checks one gateway tenant file against the repository's tenant rules.
 
     python3 tools/tenantlint.py config/tenants/<tenant>.yaml --json
+    python3 tools/tenantlint.py config/tenants/<tenant>.yaml --fix
+
+`--fix` rewrites the file in place for the rules marked `mechanical` only (https upstreams, a
+default rate limit and body-size cap on each route); every other rule is left for a person.
 
 Prints {"path", "violations": [{rule_id, category, severity, title, why, fix, line, fixable}]}
 (the shape BOSS reads with its `gwlint-json` adapter) and exits 1 when there is any violation.
@@ -201,12 +205,57 @@ def check(doc: Any, lines: dict[tuple, int]) -> list[dict]:
     return sorted(found, key=lambda f: (f["line"], f["rule_id"]))
 
 
+_ROUTE = re.compile(r"^  - path:")
+_HTTP_URL = re.compile(r'^(\s+url:\s*"?)http://')
+
+
+def fix(text: str) -> str:
+    """The mechanical fixes, as minimal line edits: http upstreams become https (same host), and
+    a route with no rate limit or no body-size cap gets the defaults the rules suggest."""
+    lines = text.splitlines()
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not _ROUTE.match(line):
+            out.append(_HTTP_URL.sub(r"\1https://", line))
+            i += 1
+            continue
+        block = [line]
+        i += 1
+        while i < len(lines) and (lines[i].startswith("    ") or not lines[i].strip()) \
+                and not _ROUTE.match(lines[i]):
+            block.append(lines[i])
+            i += 1
+        while block and not block[-1].strip():
+            i -= 1
+            block.pop()
+        if not any(b.startswith("    max_body_bytes:") for b in block):
+            block.append("    max_body_bytes: 1048576")
+        if not any(b.startswith("    rate_limit:") for b in block):
+            block += ["    rate_limit:", "      rps: 10", "      burst: 10"]
+        out.extend(block)
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+
+
 def main(argv: list[str]) -> int:
     args = [a for a in argv if not a.startswith("--")]
     if len(args) != 1:
         print("usage: tenantlint.py <tenant.yaml> [--json]", file=sys.stderr)
         return 2
     path = args[0]
+    if "--fix" in argv:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                fixed = fix(fh.read())
+            parse(fixed)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(fixed)
+        except (OSError, Unsupported) as exc:
+            print(f"tenantlint: {path}: {exc}", file=sys.stderr)
+            return 2
+        print(f"tenantlint: applied the mechanical fixes to {path}")
+        return 0
     try:
         with open(path, encoding="utf-8") as fh:
             doc, lines = parse(fh.read())

@@ -587,3 +587,58 @@ def test_helpdesk_positive_control_verdict_is_met(eng, proj, tmp_path):
     )
     assert result["verdict"] == "met"
     assert int(result["counts"].get("human", 0) or 0) <= control.max_human_items
+
+
+def test_a_check_the_worker_runs_asks_the_projects_engine(eng, proj, tmp_path, monkeypatch):
+    """BOSSAPP-1229 (AA-N): the worker runs `acceptance.check` with no `ask` of its own. The
+    session used to plan and judge nothing then — every item unjudged, on every engine, while the
+    tests above (which pass their own ask) stayed green. With none given, the check asks the
+    project's own engine: here the scripted conformance engine, as the project's coding engine,
+    through the same contract Claude or Codex would get — read-only, in the sealed clone, under
+    the policy's budget, recorded under the acceptance stage."""
+    if not shutil.which("git"):
+        pytest.skip("git is required")
+    from boss_engine.config import Settings
+    from boss_engine.services import scripted_engine
+
+    ng = load_northgate_v1()
+    tree = ng.checkout(tmp_path / "northgate_tree")
+    spec = ng.spec()
+    build_id = f"crun_ng_{uuid.uuid4().hex[:8]}"
+    with eng.begin() as c:
+        c.execute(
+            text("INSERT INTO code_task_runs (id, project_id, title, status, spec, finalize_ctx, "
+                 "state) VALUES (:id, :p, 'Northgate API Gateway', 'completed', CAST(:sp AS JSONB),"
+                 " CAST(:fc AS JSONB), '{}'::jsonb)"),
+            {"id": build_id, "p": proj, "sp": json.dumps(spec),
+             "fc": json.dumps({"root_run_id": build_id})})
+    # The conformance engine only, never a real CLI: a test must not spend.
+    monkeypatch.setenv("BOSS_SCRIPTED_ENGINE", "1")
+    # (model_copy: the Settings validator maps an engine it is not told to allow to the default.)
+    settings = Settings(_env_file=None).model_copy(update={
+        "code_agent_engine": "scripted", "code_review_engine": "scripted",
+        "pipeline_profile": "balanced"})
+
+    result = acc_session.run_job(
+        eng, settings,
+        {"project_id": proj, "run_id": build_id, "lineage_root_run_id": build_id,
+         "profile": "lean", "mode": "exercise", "title": "Northgate API Gateway"},
+        sandbox_opener=lambda *a, **k: _LocalTreeSandbox(tree),
+    )
+    assert result["ok"] is True
+    # Asked twice — the plan, then the judgement — and never left silent.
+    assert result["model_calls"] == 2
+    calls = scripted_engine.run_state(build_id).calls
+    assert [c["stage"] for c in calls] == [acc_session.ASK_STAGE] * 2
+    assert all(c["read_only"] for c in calls)
+    # The plan is bounded (a short session: PLAN_TURNS turns, PLAN_SHARE of the budget); the
+    # judgement gets what is left of the lean budget.
+    lean = acc_policy.DEFAULTS["lean"]["usd"]
+    assert calls[0]["max_turns"] == acc_session.PLAN_TURNS
+    assert calls[0]["max_budget_usd"] == pytest.approx(lean * acc_session.PLAN_SHARE)
+    assert 0 < calls[1]["max_budget_usd"] <= lean
+    assert "PLAN one line per item" in calls[0]["full_prompt"]
+    assert "THE RECORD:" in calls[1]["full_prompt"]
+    with eng.begin() as c:
+        chk = acc_checks.get(c, result["acceptance_check_id"])
+    assert chk["engine"] == "scripted"
