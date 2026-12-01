@@ -1,0 +1,244 @@
+# Copy-ready GitHub Actions workflow template for BOSS Release Supply-Chain Integrity (BOSSAPP-1533).
+#
+# HOW TO ACTIVATE (operator-reviewed installation):
+#   1. Review all pinned 40-character commit SHAs below and confirm your repository's
+#      OIDC / release signing policies (Cosign keyless via GitHub OIDC or keyed signing).
+#   2. Copy this template into `.github/workflows/release-supply-chain.yml`:
+#        cp docs/maintainers/ci/release-supply-chain.workflow.yaml \
+#          .github/workflows/release-supply-chain.yml
+#   3. Configure GitHub branch protection and tag rulesets on `v*` tags to require
+#      signed tags and the `supply-chain/audit` status check.
+#
+# SECURITY PROPERTIES:
+#   - Every single `uses:` action is pinned to an immutable 40-character commit SHA.
+#   - Minimal default token permissions (`contents: read`); elevated `id-token: write`
+#     and `contents: write` are scoped strictly to the tagged release publishing job.
+#   - Runs `scripts/release-supply-chain.sh` so local verification and CI execute the
+#     exact same SBOM, SHA256SUMS, pinning, dependency audit, and SAST logic.
+name: boss/release-supply-chain
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional version override for SBOM and bundle metadata (defaults to git describe)"
+        required: false
+        default: ""
+      strict_image_pins:
+        description: "Fail the workflow if any container image lacks an @sha256 digest pin"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-supply-chain-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  supply-chain-audit:
+    name: supply-chain/audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            apps/api/requirements.txt
+            engine/requirements.txt
+            apps/worker/requirements.txt
+
+      - name: Set up pnpm 9.15.0
+        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        with:
+          version: 9.15.0
+
+      - name: Set up Node 20
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: pnpm
+
+      - name: Install audit dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyyaml cryptography pip-audit
+
+      - name: Audit CI workflow SHA pins (strict on release workflow template)
+        run: |
+          mkdir -p .supply-chain-out
+          ./scripts/release-supply-chain.sh audit-ci \
+            --json .supply-chain-out/ci-pins.json \
+            docs/maintainers/ci/release-supply-chain.workflow.yaml
+
+      - name: Audit container image digest pins
+        run: |
+          ARGS=(--json .supply-chain-out/image-pins.json)
+          if [ "${{ inputs.strict_image_pins }}" != "true" ]; then
+            ARGS+=(--advisory)
+          fi
+          ./scripts/release-supply-chain.sh audit-images "${ARGS[@]}"
+
+      - name: Run Python dependency audit (pip-audit)
+        run: |
+          set +e
+          pip-audit \
+            -r engine/requirements.txt \
+            -r apps/api/requirements.txt \
+            -r apps/worker/requirements.txt \
+            --format json \
+            --output .supply-chain-out/pip-audit.json
+          # Exit code is evaluated strictly (high/critical block) by deps_audit_strict.py below.
+          exit 0
+
+      - name: Run Node/pnpm dependency audit
+        run: |
+          set +e
+          pnpm audit --json > .supply-chain-out/pnpm-audit.json
+          exit 0
+
+      - name: Evaluate dependency & SAST high-severity gate
+        run: |
+          ./scripts/release-supply-chain.sh audit-deps-sast \
+            --pip-audit-json .supply-chain-out/pip-audit.json \
+            --npm-audit-json .supply-chain-out/pnpm-audit.json \
+            --json .supply-chain-out/deps-sast-report.json \
+            --markdown .supply-chain-out/deps-sast-summary.md
+          cat .supply-chain-out/deps-sast-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload supply-chain audit reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: supply-chain-audit-reports
+          path: .supply-chain-out/
+          if-no-files-found: ignore
+
+  sbom-checksums-and-sign:
+    name: supply-chain/sbom-and-sign
+    needs: [supply-chain-audit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Install signing & SBOM helper dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyyaml cryptography
+
+      - name: Install Cosign (Sigstore)
+        uses: sigstore/cosign-installer@d7d6bc7722e3daa8354c50bcb52f4837da5e9b6a # v3.8.1
+
+      - name: Generate CycloneDX 1.5 and SPDX 2.3 SBOMs
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          mkdir -p release-dist
+          VERSION_ARG=()
+          if [ -n "$RELEASE_VERSION" ]; then
+            VERSION_ARG=(--version "$RELEASE_VERSION")
+          fi
+          ./scripts/release-supply-chain.sh sbom \
+            --out release-dist \
+            --format both \
+            "${VERSION_ARG[@]}"
+
+      - name: Stage release installer scripts and generate SHA256SUMS
+        run: |
+          cp scripts/install/install.sh release-dist/install.sh
+          cp scripts/install/bootstrap.sh release-dist/bootstrap.sh
+          ./scripts/release-supply-chain.sh checksums \
+            --generate \
+            --manifest release-dist/SHA256SUMS \
+            --base-dir release-dist \
+            release-dist/bootstrap.sh \
+            release-dist/install.sh \
+            release-dist/boss-source.cdx.json \
+            release-dist/boss-source.spdx.json
+
+      - name: Verify SHA256SUMS fail-closed before signing
+        run: |
+          ( cd release-dist && sha256sum -c SHA256SUMS )
+          ./scripts/release-supply-chain.sh checksums \
+            --verify \
+            --strict-extra \
+            --manifest release-dist/SHA256SUMS \
+            --base-dir release-dist
+
+      - name: Sign SHA256SUMS and SBOMs with Cosign keyless OIDC
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          cosign sign-blob --yes \
+            --output-signature release-dist/SHA256SUMS.sig \
+            --output-bundle release-dist/SHA256SUMS.bundle \
+            release-dist/SHA256SUMS
+          cosign sign-blob --yes \
+            --output-signature release-dist/boss-source.cdx.json.sig \
+            --output-bundle release-dist/boss-source.cdx.json.bundle \
+            release-dist/boss-source.cdx.json
+          cosign sign-blob --yes \
+            --output-signature release-dist/boss-source.spdx.json.sig \
+            --output-bundle release-dist/boss-source.spdx.json.bundle \
+            release-dist/boss-source.spdx.json
+
+      - name: Attest SLSA build provenance for release artifacts
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3
+        with:
+          subject-path: |
+            release-dist/SHA256SUMS
+            release-dist/boss-source.cdx.json
+            release-dist/boss-source.spdx.json
+            release-dist/install.sh
+            release-dist/bootstrap.sh
+
+      - name: Upload release supply-chain bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: boss-release-supply-chain-bundle
+          path: release-dist/
+
+      - name: Attach SBOMs, SHA256SUMS, and Cosign signatures to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@c95a048da5269db1ccc26f0065c190644568bb73 # v2.2.1
+        with:
+          files: |
+            release-dist/SHA256SUMS
+            release-dist/SHA256SUMS.sig
+            release-dist/SHA256SUMS.bundle
+            release-dist/boss-source.cdx.json
+            release-dist/boss-source.cdx.json.sig
+            release-dist/boss-source.cdx.json.bundle
+            release-dist/boss-source.spdx.json
+            release-dist/boss-source.spdx.json.sig
+            release-dist/boss-source.spdx.json.bundle
+            release-dist/install.sh
+            release-dist/bootstrap.sh
