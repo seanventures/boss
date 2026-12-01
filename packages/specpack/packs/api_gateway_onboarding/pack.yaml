@@ -1,0 +1,22 @@
+kind: BossPack
+id: api_gateway_onboarding
+name: Northgate API Gateway Onboarding Pack
+version: 1.0.0
+gateway: Northgate API Gateway
+summary: >
+  Turnkey API gateway tenant onboarding pack: 20 non-engineer-readable security,
+  format, and API-design rules; strict JSON Schema for tenants/<tenant>.yaml;
+  deterministic validator & idempotent auto-fixer; governed staging + contract/JWKS/PII
+  verification; and single-approval production promotion with canonical receipts.
+artifacts:
+  rulebook: rules/api-guidelines.yaml
+  tenant_schema: schemas/tenant-config.schema.json
+  workflow: ../../workflows/api_gateway_onboarding.yaml
+invariants:
+  - neutral_gateway_naming_northgate
+  - jwks_fail_closed_mandatory
+  - tls_https_upstreams_mandatory
+  - pii_redaction_enforced
+  - single_human_approval_for_production
+  - every_effect_receipted_with_dedupe_key
+  - automatic_staging_rollback_on_contract_failure

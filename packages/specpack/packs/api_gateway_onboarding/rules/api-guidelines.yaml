@@ -1,0 +1,302 @@
+kind: ApiGatewayGuidelines
+id: northgate-api-guidelines
+gateway: Northgate API Gateway
+version: 1.0.0
+description: >
+  Plain-language onboarding rulebook for Northgate API Gateway tenant configurations
+  (tenants/<tenant>.yaml). Every rule explains what is required, why it matters,
+  how to fix it, and whether BOSS may apply a deterministic mechanical fix.
+
+rules:
+  - id: auth-policy-required
+    code: NG-001
+    category: security
+    severity: error
+    priority: P0
+    fixable: mechanical
+    title: Every route must declare an explicit authentication policy
+    why: >
+      Unauthenticated gateway routes expose partner APIs and backend data to anyone
+      on the network. Every published route must declare how callers prove identity.
+    fix: >
+      Add an auth block to the route with type set to jwt, oauth2, mtls, or
+      api_key_ref (never none).
+    check_target: routes[].auth
+
+  - id: upstream-https-required
+    code: NG-002
+    category: security
+    severity: error
+    priority: P0
+    fixable: mechanical
+    title: Every upstream service URL must use HTTPS
+    why: >
+      Plaintext HTTP between the Northgate API Gateway and an upstream service exposes
+      bearer tokens, API credentials, and customer payloads on the wire.
+    fix: >
+      Change the upstream url scheme from http:// to https:// while preserving the
+      host, port, and path.
+    check_target: upstreams.*.url
+
+  - id: jwks-fail-closed-required
+    code: NG-003
+    category: security
+    severity: error
+    priority: P0
+    fixable: mechanical
+    title: JWT and OAuth2 routes must enforce JWKS fail-closed over HTTPS
+    why: >
+      If the identity provider's JWKS endpoint is unreachable and a route fails open,
+      forged or expired tokens could reach backend services. JWKS fetches must also
+      use HTTPS to prevent key-substitution attacks.
+    fix: >
+      Set auth.jwks_fail_mode to closed and ensure auth.jwks_url and auth.issuer
+      use https:// URLs.
+    check_target: routes[].auth.jwks_fail_mode
+
+  - id: pii-redaction-required
+    code: NG-004
+    category: security
+    severity: error
+    priority: P0
+    fixable: mechanical
+    title: Raw PII logging must be disabled and PII fields must be redacted
+    why: >
+      Writing unredacted personal data into gateway access logs creates compliance
+      violations and leaks sensitive customer records into observability pipelines.
+    fix: >
+      Set logging.log_raw_pii to false, logging.redact_pii to true, and declare
+      pii_fields when data_classification is pii.
+    check_target: logging
+
+  - id: route-rate-limit-required
+    code: NG-005
+    category: security
+    severity: error
+    priority: P1
+    fixable: mechanical
+    title: Every route must declare a bounded rate limit
+    why: >
+      Without per-route rate limits, a runaway client or traffic spike on one route
+      can exhaust shared gateway workers and degrade every other tenant.
+    fix: >
+      Add rate_limit.rps (1..10000) and rate_limit.burst (1..20000, >= rps) to
+      each route.
+    check_target: routes[].rate_limit
+
+  - id: no-inlined-secrets
+    code: NG-006
+    category: security
+    severity: error
+    priority: P0
+    fixable: never
+    title: No API keys, passwords, or secrets may be inlined in plaintext
+    why: >
+      A secret committed into a tenant YAML file remains in git history even after
+      deletion and must be rotated immediately.
+    fix: >
+      Remove the plaintext secret and reference a vault entry via api_key_ref
+      (for example secret://northgate/tenants/<tenant>/api-key).
+    check_target: "*"
+
+  - id: cors-no-wildcard-credentials
+    code: NG-007
+    category: security
+    severity: error
+    priority: P0
+    fixable: mechanical
+    title: CORS must never combine wildcard origins with allow_credentials
+    why: >
+      Allowing origin '*' together with credentials lets any third-party website
+      replay signed-in users' cookies or tokens against the tenant's API.
+    fix: >
+      List explicit https:// origins in cors.allow_origins or set
+      cors.allow_credentials to false.
+    check_target: routes[].cors
+
+  - id: no-sensitive-paths-exposed
+    code: NG-008
+    category: security
+    severity: error
+    priority: P0
+    fixable: never
+    title: Admin, internal, debug, and actuator paths must not be published
+    why: >
+      Operational endpoints such as /admin, /internal, /debug, or /actuator must
+      never be exposed on the public tenant gateway surface.
+    fix: >
+      Remove the sensitive route from the tenant configuration and keep operational
+      endpoints on a private internal network.
+    check_target: routes[].path
+
+  - id: tls-min-version-1-2
+    code: NG-009
+    category: security
+    severity: error
+    priority: P1
+    fixable: mechanical
+    title: TLS configuration must require TLS 1.2+ with certificate verification
+    why: >
+      TLS 1.0/1.1 ciphers are deprecated and disabling certificate verification
+      exposes upstream connections to man-in-the-middle interception.
+    fix: >
+      Set tls.min_version to '1.2' or '1.3' and tls.verify_cert to true on the
+      tenant and every upstream TLS block.
+    check_target: tls
+
+  - id: tenant-rate-limit-required
+    code: NG-010
+    category: governance
+    severity: error
+    priority: P1
+    fixable: mechanical
+    title: Every tenant must declare an aggregate top-level rate limit
+    why: >
+      Per-route limits cap single endpoints, but a tenant with many routes also
+      needs an aggregate ceiling to protect shared Northgate gateway capacity.
+    fix: >
+      Add a top-level rate_limit block with rps (1..50000) and burst (1..100000).
+    check_target: rate_limit
+
+  - id: request-size-capped
+    code: NG-011
+    category: security
+    severity: error
+    priority: P1
+    fixable: mechanical
+    title: Every route must declare a bounded request body size cap
+    why: >
+      Unbounded request payloads allow a single oversized POST or PUT request to
+      exhaust gateway memory before upstream validation runs.
+    fix: >
+      Set max_body_bytes on each route between 1 and 10485760 (10 MiB; default
+      1048576 for 1 MiB).
+    check_target: routes[].max_body_bytes
+
+  - id: upstream-timeout-bounded
+    code: NG-012
+    category: api_design
+    severity: error
+    priority: P1
+    fixable: mechanical
+    title: Every upstream must declare a bounded request timeout in milliseconds
+    why: >
+      Missing or excessive upstream timeouts pin gateway connection pools open when
+      a backend stalls, causing cascading outages across tenants.
+    fix: >
+      Set timeout_ms on each upstream between 100 and 30000 (recommended 2000..5000).
+    check_target: upstreams.*.timeout_ms
+
+  - id: route-path-versioned
+    code: NG-013
+    category: api_design
+    severity: error
+    priority: P1
+    fixable: mechanical
+    title: Every route path must begin with an explicit API version prefix
+    why: >
+      Versioned paths such as /v1/payments let teams evolve contracts cleanly
+      without breaking existing partner integrations.
+    fix: >
+      Prefix the route path with its major API version, e.g. /v1/payments.
+    check_target: routes[].path
+
+  - id: route-methods-explicit
+    code: NG-014
+    category: api_design
+    severity: error
+    priority: P1
+    fixable: mechanical
+    title: Every route must declare an explicit allowlist of HTTP methods
+    why: >
+      Wildcard or omitted HTTP methods accidentally open state-changing verbs
+      (DELETE, PUT, PATCH) on read-only endpoints.
+    fix: >
+      List explicit HTTP methods from [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]
+      and never use '*' or 'ANY'.
+    check_target: routes[].methods
+
+  - id: route-upstream-exists
+    code: NG-015
+    category: format
+    severity: error
+    priority: P0
+    fixable: never
+    title: Every route must reference a declared upstream
+    why: >
+      A route pointing to an undefined upstream fails gateway reload or silently
+      returns 502 Bad Gateway errors in staging and production.
+    fix: >
+      Ensure route.upstream matches one of the keys defined under upstreams.
+    check_target: routes[].upstream
+
+  - id: no-duplicate-routes
+    code: NG-016
+    category: format
+    severity: error
+    priority: P1
+    fixable: never
+    title: No two routes may declare the same path and HTTP method
+    why: >
+      Duplicate route definitions create ambiguous routing order and cause
+      non-deterministic policy enforcement between staging and production.
+    fix: >
+      Merge or disambiguate duplicate (path, method) entries in routes.
+    check_target: routes
+
+  - id: tenant-slug-format
+    code: NG-017
+    category: format
+    severity: error
+    priority: P1
+    fixable: mechanical
+    title: Tenant identifier must be lowercase kebab-case
+    why: >
+      Tenant slugs become config filenames, metrics labels, secret paths, and
+      audit receipt keys; inconsistent casing breaks routing and dedupe keys.
+    fix: >
+      Use lowercase letters, digits, and hyphens starting with a letter
+      (pattern ^[a-z][a-z0-9-]{1,62}$), e.g. lumen-pay.
+    check_target: tenant
+
+  - id: owner-contact-required
+    code: NG-018
+    category: governance
+    severity: warn
+    priority: P2
+    fixable: never
+    title: Every tenant must identify an owning team and contact email
+    why: >
+      Platform operations and incident responders need an accountable team and
+      reachable email whenever a tenant's traffic or upstream degrades.
+    fix: >
+      Set owner to the owning team name and contact to a valid team email address.
+    check_target: owner
+
+  - id: route-description-required
+    code: NG-019
+    category: api_design
+    severity: warn
+    priority: P2
+    fixable: mechanical
+    title: Every route should include a human-readable description
+    why: >
+      Clear route descriptions power the Northgate API catalog and help reviewers
+      approve production promotions quickly without reading backend code.
+    fix: >
+      Add a concise description string explaining what the route does.
+    check_target: routes[].description
+
+  - id: health-check-path-declared
+    code: NG-020
+    category: api_design
+    severity: warn
+    priority: P2
+    fixable: mechanical
+    title: Every upstream should declare a health check path
+    why: >
+      An explicit health_check_path (such as /readyz or /healthz) enables automated
+      staging readiness probes before production promotion approval is requested.
+    fix: >
+      Add health_check_path starting with '/' (for example /readyz) to each upstream.
+    check_target: upstreams.*.health_check_path
