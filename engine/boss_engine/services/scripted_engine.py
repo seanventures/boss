@@ -389,6 +389,9 @@ class ScriptedEngine:
             return (f"{', '.join(sorted(impl))} and {', '.join(sorted(tests))} agree with the "
                     "criteria.\nCONSISTENT: YES")
 
+        if "ACCEPTANCE AGENT" in text:
+            # The Acceptance Agent's own session (acceptance/session.py): plan, then judge.
+            return _acceptance_agent_reply(text), written
         if stage == "acceptance_check" or "ACCEPTANCE REVIEWER" in text:
             # The acceptance check (acceptance_gate.py): every item MET with the fixture's files
             # as evidence. The `acceptance_missing` fault answers item 1 MISSING until a writing
@@ -537,6 +540,46 @@ def _changed_files(prompt: str) -> list[str]:
         return []
     return [ln[4:].split("  (", 1)[0].strip() for ln in block.group(1).splitlines()
             if ln.startswith("  - ")]
+
+
+_REC_HEAD = re.compile(r"(?m)^\[(E\d+)\] (?:exit (-?\d+)|HTTP (\d+)|REFUSED|TIMED OUT)[^\n]*$")
+_CHECK_LINE = re.compile(r"(?m)^\s+\[(E\d+)\] .+?: (passed|FAILED|COULDN'T CHECK)")
+
+
+def _acceptance_agent_reply(text: str) -> str:
+    """The Acceptance Agent's contract, played honestly from what BOSS shows it: the plan asks
+    for nothing beyond the project's own checks (BOSS already ran them); the judgement reads
+    THE RECORD. A failing project check leaves every item MISSING, citing it; a passing one
+    proves the item MET, quoting a line of its real output; with nothing run, HUMAN."""
+    items = re.findall(r"(?m)^(AC-\d+) \[", text.split("THE CONTRACT:", 1)[-1])
+    if "PLAN one line per item" in text:
+        return "\n".join(f"{i}: RUN the project's own checks (BOSS ran them)" for i in items)
+    record = (re.split(r"\n\n(?=THE PROJECT'S OWN CHECKS|PREPARED BEFORE|OPEN LEDGER ROWS)",
+                       text.split("THE RECORD:", 1)[1], maxsplit=1)[0]
+              if "THE RECORD:" in text else "")
+    outputs: dict[str, tuple[Optional[int], str]] = {}
+    heads = list(_REC_HEAD.finditer(record))
+    for k, m in enumerate(heads):
+        body = record[m.end(): heads[k + 1].start() if k + 1 < len(heads) else len(record)]
+        lines = [ln.strip() for ln in body.splitlines()
+                 if 6 <= len(ln.strip()) <= 120 and "`" not in ln and "[stderr]" not in ln]
+        outputs[m.group(1)] = (int(m.group(2)) if m.group(2) else None,
+                               max(lines, key=len) if lines else "")
+    states = dict(_CHECK_LINE.findall(text))
+    failed = [e for e, st in states.items() if st == "FAILED"]
+    passed = [e for e, st in states.items() if st == "passed" and outputs.get(e, (None, ""))[1]]
+    lines = []
+    for i in items:
+        if failed:
+            lines.append(f"{i}: MISSING — the project's own check fails on what it ships: "
+                         f"{failed[0]} (exit {outputs.get(failed[0], (1, ''))[0]})")
+        elif passed:
+            e = passed[0]
+            lines.append(f"{i}: MET — evidence: {e} (exit 0) `{outputs[e][1]}`")
+        else:
+            lines.append(f"{i}: HUMAN — nothing BOSS ran shows it either way")
+    met = bool(items) and all(": MET" in ln for ln in lines)
+    return "\n".join(lines) + "\nACCEPTANCE: " + ("MET" if met else "NOT MET")
 
 
 def _stage_from_prompt(prompt: str) -> str:

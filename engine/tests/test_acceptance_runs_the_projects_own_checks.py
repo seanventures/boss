@@ -295,7 +295,7 @@ class _Agent:
                  **kw):
         assert read_only
         self.calls.append(("role", max_turns, max_budget_usd))
-        return {"summary": "x", "cost_usd_micros": 100_000}
+        return {"summary": "AC-1: HUMAN — x", "cost_usd_micros": 100_000}
 
 
 @pytest.mark.parametrize("plain", [True, False])
@@ -374,3 +374,30 @@ def test_a_judgement_that_answered_nothing_is_asked_once_to_answer_now(eng, proj
         "summary": "AC-1: MET — evidence: E1 (exit 0) \"ok\"", "cost_usd_micros": 1})
     ask("THE RECORD:", phase="judge")
     assert agent.calls == ["r"]
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git is required")
+@pytest.mark.parametrize("ship_bad", [True, False])
+def test_the_scripted_engine_plays_the_acceptance_agent_from_the_record(tmp_path, monkeypatch,
+                                                                        ship_bad):
+    """Model-agnostic: the conformance engine answers the Acceptance Agent's own contract
+    (plan, then AC-n lines from THE RECORD), so a stack run on it shows a real verdict."""
+    from boss_engine.services import scripted_engine
+
+    root = _tenant_tree(tmp_path)
+    if not ship_bad:
+        shutil.copy(DEMO / "partner" / "lumen-pay.corrected.yaml",
+                    root / "config" / "tenants" / "lumen-pay.yaml")
+        subprocess.run(["git", "commit", "-qam", "fixed"], cwd=root, check=True)
+    monkeypatch.setenv("BOSS_SCRIPTED_ENGINE", "1")
+    agent = scripted_engine.ScriptedEngine()
+    sbx = _sbx(root)
+
+    def ask(prompt):
+        return agent.run_role(prompt, root, read_only=True)
+
+    res = acc_session.run_session(sbx, items=ITEMS, ask=ask, title="Onboarding")
+    rec = acc_verdict.parse_exercised(res.reply, ITEMS, root=root, exec_log=res.record)
+    assert rec[0]["status"] == (acc_verdict.MISSING if ship_bad else acc_verdict.MET), rec
+    if not ship_bad:
+        assert all(r["verified"] for r in rec[0]["evidence_refs"])
