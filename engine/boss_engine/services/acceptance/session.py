@@ -1020,6 +1020,53 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
     return result
 
 
+#: The stage the Acceptance Agent's own model calls are recorded under (llm_calls.stage), so the
+#: check's spend reads apart from the build's on every cost surface.
+ASK_STAGE = "acceptance_step"
+
+
+def engine_ask(db_engine: Any, settings: Any, *, project_id: str, root: Any,
+               budget_usd: float, run_id: Optional[str] = None,
+               workflow_run_id: Optional[str] = None,
+               engine: Optional[str] = None) -> tuple[Callable[[str], dict], str]:
+    """THE ACCEPTANCE AGENT'S OWN MODEL (BOSSAPP-1229): the `ask` a check gets when its caller
+    passed none — which is every check the worker runs. Without it the session planned nothing
+    and judged nothing: every item came back unjudged, on every engine, while the tests (which
+    pass their own `ask`) stayed green.
+
+    The project's review lane (else its coding engine), built with the project's credentials in
+    a short transaction that closes before any model call; each ask is a READ-ONLY session in the
+    throwaway clone (the judge reads the tree as well as the record), bounded by the check's
+    policy budget. Model-agnostic: the same contract on Claude, Codex, the scripted engine or any
+    other. Returns (ask, engine name)."""
+    from ..code_agent import make_code_agent
+    from ..llm_telemetry import set_llm_context
+    from ..project_settings import applied
+
+    with db_engine.begin() as conn:
+        eff = applied(conn, project_id, settings)
+    lane = str(engine or getattr(eff, "code_review_engine", "")
+               or getattr(eff, "code_agent_engine", "") or "claude_code").strip().lower()
+    turns = int(getattr(eff, "code_agent_review_max_turns", 16) or 16)
+    held: list = []
+
+    def ask(prompt: str) -> dict:
+        # Built on the first ask, so a check the replay settles whole never builds an engine.
+        if not held:
+            with db_engine.begin() as conn:
+                held.append(make_code_agent(eff, engine=lane, connection=conn,
+                                            project_id=project_id))
+            set_llm_context(db_engine=db_engine, project_id=project_id, run_id=run_id,
+                            workflow_run_id=workflow_run_id, stage=ASK_STAGE)
+        rr = held[0].run_role(prompt, Path(root), read_only=True, max_turns=turns,
+                              max_budget_usd=max(0.01, float(budget_usd))) or {}
+        return {"summary": str(rr.get("summary") or ""),
+                "cost_usd_micros": int(rr.get("cost_usd_micros") or 0),
+                "model": str(rr.get("model") or lane)}
+
+    return ask, lane
+
+
 def run_job(
     db_engine: Any,
     settings: Any,
@@ -1156,6 +1203,7 @@ def run_job(
                 "check": finalized}
 
     # ── 2. Outside DB Tx: open sandbox + run session + judge ─────────────────────────────────
+    engine_name = str(data.get("engine") or "")
     sbx: Optional[AcceptanceSandbox] = None
     sess_result: Optional[SessionResult] = None
     infra_error: Optional[str] = None
@@ -1177,6 +1225,12 @@ def run_job(
             project_id=project_id,
         )
         head_sha = sbx.head_sha or head_sha
+        # No caller-given ask (the worker's job): the Acceptance Agent's own engine asks.
+        if ask is None:
+            ask, engine_name = engine_ask(
+                db_engine, settings, project_id=project_id, root=sbx.root, budget_usd=pol.usd,
+                run_id=run_id, workflow_run_id=workflow_run_id,
+                engine=str(data.get("engine") or "") or None)
         sess_result = run_session(
             sbx,
             items=items,
@@ -1250,7 +1304,7 @@ def run_job(
             pr_url=pr_url,
             commands=sess_result.record if sess_result else (),
             probes=extracted_probes,
-            engine=str(data.get("engine") or ""),
+            engine=engine_name,
             model=sess_result.model if sess_result else None,
             cost_usd_micros=sess_result.cost_usd_micros if sess_result else 0,
             duration_ms=duration_ms,
