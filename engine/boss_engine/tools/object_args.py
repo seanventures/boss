@@ -88,6 +88,11 @@ CONFINED: dict[str, dict[str, str | tuple[str, ...]]] = {
     "test_github_access": {"connection_id": "github_connection"},
     "update_ledger": {"artifact_id": "artifact"},
     "waive_gates": {"run_id": CODE_TASK},
+    # The findings ledger (BOSSAPP-1226): a key like F-3 names nothing and the handler looks it
+    # up inside the call's project.
+    "get_acceptance": {"run_id": "workflow_run"},
+    "waive_finding": {"finding_id": "acceptance_finding"},
+    "file_finding": {"finding_id": "acceptance_finding"},
     "watch_code_task": {"run_id": CODE_TASK},
     "wait_for": {"id": ("job", CODE_TASK, "workflow_run")},
     # The work-item graph (BOSSAPP-830/832).

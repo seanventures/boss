@@ -746,6 +746,29 @@ def assemble_workflow(
 
     steps_next = next_steps(product, run_findings, ledger_rows=ledger_rows)
 
+    # ONE SOURCE OF TRUTH FOR WHAT THE RUN COST: the Acceptance Agent's checks of this run are
+    # billed on their own rows (acceptance_checks.cost_usd_micros), not as a step's model calls.
+    # Whatever the acceptance step's own calls did not already account for is added to that
+    # step, the run's totals and the agent's contributor line, so the report's header, its Run
+    # facts and the benchmark's model cost agree with the verdict banner.
+    acc_usd = _acceptance_cost(connection, project_id, workflow_run_id)
+    if acc_usd > 0:
+        acc_steps = [st for st in steps if str(st.get("step_id") or "") == "acceptance"
+                     or str(st.get("capability") or "") == "acceptance"]
+        counted = sum(float(st.get("usd") or 0) for st in acc_steps)
+        extra = round(max(0.0, acc_usd - counted), 6)
+        if extra > 0:
+            if acc_steps:
+                acc_steps[-1]["usd"] = round(float(acc_steps[-1].get("usd") or 0) + extra, 6)
+                acc_steps[-1]["list_usd"] = round(float(acc_steps[-1].get("list_usd") or 0) + extra, 6)
+            total_usd = round(total_usd + extra, 6)
+            list_usd = round(list_usd + extra, 6)
+            slot = contributors.setdefault(
+                "acceptance_agent", {"role": "acceptance_agent", "calls": 0, "turns": 0, "usd": 0.0,
+                                     "included_usd": 0.0, "list_usd": 0.0, "models": set()})
+            slot["usd"] = round(slot["usd"] + extra, 6)
+            slot["list_usd"] = round(slot["list_usd"] + extra, 6)
+
     return {
         "report_version": 2 if acceptance_data else 1,
         "acceptance": acceptance_data,
@@ -1291,6 +1314,20 @@ def _quality_followups(state: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         return None
 
 
+def _acceptance_cost(connection: Any, project_id: str, workflow_run_id: str) -> float:
+    """What the Acceptance Agent's completed checks of this run cost, in dollars (0 when none)."""
+    try:
+        with connection.begin_nested():
+            micros = connection.execute(text(
+                "SELECT COALESCE(SUM(cost_usd_micros), 0) FROM acceptance_checks "
+                "WHERE project_id = :p AND workflow_run_id = :r "
+                "AND COALESCE(status, 'completed') = 'completed'"),
+                {"p": project_id, "r": workflow_run_id}).scalar()
+    except Exception:  # noqa: BLE001 — an install without the table reports as before
+        return 0.0
+    return round(int(micros or 0) / 1_000_000, 6)
+
+
 def next_steps(product: dict[str, Any], findings_so_far: list[dict[str, str]],
                *, ledger_rows: Optional[list[dict[str, Any]]] = None
                ) -> list[dict[str, str]]:
@@ -1318,6 +1355,8 @@ def next_steps(product: dict[str, Any], findings_so_far: list[dict[str, str]],
             "area": str(row.get("kind") or "acceptance"),
             "item": f"{key}: {_trim(row.get('title'), 220)}{tk_suffix}",
             "why": f"Open {sev} finding in the lineage ledger.",
+            # The report's Open gaps list shows these rows already: the console folds them.
+            "source": "ledger",
         })
 
     written = len(build.get("test_files") or [])

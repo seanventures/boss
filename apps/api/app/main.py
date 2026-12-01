@@ -33706,6 +33706,14 @@ app.include_router(build_acceptance_templates_router(
     engine=engine, require_reader=require_project_reader,
     require_write_actor=require_project_write_actor,
 ))
+from .routers.acceptance_console import build_acceptance_console_router
+
+# The acceptance verdict, the exec drawer, "Check again", the findings ledger and "Send back"
+# (BOSSAPP-1224, BOSSAPP-1226): thin clients of services/acceptance/console.py.
+app.include_router(build_acceptance_console_router(
+    engine=engine, settings=lambda: settings, require_reader=require_project_reader,
+    require_write_actor=require_project_write_actor,
+))
 from .hardware_api import mount_hardware_routes
 
 mount_hardware_routes(app, require_project_actor, require_project_reader)

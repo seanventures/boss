@@ -155,6 +155,9 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # BOSSAPP-1519: a bulk purge of workflow runs by filter — the ids, counts, filter, reason and
     # who (services/run_bulk.py), appended at the commit that deleted them
     "workflow_run.purged",
+    # the findings ledger (acceptance epic, BOSSAPP-1226): a person waived or re-opened a finding,
+    # filed its ticket by hand, or sent a not-accepted build back (acceptance/console.py)
+    "finding.waived", "finding.reopened", "finding.filed", "acceptance.sent_back",
 })
 
 #: hash of "no previous event" for the first row of an org's chain.

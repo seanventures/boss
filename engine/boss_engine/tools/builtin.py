@@ -11182,6 +11182,11 @@ def build_default_registry() -> ToolRegistry:
     from .storage_tools import register_storage_tools
 
     register_storage_tools(reg)
+    # The acceptance verdict and the findings ledger (BOSSAPP-1226): read a run's verdict, list
+    # the ledger, waive (a person) or file a finding (tools/acceptance_tools.py).
+    from .acceptance_tools import register_acceptance_tools
+
+    register_acceptance_tools(reg)
     _register_debug_session_tools(reg)
     _register_write_tools(reg)
     _register_operations_tools(reg)
@@ -11477,6 +11482,9 @@ _DISCUSS_OPERATIONS_TOOLS: frozenset[str] = frozenset({
     "decide",
     "waive_gates",
     "send_feedback",
+    # The findings ledger from chat (BOSSAPP-1226): file a finding's ticket; waive one is a
+    # person's button (destroys_work, offered, never pressed by the model).
+    "file_finding", "waive_finding",
     # The machine: a system-health card's option, chosen on the operator's instruction
     # (stability spec §4e). The same options the console offers; stopping a build is one only
     # when they say so.

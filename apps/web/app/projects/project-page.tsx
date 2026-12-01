@@ -15,7 +15,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowSquareOut, ChatCircleDots, CircleNotch, WarningCircle, Compass, GearSix, GitBranch, Globe, Heartbeat, House, Kanban, MapTrifold,
-  Plus, RocketLaunch, TreeStructure, GitCommit, GithubLogo, HardDrives, type Icon,
+  Plus, RocketLaunch, ShieldCheck, TreeStructure, GitCommit, GithubLogo, HardDrives, type Icon,
 } from "@phosphor-icons/react";
 
 import { GatedButton, useGate } from "../../components/gated";
@@ -41,6 +41,7 @@ import { KnowledgeTab } from "./tab-knowledge";
 import { DeploymentsTab, p95Words } from "./tab-deployments";
 import { HealthTab } from "./tab-health";
 import { SettingsTab } from "./tab-settings";
+import { FindingsTab } from "./tab-findings";
 import { DrawerHost } from "./drawers";
 import { OnboardingView, clockWords, useElapsed } from "./onboarding";
 import { NewWorkModal, type Prefill } from "./new-work";
@@ -48,7 +49,7 @@ import { ProjectMoreMenu } from "../project-delete";
 import "./px.css";
 
 export const TAB_ICONS: Record<Tab, Icon> = {
-  overview: House, work: Kanban, roadmap: MapTrifold, knowledge: TreeStructure, deployments: RocketLaunch, health: Heartbeat, settings: GearSix,
+  overview: House, work: Kanban, findings: ShieldCheck, roadmap: MapTrifold, knowledge: TreeStructure, deployments: RocketLaunch, health: Heartbeat, settings: GearSix,
 };
 
 
@@ -270,6 +271,7 @@ export function ProjectPage({ projectId, actor, orgId, homeId }: { projectId: st
                      : <Loading rows={3} label="Loading onboarding" />)
           : url.tab === "overview" ? <OverviewTab ctx={ctx} />
           : url.tab === "work" ? <WorkTab ctx={ctx} />
+          : url.tab === "findings" ? <FindingsTab ctx={ctx} />
           : url.tab === "roadmap" ? <RoadmapTab ctx={ctx} />
           : url.tab === "knowledge" ? <KnowledgeTab ctx={ctx} />
           : url.tab === "deployments" ? <DeploymentsTab ctx={ctx} />

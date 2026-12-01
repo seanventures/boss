@@ -336,9 +336,16 @@ def _ensure_receipt_and_run(
 
 
 def _ensure_work_item(db: Any, row: dict[str, Any]) -> str:
-    """Guarantee a finding row owns a work_items row."""
+    """Guarantee a finding row owns ONE work_items row. Two file requests at once (two presses,
+    the console and an MCP call) serialise on the row: the second waits, re-reads, and finds the
+    first's work item instead of creating another."""
     if row.get("work_item_id"):
         return str(row["work_item_id"])
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"finding-work-item:{row['id']}"})
+    held = db.execute(text("SELECT work_item_id FROM findings WHERE id = :i"), {"i": row["id"]}).scalar()
+    if held:
+        row["work_item_id"] = held
+        return str(held)
     _ledger._attach_work_item(db, row)  # noqa: SLF001
     if row.get("work_item_id"):
         return str(row["work_item_id"])

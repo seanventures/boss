@@ -604,6 +604,17 @@ def _ambient_actions(decision: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out + [_delegate()]
 
 
+def _acceptance_options(decision: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The acceptance step's `decision_options` when this card was parked by it, else None."""
+    rec = _rec(decision)
+    opts = rec.get("decision_options")
+    if isinstance(opts, Mapping) and str(opts.get("kind") or "").startswith("acceptance_"):
+        return dict(opts)
+    if rec.get("capability") == "acceptance":
+        return dict(opts) if isinstance(opts, Mapping) else {"kind": "acceptance_decide"}
+    return None
+
+
 def allowed_actions(decision: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Every action a person may take on this decision right now, in display order.
 
@@ -683,6 +694,33 @@ def allowed_actions(decision: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "Fails the Deploy step. Nothing is sent to any host."),
             _delegate(),
         ]
+    acc_opts = _acceptance_options(decision)
+    if acc_opts is not None and kind != "refusal":
+        # A NOT-ACCEPTED BUILD (acceptance step, LLD §6.2): its buttons say what each answer
+        # does. "Send back" is the card's own route (acceptance/console.send_back: a follow-up
+        # from the ledger, then a re-check), so it is not an approve/reject here. Strict hides
+        # "Accept": every open row must be waived on the Findings page first.
+        if acc_opts.get("kind") == "acceptance_human_confirm":
+            return [
+                _action("approve", "Confirm", "approve",
+                        "Records that a person checked the items only a person can judge; "
+                        "the run carries on."),
+                _action("reject", "Stop", "reject",
+                        "Fails the acceptance step and the run stops there. The findings stay "
+                        "open on the Findings page."),
+                _delegate(),
+            ]
+        out = []
+        if not acc_opts.get("requires_waiver"):
+            out.append(_action(
+                "approve", "Accept with tickets", "approve",
+                "The run carries on with the gaps open: every one stays on the Findings page "
+                "with its ticket. Say why; your reason is recorded.", needs="note"))
+        out.append(_action(
+            "reject", "Stop", "reject",
+            "Fails the acceptance step and the run stops there. The findings stay open on the "
+            "Findings page."))
+        return out + [_delegate()]
     if kind == "workflow_gate" and _action_of(decision) == "review_proposed_rules":
         # THE RULES ARE ANSWERED ONE BY ONE in Graph › Rules review, never here: approving this
         # card approves no rule. It only ends the review (BOSS ends it by itself once the

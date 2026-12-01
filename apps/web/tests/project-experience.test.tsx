@@ -119,7 +119,7 @@ describe("the contract client", () => {
   });
 
   it("reads tabs and drawers from the URL (§10)", () => {
-    expect(TABS).toEqual(["overview", "work", "roadmap", "knowledge", "deployments", "health", "settings"]);
+    expect(TABS).toEqual(["overview", "work", "findings", "roadmap", "knowledge", "deployments", "health", "settings"]);
     expect(readPxUrl("?area=project&tab=work&drawer=work:wi_1")).toEqual({ tab: "work", firstRun: false, view: null, drawer: { kind: "work", id: "wi_1" } });
     expect(readPxUrl("?tab=nonsense").tab).toBe("overview");
   });
@@ -378,12 +378,12 @@ describe("the Project page header, Needs you and tabs (screen 4)", () => {
     expect(params().get("drawer")).toBeNull();
   });
 
-  it("the seven tabs are the URL; arrow keys move between them", async () => {
+  it("the eight tabs are the URL; arrow keys move between them", async () => {
     engine();
     await openProject();
     expect($$("[role=tab]").map((t) => t.textContent!.replace(/\d+$/, ""))).toEqual(
-      ["Overview", "Work", "Roadmap", "Repo & knowledge", "Deployments", "Health", "Settings"]);
-    for (const t of ["work", "roadmap", "knowledge", "deployments", "health", "settings"]) {
+      ["Overview", "Work", "Findings", "Roadmap", "Repo & knowledge", "Deployments", "Health", "Settings"]);
+    for (const t of ["work", "findings", "roadmap", "knowledge", "deployments", "health", "settings"]) {
       await press(tid(`px-tab-${t}`));
       expect(params().get("tab")).toBe(t);
       expect(tid(`px-panel-${t}`)).not.toBeNull();

@@ -214,6 +214,8 @@ def _disclosure_project(disclosure_id: str) -> Optional[str]:
 #: Every object kind a route declares with Scope.of(...). Filled from the retrofit review: each
 #: entry was checked against the route's handler and db/schema.sql.
 KINDS: tuple[ObjectKind, ...] = (
+    ObjectKind("acceptance_check", "acceptance_checks"),
+    ObjectKind("acceptance_finding", "findings"),
     ObjectKind("app_preview", "app_previews"),
     ObjectKind("artifact", "artifacts"),
     ObjectKind("break_glass_grant", "break_glass_grants"),
@@ -562,7 +564,9 @@ ID_PARAM_KINDS: dict[str, tuple[str, ...]] = {
     "edge_id": ("resource_topology_edge", "kg_edge"),
     "endpoint_id": ("webhook_endpoint",), "event_id": ("event",),
     "evidence_id": ("assurance_evidence",), "experiment_id": ("experiment",),
-    "finding_id": ("system_finding",),
+    #: a system-doctor finding, or a row of the acceptance findings ledger (`findings`)
+    "finding_id": ("system_finding", "acceptance_finding"),
+    "check_id": ("acceptance_check",),
     "resource_id": _RESOURCES, "from_resource_id": _RESOURCES, "to_resource_id": _RESOURCES,
     #: a deployment host; POST /v1/agents/{role_key}/deployments records an agent-fleet host here
     "host_id": ("deployment_host", "agent_host"),

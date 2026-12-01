@@ -298,6 +298,9 @@ _EXPECTED_TOOLS: set[str] = {
     "system_health", "system_doctor_act",
     "waive_gates",
     "watch_code_task",
+    # The acceptance verdict and the findings ledger (BOSSAPP-1226): read a run's verdict, list
+    # the ledger; file a finding's ticket; waive one (a person's press).
+    "get_acceptance", "list_findings", "file_finding", "waive_finding",
 }
 
 
@@ -675,6 +678,9 @@ _SAFE_WRITES = [
     "watch",
     "schedule_work",
     "stop_watching",
+    # Filing a finding's ticket (BOSSAPP-1226): deduped on the finding's work item and receipt;
+    # the ticket is closed by closing it.
+    "file_finding",
 ]
 
 
@@ -713,6 +719,7 @@ def test_the_tools_that_are_never_pressed_by_the_model():
         "system_doctor_act",  # may pause or cancel a build to free the machine
         # rebinds / re-checks a target, production included: the operator's press (BOSSAPP-1358)
         "update_deployment_target",
+        "waive_finding",      # closes an open gap by a person's word (BOSSAPP-1226)
         "waive_gates",        # removes a check somebody put there
         "write_db",           # arbitrary mutation of any table
     ]

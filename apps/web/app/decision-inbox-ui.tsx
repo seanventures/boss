@@ -14,6 +14,8 @@ import { ActionForm, DecisionResolveForm } from "./client-forms";
 import { ActionPreview, actionPreviewOf, previewLead } from "./action-preview";
 import { HeldArguments } from "./held-arguments";
 import { ArchitectureDoc } from "./architecture-doc";
+import { AcceptanceCardSection } from "./acceptance-report";
+import { cardAcceptanceOf } from "../lib/acceptance";
 import { automatedChecksLine, ChecksFailing, checksFailingOf, failingGateLabels, FollowUps, followUpsOf, isAdvisory, MustHaves, mustHavesOf, OldTestsUnknown, splitChecksFailing } from "./checks-failing";
 import { architectureDocOf } from "../lib/architecture";
 import { AreaLink } from "./area-link";
@@ -222,6 +224,10 @@ function formatOne(decision: DecisionFeedItem): string {
   // A WORKFLOW GATE, WHICH CARRIES NO `action`. It rendered as the bare words "review
   // required", which names the obligation and nothing about the thing being reviewed.
   const step = str("step_label") || str("capability").replaceAll("_", " ");
+  // AN ACCEPTANCE CHECK THAT ALREADY RAN: the card is about its verdict, not a step waiting to run.
+  if (str("workflow_run_id") && str("capability") === "acceptance") {
+    return "The acceptance check ran and did not accept the work. The workflow waits for your call.";
+  }
   if (str("workflow_run_id") && step) {
     const app = str("app_name");
     const env = str("environment");
@@ -281,6 +287,11 @@ export function workflowGateEffect(r: Record<string, unknown>): string {
   const named = app ? `“${app.slice(0, 60)}${app.length > 60 ? "…" : ""}”` : "this app";
   const env = str("environment") || "staging";
   switch (capability) {
+    case "acceptance":
+      // The check already ran: answering decides what happens to its verdict.
+      return "Send back starts one follow-up build with every open finding, then checks again. "
+        + "Accept with tickets lets the workflow continue; the open items stay tracked as tickets. "
+        + "Stop ends the workflow here.";
     case "deploy":
     case "redeploy":
       return `Approving ships it: BOSS builds a container image from ${named}, runs it on the `
@@ -1731,7 +1742,12 @@ function DecisionCardDetails({
       {split.oldTestsUnknown ? <OldTestsUnknown why={split.oldTestsUnknown} /> : null}
       {/* Follow-ups only: a normal ready card, the list folded (engine quality_bar.py). */}
       {!packet && followUpsOf(rec) ? <FollowUps record={followUpsOf(rec)!} /> : null}
-      {mustHavesOf(rec) ? <MustHaves data={mustHavesOf(rec)!} /> : null}
+      {/* THE ACCEPTANCE AGENT'S SECTION (wireframe W2): one verdict line, the top gaps, the
+          tickets, and Send back. An older card (#136's static table only) keeps that table. */}
+      {cardAcceptanceOf(rec) ? (
+        <AcceptanceCardSection recommendation={rec} decisionId={decision.id} projectId={projectId}
+                               runHref={gateCard?.runId ? linkTo({ area: "delivery_workflows", wfr: gateCard.runId }, orgId) : undefined} />
+      ) : mustHavesOf(rec) ? <MustHaves data={mustHavesOf(rec)!} /> : null}
       {/* An expired card says so: "Approve and merge" on a pull request from weeks ago is a
           different act from the same button on one raised today. */}
       {expired ? (
@@ -1821,7 +1837,8 @@ function DecisionCardDetails({
           ) : null}
         </details>
       ) : null}
-      <div className="dq-evidence">
+      {/* An acceptance card carries its own evidence (the section above): no generic row. */}
+      {cardAcceptanceOf(rec) ? null : <div className="dq-evidence">
         <span className="dq-ev-label">evidence</span>
         <span className={`dq-impact ${impact.tone}`}>{refusal ? "notice" : impact.label}</span>
         {who ? <span className="dq-ev">proposed by {who}</span> : null}
@@ -1857,7 +1874,7 @@ function DecisionCardDetails({
             seen {occurrences}×
           </span>
         ) : null}
-      </div>
+      </div>}
       {/* Prose in the body font: a paragraph of guidance set as a mono chip read as a log. */}
       {reasonInWords(decision.reason) ? (
         <p className="dq-why" data-testid="decision-reason">

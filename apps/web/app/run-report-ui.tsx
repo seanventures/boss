@@ -10,6 +10,8 @@ import { ArrowBendDownRight, ArrowsOut, FilePdf, Hammer, Warning, X } from "@pho
 import { apiWrite } from "../lib/api-write";
 import { askConsent, consentFromBody } from "../lib/identity/consent";
 import { StartRefusal, asReadiness, type PendingRefusal } from "./workflow-readiness-ui";
+import { AcceptanceReport, VerdictPill } from "./acceptance-report";
+import { parseBanner } from "../lib/acceptance";
 
 /**
  * What the whole run cost, who did it, and what went wrong, read at the end, in one place.
@@ -47,7 +49,9 @@ export type RunFollowups = {
   items: { tier: string; severity: string; text: string }[];
 };
 type Criterion = { id: string; text: string };
-type NextStep = { priority: string; area: string; item: string; why: string };
+type NextStep = { priority: string; area: string; item: string; why: string;
+  /** "ledger": an open findings-ledger row, already listed under Open gaps on a checked run. */
+  source?: string };
 type Product = {
   name?: string;
   prd?: { summary?: string };
@@ -83,6 +87,10 @@ export type RunReport = {
   host?: { state?: string };
   /** The run's benchmark record (GET /v1/workflow-runs/{id}/benchmark): measured, null = unmeasured. */
   benchmark?: Benchmark | null;
+  /** 2 once an acceptance check judged the run (engine run_retrospective, AA-H): verdict first. */
+  report_version?: number;
+  /** The newest acceptance check of the run (engine acceptance/report.latest_for_run). */
+  acceptance?: { banner?: unknown; commands?: unknown[]; probes?: unknown[]; items?: { replayed?: boolean }[] } | null;
 };
 
 export type Benchmark = {
@@ -91,6 +99,8 @@ export type Benchmark = {
   tests_passed: number | null; tests_total: number | null; human_approvals: number | null;
   manual_interventions: number | null; elapsed_minutes: number | null; model_cost_usd: number | null;
   retries: number | null; deployment_smoke_test: "pass" | "fail" | "not-run" | null;
+  /** The run's status as the record read it ("waiting": parked on a person's decision). */
+  status?: string;
 };
 
 /** The benchmark record's rows, in the §8 order. A value BOSS did not measure reads "not measured". */
@@ -99,7 +109,7 @@ export function benchmarkRows(b: Benchmark): [string, string][] {
     : Array.isArray(x) ? (x.length ? x.join(", ") : "not measured") : String(x));
   return [
     ["Scenario", v(b.scenario)], ["Stack", v(b.stack)], ["Source commit", v(b.source_commit)],
-    ["Models", v(b.models)], ["Run", v(b.run_id)], ["Result", v(b.result ?? "still running")],
+    ["Models", v(b.models)], ["Run", v(b.run_id)], ["Result", v(b.result ?? (b.status === "waiting" ? "waiting on a decision" : "still running"))],
     ["Pull request", v(b.pr_url)],
     ["Tests", b.tests_total === null || b.tests_passed === null ? "not measured" : `${b.tests_passed}/${b.tests_total} passed`],
     ["Human approvals", v(b.human_approvals)], ["Manual interventions", v(b.manual_interventions)],
@@ -380,7 +390,10 @@ export function RunReportPanel(
   const build = product.build ?? {};
   const steps = report.steps ?? [];
   const done = steps.filter((s) => s.status === "succeeded" || s.status === "skipped").length;
-  const nextSteps = report.next_steps ?? [];
+  // A CHECKED RUN LISTS ITS LEDGER ROWS ONCE, under Open gaps: "What to do next" and the P1
+  // count keep only what the gaps do not already say.
+  const checked = !!(report.acceptance && typeof report.acceptance === "object");
+  const nextSteps = (report.next_steps ?? []).filter((n) => !(checked && n.source === "ledger"));
   const urgent = nextSteps.filter((n) => n.priority === "P1");
   const findings = report.findings ?? [];
   const serious = findings.filter((f) => f.severity !== "info");
@@ -401,6 +414,15 @@ export function RunReportPanel(
   const Root = expanded ? "div" : "details";
   const Summary = expanded ? "div" : "summary";
   const open = expanded ? true : undefined;
+  // ONE REPORT, VERDICT FIRST (wireframe W1): once an acceptance check judged the run, the
+  // verdict, the must-haves and the open gaps lead, and the existing report follows under
+  // "Details: what was done". A run nobody checked keeps the layout it always had.
+  const acc = report.acceptance && typeof report.acceptance === "object" ? report.acceptance : null;
+  const v2 = !!acc;
+  const accBanner = acc ? parseBanner(acc.banner) : null;
+  const accCommands = Array.isArray(acc?.commands) ? acc!.commands as Record<string, unknown>[] : [];
+  const accHttp = accCommands.filter((c) => c && c.kind === "http").length;
+  const accReplayed = (acc?.items ?? []).filter((i) => i && i.replayed).length;
   const money = `${done}/${steps.length}, ${report.working_minutes}min working`
     + (waited >= 1 ? `, waited ${humanDuration(waited * 60)} for a person` : "")
     + `, ${spendText}`;
@@ -420,6 +442,7 @@ export function RunReportPanel(
         <h3 className="area-name rr-title">Run report</h3>
         <span className="rr-root-name">{product.name ?? report.workflow}</span>
         <span className="rr-count">{money}</span>
+        {accBanner ? <VerdictPill banner={accBanner} testid="run-report-verdict" /> : null}
         {urgent.length ? (
           <span className="rr-root-flag" data-testid="run-report-urgent-count">
             <Warning size={13} weight="bold" aria-hidden /> {urgent.length} P1
@@ -442,7 +465,7 @@ export function RunReportPanel(
           </a>
         ) : (
           <GatedButton permission="workflow_run:control" type="button" className="rr-pdf" onClick={download} disabled={saving}
-                  data-testid="run-report-save">
+                  data-testid="run-report-save" title="Keep this report as a PDF document you can mail or file">
             <FilePdf size={15} weight="bold" aria-hidden />
             {saving ? "Preparing…" : "Download as PDF"}
           </GatedButton>
@@ -450,10 +473,10 @@ export function RunReportPanel(
       </div>
 
       {/* WHAT IT IS, before any number. The report is about the thing that was built. */}
-      {product.prd?.summary ? (
+      {!v2 && product.prd?.summary ? (
         <p className="rr-lede" data-testid="run-report-summary">{product.prd.summary}</p>
       ) : null}
-      {product.preview_url ? (
+      {!v2 && product.preview_url ? (
         <p className="rr-try">
           <a href={product.preview_url} data-testid="run-report-preview">Try it</a>
           <span className="detail">, preview {product.preview_status ?? "unknown"}</span>
@@ -466,8 +489,16 @@ export function RunReportPanel(
                       onDismiss={() => setRefusal(null)} />
       ) : null}
 
+      {v2 ? (
+        <>
+          <AcceptanceReport runId={runId} projectId={projectId} />
+          <div className="acc-divider" role="separator" data-testid="run-report-details-divider">Details: what was done</div>
+        </>
+      ) : null}
+
       {/* P1s are the reason to open this panel at all, so they are not behind a disclosure. */}
-      {urgent.length ? (
+      {/* Once checked, the open gaps above ARE the urgent list (from the same ledger rows). */}
+      {!v2 && urgent.length ? (
         <div className="rr-urgent" data-testid="run-report-urgent">
           {urgent.map((n, i) => (
             <p key={i}><Warning size={13} weight="bold" aria-hidden /> <b>P1</b>, {n.item}</p>
@@ -475,10 +506,21 @@ export function RunReportPanel(
         </div>
       ) : null}
 
-      <details className="rr-section" open={open}>
-        <summary>What shipped<span className="rr-count">
-          {build.files_changed ? `${build.files_changed} files` : "—"}
-        </span></summary>
+      <details className="rr-section" open={open} data-testid={v2 ? "run-report-built" : undefined}>
+        {v2 ? (
+          <summary>What was built<span className="rr-count">What it is · Try it · What shipped · How to use it</span></summary>
+        ) : (
+          <summary>What shipped<span className="rr-count">
+            {build.files_changed ? `${build.files_changed} files` : "—"}
+          </span></summary>
+        )}
+        {v2 && product.prd?.summary ? <p className="rr-lede" data-testid="run-report-summary">{product.prd.summary}</p> : null}
+        {v2 && product.preview_url ? (
+          <p className="rr-try">
+            <a href={product.preview_url} data-testid="run-report-preview">Try it</a>
+            <span className="detail">, preview {product.preview_status ?? "unknown"}</span>
+          </p>
+        ) : null}
         <p className="rr-facts">
           {build.files_changed ? `${build.files_changed} files changed` : null}
           {build.test_files?.length ? `, ${build.test_files.length} test files` : null}
@@ -489,9 +531,15 @@ export function RunReportPanel(
         {build.summary ? (
           <p className="rr-note"><b>Engineer&rsquo;s note.</b> {build.summary}</p>
         ) : null}
+        {v2 && product.screens?.length ? (
+          <ol className="rr-screens">
+            {product.screens.map((screen) => (
+              <li key={screen.name}><b>{screen.name}</b>, {screen.does}</li>
+            ))}
+          </ol>
+        ) : null}
       </details>
-
-      {product.screens?.length ? (
+      {!v2 && product.screens?.length ? (
         <details className="rr-section" open={open}>
           <summary>How to use it<span className="rr-count">{product.screens.length} screens</span></summary>
           <ol className="rr-screens">
@@ -502,10 +550,18 @@ export function RunReportPanel(
         </details>
       ) : null}
 
-      <details className="rr-section" open={open}>
-        <summary>Does it work<span className="rr-count">
-          {ran.length ? `${(build.test_files ?? []).length} written` : "—"}
-        </span></summary>
+      <details className="rr-section" open={open} data-testid={v2 ? "run-report-checked" : undefined}>
+        {v2 ? (
+          <summary>How it was checked<span className="rr-count">
+            {[accCommands.length ? `${accCommands.length - accHttp} commands` : "",
+              accHttp ? `${accHttp} HTTP checks` : "", accReplayed ? `${accReplayed} replayed` : ""].filter(Boolean).join(", ")
+              || "acceptance"} · review / security / consistency verdicts · tests
+          </span></summary>
+        ) : (
+          <summary>Does it work<span className="rr-count">
+            {ran.length ? `${(build.test_files ?? []).length} written` : "—"}
+          </span></summary>
+        )}
         <table className="rr-table">
           <tbody>
             {Object.entries(build.verdicts ?? {}).map(([name, verdict]) => (
@@ -525,7 +581,7 @@ export function RunReportPanel(
         </p>
       </details>
 
-      {product.acceptance?.length ? (
+      {!v2 && product.acceptance?.length ? (
         <details className="rr-section" open={open}>
           <summary>Acceptance criteria<span className="rr-count">{product.acceptance.length}</span></summary>
           <ul className="rr-acs">
@@ -565,7 +621,8 @@ export function RunReportPanel(
             </p>
           ) : (
             <GatedButton permission="workflow:publish" type="button" className="rr-build" onClick={() => void buildFromThis()}
-                    disabled={building} data-testid="run-report-build">
+                    disabled={building} data-testid="run-report-build"
+                    title="Start a fix-up run that closes the items below, P1 first">
               <Hammer size={15} weight="bold" aria-hidden />
               {building ? "Starting…" : "Build from this"}
             </GatedButton>
@@ -581,6 +638,16 @@ export function RunReportPanel(
         </details>
       ) : null}
 
+      {v2 && serious.length ? (
+        <details className="rr-section" open={open} data-testid="run-report-problems">
+          <summary>Problems during the run<span className="rr-count">
+            {serious.length} {serious.length === 1 ? "warning" : "warnings"}</span></summary>
+          {serious.map((f, i) => (
+            <p key={i} className="rr-note"><b>{f.area}</b>, {f.finding}</p>
+          ))}
+        </details>
+      ) : null}
+
       <details className="rr-section" open={open}>
         <summary>
           Run facts
@@ -593,7 +660,7 @@ export function RunReportPanel(
             The machine took {lost.toFixed(1)} of the {report.elapsed_minutes} elapsed minutes.
           </p>
         ) : null}
-        {serious.map((f, i) => (
+        {v2 ? null : serious.map((f, i) => (
           <p key={i} className="rr-note"><b>{f.area}</b>, {f.finding}</p>
         ))}
         <table className="rr-table">
