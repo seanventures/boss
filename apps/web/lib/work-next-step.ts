@@ -73,8 +73,12 @@ function shipsAfter(w: Pick<WorkItem, "stages">): boolean {
   return w.stages.some((st) => st.key === "ship" && (st.state === "todo" || st.state === "now"));
 }
 
-export function workNextStep(w: Pick<WorkItem, "state" | "links" | "action_label" | "stages" | "why">): NextStep | null {
-  if (w.state !== "needs_you") return null;
+/** A run that ENDED WITHOUT SUCCEEDING asks a person for nothing (the engine's ENDED_RUN): a
+ *  rejected run's still-open change is never "Your move: Merge change #26". */
+export const ENDED_STATUSES: ReadonlySet<string> = new Set(["rejected", "failed", "deadlettered", "cancelled"]);
+
+export function workNextStep(w: Pick<WorkItem, "state" | "links" | "action_label" | "stages" | "why"> & Partial<Pick<WorkItem, "status">>): NextStep | null {
+  if (w.state !== "needs_you" || ENDED_STATUSES.has(String(w.status ?? ""))) return null;
   const l = w.links;
   const mp = mergeWaitOf(w);
   if (mp) {

@@ -45,6 +45,25 @@ AFTER_COMMIT: list[Callable[[list[str], str], None]] = []
 _hooks_lock = threading.Lock()
 
 
+#: The stored halt reason's prefix (machine words: the run row keeps them as written).
+HALT_PREFIX = "authority revoked: "
+
+
+def halt_words(reason: Any) -> Any:
+    """A stored halt reason as a person reads it — the one place every surface turns it into
+    words ("authority revoked: expired" sat on old runs, on camera). Any other text is returned
+    as it is; None stays None."""
+    text_ = str(reason or "")
+    if not text_.lower().startswith(HALT_PREFIX):
+        return reason
+    why = text_[len(HALT_PREFIX):].strip()
+    if why.lower() in ("expired", "expiry", "grant expired"):
+        return "Stopped: the permission it ran under expired. Start it again to continue."
+    if why.lower() in ("", "revoked"):
+        return "Stopped: the permission it ran under was withdrawn."
+    return f"Stopped: the permission it ran under was withdrawn ({why})."
+
+
 def system_actor(org_id: str) -> AuthContext:
     return AuthContext(Principal("sys_worker", PrincipalKind.SYSTEM, org_id, PrincipalStatus.ACTIVE, "BOSS"),
                        AuthMethod.SYSTEM)
@@ -393,7 +412,7 @@ def revoke_cascade(trigger: CascadeTrigger, target_id: str, *, actor: AuthContex
     if dry_run:
         return report
 
-    why = f"authority revoked: {reason}"[:300]
+    why = f"{HALT_PREFIX}{reason}"[:300]
     by = actor.principal.id if actor else None
     for gid in plan["expire_grants"]:
         db.execute(text("UPDATE identity_delegation_grants SET status = 'expired', revoked_at = now(), revoked_by = :by, "

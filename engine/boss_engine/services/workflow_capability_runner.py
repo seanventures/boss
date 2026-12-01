@@ -3258,6 +3258,35 @@ def _notification_text(context: dict[str, Any], message: Any) -> tuple[str, str]
     return subject, "\n".join(lines)
 
 
+def pull_request_told(connection: Connection, project_id: str, run_id: str,
+                      context: Optional[dict[str, Any]] = None) -> Optional[dict[str, str]]:
+    """The pull request comment this run already left, as {url, ref} — a `github_comment` step's
+    comment, or the review a build of this run posted on its change — or None."""
+    url = str(_from_any_step(context or {}, "comment_url") or "") if context else ""
+    if url:
+        return {"url": url, "ref": "the pull request"}
+    if not run_id:
+        return None
+    try:
+        with connection.begin_nested():
+            row = connection.execute(text(
+                "SELECT r.pull_request_url, r.pull_request_number FROM code_task_runs r "
+                " WHERE r.project_id = :p AND r.finalize_ctx->>'workflow_run_id' = :w "
+                "   AND r.pull_request_url IS NOT NULL AND EXISTS ("
+                "     SELECT 1 FROM events e WHERE e.entity_id = r.id "
+                "        AND e.event_type = 'code_task.review_comments_posted' "
+                "        AND COALESCE(e.data->>'posted', 'true') = 'true') "
+                " ORDER BY r.created_at DESC LIMIT 1"),
+                {"p": project_id, "w": run_id}).mappings().first()
+    except Exception:  # noqa: BLE001 — no comment found is the honest "nobody was told"
+        return None
+    if not row:
+        return None
+    number = row["pull_request_number"]
+    return {"url": str(row["pull_request_url"]),
+            "ref": f"change #{number}" if number else "the pull request"}
+
+
 def _notify(
     connection: Connection, ctx: Any, project_id: str, step: dict[str, Any],
     context: dict[str, Any], inputs: dict[str, Any],
@@ -3273,10 +3302,20 @@ def _notify(
     """
     channel = str(inputs.get("channel") or "").strip()
     if not channel:
+        told = pull_request_told(connection, project_id, str(context.get("run_id") or ""),
+                                 context)
+        if told:
+            # THE PULL REQUEST WAS THE CHANNEL (the onboarding run said "Nobody was told" right
+            # after its review comment landed on change #26): the author reads it there.
+            return {"capability": "notify", "status": "not_applicable", "posted": False,
+                    "told_via": "pull_request_comment",
+                    "pull_request_url": told["url"],
+                    "note": (f"Told on the pull request: BOSS's comment on {told['ref']} says "
+                             "why. No other channel was set for this run.")}
         return {"capability": "notify", "status": "not_applicable", "posted": False,
-                "note": ("Nobody was told: this run was given no channel. Start the next one "
-                         "with 'Who to tell' set to email:someone@example.com or "
-                         "mattermost:<channel id>.")}
+                "note": ("Nobody was told: this run was given no channel and posted no "
+                         "pull request comment. Start the next one with 'Who to tell' set to "
+                         "email:someone@example.com or mattermost:<channel id>.")}
     run_id = str(context.get("run_id") or "")
     step_id = str(step.get("id") or "")
     earlier = connection.execute(

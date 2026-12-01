@@ -21,6 +21,9 @@ HEALTH = ("healthy", "degraded", "down", "unknown")
 
 LIVE_RUN = ("queued", "validating", "running", "waiting", "paused", "blocked")
 FAILED_RUN = ("failed", "deadlettered")
+#: A workflow run that ENDED WITHOUT SUCCEEDING: it asks a person for nothing more (a rejected
+#: run's open pull request is not "Your move: Merge" — the run said no).
+ENDED_RUN = ("rejected", "failed", "deadlettered", "cancelled")
 
 
 def href(project_id: Optional[str] = None, **params: Any) -> str:

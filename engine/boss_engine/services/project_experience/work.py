@@ -30,8 +30,9 @@ from ..run_payload import run_columns
 from . import work_outcome, work_stages
 from .new_work import issue_of
 from .titles import prd_title, short_title
-from .common import (LIVE_RUN, age, agents, as_json, aware, face, href, is_local_project, iso,
-                     pr_number,
+from ...identity.cascade import halt_words
+from .common import (ENDED_RUN, LIVE_RUN, age, agents, as_json, aware, face, href,
+                     is_local_project, iso, pr_number,
                      project_href, words)
 
 #: The station strip (contract §3 `stages`), with the capabilities that belong to each.
@@ -985,6 +986,10 @@ def _run_items(connection: Connection, project_id: str, limit: int,
         gate = run_steps.get(gate_id) if gate_id else None
         waiting_step = next((st for st in run_steps.values() if st.get("waiting_on_person")), None)
         merge = next((b for b in reversed(members) if b.get("merge_open")), None)
+        if str(r["status"]) in ENDED_RUN:
+            # AN ENDED RUN ASKS NOTHING (the rejected onboarding run read "Your move: Merge change
+            # #26"): its open change, gate or wait belonged to the run, which said no.
+            gate_id = gate = waiting_step = merge = None
         # A gate that only waits for the merge IS the merge (one next step, one action).
         merge_held = _waits_on_merge(gate, merge) and merge is not None
         if merge_held:
@@ -1111,7 +1116,8 @@ def _run_items(connection: Connection, project_id: str, limit: int,
                                          (merge or {}).get("decision_id")) if d],
             "detail": (str((waiting_step["output"] or {}).get("waiting_on_person") or "")
                        if waiting_step is not None and gate is None and merge is None
-                       else (r["directive"] or r["error"] or r["blocked_reason"] or r["workflow"])),
+                       else (r["directive"] or halt_words(r["error"])
+                             or halt_words(r["blocked_reason"]) or r["workflow"])),
             "workflow": r["workflow"],
             "work_item_id": str(r["work_item_id"]) if r.get("work_item_id") else None,
             "build_id": str(build["id"]) if build else None,
