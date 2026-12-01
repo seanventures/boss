@@ -7786,7 +7786,7 @@ def _register_debug_session_tools(reg: ToolRegistry) -> None:
               "project_id": {"type": "string"}},
              ["run_id", "reason"]),
         kind="write",
-        reversibility="safe", permission="workflow_run:control",
+        reversibility="destroys_work", permission="workflow_run:control",
         exposure=Exposure(tags=("workflows", "recovery")))
     def cancel_workflow_run(ctx, *, project_id, actor, args):
         from ..services import workflows as _workflows
