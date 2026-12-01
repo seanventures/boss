@@ -637,6 +637,10 @@ def start_code_task(
     from . import projects_archive
 
     projects_archive.refuse_new_work(connection, project_id, "new code tasks")
+    # NOTHING STARTS AFTER A TERMINAL RUN: BOSS never continues work for a workflow run that
+    # has ended (rejected, cancelled, completed; a follow-up also after failed).
+    refuse_after_ended_workflow_run(connection, finalize_ctx, continuation=continuation,
+                                    automatic_retry=automatic_retry)
     settings = getattr(jobs, "settings", None)
     if settings is not None:
         bad = preflight_test_commands(settings, test_commands)
@@ -3572,6 +3576,46 @@ def _consent_repos(owner: Optional[str], repo: Optional[str], repo_host: Optiona
 class RetryNeedsPerson(ValueError):
     """BOSS will not start an automatic retry: only a person may (retry_code_task(automatic=True)).
     A ValueError, so every automatic caller's existing "could not retry" handling applies."""
+
+
+class WorkflowRunEnded(RetryNeedsPerson):
+    """BOSS will not start work FOR a workflow run that has ended. A RetryNeedsPerson, so every
+    automatic caller's "withheld" handling applies; a person starts the workflow again."""
+
+
+#: A workflow run in one of these states never resumes: nothing BOSS starts may belong to it.
+ENDED_WORKFLOW_STATES = frozenset({"completed", "rejected", "cancelled", "compensated"})
+#: A failed run can be revived step by step (workflows.retry_failed_step; failure_owner retries
+#: its build to do so), so only a FOLLOW-UP is refused on it — a follow-up is new work.
+_FOLLOWUP_ENDED_STATES = ENDED_WORKFLOW_STATES | {"failed", "deadlettered"}
+
+
+def refuse_after_ended_workflow_run(connection, finalize_ctx: Optional[dict], *,
+                                    continuation: bool, automatic_retry: bool) -> None:
+    """NOTHING STARTS AFTER A TERMINAL RUN (wfr_bd86e029, 2026-12-01): the run ended rejected at
+    20:39:42 and its build's finalize started "Follow-up: checks failing" (crun_c9c02b4f) a
+    second later, outside it. Work BOSS itself starts for a workflow run — a follow-up
+    (``continuation``) or an automatic retry — is refused once that run has ended. Raises
+    WorkflowRunEnded; a person's own start is never refused here."""
+    if not (continuation or automatic_retry):
+        return
+    fctx = dict(finalize_ctx or {})
+    wf = str(fctx.get("workflow_run_id") or "").strip()
+    parent = str(fctx.get("parent_run_id") or fctx.get("deferred_from_run") or "").strip()
+    if not wf and parent:
+        wf = _parent_workflow_run(connection, parent) or ""
+    if not wf:
+        return
+    try:
+        status = connection.execute(sql("SELECT status FROM workflow_runs WHERE id = :r"),
+                                    {"r": wf}).scalar()
+    except Exception:  # noqa: BLE001 — no such table/row: nothing to refuse on
+        return
+    ended = _FOLLOWUP_ENDED_STATES if continuation else ENDED_WORKFLOW_STATES
+    if status and str(status) in ended:
+        raise WorkflowRunEnded(
+            f"BOSS did not start this: its workflow run {wf} has already ended ({status}). "
+            "Start the workflow again to continue the work.")
 
 
 class AuthorityRefused(RuntimeError):
