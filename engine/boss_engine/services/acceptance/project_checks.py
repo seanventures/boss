@@ -19,6 +19,11 @@ ships first; the Acceptance Agent now does the same, before it plans, on every e
     of them like any other command.
   A FAILURE IS A FINDING, WHATEVER THE MODEL SAYS. A declared check that fails on a shipped
     file is a MAJOR finding written by BOSS (`findings`), in the ledger beside the agent's own.
+  UNLESS IT WAS ALREADY BROKEN (PR #436 review). A failing check is run again on the BASE
+    commit (session.prepare_base); one that fails there the same way — same exit, and no line
+    of its report that the base's lacks — is PRE-EXISTING: said in the checks block, never a
+    finding, so it starts no follow-up build. A file the base does not have, a new problem
+    line, or a base that cannot be compared keeps it MAJOR.
   A MISSING TOOL IS NOT A FAILURE. A check that could not run here (the tool or a dependency is
     not installed, the executable is not allowed) is said as "couldn't check" (`env_failure`),
     never a finding and never MISSING.
@@ -64,6 +69,9 @@ class CheckRun:
     passed: bool
     env_failure: Optional[str] = None
     excerpt: str = ""
+    #: It fails the same way on the base commit (`base_command_id`): not this change's.
+    pre_existing: bool = False
+    base_command_id: Optional[str] = None
 
 
 @dataclass
@@ -78,7 +86,7 @@ class ChecksResult:
         declared check that FAILED on a shipped file — written by BOSS, not by the model."""
         out = []
         for r in self.runs:
-            if r.passed or r.env_failure:
+            if r.passed or r.env_failure or r.pre_existing:
                 continue
             where = f"{r.check.file}:1" if r.check.file else r.command_id
             what = (f"Shipped file {r.check.file} fails the project's own check {r.check.id}"
@@ -96,6 +104,9 @@ class ChecksResult:
         for r in self.runs:
             state = ("passed" if r.passed
                      else f"COULDN'T CHECK ({r.env_failure})" if r.env_failure
+                     else (f"FAILED (exit {r.exit}), and fails the same way on the base commit "
+                           f"[{r.base_command_id}]: ALREADY BROKEN before this change, not a "
+                           "finding of it") if r.pre_existing
                      else f"FAILED (exit {r.exit})")
             lines.append(f"  [{r.command_id}] {r.check.label()}: {state}")
         lines.extend(f"  note: {n}" for n in self.notes)
@@ -272,6 +283,33 @@ def _excerpt(cmd: Any) -> str:
     return first[:200]
 
 
+_DURATION = re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds?|m)\b")
+
+
+def _report_lines(cmd: Any, *, swap: tuple = ()) -> set:
+    text = f"{getattr(cmd, 'stdout', '') or ''}\n{getattr(cmd, 'stderr', '') or ''}"
+    for a, b in swap:
+        if a:
+            text = text.replace(a, b)
+    return {_DURATION.sub("<t>", " ".join(ln.split())) for ln in text.splitlines()
+            if ln.strip()}
+
+
+def fails_the_same_on_base(head: Any, base: Any, *, root: Any = None,
+                           base_root: Any = None) -> bool:
+    """`base` (the same check on the base commit) failed exactly as `head` did: the same
+    non-zero exit, no environment failure, and every line of head's report also in base's (a
+    new problem line means the change added one). Anything unsure is False (stays MAJOR)."""
+    if base is None or getattr(base, "refused", None) or getattr(base, "timed_out", False):
+        return False
+    if env_failure(base) is not None:
+        return False
+    if head.exit in (0, None) or base.exit != head.exit:
+        return False
+    swap = ((str(base_root), str(root)),) if base_root and root else ()
+    return _report_lines(head) <= _report_lines(base, swap=swap)
+
+
 def run(sbx: Any, *, configured: Iterable[Mapping[str, Any]] = (),
         timeout: int = CHECK_TIMEOUT, budget_left: Any = None) -> ChecksResult:
     """Run every declared check in the sandbox (recorded commands). `budget_left()` -> seconds
@@ -283,6 +321,7 @@ def run(sbx: Any, *, configured: Iterable[Mapping[str, Any]] = (),
         result.notes.append("the delivered files could not be listed; no project check ran")
         return result
     checks, result.notes = declared(sbx.root, tracked, configured=configured)
+    heads: dict = {}
     for c in checks:
         left = budget_left() if callable(budget_left) else None
         if left is not None and left <= 1:
@@ -300,7 +339,38 @@ def run(sbx: Any, *, configured: Iterable[Mapping[str, Any]] = (),
         result.runs.append(CheckRun(check=c, command_id=cmd.id, exit=cmd.exit,
                                     passed=(cmd.exit == 0 and not why), env_failure=why,
                                     excerpt="" if why or cmd.exit == 0 else _excerpt(cmd)))
+        heads[cmd.id] = cmd
+    _compare_with_base(sbx, result, heads, timeout=timeout, budget_left=budget_left)
     return result
 
 
-__all__ = ["Check", "CheckRun", "ChecksResult", "declared", "env_failure", "run"]
+def _compare_with_base(sbx: Any, result: ChecksResult, heads: dict, *, timeout: int,
+                       budget_left: Any) -> None:
+    """Run each FAILED check again on the base commit; mark the ones that fail the same way
+    there as pre-existing."""
+    on_base = getattr(sbx, "exec_on_base", None)
+    if not callable(on_base) or getattr(sbx, "base_root", None) is None:
+        return
+    for r in result.runs:
+        if r.passed or r.env_failure:
+            continue
+        if r.check.file and not sbx.base_has(r.check.file):
+            continue                      # a file the change added: its failure is the change's
+        left = budget_left() if callable(budget_left) else None
+        if left is not None and left <= 1:
+            result.notes.append("the time limit was reached before every failing check was "
+                                "compared with the base commit")
+            return
+        t = int(timeout if left is None else max(1, min(timeout, int(left))))
+        base = on_base(r.check.command, timeout=t)
+        if base is None:
+            return
+        if hasattr(base, "check"):
+            base.check = f"{r.check.id} (base commit)"
+        if fails_the_same_on_base(heads.get(r.command_id), base, root=sbx.root,
+                                  base_root=sbx.base_root):
+            r.pre_existing, r.base_command_id = True, base.id
+
+
+__all__ = ["Check", "CheckRun", "ChecksResult", "declared", "env_failure",
+           "fails_the_same_on_base", "run"]

@@ -427,6 +427,11 @@ class AcceptanceSandbox:
     own_tmp: Optional[Path] = None
     #: What BOSS prepared before the seal (dependencies installed, or why not).
     setup_notes: list = field(default_factory=list)
+    #: THE BASE COMMIT, checked out read-only beside the clone (prepare_base): a project check
+    #: that fails on the delivered work is run here too, and one that fails the same way was
+    #: already broken before this change (project_checks: pre-existing, never a MAJOR finding).
+    base_root: Optional[Path] = None
+    base_sha: Optional[str] = None
     _tracked: Optional[frozenset] = None
 
     # -- the fence ---------------------------------------------------------------------------
@@ -454,19 +459,39 @@ class AcceptanceSandbox:
         return None
 
     # -- running -----------------------------------------------------------------------------
+    def base_has(self, path: str) -> bool:
+        """The base commit has `path` (a regular file inside it)."""
+        if self.base_root is None:
+            return False
+        full = (self.base_root / path).resolve()
+        return str(full).startswith(str(self.base_root.resolve()) + os.sep) and full.is_file()
+
+    def exec_on_base(self, command: str, *, timeout: int = DEFAULT_TIMEOUT) -> Optional[Command]:
+        """Run `command` in the BASE commit's tree (recorded; never evidence). None: no base."""
+        if self.base_root is None:
+            return None
+        return self.exec(command, timeout=timeout, on_base=True)
+
     def exec(self, command: str, *, timeout: int = DEFAULT_TIMEOUT, cwd: Optional[str] = None,
-             replay: bool = False) -> Command:
-        """Run one command in the clone and RECORD it (refused ones too, with why)."""
+             replay: bool = False, on_base: bool = False) -> Command:
+        """Run one command in the clone and RECORD it (refused ones too, with why).
+        `on_base`: in the base commit's tree instead (a comparison, never evidence)."""
         from ..sandbox import SandboxError
 
-        cmd = Command(id=self.record.next_id(), cmd=str(command), cwd=cwd or ".",
+        cmd = Command(id=self.record.next_id(), cmd=str(command),
+                      cwd="(base commit)" if on_base else (cwd or "."),
                       replay=replay, started_at=time.time())
         why = self.refusal(command)
         if why:
             cmd.refused = why
             return self.record.add(cmd)
         workdir = str(self.root)          # every command runs IN the clone
-        if cwd:
+        if on_base:
+            if self.base_root is None:
+                cmd.refused = "no base commit here"
+                return self.record.add(cmd)
+            workdir = str(self.base_root)
+        elif cwd:
             target = (self.root / cwd).resolve()
             if not str(target).startswith(str(self.root.resolve())):
                 cmd.refused = "cwd outside the clone"
@@ -490,6 +515,8 @@ class AcceptanceSandbox:
                                        Tree(self.root, self.tracked_files(), rel))
         except (ValueError, OSError, RuntimeError):
             cmd.not_plain = "the command could not be classified"
+        if on_base:
+            cmd.not_plain = "ran on the base commit (a comparison, never evidence)"
         cmd.plain = cmd.not_plain is None
         writes_code = not cmd.plain
         snap = self.snapshot() if writes_code else None
@@ -727,6 +754,8 @@ class AcceptanceSandbox:
                 sandbox_identity.release(self.identity_owner)   # kills the uid, removes its dir
             if self.scratch is not None:
                 shutil.rmtree(self.scratch, ignore_errors=True)
+            if self.base_root is not None:
+                shutil.rmtree(self.base_root, ignore_errors=True)
 
     def __enter__(self) -> "AcceptanceSandbox":
         return self
@@ -995,6 +1024,60 @@ def prepare_dependencies(root: Path, settings: Any = None, *,
     return notes
 
 
+def prepare_base(root: Path, base_ref: Optional[str]) -> tuple[Optional[Path], Optional[str], str]:
+    """THE BASE COMMIT BESIDE THE CLONE (PR #436 review): a lint failure that already fails on
+    the base is not this change's. Checks out the merge base of HEAD and `base_ref` (its tip
+    when the history is too shallow for one) as a git worktree next to the clone, READ-ONLY to
+    the sealed uid (BOSS owns it; no `other` write bit). Returns (dir, sha, note); dir is None
+    when there is no base to compare with (said in the note)."""
+    if not base_ref:
+        return None, None, ""
+    try:
+        tip = _commit_of(root, base_ref)
+        head = _git(["rev-parse", "HEAD"], root)
+    except RuntimeError:
+        return None, None, (f"the base {base_ref} is not in the clone; a failing project check "
+                            "is not compared with it")
+    if tip == head:
+        return None, None, ""
+    try:
+        sha = _git(["merge-base", "HEAD", tip], root) or tip
+    except RuntimeError:
+        sha = tip
+    if sha == head:
+        return None, None, ""
+    base = root.parent / f"{root.name}.base"
+    try:
+        _git(["worktree", "add", "--quiet", "--detach", str(base), sha], root)
+    except RuntimeError:
+        shutil.rmtree(base, ignore_errors=True)
+        return None, None, (f"the base {base_ref} could not be checked out; a failing project "
+                            "check is not compared with it")
+    return base, sha, ""
+
+
+def protect_base(base: Path, root: Path) -> None:
+    """The base tree READ-ONLY to everyone but BOSS: dirs 0755, files 0644 (0755 executable).
+    It shares the clone's installed dependencies (a symlink), so a check needing them runs."""
+    if (root / "node_modules").is_dir() and not (base / "node_modules").exists() \
+            and (base / "package.json").is_file():
+        with contextlib.suppress(OSError):
+            os.symlink(root / "node_modules", base / "node_modules")
+    os.chmod(base, 0o755)
+    for dirpath, dirnames, filenames in os.walk(base):
+        for n in dirnames:
+            full = os.path.join(dirpath, n)
+            with contextlib.suppress(OSError):
+                if not os.path.islink(full):
+                    os.chmod(full, 0o755)
+        for n in filenames:
+            full = os.path.join(dirpath, n)
+            with contextlib.suppress(OSError):
+                if not os.path.islink(full):
+                    mode = os.stat(full).st_mode
+                    os.chmod(full, 0o755 if mode & 0o111 else 0o644)
+
+
 def _cut_remotes(root: Path) -> None:
     """NEVER PUSHES: the clone keeps no remote at all."""
     for name in _git(["remote"], root).split():
@@ -1007,7 +1090,8 @@ def open_sandbox(settings: Any, *, run_id: str, source: Any = None, head_sha: Op
                  web_base: str = "",
                  egress_access: Any = None, egress: str = LOOPBACK,
                  target_url: Optional[str] = None,
-                 project_id: Optional[str] = None) -> AcceptanceSandbox:
+                 project_id: Optional[str] = None,
+                 base_ref: Optional[str] = None) -> AcceptanceSandbox:
     """A throwaway clone of the PR head in the SEALED sandbox, or AcceptanceFenceUnavailable.
 
     A sealed uid is leased first (loopback-only network, its own directory). `source` (a local
@@ -1064,11 +1148,15 @@ def open_sandbox(settings: Any, *, run_id: str, source: Any = None, head_sha: Op
                              str(head_sha)[:12])
         elif branch and source is not None:
             _git(["checkout", "--quiet", "--detach", _commit_of(root, branch)], root)
+        base_root, base_sha, base_note = prepare_base(root, base_ref)
         _cut_remotes(root)
         head = _git(["rev-parse", "HEAD"], root)
-        setup = prepare_dependencies(root, settings)
+        setup = prepare_dependencies(root, settings) + ([base_note] if base_note else [])
         protect_clone(root)
+        if base_root is not None:
+            protect_base(base_root, root)
         return AcceptanceSandbox(setup_notes=setup, root=root, head_sha=head, egress=egress, target_hosts=targets,
+                                 base_root=base_root, base_sha=base_sha,
                                  target_url=(target_url if egress == LOOPBACK_TARGET else None),
                                  runner=_FencedRunner(settings, owner_id, project_id),
                                  owner=eph, identity_owner=owner_id,
@@ -1575,6 +1663,20 @@ def run_job(
                     source_ticket = dict(fctx["ticket"])
         if not lineage:
             lineage = run_id or workflow_run_id or check_id
+        # THE BRANCH THE CHANGE LEFT FROM (the lineage root's base: a follow-up's own base is
+        # the work branch): a failing project check is compared with it (prepare_base).
+        base_ref = str(data.get("base_ref") or "") or None
+        if base_ref is None:
+            try:
+                with conn.begin_nested():
+                    base_ref = conn.execute(_text(
+                        "SELECT spec->>'base_branch' FROM code_task_runs WHERE id = :r"),
+                        {"r": lineage}).scalar() or None
+            except Exception:  # noqa: BLE001 — no base: nothing is compared with it
+                base_ref = None
+            base_ref = base_ref or (str(own_spec.get("base_branch") or "") or None)
+        if base_ref and branch and base_ref == branch:
+            base_ref = None
 
         contract_row = _contract.latest(conn, root_run_id=lineage, project_id=project_id)
         if contract_row is None and (run_id or own_spec):
@@ -1647,6 +1749,7 @@ def run_job(
             egress=egress,
             target_url=deployed_url,
             project_id=project_id,
+            **({"base_ref": base_ref} if base_ref else {}),
         )
         head_sha = sbx.head_sha or head_sha
         # No caller-given ask (the worker's job): the Acceptance Agent's own engine asks.

@@ -120,6 +120,117 @@ def test_checks_the_project_settings_declare_run_when_the_tree_declares_none(tmp
     assert len(res.check_findings) == 1
 
 
+# ── A2. a failure that was already there on the base commit is not this change's ────────────
+
+class _BaseSbx(_LocalTreeSandbox):
+    """The local test sandbox, with the base commit beside it (session.prepare_base)."""
+
+    def exec(self, command: str, *, timeout: int = 30, cwd: str = ".", replay: bool = False,
+             on_base: bool = False):
+        if not on_base:
+            return super().exec(command, timeout=timeout, cwd=cwd, replay=replay)
+        proc = subprocess.run(command.split(), cwd=str(self.base_root), capture_output=True,
+                              text=True, timeout=timeout)
+        return self.record.add(acc_session.Command(
+            id=self.record.next_id(), cmd=command, kind="exec", argv=command.split(),
+            cwd="(base commit)", exit=proc.returncode, stdout=proc.stdout[:4000],
+            stderr=proc.stderr[:4000], plain=False, not_plain="ran on the base commit"))
+
+
+def _history(tmp: Path, base_file, head_file) -> _BaseSbx:
+    """main = the tenant repo with `base_file` as lumen-pay.yaml (None: absent); HEAD = a work
+    branch that ships `head_file` (or, when equal, only touches the README)."""
+    root = tmp / "tenant"
+    shutil.copytree(DEMO / "tenant-repo", root)
+    lp = root / "config" / "tenants" / "lumen-pay.yaml"
+    if base_file is not None:
+        lp.write_text(base_file)
+    _git_tree(root)
+    subprocess.run(["git", "branch", "-M", "main"], cwd=root, check=True)
+    subprocess.run(["git", "checkout", "-q", "-b", "work"], cwd=root, check=True)
+    if head_file == base_file:
+        (root / "README.md").write_text("an unrelated change\n")
+    else:
+        lp.write_text(head_file)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "the change"], cwd=root, check=True)
+    sbx = _BaseSbx(root)
+    sbx.base_root, sbx.base_sha, note = acc_session.prepare_base(root, "main")
+    assert sbx.base_root is not None and not note
+    acc_session.protect_base(sbx.base_root, root)
+    return sbx
+
+
+BAD = (DEMO / "partner" / "lumen-pay.bad.yaml").read_text()
+GOOD = (DEMO / "partner" / "lumen-pay.corrected.yaml").read_text()
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git is required")
+def test_a_check_that_already_fails_on_the_base_is_pre_existing_not_a_finding(tmp_path):
+    sbx = _history(tmp_path, BAD, BAD)
+    # The base tree is the merge base, read-only to anyone but BOSS.
+    assert (sbx.base_root / "config/tenants/lumen-pay.yaml").read_text() == BAD
+    assert all(not (p.stat().st_mode & 0o022) for p in [sbx.base_root, *sbx.base_root.rglob("*")]
+               if not p.is_symlink() and ".git" not in p.parts)
+    res = acc_session.run_session(sbx, items=ITEMS, ask=None)
+    bad = {r.check.file: r for r in res.checks.runs}["config/tenants/lumen-pay.yaml"]
+    assert not bad.passed and bad.pre_existing and bad.base_command_id
+    assert res.check_findings == []          # no MAJOR, so no follow-up build
+    assert "ALREADY BROKEN before this change" in res.checks.prompt_block()
+    assert sbx.record.get(bad.base_command_id).plain is False    # never evidence
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git is required")
+@pytest.mark.parametrize("base_file", [None, GOOD, BAD.replace("http://", "https://")],
+                         ids=["new-file-RC-9", "base-valid", "base-had-fewer-problems"])
+def test_a_failure_the_change_brought_stays_major(tmp_path, base_file):
+    """Northgate RC-9 (the change SHIPS a tenant file gwlint rejects) is MAJOR whatever the
+    base: the file is new, the base's copy passed, or the change added a problem."""
+    sbx = _history(tmp_path, base_file, BAD)
+    res = acc_session.run_session(sbx, items=ITEMS, ask=None)
+    bad = {r.check.file: r for r in res.checks.runs}["config/tenants/lumen-pay.yaml"]
+    assert not bad.passed and not bad.pre_existing
+    assert len(res.check_findings) == 1 and res.check_findings[0].startswith(
+        "FINDING: MAJOR config/tenants/lumen-pay.yaml:1")
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git is required")
+def test_the_sealed_sandbox_runs_a_base_comparison_in_the_base_tree_and_never_as_evidence(
+        tmp_path):
+    from boss_engine.services.sandbox import CommandResult
+
+    root = _tenant_tree(tmp_path)
+    base = tmp_path / "tenant.base"
+    base.mkdir()
+    seen: list = []
+
+    class _Runner:
+        def run(self, command, *, timeout, cwd=None):
+            seen.append(cwd)
+            return CommandResult(command=command, argv=command.split(), exit_code=1,
+                                 duration_ms=1, timed_out=False, stdout="x", stderr="")
+
+    sbx = acc_session.AcceptanceSandbox(root=root, head_sha="h", runner=_Runner(),
+                                        base_root=base, base_sha="b")
+    cmd = sbx.exec_on_base("python3 tools/tenantlint.py config/tenants/orbit-maps.yaml")
+    assert seen == [str(base)] and cmd.plain is False and "base commit" in cmd.not_plain
+    assert cmd.cwd == "(base commit)"
+    assert acc_session.AcceptanceSandbox(root=root, head_sha="h").exec_on_base("ls") is None
+
+
+def test_unsure_comparisons_stay_major():
+    C = acc_session.Command
+    head = C(id="E1", cmd="x", exit=1, stdout="a.yaml:3: bad")
+    assert pc.fails_the_same_on_base(head, C(id="E2", cmd="x", exit=1,
+                                             stdout="a.yaml:3: bad\nother: bad")) is True
+    for base in (None, C(id="E2", cmd="x", exit=2, stdout="a.yaml:3: bad"),
+                 C(id="E2", cmd="x", exit=1, stdout="nothing in common"),
+                 C(id="E2", cmd="x", exit=127, stderr="x: command not found"),
+                 C(id="E2", cmd="x", refused="not allowlisted"),
+                 C(id="E2", cmd="x", exit=1, stdout="a.yaml:3: bad", timed_out=True)):
+        assert pc.fails_the_same_on_base(head, base) is False
+
+
 def test_manifest_lint_and_validate_entry_points_are_checks(tmp_path):
     root = tmp_path / "app"
     root.mkdir()
