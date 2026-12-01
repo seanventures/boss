@@ -75,6 +75,7 @@ from .code_task_service import (
     _release,
     _transaction,
     load_code_task_run,
+    WorkflowRunEnded as _WorkflowRunEnded,
 )
 from .core import create_blocking_decision, emit_event, make_id, record_policy_eval
 from .github_app_adapter import GitHubAppAdapter
@@ -778,6 +779,15 @@ def review_panel_seats(lane: str, risk_tier: int, profile: dict, *, ci_files: bo
     if full_panel:                  # the production quality bar: every seat, whatever the profile
         seats |= set(_ALL_PANEL_SEATS)
     return seats
+
+
+def config_only_seats(enabled_seats) -> set:
+    """The panel of a CONFIG-ONLY change (remediation_guards.config_only): every seat but the
+    ones it does not run (the consistency review). Never below the floor — the code reviewer and
+    the acceptance check always sit — and security and the regression seat stay."""
+    from . import remediation_guards as _rg
+
+    return {s for s in enabled_seats if s not in _rg.CONFIG_ONLY_SKIPS} | {"review_code"}
 
 
 def panel_seats(enabled_seats, review_checks, *, security, regression, consistency,
@@ -8205,6 +8215,18 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         _fidelity: Optional[dict] = None
         _validation: Optional[dict] = None
         _repo_checks: list = []     # input_fidelity.repo_checks, after the implement loop
+        # A CONFIG-ONLY CHANGE TAKES THE LEAN PATH (remediation_guards.config_only): validate,
+        # fix the file, the validator passes. No write-tests or check-tests stage, no new-tests
+        # gate, no consistency seat — the validator's gate (input fidelity) decides. Re-decided
+        # on the real diff at the gates: a build that wrote code is held to every gate.
+        from . import remediation_guards as _co_guards
+        _config_only = bool(_remediation) and _co_guards.config_only(_remediation, root=root)
+        if _config_only:
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.config_only_lane", "boss", "code_task_run",
+                           run_id, {"file": str(_remediation.get("output") or ""),
+                                    "skipped": list(_co_guards.CONFIG_ONLY_SKIPS),
+                                    "why": _co_guards.CONFIG_ONLY_WHY})
         def _microvm_verify_commands(plan, base_root: Path) -> list[str]:
             if getattr(plan, "runs_steps", False) and getattr(plan, "steps", None):
                 step_dirs = set()
@@ -9016,6 +9038,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             do_separate_tests = False
             do_review = True
             advisory_gate = advisory_gate or risk_tier < 2
+        if _config_only:
+            # No test authoring for a change that is only data: its validator is its test.
+            do_separate_tests = False
 
         # WHO OWNS THE TESTS. With a separate test author the implementer may not edit the
         # suite, so a secret-gate finding in a test file is QA's to repair (fixture_secret_repair),
@@ -10380,7 +10405,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                     "environment": len(baseline_record.environment)})
                     _record_environment_signatures(engine, project_id, run_id, baseline_record)
             gate_tests_passed = tests_passed or bool(
-                baseline_record is not None and not baseline_record.caused)
+                baseline_record is not None and not baseline_record.caused) or (
+                # A CONFIG-ONLY CHANGE: the validator (input fidelity, just below) is its test;
+                # the repository's suite is the regression seat's, not this loop's.
+                _config_only and _co_guards.config_only(_remediation, impl_files, root=root))
             ok = gate_tests_passed and tests_untouched and bool(impl_files)
             # INPUT FIDELITY, EVERY ATTEMPT: the output against the input it must come from (a
             # copied answer, an added block, a claim no command backs). A violation is this
@@ -11098,6 +11126,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             # no matter what the profile asked for.
             enabled_seats = review_panel_seats(lane, risk_tier, profile, ci_files=bool(_ci_files),
                                                full_panel=_full_panel)
+            if _config_only:
+                enabled_seats = config_only_seats(enabled_seats)
 
             # ONE SESSION SITS EVERY LLM SEAT (BOSSAPP-1000, audit 997 §7.3). The three seats
             # were three separate full CLI sessions over the SAME inline change — $375.98/month
@@ -11304,7 +11334,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             implement_tests_passed = tests_passed
             implement_test_exit = test_exit_code
             implement_verify_cwd = last_verify_cwd
-            if not tests_passed:
+            if not tests_passed or _config_only:
+                # (A config-only change wrote no tests: there is nothing to mutate-check.)
                 mutation_caught = None
             else:
                 with _transaction(engine) as c:
@@ -11436,6 +11467,13 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # failure, at the first judgement and at every re-judgement after a fix round.
         gates = _quality_bar.BarGates(_qbar, _qover, gates)
         gates.info = dict(_qinfo)
+        if (_config_only and _fidelity is not None
+                and _co_guards.config_only(_remediation, impl_files, root=root)):
+            # THE VALIDATOR IS THE GATE of a config-only change (the input-fidelity gate set
+            # just below): the gates of the stages it does not run are not applicable, at every
+            # assignment after this one too — recorded as skipped, never as passed.
+            for _g in _co_guards.CONFIG_ONLY_GATES:
+                gates.not_applicable_because(_g, _co_guards.CONFIG_ONLY_WHY)
         if _remediation and _fidelity is not None:
             # A HELD GATE (checks_failing.HELD_GATES): a copied or invented output never opens
             # a pull request past it, at any bar (quality_bar.FLOOR).
@@ -11831,6 +11869,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             # the PR still says plainly that no reviewer looked at this.
             for _seat, _gate in _seat_policy.SEAT_GATES.items():
                 _why_skipped = _seat_policy.skip_reason(_seat, enabled_seats, profile)
+                if _why_skipped and _config_only and _seat in _co_guards.CONFIG_ONLY_SKIPS:
+                    _why_skipped = _co_guards.CONFIG_ONLY_WHY
                 if _why_skipped:
                     # The flow treats it as satisfied; the RECORD says skipped, never passed
                     # (gates_skipped → _record_quality_gate, the PR, the console, the
@@ -11972,6 +12012,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                if do_review else []) \
             + (["iac_verify"] if iac_result is not None else []) \
             + (["serve_check"] if "app_serves" in gates else [])
+        if _config_only:
+            steps_run = [st for st in steps_run if st not in _co_guards.CONFIG_ONLY_SKIPS]
         workspace_evidence = bind_test_outcomes(
             workspace_evidence or {}, tests_passed=bool(tests_passed),
         )
@@ -12167,12 +12209,16 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             "security_summary": r4.get("summary", "")[:4000],
             "consistency_summary": r6.get("summary", "")[:1500],
         }
+        if getattr(gates, "not_applicable", None):
+            evidence["gates_skipped"] = {**dict(evidence.get("gates_skipped") or {}),
+                                         **gates.not_applicable}
         if skipped_seats:
             # Record NOT-RUN seats on the run. `lean` marking these gates satisfied must never
             # read as "a reviewer approved this" — the PR has to say plainly that none looked.
             evidence.update({f"{k}_skipped": v for k, v in skipped_seats.items()})
-            evidence["gates_skipped"] = {_seat_policy.SEAT_GATES[k]: v
-                                         for k, v in skipped_seats.items()}
+            evidence["gates_skipped"] = {**dict(evidence.get("gates_skipped") or {}),
+                                         **{_seat_policy.SEAT_GATES[k]: v
+                                            for k, v in skipped_seats.items()}}
 
         # No gate judges a build whose engine could not run: its verdict is the harness's.
         _stop_on_harness_failure("quality gate")
@@ -14147,6 +14193,12 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                             "to_jsonb(CAST(:f AS text))) WHERE id = :id "
                             "AND finalize_ctx ? 'checks_failing'"),
                             {"f": str(followup_run_id), "id": run_id})
+            except _WorkflowRunEnded as ended:
+                # Its workflow run has ended: nothing starts outside it (start_code_task).
+                with _transaction(engine) as c:
+                    emit_event(c, project_id, "code_task.followup_skipped", "boss",
+                               "code_task_run", run_id,
+                               {"reason": str(ended)[:300], "findings": deferred_findings[:20]})
             except Exception as exc:  # noqa: BLE001 — never fail a shipped PR on follow-up bookkeeping
                 _log_caught(logger)
                 with _transaction(engine) as c:
