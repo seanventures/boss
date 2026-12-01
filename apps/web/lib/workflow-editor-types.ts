@@ -130,7 +130,10 @@ export type StandardChange = { change: "added" | "removed" | "changed" | "settin
  *  standard waiting ("New standard available"), with whether the operator's changes apply on it. */
 export type StandardState = { modified: boolean; baseline_version: number | null; changes: StandardChange[];
   new_standard: null | { version: number; changes: StandardChange[]; applies_cleanly: boolean;
-                         conflicts: string[] } };
+                         conflicts: string[] };
+  /** What BOSS added by itself to this unedited copy (workflow_catalogue.upgrade_seeded):
+   *  ["acceptance"] shows "BOSS added Acceptance". */
+  boss_added?: string[] };
 export type StandardAct = "reset" | "take_new" | "take_new_keep" | "dismiss";
 
 /* ── Problems / check / publish ───────────────────────────────────────────────────── */
@@ -142,7 +145,11 @@ export type Problem = { step_id: string | null; field: string | null; message: s
   fix_label?: string; fix_href?: string };
 export type CheckResult = { ok: boolean; problems: Problem[];
   summary: { steps: number; agents: string[]; approvals: string[]; typical_minutes: number | null;
-             needs: string[] } };
+             needs: string[] };
+  /** What the check suggests adding (never a problem): "Add Acceptance", with the spec it
+   *  would become (workflow_precheck.suggestions). */
+  suggestions?: Suggestion[] };
+export type Suggestion = { id: string; title: string; tip: string; step_id: string; spec: Spec };
 export type PublishRequest = { definition_id: string | null; name: string; description?: string; spec: Spec;
   from_workflow_key?: string | null; update_copy_id?: string | null;
   /** With a standard's definition_id: make your own copy instead of editing it in place. */
@@ -200,6 +207,8 @@ export type EditorMeta = { definition_id: string | null; workflow_key: string | 
  *  (the inspector's `auto` chip); setting one by hand removes it. */
 export type EditorState = { spec: Spec; loaded: Spec | null; meta: EditorMeta; loadedMeta: EditorMeta;
   selection: string | null; problems: Problem[]; summary: CheckResult["summary"] | null;
+  /** The last check's suggestions, for `checkedSpec`. */
+  suggestions?: Suggestion[];
   /** The spec `problems`/`summary` were checked against (by identity: every edit makes a new
    *  spec). When it is not `spec`, the last check describes an older draft and says nothing
    *  about this one, so nothing may show it as passing. */

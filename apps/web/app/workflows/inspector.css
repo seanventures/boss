@@ -405,3 +405,33 @@
 .wf-hook-deliveries { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .wf-hook-deliveries [data-tone="bad"] .wf-hook-status { color: var(--red); }
 .wf-hook-deliveries [data-tone="ok"] .wf-hook-status { color: var(--green, var(--accent)); }
+/* The Acceptance step's panel (AA-L, wireframe W3). Its segmented choices wrap two to a row so
+   four of them fit the 20rem drawer and a phone, and the profile budgets read as one list. */
+.wf-acc { display: flex; flex-direction: column; min-width: 0; }
+.wf-acc .wf-sub-label:first-child { margin-top: 0; }
+.wf-acc-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+.wf-acc-seg button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 0;
+  border-top: 1px solid var(--border);
+}
+.wf-acc-seg button + button { border-left: 0; }
+.wf-acc-seg button:nth-child(-n + 2) { border-top: 0; }
+.wf-acc-seg button:nth-child(2n) { border-left: 1px solid var(--border); }
+.wf-acc-seg button:nth-child(2n + 1):last-child { grid-column: 1 / -1; }
+.wf-acc-seg button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-acc-profiles { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wf-acc-prow {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; width: 100%; min-width: 0;
+  text-align: left; cursor: pointer; font: inherit; font-size: var(--fs-ui); color: var(--ink);
+  background: var(--bg); border: 1px solid var(--border); border-radius: var(--r); padding: 6px 9px;
+}
+.wf-acc-prow:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.wf-acc-prow[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.wf-acc-prow:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wf-acc-prow > .wf-chip { margin-left: auto; }
+.wf-acc-note { margin: 10px 0 0; }
+.wf-acc-warn {
+  display: flex; align-items: flex-start; gap: 6px; margin: 10px 0 0; font-size: var(--fs-ui);
+  color: var(--amber); overflow-wrap: anywhere;
+}
+.wf-acc-warn > svg { flex: none; margin-top: 2px; }

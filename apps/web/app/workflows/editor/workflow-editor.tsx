@@ -48,6 +48,7 @@ import { StartsWith } from "./starts-with";
 import { SummaryChips } from "./summary-chips";
 import { NO_DELETE_TIP, TopBar } from "./top-bar";
 import { StandardStrip } from "./standard-strip";
+import { SuggestionStrip } from "./suggestion-strip";
 import { MarketStrip } from "./market-strip";
 import { PublishForm } from "../publish-form";
 import { TestRunPanel } from "./test-run-panel";
@@ -677,6 +678,12 @@ export function WorkflowEditor({ projectId, workflowKey, onBack, onStart, actor,
                        : dirty ? "Save or discard your changes first" : null}
                      copyBlocked={!publishGate.allowed ? publishGate.reason
                        : readOnly ? `Viewing v${meta.readOnlyVersion}` : noSteps ? "Add a step first" : null} />
+
+      <SuggestionStrip state={state} readOnly={readOnly}
+                       onApply={(suggestion) => {
+                         dispatch({ type: "SET_SPEC", spec: suggestion.spec });
+                         dispatch({ type: "SELECT", id: suggestion.step_id });
+                       }} />
 
       <MarketStrip projectId={projectId} meta={meta}
                    blocked={!installGate.allowed ? installGate.reason

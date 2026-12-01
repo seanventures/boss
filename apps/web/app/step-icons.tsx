@@ -17,6 +17,7 @@ import {
   ChatText,
   ChatsCircle,
   CheckCircle,
+  Checks,
   Cloud,
   FileText,
   Flask,
@@ -49,6 +50,7 @@ const STEP_ICONS: Record<string, IconType> = {
   architecture: Blueprint,             // how it is put together, signed off before code
   build: Wrench,                       // the inner pipeline doing the work
   review: MagnifyingGlass,             // reading the diff adversarially
+  acceptance: Checks,                  // every item of what was asked, ticked off
   test: Flask,                         // proving it
   preview: PlayCircle,                 // somebody using it
   ux_review: PaintBrush,               // how it looks and feels

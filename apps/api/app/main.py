@@ -28097,6 +28097,7 @@ def check_delivery_workflow(payload: WorkflowCheckBody) -> dict:
         require_project_actor(connection, project_id, actor, "workflow_manage")
         namespace = _editor_namespace(connection, project_id, payload.get("definition_id"))
         result = workflow_runtime.check_spec(connection, project_id, spec, namespace=namespace)
+        workflow_key = ""
         # A locked agent design is refused at Save (stage_designs.publish_refusals): said here
         # first, on the stage, so Check and Save agree.
         if payload.get("definition_id"):
@@ -28110,7 +28111,13 @@ def check_delivery_workflow(payload: WorkflowCheckBody) -> dict:
                 if locked:
                     result = {**result, "ok": False,
                               "problems": [*result["problems"], *locked]}
-    return {**result, "problems": _editor_problems(result["problems"])}
+                workflow_key = str(definition["workflow_key"] or "")
+    # WHAT THE CHECK SUGGESTS (AA-L): never a problem, never blocking. "Add Acceptance" for a
+    # workflow that builds or deploys and has no Acceptance step, with the spec it would become.
+    from boss_engine.services.workflow_precheck import suggestions
+
+    return {**result, "problems": _editor_problems(result["problems"]),
+            "suggestions": suggestions(spec, workflow_key)}
 
 
 @app.post("/v1/delivery-workflows/publish")

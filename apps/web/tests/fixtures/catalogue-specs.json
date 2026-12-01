@@ -157,10 +157,40 @@
               }
             },
             "next": [
-              "pass_2"
+              "acceptance"
             ],
             "captain": "sre",
             "default_captain": "sre",
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "plrr",
+                  "field": "code_task_run_id"
+                },
+                "preview_url": {
+                  "from_step": "preview",
+                  "field": "preview_url"
+                }
+              }
+            },
+            "next": [
+              "pass_2"
+            ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -506,10 +536,40 @@
               }
             },
             "next": [
-              "pass_2"
+              "acceptance"
             ],
             "captain": "engineering_captain",
             "default_captain": "engineering_captain",
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "build",
+                  "field": "code_task_run_id"
+                },
+                "preview_url": {
+                  "from_step": "preview",
+                  "field": "preview_url"
+                }
+              }
+            },
+            "next": [
+              "pass_2"
+            ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -1112,10 +1172,40 @@
               }
             },
             "next": [
-              "pass_2"
+              "acceptance"
             ],
             "captain": "engineering_captain",
             "default_captain": "engineering_captain",
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "build",
+                  "field": "code_task_run_id"
+                },
+                "preview_url": {
+                  "from_step": "preview",
+                  "field": "preview_url"
+                }
+              }
+            },
+            "next": [
+              "pass_2"
+            ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -1422,8 +1512,38 @@
             "captain": "engineering_captain",
             "default_captain": "engineering_captain",
             "next": [
+              "acceptance"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "build",
+                  "field": "code_task_run_id"
+                },
+                "preview_url": {
+                  "from_step": "preview",
+                  "field": "preview_url"
+                }
+              }
+            },
+            "next": [
               "pass_2"
             ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -1748,13 +1868,40 @@
               }
             },
             "next": [
-              "report"
+              "acceptance"
             ],
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
               "on_timeout": "block",
               "risk_tier": 0,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "build",
+                  "field": "code_task_run_id"
+                },
+                "budget_minutes": 5
+              }
+            },
+            "next": [
+              "report"
+            ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
               "forced_manual": false
             }
           },
@@ -2170,8 +2317,38 @@
             "captain": "engineering_captain",
             "default_captain": "engineering_captain",
             "next": [
+              "acceptance"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "build",
+                  "field": "code_task_run_id"
+                },
+                "preview_url": {
+                  "from_step": "preview",
+                  "field": "preview_url"
+                }
+              }
+            },
+            "next": [
               "pass_2"
             ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -2510,10 +2687,40 @@
               }
             },
             "next": [
-              "pass_2"
+              "acceptance"
             ],
             "captain": "engineering_captain",
             "default_captain": "engineering_captain",
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "build",
+                  "field": "code_task_run_id"
+                },
+                "preview_url": {
+                  "from_step": "preview",
+                  "field": "preview_url"
+                }
+              }
+            },
+            "next": [
+              "pass_2"
+            ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -2848,8 +3055,38 @@
             "captain": "engineering_captain",
             "default_captain": "engineering_captain",
             "next": [
+              "acceptance"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "build",
+                  "field": "code_task_run_id"
+                },
+                "preview_url": {
+                  "from_step": "preview",
+                  "field": "preview_url"
+                }
+              }
+            },
+            "next": [
               "pass_2"
             ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -3525,8 +3762,38 @@
             "captain": "engineering_captain",
             "default_captain": "engineering_captain",
             "next": [
+              "acceptance"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "build",
+                  "field": "code_task_run_id"
+                },
+                "preview_url": {
+                  "from_step": "preview",
+                  "field": "preview_url"
+                }
+              }
+            },
+            "next": [
               "pass_2"
             ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -3929,10 +4196,40 @@
               }
             },
             "next": [
-              "pass_2"
+              "acceptance"
             ],
             "captain": "engineering_captain",
             "default_captain": "engineering_captain",
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "build",
+                  "field": "code_task_run_id"
+                },
+                "preview_url": {
+                  "from_step": "preview",
+                  "field": "preview_url"
+                }
+              }
+            },
+            "next": [
+              "pass_2"
+            ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -4319,8 +4616,38 @@
             "captain": "engineering_captain",
             "default_captain": "engineering_captain",
             "next": [
+              "acceptance"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "build",
+                  "field": "code_task_run_id"
+                },
+                "preview_url": {
+                  "from_step": "preview",
+                  "field": "preview_url"
+                }
+              }
+            },
+            "next": [
               "pass_2"
             ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -4673,8 +5000,38 @@
             "captain": "engineering_captain",
             "default_captain": "engineering_captain",
             "next": [
+              "acceptance"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "build",
+                  "field": "code_task_run_id"
+                },
+                "preview_url": {
+                  "from_step": "preview",
+                  "field": "preview_url"
+                }
+              }
+            },
+            "next": [
               "pass_2"
             ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -10546,6 +10903,7 @@
             },
             "next": [],
             "title": "Report the rejection",
+            "run_outcome": "rejected",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",
@@ -10611,7 +10969,7 @@
               }
             },
             "next": [
-              "production"
+              "acceptance"
             ],
             "title": "Contract tests",
             "on_error": "roll_back",
@@ -10620,6 +10978,41 @@
               "mode": "auto",
               "on_timeout": "block",
               "risk_tier": 0,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "acceptance",
+            "kind": "capability",
+            "title": "Acceptance",
+            "binding": {
+              "capability": "acceptance",
+              "inputs": {
+                "run_id": {
+                  "from_step": "fix",
+                  "field": "code_task_run_id"
+                },
+                "deployed_url": {
+                  "from_step": "staging",
+                  "field": "deployed_url"
+                },
+                "deployment_id": {
+                  "from_step": "staging",
+                  "field": "deployment_id"
+                },
+                "mode": "environment"
+              }
+            },
+            "next": [
+              "production"
+            ],
+            "captain": "acceptance_agent",
+            "default_captain": "acceptance_agent",
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
               "forced_manual": false
             }
           },
@@ -10659,6 +11052,7 @@
               "capability": "notify",
               "inputs": {
                 "message": [
+                  "Onboarded: {input.title}\nAcceptance on staging: {steps.acceptance.output.note}\n\nStaging: {steps.staging.output.deployed_url} (contract tests {steps.contract_tests.output.passed}/{steps.contract_tests.output.total} passed). Production: deployed after approval.",
                   "Onboarded: {input.title}\n{steps.fix.output.validation_report}\n\nStaging: {steps.staging.output.deployed_url} (contract tests {steps.contract_tests.output.passed}/{steps.contract_tests.output.total} passed). Production: deployed after approval.",
                   "Onboarded: {input.title}\nStaging: {steps.staging.output.deployed_url} (contract tests {steps.contract_tests.output.passed}/{steps.contract_tests.output.total} passed). Production: deployed after approval.",
                   "Onboarded: {input.title}\nStaging passed its contract tests and the same file is in production."
@@ -10771,6 +11165,7 @@
             },
             "next": [],
             "title": "Report the rejection",
+            "run_outcome": "rejected",
             "max_attempts": 3,
             "approval": {
               "mode": "auto",

@@ -21,7 +21,9 @@ from . import verdict as _verdict
 
 MODES = ("auto", "static", "exercise", "environment")
 ON_NOT_MET = ("profile", "label", "decide", "block")
-FILE_MODES = ("auto", "on", "off", "ledger_only")
+#: How gaps reach the tracker: `auto` files them; `on_click` keeps them in the ledger until a
+#: person presses File (the step's "On click"); `ledger_only` and `off` never file.
+FILE_MODES = ("auto", "on", "off", "ledger_only", "on_click")
 
 #: Per-profile acceptance defaults (LLD §6.3).
 DEFAULTS: dict[str, dict[str, Any]] = {
@@ -171,6 +173,9 @@ def for_run(
     override_action = str(inputs.get("on_not_met") or "").strip().lower()
     if override_action in ("label", "decide", "block"):
         merged["on_not_met"] = override_action
+    file_mode = str(inputs.get("file") or "").strip().lower()
+    if file_mode in FILE_MODES:
+        merged["file"] = file_mode
     return AcceptancePolicy.from_mapping(merged, profile=resolved_name)
 
 
