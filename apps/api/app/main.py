@@ -34081,6 +34081,9 @@ app.include_router(itsm_connectors_router)
 from .routers.agency_crews import router as agency_crews_router  # noqa: E402  (BOSSAPP-1548)
 
 app.include_router(agency_crews_router)
+from .routers.compliance_evidence import router as compliance_evidence_router  # noqa: E402  (Wave 5 v1.3.1)
+
+app.include_router(compliance_evidence_router)
 
 paid_router = None
 mount_edition_routers(app, settings.boss_edition, paid_router=paid_router)
