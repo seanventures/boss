@@ -1,0 +1,111 @@
+id: enterprise_security_crew
+version: "1.0.0"
+name: Enterprise Security Crew
+division: security
+tagline: End-to-end AppSec, threat modeling, compliance audit, and security sign-off with gated remediation.
+estimated_setup_seconds: 20
+strategy_playbooks:
+  - agency-strategy-phase-4-hardening
+  - agency-strategy-handoff-templates
+  - agency-strategy-scenario-enterprise-feature
+members:
+  - template_id: agency_security_architect
+    role_title: Threat Modeling & Security Architect
+    role_key: chief_architect
+    responsibilities:
+      - Build STRIDE threat models and trust-boundary diagrams for new features and infrastructure changes
+      - Define secure-by-design architectural controls and least-privilege boundaries
+    playbook_skills:
+      - agency-security-architect
+      - agency-strategy-phase-4-hardening
+  - template_id: agency_security_appsec_engineer
+    role_title: Application Security Engineer
+    role_key: security_reviewer
+    responsibilities:
+      - Audit application code, authentication flows, input validation, and dependency surfaces
+      - Draft concrete remediation PR proposals with regression security tests
+    playbook_skills:
+      - agency-security-appsec-engineer
+  - template_id: agency_security_compliance_auditor
+    role_title: Compliance & Audit Specialist
+    role_key: compliance_analyst
+    responsibilities:
+      - Map findings and engineering controls against SOC 2, ISO 27001, HIPAA, and PCI-DSS requirements
+      - Package auditable evidence artifacts for external and internal reviewers
+    playbook_skills:
+      - agency-security-compliance-auditor
+  - template_id: agency_security_senior_secops
+    role_title: Security Review & SecOps Gatekeeper
+    role_key: security_reviewer
+    responsibilities:
+      - Perform secret scanning, sensitive-data exposure checks, and final security review synthesis
+      - Prepare the human sign-off decision brief with residual risk summary
+    playbook_skills:
+      - agency-security-senior-secops
+      - agency-strategy-handoff-templates
+handoff_workflow:
+  workflow_key: crew_enterprise_security_handoff
+  name: Enterprise Security Handoff Workflow
+  description: Threat model -> code & infra security audit -> compliance audit -> remediation PR proposal -> human security sign-off gate.
+  derived_from_strategy: agency-strategy-phase-4-hardening
+  spec:
+    entry_step: threat_model
+    steps:
+      - id: threat_model
+        kind: capability
+        title: Threat Model
+        captain: chief_architect
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Produce a STRIDE threat model, trust-boundary inventory, and ranked attack surface checklist for the target change.
+        next:
+          - code_infra_audit
+      - id: code_infra_audit
+        kind: capability
+        title: Code & Infra Audit
+        captain: security_reviewer
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Audit application code, secrets handling, IAM boundaries, and infrastructure configuration against the threat model findings.
+        next:
+          - compliance_audit
+      - id: compliance_audit
+        kind: capability
+        title: Compliance & Controls Audit
+        captain: compliance_analyst
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Verify security controls and map audit evidence against SOC 2, ISO 27001, and internal security policy requirements.
+        next:
+          - remediation_pr
+      - id: remediation_pr
+        kind: capability
+        title: Remediation PR Proposal
+        captain: security_reviewer
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Draft a minimal, non-destructive remediation PR diff with regression tests and a security sign-off summary.
+        next:
+          - security_signoff_gate
+      - id: security_signoff_gate
+        kind: decision
+        title: Security Sign-Off Gate
+        captain: human
+        question: Approve the security findings, compliance evidence, and remediation PR before merge or release?
+        guidance: Confirm STRIDE mitigations are verified, zero critical findings remain unresolved, and compliance controls are documented.
+        next: []
+governance_defaults:
+  budget_cap_cents: 25000
+  approval_gates:
+    - security_signoff_gate
+  non_destructive_default: true
+  require_receipt_per_effect: true
+  require_budget_reservation: true
