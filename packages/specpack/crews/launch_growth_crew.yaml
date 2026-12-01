@@ -1,0 +1,102 @@
+id: launch_growth_crew
+version: "1.0.0"
+name: Launch & Growth Crew
+division: marketing
+tagline: Coordinated positioning briefs, developer & launch assets, statistically powered experiments, and editorial sign-off.
+estimated_setup_seconds: 18
+strategy_playbooks:
+  - agency-strategy-phase-5-launch
+  - agency-strategy-scenario-marketing-campaign
+  - agency-strategy-handoff-templates
+members:
+  - template_id: agency_product_manager
+    role_title: Product Strategist
+    role_key: pm
+    responsibilities:
+      - Author the launch positioning brief, target ICP narrative, and value propositions
+      - Align launch milestones, scope, and success criteria across teams
+    playbook_skills:
+      - agency-product-manager
+      - agency-strategy-phase-5-launch
+  - template_id: agency_marketing_growth_hacker
+    role_title: Growth Marketer
+    role_key: pm
+    responsibilities:
+      - Design acquisition loops, campaign channel mix, and viral distribution hooks
+      - Define activation funnel targets and launch messaging variants
+    playbook_skills:
+      - agency-marketing-growth-hacker
+      - agency-strategy-scenario-marketing-campaign
+  - template_id: agency_engineering_technical_writer
+    role_title: Technical Writer
+    role_key: docs_writer
+    responsibilities:
+      - Produce developer-ready launch docs, quickstarts, changelogs, and release notes
+      - Ensure every product claim matches verified capabilities and API behavior
+    playbook_skills:
+      - agency-engineering-technical-writer
+  - template_id: agency_project_management_experiment_tracker
+    role_title: Analytics & Experimentation Specialist
+    role_key: program_manager
+    responsibilities:
+      - Define statistically powered A/B tests, guardrail metrics, and attribution instrumentation
+      - Synthesize launch cohort performance into repeatable growth learnings
+    playbook_skills:
+      - agency-project-management-experiment-tracker
+      - agency-support-analytics-reporter
+      - agency-strategy-handoff-templates
+handoff_workflow:
+  workflow_key: crew_launch_growth_handoff
+  name: Launch & Growth Handoff Workflow
+  description: Positioning brief -> launch assets & docs -> experiment plan -> human launch review gate.
+  derived_from_strategy: agency-strategy-phase-5-launch
+  spec:
+    entry_step: positioning_brief
+    steps:
+      - id: positioning_brief
+        kind: capability
+        title: Positioning Brief
+        captain: pm
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Draft the launch positioning brief, target customer segments, core differentiators, and growth channel strategy.
+        next:
+          - launch_assets
+      - id: launch_assets
+        kind: capability
+        title: Launch Assets & Docs
+        captain: docs_writer
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Author release notes, developer quickstarts, and launch announcement drafts grounded in verified product behavior.
+        next:
+          - experiment_plan
+      - id: experiment_plan
+        kind: capability
+        title: Experiment Plan
+        captain: program_manager
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Specify primary activation metrics, sample-size targets, guardrail metrics, and rollout experiment checkpoints.
+        next:
+          - launch_review_gate
+      - id: launch_review_gate
+        kind: decision
+        title: Launch Review Gate
+        captain: human
+        question: Approve the positioning brief, launch assets, and experiment plan for external publication?
+        guidance: Verify technical accuracy, brand alignment, and measurement guardrails before approving external launch publication.
+        next: []
+governance_defaults:
+  budget_cap_cents: 15000
+  approval_gates:
+    - launch_review_gate
+  non_destructive_default: true
+  require_receipt_per_effect: true
+  require_budget_reservation: true

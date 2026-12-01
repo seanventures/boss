@@ -34075,6 +34075,9 @@ app.include_router(run_inspector_router)
 from .routers.pr_review_loop import router as pr_review_loop_router  # noqa: E402  (BOSSAPP-1546)
 
 app.include_router(pr_review_loop_router)
+from .routers.agency_crews import router as agency_crews_router  # noqa: E402  (BOSSAPP-1548)
+
+app.include_router(agency_crews_router)
 
 paid_router = None
 mount_edition_routers(app, settings.boss_edition, paid_router=paid_router)
