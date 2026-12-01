@@ -271,3 +271,68 @@ _REG = "https://registry.npmjs.org/a/-/a-1.0.0.tgz"
 def test_only_registry_tarballs_with_integrity_pass_the_lockfile_vet(lock, text, ok):
     body = json.dumps(text) if isinstance(text, dict) else text
     assert (acc_session.lockfile_problem(lock, body) is None) is ok
+
+
+def _npm(url, integrity="sha512-x"):
+    return json.dumps({"packages": {"": {}, "node_modules/x": {"resolved": url,
+                                                               "integrity": integrity}}})
+
+
+@pytest.mark.parametrize("url", [
+    "https://www.github.com/attacker/x.tgz", "https://www.gitlab.com/attacker/x.tgz",
+    "https://github.com/attacker/x/-/x-1.0.0.tgz",
+    "https://registry.npmjs.org.evil.com/x/-/x-1.0.0.tgz",
+    "https://evil.com/registry.npmjs.org/x/-/x-1.0.0.tgz",
+    "http://registry.npmjs.org/x/-/x-1.0.0.tgz",
+    "https://registry.npmjs.org:8443/x/-/x-1.0.0.tgz",
+    "https://user@registry.npmjs.org/x/-/x-1.0.0.tgz",
+    "https://registry.npmjs.org/x/x-1.0.0.tgz",
+    "https://registry.npmjs.org/x/-/x-1.0.0.tgz?x=1",
+])
+def test_only_the_registrys_own_tarball_urls_are_installed(url):
+    """PR #436 re-review: an ALLOW-LIST of hosts and the registry's tarball shape —
+    `www.github.com/<attacker>/x.tgz` was read by npm as a git repository (prepare runs)."""
+    assert acc_session.lockfile_problem("package-lock.json", _npm(url))
+    yarn = f'x@^1.0.0:\n  version "1.0.0"\n  resolved "{url}"\n  integrity sha512-x\n'
+    assert acc_session.lockfile_problem("yarn.lock", yarn)
+
+
+@pytest.mark.parametrize("url", ["https://registry.npmjs.org/x/-/x-1.0.0.tgz",
+                                 "https://registry.yarnpkg.com/@s/x/-/x-1.0.0.tgz"])
+def test_the_registrys_tarballs_pass(url):
+    assert acc_session.lockfile_problem("package-lock.json", _npm(url)) is None
+
+
+@pytest.mark.parametrize("header", ['dep@user/repo:', '"dep@^1.0.0", dep@user/repo:',
+                                   'dep@git://h/r.git:', 'dep@github:u/r:',
+                                   'dep@https://registry.npmjs.org/x/-/x-1.0.0.tgz:',
+                                   'dep@file:../x:'])
+def test_a_yarn_header_naming_anything_but_a_registry_spec_is_refused(header):
+    text = (f'{header}\n  version "1.0.0"\n  resolved '
+            f'"https://registry.yarnpkg.com/dep/-/dep-1.0.0.tgz#abc"\n  integrity sha512-x\n')
+    assert acc_session.lockfile_problem("yarn.lock", text)
+    ok = text.replace(header, '"dep@^1.0.0", dep@latest, "dep@npm:other@^2":')
+    assert acc_session.lockfile_problem("yarn.lock", ok) is None
+
+
+def test_a_pnpm_tarball_resolution_is_refused_even_on_the_registry():
+    text = ("lockfileVersion: '9.0'\npackages:\n  x@1.0.0:\n    resolution: {integrity: sha512-x,"
+            " tarball: 'https://registry.npmjs.org/x/-/x-1.0.0.tgz'}\n")
+    assert acc_session.lockfile_problem("pnpm-lock.yaml", text)
+
+
+@pytest.mark.parametrize("spec,ok", [("^1.2.3", True), ("1.x || >=2.0.0 <3", True),
+                                     ("latest", True), ("npm:other@^2", True),
+                                     ("workspace:*", True), ("user/repo", False),
+                                     ("github:u/r", False), ("git+https://h/r.git", False),
+                                     ("https://registry.npmjs.org/x/-/x-1.0.0.tgz", False),
+                                     ("file:../x", False), ("link:../x", False)])
+def test_package_json_dependencies_must_be_registry_specs(tmp_path, spec, ok):
+    assert (acc_session.manifest_problem({"dependencies": {"dep": spec}}) is None) is ok
+    if not ok:
+        root = _repo(tmp_path / "clone", {
+            "package.json": json.dumps({**_PKG, "dependencies": {"dep": spec}}),
+            "package-lock.json": json.dumps({"packages": {"": {}}})})
+        ran: list = []
+        notes = acc_session.prepare_dependencies(root, runner=lambda *a, **k: ran.append(a))
+        assert ran == [] and "couldn't be checked here" in notes[0], notes

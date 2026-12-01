@@ -849,10 +849,6 @@ _STAGED_ROOT_FILES = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yam
                       "pnpm-workspace.yaml")
 
 
-_UNSAFE_SPEC = re.compile(r"(?i)(?:^|[@\s\"':])(?:git\+|git:|github:|gitlab:|bitbucket:|gist:|"
-                          r"file:|link:|portal:|exec:|patch:|ssh:|https?:)")
-
-
 def _inside(rel: str) -> bool:
     """A workspace path that stays inside the repository."""
     p = str(rel or "").strip()
@@ -861,14 +857,67 @@ def _inside(rel: str) -> bool:
     return ".." not in Path(p).parts
 
 
+#: THE ONLY HOSTS a pre-seal install may fetch from (an allow-list: `www.github.com/x.tgz` is
+#: read by npm as a git repository, and a git dependency's `prepare` runs). BOSS has no
+#: configured npm registry setting, so these two.
+REGISTRY_HOSTS = frozenset({"registry.npmjs.org", "registry.yarnpkg.com"})
+#: The registry's tarball shape: /<name>/-/<file>.tgz or /@scope/<name>/-/<file>.tgz.
+_TARBALL_PATH = re.compile(r"^/(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*/-/"
+                           r"[a-z0-9][a-z0-9._~+-]*\.tgz$", re.I)
+#: A dependency spec that can only resolve from the registry: a version, range or tag.
+_RANGE = re.compile(r"^[\w\s.*^~<>=|+-]*$")
+
+
 def _registry_tarball(url: Any) -> bool:
-    u = str(url or "")
-    return (u.startswith("https://") and not _GIT_HOSTS.search(u)
-            and urllib.parse.urlsplit(u).path.rsplit("?", 1)[0].endswith(".tgz"))
+    try:
+        u = urllib.parse.urlsplit(str(url or ""))
+        port = u.port
+    except ValueError:
+        return False
+    return (u.scheme == "https" and (u.hostname or "") in REGISTRY_HOSTS and port is None
+            and not u.username and not u.password and not u.query and not u.fragment
+            and u.netloc == u.hostname and bool(_TARBALL_PATH.match(u.path)))
 
 
-_GIT_HOSTS = re.compile(r"(?i)^https://(?:codeload\.github\.com|github\.com|gitlab\.com|"
-                        r"bitbucket\.org|gist\.github\.com)/")
+def _registry_spec(spec: Any) -> bool:
+    """`spec` (a package.json dependency value, the part after `name@` in a yarn header) can
+    only resolve from the registry: a semver version/range or a tag, `npm:<name>@<range>`, or
+    `workspace:<range>`. Never `user/repo`, git:, github:, http(s):, file:, link: ..."""
+    sp = str(spec if spec is not None else "").strip()
+    if sp.startswith("npm:"):
+        name, at, rng = sp[4:].rpartition("@")
+        return bool(at and name and re.match(r"^(?:@[\w.~-]+/)?[\w.~-]+$", name)
+                    and _RANGE.match(rng))
+    if sp.startswith("workspace:"):
+        sp = sp[len("workspace:"):]
+    return bool(_RANGE.match(sp)) and "/" not in sp and ":" not in sp
+
+
+def _split_pattern(pattern: str) -> tuple[str, str]:
+    """`name@spec` (name may be `@scope/name`) -> (name, spec)."""
+    p = pattern.strip().strip('"')
+    i = p.find("@", 1 if p.startswith("@") else 0)
+    return (p, "") if i < 0 else (p[:i], p[i + 1:])
+
+
+def manifest_problem(doc: Any) -> Optional[str]:
+    """A package.json whose dependencies (or overrides/resolutions) name anything but the
+    registry, or None."""
+    if not isinstance(doc, dict):
+        return "a package.json cannot be read"
+    for section in ("dependencies", "devDependencies", "optionalDependencies",
+                    "peerDependencies", "overrides", "resolutions"):
+        stack = [doc.get(section) or {}]
+        while stack:
+            cur = stack.pop()
+            if not isinstance(cur, dict):
+                return f"{section} cannot be read"
+            for name, spec in cur.items():
+                if isinstance(spec, dict):
+                    stack.append(spec)
+                elif not _registry_spec(spec):
+                    return f"{name} in {section} is not a registry dependency ({str(spec)[:60]})"
+    return None
 
 
 def _npm_lock_problem(text: str) -> Optional[str]:
@@ -932,7 +981,8 @@ def _yarn_lock_problem(text: str) -> Optional[str]:
         head = b.split("\n", 1)[0]
         if not head.strip() or head.startswith("#"):
             continue
-        if _UNSAFE_SPEC.search(head):
+        specs = [_split_pattern(x)[1] for x in head.rstrip().rstrip(":").split(",")]
+        if not all(_registry_spec(sp) for sp in specs):
             return f"{head.strip()[:80]} is not a registry dependency"
         m = re.search(r'(?m)^\s+resolved\s+"?([^"\s]+)', b)
         if not m or not _registry_tarball(m.group(1).split("#", 1)[0]) \
@@ -952,12 +1002,9 @@ def _pnpm_lock_problem(text: str) -> Optional[str]:
         return "the lockfile cannot be read"
     for key, e in (doc.get("packages") or {}).items():
         res = (e or {}).get("resolution") if isinstance(e, dict) else None
-        if not isinstance(res, dict) or not res.get("integrity") or res.get("type") \
-                or res.get("commit") or res.get("repo") or res.get("directory"):
+        if not isinstance(res, dict) or not res.get("integrity") or set(res) - {"integrity"}:
             return f"{key} is not a registry package with an integrity hash"
-        if res.get("tarball") and not _registry_tarball(res["tarball"]):
-            return f"{key} is not a registry tarball"
-        if _UNSAFE_SPEC.search(str(key).split("(", 1)[0]):
+        if not _registry_spec(_split_pattern(str(key).split("(", 1)[0].lstrip("/"))[1]):
             return f"{key} is not a registry package"
     importers = doc.get("importers") or {".": doc}
     for imp, body in importers.items():
@@ -970,7 +1017,8 @@ def _pnpm_lock_problem(text: str) -> Optional[str]:
                     if not _inside(os.path.normpath(os.path.join(imp, ver[5:]))):
                         return f"{name} links to a path outside the repository"
                     continue
-                if _UNSAFE_SPEC.search(ver.split("(", 1)[0]):
+                spec = str(d.get("specifier") or "") if isinstance(d, dict) else ""
+                if not _registry_spec(ver.split("(", 1)[0]) or not _registry_spec(spec):
                     return f"{name} is not a registry dependency ({ver[:60]})"
     return None
 
@@ -1016,6 +1064,10 @@ def _tracked(root: Path) -> list[str]:
     return [x for x in out.decode("utf-8", "replace").split("\0") if x]
 
 
+class _ManifestRefused(Exception):
+    """A staged package.json names a dependency that is not from the registry."""
+
+
 def _stage_manifests(root: Path, stage: Path, lock: str) -> int:
     """Copy the manifests and the lockfile (regular files only) into `stage`; returns how many
     package.json files were staged. `packageManager` is dropped from each staged manifest."""
@@ -1044,6 +1096,9 @@ def _stage_manifests(root: Path, stage: Path, lock: str) -> int:
                 doc = json.loads(data)
             except ValueError:
                 continue
+            problem = manifest_problem(doc)
+            if problem:
+                raise _ManifestRefused(f"{rel}: {problem}")
             if isinstance(doc, dict):
                 doc.pop("packageManager", None)
                 doc.pop("devEngines", None)
@@ -1145,7 +1200,14 @@ def prepare_dependencies(root: Path, settings: Any = None, *,
         try:
             stage = work / "project"
             stage.mkdir()
-            if not _stage_manifests(root, stage, lock) or not (stage / lock).is_file():
+            try:
+                staged = _stage_manifests(root, stage, lock)
+            except _ManifestRefused as exc:
+                notes.append(f"{target} was not prepared: {exc} — only registry packages are "
+                             "installed before the seal, so items needing it couldn't be "
+                             "checked here")
+                continue
+            if not staged or not (stage / lock).is_file():
                 notes.append(f"{' '.join(argv[:2])}: no readable package.json and {lock}; "
                              f"{target} was not prepared")
                 continue
