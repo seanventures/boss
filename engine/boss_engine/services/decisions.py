@@ -1512,13 +1512,14 @@ class DecisionService:
             emit_event(connection, pid, "code_task.recheck_fix_started", actor, "decision",
                        str(row["id"]), {"run_id": rec_copy.get("run_id")})
 
+            did = str(row["id"])
+
             def _fix() -> None:
                 from ..db import get_engine
 
-                try:
-                    start_fix(get_engine(), settings, jobs, rec_copy, project_id=pid, task_id=tid)
-                except Exception:  # noqa: BLE001 — the card says it was approved; the log says why
-                    _log.exception("fix of re-check %s not started", rec_copy.get("run_id"))
+                start_recheck_fix_for_card(get_engine(), settings, jobs, rec_copy,
+                                           project_id=pid, task_id=tid, decision_id=did,
+                                           actor=actor, start_fix=start_fix)
 
             _spawn_as_this_request(_fix)
         elif action == "review_plan_draft":
@@ -3456,6 +3457,52 @@ def _identity_decides(connection: Connection, row: dict) -> Any:
         return None
     return ctx
 
+
+
+#: Refusals whose words are written for a person: shown on the card as they are.
+_PERSON_WORDED_REFUSALS = ("RecheckRefused", "WorkflowRunEnded", "RetryNeedsPerson",
+                           "AuthorityRefused", "ProjectArchived", "ValueError")
+
+
+def start_recheck_fix_for_card(engine, settings, jobs, rec: dict, *, project_id: str,
+                               task_id: Optional[str], decision_id: str, actor: str,
+                               start_fix=None) -> Optional[str]:
+    """A PERSON approved a re-check's Fix these card: start the follow-up AS THEIRS
+    (person_initiated=True, so the lineage's ended workflow run does not refuse it), and when
+    nothing starts say why ON THE CARD (resolution_note + code_task.not_started) — never
+    "approved" with nothing behind it (PR #436 review). Returns the follow-up's run id."""
+    from .change_recheck import start_fix as _start_fix
+
+    start = start_fix or _start_fix
+    run_id: Optional[str] = None
+    why: Optional[str] = None
+    try:
+        run_id = start(engine, settings, jobs, rec, project_id=project_id, task_id=task_id,
+                       person_initiated=True)
+        if not run_id:
+            why = ("Nothing was started: every open finding is already held by a live "
+                   "follow-up, or this change reached its follow-up limit.")
+    except Exception as exc:  # noqa: BLE001 — said on the card, never swallowed
+        _log.exception("fix of re-check %s not started", rec.get("run_id"))
+        if any(k.__name__ in _PERSON_WORDED_REFUSALS for k in type(exc).__mro__) \
+                and str(exc).strip():
+            why = f"The fix did not start: {str(exc).strip()[:400]}"
+        else:
+            why = (f"The fix did not start: BOSS failed to create it ({type(exc).__name__}). "
+                   "Press Re-check again, or retry the build from its page.")
+    if why:
+        try:
+            with begin(engine) as connection:
+                emit_event(connection, project_id, "code_task.not_started", actor, "decision",
+                           decision_id, {"decision_id": decision_id, "reason": why,
+                                         "run_id": rec.get("run_id")})
+                connection.execute(text(
+                    "UPDATE decisions SET resolution_note = CONCAT_WS(E'\\n\\n', "
+                    "NULLIF(resolution_note, ''), CAST(:why AS TEXT)), updated_at = now() "
+                    "WHERE id = :d"), {"d": decision_id, "why": why})
+        except Exception:  # noqa: BLE001 — the log still has it
+            _log.exception("could not record why re-check fix %s did not start", decision_id)
+    return run_id
 
 
 def _spawn_as_this_request(fn) -> threading.Thread:

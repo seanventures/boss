@@ -180,3 +180,118 @@ def test_the_follow_up_spawn_records_a_skip_not_a_failure():
     assert '"code_task.followup_skipped"' in src[i:i + 500]
     start = inspect.getsource(cts.start_code_task)
     assert start.index("refuse_after_ended_workflow_run(") < start.index("fctx = dict(finalize_ctx")
+
+
+# ── 2b. a PERSON's "Fix these" is theirs, even after the run ended (PR #436 review) ───────────
+
+class _Jobs:
+    def __init__(self):
+        self.made: list = []
+
+    def create_job(self, connection, **kw):
+        self.made.append(kw)
+
+def test_a_persons_start_is_not_refused_after_the_run_ended(eng, project):  # noqa: F811
+    with eng.begin() as c:
+        wfr = _ended_run(c, project, "rejected")
+        fctx = {"workflow_run_id": wfr, "parent_run_id": "crun_parent", "is_followup": True}
+        cts.refuse_after_ended_workflow_run(c, fctx, continuation=True, automatic_retry=False,
+                                            person_initiated=True)
+        jobs = _Jobs()
+        run = cts.start_code_task(
+            c, project_id=project, task_id=None, title="Follow-up: checks failing — x",
+            instructions="fix", acceptance_criteria=[], test_commands=[], owner="local",
+            repo="r", base_branch="main", finalize_ctx=dict(fctx), jobs=jobs,
+            continuation=True, person_initiated=True)
+        assert jobs.made
+        assert str(run).startswith("crun_")
+        # BOSS's own follow-up and retry are still refused.
+        with pytest.raises(cts.WorkflowRunEnded):
+            _followup(c, project, dict(fctx), continuation=True)
+        with pytest.raises(cts.WorkflowRunEnded):
+            cts.refuse_after_ended_workflow_run(c, fctx, continuation=False,
+                                                automatic_retry=True)
+
+
+def test_the_spawn_path_carries_who_started_it(eng, project):  # noqa: F811
+    """change_recheck.start_fix → _spawn_deferred_findings_task → start_code_task, for real: a
+    person's Fix these starts on an ended run, BOSS's own follow-up of it is refused."""
+    with eng.begin() as c:
+        wfr = _ended_run(c, project, "rejected")
+        parent = f"crun_{uuid.uuid4().hex[:16]}"
+        c.execute(text("INSERT INTO code_task_runs (id, project_id, status, title, spec, state, "
+                       "finalize_ctx) VALUES (:i, :p, 'completed', 'x', '{}'::jsonb, "
+                       "'{}'::jsonb, CAST(:f AS JSONB))"),
+                  {"i": parent, "p": project, "f": f'{{"workflow_run_id": "{wfr}"}}'})
+    kw = dict(project_id=project, task_id=None, spec={"owner": "local", "repo": "r"},
+              base_branch="main",
+              findings=[{"severity": "major", "text": "the tenant config fails gwlint"}],
+              parent_run_id=parent, parent_title="x", parent_workflow_run_id=wfr)
+    with pytest.raises(cts.WorkflowRunEnded):
+        g._spawn_deferred_findings_task(eng, None, _Jobs(), **kw)
+    run = g._spawn_deferred_findings_task(eng, None, _Jobs(), person_initiated=True, **kw)
+    assert str(run).startswith("crun_")
+
+
+def test_start_fix_must_say_who_started_it(monkeypatch):
+    from boss_engine.services import change_recheck as cr
+
+    assert inspect.signature(cr.start_fix).parameters["person_initiated"].default \
+        is inspect.Parameter.empty
+    seen: dict = {}
+    monkeypatch.setattr(cr, "fix_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(g, "_spawn_deferred_findings_task",
+                        lambda *a, **k: seen.update(k) or "crun_x")
+
+    class _Eng:
+        def begin(self):
+            import contextlib
+            return contextlib.nullcontext(None)
+
+    import boss_engine.db as db
+    monkeypatch.setattr(db, "begin", lambda e: e.begin())
+    assert cr.start_fix(_Eng(), None, None, {"run_id": "crun_p"}, project_id="p", task_id=None,
+                        person_initiated=True) == "crun_x"
+    assert seen["person_initiated"] is True
+    # The approval card's path passes it as a person's.
+    from boss_engine.services import decisions as dec
+
+    assert "person_initiated=True" in inspect.getsource(dec.start_recheck_fix_for_card)
+    src = inspect.getsource(dec)
+    i = src.index('elif action == "start_recheck_followup":')
+    assert "start_recheck_fix_for_card(" in src[i:i + 2500]
+
+
+@pytest.mark.parametrize("outcome", ["refused", "nothing", "crash"])
+def test_a_fix_that_does_not_start_says_why_on_the_card(eng, project, outcome):  # noqa: F811
+    from boss_engine.services import change_recheck as cr
+    from boss_engine.services import decisions as dec
+
+    did = f"dec_{uuid.uuid4().hex[:12]}"
+    with eng.begin() as c:
+        c.execute(text("INSERT INTO decisions (id, project_id, question, status, approved_by) "
+                       "VALUES (:d, :p, 'Fix these?', 'approved', 'usr_x')"),
+                  {"d": did, "p": project})
+
+    def start(*a, person_initiated, **k):
+        assert person_initiated is True
+        if outcome == "refused":
+            raise cr.RecheckRefused("A newer build of this change exists.")
+        if outcome == "crash":
+            raise KeyError("internal detail")
+        return None
+
+    assert dec.start_recheck_fix_for_card(eng, None, None, {"run_id": "crun_p"},
+                                          project_id=project, task_id=None, decision_id=did,
+                                          actor="usr_x", start_fix=start) is None
+    with eng.begin() as c:
+        note = c.execute(text("SELECT resolution_note FROM decisions WHERE id = :d"),
+                         {"d": did}).scalar()
+        ev = c.execute(text("SELECT count(*) FROM events WHERE entity_id = :d "
+                            "AND event_type = 'code_task.not_started'"), {"d": did}).scalar()
+    assert note and ("did not start" in note or "Nothing was started" in note)
+    if outcome == "refused":
+        assert "A newer build of this change exists." in note
+    if outcome == "crash":
+        assert "internal detail" not in note and "KeyError" in note
+    assert ev == 1

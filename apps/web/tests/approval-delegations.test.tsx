@@ -33,6 +33,14 @@ describe("a decision a delegate answered names both identities", () => {
   });
 });
 
+describe("an approval whose follow-on did not start says why (PR #436 review)", () => {
+  it("the engine's reason rides the approved line, never only 'approved'", () => {
+    const line = decisionStatusDetail({ ...base,
+      resolutionNote: "The fix did not start: the lineage reached its follow-up limit." } as DecisionFeedItem);
+    expect(line).toMatch(/^Approved by Olive Owner at .*\. The fix did not start: the lineage reached/);
+  });
+});
+
 describe("a delegation reads as what it allows", () => {
   it("kinds, projects, expiry and the cap", () => {
     const d = {

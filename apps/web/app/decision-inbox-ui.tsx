@@ -640,9 +640,10 @@ export function decisionStatusDetail(decision: DecisionFeedItem): string {
   }
   if (decision.approvedBy) {
     // A NAME, NEVER AN ID: "Approved by usr_kdzh…" and "Approved by ceo" were what cards said.
-    return `Approved by ${approverName(decision)} at ${formatDeadline(
-      decision.approvedAt,
-    )}.`;
+    // WHAT HAPPENED NEXT, when the engine wrote it (PR #436 review): an approval whose follow-on
+    // did not start ("The fix did not start: …") says so, never only "approved".
+    const said = `Approved by ${approverName(decision)} at ${formatDeadline(decision.approvedAt)}.`;
+    return decision.resolutionNote ? `${said} ${decision.resolutionNote}` : said;
   }
   return "This card remains explicit until it is approved, rejected, delegated, revised, or safely expired.";
 }

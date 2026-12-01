@@ -4508,8 +4508,13 @@ def _spawn_deferred_findings_task(
     findings: list[dict], parent_run_id: str, parent_title: str,
     parent_root: Optional[str] = None, parent_origin: Optional[dict] = None,
     checks_failing: Optional[dict] = None, parent_workflow_run_id: Optional[str] = None,
+    person_initiated: bool = False,
 ):
     """Queue sub-threshold review findings as their own code task on the shipped branch.
+
+    ``person_initiated``: a person asked for it (change_recheck.start_fix, "Fix these"); BOSS's
+    own finalize passes False. Only BOSS's own follow-ups are refused after the workflow run
+    ended (code_task_service.refuse_after_ended_workflow_run).
 
     Deferring a finding must never mean losing it: this is what makes "ship the phase over a
     cosmetic defect" safe, because the defect leaves as tracked work rather than as a note in a
@@ -4642,6 +4647,7 @@ def _spawn_deferred_findings_task(
             # BOSS ITSELF continues this lineage: it acts under the person and grant the lineage
             # was started under (a standing grant, or the workflow run's), never the worker key's.
             continuation=True,
+            person_initiated=person_initiated,
         )
         if new_run and plan is not None:
             # THE ROWS IT CARRIES ARE ITS OWN until a check proves them fixed (or it ends).

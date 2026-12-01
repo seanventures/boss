@@ -594,6 +594,7 @@ def start_code_task(
     outcome: Optional[dict] = None,
     run_after_seconds: int = 0,
     remediate: Optional[dict] = None,
+    person_initiated: bool = False,
 ) -> str:
     """Create the durable run row and enqueue the single `code.task` job.
 
@@ -609,6 +610,10 @@ def start_code_task(
     the lineage's ORIGINAL person and grant while that grant still covers the builder — whoever
     is calling in (the worker's key) is not the one asking. When nothing covers it, it is still
     created (it is the tracked fix) and blocks naming the missing grant (``authority_gap``).
+
+    ``person_initiated``: a PERSON asked for this start (pressed "Fix these" on a re-check card,
+    say), even when it is a ``continuation`` of a lineage. It is never refused because the
+    lineage's workflow run has ended: only work BOSS starts on its own is (PR #436 review).
 
     ``role_key`` runs the task AS that agent: its held MCP servers reach the harness
     (code_task_mcp). It must name an agent of this project.
@@ -640,7 +645,8 @@ def start_code_task(
     # NOTHING STARTS AFTER A TERMINAL RUN: BOSS never continues work for a workflow run that
     # has ended (rejected, cancelled, completed; a follow-up also after failed).
     refuse_after_ended_workflow_run(connection, finalize_ctx, continuation=continuation,
-                                    automatic_retry=automatic_retry)
+                                    automatic_retry=automatic_retry,
+                                    person_initiated=person_initiated)
     settings = getattr(jobs, "settings", None)
     if settings is not None:
         bad = preflight_test_commands(settings, test_commands)
@@ -3591,13 +3597,16 @@ _FOLLOWUP_ENDED_STATES = ENDED_WORKFLOW_STATES | {"failed", "deadlettered"}
 
 
 def refuse_after_ended_workflow_run(connection, finalize_ctx: Optional[dict], *,
-                                    continuation: bool, automatic_retry: bool) -> None:
+                                    continuation: bool, automatic_retry: bool,
+                                    person_initiated: bool = False) -> None:
     """NOTHING STARTS AFTER A TERMINAL RUN (wfr_bd86e029, 2026-12-01): the run ended rejected at
     20:39:42 and its build's finalize started "Follow-up: checks failing" (crun_c9c02b4f) a
     second later, outside it. Work BOSS itself starts for a workflow run — a follow-up
     (``continuation``) or an automatic retry — is refused once that run has ended. Raises
-    WorkflowRunEnded; a person's own start is never refused here."""
-    if not (continuation or automatic_retry):
+    WorkflowRunEnded; a person's own start is never refused here — a plain start, and a
+    ``person_initiated`` continuation too (a person pressed "Fix these" on a re-check card of
+    the ended run: PR #436 review)."""
+    if person_initiated or not (continuation or automatic_retry):
         return
     fctx = dict(finalize_ctx or {})
     wf = str(fctx.get("workflow_run_id") or "").strip()

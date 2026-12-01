@@ -121,7 +121,8 @@ def test_pressing_a_card_after_the_fix_starts_nothing(eng, project, monkeypatch)
             rec = c.execute(text("SELECT recommendation FROM decisions WHERE id = :d"),
                             {"d": card}).scalar()
         with pytest.raises(cr.RecheckRefused, match="Nothing is open"):
-            cr.start_fix(eng, get_settings(), _Jobs(), rec, project_id=project, task_id=None)
+            cr.start_fix(eng, get_settings(), _Jobs(), rec, project_id=project, task_id=None,
+                         person_initiated=True)
     finally:
         _cleanup(eng, project)
 
