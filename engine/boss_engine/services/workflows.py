@@ -6375,7 +6375,8 @@ def _maybe_finish_run(connection: Connection, run_id: str) -> None:
     from .run_decisions import withdraw_with_run
 
     withdraw_with_run(connection, run["project_id"], run_id,
-                      why=f"its run {run_id} finished without it", actor=run["actor"] or "workflow")
+                      why=f"its run {run_id} finished without it", actor=run["actor"] or "workflow",
+                      with_builds=(final_status == "rejected"))
     _attribute_knowledge(connection, run["project_id"], run_id, success=(final_status == "completed"))
     # THE RUN'S DONE IS ITS WORK ITEM'S DONE — through the item's execution policy, which may
     # hold it in review (work_items.on_run_completed → execution_policy.apply_transition).
@@ -8395,7 +8396,8 @@ def cancel_run(
     from .run_decisions import withdraw_with_run
 
     withdraw_with_run(connection, project_id, run_id,
-                      why=f"its run {run_id} was cancelled ({reason})", actor=actor)
+                      why=f"its run {run_id} was cancelled ({reason})", actor=actor,
+                      with_builds=True)
     _cancel_child_runs(connection, project_id, run_id, actor, compensate=compensate)
     if compensate:
         compensation_count = connection.execute(

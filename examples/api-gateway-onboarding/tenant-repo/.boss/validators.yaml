@@ -4,6 +4,7 @@ validators:
   - id: tenantlint
     applies_to: ["config/tenants/*.yaml"]
     run: "python3 tools/tenantlint.py {file} --json"
+    fix: "python3 tools/tenantlint.py {file} --fix"
     output: {adapter: gwlint-json}
     rules_doc: rules/TENANT_RULES.md
     ruleset: northgate-tenants

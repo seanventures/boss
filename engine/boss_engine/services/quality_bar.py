@@ -1036,6 +1036,10 @@ def production_needs(evidence: Optional[Mapping[str, Any]],
         for g in SEAT_GATES_REQUIRED:
             if g not in have:
                 unrun.setdefault(g, "no verdict was recorded for this build")
+    # A gate that does not apply to this kind of change (gates_not_applicable: a config-only
+    # change's new-tests and consistency gates) is not needed at production either.
+    for g in dict(evidence.get("gates_not_applicable") or {}):
+        unrun.pop(g, None)
     for g, why in unrun.items():
         needs.append(f"Gate '{g}' ({_cf._gate_label(g)}) was not run ({why}); "  # noqa: SLF001
                      "production needs it.")

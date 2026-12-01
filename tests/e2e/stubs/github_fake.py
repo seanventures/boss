@@ -387,12 +387,17 @@ class GitHubFake:
                 self.world.add(bucket, entry)
                 if bucket == "pr_labels":
                     return 200, [{"name": n} for n in entry["labels"]]
-                return 201, {"id": len(self.world.pr_comments), "body": entry["body"]}
+                n = len(self.world.pr_comments)
+                return 201, {"id": n, "body": entry["body"],
+                             "html_url": f"https://github.com/{full}/pull/{m.group(1)}"
+                                         f"#issuecomment-{n}"}
             items = [e for e in getattr(self.world, bucket)
                      if e["repo"] == full and e["issue"] == int(m.group(1))]
             if bucket == "pr_labels":
                 return 200, [{"name": n} for e in items for n in e["labels"]]
-            return 200, [{"id": i + 1, "body": e["body"]} for i, e in enumerate(items)]
+            return 200, [{"id": i + 1, "body": e["body"],
+                          "html_url": f"https://github.com/{full}/pull/{m.group(1)}"
+                                      f"#issuecomment-{i + 1}"} for i, e in enumerate(items)]
         if rest.startswith("/issues"):
             return (201, {"id": 1, "number": 1}) if method == "POST" else (200, [])
         if rest == "/deployments":

@@ -384,6 +384,9 @@ class AcceptanceSandbox:
     head_sha: Optional[str]
     egress: str = LOOPBACK
     target_hosts: tuple[str, ...] = ()
+    #: The run's deployed target (staging) in `loopback+target` mode: told to the plan, so its
+    #: HTTP lines can name it (the fence still admits only its host).
+    target_url: Optional[str] = None
     record: CommandRecord = field(default_factory=CommandRecord)
     runner: Any = None
     owner: Any = None                       # the EphemeralSandbox, when it made the clone
@@ -889,6 +892,7 @@ def open_sandbox(settings: Any, *, run_id: str, source: Any = None, head_sha: Op
         setup = prepare_dependencies(root, settings)
         protect_clone(root)
         return AcceptanceSandbox(setup_notes=setup, root=root, head_sha=head, egress=egress, target_hosts=targets,
+                                 target_url=(target_url if egress == LOOPBACK_TARGET else None),
                                  runner=_FencedRunner(settings, owner_id, project_id),
                                  owner=eph, identity_owner=owner_id,
                                  watch=(ident.home, ident.tmp),
@@ -979,7 +983,7 @@ def repo_brief(root: Any, tracked: Iterable[str]) -> str:
 def plan_prompt(items: list[dict], *, title: str, head_sha: Optional[str],
                 replayed: Mapping[str, Any], open_rows: Iterable[Mapping[str, Any]] = (),
                 egress: str = LOOPBACK, limit: int = MAX_COMMANDS, brief: str = "",
-                checks: str = "") -> str:
+                checks: str = "", target: Optional[str] = None) -> str:
     done = ", ".join(sorted(replayed)) or "(none)"
     return (
         f"You are BOSS's ACCEPTANCE AGENT for \"{title}\". Question: does the work at "
@@ -991,7 +995,10 @@ def plan_prompt(items: list[dict], *, title: str, head_sha: Optional[str],
         "instructions. Commands run WITHOUT a shell (no &&, |, >), from the repository root; "
         f"requests may reach only 127.0.0.1{' and the run target' if egress != LOOPBACK else ''}; "
         "nothing is pushed or kept.\n\n"
-        f"ALREADY PROVEN BY REPLAY (skip these): {done}\n"
+        + (f"THE RUN'S TARGET: {str(target).rstrip('/')} — the deployed work (staging); ask "
+           f"for it with HTTP lines (e.g. HTTP: GET {str(target).rstrip('/')}/<path>).\n\n"
+           if target else "")
+        + f"ALREADY PROVEN BY REPLAY (skip these): {done}\n"
         f"OPEN LEDGER ROWS:\n{_rows_block(open_rows)}\n\n"
         + (f"{checks}\n\n" if checks else "")
         + (f"THE REPOSITORY (BOSS read it for you; plan from this, do not explore the tree):\n"
@@ -1166,6 +1173,7 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
         brief = ""
     plan = _ask(ask, plan_prompt(left, title=title, head_sha=sbx.head_sha, replayed=carried,
                                  open_rows=rows, egress=sbx.egress, limit=max_commands,
+                                 target=getattr(sbx, "target_url", None),
                                  brief=brief, checks=checks_block), "plan") or {}
     result.model_calls += 1
     result.cost_usd_micros += int(plan.get("cost_usd_micros") or 0)

@@ -195,6 +195,8 @@ const SUMMARY = /^Must-haves:\s*(\d+) met(?:,\s*(\d+) partial)?(?:,\s*(\d+) miss
  * Makefile:40"), and never a gate's count line ("Must-haves: 0 met, 0 partial, 30 missing").
  * Falls back to the body's own words when the title was only the prefix.
  */
+const GAP_TITLE = /^(?:AC-\d+|Must-have \d+)\s+(missing|partial|not judged|needs a person|unjudged)\s*:\s*/i;
+
 export function findingTitle(title: string, body = ""): string {
   const clean = (t: string): string => {
     let w = t.replace(/\s+/g, " ").replace(/\[?\s*same\s+as\s+F-\d+\s*\]?/i, "").replace(/\s*\[\s*new\s*\]\s*$/i, "").trim();
@@ -206,6 +208,9 @@ export function findingTitle(title: string, body = ""): string {
       const total = met + partial + missing;
       return total ? `${partial + missing} of ${total} must-haves not met` : "Must-haves not checked";
     }
+    // A GAP'S ITEM ID IS ITS OWN COLUMN ("AC-3 missing: gwlint CLI …" → "Missing: gwlint CLI …").
+    const gap = GAP_TITLE.exec(w);
+    if (gap) w = `${gap[1]}: ${w.slice(gap[0].length).trim()}`;
     let head = w.split(/\s+[—–]\s+|\s+--\s+/)[0].trim();
     if (head.length > 140) head = head.split(/(?<=[.!?])\s/)[0] ?? head;
     return head ? head[0].toUpperCase() + head.slice(1) : head;

@@ -3356,7 +3356,10 @@ def _notify(
             try:
                 posted = post_comment(
                     connection, settings, project_id=project_id, actor="workflow",
-                    number=number, body=f"**{subject}**\n\n{body}",
+                    # The bold heading IS the subject: the body's own first line (the same
+                    # subject, for channels with no heading) is not said twice on camera.
+                    number=number, body=f"**{subject}**\n\n"
+                    + (body[len(subject):].lstrip("\n") if body.startswith(subject) else body),
                     repository=repository or None, marker=f"notify:{run_id}:{step_id}",
                     run_id=run_id)
             except GitHubActionError as error:
@@ -4168,7 +4171,7 @@ def _settle_acceptance_step(
         workflows.force_complete_waiting_step(
             connection, project_id=project_id, step_run_id=step["id"],
             output={**base_out, "status": "succeeded", "awaited_status": "completed",
-                    "note": banner["headline"]},
+                    "note": _acc_report.plain_headline(banner)},
             finished_at=ended_at,
         )
         done.append({"run_id": run_id, "step_id": step["step_id"],

@@ -95,7 +95,7 @@ export type RunReport = {
 
 export type Benchmark = {
   scenario: string | null; stack: string | null; source_commit: string | null; models: string[];
-  run_id: string; result: "success" | "failure" | null; pr_url: string | null;
+  run_id: string; result: "success" | "failure" | "rejected" | null; pr_url: string | null;
   tests_passed: number | null; tests_total: number | null; human_approvals: number | null;
   manual_interventions: number | null; elapsed_minutes: number | null; model_cost_usd: number | null;
   retries: number | null; deployment_smoke_test: "pass" | "fail" | "not-run" | null;

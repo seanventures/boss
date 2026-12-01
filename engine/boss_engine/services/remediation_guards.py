@@ -106,6 +106,9 @@ DATA_SUFFIXES = frozenset({".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".
 #: Stages and seats a config-only change does not run, with the words the record keeps.
 CONFIG_ONLY_WHY = ("not run: a config-only change is checked by the repository's validator, "
                    "not by new tests or a consistency review")
+CONFIG_ONLY_SUITE_WHY = ("not applicable: the repository's suite named no failing test on this "
+                         "config-only change (it ran no tests, or could not run here); the "
+                         "validator is its check")
 CONFIG_ONLY_SKIPS = ("write_tests", "check_tests", "consistency_check")
 #: The gates those stages feed, skipped with them (the validator's gate decides instead).
 CONFIG_ONLY_GATES = ("written_tests_pass", "tests_written_first", "tests_strong_enough",

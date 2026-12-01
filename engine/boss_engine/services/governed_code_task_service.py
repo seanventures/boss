@@ -11514,6 +11514,17 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 _old_tests.clear()
                 return
             _names = failing_tests(official_verify_output or last_verify_output or "", limit=40)
+            if not _names and _config_only and _co_guards.config_only(_remediation, impl_files,
+                                                                    root=root):
+                # A CONFIG-ONLY CHANGE WHOSE SUITE NAMED NO FAILING TEST (it ran no tests, or
+                # could not run here): nothing says an old test broke, and a follow-up build to
+                # "fix" an unnamed failure would only fail its own new-tests gate. The
+                # validator is this change's check; a NAMED failing test still blocks.
+                gates.not_applicable_because("nothing_broke", _co_guards.CONFIG_ONLY_SUITE_WHY)
+                _old_tests.clear()
+                _old_tests.update({"state": "not_applicable",
+                                   "why": _co_guards.CONFIG_ONLY_SUITE_WHY})
+                return
             _blocks, _why = _quality_bar.broken_tests_block(gates.bar, _names)
             gates.set_bar_aware("nothing_broke", not _blocks, [_why] if not _blocks else [])
             # NO TEST NAMED: the check is UNKNOWN, with why (never "old tests broke").
@@ -12212,6 +12223,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         if getattr(gates, "not_applicable", None):
             evidence["gates_skipped"] = {**dict(evidence.get("gates_skipped") or {}),
                                          **gates.not_applicable}
+            # NOT APPLICABLE TO THIS KIND OF CHANGE (a config-only change's new-tests and
+            # consistency gates): skipped, and never "needed" by a later, stricter bar
+            # (quality_bar.production_needs) — no build of this change could ever run them.
+            evidence["gates_not_applicable"] = dict(gates.not_applicable)
         if skipped_seats:
             # Record NOT-RUN seats on the run. `lean` marking these gates satisfied must never
             # read as "a reviewer approved this" — the PR has to say plainly that none looked.
