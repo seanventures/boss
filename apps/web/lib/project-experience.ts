@@ -37,10 +37,10 @@ export type StepState = "done" | "now" | "waiting" | "todo" | "failed" | "skippe
 export type WorkState = "planned" | "running" | "stalled" | "needs_you" | "done" | "failed";
 export type Health = "healthy" | "degraded" | "down" | "unknown";
 
-export const TABS = ["overview", "work", "roadmap", "knowledge", "deployments", "health", "settings"] as const;
+export const TABS = ["overview", "work", "findings", "roadmap", "knowledge", "deployments", "health", "settings"] as const;
 export type Tab = (typeof TABS)[number];
 export const TAB_WORDS: Record<Tab, string> = {
-  overview: "Overview", work: "Work", roadmap: "Roadmap", knowledge: "Repo & knowledge",
+  overview: "Overview", work: "Work", findings: "Findings", roadmap: "Roadmap", knowledge: "Repo & knowledge",
   deployments: "Deployments", health: "Health", settings: "Settings",
 };
 export const toTab = (v: unknown): Tab => (TABS as readonly string[]).includes(String(v)) ? (v as Tab) : "overview";

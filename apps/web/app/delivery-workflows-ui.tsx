@@ -30,7 +30,8 @@ import { openDockAbout, type DockSubject } from "../lib/dock-subject";
 import { missingRequired, startParam, suppliedInputs, workflowInputFields } from "../lib/workflow-inputs";
 import { HostAdviceBanner, useHostAdvice } from "./host-advice";
 import { StartRefusal, asReadiness, type PendingRefusal } from "./workflow-readiness-ui";
-import { RunReportPanel, OpenRunReportButton, runHasReport } from "./run-report-ui";
+import { RunReportPanel, OpenRunReportButton, RunReportDialog, runHasReport } from "./run-report-ui";
+import { RunAcceptanceStrip } from "./acceptance-report";
 import { plannedDeploymentFrom } from "./deploy-ui";
 import { WriteInFlightError, apiWrite, runPress } from "../lib/api-write";
 import { withAnsweredGates } from "../lib/decided-gates";
@@ -2448,6 +2449,9 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
   // WHO WORKS THIS RUN is a property of the app, not a stage of its delivery, so it is a chip
   // on the run's bar, not a node in the lane the runtime never runs.
   const [showAgents, setShowAgents] = useState(false);
+  // The acceptance strip's "Report": the whole report, verdict first, in its dialog.
+  const [accReport, setAccReport] = useState(false);
+  const closeAccReport = useCallback(() => setAccReport(false), []);
   // ON THE FULL PAGE THE WHOLE FLOW FITS FIRST: a 21-step run with loops and lanes is read as a
   // whole, then at 100% to read one part. In the row it stays roomy (FlowLane's run default).
   const [zoom, setZoom] = useState<LaneZoom>("fit");
@@ -2632,6 +2636,13 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
           noise that teaches people to scroll past the panel before it ever has an answer. It
           appears as soon as one step has finished and keeps filling in, which is also what
           makes it useful DURING a long build rather than only after it. */}
+      {/* THE ACCEPTANCE AGENT'S VERDICT AND FLOW (wireframe W1, run page): Contract → Ran it →
+          Verdict → Tickets → Follow-up, once a check judged this run; nothing before. */}
+      <RunAcceptanceStrip runId={run.id} projectId={projectId} onOpenReport={() => setAccReport(true)} />
+      {accReport ? (
+        <RunReportDialog runId={run.id} projectId={projectId} onClose={closeAccReport}
+                         researchAction={(run.actions ?? []).find((a) => a.key === "build_on_research")} />
+      ) : null}
       {runHasReport(run.steps) ? (
         <RunReportPanel runId={run.id} projectId={projectId}
                         researchAction={(run.actions ?? []).find(

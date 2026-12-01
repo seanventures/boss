@@ -14,6 +14,8 @@ import { ActionForm, DecisionResolveForm } from "./client-forms";
 import { ActionPreview, actionPreviewOf, previewLead } from "./action-preview";
 import { HeldArguments } from "./held-arguments";
 import { ArchitectureDoc } from "./architecture-doc";
+import { AcceptanceCardSection } from "./acceptance-report";
+import { cardAcceptanceOf } from "../lib/acceptance";
 import { automatedChecksLine, ChecksFailing, checksFailingOf, failingGateLabels, FollowUps, followUpsOf, isAdvisory, MustHaves, mustHavesOf, OldTestsUnknown, splitChecksFailing } from "./checks-failing";
 import { architectureDocOf } from "../lib/architecture";
 import { AreaLink } from "./area-link";
@@ -1731,7 +1733,12 @@ function DecisionCardDetails({
       {split.oldTestsUnknown ? <OldTestsUnknown why={split.oldTestsUnknown} /> : null}
       {/* Follow-ups only: a normal ready card, the list folded (engine quality_bar.py). */}
       {!packet && followUpsOf(rec) ? <FollowUps record={followUpsOf(rec)!} /> : null}
-      {mustHavesOf(rec) ? <MustHaves data={mustHavesOf(rec)!} /> : null}
+      {/* THE ACCEPTANCE AGENT'S SECTION (wireframe W2): one verdict line, the top gaps, the
+          tickets, and Send back. An older card (#136's static table only) keeps that table. */}
+      {cardAcceptanceOf(rec) ? (
+        <AcceptanceCardSection recommendation={rec} decisionId={decision.id} projectId={projectId}
+                               runHref={gateCard?.runId ? linkTo({ area: "delivery_workflows", wfr: gateCard.runId }, orgId) : undefined} />
+      ) : mustHavesOf(rec) ? <MustHaves data={mustHavesOf(rec)!} /> : null}
       {/* An expired card says so: "Approve and merge" on a pull request from weeks ago is a
           different act from the same button on one raised today. */}
       {expired ? (

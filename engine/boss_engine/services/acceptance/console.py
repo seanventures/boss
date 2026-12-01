@@ -862,8 +862,13 @@ def send_back(connection: Any, decision_id: str, *, actor: str,
     if step is None:
         raise SendBackRefused("the acceptance step is no longer waiting on this decision")
     out = _checks._j(step["output"], {})  # noqa: SLF001
-    check = _checks.get(connection, str(out.get("acceptance_check_id") or "")) or {}
-    code_task_run_id = check.get("code_task_run_id") or out.get("code_task_run_id")
+    # The card itself names its check and build when the step's output does not (a step parked
+    # before it recorded them): the same check the person was shown.
+    rec = _checks._j(dec["recommendation"], {})  # noqa: SLF001
+    card = rec.get("acceptance") if isinstance(rec.get("acceptance"), dict) else {}
+    check = _checks.get(connection, str(out.get("acceptance_check_id") or card.get("check_id") or "")) or {}
+    code_task_run_id = (check.get("code_task_run_id") or out.get("code_task_run_id")
+                        or rec.get("code_task_run_id"))
     lineage = str(check.get("lineage_root_run_id") or out.get("lineage_root_run_id") or "")
     if not lineage and code_task_run_id:
         lineage = str((_ledger.lineage_of(connection, str(code_task_run_id)) or {}).get(

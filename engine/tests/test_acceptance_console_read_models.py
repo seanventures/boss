@@ -375,6 +375,58 @@ def test_send_back_starts_the_ledger_follow_up_and_answers_the_card(eng, proj):
                                 "WHERE id = :d"), {"d": dec_id}).first()
         assert (st, by) == ("resolved", PERSON)
         assert acc_ledger.by_key(c, proj, "F-1")["status"] == "in_progress"
+
+
+def test_send_back_reads_the_check_from_the_card_when_the_step_output_lacks_it(eng, proj):
+    """A step parked before it recorded its check id: the card names the same check."""
+    with eng.begin() as c:
+        build = f"crun_acon_{uuid.uuid4().hex[:8]}"
+        _seed_build(c, proj, build)
+        wf = _workflow(c, proj, {"run_id": build, "profile": "strict"})
+        runner.tick(c, Ctx(c.engine), project_id=proj)
+        acc_id = _steps(c, wf["id"])["acc"]["output"]["acceptance_check_id"]
+        c.execute(text("UPDATE workflow_step_runs SET output = output || "
+                       "'{\"auto_rounds_done\": 1}'::jsonb WHERE workflow_run_id = :r "
+                       "AND step_id = 'acc'"), {"r": wf["id"]})
+        acc_checks.finalize_check(c, acc_id, record={
+            "verdict": "not_met", "why": "missing",
+            "counts": {"met": 0, "partial": 0, "missing": 1, "unjudged": 0},
+            "items": [{"id": "AC-1", "n": 1, "text": "Auth enforced", "status": "missing",
+                       "evidence": "absent"}]})
+        acc_ledger.upsert(c, project_id=proj, lineage=build, kind="acceptance_gap",
+                          severity="blocker", fingerprint="ac:AC-1", title="Auth not enforced",
+                          contract_item_id="AC-1", stage="acceptance_step", check_id=acc_id)
+        res = runner.resume_awaited(c, project_id=proj, run_id=wf["id"], worker_id="w1",
+                                    ctx=Ctx(eng))
+        assert any(r.get("outcome") == "parked_block" for r in res)
+        dec_id = c.execute(text("SELECT decision_id FROM workflow_step_runs WHERE "
+                                "workflow_run_id = :r AND step_id = 'acc'"),
+                           {"r": wf["id"]}).scalar()
+        dec = dict(c.execute(text("SELECT * FROM decisions WHERE id = :d"),
+                             {"d": dec_id}).mappings().first())
+        rec = dec["recommendation"] if isinstance(dec["recommendation"], dict) else json.loads(
+            dec["recommendation"])
+        assert rec["auto_rounds_done"] == 1 and rec["profile"] == "strict"
+        # Strict: no "Accept with tickets"; the card's own route sends it back.
+        labels = [a["label"] for a in decision_actions.allowed_actions(dec)]
+        assert "Accept with tickets" not in labels and "Stop" in labels
+
+        c.execute(text("UPDATE workflow_step_runs SET output = output - 'acceptance_check_id' "
+                       "- 'code_task_run_id' - 'lineage_root_run_id' WHERE workflow_run_id = :r "
+                       "AND step_id = 'acc'"), {"r": wf["id"]})
+        out = console.send_back(c, dec_id, actor=PERSON, project_id=proj)
+        fu = out["followup_run_id"]
+        step = _steps(c, wf["id"])["acc"]
+        assert step["status"] == "waiting"
+        assert step["output"]["await"] == {**step["output"]["await"], "kind": "code_task",
+                                           "id": fu, "then": runner._ACCEPTANCE_RECHECK_THEN}
+        assert c.execute(text("SELECT decision_id FROM workflow_step_runs WHERE "
+                              "workflow_run_id = :r AND step_id = 'acc'"),
+                         {"r": wf["id"]}).scalar() is None
+        st, by = c.execute(text("SELECT status, revision_requested_by FROM decisions "
+                                "WHERE id = :d"), {"d": dec_id}).first()
+        assert (st, by) == ("resolved", PERSON)
+        assert acc_ledger.by_key(c, proj, "F-1")["status"] == "in_progress"
         with pytest.raises(console.SendBackRefused):
             console.send_back(c, dec_id, actor=PERSON, project_id=proj)
 
