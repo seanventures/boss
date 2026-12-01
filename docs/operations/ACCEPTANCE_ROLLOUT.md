@@ -50,7 +50,7 @@ In the workflow editor, select the Acceptance step:
 | How | `mode` | Auto (default), Run the app (`exercise`), Read only (`static`), Against staging (`environment`) |
 | If not met | `on_not_met` | Profile default, Label (`label`), Ask (`decide`), Block (`block`) |
 | Profile | `profile` | Project default, Lean, Balanced, Strict |
-| Tickets | `file` | File automatically (default), On click (`on_click`), Ledger only (`ledger_only`) |
+| Tickets | `file` | Auto-file (default), On click (`on_click`), Ledger only (`ledger_only`) |
 
 Profile budgets: Lean ≤ $0.60 and 10 minutes, labels and files tickets, never waits.
 Balanced ≤ $1.50 and 20 minutes, sends back once, then asks a person. Strict ≤ $3.00 and 35

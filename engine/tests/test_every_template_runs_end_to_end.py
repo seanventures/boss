@@ -274,6 +274,10 @@ def test_every_catalogue_template_runs_to_its_last_step(eng, project, monkeypatc
             return {"capability": "wait_for_ci", "tool": None, "status": "awaiting",
                     "await": {"kind": "ci_wait", "id": wait_id}, "ci_wait_id": wait_id}
         monkeypatch.setattr(runner, "_start_ci_wait", _ci_passed)
+        # THE ACCEPTANCE STEP (AA-L): a met check, landed as the worker's job would land it.
+        from ._acceptance_stub import accept_every_check
+
+        accept_every_check(monkeypatch, runner, c, project)
         # SCAN FOR BUSINESS RULES: the scan is a fake that reports it read the scope and
         # proposed nothing, so the review gate steps aside (rule_scan.has_open_proposals).
         from boss_engine.services.knowledge import rule_scan

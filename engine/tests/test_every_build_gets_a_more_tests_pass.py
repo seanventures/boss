@@ -151,7 +151,9 @@ def test_no_catalogue_entry_wires_more_tests_by_hand():
 
 def test_readiness_stays_in_front_because_it_writes_the_same_branch():
     spd = _by_id(next(e for e in CATALOGUE if e["key"] == "standard_product_delivery"))
-    assert spd["preview"]["next"] == ["plrr"] and spd["plrr"]["next"] == ["pass_2"]
+    assert spd["preview"]["next"] == ["plrr"] and spd["plrr"]["next"] == ["acceptance"]
+    # The Acceptance step (AA-L) checks pass 1 before the split, so pass 2 never races it.
+    assert spd["acceptance"]["next"] == ["pass_2"]
     assert spd["deploy"]["binding"]["inputs"]["run_id"]["from_step"] == "plrr"
 
 

@@ -46,7 +46,7 @@ export const ON_NOT_MET: Choice[] = [
 
 /** `file` (acceptance/policy.FILE_MODES). */
 export const FILING: Choice[] = [
-  { value: "", label: "File automatically", icon: Ticket, tip: "Each gap becomes a ticket in the project's tracker" },
+  { value: "", label: "Auto-file", icon: Ticket, tip: "Files automatically: each gap becomes a ticket in the project's tracker" },
   { value: "on_click", label: "On click", icon: HandPointing, tip: "Gaps wait in the findings ledger until someone presses File" },
   { value: "ledger_only", label: "Ledger only", icon: ListChecks, tip: "Gaps are kept in the findings ledger, never filed" },
 ];

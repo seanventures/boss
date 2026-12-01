@@ -494,6 +494,11 @@ def test_an_alert_is_answered_end_to_end_by_incident_response(pg, app, monkeypat
                     "await": {"kind": "ci_wait", "id": wait_id}, "ci_wait_id": wait_id,
                     "ci_status": "passed"}
         monkeypatch.setattr(runner, "_start_ci_wait", ci_passed)
+        # THE ACCEPTANCE STEP (AA-L) before the person approves: a met check, as the worker
+        # job would land it.
+        from ._acceptance_stub import accept_every_check
+
+        accept_every_check(monkeypatch, runner, c, pid)
 
         # THE ALERT'S OWN RULE STARTS THE RESPONSE: Respond automatically on the error-rate
         # rule (per rule, never per app; no person in this test). This bare test project has
@@ -539,12 +544,13 @@ def test_an_alert_is_answered_end_to_end_by_incident_response(pg, app, monkeypat
         view = ir.response_view(c, pid, data["incident_id"])
 
     assert [s["step_id"] for s in view["response"]["steps"]] == [
-        "investigate", "build", "ci", "report", "approve", "deploy", "verify", "incident_report"]
+        "investigate", "build", "ci", "acceptance", "report", "approve", "deploy", "verify",
+        "incident_report"]
     unfinished = {k: (v["status"], v["last_error"]) for k, v in steps.items()
                   if v["status"] != "succeeded"}
     assert status == "completed" and not unfinished, (status, unfinished)
-    assert list(steps) == ["investigate", "build", "ci", "report", "approve", "deploy",
-                           "verify", "incident_report"]
+    assert list(steps) == ["investigate", "build", "ci", "acceptance", "report", "approve",
+                           "deploy", "verify", "incident_report"]
     brief = builds[0]["instructions"]
     assert brief.startswith("INCIDENT FIX") and "pricing.py" in brief
     assert builds[0].get("extends_run_id") == "crun_root", builds[0]

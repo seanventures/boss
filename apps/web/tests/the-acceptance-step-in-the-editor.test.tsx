@@ -242,7 +242,7 @@ describe("an upgraded standard", () => {
 describe("the panel fits", () => {
   it("wraps its four-way choices two to a row and never overflows the drawer", () => {
     const css = readFileSync("app/workflows/inspector.css", "utf8");
-    expect(css).toMatch(/\.wf-acc-seg \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+    expect(css).toMatch(/\.wf-acc \.wf-seg\.wf-acc-seg \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
     expect(css).toMatch(/\.wf-acc-prow \{[^}]*flex-wrap: wrap;[^}]*min-width: 0;/);
     // Only the console's tokens: no raw colours.
     const block = css.slice(css.indexOf(".wf-acc {"));

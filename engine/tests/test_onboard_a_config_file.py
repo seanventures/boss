@@ -34,11 +34,11 @@ def test_it_is_built_only_from_standard_steps_in_order():
     caps = [(s.get("binding") or {}).get("capability") for s in ENTRY["steps"]
             if s.get("kind") == "capability"]
     assert caps == ["build", "review", "notify", "merge", "config_deploy", "contract_test",
-                    "promote_config", "notify", "rollback_config", "notify", "notify", "notify"]
+                    "acceptance", "promote_config", "notify", "rollback_config", "notify", "notify", "notify"]
     assert all(c in CAPABILITIES for c in caps)
     assert [s["title"] for s in ENTRY["steps"] if s.get("title")] == [
         "Fix the file", "Checks pass?", "Report the rejection", "Staging", "Contract tests",
-        "Production", "Report", "Roll back staging", "Report the rollback",
+        "Acceptance", "Production", "Report", "Roll back staging", "Report the rollback",
         "Report the failed rollback", "Report the rejection"]
 
 
@@ -55,7 +55,9 @@ def test_every_path_ends_by_reporting_what_happened():
         by_id["rejected"]["binding"]["inputs"]["message"]
     assert by_id["roll_back"]["on_error"] == "report_rollback_failed"
     assert by_id["contract_tests"]["on_error"] == "roll_back"
-    assert by_id["contract_tests"]["next"] == ["production"]
+    # The onboarding checklist is checked on staging before production (AA-L).
+    assert by_id["contract_tests"]["next"] == ["acceptance"]
+    assert by_id["acceptance"]["next"] == ["production"]
     assert by_id["production"]["next"] == ["report"]
     assert by_id["roll_back"]["next"] == ["report_rollback"]
     assert by_id["roll_back"]["binding"]["inputs"] == {
