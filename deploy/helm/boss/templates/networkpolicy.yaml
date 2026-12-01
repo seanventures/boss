@@ -1,0 +1,124 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "boss.fullname" . }}-api-netpol
+  labels:
+    {{- include "boss.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "boss.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow internal worker pods to reach the control-plane API
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "boss.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: worker
+        - podSelector:
+            matchLabels:
+              {{- include "boss.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: worker-version-pool
+        {{- if .Values.networkPolicy.ingressNamespaceSelector }}
+        - namespaceSelector:
+            {{- toYaml .Values.networkPolicy.ingressNamespaceSelector | nindent 12 }}
+        {{- else }}
+        - namespaceSelector: {}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.port }}
+  egress:
+    # DNS resolution
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # External PostgreSQL
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.postgresCidr | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.externalPostgres.port }}
+    {{- if .Values.externalRedis.enabled }}
+    # External Redis
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.redisCidr | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.externalRedis.port }}
+    {{- end }}
+    # Outbound HTTPS (object storage, KMS, provider adapters)
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.egressHttpsCidr | quote }}
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "boss.fullname" . }}-worker-netpol
+  labels:
+    {{- include "boss.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "boss.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  policyTypes:
+    - Ingress
+    - Egress
+  # Default deny all ingress to workers (workers pull work via lease loop)
+  ingress: []
+  egress:
+    # DNS resolution
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Control-plane API
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "boss.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: api
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.port }}
+    # External PostgreSQL
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.postgresCidr | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.externalPostgres.port }}
+    {{- if .Values.externalRedis.enabled }}
+    # External Redis
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.redisCidr | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.externalRedis.port }}
+    {{- end }}
+    # Outbound HTTPS
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.egressHttpsCidr | quote }}
+      ports:
+        - protocol: TCP
+          port: 443
+{{- end }}

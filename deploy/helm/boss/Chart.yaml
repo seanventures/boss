@@ -1,0 +1,20 @@
+apiVersion: v2
+name: boss
+description: BOSS (Business Operating System Sentinel) — High-Availability Control Plane & Governed Autonomous Software Factory
+type: application
+version: 1.3.1
+appVersion: "1.3.1"
+kubeVersion: ">=1.26.0-0"
+home: https://github.com/sean/boss
+keywords:
+  - boss
+  - control-plane
+  - high-availability
+  - autonomous-agents
+  - governance
+maintainers:
+  - name: BOSS Platform Team
+annotations:
+  boss.ai/ticket: "BOSSAPP-1524"
+  boss.ai/code-version-pinning: "BOSSAPP-1518"
+  boss.ai/ha-profile-supported: "true"

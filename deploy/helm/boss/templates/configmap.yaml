@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "boss.fullname" . }}-config
+  labels:
+    {{- include "boss.labels" . | nindent 4 }}
+data:
+  BOSS_DEPLOYMENT_PROFILE: {{ .Values.deploymentProfile | quote }}
+  BOSS_SIZING_PROFILE: {{ .Values.sizingProfile | quote }}
+  BOSS_CODE_VERSION: {{ include "boss.codeVersion" . | quote }}
+  BOSS_PUBSUB_BACKEND: {{ .Values.pubsub.backend | quote }}
+  BOSS_SESSION_STORE: "postgres"
+  BOSS_MASTER_KEY_FILE: {{ printf "%s/%s" .Values.secrets.masterKeyMountPath .Values.secrets.masterKeySecretKey | quote }}
+  BOSS_MASTER_KEY_AUTOCREATE: {{ ternary "1" "0" .Values.secrets.masterKeyAutocreate | quote }}
+  BOSS_KEYRING_PROVIDER: {{ .Values.secrets.keyringProvider | quote }}
+  BOSS_PG_HOST: {{ .Values.externalPostgres.host | quote }}
+  BOSS_PG_PORT: {{ .Values.externalPostgres.port | quote }}
+  BOSS_PG_DATABASE: {{ .Values.externalPostgres.database | quote }}
+  BOSS_PG_SSLMODE: {{ .Values.externalPostgres.sslMode | quote }}
+  BOSS_PGBOUNCER_POOL_MODE: {{ .Values.externalPostgres.pgbouncerPoolMode | quote }}
+  BOSS_DB_POOL_SIZE: {{ .Values.externalPostgres.poolSize | quote }}
+  BOSS_DB_MAX_OVERFLOW: {{ .Values.externalPostgres.maxOverflow | quote }}
+  BOSS_REDIS_ENABLED: {{ .Values.externalRedis.enabled | quote }}
+  BOSS_LEASE_TTL_SECONDS: {{ .Values.worker.leaseTtlSeconds | quote }}
+  BOSS_LEASE_HEARTBEAT_SECONDS: {{ .Values.worker.heartbeatIntervalSeconds | quote }}
+  BOSS_SELF_FENCE_SECONDS: {{ .Values.worker.selfFenceSeconds | quote }}
+  BOSS_POLL_INTERVAL_SECONDS: {{ .Values.worker.pollIntervalSeconds | quote }}
+  BOSS_WORKER_LONG_POLL: {{ .Values.worker.longPoll | quote }}
+  BOSS_WORKER_LONG_POLL_WAIT_MS: {{ .Values.worker.longPollWaitMs | quote }}
+  BOSS_WORKER_SLOTS: {{ .Values.worker.workerSlots | quote }}
+  BOSS_WORKER_EPHEMERAL_CREDENTIALS: {{ .Values.worker.ephemeralCredentials | quote }}
+  BOSS_BUDGET_GOVERNOR_ENABLED: {{ .Values.autoscaling.budgetGovernor.enabled | quote }}
+  BOSS_BUDGET_GOVERNOR_OVERRIDE_AUTOSCALER: {{ .Values.autoscaling.budgetGovernor.overrideAutoscaler | quote }}
+  BOSS_BUDGET_RED_MAX_REPLICAS: {{ .Values.autoscaling.budgetGovernor.redStateMaxReplicas | quote }}
+  BOSS_BUDGET_ORANGE_ALLOW_SCALE_UP: {{ .Values.autoscaling.budgetGovernor.orangeStateAllowScaleUp | quote }}
+  BOSS_CONCURRENCY_CEILING: {{ .Values.autoscaling.budgetGovernor.concurrencyCeiling | quote }}
+  BOSS_OBJECT_STORAGE_ENABLED: {{ .Values.objectStorage.enabled | quote }}
+  BOSS_OBJECT_STORAGE_BACKEND: {{ .Values.objectStorage.backend | quote }}
+  BOSS_OBJECT_STORAGE_BUCKET: {{ .Values.objectStorage.bucket | quote }}
+  BOSS_OBJECT_STORAGE_REGION: {{ .Values.objectStorage.region | quote }}
+  {{- if .Values.objectStorage.endpoint }}
+  BOSS_OBJECT_STORAGE_ENDPOINT: {{ .Values.objectStorage.endpoint | quote }}
+  {{- end }}

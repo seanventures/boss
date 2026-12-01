@@ -1,0 +1,166 @@
+# ==============================================================================
+# BOSS Official Kubernetes Helm Chart — High-Availability Production Profile (v1.3.1)
+# Ticket: BOSSAPP-1524
+#
+# Usage:
+#   helm upgrade --install boss ./deploy/helm/boss \
+#     -f ./deploy/helm/boss/values-ha.yaml \
+#     --namespace boss --create-namespace
+# ==============================================================================
+
+deploymentProfile: "ha"
+sizingProfile: "enterprise"
+
+api:
+  replicaCount: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  probes:
+    readiness:
+      enabled: true
+      path: /health
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+    liveness:
+      enabled: true
+      path: /health
+      initialDelaySeconds: 20
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    startup:
+      enabled: true
+      path: /health
+      initialDelaySeconds: 5
+      periodSeconds: 5
+      timeoutSeconds: 5
+      failureThreshold: 24
+  resources:
+    requests:
+      cpu: "1000m"
+      memory: "2Gi"
+    limits:
+      cpu: "4000m"
+      memory: "4Gi"
+  affinity:
+    podAntiAffinity: "hard"
+    topologyKey: "kubernetes.io/hostname"
+
+worker:
+  replicaCount: 4
+  terminationGracePeriodSeconds: 120
+  codeVersion: "1.3.1"
+  leaseTtlSeconds: 60
+  heartbeatIntervalSeconds: 15
+  selfFenceSeconds: 30
+  resources:
+    requests:
+      cpu: "1000m"
+      memory: "2Gi"
+    limits:
+      cpu: "4000m"
+      memory: "8Gi"
+  affinity:
+    podAntiAffinity: "soft"
+    topologyKey: "kubernetes.io/hostname"
+
+# Per-version pinned worker pools (BOSSAPP-1518) active for v1.3.1
+workerVersionPools:
+  - version: "1.3.1"
+    imageTag: "1.3.1"
+    replicaCount: 2
+    minReplicas: 1
+    maxReplicas: 16
+    draining: false
+
+externalPostgres:
+  external: true
+  host: "boss-pg-ha.db.internal"
+  port: 5432
+  database: "boss"
+  username: "boss_app"
+  sslMode: "verify-full"
+  pgbouncerPoolMode: "none"
+  poolSize: 15
+  maxOverflow: 15
+  existingSecret: "boss-postgres-credentials"
+  existingSecretDatabaseUrlKey: "database-url"
+
+externalRedis:
+  enabled: true
+  external: true
+  host: "boss-redis-ha.cache.internal"
+  port: 6379
+  tls: true
+  existingSecret: "boss-redis-credentials"
+  existingSecretUrlKey: "redis-url"
+
+pubsub:
+  backend: "redis"
+
+secrets:
+  existingMasterKeySecret: "boss-master-key"
+  masterKeySecretKey: "master.key"
+  masterKeyAutocreate: false
+  keyringProvider: "k8s_secret"
+  existingIdentitySecret: "boss-identity-keys"
+
+objectStorage:
+  enabled: true
+  backend: "s3"
+  bucket: "boss-ha-artifacts"
+  region: "us-east-1"
+  existingSecret: "boss-object-storage-credentials"
+
+autoscaling:
+  api:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 16
+    targetCPUUtilizationPercentage: 65
+    targetMemoryUtilizationPercentage: 75
+  worker:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 24
+    targetJobsPerWorker: 5
+    pollingIntervalSeconds: 15
+    cooldownPeriodSeconds: 120
+  keda:
+    enabled: true
+    fallbackFailureThreshold: 3
+    fallbackReplicas: 2
+    triggerAuthSecretName: "boss-postgres-credentials"
+    triggerAuthSecretKey: "database-url"
+  budgetGovernor:
+    enabled: true
+    overrideAutoscaler: true
+    redStateMaxReplicas: 0
+    orangeStateAllowScaleUp: false
+    concurrencyCeiling: 24
+    enforcementMode: "strict"
+
+pdb:
+  api:
+    enabled: true
+    minAvailable: 2
+  worker:
+    enabled: true
+    minAvailable: 2
+
+ingress:
+  enabled: true
+  className: "nginx"
+  hosts:
+    - host: boss.prod.internal
+      paths:
+        - path: /
+          pathType: Prefix
+
+networkPolicy:
+  enabled: true

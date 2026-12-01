@@ -1,0 +1,114 @@
+{{- if .Values.autoscaling.api.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "boss.fullname" . }}-api-hpa
+  labels:
+    {{- include "boss.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "boss.fullname" . }}-api
+  minReplicas: {{ .Values.autoscaling.api.minReplicas }}
+  maxReplicas: {{ .Values.autoscaling.api.maxReplicas }}
+  metrics:
+    {{- if .Values.autoscaling.api.targetCPUUtilizationPercentage }}
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.api.targetCPUUtilizationPercentage }}
+    {{- end }}
+    {{- if .Values.autoscaling.api.targetMemoryUtilizationPercentage }}
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.api.targetMemoryUtilizationPercentage }}
+    {{- end }}
+{{- end }}
+{{- if and .Values.autoscaling.worker.enabled (not .Values.autoscaling.keda.enabled) }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "boss.fullname" . }}-worker-hpa
+  labels:
+    {{- include "boss.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+  annotations:
+    {{- include "boss.budgetGovernorAnnotations" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "boss.fullname" . }}-worker
+  minReplicas: {{ .Values.autoscaling.worker.minReplicas }}
+  maxReplicas: {{ min (int .Values.autoscaling.worker.maxReplicas) (int .Values.autoscaling.budgetGovernor.concurrencyCeiling) }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.worker.targetCPUUtilizationPercentage }}
+{{- end }}
+{{- if .Values.autoscaling.keda.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ include "boss.fullname" . }}-keda-pg-auth
+  labels:
+    {{- include "boss.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  secretTargetRef:
+    - parameter: connection
+      name: {{ .Values.autoscaling.keda.triggerAuthSecretName | quote }}
+      key: {{ .Values.autoscaling.keda.triggerAuthSecretKey | quote }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "boss.fullname" . }}-worker-scaler
+  labels:
+    {{- include "boss.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+  annotations:
+    {{- include "boss.budgetGovernorAnnotations" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: {{ include "boss.fullname" . }}-worker
+  pollingInterval: {{ .Values.autoscaling.worker.pollingIntervalSeconds }}
+  cooldownPeriod: {{ .Values.autoscaling.worker.cooldownPeriodSeconds }}
+  minReplicaCount: {{ .Values.autoscaling.worker.minReplicas }}
+  maxReplicaCount: {{ min (int .Values.autoscaling.worker.maxReplicas) (int .Values.autoscaling.budgetGovernor.concurrencyCeiling) }}
+  fallback:
+    failureThreshold: {{ .Values.autoscaling.keda.fallbackFailureThreshold }}
+    replicas: {{ .Values.autoscaling.keda.fallbackReplicas }}
+  triggers:
+    - type: postgresql
+      metadata:
+        targetQueryValue: {{ .Values.autoscaling.worker.targetJobsPerWorker | quote }}
+        # HARD INVARIANT: Budget governor ALWAYS wins over the autoscaler.
+        # When budget is red/exhausted, KEDA query returns 0 regardless of queue depth.
+        query: >-
+          SELECT CASE
+            WHEN EXISTS (
+              SELECT 1 FROM budget_policies WHERE status IN ('red', 'exhausted')
+            ) THEN 0
+            ELSE (
+              SELECT COUNT(*)
+              FROM jobs j
+              WHERE j.status IN ('queued', 'failed_retryable')
+                AND j.run_after <= now()
+            )
+          END
+      authenticationRef:
+        name: {{ include "boss.fullname" . }}-keda-pg-auth
+{{- end }}
