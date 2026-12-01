@@ -241,11 +241,6 @@ const SENTENCES: Record<string, string> = {
   "boss.recommendation_recorded": "Recorded a fix for BOSS's developers",
 };
 
-function words(snake: string): string {
-  const s = snake.replace(/[._]/g, " ").trim();
-  return s ? s[0].toUpperCase() + s.slice(1) : "";
-}
-
 const INTERNAL_SERVICE_LABELS: Record<string, string> = {
   governed_code_task_service: "Build runner",
   "governed code task service": "Build runner",
@@ -266,18 +261,91 @@ function cleanStepLogWords(text: string): string {
   );
 }
 
+/** Words a log line says in capitals, or in full ("Pr opened" read as a typo). */
+const ACRONYMS: Record<string, string> = { pr: "PR", prs: "PRs", ci: "CI", api: "API", url: "URL", db: "database", cli: "CLI", id: "ID", ssh: "SSH", http: "HTTP", json: "JSON", yaml: "YAML" };
+
+/** "code_task.pr_opened_with_checks_failing" → "PR opened with checks failing": an id in
+ *  sentence case, its source's name dropped, acronyms kept, never Title Case Every Word. */
+export function kindWords(kind: string): string {
+  const parts = String(kind || "").split(".").filter(Boolean);
+  const tail = parts.length > 1 ? parts.slice(1).join(" ") : parts.join(" ");
+  const ws = tail.replace(/_/g, " ").trim().split(/\s+/).filter(Boolean).map((w) => ACRONYMS[w.toLowerCase()] ?? w.toLowerCase());
+  if (!ws.length) return "";
+  const first = ws[0];
+  return [first === first.toUpperCase() ? first : first[0].toUpperCase() + first.slice(1), ...ws.slice(1)].join(" ");
+}
+
+/** A stage name a person reads, or "" for the generic ones ("model_call", "llm"): "Model call:
+ *  model call failed" said the same thing twice. */
+function stageWords(stage: unknown): string {
+  const raw = String(stage ?? "").trim();
+  if (!raw || /^(model[_ ]?call|llm|model|call|unknown)$/i.test(raw)) return "";
+  return kindWords(`x.${raw}`);
+}
+
+/** The first plain clause of an error: no JSON, no "Exit code N" prefix, at most ~90 characters. */
+function firstClause(text: unknown): string {
+  let t = String(text ?? "").replace(/^\s*Exit code \d+\s*/i, "").split(/\n/).map((x) => x.trim()).find(Boolean) ?? "";
+  const brace = t.search(/[{[]/);
+  if (brace >= 0) t = t.slice(0, brace);
+  t = t.replace(/[\s:;,—-]+$/, "").trim();
+  return t.length > 90 ? `${t.slice(0, 89).trimEnd()}…` : t;
+}
+
+/** What an agent's tool does, in words: "Bash" → "a shell command". */
+const TOOL_WORDS: Record<string, string> = { bash: "a shell command", shell: "a shell command", read: "a file read", write: "a file write",
+  edit: "a file edit", multiedit: "a file edit", grep: "a code search", glob: "a file search", webfetch: "a web fetch", websearch: "a web search" };
+
+/** A process log's logger as a subsystem name: "db" → "Database". */
+function loggerWords(logger: string): string {
+  const k = logger.toLowerCase();
+  return INTERNAL_SERVICE_LABELS[k] ?? (k === "db" ? "Database" : kindWords(`x.${k}`));
+}
+
+/** A log message that is an event id with key=value fields ("code_task.fix_round_changed_nothing
+ *  run=crun_5f round=1") as words ("Fix round changed nothing"); anything else, its first clause. */
+function messageWords(message: unknown): string {
+  const m = String(message ?? "").trim();
+  const id = /^([a-z0-9_]+(?:\.[a-z0-9_]+)+)(?:\s+[\w.-]+=\S*)*\s*$/.exec(m);
+  return id ? kindWords(id[1]) : firstClause(m);
+}
+
 /** A log row as a sentence a person reads, or null for bookkeeping the panel leaves out. */
-export function stepLogSentence(item: Pick<ActivityLogItem, "source" | "kind" | "level" | "title" | "data">): string | null {
+export function stepLogSentence(item: Pick<ActivityLogItem, "source" | "kind" | "level" | "title" | "data"> & { body?: string }): string | null {
   const data = (item.data ?? {}) as Record<string, unknown>;
-  if (item.source === "app_log" && item.level !== "error" && item.level !== "warn") return null;
+  const loud = item.level === "error" || item.level === "warn";
+  if (item.source === "app_log" && !loud) return null;
   if (NOISE.has(item.kind)) return null;
   if (item.kind === "code_task.pr_opened") {
     const n = factText(data.number ?? data.pull_request_number ?? data.pr_number);
     return n ? `Opened pull request #${n}` : "Opened a pull request";
   }
   if (item.source === "llm_call") {
-    const stage = words(String(data.stage ?? item.kind.replace(/^llm\./, "")));
-    return `${stage || "Model"}: model call${data.ok === false ? " failed" : ""}`;
+    const stage = stageWords(data.stage ?? item.kind.replace(/^llm\./, ""));
+    if (data.ok === false) {
+      const why = firstClause(data.error);
+      return `${stage ? `${stage}: a` : "A"} model call failed${why ? ` (${why})` : ""}`;
+    }
+    return `${stage || "Model"}: model call`;
+  }
+  // AN AGENT'S TOOL CALL: only one that failed or warned is worth a line, said as what it was
+  // and what it said ("Implement: a shell command failed — curl: (5) Could not resolve proxy").
+  if (item.source === "agent_turn" || item.kind.startsWith("turn.")) {
+    if (!loud || !item.kind.startsWith("turn.tool_result")) return null;
+    const tool = String(data.tool ?? item.kind.split(".")[2] ?? "");
+    const what = TOOL_WORDS[tool.toLowerCase()] ?? (tool ? `the ${tool} tool` : "a tool");
+    const stage = stageWords(data.stage);
+    const said = firstClause(item.body);
+    const verb = item.level === "error" ? "failed" : "warned";
+    const head = `${stage ? `${stage}: ` : ""}${stage ? what : what[0].toUpperCase() + what.slice(1)} ${verb}`;
+    return said ? `${head} — ${said}` : head;
+  }
+  // A PROCESS LOG LINE: its subsystem and its own message, never "Log Db".
+  if (item.source === "app_log") {
+    const logger = String(data.logger ?? data.service ?? item.kind.replace(/^log\./, ""));
+    const said = messageWords(data.message ?? item.body);
+    const who = loggerWords(logger);
+    return said ? cleanStepLogWords(`${who}: ${said}`) : null;
   }
   if (item.source === "workflow_step") {
     const status = String(data.status ?? "");
@@ -294,8 +362,14 @@ export function stepLogSentence(item: Pick<ActivityLogItem, "source" | "kind" | 
     return cleanStepLogWords(data.sentence.trim());
   }
   if (SENTENCES[item.kind]) return SENTENCES[item.kind];
-  // Fallback: the classifier's title, without the source's name in front of it.
-  const raw = (item.title || words(item.kind)).replace(/^(Code Task|Workflow|Log|Llm)\s+/i, "");
+  // Fallback: the event's own id in sentence case ("PR opened with checks failing"), never the
+  // classifier's Title Case Of Every Word.
+  const flat = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const title = (item.title || "").replace(/^(Code Task|Workflow|Log|Llm)\s+/i, "");
+  // The classifier's title is often the kind in Title Case; then the kind's own words. A title
+  // that says more ("Governed Code Task Service started") is kept.
+  const mechanical = !title || flat(item.kind).endsWith(flat(title));
+  const raw = (mechanical ? kindWords(item.kind) : title) || title;
   return raw ? cleanStepLogWords(raw) : null;
 }
 

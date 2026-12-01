@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection
 
 from . import two_pass
 from .core import emit_event, json_hash, make_id, now_utc
+from ..identity.cascade import halt_words
 from . import run_code_pins
 from .workflow_custom_steps import (
     optional_inputs as custom_step_optional_inputs,
@@ -4463,8 +4464,9 @@ def _serialize_run(row: Any) -> dict[str, Any]:
         # The BOSS code it started on, and the card when it is held for a change (BOSSAPP-1518).
         "code_version": _json(row.get("code_version"), {}),
         "code_hold": _json(row.get("code_hold"), None),
-        "blocked_reason": row.get("blocked_reason"),
-        "error": row.get("error"),
+        # Said in words (cascade.halt_words): never "authority revoked: expired".
+        "blocked_reason": halt_words(row.get("blocked_reason")),
+        "error": halt_words(row.get("error")),
         "paused_at": _iso(row.get("paused_at")),
         "completed_at": _iso(row.get("completed_at")),
         "created_at": _iso(row["created_at"]),

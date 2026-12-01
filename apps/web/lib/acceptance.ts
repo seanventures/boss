@@ -144,7 +144,9 @@ export function parseBanner(v: unknown): Banner {
   const verdict = s(b.verdict);
   return {
     accepted: b.accepted === true,
-    verdict: verdict === "met" || verdict === "not_run" ? verdict : "not_met",
+    // NO VERDICT IS NOT CHECKED, never "Not accepted" (a skipped Acceptance step read "Not
+    // accepted · 4 P1"): only a check that judged the work says not_met.
+    verdict: verdict === "met" || verdict === "not_met" ? verdict : "not_run",
     headline: s(b.headline), detail: s(b.detail), diff_line: s(b.diff_line),
     counts: { met: n(c.met), partial: n(c.partial), missing: n(c.missing), human: n(c.human), unjudged: n(c.unjudged) },
   };
@@ -184,12 +186,39 @@ export function parseCommand(v: unknown): AccCommand {
   };
 }
 
+const PROTOCOL = /^[\s>*\-•`]*(?:\d+[.)]\s*)?\**\s*(?:FINDING|ISSUE|GAP)\s*:?\s*\**\s*(?:(?:BLOCKER|CRITICAL|HIGH|MAJOR|MEDIUM|MINOR|LOW|NIT|INFO|SECURITY)\b\s*)?(?:\**\s*`?[\w./-]+:\d+`?\**\s*)?/i;
+const SUMMARY = /^Must-haves:\s*(\d+) met(?:,\s*(\d+) partial)?(?:,\s*(\d+) missing)?/i;
+
+/**
+ * A finding's title as a person reads it (the engine's ledger.title_of, for rows written before
+ * it): never the reviewer's protocol prefix, severity token or file anchor ("FINDING: HIGH
+ * Makefile:40"), and never a gate's count line ("Must-haves: 0 met, 0 partial, 30 missing").
+ * Falls back to the body's own words when the title was only the prefix.
+ */
+export function findingTitle(title: string, body = ""): string {
+  const clean = (t: string): string => {
+    let w = t.replace(/\s+/g, " ").replace(/\[?\s*same\s+as\s+F-\d+\s*\]?/i, "").replace(/\s*\[\s*new\s*\]\s*$/i, "").trim();
+    const m = PROTOCOL.exec(w);
+    if (m && m[0].trim().replace(/[*`]/g, "")) w = w.slice(m[0].length).replace(/^[\s—–:-]+/, "").trim();
+    const sum = SUMMARY.exec(w);
+    if (sum) {
+      const [met, partial, missing] = [Number(sum[1]) || 0, Number(sum[2]) || 0, Number(sum[3]) || 0];
+      const total = met + partial + missing;
+      return total ? `${partial + missing} of ${total} must-haves not met` : "Must-haves not checked";
+    }
+    let head = w.split(/\s+[—–]\s+|\s+--\s+/)[0].trim();
+    if (head.length > 140) head = head.split(/(?<=[.!?])\s/)[0] ?? head;
+    return head ? head[0].toUpperCase() + head.slice(1) : head;
+  };
+  return clean(title) || clean(body) || title;
+}
+
 export function parseFinding(v: unknown): Finding {
   const f = o(v);
   const number = n(f.number);
   return {
     id: s(f.id), key: s(f.key) || (number ? `F-${number}` : ""), number, kind: s(f.kind), severity: toSeverity(f.severity),
-    title: s(f.title), body: s(f.body), status: toFindingStatus(f.status), contract_item_id: s(f.contract_item_id),
+    title: findingTitle(s(f.title), s(f.body)), body: s(f.body), status: toFindingStatus(f.status), contract_item_id: s(f.contract_item_id),
     seen_count: n(f.seen_count, 1), reopened_count: n(f.reopened_count),
     finders: a(f.finders).map(o).map((x) => ({ stage: s(x.stage), label: s(x.label) || s(x.stage), short: s(x.short) || s(x.stage).slice(0, 2).toUpperCase() }))
       .filter((x) => x.stage || x.label),

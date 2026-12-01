@@ -84,11 +84,59 @@ def _fold(text: Any) -> str:
     return " ".join(str(text or "").lower().split())
 
 
-def title_of(text: Any) -> str:
-    """A finding's title: its words up to the first em dash (the FINDING line's own split)."""
+def _raw_title(text: Any) -> str:
+    """The words up to the first em dash — what fingerprints were made from (kept as they were,
+    so a live row is still found again after titles became clean)."""
     words = " ".join(str(text or "").split())
     words = _NEW_TAG.sub("", _SAME_AS.sub("", words)).strip()
     return re.split(r"\s+[—–]\s+|\s+--\s+", words, maxsplit=1)[0].strip() or words
+
+
+#: A reviewer's protocol line: `FINDING: <SEVERITY> <path:line> — <words>` (any list marker or
+#: bold around it). Its prefix, severity and anchor are fields, never a title.
+_PROTOCOL = re.compile(
+    r"^[\s>*\-•`]*(?:\d+[.)]\s*)?\**\s*(?:FINDING|ISSUE|GAP)\s*:?\s*\**\s*"
+    r"(?:(?P<sev>BLOCKER|CRITICAL|HIGH|MAJOR|MEDIUM|MINOR|LOW|NIT|INFO|SECURITY)\b\s*)?"
+    r"(?:\**\s*`?(?P<path>[\w./\-]+\.?[\w\-]*):(?P<line>\d+)`?\**\s*)?", re.I)
+#: A gate's summary line ("Must-haves: 0 met, 0 partial, 30 missing"): a count, not a finding.
+_SUMMARY = re.compile(r"^Must-haves:\s*(?P<met>\d+) met(?:,\s*(?P<partial>\d+) partial)?"
+                      r"(?:,\s*(?P<missing>\d+) missing)?", re.I)
+
+
+def finding_line(text: Any) -> dict[str, Any]:
+    """One finding's words split into fields: {title, severity, path, line, words}. The protocol
+    prefix (`FINDING: HIGH Makefile:40 —`) becomes severity/path/line; the title is what the
+    finding SAYS — its words up to the first dash, else its first sentence."""
+    words = " ".join(str(text or "").split())
+    words = _NEW_TAG.sub("", _SAME_AS.sub("", words)).strip()
+    out: dict[str, Any] = {"severity": None, "path": None, "line": None}
+    m = _PROTOCOL.match(words)
+    if m and m.group(0).strip(" *`"):
+        out["severity"] = (m.group("sev") or "").lower() or None
+        if m.group("path"):
+            out["path"], out["line"] = m.group("path"), int(m.group("line"))
+        words = re.sub(r"^[\s—–:\-]+", "", words[m.end():]).strip() or words
+    summary = _SUMMARY.match(words)
+    if summary:
+        met = int(summary.group("met") or 0)
+        partial = int(summary.group("partial") or 0)
+        missing = int(summary.group("missing") or 0)
+        total = met + partial + missing
+        out["title"] = (f"{partial + missing} of {total} must-haves not met"
+                        if total else "Must-haves not checked")
+        out["words"] = words
+        return out
+    head = re.split(r"\s+[—–]\s+|\s+--\s+", words, maxsplit=1)[0].strip()
+    if len(head) > 140:
+        head = re.split(r"(?<=[.!?])\s", head, maxsplit=1)[0].strip()
+    out["title"], out["words"] = head or words, words
+    return out
+
+
+def title_of(text: Any) -> str:
+    """A finding's title: what it says, never its protocol prefix, severity token or anchor
+    (the Findings tab read "FINDING: HIGH Makefile:40"), and never a gate's count line."""
+    return str(finding_line(text)["title"] or "")
 
 
 def gap_fingerprint(contract_item_id: str) -> str:
@@ -98,7 +146,7 @@ def gap_fingerprint(contract_item_id: str) -> str:
 def review_fingerprint(path: Optional[str], text: Any) -> str:
     """`rv:<sha1(normalised path or '-', normalised title[:80])>` (LLD §5.2)."""
     p = _fold(path).lstrip("./") or "-"
-    t = re.sub(r"[^\w\s]", "", _fold(title_of(text)))[:80].strip()
+    t = re.sub(r"[^\w\s]", "", _fold(_raw_title(text)))[:80].strip()
     return "rv:" + hashlib.sha1(f"{p}|{t}".encode()).hexdigest()[:20]
 
 
@@ -686,6 +734,8 @@ def observe_review(connection: Any, *, project_id: str, lineage: str, run_id: Op
         seat = str(get_("stage") or stage or "review_code")
         path, line = get_("path"), get_("line")
         fp = review_fingerprint(path, body)
+        said = finding_line(body)
+        path, line = path or said["path"], line or said["line"]
         same = _SAME_AS.search(body)
         target = by_key(connection, project_id, f"F-{same.group(1)}") if same else None
         if target is not None and (

@@ -38,6 +38,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from boss_engine.ports import configure_engine_ports
 from boss_engine.services.build_budget import build_money_budget_micros as _build_money_budget_micros
 from boss_engine.identity.authn import AuthnError
+from boss_engine.identity.cascade import halt_words as _halt_words
 from boss_engine.services.coordination_read_model import (
     CoordinationSnapshot,
     build_coordination_snapshot,
@@ -27652,8 +27653,9 @@ def list_delivery_runs(
             "version": run["version"],
             "actor": run["actor"],
             "input": workflow_runtime.shown_run_input(run["input"] or {}),
-            "blocked_reason": run["blocked_reason"],
-            "error": run["error"],
+            # In words (cascade.halt_words), never "authority revoked: expired".
+            "blocked_reason": _halt_words(run["blocked_reason"]),
+            "error": _halt_words(run["error"]),
             # HELD FOR A BOSS CODE CHANGE (BOSSAPP-1518): the card the run page shows, and the
             # release it started on (run_code_pins).
             "code_hold": run["code_hold"],
