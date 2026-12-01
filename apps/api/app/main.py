@@ -34081,6 +34081,9 @@ app.include_router(itsm_connectors_router)
 from .routers.agency_crews import router as agency_crews_router  # noqa: E402  (BOSSAPP-1548)
 
 app.include_router(agency_crews_router)
+from .routers.multi_org import router as multi_org_router  # noqa: E402  (BOSSAPP-1523)
+
+app.include_router(multi_org_router)
 
 paid_router = None
 mount_edition_routers(app, settings.boss_edition, paid_router=paid_router)
