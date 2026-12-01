@@ -20,6 +20,8 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["activity/row/{}", "activity:read"],
   ["acts/{}", "agent:read"],
   ["acts/{}/tools", "agent:read"],
+  ["agency-crews", "agent:read"],
+  ["agency-crews/{}", "agent:read"],
   ["agent-feedback", "activity:read"],
   ["agent-groups", "agent:read"],
   ["agent-groups/runs", "workflow_run:read"],

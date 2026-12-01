@@ -1,0 +1,200 @@
+kind: WorkflowSpec
+id: api_gateway_onboarding
+name: Northgate API Gateway Onboarding
+version: 1.0.0
+description: >
+  Governed end-to-end onboarding for Northgate API Gateway tenant configurations:
+  deterministic validation and minimal autofix PR on bad configs, staging ChangeSet
+  deployment with contract, JWKS fail-closed, and PII redaction checks, automatic
+  staging rollback on check failure, and single human production approval promotion
+  with canonical deduplicated receipts.
+pack: api_gateway_onboarding
+entry_step: validate_and_fix
+checks_must_pass: true
+more_tests: false
+rules:
+  single_production_approval_only: true
+  jwks_fail_closed_verified_in_staging: true
+  pii_redaction_verified_in_staging: true
+  staging_rollback_on_contract_failure: true
+  every_effect_receipted_with_dedupe_key: true
+
+steps:
+  - id: validate_and_fix
+    title: Validate tenant config and prepare minimal fix
+    kind: capability
+    binding:
+      capability: build
+      inputs:
+        title:
+          from_input: title
+        instructions:
+          from_input: directive
+        start_from:
+          from_input: start_from
+        start_from_content:
+          from_input: start_from_content
+        target_path:
+          from_input: target_path
+    on_error: report_rejection
+    next:
+      - review_config
+
+  - id: review_config
+    title: Review tenant config changes
+    kind: capability
+    binding:
+      capability: review
+      inputs: {}
+    next:
+      - validation_gate
+
+  - id: validation_gate
+    title: Guidelines and schema checks pass?
+    kind: condition
+    expression:
+      not:
+        path: steps.validate_and_fix.output.checks_passed
+        op: eq
+        value: false
+    on_true: merge_tenant_config
+    on_false: report_validation_failure
+    next: []
+
+  - id: report_validation_failure
+    title: Reject invalid config and link fix PR
+    kind: capability
+    run_outcome: rejected
+    binding:
+      capability: notify
+      inputs:
+        channel:
+          from_input: notify_channel
+        message:
+          - "Rejected Northgate tenant config: {input.title}\n{steps.validate_and_fix.output.validation_report}\nProposed minimal fix PR: {steps.validate_and_fix.output.pull_request_url}"
+          - "Rejected Northgate tenant config: {input.title}\n{steps.validate_and_fix.output.validation_report}"
+          - "Rejected Northgate tenant config: {input.title}\nValidation failed against Northgate API guidelines."
+    next: []
+
+  - id: merge_tenant_config
+    title: Merge validated tenant config
+    kind: capability
+    binding:
+      capability: merge
+      inputs: {}
+    on_error: report_rejection
+    next:
+      - deploy_staging
+
+  - id: deploy_staging
+    title: Deploy tenant config to Northgate staging
+    kind: capability
+    binding:
+      capability: config_deploy
+      inputs:
+        app_name: Northgate API Gateway
+        environment: staging
+        source_file:
+          from_input: target_path
+    approval:
+      follows_policy: true
+    next:
+      - staging_contract_checks
+
+  - id: staging_contract_checks
+    title: Run contract, JWKS fail-closed, and PII redaction checks
+    kind: capability
+    binding:
+      capability: contract_test
+      inputs:
+        base_url:
+          from_step: deploy_staging
+          field: deployed_url
+    on_error: rollback_staging
+    next:
+      - promote_production
+
+  - id: promote_production
+    title: Promote verified bytes to Northgate production
+    kind: capability
+    binding:
+      capability: promote_config
+      inputs:
+        app_name: Northgate API Gateway
+        environment: production
+        deployment_id:
+          from_step: deploy_staging
+          field: deployment_id
+        bundle_sha256:
+          from_step: deploy_staging
+          field: bundle_sha256
+    approval:
+      mode: manual
+      on_timeout: block
+    next:
+      - report_promoted
+
+  - id: report_promoted
+    title: Report production promotion receipt
+    kind: capability
+    binding:
+      capability: notify
+      inputs:
+        channel:
+          from_input: notify_channel
+        message:
+          - "Onboarded to Northgate API Gateway: {input.title}\nStaging URL: {steps.deploy_staging.output.deployed_url}\nContract/JWKS/PII checks: {steps.staging_contract_checks.output.passed}/{steps.staging_contract_checks.output.total} passed\nProduction deployment: {steps.promote_production.output.deployment_id}"
+          - "Onboarded to Northgate API Gateway: {input.title}"
+    next: []
+
+  - id: rollback_staging
+    title: Roll back staging after check failure
+    kind: capability
+    binding:
+      capability: rollback_config
+      inputs:
+        deployment_id:
+          from_step: deploy_staging
+          field: deployment_id
+    on_error: report_rollback_failed
+    next:
+      - report_rollback
+
+  - id: report_rollback
+    title: Report automatic staging rollback
+    kind: capability
+    binding:
+      capability: notify
+      inputs:
+        channel:
+          from_input: notify_channel
+        message:
+          - "Rolled back from Northgate staging: {input.title}\n{steps.staging_contract_checks.output.results_table}"
+          - "Rolled back from Northgate staging: {input.title}"
+    next: []
+
+  - id: report_rollback_failed
+    title: Escalate failed staging rollback
+    kind: capability
+    binding:
+      capability: notify
+      inputs:
+        channel:
+          from_input: notify_channel
+        message:
+          - "Staging rollback failed for Northgate tenant: {input.title} — operator intervention required."
+    next: []
+
+  - id: report_rejection
+    title: Report onboarding rejection
+    kind: capability
+    run_outcome: rejected
+    binding:
+      capability: notify
+      inputs:
+        channel:
+          from_input: notify_channel
+        message:
+          - "Not onboarded to Northgate API Gateway: {input.title}\n{steps.validate_and_fix.output.validation_report}"
+          - "Not onboarded to Northgate API Gateway: {input.title}\nTenant configuration could not be validated or merged."
+    next: []

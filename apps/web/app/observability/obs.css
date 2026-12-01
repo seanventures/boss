@@ -554,3 +554,297 @@ a.obs-who:hover .obs-who-name { text-decoration: underline; }
   .obs-arow-links .obs-project-health { min-width: 44px; justify-content: center; }
 }
 @media (prefers-reduced-motion: reduce) { .obs-arow { animation: none; transition: none; } }
+
+/* ── AI SRE Incident Squad Flow Diagram (BOSSAPP-910; tokens only, zero hex) ──────────────── */
+.sre-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  min-width: 0;
+}
+.sre-flow-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.sre-flow-service {
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: var(--fs-body);
+  color: var(--ink);
+  margin-right: 4px;
+}
+.sre-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: var(--fs-tag);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sre-badge[data-tone="amber"] {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-color: color-mix(in srgb, var(--amber) 45%, transparent);
+}
+.sre-badge[data-tone="green"] {
+  color: var(--green);
+  background: var(--green-soft);
+  border-color: color-mix(in srgb, var(--green) 40%, transparent);
+}
+.sre-badge[data-tone="red"] {
+  color: var(--red);
+  background: var(--red-soft);
+  border-color: color-mix(in srgb, var(--red) 40%, transparent);
+}
+.sre-badge[data-tone="accent"] {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.sre-canvas {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 6px 2px;
+}
+.sre-stage-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.sre-stage-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 148px;
+  max-width: 184px;
+}
+.sre-stage-head {
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  color: var(--faint);
+  letter-spacing: 0.02em;
+}
+.sre-arrow-svg {
+  width: 28px;
+  height: 18px;
+  flex: none;
+  overflow: visible;
+}
+.sre-arrow-path {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.sre-arrow-head {
+  fill: var(--border-strong);
+}
+
+.sre-node-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sre-node {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: var(--r);
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.sre-node:hover {
+  border-color: var(--accent-text);
+}
+.sre-node:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+.sre-node[data-selected="true"] {
+  border-color: var(--accent-text);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.sre-node[data-tone="amber"],
+.sre-node[data-type="needs_you"] {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+}
+.sre-node[data-tone="green"] {
+  border-color: color-mix(in srgb, var(--green) 55%, transparent);
+  background: var(--green-soft);
+}
+.sre-node[data-tone="red"] {
+  border-color: color-mix(in srgb, var(--red) 55%, transparent);
+  background: var(--red-soft);
+}
+.sre-node[data-tone="accent"] {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--accent-soft);
+}
+.sre-node-label {
+  font-size: var(--fs-ui);
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.25;
+}
+.sre-node-meta {
+  font-size: var(--fs-tag);
+  color: var(--muted);
+}
+.sre-node-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.sre-chip-xs {
+  font-size: var(--fs-tag);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+.sre-action-btn {
+  align-self: stretch;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--amber);
+  background: var(--amber);
+  color: var(--surface);
+  font: inherit;
+  font-size: var(--fs-meta);
+  font-weight: 700;
+  cursor: pointer;
+}
+.sre-action-btn:hover {
+  opacity: 0.92;
+}
+.sre-action-btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.sre-dissent-branch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed color-mix(in srgb, var(--red) 40%, transparent);
+}
+.sre-dissent-svg {
+  width: 44px;
+  height: 24px;
+  flex: none;
+  overflow: visible;
+}
+.sre-dissent-line {
+  fill: none;
+  stroke: var(--red);
+  stroke-width: 1.8;
+  stroke-dasharray: 4 3;
+}
+.sre-dissent-head {
+  fill: var(--red);
+}
+.sre-dissent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px dashed var(--red);
+  background: var(--red-soft);
+  color: var(--red);
+  font: inherit;
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  cursor: pointer;
+}
+.sre-dissent-pill:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
+}
+
+.sre-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  background: var(--surface-2);
+}
+.sre-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sre-detail-title {
+  font-weight: 700;
+  font-size: var(--fs-body);
+  color: var(--ink);
+}
+.sre-detail-close {
+  padding: 3px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-tag);
+  cursor: pointer;
+}
+.sre-detail-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sre-detail-k {
+  font-size: var(--fs-tag);
+  font-weight: 700;
+  color: var(--faint);
+}
+.sre-detail-v {
+  font-size: var(--fs-ui);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.sre-detail-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--fs-ui);
+  color: var(--ink);
+}
+.sre-detail-mono {
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  color: var(--muted);
+}

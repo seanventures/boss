@@ -1,0 +1,112 @@
+id: sre_reliability_crew
+version: "1.0.0"
+name: SRE & Reliability Crew
+division: engineering
+tagline: Structured SEV1-SEV4 incident triage, root cause analysis, staging mitigation, approval gate, and blameless postmortem.
+estimated_setup_seconds: 20
+strategy_playbooks:
+  - agency-strategy-scenario-incident-response
+  - agency-strategy-phase-6-operate
+  - agency-strategy-handoff-templates
+members:
+  - template_id: agency_engineering_incident_response_commander
+    role_title: Incident Commander
+    role_key: incident_commander
+    responsibilities:
+      - Lead structured SEV1-SEV4 triage, severity classification, and stakeholder communications
+      - Coordinate responders across time-boxed investigation and mitigation milestones
+    playbook_skills:
+      - agency-engineering-incident-response-commander
+      - agency-strategy-scenario-incident-response
+  - template_id: agency_engineering_sre
+    role_title: Reliability & Observability Engineer
+    role_key: sre
+    responsibilities:
+      - Correlate metrics, logs, traces, and SLO error-budget burn to isolate root cause
+      - Recommend durable reliability fixes and alerting improvements
+    playbook_skills:
+      - agency-engineering-sre
+      - agency-strategy-phase-6-operate
+  - template_id: agency_support_infrastructure_maintainer
+    role_title: Infrastructure Maintainer
+    role_key: infra_steward
+    responsibilities:
+      - Author and validate non-destructive staging mitigations with deterministic rollback steps
+      - Guard infrastructure change sets and production health invariants
+    playbook_skills:
+      - agency-support-infrastructure-maintainer
+  - template_id: agency_project_management_meeting_notes_specialist
+    role_title: Postmortem Scribe
+    role_key: archivist
+    responsibilities:
+      - Capture timeline events, decisions, and owner-tagged follow-up actions
+      - Produce a blameless postmortem linked to receipts and verification evidence
+    playbook_skills:
+      - agency-project-management-meeting-notes-specialist
+      - agency-strategy-handoff-templates
+handoff_workflow:
+  workflow_key: crew_sre_reliability_handoff
+  name: SRE & Reliability Handoff Workflow
+  description: Incident triage -> root cause analysis -> staging mitigation -> human approval gate -> blameless postmortem.
+  derived_from_strategy: agency-strategy-scenario-incident-response
+  spec:
+    entry_step: incident_triage
+    steps:
+      - id: incident_triage
+        kind: capability
+        title: Incident Triage
+        captain: incident_commander
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Classify incident severity (SEV1-SEV4), establish blast radius and customer impact, and open a structured response brief.
+        next:
+          - root_cause_analysis
+      - id: root_cause_analysis
+        kind: capability
+        title: Root Cause Analysis
+        captain: sre
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Analyze metrics, logs, recent deployments, and SLO error-budget burn to identify primary and contributing root causes.
+        next:
+          - staging_mitigation
+      - id: staging_mitigation
+        kind: capability
+        title: Staging Mitigation
+        captain: infra_steward
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Prepare and verify a reversible staging mitigation plan with explicit rollback steps and health checks.
+        next:
+          - mitigation_approval_gate
+      - id: mitigation_approval_gate
+        kind: decision
+        title: Mitigation Approval Gate
+        captain: human
+        question: Approve the staging-verified mitigation and rollback plan for production execution?
+        guidance: Verify staging health signals, rollback procedure completeness, and zero destructive side effects before approving.
+        next:
+          - blameless_postmortem
+      - id: blameless_postmortem
+        kind: capability
+        title: Blameless Postmortem
+        captain: archivist
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Compile the blameless postmortem with exact timeline, root causes, SLO impact, and owner-assigned prevention actions.
+        next: []
+governance_defaults:
+  budget_cap_cents: 20000
+  approval_gates:
+    - mitigation_approval_gate
+  non_destructive_default: true
+  require_receipt_per_effect: true
+  require_budget_reservation: true

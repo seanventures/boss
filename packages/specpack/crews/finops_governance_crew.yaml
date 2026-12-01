@@ -1,0 +1,102 @@
+id: finops_governance_crew
+version: "1.0.0"
+name: FinOps & Governance Crew
+division: finance
+tagline: Continuous cloud & model spend audits, SLO-safe cost optimization, governance checks, and executive scorecards.
+estimated_setup_seconds: 18
+strategy_playbooks:
+  - agency-strategy-executive-brief
+  - agency-strategy-phase-6-operate
+  - agency-strategy-handoff-templates
+members:
+  - template_id: agency_support_finance_tracker
+    role_title: FinOps Analyst
+    role_key: finops_sentinel
+    responsibilities:
+      - Track budget-vs-actual variance across cloud accounts, model routing, and project envelopes
+      - Surface spend anomalies and unit-economics drift early
+    playbook_skills:
+      - agency-support-finance-tracker
+      - agency-finance-fpa-analyst
+  - template_id: agency_engineering_finops_engineer
+    role_title: Cost Optimization Engineer
+    role_key: finops_sentinel
+    responsibilities:
+      - Propose SLO-safe rightsizing, storage/egress savings, and model-routing cost optimizations
+      - Quantify projected monthly savings and rollback safety for each proposal
+    playbook_skills:
+      - agency-engineering-finops-engineer
+      - agency-strategy-phase-6-operate
+  - template_id: agency_support_legal_compliance_checker
+    role_title: Governance Auditor
+    role_key: compliance_officer
+    responsibilities:
+      - Audit budget guardrails, data-residency commitments, and vendor compliance obligations
+      - Verify every proposed optimization honors policy and approval thresholds
+    playbook_skills:
+      - agency-support-legal-compliance-checker
+  - template_id: agency_support_executive_summary_generator
+    role_title: Executive Reporter
+    role_key: chief_of_staff
+    responsibilities:
+      - Distill variance data, savings proposals, and governance posture into a crisp executive scorecard
+      - Highlight decisions requiring leadership sign-off and budget reallocation
+    playbook_skills:
+      - agency-support-executive-summary-generator
+      - agency-strategy-executive-brief
+      - agency-strategy-handoff-templates
+handoff_workflow:
+  workflow_key: crew_finops_governance_handoff
+  name: FinOps & Governance Handoff Workflow
+  description: Spend audit -> optimization & compliance proposals -> human budget approval gate -> executive scorecard.
+  derived_from_strategy: agency-strategy-executive-brief
+  spec:
+    entry_step: spend_audit
+    steps:
+      - id: spend_audit
+        kind: capability
+        title: Spend Audit
+        captain: finops_sentinel
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Audit cloud infrastructure and model spend variance against project budgets, tagging coverage, and cost anomalies.
+        next:
+          - optimization_proposals
+      - id: optimization_proposals
+        kind: capability
+        title: Optimization & Governance Proposals
+        captain: compliance_officer
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Review proposed SLO-safe cost optimizations for policy compliance, contract commitments, and non-destructive rollback safety.
+        next:
+          - budget_approval_gate
+      - id: budget_approval_gate
+        kind: decision
+        title: Budget Approval Gate
+        captain: human
+        question: Approve the proposed cost optimization actions and updated project budget caps?
+        guidance: Confirm projected savings, zero SLO degradation risk, and compliance clearance before applying budget or infra adjustments.
+        next:
+          - executive_scorecard
+      - id: executive_scorecard
+        kind: capability
+        title: Executive Scorecard
+        captain: chief_of_staff
+        binding:
+          agent_work: true
+          inputs:
+            instructions:
+              literal: Synthesize approved optimizations, budget posture, and governance readiness into a concise executive FinOps scorecard.
+        next: []
+governance_defaults:
+  budget_cap_cents: 12000
+  approval_gates:
+    - budget_approval_gate
+  non_destructive_default: true
+  require_receipt_per_effect: true
+  require_budget_reservation: true
