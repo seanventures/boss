@@ -905,6 +905,8 @@ def manifest_problem(doc: Any) -> Optional[str]:
     registry, or None."""
     if not isinstance(doc, dict):
         return "a package.json cannot be read"
+    if doc.get("bundleDependencies") or doc.get("bundledDependencies"):
+        return "it bundles dependencies (bundled packages are not installed before the seal)"
     for section in ("dependencies", "devDependencies", "optionalDependencies",
                     "peerDependencies", "overrides", "resolutions"):
         stack = [doc.get(section) or {}]
@@ -920,6 +922,22 @@ def manifest_problem(doc: Any) -> Optional[str]:
     return None
 
 
+_SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+
+
+def _registry_entry(name: str, e: Mapping[str, Any]) -> Optional[str]:
+    """One installed package of a lockfile: a plain semver version, the registry's own tarball
+    URL and an integrity hash — nothing bundled. No entry is ever skipped (PR #436 re-review:
+    an `inBundle` entry with a git URL made `npm ci` run `git ls-remote`)."""
+    if e.get("inBundle") or e.get("bundled"):
+        return f"{name} is bundled (bundled packages are not installed before the seal)"
+    if not _SEMVER.match(str(e.get("version") or "")):
+        return f"{name} has a version that is not a registry version"
+    if not _registry_tarball(e.get("resolved")) or not e.get("integrity"):
+        return f"{name} is not a registry tarball with an integrity hash"
+    return None
+
+
 def _npm_lock_problem(text: str) -> Optional[str]:
     try:
         doc = json.loads(text)
@@ -930,25 +948,30 @@ def _npm_lock_problem(text: str) -> Optional[str]:
     pkgs = doc.get("packages")
     if isinstance(pkgs, dict):
         for key, e in pkgs.items():
-            if key == "" or not isinstance(e, dict):
+            if not isinstance(e, dict):
+                return f"{key or 'the root'} cannot be read"
+            if key == "" or (_inside(key) and "node_modules" not in Path(key).parts):
+                # The root, or an in-repo workspace folder: its OWN manifest, vetted as one.
+                if key and e.get("resolved"):
+                    return f"the workspace {key} is resolved from elsewhere"
+                bad = manifest_problem(e)
+                if bad:
+                    return f"{key or 'the root'}: {bad}"
                 continue
             if e.get("link"):
-                if not _inside(str(e.get("resolved") or "")):
+                if e.get("inBundle") or not _inside(str(e.get("resolved") or "")):
                     return f"{key} links to a path outside the repository"
                 continue
-            if e.get("inBundle"):
-                continue
-            if not _registry_tarball(e.get("resolved")) or not e.get("integrity"):
-                return f"{key} is not a registry tarball with an integrity hash"
+            bad = _registry_entry(key, e)
+            if bad:
+                return bad
         return None
-    def walk(deps: Any) -> Optional[str]:     # lockfile v1
+
+    def walk(deps: Any) -> Optional[str]:     # lockfile v1: every entry, nested too
         for name, e in (deps or {}).items():
             if not isinstance(e, dict):
                 return f"{name} cannot be read"
-            if not e.get("bundled") and (not _registry_tarball(e.get("resolved"))
-                                         or not e.get("integrity")):
-                return f"{name} is not a registry tarball with an integrity hash"
-            bad = walk(e.get("dependencies"))
+            bad = _registry_entry(name, e) or walk(e.get("dependencies"))
             if bad:
                 return bad
         return None
@@ -967,12 +990,16 @@ def _yarn_lock_problem(text: str) -> Optional[str]:
             if key == "__metadata":
                 continue
             res = str((e or {}).get("resolution") or "") if isinstance(e, dict) else ""
-            spec = res.rsplit("@", 1)[-1] if "@" in res[1:] else ""
+            if "::" in res:
+                # `::__archiveUrl=…`, `::locator=…`: parameters that point the fetch elsewhere.
+                return f"{key} carries resolution parameters"
+            spec = _split_pattern(res)[1]
             if spec.startswith("workspace:"):
                 if not _inside(spec[len("workspace:"):]):
                     return f"{key} is a workspace outside the repository"
                 continue
-            if not spec.startswith("npm:") or not e.get("checksum"):
+            if not spec.startswith("npm:") or not _SEMVER.match(spec[4:]) \
+                    or not e.get("checksum"):
                 return f"{key} is not a registry package with a checksum"
         return None
     # yarn 1: blocks of `pattern[, pattern]:` then indented fields
@@ -984,6 +1011,9 @@ def _yarn_lock_problem(text: str) -> Optional[str]:
         specs = [_split_pattern(x)[1] for x in head.rstrip().rstrip(":").split(",")]
         if not all(_registry_spec(sp) for sp in specs):
             return f"{head.strip()[:80]} is not a registry dependency"
+        v = re.search(r'(?m)^\s+version\s+"?([^"\s]+)', b)
+        if not v or not _SEMVER.match(v.group(1)):
+            return f"{head.strip()[:80]} has a version that is not a registry version"
         m = re.search(r'(?m)^\s+resolved\s+"?([^"\s]+)', b)
         if not m or not _registry_tarball(m.group(1).split("#", 1)[0]) \
                 or not re.search(r"(?m)^\s+integrity\s+\S", b):

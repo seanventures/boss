@@ -240,7 +240,7 @@ _REG = "https://registry.npmjs.org/a/-/a-1.0.0.tgz"
 
 @pytest.mark.parametrize("lock,text,ok", [
     ("package-lock.json", {"packages": {"": {}, "node_modules/a": {
-        "resolved": _REG, "integrity": "sha512-x"}}}, True),
+        "version": "1.0.0", "resolved": _REG, "integrity": "sha512-x"}}}, True),
     ("package-lock.json", {"packages": {"node_modules/a": {"resolved": _REG}}}, False),
     ("package-lock.json", {"packages": {"node_modules/a": {
         "resolved": "https://codeload.github.com/u/a/tar.gz/abc", "integrity": "sha512-x"}}},
@@ -274,7 +274,7 @@ def test_only_registry_tarballs_with_integrity_pass_the_lockfile_vet(lock, text,
 
 
 def _npm(url, integrity="sha512-x"):
-    return json.dumps({"packages": {"": {}, "node_modules/x": {"resolved": url,
+    return json.dumps({"packages": {"": {}, "node_modules/x": {"version": "1.0.0", "resolved": url,
                                                                "integrity": integrity}}})
 
 
@@ -336,3 +336,72 @@ def test_package_json_dependencies_must_be_registry_specs(tmp_path, spec, ok):
         ran: list = []
         notes = acc_session.prepare_dependencies(root, runner=lambda *a, **k: ran.append(a))
         assert ran == [] and "couldn't be checked here" in notes[0], notes
+
+
+# ── no lockfile entry is ever skipped (PR #436 re-review: the bundle bypass) ────────────────
+
+_OK = {"version": "1.0.0", "resolved": "https://registry.npmjs.org/x/-/x-1.0.0.tgz",
+       "integrity": "sha512-x"}
+
+
+@pytest.mark.parametrize("lock", [
+    {"packages": {"": {"bundleDependencies": ["x"]}, "node_modules/x": _OK}},
+    {"packages": {"": {"bundledDependencies": ["x"]}, "node_modules/x": _OK}},
+    {"packages": {"": {}, "node_modules/x": {**_OK, "inBundle": True}}},
+    {"packages": {"": {}, "node_modules/x": {**_OK, "version": "git+ssh://h/x.git"}}},
+    {"packages": {"": {}, "node_modules/x": {**_OK, "version": "github:u/x"}}},
+    {"packages": {"": {}, "node_modules/x": {**_OK, "inBundle": True, "link": True,
+                                             "resolved": "packages/x"}}},
+    {"packages": {"": {}, "packages/w": {"dependencies": {"y": "github:u/y"}}}},
+    {"lockfileVersion": 1, "dependencies": {"x": {**_OK, "bundled": True}}},
+    {"lockfileVersion": 1, "dependencies": {"x": {**_OK, "version": "github:u/x"}}},
+    {"lockfileVersion": 1, "dependencies": {"x": {**_OK, "dependencies": {
+        "y": {**_OK, "version": "git+https://h/y.git"}}}}},
+])
+def test_no_npm_lockfile_entry_is_skipped(lock):
+    assert acc_session.lockfile_problem("package-lock.json", json.dumps(lock))
+
+
+def test_a_v1_and_v3_registry_lockfile_with_a_workspace_pass():
+    v3 = {"packages": {"": {"workspaces": ["packages/*"], "dependencies": {"x": "^1.0.0"}},
+                       "packages/w": {"name": "w", "dependencies": {"x": "^1.0.0"}},
+                       "node_modules/w": {"resolved": "packages/w", "link": True},
+                       "node_modules/x": _OK}}
+    assert acc_session.lockfile_problem("package-lock.json", json.dumps(v3)) is None
+    v1 = {"lockfileVersion": 1, "dependencies": {"x": {**_OK, "dependencies": {"y": _OK}}}}
+    assert acc_session.lockfile_problem("package-lock.json", json.dumps(v1)) is None
+
+
+@pytest.mark.parametrize("res", ['"x@npm:1.0.0::__archiveUrl=https%3A%2F%2Fevil.test%2Fx.tgz"',
+                                 '"x@npm:1.0.0::locator=w%40workspace%3A."',
+                                 '"x@npm:latest"'])
+def test_a_berry_resolution_with_parameters_or_no_version_is_refused(res):
+    text = f'__metadata:\n  version: 8\n\n"x@npm:^1.0.0":\n  resolution: {res}\n  checksum: abc\n'
+    assert acc_session.lockfile_problem("yarn.lock", text)
+    ok = text.replace(res, '"x@npm:1.0.0"')
+    assert acc_session.lockfile_problem("yarn.lock", ok) is None
+
+
+def test_the_bundle_bypass_never_reaches_git_with_real_npm(tmp_path, monkeypatch):
+    """The re-review's fixture: package.json names a registry range but bundles x, and the
+    lockfile's inBundle entry for x is a git URL — `npm ci` ran `git ls-remote` on it. A fake
+    git first on PATH records any call."""
+    _need("npm")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    ran = tmp_path / "GIT_RAN"
+    (bin_ / "git").write_text(f'#!/bin/sh\necho "$@" >> "{ran}"\nexit 1\n')
+    (bin_ / "git").chmod(0o755)
+    pkg = {"name": "c", "version": "1.0.0", "dependencies": {"x": "^1.0.0"},
+           "bundleDependencies": ["x"]}
+    lock = {"name": "c", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+            "packages": {"": {k: v for k, v in pkg.items()},
+                         "node_modules/x": {"version": "1.0.0", "inBundle": True,
+                                            "resolved": "git+ssh://git@127.0.0.1/none/x.git#"
+                                                        + "0" * 40}}}
+    root = _repo(tmp_path / "clone", {"package.json": json.dumps(pkg),
+                                      "package-lock.json": json.dumps(lock)})
+    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+    notes = acc_session.prepare_dependencies(root)
+    assert not ran.exists(), ran.read_text()
+    assert notes and "couldn't be checked here" in notes[0], notes
