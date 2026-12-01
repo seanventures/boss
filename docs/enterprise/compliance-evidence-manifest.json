@@ -4,7 +4,7 @@
   "certification_disclaimer": "BOSS holds no third-party security certification (no SOC 2 Type II report and no ISO/IEC 27001 certificate). This living evidence pack verifies software-enforced controls, live RBAC operation coverage, and SHA-256 digests of on-disk automated proof suites so self-hosted operators can attach auditable software evidence inside their own compliance programs.",
   "overall_status": "verified",
   "all_verified": true,
-  "evidence_fingerprint_sha256": "c59330f79a6f90fdd2f399494facbc8136b09764261f891287c5844dcc1bb183",
+  "evidence_fingerprint_sha256": "f616a7a4592505c0b69782fb28965adff8b274a7ddbbada17d58bd297e50b3da",
   "summary": {
     "frameworks_total": 3,
     "controls_total": 48,
@@ -1594,8 +1594,8 @@
             {
               "path": "engine/tests/test_api_gateway_onboarding_1127_1282.py",
               "exists": true,
-              "sha256": "7aa7f392cb23f8cbbd0e23a9e82afd5d6794301f8b464d6e08e793255fad1955",
-              "bytes": 22114
+              "sha256": "efc64b397eda3d55a4abe662e028afb2c9ef3687d50b6c61f2faa37b093504d1",
+              "bytes": 22185
             },
             {
               "path": "engine/tests/test_deps_audit_strict.py",
@@ -2182,8 +2182,8 @@
             {
               "path": "engine/tests/test_api_gateway_onboarding_1127_1282.py",
               "exists": true,
-              "sha256": "7aa7f392cb23f8cbbd0e23a9e82afd5d6794301f8b464d6e08e793255fad1955",
-              "bytes": 22114
+              "sha256": "efc64b397eda3d55a4abe662e028afb2c9ef3687d50b6c61f2faa37b093504d1",
+              "bytes": 22185
             },
             {
               "path": "engine/tests/test_no_self_fix_installs_without_an_approved_decision.py",
@@ -3337,8 +3337,8 @@
             {
               "path": "engine/tests/test_api_gateway_onboarding_1127_1282.py",
               "exists": true,
-              "sha256": "7aa7f392cb23f8cbbd0e23a9e82afd5d6794301f8b464d6e08e793255fad1955",
-              "bytes": 22114
+              "sha256": "efc64b397eda3d55a4abe662e028afb2c9ef3687d50b6c61f2faa37b093504d1",
+              "bytes": 22185
             }
           ],
           "enterprise_docs": [
@@ -3484,8 +3484,8 @@
             {
               "path": "engine/tests/test_api_gateway_onboarding_1127_1282.py",
               "exists": true,
-              "sha256": "7aa7f392cb23f8cbbd0e23a9e82afd5d6794301f8b464d6e08e793255fad1955",
-              "bytes": 22114
+              "sha256": "efc64b397eda3d55a4abe662e028afb2c9ef3687d50b6c61f2faa37b093504d1",
+              "bytes": 22185
             }
           ],
           "enterprise_docs": [
@@ -5520,8 +5520,8 @@
     "engine/tests/test_api_gateway_onboarding_1127_1282.py": {
       "path": "engine/tests/test_api_gateway_onboarding_1127_1282.py",
       "exists": true,
-      "sha256": "7aa7f392cb23f8cbbd0e23a9e82afd5d6794301f8b464d6e08e793255fad1955",
-      "bytes": 22114,
+      "sha256": "efc64b397eda3d55a4abe662e028afb2c9ef3687d50b6c61f2faa37b093504d1",
+      "bytes": 22185,
       "kind": "proof_test"
     },
     "engine/tests/test_atboss_pr_review_loop_1546.py": {
