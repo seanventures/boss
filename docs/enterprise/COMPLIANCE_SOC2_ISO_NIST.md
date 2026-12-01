@@ -1,6 +1,6 @@
 # Automated Enterprise Compliance & Assurance Evidence Pack
 
-> **Target Release:** `v1.3.1` · **Schema:** `1.0.0` · **Overall Status:** `verified` · **Evidence Fingerprint (SHA-256):** `7f450e32e2db6734d0b130001baf037ae1e92b20afab5779c147403fda0cd239`
+> **Target Release:** `v1.3.1` · **Schema:** `1.0.0` · **Overall Status:** `verified` · **Evidence Fingerprint (SHA-256):** `c59330f79a6f90fdd2f399494facbc8136b09764261f891287c5844dcc1bb183`
 
 **Disclaimer:** BOSS holds no third-party security certification (no SOC 2 Type II report and no ISO/IEC 27001 certificate). This living evidence pack verifies software-enforced controls, live RBAC operation coverage, and SHA-256 digests of on-disk automated proof suites so self-hosted operators can attach auditable software evidence inside their own compliance programs.
 
@@ -25,9 +25,9 @@ Computed directly from committed repository truth (zero hand-edited counts):
 
 | Metric | Live Value |
 |---|---|
-| Matrix SHA-256 | `535bd4b87a860532172a771a4b2d8928995e3485d28ff253043be0d95a003884` |
-| Total HTTP Operations | **2575** |
-| Permission-Gated (`permit`) | **2378** |
+| Matrix SHA-256 | `ccb6a003a05901f69628d4bc103e9fb897ee75b7a8fc683e433689c61af649e5` |
+| Total HTTP Operations | **2584** |
+| Permission-Gated (`permit`) | **2387** |
 | Explicitly Public (`public:*`) | **118** |
 | Session-Authenticated (`authenticated`) | **79** |
 | Undeclared Operations | **0** |
@@ -156,7 +156,7 @@ Every proof test suite, enterprise control document, RBAC matrix, identity catal
 | `implementation` | `engine/boss_engine/identity/api_keys.py` | `verified` | 19279 | `f2409753ab25726e143a2f396fa2916aafec974d292d7c059587cc4161ffa315` |
 | `implementation` | `engine/boss_engine/identity/approval_delegations.py` | `verified` | 37561 | `1ac751460153dc8b34d5ac42b033964c44202396154d6fbf42456118a9c33501` |
 | `implementation` | `engine/boss_engine/identity/approvals.py` | `verified` | 21322 | `f11d2c6b0a259ec240a457d24fde8a4fc4547bcfcc24e60c49768533c79ed113` |
-| `implementation` | `engine/boss_engine/identity/audit.py` | `verified` | 46315 | `c5e62d9759270ba03c031238c7689af8a69b070ab4e5ff48abe585a74f7ce658` |
+| `implementation` | `engine/boss_engine/identity/audit.py` | `verified` | 46587 | `da8063d91624c1b17b04f5e8e860587b4937bec5ebc9f775e1b6328fa6a62eef` |
 | `implementation` | `engine/boss_engine/identity/authn.py` | `verified` | 22458 | `b00a86afd5c46aae534b254072dd2412435213144687a6d7c52d6134f00b3e06` |
 | `implementation` | `engine/boss_engine/identity/authz.py` | `verified` | 48370 | `e1dbc54cfd1d76eff10e027784c9917fbbac9d2400c1876698b1d41f808b166a` |
 | `implementation` | `engine/boss_engine/identity/bindings.py` | `verified` | 26749 | `8a1652137961bf3f9de137ebe9b4e123afdec2e25c3b69116a9e2d2579d65c22` |
@@ -289,7 +289,7 @@ Every proof test suite, enterprise control document, RBAC matrix, identity catal
 | `implementation` | `scripts/sbom.sh` | `verified` | 7209 | `a542f5b1fe85c6aae841ca4815d9c96643b0d422ed48311b651707e525dfd3bf` |
 | `proof_test` | `scripts/tests/test_boss_merge_gate_1547.py` | `verified` | 20598 | `5f8a38269ce0a84f01c7145f8af569032e53e1a5c25b6efd9c22d17333fd5593` |
 | `proof_test` | `scripts/tests/test_encrypted_backups_1530.py` | `verified` | 32631 | `bec54060c844def0e0c26003814590f6e56228d662fcf2bc392e77a0c7c27279` |
-| `rbac_matrix` | `tests/identity/matrix.yaml` | `verified` | 247583 | `535bd4b87a860532172a771a4b2d8928995e3485d28ff253043be0d95a003884` |
+| `rbac_matrix` | `tests/identity/matrix.yaml` | `verified` | 248597 | `ccb6a003a05901f69628d4bc103e9fb897ee75b7a8fc683e433689c61af649e5` |
 
 ## Regeneration & CI Drift Detection
 

@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2575 operations.
+# 2584 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -83,6 +83,7 @@
 "POST /v1/a2a/subscriptions": ["permit integration:manage @ project(body=project_id)", "OA"]
 "GET /v1/acceptance-checks": ["permit workflow:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/acceptance-checks": ["permit workflow:create @ project(body=project_id)", "OAP"]
+"GET /v1/acceptance-checks/{check_id}": ["permit workflow_run:read @ acceptance_check(path=check_id)", "OAPVU"]
 "POST /v1/acceptance-checks/{template_id}/revisions": ["permit workflow:create @ project(body=project_id)", "OAP"]
 "GET /v1/activity": ["permit activity:read @ project(query=project_id)|org", "OAPVU"]
 "GET /v1/activity/context": ["permit activity:read @ project(query=project_id)|org", "OAPVU"]
@@ -662,6 +663,7 @@
 "GET /v1/decisions/inbox": ["permit decision:read @ project(query=project_id) +writes_on_get", "OAPVU"]
 "POST /v1/decisions/inbox/load": ["permit decision:read @ project(query=project_id) +writes_on_get", "OAPVU"]
 "GET /v1/decisions/{decision_id}": ["permit decision:read @ decision(path=decision_id)", "OAPVU"]
+"POST /v1/decisions/{decision_id}/acceptance/send-back": ["permit decision:approve @ decision(path=decision_id)", "OAP"]
 "POST /v1/decisions/{decision_id}/approve": ["permit decision:approve @ decision(path=decision_id)", "OAP"]
 "POST /v1/decisions/{decision_id}/delegate": ["permit decision:delegate @ decision(path=decision_id)", "OA"]
 "POST /v1/decisions/{decision_id}/example": ["permit decision:approve @ decision(path=decision_id)", "OAP"]
@@ -943,6 +945,9 @@
 "PUT /v1/field-acl/apps/{app_id}/members/{user_id}": ["permit project:update @ project(body=project_id)", "OA"]
 "GET /v1/field-acl/apps/{app_id}/open": ["permit project:read @ project(query=project_id)", "OAPVU"]
 "PUT /v1/field-acl/apps/{app_id}/record": ["permit project:update @ project(body=project_id)", "OA"]
+"GET /v1/findings/{finding_id}": ["permit work_item:read @ acceptance_finding(path=finding_id)", "OAPVU"]
+"PATCH /v1/findings/{finding_id}": ["permit work_item:manage @ acceptance_finding(path=finding_id)", "OAP"]
+"POST /v1/findings/{finding_id}/file": ["permit work_tracker:write @ acceptance_finding(path=finding_id)", "OAP"]
 "GET /v1/finops/commitment-reconciliations": ["permit budget:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/finops/initiative-budget": ["permit budget:manage @ project(body=project_id)", "OA"]
 "POST /v1/finops/reconcile-commitments": ["permit budget:manage @ project(body=project_id)", "OA"]
@@ -1816,6 +1821,8 @@
 "GET /v1/projects/{project_id}/export": ["permit project:update @ project(path=project_id)", "OA"]
 "POST /v1/projects/{project_id}/factory/launch": ["permit workflow_run:start @ project(path=project_id)", "OAP"]
 "POST /v1/projects/{project_id}/factory/resume": ["permit workflow_run:start @ project(path=project_id)", "OAP"]
+"GET /v1/projects/{project_id}/findings": ["permit work_item:read @ project(path=project_id)", "OAPVU"]
+"POST /v1/projects/{project_id}/findings/file-open": ["permit work_tracker:write @ project(path=project_id)", "OAP"]
 "GET /v1/projects/{project_id}/github-changes/{owner}/{repo}/{number}": ["permit code_task:read @ project(path=project_id)", "OAPVU"]
 "GET /v1/projects/{project_id}/github-changes/{owner}/{repo}/{number}/agent": ["permit code_task:read @ project(path=project_id)", "OAPVU"]
 "POST /v1/projects/{project_id}/github-changes/{owner}/{repo}/{number}/agent/messages": ["permit code_task:steer @ project(path=project_id)", "OAP"]
@@ -2542,6 +2549,8 @@
 "GET /v1/workflow-runs": ["permit workflow_run:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/workflow-runs": ["permit workflow_run:start @ project(body=project_id)", "OAP"]
 "GET /v1/workflow-runs/{run_id}": ["permit workflow_run:read @ project(query=project_id)", "OAPVU"]
+"GET /v1/workflow-runs/{run_id}/acceptance": ["permit workflow_run:read @ workflow_run(path=run_id)", "OAPVU"]
+"POST /v1/workflow-runs/{run_id}/acceptance/recheck": ["permit workflow_run:control @ workflow_run(path=run_id)", "OAP"]
 "POST /v1/workflow-runs/{run_id}/advance": ["permit workflow_run:control @ project(body=project_id)", "OAP"]
 "GET /v1/workflow-runs/{run_id}/benchmark": ["permit workflow_run:read @ workflow_run(path=run_id)", "OAPVU"]
 "POST /v1/workflow-runs/{run_id}/cancel": ["permit workflow_run:control @ project(body=project_id)", "OAP"]

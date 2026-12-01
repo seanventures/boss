@@ -4,7 +4,7 @@
   "certification_disclaimer": "BOSS holds no third-party security certification (no SOC 2 Type II report and no ISO/IEC 27001 certificate). This living evidence pack verifies software-enforced controls, live RBAC operation coverage, and SHA-256 digests of on-disk automated proof suites so self-hosted operators can attach auditable software evidence inside their own compliance programs.",
   "overall_status": "verified",
   "all_verified": true,
-  "evidence_fingerprint_sha256": "7f450e32e2db6734d0b130001baf037ae1e92b20afab5779c147403fda0cd239",
+  "evidence_fingerprint_sha256": "c59330f79a6f90fdd2f399494facbc8136b09764261f891287c5844dcc1bb183",
   "summary": {
     "frameworks_total": 3,
     "controls_total": 48,
@@ -22,10 +22,10 @@
   "rbac_matrix": {
     "path": "tests/identity/matrix.yaml",
     "exists": true,
-    "sha256": "535bd4b87a860532172a771a4b2d8928995e3485d28ff253043be0d95a003884",
-    "bytes": 247583,
-    "total": 2575,
-    "permit": 2378,
+    "sha256": "ccb6a003a05901f69628d4bc103e9fb897ee75b7a8fc683e433689c61af649e5",
+    "bytes": 248597,
+    "total": 2584,
+    "permit": 2387,
     "public": 118,
     "authenticated": 79,
     "undeclared": 0,
@@ -933,8 +933,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "c5e62d9759270ba03c031238c7689af8a69b070ab4e5ff48abe585a74f7ce658",
-              "bytes": 46315
+              "sha256": "da8063d91624c1b17b04f5e8e860587b4937bec5ebc9f775e1b6328fa6a62eef",
+              "bytes": 46587
             },
             {
               "path": "engine/boss_engine/identity/siem_forward.py",
@@ -1062,8 +1062,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "c5e62d9759270ba03c031238c7689af8a69b070ab4e5ff48abe585a74f7ce658",
-              "bytes": 46315
+              "sha256": "da8063d91624c1b17b04f5e8e860587b4937bec5ebc9f775e1b6328fa6a62eef",
+              "bytes": 46587
             },
             {
               "path": "engine/boss_engine/services/ai_sre.py",
@@ -2234,8 +2234,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "c5e62d9759270ba03c031238c7689af8a69b070ab4e5ff48abe585a74f7ce658",
-              "bytes": 46315
+              "sha256": "da8063d91624c1b17b04f5e8e860587b4937bec5ebc9f775e1b6328fa6a62eef",
+              "bytes": 46587
             },
             {
               "path": "engine/boss_engine/identity/hygiene.py",
@@ -2562,8 +2562,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "c5e62d9759270ba03c031238c7689af8a69b070ab4e5ff48abe585a74f7ce658",
-              "bytes": 46315
+              "sha256": "da8063d91624c1b17b04f5e8e860587b4937bec5ebc9f775e1b6328fa6a62eef",
+              "bytes": 46587
             },
             {
               "path": "engine/boss_engine/services/secret_backends.py",
@@ -3145,8 +3145,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "c5e62d9759270ba03c031238c7689af8a69b070ab4e5ff48abe585a74f7ce658",
-              "bytes": 46315
+              "sha256": "da8063d91624c1b17b04f5e8e860587b4937bec5ebc9f775e1b6328fa6a62eef",
+              "bytes": 46587
             },
             {
               "path": "engine/boss_engine/kernel/ledger.py",
@@ -4019,8 +4019,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "c5e62d9759270ba03c031238c7689af8a69b070ab4e5ff48abe585a74f7ce658",
-              "bytes": 46315
+              "sha256": "da8063d91624c1b17b04f5e8e860587b4937bec5ebc9f775e1b6328fa6a62eef",
+              "bytes": 46587
             },
             {
               "path": "engine/boss_engine/services/ledger_retention.py",
@@ -4995,8 +4995,8 @@
     "engine/boss_engine/identity/audit.py": {
       "path": "engine/boss_engine/identity/audit.py",
       "exists": true,
-      "sha256": "c5e62d9759270ba03c031238c7689af8a69b070ab4e5ff48abe585a74f7ce658",
-      "bytes": 46315,
+      "sha256": "da8063d91624c1b17b04f5e8e860587b4937bec5ebc9f775e1b6328fa6a62eef",
+      "bytes": 46587,
       "kind": "implementation"
     },
     "engine/boss_engine/identity/authn.py": {
@@ -5926,8 +5926,8 @@
     "tests/identity/matrix.yaml": {
       "path": "tests/identity/matrix.yaml",
       "exists": true,
-      "sha256": "535bd4b87a860532172a771a4b2d8928995e3485d28ff253043be0d95a003884",
-      "bytes": 247583,
+      "sha256": "ccb6a003a05901f69628d4bc103e9fb897ee75b7a8fc683e433689c61af649e5",
+      "bytes": 248597,
       "kind": "rbac_matrix"
     }
   }

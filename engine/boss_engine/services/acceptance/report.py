@@ -333,7 +333,31 @@ def card_payload(
         "diff": dict(check.get("diff") or {}),
         "open_tickets": open_tickets,
         "report_artifact_id": report_artifact_id or check.get("report_artifact_id"),
+        # The card's one-line facts (W2): who checked, how long, what it cost, against what.
+        "duration_ms": int(check.get("duration_ms") or 0),
+        "cost_usd": round(int(check.get("cost_usd_micros") or 0) / 1_000_000, 4),
+        "agent_name": _agent_name(),
+        "items_total": len(items),
+        "source_ticket": _source_ticket_of(check),
+        "workflow_run_id": check.get("workflow_run_id"),
+        "pr_url": check.get("pr_url"),
     }
+
+
+def _agent_name() -> str:
+    from .console import agent_name
+
+    return agent_name()
+
+
+def _source_ticket_of(check: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """{key, url} of the contract's ticket source (the attached `contract` of
+    `latest_for_lineage`), or None."""
+    contract = check.get("contract") if isinstance(check.get("contract"), Mapping) else {}
+    for s in contract.get("sources") or []:
+        if isinstance(s, Mapping) and s.get("kind") == "ticket" and s.get("ref"):
+            return {"key": str(s["ref"]), "url": s.get("url")}
+    return None
 
 
 def comment_digest(check: Mapping[str, Any], *,

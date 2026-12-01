@@ -4025,6 +4025,46 @@ def _start_acceptance_followup(
     return followup_id
 
 
+def send_acceptance_back(
+    connection: Connection,
+    ctx: Any,
+    *,
+    project_id: str,
+    run_id: str,
+    step_run_id: str,
+    step_id: str,
+    lineage: str,
+    code_task_run_id: Optional[str],
+    auto_rounds_done: int = 0,
+    note: str = "Sent back: follow-up {followup} started",
+) -> Optional[str]:
+    """SEND BACK (LLD §6.2): start the ledger follow-up for the lineage's open rows and keep the
+    acceptance step WAITING on it, so the step re-checks when the follow-up lands. One path for
+    the balanced profile's automatic round and a person's "Send back" on the decision card
+    (acceptance.console.send_back). None when no open ledger row is left to send."""
+    followup_id = _start_acceptance_followup(
+        connection, ctx, project_id=project_id, run_id=run_id, step_id=step_id,
+        lineage=lineage, code_task_run_id=code_task_run_id,
+    )
+    if not followup_id:
+        return None
+    next_rounds = int(auto_rounds_done or 0) + 1
+    workflows.repoint_waiting_step(
+        connection, project_id=project_id, step_run_id=step_run_id,
+        handle={"kind": "code_task", "id": followup_id,
+                "then": _ACCEPTANCE_RECHECK_THEN,
+                "auto_rounds_done": next_rounds},
+        note=note.replace("{followup}", followup_id),
+    )
+    connection.execute(
+        text("UPDATE workflow_step_runs SET output = output || CAST(:o AS JSONB), "
+             "updated_at = now() WHERE id = :i"),
+        {"i": step_run_id, "o": json.dumps({"auto_rounds_done": next_rounds,
+                                            "followup_run_id": followup_id})},
+    )
+    return followup_id
+
+
 def _settle_acceptance_step(
     connection: Connection,
     ctx: Any,
@@ -4117,26 +4157,14 @@ def _settle_acceptance_step(
         return
 
     if settled == "auto_followup":
-        followup_id = _start_acceptance_followup(
+        followup_id = send_acceptance_back(
             connection, ctx, project_id=project_id, run_id=run_id,
-            step_id=str(step["step_id"]), lineage=lineage,
+            step_run_id=str(step["id"]), step_id=str(step["step_id"]), lineage=lineage,
             code_task_run_id=check.get("code_task_run_id") or output.get("code_task_run_id"),
+            auto_rounds_done=auto_rounds_done,
+            note=f"Not accepted ({banner['headline']}); automatic follow-up {{followup}} started",
         )
         if followup_id:
-            next_rounds = auto_rounds_done + 1
-            workflows.repoint_waiting_step(
-                connection, project_id=project_id, step_run_id=step["id"],
-                handle={"kind": "code_task", "id": followup_id,
-                        "then": _ACCEPTANCE_RECHECK_THEN,
-                        "auto_rounds_done": next_rounds},
-                note=f"Not accepted ({banner['headline']}); automatic follow-up {followup_id} started",
-            )
-            connection.execute(
-                text("UPDATE workflow_step_runs SET output = output || CAST(:o AS JSONB), "
-                     "updated_at = now() WHERE id = :i"),
-                {"i": step["id"], "o": json.dumps({"auto_rounds_done": next_rounds,
-                                                   "followup_run_id": followup_id})},
-            )
             done.append({"run_id": run_id, "step_id": step["step_id"],
                          "outcome": "auto_followup", "followup_run_id": followup_id})
             return
@@ -9319,6 +9347,12 @@ def _park_for_decision(
             **({"acceptance": output["acceptance"]} if output.get("acceptance") else {}),
             **({"decision_options": output["decision_options"]}
                if output.get("decision_options") else {}),
+            # The acceptance card's line "follow-up already ran once" and its profile (W2).
+            **({"auto_rounds_done": output["auto_rounds_done"]}
+               if output.get("auto_rounds_done") is not None else {}),
+            **({"profile": (output.get("policy") or {}).get("profile")}
+               if isinstance(output.get("policy"), dict)
+               and (output.get("policy") or {}).get("profile") else {}),
         },
         {"estimated_usd": 0.0},
         str(output.get("note") or ""),
