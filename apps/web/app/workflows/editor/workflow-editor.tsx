@@ -19,7 +19,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type { CustomStepDef, FlowLink, PaletteItem, Spec, StepView } from "../../../lib/workflow-editor-types";
 import { TOAST_EVENT } from "../../../lib/api-write";
 import {
-  checkSpec, deleteWorkflow, designAction, draftFromDescription, fetchDesigns, fetchLibrary,
+  checkSpec, deleteWorkflow, designAction, dismissSuggestion, draftFromDescription, fetchDesigns, fetchLibrary,
   fetchRunContext, fetchSpec, standardAct, uninstallPack, type DesignAction, type RunContext,
 } from "../../../lib/workflow-api";
 import type { StandardAct } from "../../../lib/workflow-editor-types";
@@ -48,6 +48,7 @@ import { StartsWith } from "./starts-with";
 import { SummaryChips } from "./summary-chips";
 import { NO_DELETE_TIP, TopBar } from "./top-bar";
 import { StandardStrip } from "./standard-strip";
+import { SuggestionStrip } from "./suggestion-strip";
 import { MarketStrip } from "./market-strip";
 import { PublishForm } from "../publish-form";
 import { TestRunPanel } from "./test-run-panel";
@@ -677,6 +678,17 @@ export function WorkflowEditor({ projectId, workflowKey, onBack, onStart, actor,
                        : dirty ? "Save or discard your changes first" : null}
                      copyBlocked={!publishGate.allowed ? publishGate.reason
                        : readOnly ? `Viewing v${meta.readOnlyVersion}` : noSteps ? "Add a step first" : null} />
+
+      <SuggestionStrip state={state} readOnly={readOnly}
+                       onApply={(suggestion) => {
+                         dispatch({ type: "SET_SPEC", spec: suggestion.spec });
+                         dispatch({ type: "SELECT", id: suggestion.step_id });
+                       }}
+                       onDismiss={(suggestion) => {
+                         if (meta.definition_id) {
+                           void dismissSuggestion(projectId, meta.definition_id, suggestion.id).catch(() => {});
+                         }
+                       }} />
 
       <MarketStrip projectId={projectId} meta={meta}
                    blocked={!installGate.allowed ? installGate.reason

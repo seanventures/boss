@@ -14,6 +14,7 @@
  *     changes (only when they apply cleanly) / Take the new standard only / Not now.
  * Runs already going keep the version they started on; the strip says so.
  */
+import { Checks } from "@phosphor-icons/react";
 import React, { useState } from "react";
 
 import type { EditorMeta, StandardAct, StandardChange } from "../../../lib/workflow-editor-types";
@@ -127,6 +128,12 @@ export function StandardStrip({ meta, blocked, busy, offerOpen, onOfferOpen, onA
                   : "Edit it here, or keep it and make your own copy."}>
             {standard.modified ? `New runs use v${meta.version ?? "?"}` : "Shipped by BOSS, editable"}
           </span>
+          {!standard.modified && standard.boss_added?.includes("acceptance") ? (
+            <span className="wf-chip" data-tone="accent" data-testid="wf-std-boss-added"
+                  data-tip="Upgraded automatically because this copy was never edited. Runs already going keep the version they started on.">
+              <Checks size={12} weight="bold" aria-hidden />BOSS added Acceptance
+            </span>
+          ) : null}
           <span className="wf-std-sp" />
           {offer && !offerOpen ? (
             <button type="button" className="wf-link" onClick={() => onOfferOpen(true)}

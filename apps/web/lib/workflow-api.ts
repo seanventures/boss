@@ -15,7 +15,7 @@ import { designsFrom, type DesignsInfo } from "./pipeline-model";
 import type {
   BlockDef, Capability, ControlDef, CheckResult, CustomStepDef, EditorMeta, InstalledAct, InstalledFrom,
   LibraryProject, MarketPack, Palette, Problem, PublishedPack, PublishRequest, PublishResult, RosterAgent, Spec, StandardAct,
-  StandardChange, StandardState, WorkflowSummary,
+  StandardChange, StandardState, Suggestion, WorkflowSummary,
 } from "./workflow-editor-types";
 
 /** `publishSpec` (and `checkSpec`) on a 422: the problems, each pinned to a step and field. */
@@ -507,6 +507,7 @@ export function toStandard(value: unknown): StandardState | null {
       version: Number(offer.version ?? 0), changes: toChanges(offer.changes),
       applies_cleanly: offer.applies_cleanly === true, conflicts: strings(offer.conflicts),
     } : null,
+    boss_added: strings(body.boss_added),
   };
 }
 
@@ -597,6 +598,7 @@ export async function checkSpec(projectId: string, spec: Spec,
   return {
     ok: body.ok === undefined ? !problems.length : Boolean(body.ok),
     problems,
+    suggestions: toSuggestions(body.suggestions),
     summary: {
       steps: typeof summary.steps === "number" ? summary.steps : spec.steps.length,
       agents: strings(summary.agents), approvals: strings(summary.approvals),
@@ -604,6 +606,24 @@ export async function checkSpec(projectId: string, spec: Spec,
       needs: strings(summary.needs),
     },
   };
+}
+
+/** "Not now" on a check's suggestion, kept on the workflow (workflow_precheck.dismiss_suggestion):
+ *  the check stops offering it there. Any saved workflow, not only a standard. */
+export async function dismissSuggestion(projectId: string, definitionId: string, suggestion: string): Promise<void> {
+  await send("POST", { action: "standard", project_id: projectId, definition_id: definitionId,
+                       act: "dismiss_suggestion", suggestion });
+}
+
+/** The check's suggestions, each with the whole spec it would become (dropped when malformed). */
+export function toSuggestions(value: unknown): Suggestion[] {
+  return list(value).map(asObj).filter((o) => {
+    const spec = asObj(o.spec);
+    return typeof o.id === "string" && typeof o.title === "string" && Array.isArray(spec.steps);
+  }).map((o) => ({
+    id: str(o.id), title: str(o.title), tip: str(o.tip), step_id: str(o.step_id),
+    spec: o.spec as Spec,
+  }));
 }
 
 const emptySummary = (spec: Spec): CheckResult["summary"] =>

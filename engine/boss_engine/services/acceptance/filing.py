@@ -209,7 +209,7 @@ def _default_provider_row(db: Any, project_id: str) -> Optional[dict[str, Any]]:
 
 
 def _auto_file_enabled(provider_row: Mapping[str, Any], policy: AcceptancePolicy) -> bool:
-    if policy.file in ("off", "ledger_only"):
+    if policy.file in ("off", "ledger_only", "on_click"):
         return False
     cfg = dict(provider_row.get("configuration") or {})
     settings_block = cfg.get("settings") if isinstance(cfg.get("settings"), Mapping) else {}

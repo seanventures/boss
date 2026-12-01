@@ -4385,6 +4385,9 @@ ALTER TABLE workflow_definitions ADD COLUMN IF NOT EXISTS standard_version_id TE
 ALTER TABLE workflow_definitions ADD COLUMN IF NOT EXISTS standard_content_hash TEXT;
 ALTER TABLE workflow_definitions ADD COLUMN IF NOT EXISTS standard_available_version_id TEXT;
 ALTER TABLE workflow_definitions ADD COLUMN IF NOT EXISTS standard_dismissed_version_id TEXT;
+-- The editor's suggestions a person answered "Not now" for, by suggestion id (AA-L: "Add
+-- Acceptance"), so the check stops offering them for this workflow.
+ALTER TABLE workflow_definitions ADD COLUMN IF NOT EXISTS dismissed_suggestions JSONB NOT NULL DEFAULT '[]'::jsonb;
 -- Until standards were editable, a standard's active version WAS what BOSS shipped: that is
 -- its baseline. Idempotent: only rows with no baseline yet.
 UPDATE workflow_definitions d

@@ -218,8 +218,13 @@ class _Ctx:
 def _publish(c, project_id):
     """The catalogue entry's own steps from Staging on, with Staging given the file inline."""
     steps = [copy.deepcopy(s) for s in ENTRY["steps"]
-             if s["id"] not in ("fix", "review", "checks", "not_passing", "merge", "rejected")]
+             if s["id"] not in ("fix", "review", "checks", "not_passing", "merge", "rejected",
+                                # The Acceptance step checks the build this chain leaves out
+                                # (AA-L): contract tests lead straight on to production here.
+                                "acceptance")]
     for step in steps:
+        if step["id"] == "contract_tests":
+            step["next"] = ["production"]
         if step["id"] == "staging":
             step["binding"]["inputs"] = {"files": {"from_input": "files"},
                                          "app_name": "Northgate Gateway",

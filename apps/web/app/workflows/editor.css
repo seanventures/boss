@@ -357,3 +357,6 @@
   border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
   background: color-mix(in srgb, var(--accent) 6%, var(--surface));
 }
+/* What the check suggests (suggestion-strip.tsx): one line, one button. */
+.wf-suggest > svg { flex: none; color: var(--accent); }
+.wf-suggest-title { min-width: 0; overflow-wrap: anywhere; }

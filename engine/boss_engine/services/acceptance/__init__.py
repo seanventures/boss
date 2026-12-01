@@ -14,4 +14,6 @@
              (AA-H, BOSSAPP-1223).
 `filing`   — ticket filing + status sync + receipt-guarded comment on change (AA-J,
              BOSSAPP-1225).
+`placement` — where the `acceptance` step goes: the standards, the project upgrade, the
+             "Add acceptance" suggestion and the order rule (AA-L, BOSSAPP-1227).
 """

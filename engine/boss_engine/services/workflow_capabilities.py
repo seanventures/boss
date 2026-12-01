@@ -1257,7 +1257,7 @@ CAPABILITIES: dict[str, Capability] = {
             required_inputs=(),
             optional_inputs=(
                 "run_id", "preview_url", "deployment_id", "deployed_url", "mode",
-                "budget_usd", "budget_minutes", "on_not_met", "profile",
+                "budget_usd", "budget_minutes", "on_not_met", "profile", "file",
             ),
             produces=("acceptance_check_id", "verdict", "open_gaps", "report_artifact_id"),
             skills=("acceptance-verification", "findings-triage"),

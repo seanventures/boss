@@ -132,8 +132,8 @@ CAPABILITY_PRECHECKS: dict[str, CapabilityPrecheck] = {
                                 invokes_tools=("extend_code_task@inputs.extend",),
                                 reserves=("code_task_budget_usd_micros", 1), app_env="build"),
     "review": CapabilityPrecheck(("sandbox.worker",) + _AGENT),
-    "acceptance": CapabilityPrecheck(("authority.consent", "sandbox.worker") + _AGENT
-                                     + ("budget.headroom",)),
+    "acceptance": CapabilityPrecheck(("acceptance.placement", "authority.consent",
+                                      "sandbox.worker") + _AGENT + ("budget.headroom",)),
     "test": NO_CHECKS("reads the build's own test results"),
     "report": NO_CHECKS("writes the run's report from what the steps recorded"),
     "preview": CapabilityPrecheck(("authority.consent", "github.access", "sandbox.worker",
@@ -566,6 +566,23 @@ def step_permissions(step: Mapping[str, Any]) -> list[tuple[str, str]]:
         if perm and catalogue.is_known(perm) and catalogue.meta(perm).delegable:
             out.append((tool, perm))
     return out
+
+
+@_check("acceptance.placement", "The Acceptance step comes after a step that builds or deploys")
+def check_acceptance_placement(ctx: Context, step: dict[str, Any]) -> dict[str, Any]:
+    """THE ORDER RULE (AA-L, LLD §6.4): an Acceptance step checks what an earlier step built,
+    previewed or deployed. With none upstream it has nothing to run and nothing to read: its
+    check finds no build and no contract, and says so instead of a verdict."""
+    from .acceptance import placement
+
+    if str(step["id"]) in placement.misplaced(ctx.spec):
+        return result("acceptance.placement", "fixable",
+                      f"no step before '{step['id']}' builds the work, previews it or deploys "
+                      "it, so the Acceptance Agent has nothing to check",
+                      action="Move the Acceptance step after a Build, Preview or Deploy step "
+                             "(Workflows › the workflow › drag the step).")
+    return result("acceptance.placement", "ready",
+                  f"'{step['id']}' follows a step that builds or deploys the work")
 
 
 @_check("authority.consent", "The run's consent covers every call the step makes")
@@ -2687,8 +2704,57 @@ def run_checks(ctx: Context, *, only_fast: bool = False) -> dict[str, Any]:
             "version_id": ctx.version_id, "run_id": ctx.run_id or None,
             "app_dir": str(ctx.app_dir) if ctx.app_dir else None,
             "build_run_id": ctx.build_run_id or None, "steps": steps_out,
+            "suggestions": suggestions(ctx.spec, ctx.workflow_key,
+                                       dismissed=_dismissed_suggestions(ctx)),
             "summary": {**counts, "blocking": blocking, "ok": not blocking,
                         "sentence": _sentence(counts, blocking)}}
+
+
+def _dismissed_suggestions(ctx: Context) -> list[str]:
+    """The suggestion ids a person answered "Not now" for on this run's workflow."""
+    if not ctx.version_id:
+        return []
+    found = ctx.savepoint(lambda: ctx.connection.execute(text(
+        "SELECT d.dismissed_suggestions FROM workflow_versions v JOIN workflow_definitions d "
+        "ON d.id = v.workflow_definition_id WHERE v.id = :v"), {"v": ctx.version_id}).scalar())
+    return [str(x) for x in (found or [])] if isinstance(found, list) else []
+
+
+def dismiss_suggestion(connection: Connection, project_id: str, definition_id: str,
+                       suggestion_id: str, actor: str) -> dict[str, Any]:
+    """"Not now" on a suggestion, kept on the workflow: the check stops offering it there."""
+    from .core import emit_event
+
+    if not suggestion_id.strip():
+        raise ValueError("suggestion is required")
+    row = connection.execute(text(
+        "UPDATE workflow_definitions SET dismissed_suggestions = CASE WHEN "
+        "dismissed_suggestions ? :s THEN dismissed_suggestions ELSE "
+        "dismissed_suggestions || jsonb_build_array(CAST(:s AS TEXT)) END, updated_at = now() "
+        "WHERE id = :d AND project_id = :p RETURNING dismissed_suggestions"),
+        {"s": suggestion_id.strip(), "d": definition_id, "p": project_id}).first()
+    if row is None:
+        from .workflows import WorkflowNotFoundError
+
+        raise WorkflowNotFoundError("Workflow definition not found.")
+    emit_event(connection, project_id, "workflow.suggestion_dismissed", actor,
+               "workflow_definition", definition_id, {"suggestion": suggestion_id.strip()})
+    return {"dismissed_suggestions": list(row[0] or [])}
+
+
+def suggestions(spec: Mapping[str, Any], workflow_key: str = "", *,
+                dismissed: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """What the pre-check suggests adding — never a verdict, never blocking. Today: the
+    Acceptance step (acceptance/placement.suggest) for a workflow that builds or deploys and
+    has none, e.g. an edited standard the upgrade only offered. Each carries the spec it would
+    become; the editor applies it with one click, Save publishes it."""
+    from .acceptance import placement
+
+    try:
+        found = placement.suggest(spec, workflow_key=workflow_key or None)
+    except Exception:  # noqa: BLE001 — a suggestion that cannot be worked out is not offered
+        found = None
+    return [found] if found and found["id"] not in set(dismissed or ()) else []
 
 
 def _sentence(counts: Mapping[str, int], blocking: Sequence[str]) -> str:
@@ -3066,6 +3132,8 @@ def skipped_by_precheck(context: Mapping[str, Any], step_id: str) -> Optional[di
 # ── What each check means (one line each; test_every_check_id_has_a_doc_line) ─────────────────
 
 CHECK_DOCS: dict[str, str] = {
+    "acceptance.placement": "an Acceptance step has a step before it that builds, previews or "
+                            "deploys the work it checks",
     "authority.consent": "the run's consent and the agent's Passport cover every tool the step "
                          "calls, including the ones its runner calls itself",
     "github.access": "the repository binding's last probes and a live GET: read, push, the "

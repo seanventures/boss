@@ -39,6 +39,8 @@ export type FakeApi = {
   problems: { step_id: string | null; field: string | null; message: string }[];
   /** The draft endpoint's answer; null answers 409 "no model". */
   draft: { name: string; spec: Spec } | null;
+  /** What `check` suggests (workflow_precheck.suggestions), worked out from the spec checked. */
+  suggest: ((spec: Spec) => Obj[]) | null;
   fetch: (input: unknown, init?: RequestInit) => Promise<Response>;
 };
 
@@ -64,7 +66,7 @@ function paletteWire(p: Palette) {
 export function fakeWorkflowApi(palette: Palette, workflows: FakeWorkflow[],
                                 runContext: FakeRunContext = {}): FakeApi {
   const api: FakeApi = {
-    workflows, palette, writes: [], problems: [], draft: null,
+    workflows, palette, writes: [], problems: [], draft: null, suggest: null,
     fetch: async (input, init) => {
       const url = new URL(String(input), "http://console.test");
       const method = (init?.method ?? "GET").toUpperCase();
@@ -114,7 +116,8 @@ export function fakeWorkflowApi(palette: Palette, workflows: FakeWorkflow[],
       const spec = (body.spec ?? { steps: [] }) as Spec;
       const summary = { steps: spec.steps.length, agents: [], approvals: [], typical_minutes: null, needs: [] };
       if (body.action === "check") {
-        return Response.json({ ok: !api.problems.length, problems: api.problems, summary });
+        return Response.json({ ok: !api.problems.length, problems: api.problems, summary,
+                               suggestions: api.suggest ? api.suggest(spec) : [] });
       }
       if (body.action === "publish") {
         if (api.problems.length) return Response.json({ problems: api.problems }, { status: 422 });
@@ -145,6 +148,9 @@ export function fakeWorkflowApi(palette: Palette, workflows: FakeWorkflow[],
         api.workflows.push(made);
         return Response.json({ definition: { id: made.definition_id, workflow_key: made.workflow_key, name: made.name },
                                version: 1, created: true });
+      }
+      if (body.action === "standard" && body.act === "dismiss_suggestion") {
+        return Response.json({ dismissed_suggestions: [body.suggestion] });
       }
       if (body.action === "standard") {
         const w = api.workflows.find((x) => x.definition_id === body.definition_id);

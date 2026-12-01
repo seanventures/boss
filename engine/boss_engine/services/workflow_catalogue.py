@@ -170,14 +170,22 @@ def default_agent_for(capability: str) -> str:
     return str(getattr(cap, "role_agent", "") or "")
 
 
+#: Role agents whose capability names them (Capability.role_agent) but which the CORE CAST
+#: ships to every project (packages/specpack/packs/core_v1.yaml and core_v2.yaml), so seeding a
+#: workflow never installs them (test_core_cast_role_agents_ship_in_the_core_packs).
+CORE_CAST_ROLE_AGENTS = frozenset({"acceptance_agent"})
+
+
 def roles_needed(entry: dict[str, Any]) -> list[str]:
     """The role agents an entry's steps are the judgement of (Capability.role_agent), in step
-    order. These are pack roles no core cast installs, so seeding the entry installs them."""
+    order. These are pack roles no core cast installs, so seeding the entry installs them. A
+    role the core cast ships (CORE_CAST_ROLE_AGENTS: the Acceptance Agent) arrives with the
+    cast, not with the workflow; where a project lacks it the step goes to Auto."""
     out: list[str] = []
     for step in entry.get("steps") or []:
         cap = CAPABILITIES.get(str((step.get("binding") or {}).get("capability") or ""))
         role = str(getattr(cap, "role_agent", "") or "")
-        if role and role not in out:
+        if role and role not in out and role not in CORE_CAST_ROLE_AGENTS:
             out.append(role)
     return out
 
@@ -1706,6 +1714,20 @@ ONBOARD_FILE_BRIEF = (
     "minimal edit of that file: change only what a finding asks for, add nothing it does not, "
     "and leave a finding the repository's rules say a person must decide for that person.")
 
+#: THE TENANT ONBOARDING CHECKLIST: what "onboarded" means, as the Acceptance step checks it
+#: against staging (AA-L, LLD §6.4: "the contract source is the tenant onboarding checklist").
+#: The example's acceptance criteria; a run started from a ticket uses the ticket's own.
+ONBOARDING_CHECKLIST = [
+    "The tenant file passes the repository's checker; every finding an agent may fix is fixed, "
+    "and the ones reserved for a person are listed for that person",
+    "No secret is written in the committed tenant file",
+    "Staging answers its health check (/healthz returns 200)",
+    "A request to /v1/payments without a token is refused with 401",
+    "/v1/admin/accounts is not published (403 or 404)",
+    "Every route of the tenant has a rate limit and a request-size cap",
+    "Every upstream of the tenant is reached over https",
+]
+
 #: What the run says on the pull request (or channel) that started it (BOSSAPP-1131 / 1171).
 #: Filled from the steps' own results by the runner (workflows.render_step_text); a list is
 #: alternatives, the first whose every placeholder has a value is sent.
@@ -1732,6 +1754,12 @@ ONBOARD_REPORTS: dict[str, Any] = {
         "to what it served before.",
     ],
     "live": [
+        # The Acceptance step's verdict first (AA-L): what the onboarding checklist found on
+        # staging, in the words of the run report's banner.
+        "Onboarded: {input.title}\nAcceptance on staging: {steps.acceptance.output.note}\n\n"
+        "Staging: {steps.staging.output.deployed_url} (contract tests "
+        "{steps.contract_tests.output.passed}/{steps.contract_tests.output.total} passed). "
+        "Production: deployed after approval.",
         "Onboarded: {input.title}\n{steps.fix.output.validation_report}\n\n"
         "Staging: {steps.staging.output.deployed_url} (contract tests "
         "{steps.contract_tests.output.passed}/{steps.contract_tests.output.total} passed). "
@@ -1892,6 +1920,23 @@ def _monitoring_before_release() -> None:
 
 
 _monitoring_before_release()
+
+
+def _acceptance_in_standards() -> None:
+    """THE ACCEPTANCE STEP IN THE STANDARDS (AA-L, LLD §6.4): every standard that delivers work
+    to run checks it against the ticket, brief and PRD before its report and its release
+    (acceptance/placement.py PLACEMENT). Applied once, at import, after pass 2 and monitoring
+    are wired, so it lands in front of the pass-2 split. `BOSS_ACCEPTANCE_STEP=off` leaves the
+    catalogue as it was."""
+    from .acceptance import placement
+
+    if not placement.step_enabled():
+        return
+    for entry in CATALOGUE:
+        entry["steps"] = placement.place(entry["key"], entry["steps"])
+
+
+_acceptance_in_standards()
 
 
 # ── What Start asks for ────────────────────────────────────────────────────────────────────────
@@ -2064,7 +2109,8 @@ BRIEFS: dict[str, dict[str, Any]] = {
         "example": {"title": "Lumen Pay tenant onboarding",
                     "start_from": "lumen-pay.yaml",
                     "target_path": "config/tenants/lumen-pay.yaml",
-                    "directive": ONBOARD_FILE_BRIEF},
+                    "directive": ONBOARD_FILE_BRIEF,
+                    "acceptance_criteria": ONBOARDING_CHECKLIST},
     },
     "fast_fix": {
         "directive": ("What is broken?",
@@ -2633,6 +2679,96 @@ def restaff_role_agent_entries(connection: Connection, project_id: str,
     if not have:
         return None
     return seed(connection, project_id, actor=actor, only=have)
+
+
+def _active_spec(connection: Connection, definition_id: str) -> dict[str, Any]:
+    raw = connection.execute(
+        text("SELECT v.spec FROM workflow_definitions d JOIN workflow_versions v "
+             "ON v.id = d.active_version_id WHERE d.id = :id"), {"id": definition_id}).scalar()
+    if isinstance(raw, str):
+        import json
+
+        raw = json.loads(raw)
+    return raw if isinstance(raw, dict) else {}
+
+
+def upgrade_seeded(connection: Connection, project_id: str,
+                   actor: str = "boss") -> dict[str, list[str]]:
+    """THE PROJECT'S SEEDED COPIES TAKE THE ACCEPTANCE STEP (AA-L, LLD §11.2).
+
+    For each standard in acceptance.placement.PLACEMENT this project has, without the step on
+    its active version: the catalogue is seeded again for it, through the standard's baseline
+    (workflow_standards.record_shipped). An UNEDITED copy takes the new standard by itself —
+    recorded once as the receipt `workflow-upgrade:acceptance:<definition id>` and the event
+    `workflow.upgraded`, so the editor says "BOSS added Acceptance". An EDITED copy is never
+    overwritten: it is offered the new standard ("New standard available"), and the editor's
+    check suggests the step (placement.suggest). Idempotent: a copy that has the step, or one
+    already offered, costs a read. Runs in flight keep the version they started on.
+
+    Returns {"upgraded": [keys], "offered": [keys]}."""
+    from .acceptance import placement
+    from .core import emit_event
+    from .receipts import ReceiptService
+
+    out: dict[str, list[str]] = {"upgraded": [], "offered": []}
+    if not placement.step_enabled():
+        return out
+    keys = sorted(e["key"] for e in CATALOGUE
+                  if e["key"] in placement.PLACEMENT and placement.has_acceptance(e["steps"]))
+    rows = connection.execute(
+        text("SELECT id, workflow_key FROM workflow_definitions WHERE project_id = :p "
+             "AND is_catalogue AND status <> 'retired' AND workflow_key = ANY(:k)"),
+        {"p": project_id, "k": keys}).mappings().all()
+    lacking = {str(r["workflow_key"]): str(r["id"]) for r in rows
+               if not placement.has_acceptance(_active_spec(connection, str(r["id"])))}
+    if not lacking:
+        return out
+    seed(connection, project_id, actor=actor, only=frozenset(lacking))
+    place = connection.execute(
+        text("SELECT w.org_id, p.workspace_id FROM projects p JOIN workspaces w "
+             "ON w.id = p.workspace_id WHERE p.id = :p"), {"p": project_id}).mappings().first()
+    for key, definition_id in sorted(lacking.items()):
+        spec = _active_spec(connection, definition_id)
+        if not placement.has_acceptance(spec):
+            offered = connection.execute(
+                text("SELECT standard_available_version_id FROM workflow_definitions "
+                     "WHERE id = :id"), {"id": definition_id}).scalar()
+            if offered:
+                out["offered"].append(key)
+            continue
+        out["upgraded"].append(key)
+        payload = {"workflow_key": key, "definition_id": definition_id, "added": "acceptance"}
+        created = True
+        if place is not None:
+            _, created = ReceiptService().record_completed(
+                connection, str(place["org_id"]), str(place["workspace_id"]), project_id,
+                placement.RECEIPT_PREFIX + definition_id, "workflow.upgrade",
+                {"definition_id": definition_id}, payload)
+        if created:
+            emit_event(connection, project_id, "workflow.upgraded", actor,
+                       "workflow_definition", definition_id, payload)
+    return out
+
+
+def boss_added(connection: Connection, definition: dict[str, Any]) -> list[str]:
+    """What BOSS added to this standard by itself (upgrade_seeded), while the copy is still the
+    one it upgraded: ["acceptance"] or []. The editor shows "BOSS added Acceptance"."""
+    from .acceptance import placement
+
+    if not definition.get("is_catalogue"):
+        return []
+    if definition.get("active_version_id") != definition.get("standard_version_id"):
+        return []
+    found = connection.execute(
+        text("SELECT 1 FROM receipts r JOIN projects p ON p.id = r.project_id "
+             "JOIN workspaces w ON w.id = p.workspace_id "
+             "WHERE r.project_id = :p AND r.org_id = w.org_id AND r.dedupe_key = :k LIMIT 1"),
+        {"p": str(definition["project_id"]),
+         "k": placement.RECEIPT_PREFIX + str(definition["id"])}).first()
+    if found is None:
+        return []
+    return ["acceptance"] if placement.has_acceptance(
+        _active_spec(connection, str(definition["id"]))) else []
 
 
 def _has_pack(connection: Connection, project_id: str, pack_id: str) -> bool:

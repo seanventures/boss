@@ -146,7 +146,13 @@ def state(connection: Connection, definition: dict[str, Any]) -> Optional[dict[s
     """
     if not definition.get("is_catalogue"):
         return None
-    return baseline_state(connection, definition)
+    out = baseline_state(connection, definition)
+    # WHAT BOSS ADDED BY ITSELF to this unedited copy (workflow_catalogue.upgrade_seeded): the
+    # editor says so ("BOSS added Acceptance") rather than a step appearing unexplained.
+    from .workflow_catalogue import boss_added
+
+    out["boss_added"] = boss_added(connection, definition)
+    return out
 
 
 def baseline_state(connection: Connection, definition: dict[str, Any]) -> dict[str, Any]:

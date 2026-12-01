@@ -40,6 +40,7 @@ import {
   scopedSkills, sourceOf, usesOf,
 } from "./step-facts";
 import { TypedDecisionBranchEditor } from "../../typed-decision-branch-editor";
+import { ACCEPTANCE_INPUTS, AcceptanceSettings } from "./acceptance-settings";
 
 const TYPE_LABEL: Record<StepView["type"], string> = {
   builtin: "Built-in", agent: "Agent task", custom: "Your step", gate: "Approval gate", wait: "Wait",
@@ -188,6 +189,10 @@ export function StepInspector({ state, step, palette, dispatch, projectId, actor
 
       {step.binding?.capability === "deploy" ? (
         <DeployWhere step={step} projectId={projectId} onPatch={patch} />
+      ) : null}
+
+      {step.binding?.capability === "acceptance" ? (
+        <AcceptanceSettings step={step} spec={state.spec} palette={palette} onPatch={patch} />
       ) : null}
 
       {shows.approval ? (
@@ -557,7 +562,9 @@ function InputsSection({ step, state, palette, view, problems, showMakes, onPatc
   const [note, setNote] = useState("");
   useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(""), 2500); return () => clearTimeout(t); }, [note]);
 
-  const inputs = declaredInputs(step, palette);
+  // The Acceptance step's own settings are its panel's controls, not input rows twice.
+  const own = step.binding?.capability === "acceptance" ? ACCEPTANCE_INPUTS : [];
+  const inputs = declaredInputs(step, palette).filter((i) => !own.includes(i.name));
   const upstream: Upstream[] = useMemo(() => {
     const ids = upstreamOf(state.spec, step.id);
     return ids.map((id) => state.spec.steps.find((s) => s.id === id)).filter(Boolean).map((s) => ({

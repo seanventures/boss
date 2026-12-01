@@ -250,6 +250,16 @@ def sync_project(connection: Connection, settings: Any, project_id: str, *,
         from .agent_acts import copy_declared_lines
 
         agent_identity.quietly(connection, copy_declared_lines, project_id)
+    # THE ACCEPTANCE STEP REACHES THE PROJECT'S SEEDED COPIES (AA-L): an unedited copy takes
+    # it and the upgrade is recorded; an edited one is offered it, never overwritten.
+    try:
+        with connection.begin_nested():
+            from .workflow_catalogue import upgrade_seeded
+
+            upgrade_seeded(connection, project_id, actor=actor)
+    except Exception:  # noqa: BLE001 — a boot must still come up; the next sync retries
+        _log.warning("shipped cast: acceptance upgrade not applied for %s", project_id,
+                     exc_info=True)
     # THE CATALOGUE WORKFLOWS WHOSE STEPS ARE ROLE AGENTS' WORK (the KG case studies) are
     # re-seeded here, so a project that installed them before they named those agents gets the
     # agents and the named steps on the next boot, not only the default project.
