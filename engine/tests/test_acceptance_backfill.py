@@ -183,6 +183,34 @@ def test_applied_it_rebuilds_the_report_to_v2_in_place_and_files_nothing(eng, ol
             again["reports_rebuilt_to_v2"]) == (0, 0, 0)
 
 
+def test_rows_it_skips_never_stall_a_rerun(eng, old_runs):
+    """Paging: more skipped rows than one page (here a page of 1, the old v1 report of a run
+    with no acceptance record comes FIRST) must not hide the rows after them on every run."""
+    pid = old_runs["project"]
+    with eng.begin() as c:
+        c.execute(text("UPDATE artifacts SET created_at = now() - interval '2 days' WHERE id = :a"),
+                  {"a": old_runs["reports"][old_runs["without"]]})
+        c.execute(text("UPDATE artifacts SET created_at = now() - interval '1 day' WHERE id = :a"),
+                  {"a": old_runs["reports"][old_runs["with_build"]]})
+        # Two more builds with only addressed comments: nothing to record, read first.
+        for n in range(2):
+            c.execute(text(
+                "INSERT INTO code_task_runs (id, project_id, title, status, finalize_ctx, state, "
+                "created_at) VALUES (:id, :p, 'old', 'completed', CAST(:fc AS JSONB), '{}'::jsonb, "
+                "now() - interval '9 days')"),
+                {"id": f"crun_skip{n}_{uuid.uuid4().hex[:6]}", "p": pid,
+                 "fc": json.dumps({"review_comments": [{**COMMENTS[1]}]})})
+    first = backfill.run(eng, project_id=pid, apply=True, environ=ON, limit=1,
+                         settings=old_runs["settings"]).summary()
+    assert first["reports_rebuilt_to_v2"] == 1 and first["review_findings_recorded"] == 1
+    assert first["checks_recorded"] == 1
+    second = backfill.run(eng, project_id=pid, apply=True, environ=ON, limit=1,
+                          settings=old_runs["settings"]).summary()
+    assert (second["checks_recorded"], second["review_findings_recorded"],
+            second["reports_rebuilt_to_v2"]) == (0, 0, 0)
+    assert second["reports_left_v1"] == 1          # the one with nothing to say, still read
+
+
 def test_a_ticket_adapter_asked_for_during_a_backfill_refuses():
     from boss_engine.connectors import tickets
 

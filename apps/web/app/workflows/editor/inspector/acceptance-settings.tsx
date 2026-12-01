@@ -33,7 +33,7 @@ export const MODES: Choice[] = [
     tip: "Against a deploy when one comes before it, else runs the app when it can, else reads the code" },
   { value: "exercise", label: "Run the app", icon: Play, tip: "Starts the app in a sandbox and tries every item" },
   { value: "static", label: "Read only", icon: Eye, tip: "Reads the code and tests; runs nothing" },
-  { value: "environment", label: "Against staging", icon: Cloud, tip: "Checks the deployed app at its URL" },
+  { value: "environment", label: "Staging", icon: Cloud, tip: "Against staging: checks the deployed app at its URL" },
 ];
 
 /** `on_not_met` (acceptance/policy.ON_NOT_MET). */

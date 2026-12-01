@@ -47,7 +47,7 @@ In the workflow editor, select the Acceptance step:
 
 | Control | Input | Values |
 |---|---|---|
-| How | `mode` | Auto (default), Run the app (`exercise`), Read only (`static`), Against staging (`environment`) |
+| How | `mode` | Auto (default), Run the app (`exercise`), Read only (`static`), Staging (`environment`) |
 | If not met | `on_not_met` | Profile default, Label (`label`), Ask (`decide`), Block (`block`) |
 | Profile | `profile` | Project default, Lean, Balanced, Strict |
 | Tickets | `file` | Auto-file (default), On click (`on_click`), Ledger only (`ledger_only`) |

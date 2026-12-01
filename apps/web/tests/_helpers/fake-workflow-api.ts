@@ -149,6 +149,9 @@ export function fakeWorkflowApi(palette: Palette, workflows: FakeWorkflow[],
         return Response.json({ definition: { id: made.definition_id, workflow_key: made.workflow_key, name: made.name },
                                version: 1, created: true });
       }
+      if (body.action === "standard" && body.act === "dismiss_suggestion") {
+        return Response.json({ dismissed_suggestions: [body.suggestion] });
+      }
       if (body.action === "standard") {
         const w = api.workflows.find((x) => x.definition_id === body.definition_id);
         if (!w || !w.is_catalogue) return Response.json({ detail: "not a standard" }, { status: 409 });

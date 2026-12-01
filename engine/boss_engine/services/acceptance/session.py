@@ -933,7 +933,9 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
                 title: str = "", prior: Optional[Mapping[str, Any]] = None,
                 open_rows: Iterable[Mapping[str, Any]] = (),
                 changed_files: Any = "_diff", max_commands: int = MAX_COMMANDS,
-                timeout: int = DEFAULT_TIMEOUT) -> SessionResult:
+                timeout: int = DEFAULT_TIMEOUT, limit_seconds: Optional[float] = None,
+                limit_usd_micros: Optional[int] = None,
+                clock: Callable[[], float] = time.monotonic) -> SessionResult:
     """One acceptance session (LLD §4.2):
 
       1. REPLAY the prior check's probes and the open rows' `verify_with` probes — no model.
@@ -943,17 +945,40 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
       3. Otherwise ask the model to PLAN; BOSS runs each planned command (recorded), then asks
          it to JUDGE the items left, with the record in front of it.
     `ask(prompt) -> run_role result` ({"summary", "cost_usd_micros", "model"}). Verdict: give
-    the result to verdict.judge(..., exec_log=result.record, replay=result.carried)."""
+    the result to verdict.judge(..., exec_log=result.record, replay=result.carried).
+
+    THE PROFILE'S LIMITS ARE ENFORCED HERE, WHILE IT RUNS (`limit_seconds`, `limit_usd_micros`):
+    no command starts, and no model is asked, once either is reached; a command never gets more
+    time than is left. The session then stops with `stop = "budget: ..."`, keeping every command
+    it recorded, and the check reads not_met why=budget (policy.enforce_budget) — never a pass.
+    Measured after the fact only, a 5-minute check could run 40 commands × 120 s."""
+    started = clock()
+
+    def left_s() -> Optional[float]:
+        return None if limit_seconds is None else float(limit_seconds) - (clock() - started)
+
+    def over(spent_micros: int) -> Optional[str]:
+        remaining = left_s()
+        if remaining is not None and remaining <= 0:
+            return f"budget: time limit reached ({int(limit_seconds or 0)} s)"
+        if limit_usd_micros is not None and spent_micros >= int(limit_usd_micros):
+            return f"budget: spend limit reached (${int(limit_usd_micros) / 1e6:.2f})"
+        return None
+
+    def capped(t: int) -> int:
+        remaining = left_s()
+        return t if remaining is None else max(1, min(int(t), int(remaining)))
+
     prior = dict(prior or {})
     rows = list(open_rows or [])
     if changed_files == "_diff":
         changed_files = sbx.changed_since(prior.get("head_sha"))
     replayed = _probes.replay(sbx, list(prior.get("probes") or []), changed_files=changed_files,
-                              timeout=timeout)
+                              timeout=capped(timeout))
     carried = _probes.carried(replayed)
     row_probes = [{**dict(p), "item": f"F-{r.get('number')}"}
                   for r in rows for p in (r.get("verify_with") or []) if isinstance(p, Mapping)]
-    fixed_rows = _probes.replay(sbx, row_probes, changed_files=None, timeout=timeout)
+    fixed_rows = _probes.replay(sbx, row_probes, changed_files=None, timeout=capped(timeout))
     finding_results = [{"finding": k, "result": v["result"], "command_ids": v["command_ids"]}
                        for k, v in fixed_rows.items()]
     left = [i for i in items if str(i.get("id") or i["n"]) not in carried]
@@ -964,19 +989,28 @@ def run_session(sbx: AcceptanceSandbox, *, items: list[dict], ask: Optional[Call
     if _model_blocked():
         result.stop = "model call refused inside a database transaction"
         return result
+    result.stop = over(0)
+    if result.stop:
+        return result
     plan = ask(plan_prompt(left, title=title, head_sha=sbx.head_sha, replayed=carried,
                            open_rows=rows, egress=sbx.egress, limit=max_commands)) or {}
     result.model_calls += 1
     result.cost_usd_micros += int(plan.get("cost_usd_micros") or 0)
     result.model = plan.get("model") or result.model
     for c in planned_commands(str(plan.get("summary") or ""), limit=max_commands):
+        result.stop = over(result.cost_usd_micros)
+        if result.stop:
+            return result
         if c["kind"] == "http":
             sbx.http(c["method"], c["url"], headers=c.get("headers"), body=c.get("body"),
-                     timeout=min(timeout, 60))
+                     timeout=capped(min(timeout, 60)))
         else:
-            sbx.exec(c["cmd"], timeout=timeout)
+            sbx.exec(c["cmd"], timeout=capped(timeout))
     if _model_blocked():
         result.stop = "model call refused inside a database transaction"
+        return result
+    result.stop = over(result.cost_usd_micros)
+    if result.stop:
         return result
     verdict_reply = ask(judge_prompt(left, title=title, record=sbx.record, open_rows=rows)) or {}
     result.model_calls += 1
@@ -1151,6 +1185,9 @@ def run_job(
             prior=prior_check,
             open_rows=open_rows,
             max_commands=int(data.get("max_commands") or MAX_COMMANDS),
+            # The profile's limits, enforced while the session runs (not only judged after).
+            limit_seconds=max(1.0, float(pol.minutes) * 60.0 - (time.monotonic() - started_mono)),
+            limit_usd_micros=int(round(float(pol.usd) * 1_000_000)),
         )
         stack = _gate.stack_manifest_check(sbx.root, own_spec)
         rec = _verdict.judge(

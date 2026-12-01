@@ -113,12 +113,33 @@ def _window(days: int, project_id: Optional[str]) -> dict[str, Any]:
     return {"d": int(days), "p": project_id}
 
 
+#: The cursor every query pages on: rows strictly after the last one seen, by (created_at, id).
+_AFTER = "(CAST(:at AS TIMESTAMPTZ) IS NULL OR ({t}created_at, {t}{k}) > (CAST(:at AS TIMESTAMPTZ), :aid))"
+
+
+def _paged(conn: Any, sql: str, params: Mapping[str, Any], page: int,
+           key: str = "id") -> Iterator[Mapping[str, Any]]:
+    """EVERY row of `sql` in the window, `page` at a time, on a (created_at, id) cursor.
+
+    A LIMIT with no cursor read the same first rows on every run: once more rows than the limit
+    were ones the backfill skips (no open comment, no acceptance record), a rerun never reached
+    the rest. The cursor moves past whatever a page held, skipped or not."""
+    after_t, after_id = None, ""
+    while True:
+        rows = conn.execute(text(sql), {**params, "n": int(page), "at": after_t,
+                                        "aid": after_id}).mappings().all()
+        yield from rows
+        if len(rows) < int(page):
+            return
+        after_t, after_id = rows[-1]["created_at"], str(rows[-1][key])
+
+
 def _build_checks(conn: Any, res: Result, *, days: int, project_id: Optional[str],
                   limit: int) -> None:
     from . import checks as _checks
     from . import ledger as _ledger
 
-    rows = conn.execute(text(
+    sql = (
         "SELECT * FROM (SELECT DISTINCT ON (q.code_task_run_id) q.code_task_run_id AS run_id, "
         "q.project_id, q.evidence->'acceptance' AS rec, q.created_at, "
         "r.state->>'head_sha' AS head_sha "
@@ -128,9 +149,9 @@ def _build_checks(conn: Any, res: Result, *, days: int, project_id: Optional[str
         "AND COALESCE(q.evidence->'acceptance'->>'verdict', '') <> '' "
         "ORDER BY q.code_task_run_id, q.created_at DESC) newest "
         "WHERE NOT EXISTS (SELECT 1 FROM acceptance_checks a WHERE a.code_task_run_id = "
-        "newest.run_id AND a.layer = 'build_gate') ORDER BY created_at LIMIT :n"),
-        {**_window(days, project_id), "n": int(limit)}).mappings().all()
-    for row in rows:
+        "newest.run_id AND a.layer = 'build_gate') AND " + _AFTER.format(t="", k="run_id")
+        + " ORDER BY created_at, run_id LIMIT :n")
+    for row in _paged(conn, sql, _window(days, project_id), limit, key="run_id"):
         record = _j(row["rec"], {})
         try:
             with conn.begin_nested():
@@ -165,15 +186,20 @@ def _review_findings(conn: Any, res: Result, *, days: int, project_id: Optional[
                      limit: int) -> None:
     from . import ledger as _ledger
 
-    rows = conn.execute(text(
-        "SELECT r.id, r.project_id, r.finalize_ctx->'review_comments' AS comments "
+    # What it would skip is left out in SQL (no open comment; the lineage has rows already), and
+    # the cursor pages past the rest.
+    sql = (
+        "SELECT r.id, r.project_id, r.created_at, r.finalize_ctx->'review_comments' AS comments "
         "FROM code_task_runs r WHERE r.created_at >= now() - make_interval(days => :d) "
         "AND (CAST(:p AS TEXT) IS NULL OR r.project_id = :p) "
         "AND jsonb_typeof(r.finalize_ctx->'review_comments') = 'array' "
-        "AND jsonb_array_length(r.finalize_ctx->'review_comments') > 0 "
-        "ORDER BY r.created_at LIMIT :n"),
-        {**_window(days, project_id), "n": int(limit)}).mappings().all()
-    for row in rows:
+        "AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.finalize_ctx->'review_comments') c "
+        "  WHERE jsonb_typeof(c) = 'object' AND COALESCE(c->>'status', 'open') = 'open') "
+        "AND NOT EXISTS (SELECT 1 FROM findings f WHERE f.project_id = r.project_id "
+        "  AND f.kind <> 'acceptance_gap' AND f.lineage_root_run_id = COALESCE("
+        "  NULLIF(r.finalize_ctx->>'root_run_id', ''), NULLIF(r.finalize_ctx->>'deferred_from_run', ''), "
+        "  r.id)) AND " + _AFTER.format(t="r.", k="id") + " ORDER BY r.created_at, r.id LIMIT :n")
+    for row in _paged(conn, sql, _window(days, project_id), limit):
         comments = [c for c in _j(row["comments"], []) if isinstance(c, dict)
                     and str(c.get("status") or "open") == "open"]
         if not comments:
@@ -206,15 +232,15 @@ def _reports(conn: Any, res: Result, *, days: int, project_id: Optional[str], li
              settings: Any) -> None:
     from . import report as _report
 
-    rows = conn.execute(text(
-        "SELECT a.id, a.project_id, a.content->>'run_id' AS run_id FROM artifacts a "
+    sql = (
+        "SELECT a.id, a.project_id, a.created_at, a.content->>'run_id' AS run_id FROM artifacts a "
         "WHERE a.artifact_type = 'workflow_report' "
         "AND a.created_at >= now() - make_interval(days => :d) "
         "AND (CAST(:p AS TEXT) IS NULL OR a.project_id = :p) "
         "AND COALESCE(NULLIF(a.content->>'report_version', ''), '1') = '1' "
-        "AND COALESCE(a.content->>'run_id', '') <> '' ORDER BY a.created_at LIMIT :n"),
-        {**_window(days, project_id), "n": int(limit)}).mappings().all()
-    for row in rows:
+        "AND COALESCE(a.content->>'run_id', '') <> '' AND " + _AFTER.format(t="a.", k="id")
+        + " ORDER BY a.created_at, a.id LIMIT :n")
+    for row in _paged(conn, sql, _window(days, project_id), limit):
         try:
             with conn.begin_nested() as point:
                 out = _report.refresh_run_report(conn, row["project_id"], row["run_id"],
@@ -283,7 +309,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         description="Rebuild old runs' reports to v2 from their acceptance records (AA-M).")
     parser.add_argument("--days", type=int, default=30, help="how far back to look (default 30)")
     parser.add_argument("--project", default=None, help="one project id (default: every project)")
-    parser.add_argument("--limit", type=int, default=500, help="most records per kind (default 500)")
+    parser.add_argument("--limit", type=int, default=500, help="rows read per page (default 500); every row in the window is read")
     parser.add_argument("--apply", action="store_true",
                         help="write (needs BOSS_ACCEPTANCE_BACKFILL=on); default is a dry run")
     parser.add_argument("--json", action="store_true", help="print the full result as JSON")

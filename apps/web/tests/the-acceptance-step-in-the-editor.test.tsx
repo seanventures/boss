@@ -216,7 +216,7 @@ describe("the check's suggestion", () => {
     expect(savedAcceptance().captain).toBe("acceptance_agent");
   });
 
-  it("Not now hides it", async () => {
+  it("Not now hides it and keeps that on the workflow", async () => {
     api.suggest = () => [{ id: "add_acceptance", title: "Add Acceptance after Build", tip: "t", step_id: "acceptance",
                            spec: acceptanceAfter(linear(4), "build") }];
     await mount();
@@ -225,6 +225,10 @@ describe("the check's suggestion", () => {
     await settle();
     click(byTest("wf-suggest-add_acceptance-hide"));
     expect(byTest("wf-suggest-add_acceptance")).toBeNull();
+    await settle();
+    // Kept on the workflow, not only on this page.
+    expect(api.writes.find((w) => w.act === "dismiss_suggestion")).toMatchObject(
+      { action: "standard", definition_id: "wfd_own", suggestion: "add_acceptance" });
   });
 });
 

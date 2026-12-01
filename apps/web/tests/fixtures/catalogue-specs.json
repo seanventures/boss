@@ -183,7 +183,8 @@
                 "preview_url": {
                   "from_step": "preview",
                   "field": "preview_url"
-                }
+                },
+                "profile": "lean"
               }
             },
             "next": [
@@ -562,7 +563,8 @@
                 "preview_url": {
                   "from_step": "preview",
                   "field": "preview_url"
-                }
+                },
+                "profile": "lean"
               }
             },
             "next": [
@@ -1198,7 +1200,8 @@
                 "preview_url": {
                   "from_step": "preview",
                   "field": "preview_url"
-                }
+                },
+                "profile": "lean"
               }
             },
             "next": [
@@ -1536,7 +1539,8 @@
                 "preview_url": {
                   "from_step": "preview",
                   "field": "preview_url"
-                }
+                },
+                "profile": "lean"
               }
             },
             "next": [
@@ -1889,7 +1893,9 @@
                   "from_step": "build",
                   "field": "code_task_run_id"
                 },
-                "budget_minutes": 5
+                "profile": "lean",
+                "budget_minutes": 5,
+                "on_not_met": "label"
               }
             },
             "next": [
@@ -2341,7 +2347,8 @@
                 "preview_url": {
                   "from_step": "preview",
                   "field": "preview_url"
-                }
+                },
+                "profile": "lean"
               }
             },
             "next": [
@@ -2713,7 +2720,8 @@
                 "preview_url": {
                   "from_step": "preview",
                   "field": "preview_url"
-                }
+                },
+                "profile": "lean"
               }
             },
             "next": [
@@ -3079,7 +3087,8 @@
                 "preview_url": {
                   "from_step": "preview",
                   "field": "preview_url"
-                }
+                },
+                "profile": "lean"
               }
             },
             "next": [
@@ -3786,7 +3795,8 @@
                 "preview_url": {
                   "from_step": "preview",
                   "field": "preview_url"
-                }
+                },
+                "profile": "lean"
               }
             },
             "next": [
@@ -4222,7 +4232,8 @@
                 "preview_url": {
                   "from_step": "preview",
                   "field": "preview_url"
-                }
+                },
+                "profile": "lean"
               }
             },
             "next": [
@@ -4640,7 +4651,8 @@
                 "preview_url": {
                   "from_step": "preview",
                   "field": "preview_url"
-                }
+                },
+                "profile": "lean"
               }
             },
             "next": [
@@ -5024,7 +5036,8 @@
                 "preview_url": {
                   "from_step": "preview",
                   "field": "preview_url"
-                }
+                },
+                "profile": "lean"
               }
             },
             "next": [
@@ -11000,7 +11013,8 @@
                   "from_step": "staging",
                   "field": "deployment_id"
                 },
-                "mode": "environment"
+                "mode": "environment",
+                "profile": "lean"
               }
             },
             "next": [

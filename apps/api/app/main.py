@@ -28003,7 +28003,7 @@ def act_on_standard_workflow(payload: WorkflowStandardActBody) -> dict:
     action = str(payload.get("act") or "").strip()
     actor = _delivery_workflow_actor(payload)
     if not project_id or not definition_id or action not in {
-            "reset", "take_new", "take_new_keep", "dismiss"}:
+            "reset", "take_new", "take_new_keep", "dismiss", "dismiss_suggestion"}:
         raise HTTPException(status_code=400, detail=(
             "project_id, definition_id and act (reset, take_new, take_new_keep or "
             "dismiss) are required"))
@@ -28013,6 +28013,14 @@ def act_on_standard_workflow(payload: WorkflowStandardActBody) -> dict:
             if action == "reset":
                 return workflow_standards.reset_to_standard(
                     connection, project_id, definition_id, actor)
+            if action == "dismiss_suggestion":
+                # "Not now" on a check's suggestion, for ANY workflow (not only a standard).
+                from boss_engine.services.workflow_precheck import dismiss_suggestion
+
+                if not str(payload.get("suggestion") or "").strip():
+                    raise HTTPException(status_code=400, detail="suggestion is required")
+                return dismiss_suggestion(connection, project_id, definition_id,
+                                          str(payload.get("suggestion") or ""), actor)
             if action == "dismiss":
                 return workflow_standards.dismiss_new_standard(
                     connection, project_id, definition_id, actor)
@@ -28098,6 +28106,7 @@ def check_delivery_workflow(payload: WorkflowCheckBody) -> dict:
         namespace = _editor_namespace(connection, project_id, payload.get("definition_id"))
         result = workflow_runtime.check_spec(connection, project_id, spec, namespace=namespace)
         workflow_key = ""
+        dismissed: list = []
         # A locked agent design is refused at Save (stage_designs.publish_refusals): said here
         # first, on the stage, so Check and Save agree.
         if payload.get("definition_id"):
@@ -28112,12 +28121,13 @@ def check_delivery_workflow(payload: WorkflowCheckBody) -> dict:
                     result = {**result, "ok": False,
                               "problems": [*result["problems"], *locked]}
                 workflow_key = str(definition["workflow_key"] or "")
+                dismissed = list(definition.get("dismissed_suggestions") or [])
     # WHAT THE CHECK SUGGESTS (AA-L): never a problem, never blocking. "Add Acceptance" for a
     # workflow that builds or deploys and has no Acceptance step, with the spec it would become.
     from boss_engine.services.workflow_precheck import suggestions
 
     return {**result, "problems": _editor_problems(result["problems"]),
-            "suggestions": suggestions(spec, workflow_key)}
+            "suggestions": suggestions(spec, workflow_key, dismissed=dismissed)}
 
 
 @app.post("/v1/delivery-workflows/publish")

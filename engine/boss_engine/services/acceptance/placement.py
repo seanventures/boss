@@ -53,7 +53,7 @@ PLACEMENT: dict[str, dict[str, Any]] = {
     "fast_fix": {"after": "preview"},
     # Users are failing now: a short check, on the tree as built (auto reads it statically
     # unless it is runnable), before the person approves the release.
-    "incident_response": {"after": "ci", "inputs": {"budget_minutes": 5}},
+    "incident_response": {"after": "ci", "inputs": {"budget_minutes": 5, "on_not_met": "label"}},
     "backend_service_setup": {"after": "preview"},
     "data_migration": {"after": "preview"},
     "third_party_integration": {"after": "preview"},
@@ -167,6 +167,13 @@ def _free_id(steps: list[dict[str, Any]], wanted: str = STEP_ID) -> str:
     return f"{wanted}_{n}"
 
 
+#: WHAT BOSS PUTS IN, BOSS KEEPS OUT OF THE WAY: every step BOSS places itself (a standard, the
+#: upgrade, the suggestion) runs the LEAN profile — it labels and files the gaps and never waits
+#: on a person. The project's default profile (balanced) would park every stock run on a
+#: decision card. A workflow's author who wants Ask or Block picks it in the editor.
+STOCK_INPUTS: dict[str, Any] = {"profile": "lean"}
+
+
 def bindings_for(steps: list[dict[str, Any]], anchor: str, *,
                  extra: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """The step's input bindings at a place whose nearest upstream step is `anchor`: the build it
@@ -187,6 +194,7 @@ def bindings_for(steps: list[dict[str, Any]], anchor: str, *,
         preview = _upstream_maker(steps, anchor, ("preview_url",), include_self=True)
         if preview:
             inputs["preview_url"] = {"from_step": preview[0], "field": "preview_url"}
+    inputs.update(STOCK_INPUTS)
     inputs.update(dict(extra or {}))
     return inputs
 

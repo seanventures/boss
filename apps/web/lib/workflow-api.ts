@@ -608,6 +608,13 @@ export async function checkSpec(projectId: string, spec: Spec,
   };
 }
 
+/** "Not now" on a check's suggestion, kept on the workflow (workflow_precheck.dismiss_suggestion):
+ *  the check stops offering it there. Any saved workflow, not only a standard. */
+export async function dismissSuggestion(projectId: string, definitionId: string, suggestion: string): Promise<void> {
+  await send("POST", { action: "standard", project_id: projectId, definition_id: definitionId,
+                       act: "dismiss_suggestion", suggestion });
+}
+
 /** The check's suggestions, each with the whole spec it would become (dropped when malformed). */
 export function toSuggestions(value: unknown): Suggestion[] {
   return list(value).map(asObj).filter((o) => {

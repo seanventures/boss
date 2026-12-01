@@ -19,7 +19,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type { CustomStepDef, FlowLink, PaletteItem, Spec, StepView } from "../../../lib/workflow-editor-types";
 import { TOAST_EVENT } from "../../../lib/api-write";
 import {
-  checkSpec, deleteWorkflow, designAction, draftFromDescription, fetchDesigns, fetchLibrary,
+  checkSpec, deleteWorkflow, designAction, dismissSuggestion, draftFromDescription, fetchDesigns, fetchLibrary,
   fetchRunContext, fetchSpec, standardAct, uninstallPack, type DesignAction, type RunContext,
 } from "../../../lib/workflow-api";
 import type { StandardAct } from "../../../lib/workflow-editor-types";
@@ -683,6 +683,11 @@ export function WorkflowEditor({ projectId, workflowKey, onBack, onStart, actor,
                        onApply={(suggestion) => {
                          dispatch({ type: "SET_SPEC", spec: suggestion.spec });
                          dispatch({ type: "SELECT", id: suggestion.step_id });
+                       }}
+                       onDismiss={(suggestion) => {
+                         if (meta.definition_id) {
+                           void dismissSuggestion(projectId, meta.definition_id, suggestion.id).catch(() => {});
+                         }
                        }} />
 
       <MarketStrip projectId={projectId} meta={meta}

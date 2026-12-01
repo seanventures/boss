@@ -373,3 +373,17 @@ def test_upgrade_seeded_does_nothing_with_the_flag_off(eng, project, monkeypatch
         assert catalogue.upgrade_seeded(c, project) == {"upgraded": [], "offered": []}
         d = _definition(c, project, "minor_feature")
         assert not placement.has_acceptance(_active(c, d))
+
+
+def test_not_now_on_a_suggestion_is_kept_on_the_workflow(eng, project):
+    with eng.begin() as c:
+        catalogue.seed(c, project, only=frozenset({"fast_fix"}))
+        d = _definition(c, project, "fast_fix")
+        old = {"steps": _without_acceptance(_active(c, d)["steps"])}
+        assert [s["id"] for s in wp.suggestions(old, "fast_fix")] == ["add_acceptance"]
+        out = wp.dismiss_suggestion(c, project, d["id"], "add_acceptance", "test")
+        assert out["dismissed_suggestions"] == ["add_acceptance"]
+        wp.dismiss_suggestion(c, project, d["id"], "add_acceptance", "test")   # idempotent
+        d = _definition(c, project, "fast_fix")
+        assert d["dismissed_suggestions"] == ["add_acceptance"]
+        assert wp.suggestions(old, "fast_fix", dismissed=d["dismissed_suggestions"]) == []

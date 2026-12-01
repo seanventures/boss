@@ -1167,8 +1167,10 @@ class WorkflowStandardActBody(ProjectBody):
     model_config = ConfigDict(json_schema_extra={"required": ["project_id", "definition_id", "act"]})
 
     definition_id: str | None = None
-    #: reset | take_new | take_new_keep | dismiss
+    #: reset | take_new | take_new_keep | dismiss | dismiss_suggestion
     act: str | None = None
+    #: With `dismiss_suggestion`: the suggestion's id (workflow_precheck.suggestions).
+    suggestion: str | None = None
 
 
 class WorkflowPackBody(ProjectBody):
