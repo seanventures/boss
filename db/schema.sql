@@ -18793,3 +18793,106 @@ ALTER TABLE trace_payloads ADD COLUMN IF NOT EXISTS body_enc BYTEA;
 -- Why a trace payload is not sealed: the migration could not seal it (skipped until retried), or
 -- it was written while the run data key was unavailable (content not stored). A code, never content.
 ALTER TABLE trace_payloads ADD COLUMN IF NOT EXISTS seal_error TEXT;
+
+-- ── BOSSAPP-1523: Hard multi-org isolation (Postgres RLS, per-org policy, super-admin audit) ────
+CREATE TABLE IF NOT EXISTS org_isolation_policies (
+  org_id                        TEXT PRIMARY KEY REFERENCES orgs(id) ON DELETE CASCADE,
+  cmk_key_ref                   TEXT NOT NULL DEFAULT '',
+  cmk_generation                INTEGER NOT NULL DEFAULT 1 CHECK (cmk_generation >= 1),
+  idp_binding_id                TEXT,
+  mcp_allowlist_mode            TEXT NOT NULL DEFAULT 'enforce'
+                                CHECK (mcp_allowlist_mode IN ('enforce', 'audit', 'disabled')),
+  daily_budget_ceiling_micros   BIGINT NOT NULL DEFAULT 0 CHECK (daily_budget_ceiling_micros >= 0),
+  monthly_budget_ceiling_micros BIGINT NOT NULL DEFAULT 0 CHECK (monthly_budget_ceiling_micros >= 0),
+  status                        TEXT NOT NULL DEFAULT 'active'
+                                CHECK (status IN ('active', 'enforced', 'migrating', 'suspended')),
+  metadata                      JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_by                    TEXT NOT NULL DEFAULT 'system',
+  created_at                    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at                    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_org_isolation_policies_status
+  ON org_isolation_policies(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_org_isolation_policies_idp
+  ON org_isolation_policies(idp_binding_id) WHERE idp_binding_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS org_super_admin_audit (
+  id             TEXT PRIMARY KEY,
+  actor          TEXT NOT NULL,
+  actor_org_id   TEXT NOT NULL,
+  target_org_id  TEXT NOT NULL REFERENCES orgs(id),
+  action         TEXT NOT NULL DEFAULT 'read',
+  resource_type  TEXT NOT NULL DEFAULT '',
+  resource_id    TEXT NOT NULL DEFAULT '',
+  reason         TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+  ticket_ref     TEXT NOT NULL DEFAULT '',
+  justification  TEXT NOT NULL DEFAULT '',
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_org_super_admin_audit_target
+  ON org_super_admin_audit(target_org_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_org_super_admin_audit_actor
+  ON org_super_admin_audit(actor, created_at DESC);
+
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgname = 'org_super_admin_audit_append_only'
+      AND tgrelid = 'org_super_admin_audit'::regclass
+  ) THEN
+    CREATE TRIGGER org_super_admin_audit_append_only
+      BEFORE UPDATE OR DELETE ON org_super_admin_audit
+      FOR EACH ROW EXECUTE FUNCTION boss_ledger_rows_are_final();
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION boss_current_org_id() RETURNS TEXT
+LANGUAGE sql STABLE AS $fn$
+  SELECT NULLIF(current_setting('boss.current_org_id', true), '');
+$fn$;
+
+CREATE OR REPLACE FUNCTION boss_org_rls_allows(row_org_id TEXT) RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $fn$
+  SELECT COALESCE(
+    (row_org_id IS NOT NULL AND row_org_id = boss_current_org_id())
+    OR (
+      row_org_id IS NOT NULL
+      AND NULLIF(current_setting('boss.super_admin_audit_id', true), '') IS NOT NULL
+    ),
+    FALSE
+  );
+$fn$;
+
+ALTER TABLE org_isolation_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE org_super_admin_audit ENABLE ROW LEVEL SECURITY;
+
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = current_schema()
+      AND tablename = 'org_isolation_policies'
+      AND policyname = 'org_isolation_policies_tenant_isolation'
+  ) THEN
+    CREATE POLICY org_isolation_policies_tenant_isolation
+      ON org_isolation_policies
+      FOR ALL
+      USING (boss_org_rls_allows(org_id))
+      WITH CHECK (boss_org_rls_allows(org_id));
+  END IF;
+END $$;
+
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = current_schema()
+      AND tablename = 'org_super_admin_audit'
+      AND policyname = 'org_super_admin_audit_tenant_isolation'
+  ) THEN
+    CREATE POLICY org_super_admin_audit_tenant_isolation
+      ON org_super_admin_audit
+      FOR ALL
+      USING (boss_org_rls_allows(target_org_id))
+      WITH CHECK (boss_org_rls_allows(target_org_id));
+  END IF;
+END $$;
+
