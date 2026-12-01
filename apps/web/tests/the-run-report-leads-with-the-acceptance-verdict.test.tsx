@@ -148,7 +148,7 @@ describe("W2: the decision card's section", () => {
   it("shows the top five gaps, the tickets under the source ticket, and sends back", async () => {
     await act(async () => { root.render(<AcceptanceCardSection recommendation={CARD_REC} decisionId="dec_1" projectId={PROJECT_ID} runHref="/?area=delivery_workflows" />); });
     expect(q("acc-card-line")!.textContent).toContain("9 of 21 must-haves missing");
-    expect(q("acc-card-line")!.textContent).toContain("Never “passed” while items are open");
+    expect(q("acc-card-line")!.textContent).not.toMatch(/passed/i);
     expect(all("acc-card-table-row").length).toBe(5);
     expect(host.textContent).toContain("+ 3 more");
     expect(q("acc-card-tickets")!.textContent).toContain("2 tickets filed");
@@ -180,6 +180,9 @@ describe("the report keeps one report", () => {
     expect(UI.indexOf("Details: what was done")).toBeLessThan(UI.indexOf("What was built"));
     expect(UI).toContain("How it was checked");
     expect(UI).toContain("{!v2 && product.acceptance?.length ? (");
+  });
+  it("a checked run lists its ledger rows once: What to do next keeps only what the gaps do not say", () => {
+    expect(UI).toContain('!(checked && n.source === "ledger")');
   });
   it("the run page and the decision card use the same components", () => {
     expect(codeOnly("app/delivery-workflows-ui.tsx")).toContain("<RunAcceptanceStrip");

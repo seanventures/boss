@@ -224,6 +224,10 @@ function formatOne(decision: DecisionFeedItem): string {
   // A WORKFLOW GATE, WHICH CARRIES NO `action`. It rendered as the bare words "review
   // required", which names the obligation and nothing about the thing being reviewed.
   const step = str("step_label") || str("capability").replaceAll("_", " ");
+  // AN ACCEPTANCE CHECK THAT ALREADY RAN: the card is about its verdict, not a step waiting to run.
+  if (str("workflow_run_id") && str("capability") === "acceptance") {
+    return "The acceptance check ran and did not accept the work. The workflow waits for your call.";
+  }
   if (str("workflow_run_id") && step) {
     const app = str("app_name");
     const env = str("environment");
@@ -283,6 +287,11 @@ export function workflowGateEffect(r: Record<string, unknown>): string {
   const named = app ? `“${app.slice(0, 60)}${app.length > 60 ? "…" : ""}”` : "this app";
   const env = str("environment") || "staging";
   switch (capability) {
+    case "acceptance":
+      // The check already ran: answering decides what happens to its verdict.
+      return "Send back starts one follow-up build with every open finding, then checks again. "
+        + "Accept with tickets lets the workflow continue; the open items stay tracked as tickets. "
+        + "Stop ends the workflow here.";
     case "deploy":
     case "redeploy":
       return `Approving ships it: BOSS builds a container image from ${named}, runs it on the `
@@ -1828,7 +1837,8 @@ function DecisionCardDetails({
           ) : null}
         </details>
       ) : null}
-      <div className="dq-evidence">
+      {/* An acceptance card carries its own evidence (the section above): no generic row. */}
+      {cardAcceptanceOf(rec) ? null : <div className="dq-evidence">
         <span className="dq-ev-label">evidence</span>
         <span className={`dq-impact ${impact.tone}`}>{refusal ? "notice" : impact.label}</span>
         {who ? <span className="dq-ev">proposed by {who}</span> : null}
@@ -1864,7 +1874,7 @@ function DecisionCardDetails({
             seen {occurrences}×
           </span>
         ) : null}
-      </div>
+      </div>}
       {/* Prose in the body font: a paragraph of guidance set as a mono chip read as a log. */}
       {reasonInWords(decision.reason) ? (
         <p className="dq-why" data-testid="decision-reason">

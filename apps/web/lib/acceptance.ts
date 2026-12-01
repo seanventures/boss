@@ -391,3 +391,35 @@ export function prNumber(url: string): number {
   const m = /\/pull\/(\d+)/.exec(url) ?? /\/merge_requests\/(\d+)/.exec(url);
   return m ? Number(m[1]) : 0;
 }
+
+/**
+ * A ledger row's body, as a person reads it. The engine writes it for the builder and the ticket
+ * ("THE REQUIREMENT (word for word): … WHAT IS WRONG: … ALSO REPORTED (stage, SEV) path: …",
+ * acceptance/ledger.py); the console shows the same words under plain labels, never the caps.
+ */
+export type FindingBody = { requirement: string; wrong: string; also: { by: string; text: string }[]; text: string };
+const STAGE_WORD: Record<string, string> = {
+  acceptance_step: "Acceptance", acceptance_check: "Inner check", review_code: "Code review",
+  security_check: "Security", consistency_check: "Consistency", readiness: "Readiness",
+};
+export function parseFindingBody(body: string): FindingBody {
+  const src = (body || "").replace(/\r/g, "");
+  // Rows merged in carry their own words after ALSO REPORTED: split those off first.
+  const also = /ALSO REPORTED \(([a-z_]+), ([A-Z]+)\)([^:\n]*):/g;
+  const marks = [...src.matchAll(also)];
+  const head = marks.length ? src.slice(0, marks[0].index) : src;
+  const out: FindingBody = { requirement: "", wrong: "", also: [], text: "" };
+  const req = /THE REQUIREMENT \(word for word\):([\s\S]*?)(?=WHAT IS WRONG:|$)/.exec(head);
+  const wrong = /WHAT IS WRONG:([\s\S]*)$/.exec(head);
+  out.requirement = req ? req[1].trim() : "";
+  out.wrong = wrong ? wrong[1].trim() : "";
+  if (!req && !wrong) out.text = head.trim();
+  marks.forEach((m, i) => {
+    const chunk = src.slice((m.index ?? 0) + m[0].length, i + 1 < marks.length ? marks[i + 1].index : src.length).trim();
+    const where = (m[3] || "").trim();
+    const inner = parseFindingBody(chunk);
+    out.also.push({ by: `${STAGE_WORD[m[1]] ?? m[1]} · ${m[2].toLowerCase()}${where ? ` · ${where}` : ""}`,
+                    text: inner.requirement || inner.text || chunk });
+  });
+  return out;
+}

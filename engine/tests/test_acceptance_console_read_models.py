@@ -493,3 +493,36 @@ def test_mcp_tools_are_thin_clients_of_the_console(eng, proj):
     assert filed["mode"] in ("boss_work_items_only", "already_filed")
     assert reg.invoke("file_finding", ctx, project_id=proj, actor=PERSON,
                       args={"finding_id": "F-99999"})["ok"] is False
+
+
+def test_two_file_presses_at_once_make_one_work_item(eng, proj):
+    """Two file requests for the same finding at the same moment (two presses, the console and
+    an MCP call) end with ONE work item: the second waits for the first and reuses its item."""
+    import threading
+
+    lineage = f"crun_acon_{uuid.uuid4().hex[:8]}"
+    with eng.begin() as c:
+        row, _ = acc_ledger.upsert(c, project_id=proj, lineage=lineage, kind="review", severity="major",
+                                   fingerprint=f"rv:race-{lineage}", title="Race me", stage="review_code")
+        c.execute(text("UPDATE findings SET work_item_id = NULL WHERE id = :i"), {"i": row["id"]})
+    first = eng.connect()
+    tx = first.begin()
+    got_first = acc_filing._ensure_work_item(first, dict(row, work_item_id=None))  # holds the row's lock
+    second: dict[str, str] = {}
+
+    def press_again():
+        with eng.begin() as c2:
+            second["id"] = acc_filing._ensure_work_item(c2, dict(row, work_item_id=None))
+
+    t = threading.Thread(target=press_again)
+    t.start()
+    t.join(timeout=1.5)
+    assert t.is_alive(), "the second press must wait for the first"
+    tx.commit()
+    first.close()
+    t.join(timeout=30)
+    assert second["id"] == got_first
+    with eng.begin() as c:
+        n = c.execute(text("SELECT count(*) FROM work_items WHERE project_id = :p AND subject_type = 'finding' "
+                           "AND subject_id = :s"), {"p": proj, "s": row["id"]}).scalar()
+    assert n == 1

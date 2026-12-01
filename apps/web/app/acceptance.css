@@ -230,6 +230,10 @@
 @container (max-width: 760px) {
   .acc-life { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 }
+.acc-words { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: var(--fs-body); }
+.acc-words dt { color: var(--muted); font-size: var(--fs-meta); font-weight: 600; padding-top: 1px; }
+.acc-words dd { margin: 0; color: var(--ink-soft); overflow-wrap: anywhere; }
+@container (max-width: 560px) { .acc-words { grid-template-columns: minmax(0, 1fr); } .acc-words dd { margin-bottom: 6px; } }
 .acc-waive { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border-strong); border-radius: var(--r-lg); background: var(--surface-2); }
 .acc-waive label { font-size: var(--fs-meta); font-weight: 600; color: var(--ink-soft); }
 .acc-waive textarea { width: 100%; box-sizing: border-box; min-height: 64px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 8px;

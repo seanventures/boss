@@ -49,7 +49,9 @@ export type RunFollowups = {
   items: { tier: string; severity: string; text: string }[];
 };
 type Criterion = { id: string; text: string };
-type NextStep = { priority: string; area: string; item: string; why: string };
+type NextStep = { priority: string; area: string; item: string; why: string;
+  /** "ledger": an open findings-ledger row, already listed under Open gaps on a checked run. */
+  source?: string };
 type Product = {
   name?: string;
   prd?: { summary?: string };
@@ -97,6 +99,8 @@ export type Benchmark = {
   tests_passed: number | null; tests_total: number | null; human_approvals: number | null;
   manual_interventions: number | null; elapsed_minutes: number | null; model_cost_usd: number | null;
   retries: number | null; deployment_smoke_test: "pass" | "fail" | "not-run" | null;
+  /** The run's status as the record read it ("waiting": parked on a person's decision). */
+  status?: string;
 };
 
 /** The benchmark record's rows, in the §8 order. A value BOSS did not measure reads "not measured". */
@@ -105,7 +109,7 @@ export function benchmarkRows(b: Benchmark): [string, string][] {
     : Array.isArray(x) ? (x.length ? x.join(", ") : "not measured") : String(x));
   return [
     ["Scenario", v(b.scenario)], ["Stack", v(b.stack)], ["Source commit", v(b.source_commit)],
-    ["Models", v(b.models)], ["Run", v(b.run_id)], ["Result", v(b.result ?? "still running")],
+    ["Models", v(b.models)], ["Run", v(b.run_id)], ["Result", v(b.result ?? (b.status === "waiting" ? "waiting on a decision" : "still running"))],
     ["Pull request", v(b.pr_url)],
     ["Tests", b.tests_total === null || b.tests_passed === null ? "not measured" : `${b.tests_passed}/${b.tests_total} passed`],
     ["Human approvals", v(b.human_approvals)], ["Manual interventions", v(b.manual_interventions)],
@@ -386,7 +390,10 @@ export function RunReportPanel(
   const build = product.build ?? {};
   const steps = report.steps ?? [];
   const done = steps.filter((s) => s.status === "succeeded" || s.status === "skipped").length;
-  const nextSteps = report.next_steps ?? [];
+  // A CHECKED RUN LISTS ITS LEDGER ROWS ONCE, under Open gaps: "What to do next" and the P1
+  // count keep only what the gaps do not already say.
+  const checked = !!(report.acceptance && typeof report.acceptance === "object");
+  const nextSteps = (report.next_steps ?? []).filter((n) => !(checked && n.source === "ledger"));
   const urgent = nextSteps.filter((n) => n.priority === "P1");
   const findings = report.findings ?? [];
   const serious = findings.filter((f) => f.severity !== "info");

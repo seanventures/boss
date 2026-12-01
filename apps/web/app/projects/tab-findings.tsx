@@ -23,7 +23,7 @@ import {
 
 import { GatedButton } from "../../components/gated";
 import {
-  ACC_PATHS, FINDING_TONE, findingStatusWords, parseFindingDetail, parseFindingsPage, shortId,
+  ACC_PATHS, FINDING_TONE, findingStatusWords, parseFindingBody, parseFindingDetail, parseFindingsPage, shortId,
   type Finding, type FindingDetail, type FindingsPage, type LifeStep,
 } from "../../lib/acceptance";
 import { usePxRead } from "../../lib/project-experience";
@@ -86,6 +86,25 @@ function FindersCell({ f }: { f: Finding }) {
         </span>
       ))}
     </span>
+  );
+}
+
+/** The row's words under plain labels: the requirement, what is wrong, who else saw it. */
+function FindingWords({ body }: { body: string }) {
+  const b = parseFindingBody(body);
+  const rows: [string, string][] = [
+    ...(b.requirement ? [["Requirement", b.requirement] as [string, string]] : []),
+    ...(b.wrong ? [["What is wrong", b.wrong] as [string, string]] : []),
+    ...(b.text && !b.requirement ? [["Details", b.text] as [string, string]] : []),
+    ...b.also.map((x): [string, string] => [`Also found by ${x.by}`, x.text]),
+  ];
+  if (!rows.length) return null;
+  return (
+    <dl className="acc-words" data-testid="acc-finding-body">
+      {rows.map(([k, v], i) => (
+        <React.Fragment key={i}><dt>{k}</dt><dd>{v}</dd></React.Fragment>
+      ))}
+    </dl>
   );
 }
 
@@ -163,7 +182,7 @@ function FindingPanel({ id, projectId, onChanged, onClose }: { id: string; proje
             {f.contract_item_id ? <span className="acc-key" title="The contract item this gap is about">{f.contract_item_id}</span> : null}
             {f.path ? <code title="Where">{f.path}{f.line ? `:${f.line}` : ""}</code> : null}
           </p>
-          {f.body && f.body !== f.title ? <p className="acc-said" style={{ margin: 0, whiteSpace: "pre-wrap" }} data-testid="acc-finding-body">{f.body}</p> : null}
+          {f.body && f.body !== f.title ? <FindingWords body={f.body} /> : null}
           {read.data?.life.length ? <Life steps={read.data.life} /> : null}
           {f.waive_reason ? <p className="acc-said" data-testid="acc-finding-waived">Waived by {f.waived_by || "a person"}: {f.waive_reason}</p> : null}
           {waiving ? (

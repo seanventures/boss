@@ -33,6 +33,7 @@ vi.mock("../components/identity/identity-provider", () => {
 });
 
 import { FindingsTab } from "../app/projects/tab-findings";
+import { parseFindingBody } from "../lib/acceptance";
 import type { PxCtx } from "../app/projects/project-page";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -118,6 +119,17 @@ describe("the ledger", () => {
     await click(q("acc-file-open"));
     expect(writes.calls[0]).toMatchObject({ path: `/v1/projects/${PROJECT_ID}/findings/file-open`, method: "POST" });
     expect(q("acc-file-open-said")!.textContent).toContain("2 tickets filed");
+  });
+});
+
+describe("a row's words", () => {
+  it("reads the engine's body under plain labels, never its caps", () => {
+    const b = parseFindingBody("THE REQUIREMENT (word for word): make run-staging boots it\n\nWHAT IS WRONG: E4 exit 2\n"
+      + "ALSO REPORTED (acceptance_step, MAJOR) Makefile: THE REQUIREMENT (word for word): compose files WHAT IS WRONG: none");
+    expect(b.requirement).toBe("make run-staging boots it");
+    expect(b.wrong).toBe("E4 exit 2");
+    expect(b.also).toEqual([{ by: "Acceptance · major · Makefile", text: "compose files" }]);
+    expect(parseFindingBody("plain words").text).toBe("plain words");
   });
 });
 

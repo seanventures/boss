@@ -70,7 +70,7 @@ export function VerdictPill({ banner, testid }: { banner: Pick<Banner, "accepted
   return (
     <span className="acc-verdict" data-tone={tone} data-testid={testid ?? "acc-verdict-pill"}
           title={banner.accepted ? "Every must-have met with verified proof, and no open blocker or major finding"
-            : "Never \"passed\" while a must-have or a blocker/major finding is open"}>
+            : "Not accepted while a must-have or a blocker or major finding is still open"}>
       <I size={11} weight="bold" aria-hidden />{verdictWord(banner)}
     </span>
   );
@@ -542,7 +542,7 @@ export function AcceptanceCardSection({ recommendation, decisionId, projectId, o
     <section className="acc acc-cardsec" aria-label="Acceptance" data-testid="acc-card">
       <div className="acc-cardsec-h">
         <ShieldCheck size={16} weight="duotone" aria-hidden />
-        <p data-testid="acc-card-line"><b>{line.lead}</b>{line.rest}{c.accepted ? "" : <> <b>Never &ldquo;passed&rdquo;</b> while items are open.</>}</p>
+        <p data-testid="acc-card-line"><b>{line.lead}</b>{line.rest}</p>
         <VerdictPill banner={c} testid="acc-card-verdict" />
       </div>
       {labelled ? (
