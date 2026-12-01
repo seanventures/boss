@@ -168,3 +168,106 @@ def test_the_staging_place_must_be_private(tmp_path, monkeypatch):
     notes = acc_session.prepare_dependencies(root, runner=lambda *a, **k: ran.append(a))
     assert ran == [] and "private" in notes[0], notes
     assert stat.S_IMODE(shared.stat().st_mode) == 0o1777
+
+
+# ── A git dependency's `prepare` runs even under --ignore-scripts (re-review, PR #436) ───────
+
+_LOCK_OF = {"npm": "package-lock.json", "yarn": "yarn.lock", "pnpm": "pnpm-lock.yaml"}
+_LOCK_CMD = {"npm": ["npm", "install", "--package-lock-only", "--ignore-scripts"],
+             "yarn": ["yarn", "install", "--ignore-scripts", "--non-interactive"],
+             "pnpm": ["pnpm", "install", "--lockfile-only", "--ignore-scripts"]}
+
+
+def _git_dep(tmp: Path, sentinel: Path) -> Path:
+    dep = tmp / "dep"
+    dep.mkdir()
+    script = f"node -e \"require('fs').writeFileSync('{sentinel}', 'ran')\""
+    (dep / "package.json").write_text(json.dumps({"name": "dep", "version": "1.0.0",
+                                                  "scripts": {"prepare": script}}))
+    _git(["init", "-q"], dep)
+    _git(["add", "-A"], dep)
+    _git(["commit", "-qm", "dep"], dep)
+    return dep
+
+
+@pytest.mark.parametrize("tool", ["npm", "yarn", "pnpm"])
+def test_a_git_dependencys_prepare_script_never_runs(tmp_path, tool):
+    _need(tool)
+    sentinel = tmp_path / "PREPARE_RAN"
+    dep = _git_dep(tmp_path, sentinel)
+    gen = tmp_path / "gen"
+    gen.mkdir()
+    pkg = {"name": "c", "version": "1.0.0", "private": True,
+           "dependencies": {"dep": f"git+file://{dep}"}}
+    (gen / "package.json").write_text(json.dumps(pkg))
+    # The tool writes its own real lockfile (yarn's run of it executes prepare: proof the
+    # vector is live on this tool), then the sentinel is cleared.
+    got = subprocess.run(_LOCK_CMD[tool], cwd=gen, capture_output=True, text=True, timeout=180)
+    if got.returncode != 0 or not (gen / _LOCK_OF[tool]).is_file():
+        pytest.skip(f"{tool} could not write a lockfile here")
+    sentinel.unlink(missing_ok=True)
+    lock = (gen / _LOCK_OF[tool]).read_text()
+    assert acc_session.lockfile_problem(_LOCK_OF[tool], lock)
+    root = _repo(tmp_path / "clone", {"package.json": json.dumps(pkg), _LOCK_OF[tool]: lock})
+    notes = acc_session.prepare_dependencies(root)
+    assert not sentinel.exists(), notes
+    assert not (root / "node_modules").exists()
+    assert notes and "was not prepared" in notes[0] and "couldn't be checked here" in notes[0]
+
+
+def test_a_clean_registry_lockfile_still_installs_with_real_npm(tmp_path):
+    _need("npm")
+    gen = tmp_path / "gen"
+    gen.mkdir()
+    pkg = {"name": "c", "version": "1.0.0", "private": True,
+           "dependencies": {"is-number": "7.0.0"}}
+    (gen / "package.json").write_text(json.dumps(pkg))
+    got = subprocess.run(["npm", "install", "--package-lock-only", "--ignore-scripts"],
+                         cwd=gen, capture_output=True, text=True, timeout=180)
+    if got.returncode != 0:
+        pytest.skip("the npm registry is not reachable here")
+    lock = (gen / "package-lock.json").read_text()
+    assert acc_session.lockfile_problem("package-lock.json", lock) is None
+    root = _repo(tmp_path / "clone", {"package.json": json.dumps(pkg),
+                                      "package-lock.json": lock})
+    notes = acc_session.prepare_dependencies(root)
+    assert notes and notes[0].startswith("node_modules installed from package-lock.json"), notes
+    assert (root / "node_modules" / "is-number" / "package.json").is_file()
+
+
+_REG = "https://registry.npmjs.org/a/-/a-1.0.0.tgz"
+
+
+@pytest.mark.parametrize("lock,text,ok", [
+    ("package-lock.json", {"packages": {"": {}, "node_modules/a": {
+        "resolved": _REG, "integrity": "sha512-x"}}}, True),
+    ("package-lock.json", {"packages": {"node_modules/a": {"resolved": _REG}}}, False),
+    ("package-lock.json", {"packages": {"node_modules/a": {
+        "resolved": "https://codeload.github.com/u/a/tar.gz/abc", "integrity": "sha512-x"}}},
+     False),
+    ("package-lock.json", {"packages": {"node_modules/a": {
+        "resolved": "git+ssh://git@github.com/u/a.git#abc"}}}, False),
+    ("package-lock.json", {"packages": {"node_modules/w": {"resolved": "packages/w",
+                                                           "link": True}}}, True),
+    ("package-lock.json", {"packages": {"node_modules/w": {"resolved": "../../outside",
+                                                           "link": True}}}, False),
+    ("yarn.lock", f'a@^1.0.0:\n  version "1.0.0"\n  resolved "{_REG}#abc"\n'
+                  '  integrity sha512-x\n', True),
+    ("yarn.lock", f'a@^1.0.0:\n  version "1.0.0"\n  resolved "{_REG}#abc"\n', False),
+    ("yarn.lock", 'a@github:u/a:\n  version "1.0.0"\n  resolved "https://codeload.github.com/'
+                  'u/a/tar.gz/abc"\n  integrity sha512-x\n', False),
+    ("yarn.lock", '__metadata:\n  version: 8\n\n"a@npm:^1.0.0":\n  resolution: "a@npm:1.0.0"\n'
+                  '  checksum: abc\n\n"w@workspace:.":\n  resolution: "w@workspace:."\n', True),
+    ("yarn.lock", '__metadata:\n  version: 8\n\n"a@exec:./x.js":\n'
+                  '  resolution: "a@exec:./x.js::locator=w"\n', False),
+    ("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n"
+                       "      a: {specifier: 1.0.0, version: 1.0.0}\npackages:\n  a@1.0.0:\n"
+                       "    resolution: {integrity: sha512-x}\n", True),
+    ("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n"
+                       "      a: {specifier: 'file:../a', version: 'file:../a'}\n", False),
+    ("pnpm-lock.yaml", "lockfileVersion: '9.0'\npackages:\n  a@https://x.test/a.tgz:\n"
+                       "    resolution: {tarball: https://x.test/a.tgz}\n", False),
+])
+def test_only_registry_tarballs_with_integrity_pass_the_lockfile_vet(lock, text, ok):
+    body = json.dumps(text) if isinstance(text, dict) else text
+    assert (acc_session.lockfile_problem(lock, body) is None) is ok

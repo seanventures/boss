@@ -827,7 +827,12 @@ def _commit_of(root: Path, ref: str) -> str:
 #:   - npm/pnpm user and global config point at an empty BOSS file, yarn reads no default rc
 #:     (`--no-default-rc`, a random rc file name for yarn 2+) and ignores `yarnPath`, pnpm runs
 #:     with `--ignore-pnpmfile`, corepack never pins or switches versions;
-#:   - the node_modules it produced are then moved into the clone.
+#:   - the node_modules it produced are then moved into the clone;
+#:   - AND ONLY A FULLY VETTED LOCKFILE IS INSTALLED (lockfile_problem): a git dependency's
+#:     `prepare` script runs even under --ignore-scripts (npm 10, yarn), so every entry must
+#:     be a registry tarball with an integrity hash; a git/github:/file:/link:/exec:/patch:
+#:     dependency, a tarball URL without integrity, or a workspace path leaving the repo means
+#:     nothing is installed and the items needing it read "couldn't check here".
 DEPENDENCY_INSTALLS = (
     (("package-lock.json", "npm-shrinkwrap.json"), "node_modules",
      ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"]),
@@ -842,6 +847,144 @@ DEPENDENCY_TIMEOUT = 240
 #: Besides every tracked package.json: the only repo files the install may read.
 _STAGED_ROOT_FILES = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
                       "pnpm-workspace.yaml")
+
+
+_UNSAFE_SPEC = re.compile(r"(?i)(?:^|[@\s\"':])(?:git\+|git:|github:|gitlab:|bitbucket:|gist:|"
+                          r"file:|link:|portal:|exec:|patch:|ssh:|https?:)")
+
+
+def _inside(rel: str) -> bool:
+    """A workspace path that stays inside the repository."""
+    p = str(rel or "").strip()
+    if not p or p.startswith(("/", "~")) or "\\" in p:
+        return False
+    return ".." not in Path(p).parts
+
+
+def _registry_tarball(url: Any) -> bool:
+    u = str(url or "")
+    return (u.startswith("https://") and not _GIT_HOSTS.search(u)
+            and urllib.parse.urlsplit(u).path.rsplit("?", 1)[0].endswith(".tgz"))
+
+
+_GIT_HOSTS = re.compile(r"(?i)^https://(?:codeload\.github\.com|github\.com|gitlab\.com|"
+                        r"bitbucket\.org|gist\.github\.com)/")
+
+
+def _npm_lock_problem(text: str) -> Optional[str]:
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return "the lockfile cannot be read"
+    if not isinstance(doc, dict):
+        return "the lockfile cannot be read"
+    pkgs = doc.get("packages")
+    if isinstance(pkgs, dict):
+        for key, e in pkgs.items():
+            if key == "" or not isinstance(e, dict):
+                continue
+            if e.get("link"):
+                if not _inside(str(e.get("resolved") or "")):
+                    return f"{key} links to a path outside the repository"
+                continue
+            if e.get("inBundle"):
+                continue
+            if not _registry_tarball(e.get("resolved")) or not e.get("integrity"):
+                return f"{key} is not a registry tarball with an integrity hash"
+        return None
+    def walk(deps: Any) -> Optional[str]:     # lockfile v1
+        for name, e in (deps or {}).items():
+            if not isinstance(e, dict):
+                return f"{name} cannot be read"
+            if not e.get("bundled") and (not _registry_tarball(e.get("resolved"))
+                                         or not e.get("integrity")):
+                return f"{name} is not a registry tarball with an integrity hash"
+            bad = walk(e.get("dependencies"))
+            if bad:
+                return bad
+        return None
+    return walk(doc.get("dependencies"))
+
+
+def _yarn_lock_problem(text: str) -> Optional[str]:
+    if "__metadata:" in text:                     # yarn 2+ (berry): YAML
+        import yaml
+
+        try:
+            doc = yaml.safe_load(text) or {}
+        except yaml.YAMLError:
+            return "the lockfile cannot be read"
+        for key, e in doc.items():
+            if key == "__metadata":
+                continue
+            res = str((e or {}).get("resolution") or "") if isinstance(e, dict) else ""
+            spec = res.rsplit("@", 1)[-1] if "@" in res[1:] else ""
+            if spec.startswith("workspace:"):
+                if not _inside(spec[len("workspace:"):]):
+                    return f"{key} is a workspace outside the repository"
+                continue
+            if not spec.startswith("npm:") or not e.get("checksum"):
+                return f"{key} is not a registry package with a checksum"
+        return None
+    # yarn 1: blocks of `pattern[, pattern]:` then indented fields
+    blocks = re.split(r"\n(?=\S)", text)
+    for b in blocks:
+        head = b.split("\n", 1)[0]
+        if not head.strip() or head.startswith("#"):
+            continue
+        if _UNSAFE_SPEC.search(head):
+            return f"{head.strip()[:80]} is not a registry dependency"
+        m = re.search(r'(?m)^\s+resolved\s+"?([^"\s]+)', b)
+        if not m or not _registry_tarball(m.group(1).split("#", 1)[0]) \
+                or not re.search(r"(?m)^\s+integrity\s+\S", b):
+            return f"{head.strip()[:80]} is not a registry tarball with an integrity hash"
+    return None
+
+
+def _pnpm_lock_problem(text: str) -> Optional[str]:
+    import yaml
+
+    try:
+        doc = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return "the lockfile cannot be read"
+    if not isinstance(doc, dict):
+        return "the lockfile cannot be read"
+    for key, e in (doc.get("packages") or {}).items():
+        res = (e or {}).get("resolution") if isinstance(e, dict) else None
+        if not isinstance(res, dict) or not res.get("integrity") or res.get("type") \
+                or res.get("commit") or res.get("repo") or res.get("directory"):
+            return f"{key} is not a registry package with an integrity hash"
+        if res.get("tarball") and not _registry_tarball(res["tarball"]):
+            return f"{key} is not a registry tarball"
+        if _UNSAFE_SPEC.search(str(key).split("(", 1)[0]):
+            return f"{key} is not a registry package"
+    importers = doc.get("importers") or {".": doc}
+    for imp, body in importers.items():
+        if not _inside(imp) and imp != ".":
+            return f"the workspace {imp} is outside the repository"
+        for section in ("dependencies", "devDependencies", "optionalDependencies"):
+            for name, d in ((body or {}).get(section) or {}).items():
+                ver = str(d.get("version") if isinstance(d, dict) else d)
+                if ver.startswith("link:"):
+                    if not _inside(os.path.normpath(os.path.join(imp, ver[5:]))):
+                        return f"{name} links to a path outside the repository"
+                    continue
+                if _UNSAFE_SPEC.search(ver.split("(", 1)[0]):
+                    return f"{name} is not a registry dependency ({ver[:60]})"
+    return None
+
+
+def lockfile_problem(lock: str, text: str) -> Optional[str]:
+    """Why this lockfile may not be installed before the seal, or None when every entry is a
+    registry tarball with an integrity hash (workspaces inside the repo allowed)."""
+    if lock in ("package-lock.json", "npm-shrinkwrap.json"):
+        return _npm_lock_problem(text)
+    if lock == "yarn.lock":
+        return _yarn_lock_problem(text)
+    if lock == "pnpm-lock.yaml":
+        return _pnpm_lock_problem(text)
+    return "an unknown lockfile"
 
 
 def _deps_base(settings: Any = None) -> Path:
@@ -914,9 +1057,10 @@ def _install_env(work: Path) -> dict[str, str]:
     """The package manager's environment: credential-free, every config it reads BOSS's own."""
     from ..local_fenced import skill_environment
 
-    home, empty = work / "home", work / "empty-rc"
+    home, empty, gempty = work / "home", work / "empty-userrc", work / "empty-globalrc"
     home.mkdir(mode=0o700, exist_ok=True)
     empty.write_text("")
+    gempty.write_text("")       # its own file: npm refuses one file as both ("double-loading")
     real_home = Path.home()
     corepack_home = os.environ.get("COREPACK_HOME") or str(real_home / ".cache" / "node" /
                                                            "corepack")
@@ -924,8 +1068,7 @@ def _install_env(work: Path) -> dict[str, str]:
     env = {**skill_environment(), "HOME": str(home), "CI": "1",
            "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local"),
            # npm and pnpm: no user/global/builtin rc of anyone's, no scripts, no git override.
-           "npm_config_userconfig": str(empty), "npm_config_globalconfig": str(empty),
-           "NPM_CONFIG_USERCONFIG": str(empty), "NPM_CONFIG_GLOBALCONFIG": str(empty),
+           "npm_config_userconfig": str(empty), "npm_config_globalconfig": str(gempty),
            "npm_config_ignore_scripts": "true", "npm_config_cache": str(work / ".npm"),
            "npm_config_store_dir": str(work / ".pnpm-store"),
            "npm_config_manage_package_manager_versions": "false",
@@ -975,6 +1118,18 @@ def prepare_dependencies(root: Path, settings: Any = None, *,
             continue
         if runner is None and not shutil.which(argv[0]):
             notes.append(f"{argv[0]} is not installed here; {target} was not prepared")
+            continue
+        try:
+            st = os.lstat(root / lock)
+            vet = (lockfile_problem(lock, (root / lock).read_text(encoding="utf-8",
+                                                                 errors="replace"))
+                   if stat.S_ISREG(st.st_mode) else "the lockfile is not a regular file")
+        except OSError:
+            vet = "the lockfile cannot be read"
+        if vet:
+            notes.append(f"{target} was not prepared: {lock} is not fully registry packages "
+                         f"with integrity hashes ({vet[:120]}), so items needing it couldn't "
+                         "be checked here")
             continue
         base = _deps_base(settings)
         try:
