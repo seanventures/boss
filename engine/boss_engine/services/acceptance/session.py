@@ -253,8 +253,9 @@ class _FencedRunner:
             raise SandboxError("shell syntax: sandbox commands run without a shell")
         if Path(argv[0]).name != argv[0] or argv[0] not in READ_TOOLS:
             assert_allowed_executable(argv[0], self.settings)
-        elif any(a in _TOOL_EXEC for a in argv[1:]):
-            raise SandboxError(f"{argv[0]} may not run another program or delete files here")
+        elif any(_runs_a_program(a) for a in argv[1:]):
+            raise SandboxError(f"{argv[0]} may not run another program or write/delete files "
+                               "here")
         return self._spawn(command, argv, timeout=timeout, cwd=cwd)
 
     def request(self, method: str, url: str, *, headers: Optional[Mapping[str, str]],
@@ -318,9 +319,26 @@ READ_TOOLS = frozenset({"cat", "ls", "grep", "egrep", "fgrep", "rg", "find", "he
                         "wc", "diff", "cmp", "sort", "uniq", "cut", "stat", "file", "tree",
                         "cp", "mkdir", "jq", "sha256sum", "md5sum", "basename", "dirname",
                         "realpath", "readlink", "which"})
-#: Options that would let a read-only tool run another program or delete: refused.
-_TOOL_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fls",
-                        "--pre", "--pre-glob"})
+#: Options that would let a read-only tool run another program, delete, or write a file of its
+#: choosing (find's -fprint*/-fls): refused. Matched on the option's NAME, before any `=value`
+#: (PR #436 review), so `--pre=./x` and `--compress-program=sh` are caught, and a long option
+#: is also caught by any GNU abbreviation of it (`sort --compress-prog=sh`).
+_TOOL_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0",
+                        "-fprintf", "-fls", "--pre", "--pre-glob", "--compress-program"})
+
+
+def _runs_a_program(arg: str) -> bool:
+    """`arg` is, abbreviates, or carries a value for an option in _TOOL_EXEC."""
+    a = str(arg)
+    if not a.startswith("-") or a in ("-", "--"):
+        return False
+    name = a.split("=", 1)[0]
+    if name in _TOOL_EXEC:
+        return True
+    return name.startswith("--") and len(name) > 4 and any(
+        opt.startswith(name) for opt in _TOOL_EXEC if opt.startswith("--"))
+
+
 #: Files a snapshot around a code-writing command may hold; past it, the command taints.
 SNAPSHOT_CAP = 200_000
 #: Files up to this size are also hashed in a snapshot.

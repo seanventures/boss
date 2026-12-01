@@ -248,6 +248,37 @@ def test_the_sealed_runner_has_the_read_only_toolset_and_nothing_that_runs_a_pro
             runner.run(bad, timeout=5)
 
 
+@pytest.mark.parametrize("bad", [
+    "rg --pre ./x.sh foo .", "rg --pre=./x.sh foo .", "rg --pre-glob=*.txt --pre=x foo",
+    "sort --compress-program sh a b", "sort --compress-program=sh a b",
+    "sort --compress-prog=sh a b", "sort -S 1 --compress=sh a",
+    "find . -fprint /tmp/x", "find . -fprintf /tmp/x %p", "find . -fprint0 /tmp/x",
+    "find . -fls /tmp/x", "find . -execdir id +", "find . -ok id +", "find . -okdir id +",
+    "find . -exec id +", "find . -delete",
+])
+def test_no_read_only_tool_option_runs_a_program_in_any_spelling(monkeypatch, bad):
+    """PR #436 review: options that run a program (or write where they choose) are refused in
+    every spelling — `--opt value`, `--opt=value`, a GNU abbreviation."""
+    from boss_engine.services.sandbox import SandboxError
+
+    runner = acc_session._FencedRunner(type("S", (), {
+        "sandbox_validation_allowed_commands": ""})(), "acceptance:x")
+    monkeypatch.setattr(runner, "_spawn", lambda *a, **k: pytest.fail(f"ran {bad}"))
+    with pytest.raises(SandboxError):
+        runner.run(bad, timeout=5)
+
+
+def test_ordinary_read_options_are_not_mistaken_for_running_a_program(monkeypatch):
+    runner = acc_session._FencedRunner(type("S", (), {
+        "sandbox_validation_allowed_commands": ""})(), "acceptance:x")
+    ran: list = []
+    monkeypatch.setattr(runner, "_spawn", lambda command, argv, **k: ran.append(argv) or argv)
+    for ok in ("rg --pretty foo .", "rg -o foo .", "grep -o x y", "sort -o out.txt a",
+               "find . -print", "find . -printf %p", "sort --count a", "ls -o"):
+        runner.run(ok, timeout=5)
+    assert len(ran) == 8
+
+
 def test_locked_dependencies_are_installed_before_the_seal_with_scripts_off(tmp_path):
     def repo(path):
         path.mkdir()
