@@ -401,3 +401,35 @@ def test_the_scripted_engine_plays_the_acceptance_agent_from_the_record(tmp_path
     assert rec[0]["status"] == (acc_verdict.MISSING if ship_bad else acc_verdict.MET), rec
     if not ship_bad:
         assert all(r["verified"] for r in rec[0]["evidence_refs"])
+
+
+def test_a_request_to_a_server_that_is_not_there_fails_in_seconds_not_its_timeout():
+    """Claude Code planned six health probes on a gateway that never started; under the seal each
+    one waited its whole 60 s. The request connects first (CONNECT_TIMEOUT); only a server that
+    answers gets the full timeout."""
+    import http.server
+    import threading
+    import time
+
+    def request(url: str, timeout: int = 60) -> tuple[dict, float]:
+        t0 = time.monotonic()
+        got = subprocess.run(["python3", "-c", acc_session._REQUEST_SCRIPT, json.dumps(
+            {"m": "GET", "u": url, "h": {}, "b": None, "t": timeout})],
+            capture_output=True, text=True, timeout=timeout + 10)
+        return json.loads(got.stdout.strip().splitlines()[-1]), time.monotonic() - t0
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        port = srv.server_address[1]
+        ok, _ = request(f"http://127.0.0.1:{port}/")
+        assert ok.get("s") == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    refused, took = request(f"http://127.0.0.1:{port}/healthz")
+    assert refused["e"].startswith("no server listening") and took < 10
+    # A dropped packet (a blackholed address stands in for the seal's DROP): seconds, not 60.
+    dropped, took = request("http://10.255.255.1:9/healthz")
+    assert dropped["e"].startswith("no server listening")
+    assert took < acc_session.CONNECT_TIMEOUT + 5

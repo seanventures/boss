@@ -352,9 +352,20 @@ TOOL_OUTPUT = ("__pycache__/", "*.pyc", ".pytest_cache/")
 
 #: The loopback request the sealed uid makes for `AcceptanceSandbox.http` (BOSS's code, not the
 #: agent's: its output is a JSON line BOSS parses).
+#: A server that is not there must not cost the request's whole timeout: under the seal a packet
+#: to a closed loopback port can be dropped, not refused, and Claude Code's plan of six health
+#: probes on a gateway that never started cost 6 x 60 s of a 10-minute check. The script first
+#: CONNECTS with CONNECT_TIMEOUT; only a server that answers gets the full timeout.
+CONNECT_TIMEOUT = 5
 _REQUEST_SCRIPT = (
-    "import json,sys,urllib.request,urllib.error\n"
+    "import json,socket,sys,urllib.parse,urllib.request,urllib.error\n"
     "a=json.loads(sys.argv[1])\n"
+    "u=urllib.parse.urlsplit(a['u'])\n"
+    "try:\n"
+    " socket.create_connection((u.hostname,u.port or (443 if u.scheme=='https' else 80)),"
+    f"timeout={CONNECT_TIMEOUT}).close()\n"
+    "except Exception as x:\n"
+    " print(json.dumps({'e':'no server listening ('+type(x).__name__+')'}));sys.exit(0)\n"
     "r=urllib.request.Request(a['u'],method=a['m'],headers=a['h'],"
     "data=a['b'].encode() if a['b'] is not None else None)\n"
     "o=urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
