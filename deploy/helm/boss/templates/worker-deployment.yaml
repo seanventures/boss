@@ -1,0 +1,167 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "boss.fullname" . }}-worker
+  labels:
+    {{- include "boss.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+    boss.ai/code-version: {{ include "boss.codeVersion" . | quote }}
+spec:
+  {{- if and (not .Values.autoscaling.worker.enabled) (not .Values.autoscaling.keda.enabled) }}
+  replicas: {{ .Values.worker.replicaCount }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: {{ .Values.worker.strategy.type }}
+    {{- if eq .Values.worker.strategy.type "RollingUpdate" }}
+    rollingUpdate:
+      maxUnavailable: {{ .Values.worker.strategy.rollingUpdate.maxUnavailable }}
+      maxSurge: {{ .Values.worker.strategy.rollingUpdate.maxSurge }}
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "boss.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+      boss.ai/pool: "default"
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- include "boss.budgetGovernorAnnotations" . | nindent 8 }}
+        {{- with .Values.worker.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "boss.labels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+        boss.ai/pool: "default"
+        boss.ai/code-version: {{ include "boss.codeVersion" . | quote }}
+        {{- with .Values.worker.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "boss.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Graceful SIGTERM lease drain window so in-flight jobs hand back cleanly
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.worker.podSecurityContext | nindent 8 }}
+      affinity:
+        podAntiAffinity:
+          {{- if eq .Values.worker.affinity.podAntiAffinity "hard" }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- include "boss.selectorLabels" . | nindent 18 }}
+                  app.kubernetes.io/component: worker
+              topologyKey: {{ .Values.worker.affinity.topologyKey | quote }}
+          {{- else }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "boss.selectorLabels" . | nindent 20 }}
+                    app.kubernetes.io/component: worker
+                topologyKey: {{ .Values.worker.affinity.topologyKey | quote }}
+          {{- end }}
+      containers:
+        - name: boss-worker
+          image: {{ include "boss.workerImage" . }}
+          imagePullPolicy: {{ .Values.image.worker.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.worker.securityContext | nindent 12 }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "boss.fullname" . }}-config
+          env:
+            - name: BOSS_ROLE
+              value: "executor"
+            - name: BOSS_WORKER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: BOSS_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: BOSS_CONTROL_PLANE_URL
+              value: {{ printf "http://%s-api:%d" (include "boss.fullname" .) (int .Values.service.port) | quote }}
+            - name: BOSS_LEASE_TTL_SECONDS
+              value: {{ .Values.worker.leaseTtlSeconds | quote }}
+            - name: BOSS_LEASE_HEARTBEAT_SECONDS
+              value: {{ .Values.worker.heartbeatIntervalSeconds | quote }}
+            - name: BOSS_SELF_FENCE_SECONDS
+              value: {{ .Values.worker.selfFenceSeconds | quote }}
+            - name: BOSS_CODE_VERSION
+              value: {{ include "boss.codeVersion" . | quote }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalPostgres.existingSecret | quote }}
+                  key: {{ .Values.externalPostgres.existingSecretDatabaseUrlKey | quote }}
+            {{- if .Values.externalRedis.enabled }}
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalRedis.existingSecret | quote }}
+                  key: {{ .Values.externalRedis.existingSecretUrlKey | quote }}
+            {{- end }}
+            {{- with .Values.worker.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if .Values.worker.probes.readiness.enabled }}
+          readinessProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - "import os, sys; sys.exit(0 if os.environ.get('BOSS_WORKER_ID') else 1)"
+            initialDelaySeconds: {{ .Values.worker.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.worker.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.worker.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.worker.probes.readiness.failureThreshold }}
+          {{- end }}
+          {{- if .Values.worker.probes.liveness.enabled }}
+          livenessProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - "import os, sys; sys.exit(0 if os.environ.get('BOSS_WORKER_ID') else 1)"
+            initialDelaySeconds: {{ .Values.worker.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.worker.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.worker.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.worker.probes.liveness.failureThreshold }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: master-key
+              mountPath: {{ .Values.secrets.masterKeyMountPath }}
+              readOnly: true
+            - name: workspace
+              mountPath: /var/lib/boss/workspace
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: master-key
+          secret:
+            secretName: {{ .Values.secrets.existingMasterKeySecret | quote }}
+            defaultMode: 0400
+        - name: workspace
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.worker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

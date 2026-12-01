@@ -1,0 +1,382 @@
+# ==============================================================================
+# BOSS Official Kubernetes Helm Chart — Default Stock Cluster Values (v1.3.1)
+# Ticket: BOSSAPP-1524 (HA Control Plane & Helm Chart) + BOSSAPP-1518 (Code Pinning)
+#
+# Use this file for stock cluster / single-to-small deployments.
+# For production multi-replica HA deployments, layer values-ha.yaml:
+#   helm upgrade --install boss ./deploy/helm/boss -f ./deploy/helm/boss/values-ha.yaml
+# ==============================================================================
+
+# Deployment profile: "single" (dev/small stock cluster) or "ha" (multi-replica HA)
+deploymentProfile: "single"
+
+# Documented sizing profile label: "small" | "medium" | "enterprise"
+sizingProfile: "small"
+
+# Sizing reference profiles (used for documentation & cluster capacity planning)
+sizingProfiles:
+  small:
+    apiReplicas: 2
+    workerReplicas: 2
+    apiResources:
+      requests:
+        cpu: "250m"
+        memory: "512Mi"
+      limits:
+        cpu: "1000m"
+        memory: "1Gi"
+    workerResources:
+      requests:
+        cpu: "500m"
+        memory: "1Gi"
+      limits:
+        cpu: "2000m"
+        memory: "4Gi"
+    postgresMaxConnections: 80
+  medium:
+    apiReplicas: 3
+    workerReplicas: 4
+    apiResources:
+      requests:
+        cpu: "500m"
+        memory: "1Gi"
+      limits:
+        cpu: "2000m"
+        memory: "2Gi"
+    workerResources:
+      requests:
+        cpu: "1000m"
+        memory: "2Gi"
+      limits:
+        cpu: "4000m"
+        memory: "8Gi"
+    postgresMaxConnections: 200
+  enterprise:
+    apiReplicas: 5
+    workerReplicas: 8
+    apiResources:
+      requests:
+        cpu: "1000m"
+        memory: "2Gi"
+      limits:
+        cpu: "4000m"
+        memory: "4Gi"
+    workerResources:
+      requests:
+        cpu: "2000m"
+        memory: "4Gi"
+      limits:
+        cpu: "8000m"
+        memory: "16Gi"
+    postgresMaxConnections: 450
+
+nameOverride: ""
+fullnameOverride: ""
+
+imagePullSecrets: []
+
+image:
+  api:
+    repository: ghcr.io/boss-ai/boss-api
+    # Defaults to Chart appVersion ("1.3.1") when empty
+    tag: ""
+    pullPolicy: IfNotPresent
+  worker:
+    repository: ghcr.io/boss-ai/boss-worker
+    # Defaults to Chart appVersion ("1.3.1") when empty
+    tag: ""
+    pullPolicy: IfNotPresent
+
+serviceAccount:
+  create: true
+  name: ""
+  automountServiceAccountToken: false
+  annotations: {}
+
+# ==============================================================================
+# Stateless Control-Plane API Deployment
+# ==============================================================================
+api:
+  replicaCount: 2
+  port: 8000
+  terminationGracePeriodSeconds: 60
+  preStopSleepSeconds: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  podAnnotations: {}
+  podLabels: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  probes:
+    readiness:
+      enabled: true
+      path: /health
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+    liveness:
+      enabled: true
+      path: /health
+      initialDelaySeconds: 20
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    startup:
+      enabled: true
+      path: /health
+      initialDelaySeconds: 5
+      periodSeconds: 5
+      timeoutSeconds: 5
+      failureThreshold: 24
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1000m"
+      memory: "1Gi"
+  affinity:
+    # "soft" (preferredDuringScheduling) or "hard" (requiredDuringScheduling)
+    podAntiAffinity: "soft"
+    topologyKey: "kubernetes.io/hostname"
+  nodeSelector: {}
+  tolerations: []
+  extraEnv: []
+
+# ==============================================================================
+# Stateless Worker / Executor Pool Deployment
+# ==============================================================================
+worker:
+  replicaCount: 2
+  terminationGracePeriodSeconds: 120
+  # Empty defaults to Chart appVersion ("1.3.1")
+  codeVersion: ""
+  leaseTtlSeconds: 60
+  heartbeatIntervalSeconds: 15
+  selfFenceSeconds: 30
+  pollIntervalSeconds: 15
+  longPoll: true
+  longPollWaitMs: 15000
+  workerSlots: "auto"
+  ephemeralCredentials: true
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  podAnnotations: {}
+  podLabels: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  probes:
+    readiness:
+      enabled: true
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    liveness:
+      enabled: true
+      initialDelaySeconds: 30
+      periodSeconds: 20
+      timeoutSeconds: 5
+      failureThreshold: 3
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "4Gi"
+  affinity:
+    podAntiAffinity: "soft"
+    topologyKey: "kubernetes.io/hostname"
+  nodeSelector: {}
+  tolerations: []
+  extraEnv: []
+
+# ==============================================================================
+# Per-Version Pinned Worker Pools (BOSSAPP-1518 Run Code Pinning)
+# Keep previous-release pools draining until all runs pinned to that code_version
+# reach terminal state, then scale to 0 and remove the entry.
+# ==============================================================================
+workerVersionPools: []
+  # Example during zero-downtime upgrade from 1.3.0 to 1.3.1:
+  # - version: "1.3.1"
+  #   imageTag: "1.3.1"
+  #   replicaCount: 2
+  #   minReplicas: 1
+  #   maxReplicas: 12
+  #   draining: false
+  # - version: "1.3.0"
+  #   imageTag: "1.3.0"
+  #   replicaCount: 1
+  #   minReplicas: 0
+  #   maxReplicas: 4
+  #   draining: true
+
+# ==============================================================================
+# External Managed PostgreSQL (Required for HA; no in-chart DB bundled)
+# NOTE: PgBouncer transaction pooling is NOT supported in v1 (HA_CONTROL_PLANE.md §3.7).
+# Use direct PostgreSQL connections or PgBouncer session mode only.
+# ==============================================================================
+externalPostgres:
+  external: true
+  host: "postgres.example.internal"
+  port: 5432
+  database: "boss"
+  username: "boss_app"
+  sslMode: "require"
+  pgbouncerPoolMode: "none"
+  poolSize: 10
+  maxOverflow: 10
+  # Pre-provisioned Kubernetes Secret containing DATABASE_URL (never hardcode credentials)
+  existingSecret: "boss-postgres-credentials"
+  existingSecretDatabaseUrlKey: "database-url"
+
+# ==============================================================================
+# Optional External Managed Redis (Agent bus & optional shared pubsub)
+# BOSS runs Postgres-only (LISTEN/NOTIFY) by default; enable Redis for HA pubsub/bus.
+# ==============================================================================
+externalRedis:
+  enabled: false
+  external: true
+  host: "redis.example.internal"
+  port: 6379
+  tls: true
+  # Pre-provisioned Kubernetes Secret containing REDIS_URL
+  existingSecret: "boss-redis-credentials"
+  existingSecretUrlKey: "redis-url"
+
+pubsub:
+  # "postgres_notify" (default) or "redis" (when externalRedis.enabled=true)
+  backend: "postgres_notify"
+
+# ==============================================================================
+# Shared Secrets, Keyring & Object Storage (Never hardcode secrets in values!)
+# ==============================================================================
+secrets:
+  # Pre-provisioned master key secret mounted read-only into all replicas
+  existingMasterKeySecret: "boss-master-key"
+  masterKeySecretKey: "master.key"
+  masterKeyMountPath: "/var/lib/boss/identity"
+  # MUST be false in HA mode (prevents two first-boots generating divergent keys)
+  masterKeyAutocreate: false
+  # Shared keyring provider: k8s_secret | vault_transit | aws_kms | gcp_kms | azure_keyvault
+  keyringProvider: "k8s_secret"
+  existingIdentitySecret: "boss-identity-keys"
+
+objectStorage:
+  enabled: true
+  backend: "s3"
+  bucket: "boss-artifacts"
+  endpoint: ""
+  region: "us-east-1"
+  existingSecret: "boss-object-storage-credentials"
+
+# ==============================================================================
+# Autoscaling (HPA + optional KEDA) & Budget Governor Hard Ceiling
+# INVARIANT: The Budget Governor ALWAYS wins over the autoscaler.
+# ==============================================================================
+autoscaling:
+  api:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: 80
+  worker:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 12
+    targetCPUUtilizationPercentage: 75
+    targetJobsPerWorker: 5
+    pollingIntervalSeconds: 15
+    cooldownPeriodSeconds: 120
+  keda:
+    enabled: false
+    fallbackFailureThreshold: 3
+    fallbackReplicas: 1
+    # Connection string injected via TriggerAuthentication from externalPostgres.existingSecret
+    triggerAuthSecretName: "boss-postgres-credentials"
+    triggerAuthSecretKey: "database-url"
+  budgetGovernor:
+    enabled: true
+    # Hard invariant: when org/project budget is red/exhausted, desired replicas clamp to 0
+    overrideAutoscaler: true
+    redStateMaxReplicas: 0
+    orangeStateAllowScaleUp: false
+    concurrencyCeiling: 16
+    enforcementMode: "strict"
+
+# ==============================================================================
+# PodDisruptionBudgets
+# ==============================================================================
+pdb:
+  api:
+    enabled: true
+    minAvailable: 1
+  worker:
+    enabled: true
+    minAvailable: 1
+
+# ==============================================================================
+# Service, Ingress, and NetworkPolicy
+# ==============================================================================
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8000
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: "nginx"
+  annotations:
+    # SSE event stream friendly defaults
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  hosts:
+    - host: boss.example.internal
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+networkPolicy:
+  enabled: true
+  ingressNamespaceSelector: {}
+  postgresCidr: "0.0.0.0/0"
+  redisCidr: "0.0.0.0/0"
+  egressHttpsCidr: "0.0.0.0/0"

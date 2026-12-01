@@ -1,0 +1,143 @@
+# BOSS Official Kubernetes Helm Chart (`v1.3.1`)
+
+**Ticket:** `BOSSAPP-1524` (High-Availability Control Plane & Kubernetes Chart)  
+**Related:** `BOSSAPP-1518` (Run Code-Version Pinning)
+
+Deploys the **BOSS (Business Operating System Sentinel)** control plane in stateless, multi-replica High-Availability mode on Kubernetes (`>= 1.26`) with external managed PostgreSQL, optional external Redis, per-version pinned worker pools, PodDisruptionBudgets, NetworkPolicies, and budget-governor-enforced autoscaling.
+
+---
+
+## Architecture & Core Invariants
+
+1. **Stateless Multi-Replica API (`api-deployment.yaml`)**: Serves HTTP, SSE, and MCP behind a Kubernetes `Service`/`Ingress` with `maxUnavailable: 0` rolling updates, `readinessProbe`/`livenessProbe` on `/health`, non-root `securityContext`, and pod anti-affinity.
+2. **Lease-Fenced Singleton Coordination (`LeaderElector`)**: Periodic control-plane loops (`schedule_ticks`, `retention_sweeps`, `backup_scheduler`, etc.) coordinate through PostgreSQL advisory locks + monotonic fencing tokens (`ha_scheduler_leases`) so multiple replicas never double-execute singleton work.
+3. **Stateless Worker & Per-Version Pinned Pools (`worker-deployment.yaml`, `worker-version-pool.yaml`)**: Workers derive unique `BOSS_WORKER_ID` values from Kubernetes pod names (`metadata.name`), renew job leases with heartbeat + 30s self-fencing, drain gracefully over `terminationGracePeriodSeconds: 120`, and support per-version pinned pools (`BOSSAPP-1518`) so in-flight runs complete on the code version they started on.
+4. **Budget Governor Always Wins (`hpa-keda.yaml`)**: Both the BOSS engine autoscaler (`compute_worker_scaling_decision`) and the KEDA `ScaledObject` PostgreSQL query clamp desired worker replicas to `0` whenever org/project budget enters `red`/`exhausted`, and cap scaling at `autoscaling.budgetGovernor.concurrencyCeiling` regardless of queue depth.
+
+---
+
+## Prerequisites
+
+- Kubernetes `>= 1.26` (stock `kind`, EKS, GKE, AKS, or bare-metal K8s)
+- Helm `>= 3.12`
+- External managed PostgreSQL 16+ (RDS, Cloud SQL, Azure Flexible Server, or CloudNativePG)
+- *(Optional)* External managed Redis 7+ with TLS for HA pubsub & agent bus (BOSS runs Postgres-only with `LISTEN/NOTIFY` by default)
+- *(Optional)* KEDA `>= 2.12` installed in the cluster when `autoscaling.keda.enabled=true`
+- S3-compatible object storage bucket for artifacts and backups
+
+> **Important (PgBouncer):** PgBouncer **transaction pooling is not supported in v1** because `LISTEN/NOTIFY` and connect-time session timeouts require session state (`docs/design/HA_CONTROL_PLANE.md §3.7`). Use direct PostgreSQL connections or PgBouncer **session** mode only.
+
+---
+
+## 1. Pre-Provision Required Kubernetes Secrets
+
+Never hardcode credentials in `values.yaml`. Create the required secrets before running `helm install`:
+
+```bash
+kubectl create namespace boss
+
+# 1. External PostgreSQL connection string
+kubectl -n boss create secret generic boss-postgres-credentials \
+  --from-literal=database-url='postgresql+psycopg://boss_app:<PASSWORD>@boss-pg-ha.db.internal:5432/boss?sslmode=verify-full'
+
+# 2. Shared master key (32 random bytes, base64-encoded; BOSS_MASTER_KEY_AUTOCREATE=0 in HA)
+openssl rand -base64 32 > /tmp/master.key
+kubectl -n boss create secret generic boss-master-key \
+  --from-file=master.key=/tmp/master.key
+rm -f /tmp/master.key
+
+# 3. Optional: External Redis connection string (required when externalRedis.enabled=true)
+kubectl -n boss create secret generic boss-redis-credentials \
+  --from-literal=redis-url='rediss://:<PASSWORD>@boss-redis-ha.cache.internal:6379/0'
+```
+
+---
+
+## 2. Install on a Stock Cluster
+
+### Stock / Small Cluster Defaults (`values.yaml`)
+
+```bash
+helm upgrade --install boss ./deploy/helm/boss \
+  --namespace boss --create-namespace \
+  --set externalPostgres.host=postgres.db.internal \
+  --set objectStorage.bucket=my-boss-artifacts
+```
+
+### Production Multi-Replica HA Profile (`values-ha.yaml`)
+
+```bash
+helm upgrade --install boss ./deploy/helm/boss \
+  --namespace boss --create-namespace \
+  -f ./deploy/helm/boss/values-ha.yaml \
+  --set externalPostgres.host=boss-pg-ha.db.internal \
+  --set externalRedis.host=boss-redis-ha.cache.internal \
+  --set ingress.hosts[0].host=boss.example.com
+```
+
+Verify rollout:
+
+```bash
+kubectl -n boss rollout status deployment/boss-api
+kubectl -n boss rollout status deployment/boss-worker
+kubectl -n boss get pods,pdb,hpa,netpol
+```
+
+---
+
+## 3. Sizing Profiles
+
+| Profile | API Replicas | Worker Replicas | API Requests / Limits | Worker Requests / Limits | Postgres `max_connections` | Recommended Workload |
+|---|---:|---:|---|---|---:|---|
+| **small** | 2 | 2 | `250m / 512Mi` → `1 / 1Gi` | `500m / 1Gi` → `2 / 4Gi` | 80 | Dev/staging clusters, up to 10 concurrent runs |
+| **medium** | 3 | 4 | `500m / 1Gi` → `2 / 2Gi` | `1 / 2Gi` → `4 / 8Gi` | 200 | Production team HA, up to 40 concurrent runs |
+| **enterprise** | 5 | 8 (autoscale up to 24) | `1 / 2Gi` → `4 / 4Gi` | `2 / 4Gi` → `8 / 16Gi` | 450 | Multi-org enterprise HA with KEDA & version pools |
+
+---
+
+## 4. Zero-Downtime Rolling Upgrade Runbook (with `BOSSAPP-1518` Code Pinning)
+
+BOSS follows **expand-then-contract** schema migrations so two BOSS versions can safely share one database during upgrades:
+
+1. **Keep the previous version pool draining while adding the new version pool (`1.3.1`)**:
+   ```yaml
+   workerVersionPools:
+     - version: "1.3.1"
+       imageTag: "1.3.1"
+       replicaCount: 2
+       minReplicas: 1
+       maxReplicas: 16
+       draining: false
+     - version: "1.3.0"
+       imageTag: "1.3.0"
+       replicaCount: 1
+       minReplicas: 0
+       maxReplicas: 4
+       draining: true
+   ```
+2. **Apply the Helm upgrade**:
+   ```bash
+   helm upgrade boss ./deploy/helm/boss -n boss -f ./deploy/helm/boss/values-ha.yaml -f upgrade-pools.yaml
+   ```
+   - API rolls out with `maxUnavailable: 0` and readiness probes on `/health` (zero HTTP downtime; SSE clients reconnect via `Last-Event-ID`).
+   - New runs start on `1.3.1` workers; in-flight `1.3.0` runs finish on the `boss-worker-v1-3-0` pool with zero code-version hold interruptions.
+3. **Retire the drained pool**: Once `GET /v1/workflow-code/receipt` reports zero active runs pinned to `1.3.0` and KEDA scales `boss-worker-v1-3-0` to `0`, remove the `1.3.0` entry from `workerVersionPools` and re-run `helm upgrade`.
+
+---
+
+## 5. Failover & Chaos Verification Runbook
+
+Validate HA invariants after install or upgrade:
+
+1. **Kill an API replica mid-request**:
+   ```bash
+   kubectl -n boss delete pod -l app.kubernetes.io/component=api --grace-period=0 --force $(kubectl -n boss get pod -l app.kubernetes.io/component=api -o jsonpath='{.items[0].metadata.name}')
+   ```
+   - Remaining API replicas keep serving; PDB preserves `minAvailable`; SSE streams replay cleanly from Postgres.
+2. **Kill an active worker replica mid-build**:
+   ```bash
+   kubectl -n boss delete pod -l app.kubernetes.io/component=worker --grace-period=0 --force $(kubectl -n boss get pod -l app.kubernetes.io/component=worker -o jsonpath='{.items[0].metadata.name}')
+   ```
+   - Within `BOSS_LEASE_TTL_SECONDS` (60s), surviving workers reclaim expired leases with a higher `fence_epoch`, restore from the last stage checkpoint, and complete all runs with **0 dropped runs and 0 duplicate receipts**.
+3. **Leader failover**: If the pod holding a singleton scheduler lease dies, another replica acquires the lease within `30s` with a strictly higher `fencing_token`.
+4. **Budget Governor Override Verification**: When a project/org budget policy transitions to `red`, verify worker scaling clamps to `0` (`boss.ai/budget-governor-wins: "true"`) regardless of pending queue depth.

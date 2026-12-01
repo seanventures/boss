@@ -1,0 +1,187 @@
+{{/*
+Per-version pinned worker deployment pool (BOSSAPP-1518 Run Code Pinning + BOSSAPP-1524).
+Each entry in .Values.workerVersionPools creates a dedicated Deployment pinned to
+that BOSS code_version so in-flight runs finish on the exact handler code they started on.
+Old version pools drain cleanly to 0 replicas once no unfinished runs remain pinned to them.
+*/}}
+{{- range $pool := .Values.workerVersionPools }}
+{{- $verSlug := include "boss.versionSlug" $pool.version }}
+{{- $imageTag := default $pool.version $pool.imageTag }}
+{{- $poolName := printf "%s-worker-v%s" (include "boss.fullname" $) $verSlug }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $poolName }}
+  labels:
+    {{- include "boss.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: worker-version-pool
+    boss.ai/pool: {{ printf "version-%s" $verSlug | quote }}
+    boss.ai/code-version: {{ $pool.version | quote }}
+    boss.ai/code-pinning-ticket: "BOSSAPP-1518"
+    boss.ai/pool-draining: {{ default false $pool.draining | quote }}
+spec:
+  {{- if not $.Values.autoscaling.keda.enabled }}
+  replicas: {{ default 1 $pool.replicaCount }}
+  {{- end }}
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "boss.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: worker-version-pool
+      boss.ai/code-version: {{ $pool.version | quote }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum }}
+        {{- include "boss.budgetGovernorAnnotations" $ | nindent 8 }}
+      labels:
+        {{- include "boss.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: worker-version-pool
+        boss.ai/pool: {{ printf "version-%s" $verSlug | quote }}
+        boss.ai/code-version: {{ $pool.version | quote }}
+        boss.ai/pool-draining: {{ default false $pool.draining | quote }}
+    spec:
+      serviceAccountName: {{ include "boss.serviceAccountName" $ }}
+      automountServiceAccountToken: {{ $.Values.serviceAccount.automountServiceAccountToken }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ $.Values.worker.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml $.Values.worker.podSecurityContext | nindent 8 }}
+      containers:
+        - name: boss-worker-pinned
+          image: {{ printf "%s:%s" $.Values.image.worker.repository $imageTag }}
+          imagePullPolicy: {{ $.Values.image.worker.pullPolicy }}
+          securityContext:
+            {{- toYaml $.Values.worker.securityContext | nindent 12 }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "boss.fullname" $ }}-config
+          env:
+            - name: BOSS_ROLE
+              value: "executor"
+            - name: BOSS_WORKER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: BOSS_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: BOSS_CONTROL_PLANE_URL
+              value: {{ printf "http://%s-api:%d" (include "boss.fullname" $) (int $.Values.service.port) | quote }}
+            - name: BOSS_CODE_VERSION
+              value: {{ $pool.version | quote }}
+            - name: BOSS_PINNED_CODE_VERSION
+              value: {{ $pool.version | quote }}
+            - name: BOSS_WORKER_POOL_VERSION
+              value: {{ $pool.version | quote }}
+            - name: BOSS_WORKER_POOL_DRAINING
+              value: {{ default false $pool.draining | quote }}
+            - name: BOSS_LEASE_TTL_SECONDS
+              value: {{ $.Values.worker.leaseTtlSeconds | quote }}
+            - name: BOSS_LEASE_HEARTBEAT_SECONDS
+              value: {{ $.Values.worker.heartbeatIntervalSeconds | quote }}
+            - name: BOSS_SELF_FENCE_SECONDS
+              value: {{ $.Values.worker.selfFenceSeconds | quote }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.externalPostgres.existingSecret | quote }}
+                  key: {{ $.Values.externalPostgres.existingSecretDatabaseUrlKey | quote }}
+            {{- if $.Values.externalRedis.enabled }}
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.externalRedis.existingSecret | quote }}
+                  key: {{ $.Values.externalRedis.existingSecretUrlKey | quote }}
+            {{- end }}
+          readinessProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - "import os, sys; sys.exit(0 if os.environ.get('BOSS_PINNED_CODE_VERSION') else 1)"
+            initialDelaySeconds: {{ $.Values.worker.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ $.Values.worker.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ $.Values.worker.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ $.Values.worker.probes.readiness.failureThreshold }}
+          livenessProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - "import os, sys; sys.exit(0 if os.environ.get('BOSS_PINNED_CODE_VERSION') else 1)"
+            initialDelaySeconds: {{ $.Values.worker.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ $.Values.worker.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ $.Values.worker.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ $.Values.worker.probes.liveness.failureThreshold }}
+          resources:
+            {{- toYaml $.Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: master-key
+              mountPath: {{ $.Values.secrets.masterKeyMountPath }}
+              readOnly: true
+            - name: workspace
+              mountPath: /var/lib/boss/workspace
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: master-key
+          secret:
+            secretName: {{ $.Values.secrets.existingMasterKeySecret | quote }}
+            defaultMode: 0400
+        - name: workspace
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+{{- if $.Values.autoscaling.keda.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $poolName }}-scaler
+  labels:
+    {{- include "boss.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: worker-version-pool
+    boss.ai/code-version: {{ $pool.version | quote }}
+  annotations:
+    {{- include "boss.budgetGovernorAnnotations" $ | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: {{ $poolName }}
+  pollingInterval: {{ $.Values.autoscaling.worker.pollingIntervalSeconds }}
+  cooldownPeriod: {{ $.Values.autoscaling.worker.cooldownPeriodSeconds }}
+  minReplicaCount: {{ default 0 $pool.minReplicas }}
+  maxReplicaCount: {{ min (int (default $.Values.autoscaling.worker.maxReplicas $pool.maxReplicas)) (int $.Values.autoscaling.budgetGovernor.concurrencyCeiling) }}
+  triggers:
+    - type: postgresql
+      metadata:
+        targetQueryValue: {{ $.Values.autoscaling.worker.targetJobsPerWorker | quote }}
+        # Budget governor wins: returns 0 when any org/project budget policy is red/exhausted.
+        query: >-
+          SELECT CASE
+            WHEN EXISTS (
+              SELECT 1 FROM budget_policies WHERE status IN ('red', 'exhausted')
+            ) THEN 0
+            ELSE (
+              SELECT COUNT(*)
+              FROM jobs j
+              LEFT JOIN workflow_runs r ON r.id = j.payload->>'run_id'
+              WHERE j.status IN ('queued', 'failed_retryable')
+                AND j.run_after <= now()
+                AND COALESCE(r.code_version->>'boss', {{ printf "'%s'" $pool.version }}) = {{ printf "'%s'" $pool.version }}
+            )
+          END
+      authenticationRef:
+        name: {{ include "boss.fullname" $ }}-keda-pg-auth
+{{- end }}
+{{- end }}

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # A software bill of materials for a BOSS checkout or release (BOSSAPP-1525).
 #
-#   scripts/sbom.sh [--out DIR] [--images] [--tag TAG]
+#   scripts/sbom.sh [--out DIR] [--images] [--tag TAG] [--spdx]
 #
 # With syft on PATH (https://github.com/anchore/syft), writes CycloneDX JSON:
 #   DIR/boss-source.cdx.json           the checkout: Python pins, pnpm/npm lockfiles, go.sum
 #   DIR/boss-community-<svc>.cdx.json  with --images: each locally built image boss-community-*:TAG
 #                                      (TAG defaults to boss-community, the installer's tag)
+# With --spdx, also writes DIR/boss-source.spdx.json (SPDX 2.3 JSON) via
+# scripts/release_supply_chain.py and includes it in DIR/SHA256SUMS.
 # Without syft, writes DIR/boss-declared-deps.cdx.json instead: a CycloneDX file of the DECLARED
 # pins only (requirements files, base-image digests, checksummed toolchains, third-party compose
 # images). It is not a full SBOM: transitive Python and npm packages are not listed. Install syft
@@ -17,13 +19,15 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/sbom-out"
 images=0
+spdx=0
 tag="boss-community"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) out="${2:?--out needs a directory}"; shift 2 ;;
     --images) images=1; shift ;;
+    --spdx) spdx=1; shift ;;
     --tag) tag="${2:?--tag needs a value}"; shift 2 ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "sbom.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -110,6 +114,16 @@ pathlib.Path(dest).write_text(json.dumps(bom, indent=2) + "\n")
 print(f"sbom.sh: {len(comps)} declared components -> {dest}", file=sys.stderr)
 PY
   produced+=("boss-declared-deps.cdx.json")
+fi
+
+if [[ $spdx -eq 1 ]]; then
+  if [[ -f "$root/scripts/release_supply_chain.py" ]]; then
+    "$root/scripts/release-supply-chain.sh" sbom --root "$root" --out "$out" --version "$version" --format spdx >/dev/null
+    produced+=("boss-source.spdx.json")
+  else
+    echo "sbom.sh: --spdx requires scripts/release_supply_chain.py" >&2
+    exit 1
+  fi
 fi
 
 ( cd "$out" && if command -v sha256sum >/dev/null 2>&1; then sha256sum "${produced[@]}"; else shasum -a 256 "${produced[@]}"; fi ) > "$out/SHA256SUMS"
