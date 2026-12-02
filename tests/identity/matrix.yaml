@@ -1818,6 +1818,7 @@
 "GET /v1/projects/{project_id}/demo-logins/reveal": ["permit secret:manage @ project(path=project_id)", "OA"]
 "POST /v1/projects/{project_id}/demo-logins/rotate": ["permit secret:manage @ project(path=project_id)", "OA"]
 "GET /v1/projects/{project_id}/deployments": ["permit project:read @ project(path=project_id)", "OAPVU"]
+"GET /v1/projects/{project_id}/environment-blockers": ["permit system:read @ project(path=project_id)", "OAPVU"]
 "GET /v1/projects/{project_id}/export": ["permit project:update @ project(path=project_id)", "OA"]
 "POST /v1/projects/{project_id}/factory/launch": ["permit workflow_run:start @ project(path=project_id)", "OAP"]
 "POST /v1/projects/{project_id}/factory/resume": ["permit workflow_run:start @ project(path=project_id)", "OAP"]

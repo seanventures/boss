@@ -1,5 +1,6 @@
 "use client";
 
+import { EnvironmentIcon } from "../components/environment-wait";
 import { changeHref, isLocalChangeUrl, linkTarget, prLink } from "../lib/repo-links";
 import { GatedButton, useGate } from "../components/gated";
 import type { Permission } from "../lib/identity/permissions.gen";
@@ -1572,7 +1573,7 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
 
 /** What a step parked on an environment blocker recorded (engine environment_blockers). */
 type EnvironmentBlock = {
-  cause?: string; sentence?: string; headline?: string; fix?: string; since?: string;
+  cause?: string; sentence?: string; headline?: string; fix?: string; since?: string; label?: string;
   detail?: string; resumed_at?: string; rerouted_to?: string;
 };
 
@@ -1592,16 +1593,18 @@ function environmentWait(run: Run): EnvironmentBlock | null {
   return null;
 }
 
-function EnvironmentWaitNotice({ run }: { run: Run }) {
+export function EnvironmentWaitNotice({ run }: { run: Run }) {
   const block = environmentWait(run);
   if (!block) return null;
   const at = (iso?: string) => (iso ? new Date(iso).toISOString().slice(11, 16) + " UTC" : "");
   const resumed = Boolean(block.resumed_at);
   return (
-    <div className="dw-blocked" data-testid="dw-environment-wait" data-resumed={resumed}>
+    <div className="dw-blocked dw-env-wait" data-testid="dw-environment-wait" data-resumed={resumed}
+         title={[block.headline, block.fix].filter(Boolean).join("\n")}>
       <p>
+        <EnvironmentIcon cause={block.cause} />{" "}
         {resumed
-          ? `Resumed at ${at(block.resumed_at)}. ${block.headline ?? ""}`.trim()
+          ? `Resumed at ${at(block.resumed_at)} · ${block.label ?? "the blocker"} is back.`
           : (run.blocked_reason && run.blocked_reason.startsWith("Waiting on")
               ? run.blocked_reason : block.sentence)}
       </p>

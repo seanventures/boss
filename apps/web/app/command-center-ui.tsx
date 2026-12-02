@@ -23,6 +23,7 @@ import { PulseRow } from "./command-center/pulse";
 import { AppsShelf, TemplatesShelf } from "./command-center/rails";
 import { ConnectorsShelf } from "./command-center/connectors-shelf";
 import { HostAdviceBanner, useHostAdvice } from "./host-advice";
+import { EnvironmentBanners, useEnvironmentBlockers } from "../components/environment-wait";
 import { InfraCriticalCardView } from "./infra/infra-critical-card";
 import { useInfraIncident, withInfraStatus } from "../lib/infra-storage";
 import { OnboardingHelpRows } from "./onboarding-help-card";
@@ -187,6 +188,8 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
   const infraIncident = open && open.status !== "resolved" ? open : null;
   const motion = motionOf({ paused: !live, hidden: !visible, reachable, hostCritical, reduced, infraIncident: !!infraIncident });
   const host = useHostAdvice(projectId, 60_000, view?.host ?? { show: false });
+  // WHAT PARKED WORK WAITS ON (BOSSAPP-1561): one banner per blocker, with since and the fix.
+  const blockers = useEnvironmentBlockers(projectId);
   const now = useNow(30_000);
 
   const status = withInfraStatus(statusOf(view, reachable, readAt, !live), infraIncident);
@@ -280,6 +283,7 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
          data-stale={reachable ? undefined : "true"} data-motion={motion}>
       {/* The only banner: a critical host, in its own words. */}
       {host.show && host.severity === "critical" ? <HostAdviceBanner advice={host} /> : null}
+      <EnvironmentBanners blockers={blockers} />
 
       {noProjects ? (
         <div className="cc-first-run" data-testid="cc-first-run">

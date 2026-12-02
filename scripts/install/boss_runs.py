@@ -198,6 +198,11 @@ def format_inspect_text(body: dict[str, Any]) -> str:
     if title and title != run_id:
         header += f"  ({title})"
     lines.append(header)
+    env = body.get("waiting_on_environment") or {}
+    if env.get("words"):
+        # "Waiting on the network · since 13:02 UTC · Check this host's network …" — the
+        # console's words (environment_blockers, BOSSAPP-1561).
+        lines.append(f"  {env['words']}" + (f" · {env['fix']}" if env.get("fix") else ""))
 
     steps = body.get("steps") or []
     lines.append("  Steps:")

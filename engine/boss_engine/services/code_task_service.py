@@ -1407,7 +1407,8 @@ def change_request(instructions: str, *, title: Optional[str] = None,
 
 
 #: A follow-up still on its way: a second identical request joins it instead of queuing another.
-FOLLOWUP_IN_FLIGHT = ("queued", "running", "repairing", "waiting_for_github", "waiting_on_person")
+FOLLOWUP_IN_FLIGHT = ("queued", "running", "repairing", "waiting_for_github", "waiting_on_person",
+                      "waiting_on_environment")
 
 
 def followup_brief_key(instructions: Any) -> str:

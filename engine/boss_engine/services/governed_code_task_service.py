@@ -6099,6 +6099,14 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         return {"status": "superseded", "done": True, "reason": str(exc)}
     if run is None:
         return {"status": "not_found", "done": True}
+    from .environment_blockers import WAITING_STATUS as _ENV_WAITING
+    if run["status"] == _ENV_WAITING:
+        # PARKED ON THE ENVIRONMENT (BOSSAPP-1561) and its job came back without a resolve (the
+        # watcher's safety net): try again; a blocker that still holds parks it again at once.
+        with _transaction(engine) as c:
+            c.execute(sql("UPDATE code_task_runs SET status = 'running', updated_at = now() "
+                          "WHERE id = :id AND status = :w"), {"id": run_id, "w": _ENV_WAITING})
+        run = {**run, "status": "running"}
     if run["status"] != "running" or run["pull_request_url"]:
         return {"status": run["status"], "done": True,
                 "pull_request_url": run["pull_request_url"], "decision_id": run["decision_id"]}

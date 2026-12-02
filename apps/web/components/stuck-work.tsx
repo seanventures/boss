@@ -12,6 +12,7 @@ import React, { useState } from "react";
 import { diagnosedBy, type Diagnosis, type WaitReason } from "../lib/stuck-work";
 import { isWaitingForGitHub } from "../lib/github-wait";
 import { GitHubWait } from "./github-wait";
+import { EnvironmentWait, environmentCause } from "./environment-wait";
 import { AgentAvatar } from "../app/agent-avatar";
 import "./stuck-work.css";
 
@@ -29,6 +30,12 @@ export function WhyLine({ why, testId = "why-line", compact = false }: { why: Wa
   // WAITING FOR GITHUB (BOSSAPP-922): the one drawing, on every surface WhyLine is on.
   if (isWaitingForGitHub(why.code)) {
     return <span className="sw-why" data-who={why.who} data-code={why.code} data-testid={testId}><GitHubWait nextAt={why.nextAt} compact={compact} /></span>;
+  }
+  // WAITING ON THE ENVIRONMENT (BOSSAPP-1561): no internet, a login, a limit, the disk. Never
+  // "Running", never "Failed": the cause's icon, since when, and the fix.
+  const envCause = environmentCause(why.code);
+  if (envCause !== null) {
+    return <EnvironmentWait cause={envCause} words={why.words} detail={why.detail} compact={compact} testId={testId} />;
   }
   // PAUSED BY THE INFRA AGENT (BOSSAPP-1156): the one chip, with the agent's face, on every
   // surface a run shows why it waits. It stopped at a checkpoint; nothing is lost or repeated.

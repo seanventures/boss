@@ -980,6 +980,17 @@ def build_state(run: Mapping[str, Any], *, acts: Optional[list[Mapping[str, Any]
         from .stuck_work import GITHUB_WAIT_WORDS
 
         return out("github_wait", "Waiting for GitHub", GITHUB_WAIT_WORDS, "Waiting", "pr")
+    if status == "waiting_on_environment":
+        # BOSSAPP-1561 (environment_blockers): parked on no internet, a login, a usage limit or
+        # the disk — never "Failed", never "Running". The chip says what and since when; the
+        # tip carries the fix. It resumes by itself the moment the blocker clears.
+        from .environment_blockers import waiting_words
+
+        wait = fctx.get("waiting_on_environment") if isinstance(fctx, dict) else None
+        wait = wait if isinstance(wait, dict) else {}
+        return out("env_wait", waiting_words(wait),
+                   " ".join(x for x in (wait.get("headline"), wait.get("fix")) if x)
+                   or "Waiting on the environment; it resumes by itself.", "Waiting")
     if status == "waiting_on_person":
         # L2b (person_wait.py): paused on a person's reply, not stopped and not done -- it fell
         # through to the Finished branch below before this (ok_deploys/pull_request_url are both
@@ -2301,6 +2312,20 @@ def _story(connection: Any, project_id: str, run: Mapping[str, Any], facts: Fact
                          "what": "deployed", "text": f"Deployed to {d.get('environment') or 'dev'}",
                          "at": _iso(d.get("finished_at") or d.get("created_at")) or "",
                          "ms": d.get("duration_ms")})
+    # WAITED ON THE ENVIRONMENT, THEN RESUMED (environment_blockers, BOSSAPP-1561): "Waiting on
+    # the network · since 13:02 UTC" and "Resumed at 13:20" on the build's own timeline.
+    for i, e in enumerate(connection.execute(
+            text("SELECT event_type, data, created_at FROM events WHERE project_id = :p "
+                 "AND entity_id = :r AND event_type IN ('code_task.waiting_on_environment', "
+                 "'code_task.resumed_from_environment') ORDER BY created_at LIMIT 40"),
+            {"p": project_id, "r": rid}).mappings().all()):
+        d = _j(e["data"], {}) or {}
+        resumed = e["event_type"] == "code_task.resumed_from_environment"
+        boss.append({"id": f"env:{i}", "type": "boss", "station": None,
+                     "what": "env_resumed" if resumed else "env_waiting",
+                     "text": _first_line(d.get("sentence"), 200)
+                     or ("Resumed" if resumed else "Waiting on the environment"),
+                     "at": _iso(e["created_at"]) or ""})
     for b in boss:
         b["_at"] = _aware(b.get("at")) or now
     # IN THE LINE'S ORDER (D8): each station's rows together, under its head, the way the Line

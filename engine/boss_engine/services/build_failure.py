@@ -43,7 +43,7 @@ def spent_words(n: int) -> str:
 REACH_DAYS = 14
 
 _FAILED_RUN = ("failed", "deadlettered")
-_LIVE_BUILD = ("running", "queued", "repairing", "waiting_for_github", "provisioning")
+_LIVE_BUILD = ("running", "queued", "repairing", "waiting_for_github", "waiting_on_environment", "provisioning")
 
 # ── words ───────────────────────────────────────────────────────────────────────────────────
 

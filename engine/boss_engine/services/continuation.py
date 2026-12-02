@@ -53,7 +53,8 @@ def _outcome(last: Mapping[str, Any]) -> str:
         if isinstance(_ctx(last).get("merge"), dict) else False
     if status == "completed":
         return f"merged as {ref}" if merged and pr else (f"opened {ref}" if pr else "finished")
-    if status in ("running", "repairing", "queued", "waiting_for_github", "waiting_on_person"):
+    if status in ("running", "repairing", "queued", "waiting_for_github", "waiting_on_person",
+                  "waiting_on_environment"):
         return "still working"
     if status == "cancelled":
         return "stopped"

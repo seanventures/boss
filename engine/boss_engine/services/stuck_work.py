@@ -324,6 +324,12 @@ def wait_reason(connection: Any, run: Mapping[str, Any], *, job: Any = "load",
         return out("person_grant", "you",
                    f"Waiting for you: let {builder} build for you (a standing grant)",
                    _clip(pw.get("ask") or "", 300), pw.get("opened_at"))
+    if status == "waiting_on_environment":
+        # BOSSAPP-1561 (environment_blockers): no internet, a login, a usage limit, the disk.
+        # The run's state carries what it waits on; the words and the fix are the module's own.
+        from .environment_blockers import wait_reason_for
+
+        return wait_reason_for(_as_dict(ctx.get("waiting_on_environment")))
     if status == "waiting_for_github":
         # BOSSAPP-922: the build is done and its commits are safe in the repository's local
         # mirror; the push-pending job pushes them and opens the PR when GitHub answers.
@@ -1658,6 +1664,24 @@ def workflow_wait_reason(connection: Any, wfr_id: str, *,
     if gate:
         return out("person", "you", f"Waiting for you: {_clip(gate.get('question') or gate['step_id'], 120)}",
                    "", gate["updated_at"])
+    # WAITING ON THE ENVIRONMENT (environment_blockers, BOSSAPP-1561): a step parked on no
+    # internet, a login, a limit or the disk says so — what, since when, and the fix.
+    parked = connection.execute(text(
+        "SELECT output->'env_blocker' FROM workflow_step_runs WHERE workflow_run_id = :w "
+        "AND status = 'ready' AND output ? 'env_blocker' "
+        "AND NOT (output->'env_blocker' ? 'resumed_at') ORDER BY updated_at DESC LIMIT 1"),
+        {"w": wfr_id}).scalar()
+    if isinstance(parked, dict) and parked.get("cause"):
+        from .environment_blockers import wait_reason_for
+
+        return wait_reason_for(parked)
+    if run["status"] == "waiting" and str(run["blocked_reason"] or "").startswith(
+            "Waiting on disk space · "):
+        from .environment_blockers import DISK_FULL, wait_reason_for
+
+        held = next((e for e in _active_blockers(connection) if e.get("cause") == DISK_FULL), None)
+        if held:
+            return wait_reason_for(held)
     for s in steps:
         lease = _aware(s.get("lease_expires_at"))
         if s["status"] in ("running", "leased") and lease is not None and lease < now:
@@ -1679,3 +1703,12 @@ def workflow_wait_reason(connection: Any, wfr_id: str, *,
     if waiting:
         return out("waiting_step", "boss", f"Waiting at {', '.join(waiting[:2])}", "", run["updated_at"])
     return None
+
+
+def _active_blockers(connection: Any) -> list[dict[str, Any]]:
+    from .environment_blockers import active
+
+    try:
+        return active(connection)
+    except Exception:  # noqa: BLE001 — a row with no reason still renders
+        return []

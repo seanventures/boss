@@ -64,6 +64,11 @@ from sqlalchemy import text
 _log = logging.getLogger("boss.environment_blockers")
 
 KEY = "environment_blockers"
+#: A code-task build parked on a blocker (code_task_runs.status). Not terminal, never failed:
+#: `resolve` puts it back to `running` and its job resumes from the last completed stage.
+WAITING_STATUS = "waiting_on_environment"
+#: The wait code every surface's "why" line reads (stuck_work.wait_reason): environment:<cause>.
+WAIT_CODE_PREFIX = "environment"
 #: last_error.code of a job (or a build's job) parked on a blocker.
 JOB_CODE = "env_blocker"
 
@@ -668,6 +673,39 @@ def active(connection: Any) -> list[dict[str, Any]]:
     return out
 
 
+def waiting_words(entry: Mapping[str, Any]) -> str:
+    """"Waiting on Claude Code sign-in · since 13:02 UTC" — the chip's words."""
+    since = _parse(entry.get("since"))
+    return f"Waiting on {entry.get('label') or 'the environment'}" + (
+        f" · since {_time(since)}" if since else "")
+
+
+def wait_reason_for(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """A build's or a run's wait, in stuck_work.wait_reason's shape: every "why" line (the
+    build card, Project › Work, Agents at work) draws it the same way."""
+    return {"code": f"{WAIT_CODE_PREFIX}:{entry.get('cause') or 'unknown'}", "who": "boss",
+            "words": waiting_words(entry),
+            "detail": " ".join(x for x in (str(entry.get("headline") or ""),
+                                           str(entry.get("fix") or "")) if x),
+            "since": entry.get("since"), "eta_minutes": None}
+
+
+def banners(connection: Any) -> list[dict[str, Any]]:
+    """ONE BANNER PER BLOCKER (the Command Center), in the host-advice shape the console's
+    banner already draws: {show, severity, headline, detail, action, cause, key, since,
+    waiting}. A blocker that keeps ten steps waiting is one banner, not ten."""
+    out = []
+    for entry in active(connection):
+        out.append({"show": True, "key": entry.get("key"), "cause": entry.get("cause"),
+                    "severity": "critical" if entry.get("cause") in AUTH_CAUSES | {
+                        DISK_FULL, MODEL_QUOTA_EXHAUSTED} else "warning",
+                    "headline": waiting_words(entry),
+                    "detail": str(entry.get("headline") or ""),
+                    "action": str(entry.get("fix") or ""), "since": entry.get("since"),
+                    "waiting": len(entry.get("waiting") or [])})
+    return out
+
+
 def hold_sentence(connection: Any) -> Optional[str]:
     """The infra hold, said as the disk blocker it is, for a run it keeps."""
     found = next((e for e in active(connection) if e["cause"] == DISK_FULL), None)
@@ -681,7 +719,7 @@ def resolve(connection: Any, key: str, *, by: str, project_id: Optional[str] = N
     entry = state["active"].pop(key, None)
     now = _now()
     if entry is None:
-        return {"resolved": False, "woken_steps": 0, "woken_jobs": 0}
+        return {"resolved": False, "woken_steps": 0, "woken_jobs": 0, "woken_builds": 0}
     entry.update(resolved_at=now.isoformat(), resolved_by=by[:120])
     state["recent"] = (state["recent"] + [entry])[-KEEP_RECENT:]
     _store(connection, state)
@@ -704,6 +742,22 @@ def resolve(connection: Any, key: str, *, by: str, project_id: Optional[str] = N
          WHERE status IN ('queued', 'failed_retryable') AND last_error->>'code' = :code
            AND last_error->>'blocker' = :k RETURNING id"""),
         {"k": key, "code": JOB_CODE, "at": now.isoformat()}).scalars().all()
+    # BUILDS go back to `running` (their job, woken above, resumes from the last completed
+    # stage); "Resumed at HH:MM" goes on each build's timeline.
+    builds = connection.execute(text("""
+        UPDATE code_task_runs SET status = 'running',
+               finalize_ctx = jsonb_set(finalize_ctx, '{waiting_on_environment,resumed_at}',
+                                        to_jsonb(CAST(:at AS text))),
+               updated_at = now()
+         WHERE status = :waiting AND finalize_ctx->'waiting_on_environment'->>'key' = :k
+         RETURNING id, project_id"""),
+        {"k": key, "at": now.isoformat(), "waiting": WAITING_STATUS}).mappings().all()
+    for b in builds:
+        _emit(connection, b["project_id"], "code_task.resumed_from_environment", b["id"],
+              {"cause": entry.get("cause"), "key": key, "since": entry.get("since"),
+               "resumed_at": now.isoformat(),
+               "sentence": f"Resumed at {_time(now)}: {entry.get('label')} is back."},
+              entity_type="code_task_run")
     try:
         from .workflow_advancer import wake_runs_with_ready_steps
 
@@ -715,7 +769,7 @@ def resolve(connection: Any, key: str, *, by: str, project_id: Optional[str] = N
            "resolved_at": now.isoformat(), "by": by[:120], "woken_steps": len(steps),
            "woken_jobs": len(jobs), "sentence": f"Resumed at {_time(now)}"})
     return {"resolved": True, "woken_steps": len(steps), "woken_jobs": len(jobs),
-            "resumed_at": now.isoformat()}
+            "woken_builds": len(builds), "resumed_at": now.isoformat()}
 
 
 def poke(connection: Any = None, *, reason: str, causes: Optional[Iterable[str]] = None,
@@ -879,7 +933,7 @@ def park_build(engine: Any, jobs: Any, run_id: str, project_id: Optional[str],
     once `resolve` wakes it. The run is never failed, and no partial PR carries the raw error."""
     import hashlib
 
-    out: dict[str, Any] = {"status": "running", "done": False, "job_deferred": True,
+    out: dict[str, Any] = {"status": WAITING_STATUS, "done": False, "job_deferred": True,
                            "waiting_on": blocker.cause}
     try:
         with engine.begin() as c:
@@ -887,11 +941,14 @@ def park_build(engine: Any, jobs: Any, run_id: str, project_id: Optional[str],
             sentence = banner(entry)
             out["error"] = sentence
             c.execute(text(
-                "UPDATE code_task_runs SET state = COALESCE(state, '{}'::jsonb) || "
+                "UPDATE code_task_runs SET finalize_ctx = COALESCE(finalize_ctx, '{}'::jsonb) || "
                 "jsonb_build_object('waiting_on_environment', CAST(:w AS jsonb)), "
+                "status = CASE WHEN status IN ('running', 'repairing', 'queued') "
+                "THEN :waiting ELSE status END, "
                 "updated_at = now() WHERE id = :id"),
-                {"id": run_id, "w": json.dumps({
+                {"id": run_id, "waiting": WAITING_STATUS, "w": json.dumps({
                     "key": blocker.key, "cause": blocker.cause, "sentence": sentence,
+                    "label": blocker.label, "headline": blocker.headline, "fix": blocker.fix,
                     "since": entry["since"], "detail": blocker.detail, "stage": stage})})
             if fencing_token and hasattr(jobs, "defer_leased"):
                 job = c.execute(text(
@@ -1025,7 +1082,8 @@ def _emit(connection: Any, project_id: Optional[str], event_type: str, entity_id
         _log.debug("event %s not emitted", event_type, exc_info=True)
 
 
-__all__ = ["AUTH_CAUSES", "Blocker", "CAUSES", "CREDENTIAL_CAUSES", "JOB_CODE", "KEY", "PROBES",
+__all__ = ["WAITING_STATUS", "WAIT_CODE_PREFIX", "banners", "wait_reason_for", "waiting_words",
+           "AUTH_CAUSES", "Blocker", "CAUSES", "CREDENTIAL_CAUSES", "JOB_CODE", "KEY", "PROBES",
            "active", "alternative_source", "banner", "classify", "disk_ok", "engine_label",
            "hold_sentence", "host_asleep_blocker", "note_clock", "park_build", "park_job",
            "park_step", "poke", "raise_blocker", "resolve", "start", "tick"]

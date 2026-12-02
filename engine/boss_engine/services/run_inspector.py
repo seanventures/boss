@@ -1318,7 +1318,32 @@ def inspect_run(
             run_id=run_id,
         )
         if result is not None:
+            wait = _environment_wait(connection, kind, run_id)
+            if wait:
+                result["waiting_on_environment"] = wait
             return result
     raise RunNotFoundError(
         f"Run {run_id!r} was not found in project {project_id!r}."
     )
+
+
+def _environment_wait(connection: Connection, kind: str, run_id: str) -> Optional[dict[str, Any]]:
+    """WAITING ON THE ENVIRONMENT (environment_blockers, BOSSAPP-1561): the same words every
+    surface shows — "Waiting on the network · since 13:02 UTC" and the fix — or None."""
+    from . import stuck_work
+
+    try:
+        with connection.begin_nested():
+            if kind == "workflow":
+                why = stuck_work.workflow_wait_reason(connection, run_id)
+            elif kind == "build":
+                row = stuck_work._load(connection, run_id)
+                why = stuck_work.wait_reason(connection, row) if row else None
+            else:
+                return None
+    except Exception:  # noqa: BLE001 — an inspection never fails over its wait line
+        return None
+    if not why or not str(why.get("code") or "").startswith("environment:"):
+        return None
+    return {"cause": why["code"].split(":", 1)[1], "words": why["words"],
+            "fix": why.get("detail") or "", "since": why.get("since")}

@@ -432,7 +432,7 @@ FIXING, RETRYING, LOOKING, DEPLOYING_FIX, FIXED_WAITING, FIXED, STUCK = (
     "fixing", "retrying", "looking", "deploying_fix", "fixed_waiting", "fixed", "stuck")
 
 #: A repair build still working: anything else has finished, stopped or waits on a person.
-_BUILD_WORKING = ("queued", "running", "repairing", "waiting_for_github")
+_BUILD_WORKING = ("queued", "running", "repairing", "waiting_for_github", "waiting_on_environment")
 #: A repair build that stopped for good without fixing anything.
 _BUILD_STOPPED = ("failed", "cancelled", "blocked", "simulated")
 #: A repair build that waits on a person (a secret only they have…): theirs, not BOSS's.
