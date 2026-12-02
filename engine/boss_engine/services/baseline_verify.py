@@ -221,7 +221,14 @@ def classify(
     base_outcomes: Mapping[str, str],
     *,
     classify_environment: Callable[[str, str, Optional[str]], tuple],
+    base_output: Optional[str] = None,
 ) -> BaselineRecord:
+    """Each failing test against the base commit, run by the same fenced runner.
+
+    PASSED ON THE BASE → CAUSED, whatever the error text (PR #439 review): the same sandbox ran
+    it and it passed, so the change broke it — a refused connection, a missing server, anything.
+    FAILED ON THE BASE TOO: pre-existing; and when both runs show the sandbox refusing the
+    test's own loopback connection, "couldn't run here" — it could not run in either."""
     caused = []
     pre_existing = []
     environment = []
@@ -229,7 +236,22 @@ def classify(
     for test_id in sorted(failing_ids):
         slice_text = _slice_for(test_id, head_output)
         base_outcome = base_outcomes.get(test_id)
+        if base_outcome == "passed":
+            caused.append(Classified(test_id=test_id, klass="caused",
+                                     reason="passed on the base commit with the same runner",
+                                     evidence=slice_text))
+            continue
         if base_outcome in ("failed", "error"):
+            head_refused = loopback_refused(slice_text)
+            base_refused = (loopback_refused(_slice_for(test_id, base_output))
+                            if base_output else None)
+            if head_refused and base_refused:
+                environment.append(Classified(
+                    test_id=test_id, klass="environment",
+                    reason=("couldn't run here: the sandbox refused the test's own loopback "
+                            f"connection on the base commit and on this change ({head_refused})"),
+                    evidence=slice_text))
+                continue
             pre_existing.append(
                 Classified(test_id=test_id, klass="pre_existing", reason="fails on base too", evidence=slice_text)
             )
@@ -289,36 +311,14 @@ def _base_run_completed(base_output: str) -> bool:
     return bool(_RUN_SUMMARY.search(base_output or ""))
 
 
-def refused_port(slice_text: str) -> Optional[int]:
-    """The port of the loopback refusal in a test's own output, or None."""
-    match = re.search(r":(\d+): (?:connect|bind): ", loopback_refused(slice_text) or "")
-    return int(match.group(1)) if match else None
-
-
-def environment_classifier(loopback_slice: Optional[tuple] = None) -> Callable:
-    """The classify_environment for one run. A REFUSED LOOPBACK CONNECTION is the sandbox's
-    doing only when its port is PROVABLY outside the run's own loopback slice [start, end] (the
-    fence refused it, BOSSAPP-1537); without the slice, or with the port inside it, the refusal
-    is a server the change should have started and did not — CAUSED (PR #439 review: a change
-    that stops TestHealth's server from starting must fail `nothing_broke`). A test that fails
-    the same way on the base never reaches here (classify: pre_existing)."""
-    def classify_environment(test_id: str, slice_text: str, signal: Optional[str]) -> tuple:
-        if signal:
-            return ("environment", f"{signal} before any assertion on the change")
-        refused = loopback_refused(slice_text)
-        port = refused_port(slice_text) if refused else None
-        if port is not None and loopback_slice:
-            start, end = int(loopback_slice[0]), int(loopback_slice[1])
-            if not start <= port <= end:
-                return ("environment", "couldn't run here: the sandbox refused the test's own "
-                                       f"loopback connection to port {port}, outside this "
-                                       f"run's ports {start}-{end} ({refused})")
-        return ("caused", "new failure introduced by this change")
-    return classify_environment
-
-
-#: No slice known: a loopback refusal is never assumed to be the sandbox's.
-default_classify_environment = environment_classifier(None)
+def default_classify_environment(test_id: str, slice_text: str, signal: Optional[str]) -> tuple:
+    """A failure whose base outcome is unknown: an environment signal (import/module/permission
+    error, a collection failure) before any assertion ran means the change did not cause it.
+    A refused loopback connection alone is never assumed to be the sandbox's (classify decides
+    that from the base run)."""
+    if signal:
+        return ("environment", f"{signal} before any assertion on the change")
+    return ("caused", "new failure introduced by this change")
 
 
 def cleanup_findings(record: BaselineRecord) -> list:

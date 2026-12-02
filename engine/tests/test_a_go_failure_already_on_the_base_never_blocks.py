@@ -98,43 +98,50 @@ def test_a_package_level_failure_is_pre_existing_only_against_the_same_on_base()
     assert _classify(head, BASE_X).caused
 
 
-def test_a_refused_loopback_connection_is_couldnt_run_here_not_a_failure():
-    """The laptop's northgate/internal/proxy: its tests' own httptest servers sit on ephemeral
-    127.0.0.1 ports outside the run's loopback slice (BOSSAPP-1537), so the sandbox refuses
-    them (`dial tcp 127.0.0.1:33503: connect: connection refused`) on every commit."""
-    head = ("2026/12/02 13:18:39 auth failed for GET /v1/widgets: jwks lookup: jwks fetch failed "
-            'and no usable cache: Get "https://127.0.0.1:33503": dial tcp 127.0.0.1:33503: '
-            "connect: connection refused\n"
-            "--- FAIL: TestOAuth2Route_ValidJWTAuthenticates (0.02s)\n"
-            "    oauth2_test.go:113: expected 200, got status 401\n"
-            "--- FAIL: TestPlain (0.00s)\n    p_test.go:4: wrong answer\nFAIL\n"
-            f"FAIL\t{PROXY}\t0.8s\n")
-    ids = bv.extract_test_ids(head)
-    # The run's own slice is 21000-21009: port 33503 is outside it, so the fence refused it.
-    fenced = bv.environment_classifier((21000, 21009))
-    rec = bv.classify(ids, head, {}, classify_environment=fenced)
-    assert [c.test_id for c in rec.environment] == [OAUTH]
-    assert "couldn't run here" in rec.environment[0].reason
-    assert [c.test_id for c in rec.caused] == [f"{PROXY}::TestPlain"]   # its own output: a defect
-    only_env = bv.classify([OAUTH], head, {}, classify_environment=fenced)
-    assert g.suite_failures_not_caused(only_env).startswith("couldn't run here")
-    # No slice known: a refusal is never assumed to be the sandbox's.
-    unknown = bv.classify([OAUTH], head, {}, classify_environment=bv.default_classify_environment)
-    assert [c.test_id for c in unknown.caused] == [OAUTH]
+REFUSED_HEAD = ("2026/12/02 13:18:39 auth failed for GET /v1/widgets: jwks lookup: jwks fetch "
+                'failed and no usable cache: Get "https://127.0.0.1:33503": dial tcp '
+                "127.0.0.1:33503: connect: connection refused\n"
+                "--- FAIL: TestOAuth2Route_ValidJWTAuthenticates (0.02s)\n"
+                "    oauth2_test.go:113: expected 200, got status 401\nFAIL\n"
+                f"FAIL\t{PROXY}\t0.8s\n")
 
 
-def test_a_refused_connection_inside_the_runs_own_ports_is_the_changes_failure():
-    """PR #439 review: TestHealth fails with `connection refused` on a port INSIDE the run's
-    slice and passed on the base — the change stopped the server from starting. Caused, and
-    nothing_broke fails."""
+def test_refused_on_the_base_and_on_the_change_is_couldnt_run_here():
+    """The laptop's northgate/internal/proxy: the fenced runner refuses its own httptest servers
+    on EVERY commit — base and head alike. It could not run in either: couldn't run here."""
+    base = REFUSED_HEAD.replace("33503", "41871")
+    rec = bv.classify([OAUTH], REFUSED_HEAD, {OAUTH: "failed"},
+                      classify_environment=bv.default_classify_environment, base_output=base)
+    assert [c.test_id for c in rec.environment] == [OAUTH] and not rec.caused
+    assert "base commit and on this change" in rec.environment[0].reason
+    assert g.suite_failures_not_caused(rec).startswith("couldn't run here")
+
+
+def test_a_test_that_passed_on_the_base_is_caused_whatever_its_error():
+    """PR #439 review: the same fenced runner passed it on the base, so its failure here is the
+    change's — an out-of-slice dial, a refused connection, anything. Never hidden."""
+    rec = bv.classify([OAUTH], REFUSED_HEAD, {OAUTH: "passed"},
+                      classify_environment=bv.default_classify_environment, base_output="ok\n")
+    assert [c.test_id for c in rec.caused] == [OAUTH] and not rec.environment
+    assert g.suite_failures_not_caused(rec) == ""
+
+
+def test_testhealth_refused_with_base_passed_is_caused():
+    """The reviewer's case: TestHealth fails with `connection refused` (its server did not start)
+    and passed on the base — nothing_broke must fail."""
     health = f"{PROXY}::TestHealth"
     head = ("    health_test.go:20: Get \"http://127.0.0.1:21004/healthz\": dial tcp "
             "127.0.0.1:21004: connect: connection refused\n"
             "--- FAIL: TestHealth (0.01s)\nFAIL\n"
             f"FAIL\t{PROXY}\t0.3s\n")
-    ids = bv.extract_test_ids(head)
-    assert ids == [health] or health in ids
+    assert health in bv.extract_test_ids(head)
     rec = bv.classify([health], head, {health: "passed"},
-                      classify_environment=bv.environment_classifier((21000, 21009)))
+                      classify_environment=bv.default_classify_environment)
     assert [c.test_id for c in rec.caused] == [health] and not rec.environment
     assert g.suite_failures_not_caused(rec) == ""        # nothing_broke stays failed
+
+
+def test_a_refusal_with_no_base_result_is_never_assumed_the_sandboxs():
+    rec = bv.classify([OAUTH], REFUSED_HEAD, {},
+                      classify_environment=bv.default_classify_environment)
+    assert [c.test_id for c in rec.caused] == [OAUTH]
