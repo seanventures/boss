@@ -14396,10 +14396,15 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         from .spend_cap_failover import is_claude_monthly_spend_limit as _spend_cap
         _blocker = _env_blockers.classify(exc, engine=build_engine,
                                           verdict=_harness_verdict(exc, run_id))
+        _env_refused = None
         if _blocker is not None and not _spend_cap(str(exc)):
-            _finish_vms(success=False)
-            return _env_blockers.park_build(engine, jobs, run_id, project_id, fencing_token,
-                                            _blocker, stage=_current_phase_name(engine, run_id))
+            _parked = _env_blockers.park_build(engine, jobs, run_id, project_id, fencing_token,
+                                               _blocker, stage=_current_phase_name(engine, run_id))
+            if _parked is not None:
+                _finish_vms(success=False)
+                return _parked
+            # Waited too long, or not the environment after all: it fails, saying so.
+            _env_refused = _env_blockers.refusal_of_build(run_id)
         _finish_vms(success=False)  # retain stage VMs for root-causing via the console
         # THE ENGINE COULD NOT RUN (harness_failures) — whatever exception carried the run here
         # (a stage may have swallowed the HarnessFailure and died of what followed), the verdict
@@ -14411,6 +14416,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # and the substrate the run was on (that's the first question when root-causing).
         reason = (harness.sentence() if harness is not None
                   else (str(exc).strip() or f"{type(exc).__name__} with no message"))
+        if _env_refused:
+            reason = f"{_env_refused} ({reason})"
         reason = f"{reason} [substrate={execution_substrate}]"
         from .code_task_service import classify_pipeline_exception
         from .spend_cap_failover import apply_spend_cap_failover

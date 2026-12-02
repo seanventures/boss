@@ -7861,10 +7861,19 @@ def fail_step(
     # the step parks "Waiting on …" and resumes the moment the blocker clears.
     from . import environment_blockers
 
-    blocker = environment_blockers.classify(exception if exception is not None else error)
+    # Inside this transaction: no probe is run here (network, DNS and disk are confirmed from the
+    # watcher's latest readings), and a login/limit/outage counts only from BOSS's own call.
+    blocker = environment_blockers.classify(exception if exception is not None else error,
+                                            connection=connection)
     if blocker is not None:
-        return _serialize_step(environment_blockers.park_step(
-            connection, project_id=project_id, row=row, blocker=blocker))
+        parked, refused = environment_blockers.park_step(
+            connection, project_id=project_id, row=row, blocker=blocker)
+        if parked is not None:
+            return _serialize_step(parked)
+        # Waited too long, or not the environment after all: a failure, saying so.
+        if refused.startswith("Waited"):
+            retryable = False
+        error = f"{refused} ({error})"
     original = error
     cause: object = exception if exception is not None else error
     error, retryable = retryable_failure(error, retryable)

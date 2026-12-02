@@ -38,8 +38,11 @@ THIS MODULE IS THE ONE PATH for that:
     stored or proven (`boss connect`, Setup's Sign in / Add model, a rotated secret), the
     infra hold released. A credential change resolves the login blockers of that source at once:
     the step's own next call is the probe, and a still-bad login parks it again (since kept).
-  * `alternative_source`: where another connected model is healthy and the step is not pinned,
-    the step retries at once so routing takes it there, and says so, instead of waiting.
+  * an unpinned step with another connected model tries ONCE more at once, so routing (which
+    holds the pins and data restrictions) may take it elsewhere; nothing claims which model.
+  * `park_refusal`: never forever. A park right after a probe found the cause healthy is not
+    the environment; past MAX_PARKS unexplained parks or MAX_PARK_HOURS, the work fails, saying
+    "Waited N times for <cause>; …".
 
 What is NOT here: the GitHub outage path (github_outage: a build keeps working on its mirror and
 pushes later) and the budget's own waits (model_failures.WAIT_KINDS) are kept as they are.
@@ -240,11 +243,6 @@ _AUTH_EXPIRED = re.compile(
 _AUTH_INVALID = re.compile(
     r"invalid x-api-key|invalid api key|incorrect api key|invalid_api_key|authentication_error|"
     r"invalid bearer token|login was rejected", re.I)
-#: A login's words only count beside the provider's own (an app's "invalid api key" from its
-#: Stripe client is the work, not BOSS's model login).
-_PROVIDER_CONTEXT = re.compile(
-    r"claude|anthropic|codex|openai|chatgpt|gemini|grok|x\.ai|bedrock|azure openai|api error|"
-    r"/login|oauth|model|engine", re.I)
 _NOT_THE_LOGIN = re.compile(r"\bmcp\b|\bregistry\b|\bnpm (?:error|ERR!)|\bE40[13]\b|ERR_PNPM_|"
                             r"artifactory|nexus|pypi|maven|goproxy|\b407\b|proxy authentication",
                             re.I)
@@ -372,7 +370,14 @@ def _probe_auth(entry: Mapping[str, Any]) -> bool:
             return False                      # an API key: lifted by a credential change (poke)
         found = detect(spec, settings)
         if not found.get("installed") or found.get("ready") is not True:
+            return False                      # the CLI says not ready: no test turn
+        # AT MOST ONE TEST TURN PER BLOCKER PER AUTH_TURN_EVERY_SECONDS (the watcher runs in
+        # one process, so this clock is the only one).
+        key = str(entry.get("key") or name)
+        last = _LAST_TURN.get(key)
+        if last is not None and time.monotonic() - last < AUTH_TURN_EVERY_SECONDS:
             return False
+        _LAST_TURN[key] = time.monotonic()
         from .setup_service import prove_coding_agent
 
         return bool(prove_coding_agent(settings, cli, timeout=45).get("ok"))
@@ -380,6 +385,10 @@ def _probe_auth(entry: Mapping[str, Any]) -> bool:
         _log.debug("auth probe for %s did not run", name, exc_info=True)
         return False
 
+
+#: A login's test turn, at most once per blocker in this long.
+AUTH_TURN_EVERY_SECONDS = 600
+_LAST_TURN: dict[str, float] = {}
 
 PROBES: dict[str, Probe] = {
     NETWORK_DOWN: _probe_network, DNS: _probe_dns_entry, DISK_FULL: _probe_disk,
@@ -436,15 +445,70 @@ def _limit_blocker(said: str, name: Optional[str], detail: str, *, strict: bool
                    engine=name, reset_at=reset.isoformat())
 
 
+class ModelCallFailed(RuntimeError):
+    """A failure of BOSS's OWN model, engine or harness call, carrying the source it called.
+    The only kind of failure (with a harness verdict and an exception from a model adapter) whose
+    login, limit, quota or outage words are believed (`classify`)."""
+
+    def __init__(self, message: str, *, source_id: Optional[str] = None):
+        super().__init__(message)
+        self.boss_source_id = source_id
+
+
+#: Where BOSS's own model, engine and harness calls raise from. An exception whose class lives
+#: in one of these is BOSS's call failing; the same words in a step's, an app's, a test's, a
+#: deploy's or a preview's output are that output, never BOSS's environment.
+_BOSS_CALL_MODULES = tuple(f"boss_engine.services.{m}" for m in (
+    "claude_cli_adapter", "codex_cli_adapter", "openai_adapter", "aws_bedrock_adapter",
+    "azure_adapter", "model_gateway", "streaming_model_gateway", "model_routing", "model_router",
+    "cli_harness", "agent_sdk_engine", "code_agent", "codex_code_agent", "acp_code_agent",
+    "chat_adapters", "claude_login", "codex_login", "harness_failures")) + ("anthropic.", "openai.")
+
+
+def _boss_call(chain: list[BaseException]) -> Optional[str]:
+    """"" (unnamed) or the source id when `chain` holds BOSS's own model/engine call failing;
+    None when it does not."""
+    for exc in chain:
+        sid = getattr(exc, "boss_source_id", None)
+        if isinstance(exc, ModelCallFailed) or sid:
+            return str(sid or "")
+        module = type(exc).__module__ or ""
+        if module.startswith(_BOSS_CALL_MODULES) or module in ("anthropic", "openai"):
+            return ""
+    return None
+
+
+#: confirm(cause, target) → True: confirmed down right now; False: healthy; None: unknown.
+Confirm = Callable[[str, str], Optional[bool]]
+
+
+def _confirm_live(probes: Mapping[str, Probe]) -> Confirm:
+    def confirm(cause: str, target: str) -> Optional[bool]:
+        probe = probes.get(cause)
+        if probe is None:
+            return None
+        try:
+            return not probe({"target": target})
+        except Exception:  # noqa: BLE001
+            return None
+    return confirm
+
+
 def classify(error: object, *, source_id: Optional[str] = None, engine: Optional[str] = None,
              verdict: Any = None, verify: bool = True,
-             probes: Optional[Mapping[str, Probe]] = None) -> Optional[Blocker]:
+             probes: Optional[Mapping[str, Probe]] = None, connection: Any = None,
+             boss_call: Optional[bool] = None) -> Optional[Blocker]:
     """THE ONE CLASSIFIER: the environment cause behind `error`, or None (a normal failure).
 
-    `verdict`: a harness verdict (harness_failures.HarnessVerdict) the caller already holds.
-    `verify`: confirm a network, DNS or disk cause from this host before believing it — the
-    text alone can be a test that mocks a dead network. With verify=False (an explanation that
-    must not do I/O) only the words decide."""
+    TWO RULES keep the work's own failures out (review of #440):
+      * a LOGIN, LIMIT, QUOTA or OUTAGE is believed only from BOSS's own model, engine or harness
+        call: a `source_id` from the caller, a harness `verdict`, or an exception raised by a
+        model adapter (`_boss_call`). "verify failed: app log: model client error: Not logged
+        in" is the app's output, whatever it says;
+      * a NETWORK, DNS or DISK cause is believed only when BOSS confirms it right now: with
+        `probes`, by probing; with a `connection` (a caller inside a transaction), from the
+        watcher's latest readings, with no I/O (`readings_confirm`); otherwise by probing.
+    `verify=False` (an explanation that must do no I/O): only BOSS's own call's words count."""
     chain = _chain(error)
     from .harness_failures import HarnessFailure
 
@@ -455,9 +519,21 @@ def classify(error: object, *, source_id: Optional[str] = None, engine: Optional
         said = f"{said}\n{verdict.transport_text}"
     if not said.strip():
         return None
+    called = _boss_call(chain)
+    source_id = source_id or (called or None)
+    if boss_call is None:
+        boss_call = bool(source_id) or verdict is not None or called is not None
     name = _engine_of(source_id, engine or getattr(verdict, "engine", None), said)
     detail = _redacted(said)
-    probes = probes if probes is not None else PROBES
+    if not verify:
+        def confirm(cause: str, target: str) -> Optional[bool]:
+            return True if boss_call else None
+    elif probes is not None:
+        confirm = _confirm_live(probes)
+    elif connection is not None:
+        confirm = readings_confirm(connection)
+    else:
+        confirm = _confirm_live(PROBES)
     # THE ENGINE SAID IT CANNOT RUN (harness_failures): its login or its account, in the
     # CLI's own words. A sandbox or a missing binary is a setup fix, not a wait: not here.
     if verdict is not None and getattr(verdict, "kind", "") == "auth_refused":
@@ -468,32 +544,24 @@ def classify(error: object, *, source_id: Optional[str] = None, engine: Optional
     if verdict is not None and getattr(verdict, "kind", "") == "credit_refused":
         return (_limit_blocker(said, name, detail, strict=False)
                 or _limit_blocker("credit balance is too low", name, detail, strict=False))
-    # A full disk, from the operating system itself or BOSS's database.
-    for exc in chain:
-        if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
-            return _disk_blocker(detail)
+    disk_os = any(isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1))
+                  for exc in chain)
     # From here on it is words, and a test runner's words are the work's, never the host's.
-    if _WORK_FAILURE.search(said):
+    if not disk_os and _WORK_FAILURE.search(said):
         return None
-    if _DISK.search(said):
-        if verify and not _full_now(probes):
-            return None
-        return _disk_blocker(detail)
-    lines = [ln for ln in said.splitlines() if not _NOT_THE_LOGIN.search(ln)]
-    login_words = "\n".join(lines)
-    #: The caller says this IS a model call's own error: it named the source, or the engine
-    #: itself said it (a harness verdict). `engine` alone only names who to blame: a build's
-    #: failure carries its agent's words and its app's logs too.
-    named_call = bool(source_id or verdict is not None)
-    if named_call or _PROVIDER_CONTEXT.search(login_words):
+    if disk_os or _DISK.search(said):
+        return _disk_blocker(detail) if confirm(DISK_FULL, "host") is True else None
+    if boss_call:
+        lines = [ln for ln in said.splitlines() if not _NOT_THE_LOGIN.search(ln)]
+        login_words = "\n".join(lines)
         for pattern, cause in ((_NOT_LOGGED_IN, NOT_LOGGED_IN), (_AUTH_EXPIRED, AUTH_EXPIRED),
                                (_AUTH_INVALID, AUTH_INVALID)):
             if pattern.search(login_words):
                 return _auth_blocker(cause, name, detail)
-    model_call = (named_call or bool(_PROVIDER_CONTEXT.search(said))) and len(said) < 4000
-    limited = _limit_blocker(said, name, detail, strict=not model_call)
-    if limited is not None:
-        return limited
+        limited = _limit_blocker(said, name, detail, strict=len(said) >= 4000)
+        if limited is not None:
+            return limited
+
     def host_near(pattern: "re.Pattern[str]") -> Optional[str]:
         # The host on the line that says it failed, before any host elsewhere in the text (a
         # module path such as golang.org/x/text is not where the download went).
@@ -508,10 +576,8 @@ def classify(error: object, *, source_id: Optional[str] = None, engine: Optional
 
     if _DNS.search(said) or any(isinstance(e, socket.gaierror) for e in chain):
         target = host_near(_DNS) or egress_host(name)
-        if _LOCAL.match(target):
-            return None
-        if verify and probes.get(DNS, _probe_dns_entry)({"target": target}):
-            return None                        # this host resolves it: not the environment
+        if _LOCAL.match(target) or confirm(DNS, target) is not True:
+            return None                        # not confirmed from BOSS: not the environment
         return Blocker(DNS, f"host:{target}", f"This host can't look up {target} (DNS).",
                        "Check this host's network or DNS settings. It resumes by itself the "
                        f"moment {target} resolves.", f"DNS for {target}", detail,
@@ -524,14 +590,12 @@ def classify(error: object, *, source_id: Optional[str] = None, engine: Optional
         network_exc = False
     if _NETWORK.search(said) or network_exc:
         target = host_near(_NETWORK) or egress_host(name)
-        if _LOCAL.match(target):
-            return None
-        if verify and probes.get(NETWORK_DOWN, _probe_network)({"target": target}):
+        if _LOCAL.match(target) or confirm(NETWORK_DOWN, target) is not True:
             return None
         return Blocker(NETWORK_DOWN, "network", "No internet on this host.",
                        f"Check this host's network. It resumes by itself the moment {target} "
                        "answers.", "the network", detail, engine=name, target=target)
-    if model_call and _OUTAGE.search(said) and name and name != "github":
+    if boss_call and len(said) < 4000 and _OUTAGE.search(said) and name and name != "github":
         who = engine_label(name)
         Who = who[0].upper() + who[1:]
         return Blocker(PROVIDER_OUTAGE, f"source:{name}", f"{Who} is having an outage.",
@@ -541,11 +605,61 @@ def classify(error: object, *, source_id: Optional[str] = None, engine: Optional
     return None
 
 
-def _full_now(probes: Mapping[str, Probe]) -> bool:
+# ── Readings: what the watcher last saw, for a caller inside a transaction (no I/O there) ──
+
+READINGS_KEY = "environment_readings"
+#: A reading older than this confirms nothing.
+READING_FRESH_SECONDS = 30
+#: The watcher re-reads at least this often while nothing is blocked.
+READINGS_EVERY_SECONDS = 10
+
+
+def readings_confirm(connection: Any) -> Confirm:
+    """confirm() from the watcher's latest readings: network and DNS to the egress host, free
+    disk. Unknown (None) when they are stale or missing: then nothing is believed."""
     try:
-        return not probes.get(DISK_FULL, _probe_disk)({})
+        raw = connection.execute(text("SELECT value FROM system_state WHERE key = :k"),
+                                 {"k": READINGS_KEY}).scalar()
     except Exception:  # noqa: BLE001
-        return False
+        raw = None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = None
+    readings = raw if isinstance(raw, dict) else {}
+    now = _now()
+
+    def confirm(cause: str, target: str) -> Optional[bool]:
+        got = readings.get(cause)
+        if not isinstance(got, dict):
+            return None
+        at = _parse(got.get("at"))
+        if at is None or (now - at).total_seconds() > READING_FRESH_SECONDS:
+            return None
+        return not bool(got.get("ok"))
+    return confirm
+
+
+def refresh_readings(engine: Any, probes: Optional[Mapping[str, Probe]] = None) -> dict[str, Any]:
+    """Probe the egress host's network and DNS and the free disk (outside any transaction), then
+    store the readings for `readings_confirm`."""
+    probes = probes if probes is not None else PROBES
+    host = egress_host()
+    out: dict[str, Any] = {}
+    for cause, entry in ((NETWORK_DOWN, {"target": host}), (DNS, {"target": host}),
+                         (DISK_FULL, {})):
+        try:
+            ok = bool(probes[cause](entry))
+        except Exception:  # noqa: BLE001
+            continue
+        out[cause] = {"ok": ok, "at": _now().isoformat(), "target": entry.get("target")}
+    with engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO system_state (key, value, updated_at) VALUES (:k, CAST(:v AS JSONB), now()) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"),
+            {"k": READINGS_KEY, "v": json.dumps(out)})
+    return out
 
 
 def _disk_blocker(detail: str) -> Blocker:
@@ -609,8 +723,7 @@ def banner(entry: Mapping[str, Any]) -> str:
     """"Waiting on Claude Code sign-in · since 13:02 UTC · Run `boss connect claude` or Setup ›
     Models › Sign in." — the one sentence every surface shows."""
     since = _parse(entry.get("since"))
-    reroute = entry.get("rerouted_to")
-    tail = (f"Routing to {reroute} instead." if reroute else str(entry.get("fix") or ""))
+    tail = str(entry.get("fix") or "")
     return (f"Waiting on {entry.get('label')} · since {_time(since)} · "
             f"{str(entry.get('headline') or '').rstrip('.')}. {tail}").strip()
 
@@ -720,7 +833,8 @@ def resolve(connection: Any, key: str, *, by: str, project_id: Optional[str] = N
     now = _now()
     if entry is None:
         return {"resolved": False, "woken_steps": 0, "woken_jobs": 0, "woken_builds": 0}
-    entry.update(resolved_at=now.isoformat(), resolved_by=by[:120])
+    entry.update(resolved_at=now.isoformat(), resolved_by=by[:120],
+                 observed_down=int(entry.get("probes") or 0) > 0)
     state["recent"] = (state["recent"] + [entry])[-KEEP_RECENT:]
     _store(connection, state)
     steps = connection.execute(text("""
@@ -807,23 +921,62 @@ def _same_source(engine: str, source_id: str) -> bool:
 
 # ── Parking ──────────────────────────────────────────────────────────────────────────────────
 
-def alternative_source(connection: Any, project_id: str, blocker: Blocker) -> Optional[str]:
-    """Another connected, working model this project could route to, or None."""
-    if blocker.cause not in ROUTABLE_CAUSES:
-        return None
+#: A step, job or build parks at most this many times on blockers that were never seen down
+#: and then up again; then it fails, saying so (review of #440: no parking forever).
+MAX_PARKS = int(os.environ.get("BOSS_ENV_BLOCKER_MAX_PARKS", "5") or 5)
+#: … and never longer than this in all (hours).
+MAX_PARK_HOURS = float(os.environ.get("BOSS_ENV_BLOCKER_MAX_HOURS", "6") or 6)
+#: Failing again the same way this soon after a probe found the cause healthy is not the
+#: environment: it fails as itself.
+REFAIL_WINDOW_SECONDS = 120
+
+
+def _last_resolution(connection: Any, key: str) -> Optional[dict[str, Any]]:
     try:
-        rows = connection.execute(text(
-            "SELECT source_id FROM entitlement_sources WHERE project_id = :p "
-            "AND connection_status = 'connected' "
-            "AND COALESCE(observed_capacity->>'credential_state', 'ok') <> 'rejected' "
-            "ORDER BY updated_at DESC"), {"p": project_id}).scalars().all()
+        recent = _load(connection)["recent"]
     except Exception:  # noqa: BLE001
         return None
-    for sid in rows:
-        if blocker.engine and _same_source(blocker.engine, str(sid)):
-            continue
-        return engine_label(str(sid))
-    return None
+    return next((r for r in reversed(recent) if r.get("key") == key), None)
+
+
+def park_refusal(connection: Any, blocker: Blocker, prior: Optional[Mapping[str, Any]]
+                 ) -> tuple[Optional[str], dict[str, Any]]:
+    """Whether this park is allowed: (None, counts) to park, or (the failure sentence, counts).
+
+    * Failing again the same way within REFAIL_WINDOW_SECONDS of a PROBE finding the cause
+      healthy is not the environment (a sandbox with no egress while the host has it): fail.
+    * A park counts unless the blocker was seen down and then up since the last one (a real
+      outage that came back); after MAX_PARKS counted parks, or MAX_PARK_HOURS in all: fail,
+      "Waited N times for <cause>; <reason>"."""
+    now = _now()
+    same = dict(prior) if prior and prior.get("key") == blocker.key else {}
+    parks = int(same.get("parks") or 0)
+    first = _parse(same.get("first_parked_at")) or now
+    last = _last_resolution(connection, blocker.key)
+    if last is not None:
+        resolved = _parse(last.get("resolved_at"))
+        by_probe = str(last.get("resolved_by") or "").startswith("probe:")
+        recent = resolved is not None and (now - resolved).total_seconds() <= REFAIL_WINDOW_SECONDS
+        if same and by_probe and recent and blocker.cause != MODEL_RATE_LIMITED:
+            return (f"Not the environment: BOSS found {blocker.label} healthy at "
+                    f"{_time(resolved)} and this failed again the same way.",
+                    {"parks": parks, "first_parked_at": first.isoformat()})
+        # EXPLAINED: the watcher's own probe saw it down and then up (a real outage that came
+        # back). A wake by a poke (a credential stored) proves nothing: that park counts.
+        explained = same and by_probe and last.get("observed_down") and resolved is not None \
+            and _parse(same.get("parked_at")) is not None and resolved >= _parse(same["parked_at"])
+    else:
+        explained = False
+    if not explained:
+        parks += 1
+    counts = {"parks": parks, "first_parked_at": first.isoformat(), "parked_at": now.isoformat()}
+    hours = (now - first).total_seconds() / 3600
+    if parks > MAX_PARKS or hours >= MAX_PARK_HOURS:
+        waited = (f"Waited {parks - 1} times" if parks > MAX_PARKS
+                  else f"Waited {hours:.1f} h")
+        return (f"{waited} for {blocker.label}; {blocker.headline.rstrip('.')}. It did not "
+                "clear, so this stopped here. " + blocker.fix, counts)
+    return None, counts
 
 
 def _pinned(connection: Any, row: Mapping[str, Any]) -> bool:
@@ -839,34 +992,59 @@ def _pinned(connection: Any, row: Mapping[str, Any]) -> bool:
                 or template.get("model"))
 
 
-def park_step(connection: Any, *, project_id: str, row: Mapping[str, Any],
-              blocker: Blocker) -> dict[str, Any]:
-    """A leased step met a blocker: back to `ready`, its attempt handed back, its run saying
-    "Waiting on …". Woken by `resolve`; claimable again after SAFETY_NET_SECONDS regardless."""
-    output = row.get("output") if isinstance(row.get("output"), dict) else {}
-    if isinstance(row.get("output"), str):
+def _another_connected(connection: Any, project_id: str, blocker: Blocker) -> bool:
+    """Is another connected, working model there for routing to consider? Says nothing about
+    WHICH one it would pick (pins and data restrictions are the router's), so nobody claims one."""
+    if blocker.cause not in ROUTABLE_CAUSES:
+        return False
+    try:
+        rows = connection.execute(text(
+            "SELECT source_id FROM entitlement_sources WHERE project_id = :p "
+            "AND connection_status = 'connected' "
+            "AND COALESCE(observed_capacity->>'credential_state', 'ok') <> 'rejected'"),
+            {"p": project_id}).scalars().all()
+    except Exception:  # noqa: BLE001
+        return False
+    return any(not (blocker.engine and _same_source(blocker.engine, str(sid))) for sid in rows)
+
+
+def _json_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, str):
         try:
-            output = json.loads(row["output"]) or {}
+            value = json.loads(value)
         except ValueError:
-            output = {}
-    earlier = (output or {}).get("env_blocker") or {}
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+def park_step(connection: Any, *, project_id: str, row: Mapping[str, Any],
+              blocker: Blocker) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """A leased step met a blocker: back to `ready`, its attempt handed back, its run saying
+    "Waiting on …". Woken by `resolve`; claimable again after SAFETY_NET_SECONDS regardless.
+    Returns (the step, None), or (None, the failure sentence) when the park is refused
+    (`park_refusal`): the caller fails the step with it."""
+    earlier = _json_dict(_json_dict(row.get("output")).get("env_blocker"))
+    refused, counts = park_refusal(connection, blocker, earlier)
+    if refused:
+        return None, refused
     entry = raise_blocker(connection, blocker, project_id=project_id,
                           what=f"step:{row['id']}")
     delay = SAFETY_NET_SECONDS
-    rerouted = None
-    if not (earlier.get("rerouted") and earlier.get("key") == blocker.key) \
-            and not _pinned(connection, row):
-        rerouted = alternative_source(connection, project_id, blocker)
-        if rerouted:
-            delay = 1
-    shown = dict(entry, rerouted_to=rerouted) if rerouted else entry
-    sentence = banner(shown)
+    # ANOTHER MODEL MAY TAKE IT: an unpinned step tries once more at once, and routing (which
+    # holds the pins and the data restrictions) decides where. Nothing claims which model.
+    retry_now = (not (earlier.get("retried_now") and earlier.get("key") == blocker.key)
+                 and not _pinned(connection, row) and _another_connected(connection, project_id, blocker))
+    if retry_now:
+        delay = 1
+    sentence = banner(entry)
+    if retry_now:
+        sentence = (f"{sentence} Trying once more now in case routing can use another "
+                    "connected model; if it can't, this waits here.")
     record = {"key": blocker.key, "cause": blocker.cause, "label": blocker.label,
               "headline": blocker.headline, "fix": blocker.fix, "since": entry["since"],
               "detail": blocker.detail, "sentence": sentence, "reset_at": blocker.reset_at,
-              "rerouted": bool(rerouted) or bool(earlier.get("rerouted")),
-              **({"rerouted_to": rerouted} if rerouted else {})}
-    if blocker.cause == MODEL_RATE_LIMITED and blocker.reset_at and not rerouted:
+              "retried_now": bool(retry_now) or bool(earlier.get("retried_now")), **counts}
+    if blocker.cause == MODEL_RATE_LIMITED and blocker.reset_at and not retry_now:
         reset = _parse(blocker.reset_at)
         if reset is not None:
             delay = max(1, min(SAFETY_NET_SECONDS, int((reset - _now()).total_seconds()) + 1))
@@ -887,15 +1065,18 @@ def park_step(connection: Any, *, project_id: str, row: Mapping[str, Any],
         {"id": row["workflow_run_id"], "s": sentence[:1000]})
     _emit(connection, project_id, "workflow.step_waiting_on_environment", row["workflow_run_id"],
           {"step_id": row["step_id"], "cause": blocker.cause, "key": blocker.key,
-           "sentence": sentence, "until": wake_at.isoformat(),
-           **({"rerouted_to": rerouted} if rerouted else {})}, entity_type="workflow_run")
-    return dict(updated)
+           "sentence": sentence, "until": wake_at.isoformat(), "parks": counts["parks"]},
+          entity_type="workflow_run")
+    return dict(updated), None
 
 
-def park_job(connection: Any, jobs: Any, row: Mapping[str, Any], blocker: Blocker
-             ) -> dict[str, Any]:
+def park_job(connection: Any, jobs: Any, row: Mapping[str, Any], blocker: Blocker,
+             prior: Optional[Mapping[str, Any]] = None) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """A job met a blocker: queued again with its attempt handed back, its last_error saying
-    why; woken by `resolve`."""
+    why; woken by `resolve`. (None, sentence) when the park is refused."""
+    refused, counts = park_refusal(connection, blocker, _job_prior(prior))
+    if refused:
+        return None, refused
     entry = raise_blocker(connection, blocker, project_id=row.get("project_id"),
                           what=f"job:{row['id']}")
     wake_at = _now() + timedelta(seconds=SAFETY_NET_SECONDS)
@@ -904,7 +1085,7 @@ def park_job(connection: Any, jobs: Any, row: Mapping[str, Any], blocker: Blocke
                lease_owner = NULL, lease_token_hash = NULL, lease_expires_at = NULL,
                heartbeat_at = NULL, run_after = :wake, last_error = CAST(:e AS JSONB),
                updated_at = now() WHERE id = :id"""),
-        {"id": row["id"], "wake": wake_at, "e": json.dumps(_job_error(entry, blocker))})
+        {"id": row["id"], "wake": wake_at, "e": json.dumps(_job_error(entry, blocker, counts))})
     try:
         jobs.work_orchestration.release_job_slot(
             connection, project_id=row["project_id"], job_id=row["id"],
@@ -913,30 +1094,47 @@ def park_job(connection: Any, jobs: Any, row: Mapping[str, Any], blocker: Blocke
     except Exception:  # noqa: BLE001 — the slot is reaped either way
         _log.debug("slot of job %s not released", row["id"], exc_info=True)
     _emit(connection, row.get("project_id"), "job.waiting_on_environment", row["id"],
-          {"cause": blocker.cause, "key": blocker.key, "sentence": banner(entry)},
-          entity_type="job")
-    return {"job_id": row["id"], "status": "queued", "run_after": wake_at.isoformat(),
-            "deadletter_id": None, "waiting_on": blocker.cause, "sentence": banner(entry)}
+          {"cause": blocker.cause, "key": blocker.key, "sentence": banner(entry),
+           "parks": counts["parks"]}, entity_type="job")
+    return ({"job_id": row["id"], "status": "queued", "run_after": wake_at.isoformat(),
+             "deadletter_id": None, "waiting_on": blocker.cause, "sentence": banner(entry)}, None)
 
 
-def _job_error(entry: Mapping[str, Any], blocker: Blocker) -> dict[str, Any]:
+def _job_prior(last_error: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    err = _json_dict(last_error)
+    if err.get("code") != JOB_CODE:
+        return {}
+    return {"key": err.get("blocker"), "parks": err.get("parks"),
+            "first_parked_at": err.get("first_parked_at"), "parked_at": err.get("parked_at")}
+
+
+def _job_error(entry: Mapping[str, Any], blocker: Blocker,
+               counts: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     return {"code": JOB_CODE, "deferred_reason": JOB_CODE, "blocker": blocker.key,
             "cause": blocker.cause, "message": banner(entry), "detail": blocker.detail,
-            "since": entry.get("since")}
+            "since": entry.get("since"), **dict(counts or {})}
 
 
 def park_build(engine: Any, jobs: Any, run_id: str, project_id: Optional[str],
                fencing_token: Optional[str], blocker: Blocker, *, stage: str = ""
-               ) -> dict[str, Any]:
+               ) -> Optional[dict[str, Any]]:
     """A code-task build met a blocker: its leased job goes back with no attempt spent (the
     infra hold's own path, work_hold.hand_back_run) and resumes from its last completed stage
-    once `resolve` wakes it. The run is never failed, and no partial PR carries the raw error."""
+    once `resolve` wakes it. The run is never failed for it, and no partial PR carries the raw
+    error. None when the park is refused (`park_refusal`): `out["refused"]` is not set; the
+    caller fails the build with `refusal_of_build(run_id)`."""
     import hashlib
 
     out: dict[str, Any] = {"status": WAITING_STATUS, "done": False, "job_deferred": True,
                            "waiting_on": blocker.cause}
     try:
         with engine.begin() as c:
+            fctx = _json_dict(c.execute(text("SELECT finalize_ctx FROM code_task_runs WHERE id = :id"),
+                                        {"id": run_id}).scalar())
+            refused, counts = park_refusal(c, blocker, _json_dict(fctx.get("waiting_on_environment")))
+            if refused:
+                _REFUSED[run_id] = refused
+                return None
             entry = raise_blocker(c, blocker, project_id=project_id, what=f"build:{run_id}")
             sentence = banner(entry)
             out["error"] = sentence
@@ -949,7 +1147,8 @@ def park_build(engine: Any, jobs: Any, run_id: str, project_id: Optional[str],
                 {"id": run_id, "waiting": WAITING_STATUS, "w": json.dumps({
                     "key": blocker.key, "cause": blocker.cause, "sentence": sentence,
                     "label": blocker.label, "headline": blocker.headline, "fix": blocker.fix,
-                    "since": entry["since"], "detail": blocker.detail, "stage": stage})})
+                    "since": entry["since"], "detail": blocker.detail, "stage": stage,
+                    **counts})})
             if fencing_token and hasattr(jobs, "defer_leased"):
                 job = c.execute(text(
                     "SELECT id, lease_owner FROM jobs WHERE kind = 'code.task' "
@@ -962,14 +1161,22 @@ def park_build(engine: Any, jobs: Any, run_id: str, project_id: Optional[str],
                                       delay_seconds=SAFETY_NET_SECONDS, reason=JOB_CODE,
                                       message=sentence)
                     c.execute(text("UPDATE jobs SET last_error = CAST(:e AS JSONB) WHERE id = :id"),
-                              {"id": job["id"], "e": json.dumps(_job_error(entry, blocker))})
+                              {"id": job["id"], "e": json.dumps(_job_error(entry, blocker, counts))})
                     out["job_id"] = job["id"]
             _emit(c, project_id, "code_task.waiting_on_environment", run_id,
                   {"cause": blocker.cause, "key": blocker.key, "sentence": sentence,
-                   "stage": stage}, entity_type="code_task_run")
+                   "stage": stage, "parks": counts["parks"]}, entity_type="code_task_run")
     except Exception:  # noqa: BLE001 — the lease lapses and is reclaimed either way
         _log.warning("could not park build %s on %s", run_id, blocker.key, exc_info=True)
     return out
+
+
+#: A build whose park was refused: the sentence it fails with (read once by the caller).
+_REFUSED: dict[str, str] = {}
+
+
+def refusal_of_build(run_id: str) -> Optional[str]:
+    return _REFUSED.pop(run_id, None)
 
 
 # ── The watcher ──────────────────────────────────────────────────────────────────────────────
@@ -990,6 +1197,17 @@ def tick(engine: Any, *, probes: Optional[Mapping[str, Probe]] = None,
     now = now or _now()
     with engine.begin() as c:
         entries = list(_load(c)["active"].values())
+        _readings_at = c.execute(text("SELECT updated_at FROM system_state WHERE key = :k"),
+                                 {"k": READINGS_KEY}).scalar()
+    # THE READINGS a caller inside a transaction confirms network/DNS/disk from: every tick
+    # while something is blocked, else every READINGS_EVERY_SECONDS.
+    stale = _readings_at is None or (now - _parse(_readings_at)).total_seconds() >= READINGS_EVERY_SECONDS
+    if entries or stale:
+        try:
+            refresh_readings(engine, probes)
+        except Exception:  # noqa: BLE001
+            _log.debug("readings not refreshed", exc_info=True)
+    _unstick_orphans(engine)
     resolved, still = [], []
     for entry in entries:
         due = _parse(entry.get("next_probe_at"))
@@ -1021,6 +1239,27 @@ def tick(engine: Any, *, probes: Optional[Mapping[str, Probe]] = None,
     return {"resolved": resolved, "still_blocked": still}
 
 
+def _unstick_orphans(engine: Any) -> list[str]:
+    """A BUILD PARKED WITH NO WAY BACK: `waiting_on_environment`, no live job, and its blocker
+    no longer active (a park that hit its except path, a job that was lost). Back to `running`,
+    where the Shepherd's stuck-work sweep restarts a build with no live job (stuck_work)."""
+    try:
+        with engine.begin() as c:
+            keys = list(_load(c)["active"].keys())
+            from .run_liveness import live_job_sql
+
+            ids = c.execute(text(
+                "UPDATE code_task_runs c SET status = 'running', updated_at = now() "
+                "WHERE c.status = :w AND c.updated_at < now() - interval '5 minutes' "
+                "AND NOT " + live_job_sql("c") + " "
+                "AND NOT (COALESCE(c.finalize_ctx->'waiting_on_environment'->>'key', '') = ANY(:k)) "
+                "RETURNING c.id"), {"w": WAITING_STATUS, "k": keys or [""]}).scalars().all()
+        return list(ids)
+    except Exception:  # noqa: BLE001
+        _log.debug("orphan sweep failed", exc_info=True)
+        return []
+
+
 def note_clock(engine: Any, *, wall_seconds: float, awake_seconds: float
                ) -> Optional[dict[str, Any]]:
     """A heartbeat: across one wait the wall clock moved `wall_seconds` while this process ran
@@ -1039,8 +1278,60 @@ def note_clock(engine: Any, *, wall_seconds: float, awake_seconds: float
     return {"slept_seconds": int(gap)}
 
 
+#: The watcher runs in exactly one process: the holder of this session advisory lock (the
+#: leader-lock idiom of telemetry_retention). The others stand by and try again.
+LEADER_LOCK = "boss.environment_blockers.watcher"
+STANDBY_SECONDS = 30
+
+
+def _hold_leader(engine: Any) -> Any:
+    """A connection holding the leader lock, or None when another process holds it."""
+    conn = engine.connect()
+    try:
+        held = bool(conn.execute(text("SELECT pg_try_advisory_lock(hashtext(:k))"),
+                                 {"k": LEADER_LOCK}).scalar())
+        conn.commit()
+    except Exception:  # noqa: BLE001
+        conn.close()
+        raise
+    if not held:
+        conn.close()
+        return None
+    return conn
+
+
+def _release_leader(conn: Any) -> None:
+    try:
+        conn.execute(text("SELECT pg_advisory_unlock(hashtext(:k))"), {"k": LEADER_LOCK})
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _leader_alive(conn: Any) -> bool:
+    try:
+        conn.execute(text("SELECT 1"))
+        conn.commit()
+        return True
+    except Exception:  # noqa: BLE001 — a lost session lost the lock with it
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+
 def _loop(engine: Any) -> None:
+    leader = None
     while True:
+        if leader is None or not _leader_alive(leader):
+            try:
+                leader = _hold_leader(engine)
+            except Exception:  # noqa: BLE001
+                leader = None
+            if leader is None:
+                time.sleep(STANDBY_SECONDS)
+                continue
         wall, mono = time.time(), time.monotonic()
         _WAKE.wait(TICK_SECONDS)
         _WAKE.clear()
@@ -1084,6 +1375,6 @@ def _emit(connection: Any, project_id: Optional[str], event_type: str, entity_id
 
 __all__ = ["WAITING_STATUS", "WAIT_CODE_PREFIX", "banners", "wait_reason_for", "waiting_words",
            "AUTH_CAUSES", "Blocker", "CAUSES", "CREDENTIAL_CAUSES", "JOB_CODE", "KEY", "PROBES",
-           "active", "alternative_source", "banner", "classify", "disk_ok", "engine_label",
+           "active", "ModelCallFailed", "park_refusal", "readings_confirm", "refresh_readings", "refusal_of_build", "banner", "classify", "disk_ok", "engine_label",
            "hold_sentence", "host_asleep_blocker", "note_clock", "park_build", "park_job",
            "park_step", "poke", "raise_blocker", "resolve", "start", "tick"]

@@ -152,8 +152,8 @@ def test_network_down_parks_in_seconds_not_failed_and_resumes_when_it_returns(
 
 def test_a_429_with_a_reset_waits_until_the_reset_then_resumes(
         eng, project, monkeypatch, world, advancer):  # noqa: F811
-    tool = Flaky(RuntimeError("openai Error code: 429 - Rate limit reached for gpt-4o. "
-                              "Please try again in 3s."))
+    tool = Flaky(eb.ModelCallFailed("Error code: 429 - Rate limit reached for gpt-4o. "
+                                    "Please try again in 3s.", source_id="openai"))
     run_id = _go(eng, project, monkeypatch, tool)
     assert _until(lambda: _parked(eng, run_id), 10)
     parked = time.monotonic()
@@ -168,7 +168,8 @@ def test_a_429_with_a_reset_waits_until_the_reset_then_resumes(
 
 def test_not_logged_in_says_the_fix_and_resumes_on_boss_connect(
         eng, project, monkeypatch, world, advancer):  # noqa: F811
-    tool = Flaky(RuntimeError("claude CLI exited 1: Not logged in · Please run /login"))
+    tool = Flaky(eb.ModelCallFailed("claude CLI exited 1: Not logged in · Please run /login",
+                                    source_id="anthropic_claude_code"))
     run_id = _go(eng, project, monkeypatch, tool)
     assert _until(lambda: _parked(eng, run_id), 10)
     said = _run(eng, run_id)["blocked_reason"]
@@ -228,7 +229,8 @@ def test_a_job_that_met_the_environment_is_parked_not_dead_lettered_and_woken(
         lease = svc.claim_job(c, "w_env", [kind], 60)
         assert lease is not None
         out = svc.fail(c, "w_env", job_id, lease["lease_token"],
-                       {"message": "claude CLI exited 1: Not logged in · Please run /login"},
+                       {"message": "claude CLI exited 1: Not logged in · Please run /login",
+                        "source_id": "anthropic_claude_code"},
                        retryable=False, retry_delay_seconds=0)
         assert out["status"] == "queued" and out["waiting_on"] == eb.NOT_LOGGED_IN
         row = c.execute(text("SELECT status, attempt, run_after > now() + interval '1 minute' "
@@ -240,3 +242,64 @@ def test_a_job_that_met_the_environment_is_parked_not_dead_lettered_and_woken(
         assert c.execute(text("SELECT run_after <= now() FROM jobs WHERE id = :i"),
                          {"i": job_id}).scalar(), "a new login wakes it at once"
         c.execute(text("DELETE FROM jobs WHERE id = :i"), {"i": job_id})
+
+
+def test_a_login_that_never_comes_back_fails_after_five_parks_saying_so(
+        eng, project, monkeypatch, world, advancer):  # noqa: F811
+    """THE WAKE-FAIL-PARK LOOP (review of #440): each `boss connect` wakes the step, the login is
+    still refused, it parks again. Five unexplained parks, then it fails: "Waited 5 times …"."""
+    tool = Flaky(*[eb.ModelCallFailed("claude CLI exited 1: Not logged in · Please run /login",
+                                      source_id="anthropic_claude_code")] * 20)
+    run_id = _go(eng, project, monkeypatch, tool)
+    def settled(n):
+        st = _step(eng, run_id)
+        return st["last_error"] or (st["status"] == "ready" and tool.calls == n
+                                    and (st["output"] or {}).get("env_blocker", {}).get("parks") == n)
+    for n in range(1, 6):
+        assert _until(lambda: settled(n), 10), (n, tool.calls, _step(eng, run_id))
+        assert not _step(eng, run_id)["last_error"], f"failed early, at park {n}"
+        with eng.begin() as c:
+            model_failures.clear_login_state(c, project, "anthropic_claude_code")
+        assert _until(lambda: tool.calls >= n + 1, 10), (n, tool.calls)
+    assert _until(lambda: "Waited 5 times for Claude Code sign-in" in str(
+        _step(eng, run_id)["last_error"] or ""), 10), (tool.calls, _step(eng, run_id)["output"]["env_blocker"])
+    assert tool.calls == 6
+
+
+def test_failing_again_right_after_a_healthy_probe_is_not_the_environment(eng, project, world):  # noqa: F811
+    blocker = eb.Blocker(eb.NETWORK_DOWN, "network", "No internet on this host.", "Check it.",
+                         "the network", engine=None, target="api.github.com")
+    with eng.begin() as c:
+        entry = eb.raise_blocker(c, blocker, project_id=project)
+        prior = {"key": blocker.key, "parks": 1, "first_parked_at": entry["since"],
+                 "parked_at": entry["since"]}
+        eb.resolve(c, blocker.key, by="probe:network_down")
+        refused, _ = eb.park_refusal(c, blocker, prior)
+    assert refused.startswith("Not the environment: BOSS found the network healthy at ")
+
+
+def test_a_park_is_capped_in_time_too(eng, world, monkeypatch):  # noqa: F811
+    from datetime import datetime, timedelta, timezone
+
+    blocker = eb.Blocker(eb.DISK_FULL, "host", "This host is out of disk space.", "Free disk.",
+                         "disk space")
+    old = (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()
+    with eng.begin() as c:
+        refused, _ = eb.park_refusal(c, blocker, {"key": blocker.key, "parks": 1,
+                                                  "first_parked_at": old, "parked_at": old})
+    assert refused.startswith("Waited 7.0 h for disk space; This host is out of disk space.")
+
+
+def test_no_probe_runs_inside_the_transaction_readings_decide(eng, world, monkeypatch):  # noqa: F811
+    def boom(entry):
+        raise AssertionError("a probe ran inside the transaction")
+    monkeypatch.setattr(eb, "PROBES", {c: boom for c in eb.CAUSES})
+    with eng.begin() as c:
+        c.execute(text("DELETE FROM system_state WHERE key = :k"), {"k": eb.READINGS_KEY})
+        # Stale/no readings: nothing is confirmed, so it is a normal failure.
+        assert eb.classify("dial tcp: lookup api.github.com: no such host", connection=c) is None
+    world.up[eb.DNS] = False
+    eb.refresh_readings(eng, world.probes())
+    with eng.begin() as c:
+        found = eb.classify("dial tcp: lookup api.github.com: no such host", connection=c)
+    assert found is not None and found.cause == eb.DNS

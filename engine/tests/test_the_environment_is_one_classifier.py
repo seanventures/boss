@@ -33,7 +33,8 @@ def _cause(error, **kw):
 # ── each cause: detected, said plainly, with its fix ─────────────────────────────────────────
 
 def test_claude_not_logged_in_is_a_plain_reason_with_the_exact_fix():
-    found = eb.classify("claude CLI exited 1: Not logged in · Please run /login", probes=DOWN)
+    found = eb.classify(eb.ModelCallFailed("claude CLI exited 1: Not logged in · Please run /login",
+                                           source_id="anthropic_claude_code"), probes=DOWN)
     assert found.cause == eb.NOT_LOGGED_IN
     assert found.headline == "Claude Code isn't signed in."
     assert found.fix == "Run `boss connect claude` or Setup › Models › Sign in."
@@ -85,7 +86,8 @@ def test_a_full_disk_from_the_operating_system():
 
 
 def test_a_provider_outage():
-    assert _cause("claude CLI exited 1: API Error: 529 {\"type\":\"overloaded_error\"}") \
+    assert _cause("claude CLI exited 1: API Error: 529 {\"type\":\"overloaded_error\"}",
+                  source_id="claude_code") \
         == eb.PROVIDER_OUTAGE
 
 
@@ -111,6 +113,30 @@ def test_a_real_code_or_test_failure_stays_a_failure(text):
     assert eb.classify(text, probes=DOWN) is None
 
 
+@pytest.mark.parametrize("text", [
+    "verify failed: app log: model client error: Not logged in",
+    "HTTP 503 Service Unavailable from model gateway",
+    "Error: 429 Too Many Requests: rate limit reached for gpt-4o",
+    "anthropic: invalid x-api-key",
+])
+@pytest.mark.parametrize("world", [UP, DOWN])
+def test_app_output_is_never_boss_s_login_limit_or_outage(text, world):
+    """Review of #440: a step's, app's, test's or deploy's output that SAYS login, limit or
+    outage is that output; only BOSS's own model/engine/harness call's words count."""
+    assert eb.classify(text, probes=world) is None
+    assert eb.classify(RuntimeError(text), probes=world) is None
+    # The same words from BOSS's own call are believed.
+    assert eb.classify(eb.ModelCallFailed(text, source_id="claude_code"), probes=world) is not None
+
+
+def test_network_dns_and_disk_need_a_confirmation_from_boss_right_now():
+    unknown = {}                               # no probe: nothing is confirmed
+    assert eb.classify("dial tcp: lookup api.github.com: no such host", probes=unknown) is None
+    assert eb.classify(OSError(errno.ENOSPC, "No space left on device"), probes=UP) is None
+    assert eb.classify(OSError(errno.ENOSPC, "No space left on device"),
+                       probes=DOWN).cause == eb.DISK_FULL
+
+
 def test_network_words_are_not_believed_when_this_host_reaches_the_target():
     assert eb.classify("curl: (6) Could not resolve host: api.github.com", probes=UP) is None
     assert eb.classify("curl: (6) Could not resolve host: api.github.com",
@@ -119,7 +145,7 @@ def test_network_words_are_not_believed_when_this_host_reaches_the_target():
 
 def test_model_failures_explain_says_the_same_line():
     said = model_failures.explain("anthropic API Error: Connection error. Could not resolve "
-                                  "host: api.anthropic.com")
+                                  "host: api.anthropic.com", source_id="anthropic")
     assert said["kind"] == "environment_dns" and said["retry"] is True
     assert "api.anthropic.com" in said["headline"]
 
@@ -183,6 +209,26 @@ def test_every_engine_adapter_maps_auth_rate_limit_and_network_through_the_class
 def test_the_backoff_is_short_and_capped_at_a_minute_while_someone_waits():
     waits = [eb._backoff(n) for n in range(10)]
     assert waits[0] <= 2 and max(waits) == eb.MAX_BACKOFF_SECONDS == 60
+
+
+def test_a_login_test_turn_runs_at_most_once_per_blocker_per_ten_minutes(monkeypatch):
+    from types import SimpleNamespace
+
+    from boss_engine.services import cli_harness, setup_service
+
+    turns, ready = [], {"ready": True}
+    monkeypatch.setattr(cli_harness, "load_specs", lambda settings: {"claude_code": SimpleNamespace()})
+    monkeypatch.setattr(cli_harness, "detect", lambda spec, settings: {"installed": True, **ready})
+    monkeypatch.setattr(setup_service, "prove_coding_agent",
+                        lambda settings, cli, timeout=0: turns.append(cli) or {"ok": False})
+    monkeypatch.setattr(eb, "_LAST_TURN", {})
+    entry = {"key": "not_logged_in:source:claude_code", "engine": "claude_code"}
+    ready["ready"] = False
+    assert eb._probe_auth(entry) is False and turns == [], "no turn while the CLI is not ready"
+    ready["ready"] = True
+    eb._probe_auth(entry)
+    eb._probe_auth(entry)
+    assert turns == ["claude_code"], "one test turn per blocker per 10 min"
 
 
 def test_a_clock_that_jumped_is_a_host_that_slept_and_a_busy_probe_is_not():

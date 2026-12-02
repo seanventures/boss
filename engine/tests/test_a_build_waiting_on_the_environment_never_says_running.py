@@ -52,6 +52,19 @@ def test_the_work_list_never_calls_it_stalled_or_failed():
     assert (state, since) == ("running", None)
 
 
+def test_a_parked_build_is_never_stalled_while_its_job_waits_and_is_when_it_has_none():
+    from datetime import timedelta
+
+    from boss_engine.services.run_liveness import stalled_since
+
+    now = datetime.now(timezone.utc)
+    quiet = now - timedelta(hours=2)
+    assert stalled_since(status=eb.WAITING_STATUS, phase="coding", last_activity=quiet,
+                         live_job=True, now=now, horizon_seconds=900) is None
+    assert stalled_since(status=eb.WAITING_STATUS, phase="coding", last_activity=quiet,
+                         live_job=False, now=now, horizon_seconds=900) == quiet
+
+
 def test_the_new_status_is_live_everywhere_a_live_build_is_listed():
     from boss_engine.services import build_failure, code_task_service, deploy_repair, failure_owner
 
@@ -90,7 +103,8 @@ def test_a_parked_build_is_waiting_shows_one_banner_and_resumes_running(pg):
         for rid in run_ids:
             c.execute(text("INSERT INTO code_task_runs (id, project_id, title, status) "
                            "VALUES (:i, :p, 'env test', 'running')"), {"i": rid, "p": pid})
-    blocker = eb.classify("claude CLI exited 1: Not logged in · Please run /login")
+    blocker = eb.classify("claude CLI exited 1: Not logged in · Please run /login",
+                          source_id="anthropic_claude_code")
     for rid in run_ids:
         out = eb.park_build(eng, object(), rid, pid, None, blocker, stage="implement")
         assert out["status"] == eb.WAITING_STATUS
@@ -125,3 +139,52 @@ def test_a_parked_build_is_waiting_shows_one_banner_and_resumes_running(pg):
             datetime.now(timezone.utc), None) if str(r.get("what", "")).startswith("env_")]
         assert [r["what"] for r in story] == ["env_waiting", "env_resumed"]
         c.execute(text("DELETE FROM code_task_runs WHERE id = ANY(:i)"), {"i": run_ids})
+
+
+def test_a_parked_build_still_holds_its_branch(pg):
+    from boss_engine.services.code_task_service import lineage_branch_owner
+
+    eng, pid = pg
+    rid = f"crun_env_{uuid.uuid4().hex[:8]}"
+    with eng.begin() as c:
+        c.execute(text("INSERT INTO code_task_runs (id, project_id, title, status) "
+                       "VALUES (:i, :p, 'env test', :s)"), {"i": rid, "p": pid, "s": eb.WAITING_STATUS})
+        owner = lineage_branch_owner(c, pid, rid)
+        c.execute(text("DELETE FROM code_task_runs WHERE id = :i"), {"i": rid})
+    assert owner is not None and owner["id"] == rid
+
+
+def test_an_orphaned_park_is_handed_back(pg):
+    eng, pid = pg
+    rid = f"crun_env_{uuid.uuid4().hex[:8]}"
+    with eng.begin() as c:
+        c.execute(text("INSERT INTO code_task_runs (id, project_id, title, status, finalize_ctx, "
+                       "updated_at) VALUES (:i, :p, 'env test', :s, CAST(:f AS jsonb), "
+                       "now() - interval '10 minutes')"),
+                  {"i": rid, "p": pid, "s": eb.WAITING_STATUS,
+                   "f": '{"waiting_on_environment": {"key": "network_down:network"}}'})
+    assert rid in eb._unstick_orphans(eng)
+    with eng.begin() as c:
+        assert c.execute(text("SELECT status FROM code_task_runs WHERE id = :i"),
+                         {"i": rid}).scalar() == "running"
+        c.execute(text("DELETE FROM code_task_runs WHERE id = :i"), {"i": rid})
+
+
+def test_the_watcher_runs_in_exactly_one_process(pg):
+    eng, _ = pg
+    first = eb._hold_leader(eng)
+    try:
+        assert first is not None
+        assert eb._hold_leader(eng) is None, "a second process stands by"
+    finally:
+        eb._release_leader(first)
+    again = eb._hold_leader(eng)
+    assert again is not None, "released, the next process takes it"
+    eb._release_leader(again)
+
+
+def test_a_retry_on_another_model_never_names_one():
+    import inspect
+
+    src = inspect.getsource(eb.park_step)
+    assert "routing can use another" in src and "Routing to" not in src
