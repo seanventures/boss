@@ -797,6 +797,36 @@ def _when(value: Any) -> Optional[datetime]:
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
+#: A blocking reason's code, in words (merge_state).
+_REASON_WORDS = {
+    "open_p0": "an open P0 finding", "open_p1": "an open P1 finding",
+    "security_review": "a security finding on a P0 rule", "input_substituted":
+    "the output is not the input it was given", "validator_error": "a checker that failed",
+    "tests_failed": "a failing test suite", "contract_failed": "a failing contract test",
+    "unexplained_hunk": "a change no finding explains", "unbacked_comment":
+    "a comment that claims an open finding is fixed", "stale_evidence":
+    "checks that ran on an older commit", "rerun_pending": "a re-check still running",
+    "rerun_failed": "a re-check that failed"}
+
+
+def merge_state(packet: Optional[Mapping[str, Any]]) -> dict:
+    """THE ONE MERGE STATE every surface says (video 2, round 3: change #30 read "is ready — 7
+    follow-ups queued" on its card heading beside a Blocked merge card and "Tests failed"). The
+    packet's own verdict — the one blocks_merge enforces — decides: {"state": "ready" |
+    "blocked" | "unknown", "reasons": [...], "words": "..."}. No packet: unknown (the card
+    keeps its quality-gate words)."""
+    if not isinstance(packet, Mapping):
+        return {"state": "unknown", "reasons": [], "words": ""}
+    v = packet.get("verdict") if isinstance(packet.get("verdict"), Mapping) else verdict(packet)
+    reasons = [str(r) for r in (v or {}).get("reasons") or []]
+    if (v or {}).get("state") == "ready" and not reasons:
+        return {"state": "ready", "reasons": [], "words": "ready to merge"}
+    said = list(dict.fromkeys(_REASON_WORDS.get(r.split(":", 1)[0], r.split(":", 1)[0])
+                              for r in reasons))
+    return {"state": "blocked", "reasons": reasons,
+            "words": "not ready to merge: " + (", ".join(said[:4]) or "its checks")}
+
+
 def blocks_merge(rec: Mapping[str, Any], *, force: bool,
                  current_head: Optional[str] = None) -> Optional[tuple[str, str]]:
     """(code, message) when the card's packet refuses this merge: an invalid packet or a

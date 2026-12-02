@@ -194,8 +194,8 @@ export function CheckRows({ cs, v, packet: decisionPacket, onJump, projectId = "
                name="Build" words={(c.run_status ?? "—").replace(/_/g, " ")} />
       ) : null}
       {suites.length ? suites.map((t) => (
-        <Plain key={t.id || t.suite} tone={t.failed || t.ok === false ? "bad" : "ok"} name={suites.length > 1 ? `Tests · ${t.suite}` : "Tests"}
-               words={t.failed ? `${t.failed} failed · ${t.passed} passed` : `${t.passed ? `${t.passed} passed` : "passed"}`} testid="ck-tests" />
+        <Plain key={t.id || t.suite} tone={suiteFailed(t) ? "bad" : "ok"} name={suites.length > 1 ? `Tests · ${t.suite}` : "Tests"}
+               words={suiteWords(t)} testid="ck-tests" />
       )) : tests != null || c?.run_status != null ? (
         <Plain tone={tests === "true" ? "ok" : tests === "false" ? "bad" : "wait"} name="Tests"
                words={tests === "true" ? "passed" : tests === "false" ? "failed" : tests ?? "not run yet"} testid="ck-tests" />
@@ -218,4 +218,17 @@ export function CheckRows({ cs, v, packet: decisionPacket, onJump, projectId = "
       {c?.where ? <p className="cs-faint cs-small ck-where">In {c.where}</p> : null}
     </div>
   );
+}
+
+
+/** ONE VERDICT PER SUITE, said the way its tone shows it (video 2, round 3: "✗ Tests passed" —
+ *  the suite failed with no counts and the words fell through to "passed"). */
+export function suiteFailed(t: { ok?: boolean | null; failed?: number | null }): boolean {
+  return Boolean(t.failed) || t.ok === false;
+}
+
+export function suiteWords(t: { ok?: boolean | null; failed?: number | null; passed?: number | null }): string {
+  if (t.failed) return `${t.failed} failed · ${t.passed ?? 0} passed`;
+  if (t.ok === false) return t.passed ? `failed · ${t.passed} passed` : "failed";
+  return t.passed ? `${t.passed} passed` : "passed";
 }

@@ -155,12 +155,16 @@ def _run_view(c: Any, run_id: Optional[str]) -> Optional[dict[str, Any]]:
         usage = json.loads(usage or "{}")
     if isinstance(fctx, str):
         fctx = json.loads(fctx or "{}")
-    micros = int(usage.get("cost_usd_micros") or 0)
+    # ONE COST SOURCE (run_retrospective.build_spend): the build's model calls, said one way.
+    from .run_retrospective import build_spend
+
+    spend = build_spend(c, r["id"])
     who = agent_display(c, r["project_id"], fctx.get("builder_name") or fctx.get("agent"))
     return {"run_id": r["id"], "title": r["title"], "status": r["status"], "phase": r["phase"],
             "running": str(r["status"] or "").lower() in _RUNNING,
             "builder": who["name"], "builder_role": who["role"],
-            "cost_usd": round(micros / 1_000_000, 2), "updated_at": _iso(r["updated_at"]),
+            "cost_usd": round(spend["total"], 2), "cost_label": spend["label"] if spend["total"]
+            else None, "updated_at": _iso(r["updated_at"]),
             "created_at": _iso(r["created_at"])}
 
 

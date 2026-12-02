@@ -668,6 +668,21 @@ def allowed_actions(decision: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "on its own."),
             _delegate(),
         ]
+    from .acceptance_notice import of_recommendation as _acceptance_of
+
+    _acc = _acceptance_of(decision.get("recommendation"))
+    if kind != "refusal" and _acc and _acc.get("needs_ack"):
+        # AN APPROVAL AFTER ACCEPTANCE "NOT MET" (acceptance_notice): the person's stated
+        # acknowledgement, sent forced like a release with unreviewed commits.
+        return [
+            _action("approve", "Approve with the gaps", "reject",
+                    f"The run's Acceptance check is not met ({_acc.get('words')}). Approving "
+                    "goes ahead anyway; say why — your words are recorded with the approval.",
+                    needs="note"),
+            _action("reject", "Reject", "reject",
+                    "Nothing goes ahead. Fix the gaps the run report lists and run it again."),
+            _delegate(),
+        ]
     skipped = _rec(decision).get("spec_gate_skipped")
     if kind != "refusal" and isinstance(skipped, dict):
         # A SPEC ITS WORKFLOW DID NOT WAIT FOR (spec_gate.mark_gate_skipped): the build is

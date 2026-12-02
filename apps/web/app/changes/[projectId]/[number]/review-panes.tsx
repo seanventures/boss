@@ -711,7 +711,7 @@ export function AgentPane({ cs, at, onJump, onChanged, onClose, refreshKey, comm
         <Robot size={20} aria-hidden />
         <div className="gr-ah-t"><b data-testid="gr-agent-name">{name}</b>
           <small className="cs-faint">{role ? <span data-testid="gr-agent-role">{role} · </span> : null}builder of this change · <span data-tone={status.tone} data-testid="gr-agent-status">{status.label}</span>
-            {data?.run?.cost_usd ? ` · $${data.run.cost_usd.toFixed(2)}` : ""}</small></div>
+            {agentSpend(data?.run)}</small></div>
         {onClose ? <button type="button" className="lr-icon" aria-label="Close the agent" onClick={onClose}><X size={14} aria-hidden /></button> : null}
       </div>
       <div className="gr-oc" data-testid="gr-agent-comments">
@@ -803,4 +803,13 @@ export function ChecksPill({ cs }: { cs: ChangeSet }) {
       {ck.tone === "green" ? <CheckCircle size={12} weight="fill" aria-hidden /> : ck.tone === "red" ? <XCircle size={12} weight="fill" aria-hidden /> : <ShieldCheck size={12} aria-hidden />}{ck.label}
     </span>
   );
+}
+
+
+/** The build's spend, said the one way the step card and the run report say it (the server's
+ *  run_retrospective.build_spend label), never its own sum. */
+export function agentSpend(run: { cost_usd: number; cost_label?: string | null } | null | undefined): string {
+  if (!run) return "";
+  if (run.cost_label) return ` · ${run.cost_label}`;
+  return run.cost_usd ? ` · $${run.cost_usd.toFixed(2)}` : "";
 }

@@ -303,3 +303,21 @@ def test_no_probe_runs_inside_the_transaction_readings_decide(eng, world, monkey
     with eng.begin() as c:
         found = eb.classify("dial tcp: lookup api.github.com: no such host", connection=c)
     assert found is not None and found.cause == eb.DNS
+
+
+def test_the_park_cap_counts_across_cause_changes(eng, world):  # noqa: F811
+    """Alternating causes cannot dodge the cap: the count and the clock carry over."""
+    net = eb.Blocker(eb.NETWORK_DOWN, "network", "No internet on this host.", "Check it.",
+                     "the network")
+    login = eb.Blocker(eb.NOT_LOGGED_IN, "source:claude_code", "Claude Code isn't signed in.",
+                       "Run `boss connect claude`.", "Claude Code sign-in", engine="claude_code")
+    prior: dict = {}
+    refused = None
+    with eng.begin() as c:
+        for n in range(1, 7):
+            blocker = net if n % 2 else login
+            refused, counts = eb.park_refusal(c, blocker, prior)
+            if refused:
+                break
+            prior = {"key": blocker.key, **counts}
+    assert n == 6 and refused.startswith("Waited 5 times for Claude Code sign-in")

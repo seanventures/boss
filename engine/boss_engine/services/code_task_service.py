@@ -3751,9 +3751,20 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
         with _transaction(engine) as c:
             run = load_code_task_run(c, run_id)
             if run is not None:
+                # WHY THE LEASE LAPSED, when this process knows (host_suspend): a host that
+                # slept froze the build and its heartbeats; nothing was lost.
+                from . import host_suspend
+
+                slept = host_suspend.last_suspension(
+                    float(getattr(settings, "lease_ttl_seconds", 0) or 0) + 600)
                 emit_event(c, run["project_id"], "code_task.redelivery_joined", "boss",
                            "code_task_run", run_id,
-                           {"reason": "already executing in this process; not started twice"})
+                           {"reason": "already executing in this process; not started twice",
+                            **({"said": (host_suspend.words(slept).capitalize()
+                                         + ": the build's lease ran out while it slept and the "
+                                           "build carried on when it woke; nothing was redone."),
+                                "host_asleep_seconds": int(slept["seconds"])}
+                               if slept else {})})
 
     def execute() -> dict:
         # THE JOB IS STILL THIS EXECUTION'S (review of #387): checked once this process counts

@@ -3047,8 +3047,20 @@ def _autofix_commit_guard(engine, run_id: str, project_id: str, root, sandbox,
             _input_fidelity.enforce_autofix(root, c, _input_fidelity.run_validation(root, c, run),
                                             run)
         text, mine = _input_fidelity.guard_commit_text(c, content)
+        # NO LOOSENING REACHES THE BRANCH (security_loosening): every commit of the target, on
+        # every build of the lineage, keeps the input's security settings.
+        text, loosened = _input_fidelity.guard_security_loosening(c, text)
+        if loosened:
+            try:
+                (Path(root) / str(c["output"])).write_text(text)
+                with _transaction(engine) as cx:
+                    emit_event(cx, project_id, "code_task.security_loosening_refused", "boss",
+                               "code_task_run", run_id, {"at": "commit",
+                                                         "refused": loosened[:20]})
+            except Exception:  # noqa: BLE001 — the branch gets the safe text either way
+                _log_caught(logger)
         if not mine:
-            return content
+            return text if loosened else content
         try:
             (Path(root) / str(c["output"])).write_text(text)
         except OSError:
@@ -3088,6 +3100,19 @@ def _fidelity_check(engine, run_id: str, root, remediation: dict, sandbox, *,
         # THE RULESET'S AUTOFIX POLICY, IN CODE: the agent's lines for a `human` / `never` rule
         # are put back to the partner's and the finding stays "Needs you" (a proposal).
         validation = _input_fidelity.enforce_autofix(root, remediation, validation, _runner)
+        # A LOOSENED SECURITY SETTING IS PUT BACK before anything judges the attempt, and said.
+        _loosened = _input_fidelity.enforce_no_loosening(root, remediation)
+        if _loosened:
+            _kept = {k: v for k, v in validation.items() if k in ("refused", "refused_error")}
+            validation = {**_input_fidelity.run_validation(root, remediation, _runner), **_kept,
+                          "security_refused": _loosened}
+            try:
+                with _transaction(engine) as c:
+                    emit_event(c, remediation.get("_project_id") or "",
+                               "code_task.security_loosening_refused", "boss", "code_task_run",
+                               run_id, {"at": "check", "refused": _loosened[:20]})
+            except Exception:  # noqa: BLE001 — the tree is safe whether or not it was recorded
+                _log_caught(logger)
         if validation.get("refused"):
             try:
                 with _transaction(engine) as c:
@@ -4922,6 +4947,82 @@ def _test_cmd_without_paths(test_cmd: str) -> list[str]:
     return [t for t in tokens if t != TESTS_PLACEHOLDER and "/" not in t]
 
 
+def _remediation_lineage(engine: Any, project_id: str, run_id: str, spec: Any, run: Any) -> bool:
+    """This build fixes a given input: its spec declares one, or its lineage's first build did
+    (input_fidelity.lineage_contract — a repair or follow-up carries none of its own). Never
+    raises: unknown is False."""
+    if isinstance(spec, dict) and isinstance(spec.get("remediate"), dict):
+        return True
+    try:
+        fctx = (run or {}).get("finalize_ctx") if isinstance(run, dict) else None
+        root = (fctx or {}).get("root_run_id") if isinstance(fctx, dict) else None
+        if not root:
+            return False
+        with engine.connect() as c:
+            return _input_fidelity.lineage_contract(c, project_id, run_id, str(root),
+                                                    None) is not None
+    except Exception:  # noqa: BLE001
+        _log_caught(logger)
+        return False
+
+
+def grounded_named_tests(person_brief: Any, instructions: Any, *plan_texts: Any) -> list[str]:
+    """The tests THIS run is held to: those the person's brief names, and those its own plan
+    names — never one the plan only echoed from the quoted knowledge of other runs (the
+    KNOWLEDGE block before the brief). On the laptop chain the corrected file's build was held to
+    `TestGwlint_ShippedTenantConfigs_ZeroViolations`, a name only a lesson carried."""
+    brief = _input_fidelity.person_brief(person_brief)
+    named = _brief_tests.named(brief)
+    knowledge = str(instructions or "")[: max(0, len(str(instructions or ""))
+                                            - len(str(person_brief or "")))]
+    for name in _brief_tests.named(*plan_texts):
+        if name not in named and (name not in knowledge or name in brief):
+            named.append(name)
+    return named
+
+
+def suite_failures_not_caused(record: Any) -> str:
+    """Why a failing suite is not this change's (every failure fails on the base commit too, or
+    errored before any assertion), or "" when it may be — the ONE answer the nothing-broke gate,
+    the merge gate and the follow-up list read (baseline_verify)."""
+    if record is None:
+        return ""
+    caused = list(getattr(record, "caused", ()) or ())
+    pre = list(getattr(record, "pre_existing", ()) or ())
+    env = list(getattr(record, "environment", ()) or ())
+    if caused or not (pre or env):
+        return ""
+    names = ", ".join(str(c.test_id) for c in (pre + env)[:6])
+    if pre:
+        return f"fails on the base commit too, not caused by this change: {names}"
+    refused = next((c.reason for c in env if str(c.reason).startswith("couldn't run here")), "")
+    if refused:
+        return f"{refused}: {names}"        # environment, said as such (never a test failure)
+    return f"errored before any assertion, not caused by this change: {names}"
+
+
+def base_rerun_argv(test_cmd: str, failing_ids: Sequence[str]) -> list[str]:
+    """The base rerun of the failing ids, as argv (no shell). A compound command (`go vet ./...
+    && go test ./...`) is never one argv: its TEST segment is the one rerun. `go test` reruns
+    the failing PACKAGES (`go test -count=1 <import path>…`, baseline_verify.go_packages);
+    every other runner keeps its flags with the ids in place of its paths."""
+    import re as _re
+    import shlex
+
+    segments = [seg.strip() for seg in _re.split(r"&&|\|\||;", test_cmd or "") if seg.strip()]
+    test_seg = next((seg for seg in reversed(segments)
+                     if _re.search(r"\b(test|pytest|vitest|jest|mocha|spec)\b", seg)),
+                    segments[-1] if segments else "")
+    tokens = shlex.split(test_seg) if test_seg else []
+    if len(tokens) >= 2 and tokens[0] == "go" and tokens[1] == "test":
+        flags = [t for t in tokens[2:] if t.startswith("-") and "/" not in t
+                 and not t.startswith("-count")]
+        # Failure ids are `<pkg>::TestX` (baseline_verify.go_failures): the PACKAGES rerun.
+        return ["go", "test", "-count=1", *flags,
+                *sorted(baseline_verify.go_packages(list(failing_ids)))]
+    return _test_cmd_without_paths(test_seg) + sorted(failing_ids)
+
+
 def _rerun_test_cmd_on_base(root: Path, base_sha: str, failing_ids: Sequence[str],
                             test_cmd: str, cwd_rel: str = ".") -> str:
     """Only the currently-failing test ids, run once more against the base commit — in a
@@ -4951,7 +5052,7 @@ def _rerun_test_cmd_on_base(root: Path, base_sha: str, failing_ids: Sequence[str
                            added.returncode, (added.stderr or "")[:300])
             return ""
         run_cwd = (worktree_dir / cwd_rel) if cwd_rel not in (".", "", None) else worktree_dir
-        argv = _test_cmd_without_paths(test_cmd) + sorted(failing_ids)
+        argv = base_rerun_argv(test_cmd, failing_ids)
         result = owned_process.run(argv, cwd=str(run_cwd), capture_output=True, text=True,
                                    timeout=900)
         return (result.stdout or "") + "\n" + (result.stderr or "")
@@ -5075,6 +5176,7 @@ def classify_against_base(*, project_id: str, root: Path, base_branch: str, test
     bucket = cache if cache is not None else (
         _load_baseline_cache(engine, project_id, base_sha) if engine is not None else {})
     uncached = [tid for tid in failing_ids if tid not in bucket]
+    base_output = None
     if uncached:
         base_output = rerun(base_sha, uncached)
         fresh = baseline_verify.base_outcomes_from_output(uncached, base_output)
@@ -5085,7 +5187,8 @@ def classify_against_base(*, project_id: str, root: Path, base_branch: str, test
     base_outcomes = {tid: bucket[tid] for tid in failing_ids if tid in bucket}
     return baseline_verify.classify(
         failing_ids, fail_output, base_outcomes,
-        classify_environment=baseline_verify.default_classify_environment)
+        classify_environment=baseline_verify.default_classify_environment,
+        base_output=base_output)
 
 
 #: The slice of the implement budget kept for the same-model warm fix (pre-mortem finding 11).
@@ -6250,8 +6353,11 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     # remediation contract is inferred from (input_fidelity.contract).
     _person_brief = instructions
     # WHAT EARLIER RUNS LEARNED, AND THE RULES THAT GOVERN THIS CODE (knowledge spec §4.2), once.
-    instructions = learning_context.for_build(engine, project_id=project_id, run_id=run_id,
-                                              title=title, instructions=instructions)
+    instructions = learning_context.for_build(
+        engine, project_id=project_id, run_id=run_id, title=title, instructions=instructions,
+        # A REMEDIATION SEES ONLY ITS OWN INPUT (learning_context.REMEDIATION_KINDS): its first
+        # build, and every repair or follow-up on its lineage.
+        remediation=_remediation_lineage(engine, project_id, run_id, spec, run))
     # Infrastructure persona (spec 05 §3.2 / T4): IaC tasks get Terraform-aware role
     # guidance appended to the qa/impl/solo prompts; stage mechanics are unchanged.
     iac_task = is_iac_task(spec, title)
@@ -9536,12 +9642,13 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
 
         # THE TESTS THE BRIEF NAMES (BOSSAPP-1330): its instructions and its own plan. The test
         # author is told them, and the gate `brief_tests_written` holds the build to them.
-        _named_tests = _brief_tests.named(
-            instructions, (design or {}).get("spec"), (design or {}).get("plan"))
+        _named_tests = grounded_named_tests(
+            _person_brief, instructions, (design or {}).get("spec"), (design or {}).get("plan"))
         # THE ITEMS A FOLLOW-UP BRIEF LISTS (BOSSAPP-1355): every one is addressed, the frozen
         # tests are only a floor. The test writer covers or excuses each; the implementer reports
         # each; a skipped one sends it back once.
-        _items = [] if _recheck else _brief_items.parse(instructions)
+        # The items of the PERSON'S brief — never an "ITEM F-…" a quoted lesson carried.
+        _items = [] if _recheck else _brief_items.parse(_person_brief)
         _items_note = _brief_items.coverage_note(_items)
         if do_separate_tests:
             # STEP write tests (qa), tests only.
@@ -11563,6 +11670,16 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             if ok_:
                 gates["nothing_broke"] = True
                 _old_tests.clear()
+                return
+            _pre = suite_failures_not_caused(baseline_record)
+            if _pre:
+                # ALREADY FAILING ON THE BASE COMMIT (baseline_verify, the same sandboxed
+                # runner): not this change's — never a block, never a follow-up to "fix" it
+                # (laptop chain 2026-12-02: northgate/internal/proxy fails in the sandbox on
+                # any commit and blocked a config-only change's merge).
+                gates["nothing_broke"] = True
+                _old_tests.clear()
+                _old_tests.update({"state": "pre_existing", "why": _pre})
                 return
             _suite_out = official_verify_output or last_verify_output or ""
             _names = failing_tests(_suite_out, limit=40)
@@ -14232,6 +14349,19 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             _followup_ok = False
             _followup_skip_reason = ("the repository's checker still rejects the file; its "
                                      "workflow reports that instead of starting a follow-up")
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.followup_skipped", "boss",
+                           "code_task_run", run_id,
+                           {"reason": _followup_skip_reason, "findings": deferred_findings[:20]})
+        elif deferred_findings and _followup_ok and _remediation:
+            # A GIVEN FILE GETS A MINIMAL EDIT, NEVER A SECOND ONE BOSS STARTS ITSELF (video 2
+            # chain, round 3, live engine): two reviewer nits on the partner's correct file
+            # ("remove the header comment", "secret:// is not vault://") started a $0.45
+            # follow-up that edited lines no checker finding asked for. A remediation changes
+            # only what a finding asks; the reviewer's notes are listed on the PR for a person.
+            _followup_ok = False
+            _followup_skip_reason = ("a fix of a given file changes only what its checker asks; "
+                                     "the review notes are listed for a person")
             with _transaction(engine) as c:
                 emit_event(c, project_id, "code_task.followup_skipped", "boss",
                            "code_task_run", run_id,

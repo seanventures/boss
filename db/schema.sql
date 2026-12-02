@@ -4582,7 +4582,8 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   status TEXT NOT NULL DEFAULT 'queued'
     CHECK (status IN (
       'queued', 'validating', 'running', 'waiting', 'paused', 'blocked',
-      'completed', 'failed', 'deadlettered', 'cancelled', 'compensating', 'compensated'
+      'completed', 'rejected', 'failed', 'deadlettered', 'cancelled', 'compensating',
+      'compensated'
     )),
   input JSONB NOT NULL DEFAULT '{}'::jsonb,
   output JSONB NOT NULL DEFAULT '{}'::jsonb,

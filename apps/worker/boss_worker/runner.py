@@ -1437,8 +1437,9 @@ def run_worker_cycle(client: ControlPlaneClient, settings: WorkerSettings) -> bo
         # stage that was killed at minute 20 and started over, and there is nothing anywhere
         # that says so.
         LOGGER.warning(
-            "job_redelivered worker_id=%s job_id=%s kind=%s attempt=%s — a previous attempt "
-            "was interrupted and its in-flight work was lost; this run restarts the stage",
+            "job_redelivered worker_id=%s job_id=%s kind=%s attempt=%s — a previous attempt's "
+            "lease lapsed (interrupted, or the host slept); if it is still executing it is "
+            "joined, otherwise this run restarts the stage",
             settings.worker_id, job.id, job.kind, job.attempt,
         )
         # AND PUT IT WHERE THE RUN IS READ, not only in a log nobody has open.

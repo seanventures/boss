@@ -1055,6 +1055,12 @@ def report_markdown(rec: Optional[Mapping[str, Any]]) -> str:
         head = "**Checks pass**"
     lines = [f"### Validation of `{_cell(file_)}`", "",
              f"{head} · {len(findings)} found by {_cell(checker)} · {fixed} fixed", ""]
+    kept = [x for x in rec.get("security_refused") or [] if isinstance(x, Mapping)]
+    if kept:
+        # SAID, NOT ONLY DONE (security_loosening): an agent's change that loosened a setting
+        # the input had was put back.
+        lines += ["**Kept the input's security settings:** " + "; ".join(
+            f"`{_cell(x.get('key'))}` ({_cell(x.get('why'))})" for x in kept[:6]), ""]
     if findings:
         order = {level: n for n, level in enumerate(PLEVELS)}
         rows = sorted(findings, key=lambda f: (f.get("status") != "open",

@@ -122,10 +122,15 @@ export const KEEP_STEP: TimelineStep = {
 };
 
 /** The merge question every build raises ("approve to merge"). */
-export function mergeStep(who: "you" | "boss" = "you", after = "build"): TimelineStep {
+export function mergeStep(who: "you" | "boss" = "you", after = "build", says?: string): TimelineStep {
+  // THE SERVER'S WORDS FIRST (workflow_asks.merge_answer_for — the same route the merge card
+  // takes): the promise names its condition ("a failing check waits for you"), never only the
+  // happy path (video 2, round 3). These defaults are for a plan drawn with no server answer.
+  const line = (says ?? "").trim();
   return who === "you"
-    ? { id: `merge-${after}`, name: "Merge", line: "You approve the PR before it lands", who: { kind: "you" }, merge: true }
-    : { id: `merge-${after}`, name: "Merge", line: "Merged automatically when checks pass", who: { kind: "boss" }, merge: true };
+    ? { id: `merge-${after}`, name: "Merge", line: line || "You approve the PR before it lands", who: { kind: "you" }, merge: true }
+    : { id: `merge-${after}`, name: "Merge", line: line || "BOSS merges it when its checks pass; a failing check waits for you",
+        who: { kind: "boss" }, merge: true };
 }
 
 /** Build-like steps: each raises its own merge question. */
@@ -160,7 +165,7 @@ export function timelineOf(o: { steps: readonly InstalledStep[]; gates?: readonl
     if (s === ownMerge) {
       // The build's merge question is the one this step asks; you, unless the server says BOSS.
       const ask = o.asks?.find((a) => a.kind === "merge");
-      const m = mergeStep(ask?.who ?? "you", s.id);
+      const m = mergeStep(ask?.who ?? "you", s.id, ask?.says);
       out.push({ id: s.id, name: m.name, line: m.line, who: m.who });
       continue;
     }
@@ -192,7 +197,7 @@ export function timelineOf(o: { steps: readonly InstalledStep[]; gates?: readonl
     // EVERY BUILD ASKS TO MERGE. Listed where it is asked, so the count is every question.
     const merge = ownMerge ? undefined : o.asks ? o.asks.find((a) => a.kind === "merge" && a.step_id === s.id)
       : BUILDS.has(s.id) ? { who: "you" as const } : undefined;
-    if (merge) out.push(mergeStep(merge.who, s.id));
+    if (merge) out.push(mergeStep(merge.who, s.id, "says" in merge ? merge.says : undefined));
   }
   return out;
 }
@@ -202,7 +207,8 @@ export function routeTimeline(key: string, app: string, asks?: readonly Ask[] | 
   const build: TimelineStep = { id: "build", name: "Build on its branch",
                                 line: `Adds to ${app || "the app"} — no re-scaffold`,
                                 who: { kind: "agent", role: "engineering_captain" } };
-  const merge = mergeStep(asks?.find((a) => a.kind === "merge")?.who ?? "you");
+  const mergeAsk = asks?.find((a) => a.kind === "merge");
+  const merge = mergeStep(mergeAsk?.who ?? "you", "build", mergeAsk?.says);
   if (key === QUICK) {
     return [
       { id: "scope", name: "Scope it", line: "An agent proposes the change", who: { kind: "agent", role: "pm" } },

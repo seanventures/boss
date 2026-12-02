@@ -1458,6 +1458,34 @@ def guard_commit_text(c: Mapping[str, Any], text: Any) -> tuple[Any, list[dict]]
         return text, []
 
 
+def guard_security_loosening(c: Mapping[str, Any], text: Any) -> tuple[Any, list[dict]]:
+    """NO CHANGE LOOSENS A SECURITY SETTING THE INPUT HAD (security_loosening): ``text`` (what
+    a build is about to write at the contract's target) with every hunk that loosens one put
+    back to the input's lines, unless the person's brief asks for it. (text, refused). Never
+    raises; nothing to judge without the input's text."""
+    input_text = c.get("_input_text") if c else None
+    if not isinstance(text, str) or not isinstance(input_text, str) or not c.get("output"):
+        return text, []
+    from . import security_loosening
+
+    return security_loosening.refuse(input_text, text, str(c["output"]), c.get("_brief"))
+
+
+def enforce_no_loosening(root: Any, c: Mapping[str, Any]) -> list[dict]:
+    """guard_security_loosening on the build's tree: the target rewritten with the input's
+    settings put back; returns what was refused ([] when nothing). Never raises."""
+    try:
+        out_path = Path(root) / str(c["output"])
+        out_text = _read(out_path)
+        text, refused = guard_security_loosening(c, out_text)
+        if refused and isinstance(text, str) and text != out_text:
+            out_path.write_text(text)
+        return refused
+    except Exception:  # noqa: BLE001
+        logger.info("input_fidelity: security loosening not enforced", exc_info=True)
+        return []
+
+
 # ── start from a file: the original is the change's first commit ──────────────────────────────
 
 def place_original(root: Any, c: Mapping[str, Any],

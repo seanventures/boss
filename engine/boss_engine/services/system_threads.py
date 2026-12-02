@@ -93,6 +93,16 @@ def start_all(engine: Any, settings: Any) -> dict[str, bool]:
         _log.warning("environment blocker watch not started", exc_info=True)
         started["environment_blockers"] = False
     try:
+        # A HOST THAT SLEPT IS NOT A STALLED BUILD (host_suspend): a frozen process is said on
+        # the timeline of every build it was executing.
+        from . import host_suspend
+
+        host_suspend.start(engine)
+        started["host_suspend"] = True
+    except Exception:  # noqa: BLE001
+        _log.warning("host suspension watch not started", exc_info=True)
+        started["host_suspend"] = False
+    try:
         from . import system_doctor
 
         system_doctor.start(engine, settings)

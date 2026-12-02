@@ -72,6 +72,12 @@ def executing_here(run_id: str) -> bool:
         return str(run_id) in _EXECUTING
 
 
+def executing_ids() -> list:
+    """The runs this process is executing now (host_suspend puts a freeze on their timeline)."""
+    with _LOCK:
+        return list(_EXECUTING)
+
+
 def run_once(run_id: str, execute, *, on_join=None) -> Any:
     """Run `execute()` for `run_id` unless this process is already executing it.
 

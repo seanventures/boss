@@ -3233,6 +3233,11 @@ class SoftwareFactoryService:
                                                         exc_info=True)
             _work_title = ((_packet or {}).get("work") or {}).get("title") \
                 or _review_packet.work_title(title)
+            # ONE MERGE STATE (review_packet.merge_state): a card whose packet blocks the merge
+            # never reads "is ready — N follow-ups queued" (video 2, round 3, change #30).
+            _merge_state = _review_packet.merge_state(_packet)
+            if _merge_state["state"] == "blocked":
+                _followups = None
             _superseded_pending: list[str] = []
             if not set_member and run_id and getattr(pr, "url", None) and hasattr(c, "begin_nested"):
                 try:
@@ -3277,6 +3282,8 @@ class SoftwareFactoryService:
                         task_id,
                         (f"Checks failing — decide the merge: {_work_title} ({_ref})"
                          if card_checks else
+                         f"Not ready — {_merge_state['words'].split(': ', 1)[-1]}: "
+                         f"{_work_title} ({_ref})" if _merge_state["state"] == "blocked" else
                          f"Approve follow-up fix after #{follow_up['after']}: "
                          f"{pr_follow_up.work_name(title)} ({_ref})" if follow_up else
                          f"{_quality_bar.ready_words(_work_title, _followups)}"

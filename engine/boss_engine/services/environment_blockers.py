@@ -949,9 +949,13 @@ def park_refusal(connection: Any, blocker: Blocker, prior: Optional[Mapping[str,
       outage that came back); after MAX_PARKS counted parks, or MAX_PARK_HOURS in all: fail,
       "Waited N times for <cause>; <reason>"."""
     now = _now()
-    same = dict(prior) if prior and prior.get("key") == blocker.key else {}
-    parks = int(same.get("parks") or 0)
-    first = _parse(same.get("first_parked_at")) or now
+    # THE COUNT AND THE CLOCK SPAN CAUSES (review of #440): alternating network → login →
+    # network must not restart them. Only the "seen down, then up" explanation and the
+    # failed-again-right-after-a-healthy-probe rule are per cause.
+    earlier = dict(prior) if prior and prior.get("key") else {}
+    same = earlier if earlier.get("key") == blocker.key else {}
+    parks = int(earlier.get("parks") or 0)
+    first = _parse(earlier.get("first_parked_at")) or now
     last = _last_resolution(connection, blocker.key)
     if last is not None:
         resolved = _parse(last.get("resolved_at"))
