@@ -184,8 +184,12 @@ def _remember_written_files(
         if text and text not in queries:
             queries.append(text)
     cited: list[str] = []
+    from .embeddings import words_only
+
     for query in queries:
-        found = service.precedent(connection, project_id=project_id, query=query)
+        # ON THE PULL REQUEST'S WRITE: precedent by words, no model call while it holds locks.
+        with words_only():
+            found = service.precedent(connection, project_id=project_id, query=query)
         for item in found.get("cited_fact_ids") or []:
             fact_id = str(item).strip()
             if fact_id and fact_id not in cited:

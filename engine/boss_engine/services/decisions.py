@@ -850,6 +850,21 @@ class DecisionService:
                                               content_hash=content_hash, force=force, note=note)
             except release_scope.ReleaseApprovalRefused as refused:
                 raise InvalidDecisionTransitionError(str(refused)) from refused
+            # AN APPROVAL AFTER ACCEPTANCE "NOT MET" (acceptance_notice): only with the person's
+            # acknowledgement (force + note), like a release with unreviewed commits.
+            from . import acceptance_notice
+
+            try:
+                acceptance_notice.refuse_approval(row.get("recommendation"), force=force,
+                                                  note=note)
+            except acceptance_notice.AcceptanceNotMetRefused as refused:
+                raise InvalidDecisionTransitionError(str(refused)) from refused
+            if force and acceptance_notice.needs_ack(row.get("recommendation")):
+                emit_event(connection, row["project_id"], "decision.acceptance_gaps_acknowledged",
+                           actor, "decision", row["id"],
+                           {"reason": (note or "").strip()[:500],
+                            "acceptance": acceptance_notice.of_recommendation(
+                                row.get("recommendation"))})
             if force and release_scope.needs_reason(row.get("recommendation")):
                 _card = release_scope.of_decision(row.get("recommendation")) or {}
                 emit_event(connection, row["project_id"], release_scope.FORCED_EVENT, actor,

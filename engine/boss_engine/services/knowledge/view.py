@@ -1767,6 +1767,10 @@ def compare_search(connection: Connection, project_id: str, q: str, *,
     allowed = set(kinds_of(frozenset(layers), withheld))
     meaning: list[dict[str, Any]] = []
     available, reason = search_state(read(connection, project_id))
+    from .embeddings import meaning_refused_here
+
+    if meaning_refused_here():
+        available, reason, embedder = False, meaning_refused_here(), None
     if embedder is None and available:
         from ...config import get_settings
 

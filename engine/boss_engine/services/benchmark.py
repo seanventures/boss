@@ -161,6 +161,12 @@ def _smoke(connection: Connection, rows: list[dict]) -> str:
     return verdict or "not-run"
 
 
+def _spend_label(billed: Any, included: Any) -> str:
+    from .run_retrospective import spend_label
+
+    return spend_label(billed, included)
+
+
 def record(connection: Connection, project_id: str, workflow_run_id: str) -> dict[str, Any]:
     """The benchmark record of one workflow run. {"ok": False, "error"} for an unknown run."""
     from .action_preview import run_title
@@ -215,6 +221,9 @@ def record(connection: Connection, project_id: str, workflow_run_id: str) -> dic
         "elapsed_minutes": report.get("elapsed_minutes"),
         "elapsed_final": finished,
         "model_cost_usd": report.get("total_usd"),
+        # SAID THE ONE WAY (run_retrospective.spend_label): included spend is "included", never a
+        # "$0.00" beside "$0.53 included" on the same report (video 2, round 3).
+        "model_cost_label": _spend_label(report.get("total_usd"), report.get("included_usd")),
         "retries": step_retries + (repairs or 0),
         "retries_detail": {"step_retries": step_retries, "build_repairs": repairs},
         "deployment_smoke_test": _smoke(connection, rows),

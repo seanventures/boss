@@ -140,7 +140,58 @@ def plain_call(argv: list, tree: Tree) -> Optional[str]:
         return _gradle(args, tree)
     if prog == "cargo":
         return _cargo(args, tree)
+    if prog in _DATA_READERS:
+        return _data_read(prog, args, tree)
     return f"{prog} is not a plain call into the delivered work"
+
+
+#: READING A DELIVERED DATA FILE IS EVIDENCE OF WHAT IT SAYS (video 2 chain, round 3). A config
+#: deliverable's items ("no secret is written in the tenant file", "every route has a rate
+#: limit") are proven by the file's own lines: `grep -n rate_limit config/tenants/x.yaml` on the
+#: tracked, unedited tree. Only readers that run nothing (no rg --pre, no sed scripts, no awk),
+#: only their read-only options, and only TRACKED DATA files (config, not code: reading code
+#: does not prove it works).
+_DATA_READERS = frozenset({"grep", "cat", "head", "tail"})
+_DATA_SUFFIXES = (".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".conf", ".properties")
+_READER_FLAGS = {
+    "grep": frozenset({"-n", "-i", "-E", "-F", "-w", "-x", "-c", "-H", "-h", "-v", "-o", "-s",
+                       "-q", "--line-number", "--ignore-case", "--extended-regexp",
+                       "--fixed-strings", "--count"}),
+    "cat": frozenset({"-n"}), "head": frozenset(), "tail": frozenset()}
+_READER_VALUE = {"grep": frozenset({"-A", "-B", "-C", "-e", "-m"}),
+                 "cat": frozenset(), "head": frozenset({"-n"}), "tail": frozenset({"-n"})}
+
+
+def _data_read(prog: str, args: list[str], tree: Tree) -> Optional[str]:
+    why = f"{prog} reads only tracked data files (config), with read-only options"
+    files: list[str] = []
+    pattern_given = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in _READER_VALUE[prog]:
+            if i + 1 >= len(args):
+                return why
+            pattern_given = pattern_given or a == "-e"
+            i += 2
+            continue
+        if a.startswith("-") and a != "-":
+            if a not in _READER_FLAGS[prog]:
+                return why
+            i += 1
+            continue
+        if prog == "grep" and not pattern_given:
+            pattern_given = True          # the first operand is the pattern
+            i += 1
+            continue
+        files.append(a)
+        i += 1
+    if not files:
+        return why
+    for f in files:
+        if not str(f).lower().endswith(_DATA_SUFFIXES) or not tree.has(f):
+            return why
+    return None
 
 
 def _python(args: list[str], tree: Tree) -> Optional[str]:

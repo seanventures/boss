@@ -117,7 +117,12 @@ def _learned_vectors(connection: Connection, project_id: str, kinds: Sequence[st
     """(learned item id, cosine) nearest the task by meaning, best first: the task's text embedded
     with the org's embedding model, against the learned items' vectors in that model's space.
     Empty — and no model call — when there is no model, or no learned item has a vector in its
-    space; empty when the model does not answer (a refused budget, a provider down)."""
+    space; empty when the model does not answer (a refused budget, a provider down); empty when
+    the caller's transaction has written (embeddings.meaning_refused_here)."""
+    from .embeddings import meaning_refused_here
+
+    if meaning_refused_here():
+        return []
     if embedder is None:
         try:
             from ...config import get_settings
@@ -325,10 +330,21 @@ def log_shown(connection: Connection, project_id: str, ids: Iterable[str], *, ru
         log_use(connection, project_id=project_id, ids=ids, use_kind="shown", run_id=run_id, step=step)
 
 
-def for_build(engine: Any, *, project_id: str, run_id: str, title: str, instructions: str) -> str:
+#: What a REMEDIATION (fix a given input file) may be shown from other runs: how a tool or the
+#: sandbox behaved, never what another input held or how another file was fixed (laptop chain
+#: 2026-12-02: lessons from the BAD file's runs — "removed the /v1/admin/accounts route",
+#: "TestGwlint_ShippedTenantConfigs_ZeroViolations" — reached the CORRECTED file's builder and
+#: reviewers, who then judged it against the bad file and queued a $2.77 follow-up).
+REMEDIATION_KINDS = frozenset({"workaround"})
+
+
+def for_build(engine: Any, *, project_id: str, run_id: str, title: str, instructions: str,
+              remediation: bool = False) -> str:
     """A build's instructions with the two sections in front, once per run, so every stage's
     shared task context carries the same text (byte-identical: the prompt cache depends on it).
-    Unchanged when there is nothing to give or anything fails."""
+    Unchanged when there is nothing to give or anything fails. ``remediation``: the run fixes a
+    given input — learned items about content (fixes, test failures, findings of other inputs)
+    are left out; rules in scope and tooling workarounds stay (REMEDIATION_KINDS)."""
     try:
         from .runtime import knowledge_mode
         from .scopes import policy_for
@@ -339,6 +355,12 @@ def for_build(engine: Any, *, project_id: str, run_id: str, title: str, instruct
                 return instructions
             found = sections(connection, project_id, query=f"{title}\n{instructions}"[:4000], mode=mode,
                              policy=policy_for(stage="implement"), exclude_run=run_id)
+            if remediation and found.get("learned"):
+                kept = [i for i in found["learned"] if i.get("kind") in REMEDIATION_KINDS]
+                if len(kept) != len(found["learned"]):
+                    text_, rule_ids, learning_ids = render(found.get("rules") or [], kept)
+                    found = {**found, "text": text_, "rule_ids": rule_ids,
+                             "learning_ids": learning_ids, "learned": kept}
             if not found["text"]:
                 return instructions
             log_shown(connection, project_id, found["rule_ids"] + found["learning_ids"], run_id=run_id,

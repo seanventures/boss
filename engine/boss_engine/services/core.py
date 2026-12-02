@@ -796,6 +796,21 @@ def _create_blocking_decision_postgres(
     # DEV AUTONOMY'S ONE CHOKE POINT (services/autonomy_gate.py, BOSSAPP-1441): the card is
     # classified and, when BOSS answers it in development, decided after this commits with the
     # same follow-on a person's Approve runs. It never fails the producer.
+    # A BUILD'S CARD RAISED AFTER ITS RUN ENDED (run_decisions.withdraw_build_card_of_ended_run):
+    # a build that finalizes after its workflow run was rejected or cancelled raises its merge
+    # card after every withdrawal ran; it is closed here, at birth, instead of waiting forever.
+    if (recommendation or {}).get("action") == "review_pull_request":
+        try:
+            from .run_decisions import withdraw_build_card_of_ended_run
+
+            with connection.begin_nested():
+                if withdraw_build_card_of_ended_run(
+                        connection, {"id": decision_id, "project_id": project_id,
+                                     "status": "pending", "recommendation": recommendation},
+                        actor="system"):
+                    return decision_id
+        except Exception:  # noqa: BLE001 — the boot sweep closes what this could not
+            pass
     from . import autonomy_gate
 
     autonomy_gate.on_created(connection, project_id, decision_id)

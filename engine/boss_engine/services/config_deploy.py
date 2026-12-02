@@ -828,6 +828,12 @@ def plan_config_deployment(rp: Any, connection: Connection, *, project_id: str, 
                 + (f" · from build {source['code_task_run_id']} @ {source['short_sha']}"
                    + (f" ({source['pull_request_url']})" if source.get("pull_request_url") else "")
                    if source else ""))
+    # THE RUN'S ACCEPTANCE VERDICT (acceptance_notice): a deploy after "not met" says so.
+    from . import acceptance_notice as _acceptance_notice
+
+    _acc = _acceptance_notice.for_run(connection, workflow_run_id or None)
+    if _acc:
+        review[_acceptance_notice.KEY] = _acc
     recommendation = {**review, "action": governed.DECISION_ACTION,
                       "deployment_run_id": deployment_run_id, "changeset_id": changeset["id"],
                       "target_id": cfg.id, "kind": PACKET_KIND}

@@ -83,6 +83,16 @@ function isTableSeparator(line: string): boolean {
   return cells.length >= 1 && cells.every((c) => /^\s*:?-{1,}:?\s*$/.test(c));
 }
 
+/** HTML COMMENTS ARE NEVER SHOWN (video 2, round 3): BOSS writes machine markers into the
+ * bodies it posts — `<!-- boss:notify:wfr_…:not_passing -->` keeps one comment per run and step
+ * — and GitHub hides them, so every renderer BOSS ships hides them too. Fenced code keeps its
+ * text as written. The stored body keeps the marker (dedupe reads it). */
+export function withoutHtmlComments(text: string): string {
+  const parts = text.split(/(^```[^\n]*\n[\s\S]*?^```[^\n]*$)/m);
+  return parts.map((part, i) => (i % 2 === 1 ? part : part.replace(/<!--[\s\S]*?-->/g, "")))
+    .join("");
+}
+
 export function Markdown({
   text,
   className,
@@ -94,7 +104,7 @@ export function Markdown({
   inline?: InlineText;
 }) {
   if (!text) return null;
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const lines = withoutHtmlComments(text.replace(/\r\n/g, "\n")).split("\n");
   const blocks: React.ReactNode[] = [];
   let i = 0;
   let k = 0;

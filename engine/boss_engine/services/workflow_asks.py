@@ -139,10 +139,20 @@ def asks_for_spec(spec: dict[str, Any], *, prd_auto_approve: bool,
     return out
 
 
+#: What the start form says about a merge BOSS answers: the condition it answers under is part
+#: of the promise (video 2, round 3: "Merged automatically when checks pass" while the run sat at
+#: a merge card — its checks were red, and dev autonomy never merges over red checks).
+MERGE_BOSS_SAYS = ("BOSS merges it when its checks pass; a failing check waits for you "
+                   "({why})")
+MERGE_YOU_SAYS = "You approve the PR before it lands ({why})"
+
+
 def merge_answer_for(connection: Connection, project_id: str) -> dict[str, Any]:
-    """Who answers a build's merge in this project: BOSS (dev autonomy) when the primary
-    repository's default branch does not ship to production, else you."""
-    from . import autonomy_policy, production
+    """Who answers a build's merge in this project, from THE SAME ROUTE the runtime takes for
+    the card itself (autonomy_gate.route on a merge card for the project's primary repository
+    and its default branch): BOSS when dev autonomy acts on it, else you — with the route's own
+    words, so the start form never promises what the card will not do."""
+    from . import autonomy_gate
 
     point = connection.begin_nested()
     try:
@@ -150,20 +160,23 @@ def merge_answer_for(connection: Connection, project_id: str) -> dict[str, Any]:
             "SELECT full_name, default_branch FROM github_repository_bindings "
             "WHERE project_id = :p AND status = 'active' ORDER BY (role = 'primary') DESC "
             "LIMIT 1"), {"p": project_id}).mappings().first()
-        verdict = None
-        if row is not None and autonomy_policy.dev_acts(connection, project_id):
-            verdict = production.resolve_merge(connection, project_id=project_id,
-                                               repo=row["full_name"],
-                                               base_branch=row["default_branch"] or "main")
+        found = None
+        if row is not None:
+            card = {"project_id": project_id, "risk_tier": 2,
+                    "recommendation": {"action": "review_pull_request",
+                                       "full_name": row["full_name"],
+                                       "pr_base": row["default_branch"] or "main"}}
+            found = autonomy_gate.route(connection, card)
     except Exception:  # noqa: BLE001 — unknown: you
         point.rollback()
         return {"who": "you"}
     point.commit()
-    if verdict is None:
+    if found is None:
         return {"who": "you"}
-    if verdict.prod:
-        return {"who": "you", "says": verdict.words}
-    return {"who": "boss", "says": f"Merged by the release manager agent: {verdict.words}"}
+    why = str(found.why or "").strip().rstrip(".") or "this project's policy"
+    if found.answer == "act":
+        return {"who": "boss", "says": MERGE_BOSS_SAYS.format(why=why)}
+    return {"who": "you", "says": MERGE_YOU_SAYS.format(why=why)}
 
 
 def route_asks(*, prd_auto_approve: bool) -> dict[str, list[dict[str, Any]]]:

@@ -2459,6 +2459,8 @@ def gate_reason(name: str, ok: bool, evidence: Mapping[str, Any],
     if name == "nothing_broke":
         if (ev.get("old_tests") or {}).get("state") == "unknown":
             return "unknown: no failing test named"
+        if (ev.get("old_tests") or {}).get("state") == "pre_existing":
+            return "fails on the base commit too"
         good = ev.get("regressions_ok")
         return None if good is None else ("no regressions" if good else "a regression")
     if name == "existing_tests_intact":

@@ -46,7 +46,9 @@ export type CommitView = FilesView & { sha: string; parent: string | null; autho
 export type CheckItem = { name: string; status: string | null; conclusion: string | null; app: string | null };
 export type Viewed = { person: string; paths: Record<string, string>; reviewed_sha: string | null };
 export type AgentRun = { run_id: string; title: string; status: string; phase: string; running: boolean; builder: string;
-                         builder_role: string | null; cost_usd: number; updated_at: string | null; created_at: string | null };
+                         builder_role: string | null; cost_usd: number;
+                         /** The server's one spend label (run_retrospective.build_spend). */
+                         cost_label: string | null; updated_at: string | null; created_at: string | null };
 export type AgentComment = { id: number; path: string | null; line: number | null; body: string; state: string;
                              fixed_in: string | null; author: string; queued: boolean };
 export type AgentMessage = { id: number | string; author: string; author_kind: "human" | "agent"; body: string;
@@ -81,7 +83,7 @@ function parseRun(raw: unknown): AgentRun | null {
   const r = raw as Record<string, unknown>;
   if (!str(r.run_id)) return null;
   return { run_id: str(r.run_id), title: str(r.title), status: str(r.status), phase: str(r.phase), running: r.running === true,
-           builder: str(r.builder, "builder"), builder_role: str(r.builder_role) || null, cost_usd: num(r.cost_usd), updated_at: str(r.updated_at) || null,
+           builder: str(r.builder, "builder"), builder_role: str(r.builder_role) || null, cost_usd: num(r.cost_usd), cost_label: str(r.cost_label) || null, updated_at: str(r.updated_at) || null,
            created_at: str(r.created_at) || null };
 }
 

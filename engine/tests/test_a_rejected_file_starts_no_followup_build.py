@@ -38,3 +38,16 @@ def test_the_finalize_consults_it_before_any_followup():
     src = inspect.getsource(g._run_governed_code_task)
     guard = src.index("_remediation_rejects_input(_remediation")
     assert guard < src.index("_spawn_deferred_findings_task(")
+
+
+def test_a_remediation_never_starts_a_followup_for_review_notes():
+    """Round 3 (live engine): two reviewer nits on the partner's CORRECT file started a paid
+    follow-up that edited lines no checker finding asked for. Any remediation's deferred
+    review findings are listed, never built by BOSS on its own."""
+    import inspect
+
+    src = inspect.getsource(g._run_governed_code_task)
+    guard = src.index("elif deferred_findings and _followup_ok and _remediation:")
+    assert guard < src.index("_spawn_deferred_findings_task(")
+    block = src[guard:guard + 1200]
+    assert "_followup_ok = False" in block and "code_task.followup_skipped" in block

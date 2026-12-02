@@ -13,6 +13,9 @@ of any other space (another model or dimension) and embeds what the current one 
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
+
 from typing import Any, Protocol
 
 from sqlalchemy import text
@@ -65,6 +68,39 @@ def drop_other_spaces(connection: Connection, *, project_id: str, model_id: str)
             connection.execute(text(f"DELETE FROM {table} WHERE project_id = :p AND model_id <> :m"),
                                {"p": project_id, "m": model_id})
     return int(removed)
+
+
+#: Said when a lookup ranks on words alone because it runs inside a write.
+WRITTEN_TX_REASON = ("meaning-based search is off for this lookup: it runs inside a transaction "
+                     "that has already written, and no model call is made while that holds locks")
+
+_WORDS_ONLY: "contextvars.ContextVar[bool]" = contextvars.ContextVar("kg_words_only", default=False)
+
+
+@contextlib.contextmanager
+def words_only():
+    """Knowledge lookups inside this block rank on words, links and recency, with NO model call.
+
+    For a lookup made in the middle of a write: the pull request's own capture quotes precedent
+    right after recording the change (knowledge.runtime.remember_written_files), on the PR's
+    written transaction, and embedded its query there — holding the write's row locks across the
+    embedding call ("model_routing.create_embeddings cannot run inside a written database
+    transaction" on every PR, laptop 2026-12-02; #437 had only excused the key-read audit row)."""
+    token = _WORDS_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _WORDS_ONLY.reset(token)
+
+
+def meaning_refused_here() -> str | None:
+    """Why a knowledge lookup may not embed its query here, or None (it may): inside
+    `words_only()` while its transaction has written."""
+    if not _WORDS_ONLY.get():
+        return None
+    from ...db import in_written_transaction
+
+    return WRITTEN_TX_REASON if in_written_transaction() else None
 
 
 def embed_due(engine: Any, *, project_id: str | None = None, limit: int = BATCH) -> dict[str, int]:
