@@ -111,6 +111,10 @@ PRODUCT_NAMESPACE = "product"
 
 TERMINAL_RUN_STATES = {
     "completed",
+    # A run whose rejection branch ran (run_outcome "rejected", BOSSAPP-1481) is over like a
+    # completed one: nothing in it runs again, and everything that asks "is it over?" must say
+    # so — its open cards were never withdrawn while this set left it out (laptop, 2026-12-02).
+    "rejected",
     "failed",
     "deadlettered",
     "cancelled",

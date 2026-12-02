@@ -67,12 +67,15 @@ ACTIVE_RUN_STATES = frozenset({"queued", "validating", "running", "waiting", "pa
 
 #: A run that is over. Mirrors `workflows.TERMINAL_RUN_STATES`, which `delete_run`'s waiter
 #: check still reads; a test holds the two equal.
-FINISHED_RUN_STATES = frozenset({"completed", "failed", "deadlettered", "cancelled", "compensated"})
+FINISHED_RUN_STATES = frozenset({"completed", "rejected", "failed", "deadlettered", "cancelled",
+                                 "compensated"})
 
 #: Finished runs NOTHING in which runs again. `failed` and `deadlettered` are finished too, but a
 #: run stopped by a failure is exactly the one Try again and Skip exist for; these three are not:
 #: somebody stopped it (Stop promises "it cannot be resumed"), it completed, or it was undone.
-CLOSED_RUN_STATES = frozenset({"cancelled", "completed", "compensated"})
+#: `rejected`: a run whose rejection branch ran ended there for good (BOSSAPP-1481); a stale
+#: "Merge change #26" card of one stayed open while this set left it out (2026-12-02).
+CLOSED_RUN_STATES = frozenset({"cancelled", "completed", "rejected", "compensated"})
 
 #: A run STOPPED AT A FAILED STEP, waiting for the operator — NOT finished.
 #:

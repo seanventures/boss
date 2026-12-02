@@ -88,13 +88,15 @@ class KnowledgeService:
             "graph": self.store.graph_candidates(
                 connection, project_id=project_id, seed_ids=seed_ids, policy=policy),
         }
-        reason = None
-        if embedder is None:
+        from .embeddings import meaning_refused_here
+
+        reason = meaning_refused_here()
+        if embedder is None and reason is None:
             from ...config import get_settings
             from .embeddings import configured_embedder
 
             embedder, reason = configured_embedder(connection, get_settings(), project_id)
-        if embedder is not None:
+        if embedder is not None and meaning_refused_here() is None:
             # A refused budget or a provider that is down narrows THIS search to text and the
             # graph, and says so; it never fails the search.
             try:

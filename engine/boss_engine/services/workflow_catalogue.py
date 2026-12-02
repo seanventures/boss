@@ -1718,8 +1718,10 @@ ONBOARD_FILE_BRIEF = (
 #: against staging (AA-L, LLD §6.4: "the contract source is the tenant onboarding checklist").
 #: The example's acceptance criteria; a run started from a ticket uses the ticket's own.
 ONBOARDING_CHECKLIST = [
-    "The tenant file passes the repository's checker; every finding an agent may fix is fixed, "
-    "and the ones reserved for a person are listed for that person",
+    # One provable claim per clause: a file the checker passes has nothing reserved for a person,
+    # and "are listed" read as "a list must exist" left a passing file PARTIAL (round 3).
+    "The tenant file passes the repository's checker; any finding it still reports that the "
+    "rules reserve for a person is listed for that person (none when the checker passes)",
     "No secret is written in the committed tenant file",
     "Staging answers its health check (/healthz returns 200)",
     "A request to /v1/payments without a token is refused with 401",

@@ -210,6 +210,31 @@ def spend_label(billed: Any, included: Any = 0.0) -> str:
     return usd(money)
 
 
+def build_spend(connection: Connection, code_task_run_id: Optional[str]) -> dict[str, Any]:
+    """WHAT ONE BUILD COST, from its model calls (llm_calls) — the source the run report and the
+    step card read — with the one label (spend_label). The change page said $0.51 (the build's
+    own usage counter, without its review panel) beside $0.53 on the step and the report (video
+    2, round 3). {"billed", "included", "total", "label"}; zeros when there is no build."""
+    billed = included = 0.0
+    if code_task_run_id:
+        point = connection.begin_nested()
+        try:
+            row = connection.execute(text(
+                "SELECT COALESCE(SUM(CASE WHEN COALESCE(included_in_subscription, false) "
+                "THEN 0 ELSE cost_usd_micros END), 0) AS billed, "
+                "COALESCE(SUM(CASE WHEN COALESCE(included_in_subscription, false) "
+                "THEN cost_usd_micros ELSE 0 END), 0) AS included "
+                "FROM llm_calls WHERE code_task_run_id = :r"),
+                {"r": code_task_run_id}).mappings().first() or {}
+            billed = int(row.get("billed") or 0) / 1_000_000
+            included = int(row.get("included") or 0) / 1_000_000
+            point.commit()
+        except Exception:  # noqa: BLE001 — unknown spend reads as none, never a wrong figure
+            point.rollback()
+    return {"billed": round(billed, 6), "included": round(included, 6),
+            "total": round(billed + included, 6), "label": spend_label(billed, included)}
+
+
 def _chain_step_spend(connection: Connection, project_id: str,
                       workflow_run_id: str) -> dict[str, dict[str, Any]]:
     """What each step of a workflow run spent over every attempt, from its signed acts — the

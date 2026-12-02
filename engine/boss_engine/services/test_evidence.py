@@ -184,7 +184,19 @@ def parse_case_results(output: str) -> dict[str, Any]:
 #: `old_tests.state` values that say the suite's FAILURE was not the change's: it could not run
 #: here (a download, a missing tool) or ran no tests on a config-only change (remediation_guards.
 #: config_only_suite_outcome). Its result is unknown, never "Tests failed".
-SUITE_UNKNOWN_STATES = ("unknown", "not_applicable")
+#: `pre_existing`: every failure also fails on the base commit (baseline_verify) — not this
+#: change's either.
+SUITE_UNKNOWN_STATES = ("unknown", "not_applicable", "pre_existing")
+
+
+def suite_unknown_words(evidence: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """suite_unknown as the words a surface prints after the command: "couldn't run here: …",
+    or for a failure that fails on the base too, its own sentence."""
+    why = suite_unknown(evidence)
+    if not why:
+        return None
+    old = (evidence or {}).get("old_tests") or {}
+    return why if str(old.get("state") or "") == "pre_existing" else f"couldn't run here: {why}"
 
 
 def suite_unknown(evidence: Optional[Mapping[str, Any]]) -> Optional[str]:

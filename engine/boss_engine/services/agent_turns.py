@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
 from typing import Any, Callable, Iterable, Mapping, Optional
@@ -100,6 +101,24 @@ def _clip(value: Any) -> tuple[str, int, bool]:
     return cleaned[:limit], size, True
 
 
+#: A LOOKUP THAT FOUND NOTHING IS NOT A FAILURE (video 2 practice run 2: "Review panel: a shell
+#: command failed — rg: pkg: No such file or directory (os error 2)" on camera). An agent's own
+#: search or listing of a path that is not there exits non-zero; the agent reads that and moves
+#: on. Such a result — every line a "not there" from a look-only program, or nothing at all — is
+#: verbose, never a step-log failure. A build, test or edit that failed still is.
+_LOOKUP_MISS = re.compile(
+    r"^(?:\S*/)?(?:rg|grep|egrep|fgrep|ls|find|fd|cat|head|tail|stat|wc|sed|file|tree|git)"
+    r"(?:\s+\S+)?:\s.*(?:no such file or directory|not found|cannot access|"
+    r"does not exist|not a directory|no matches found|did not match any file)", re.I)
+
+
+def lookup_miss(content: str) -> bool:
+    """A failed tool result that only says a looked-for path or pattern is not there."""
+    lines = [ln.strip() for ln in str(content or "").splitlines() if ln.strip()]
+    lines = [ln for ln in lines if not re.match(r"^(?:exit code \d+|\(exit \d+\))$", ln, re.I)]
+    return not lines or all(_LOOKUP_MISS.match(ln) for ln in lines)
+
+
 def classify(direction: str, *, tool_name: str = "", content: str = "", ok: bool = True) -> str:
     """The level a turn is read at.
 
@@ -108,6 +127,8 @@ def classify(direction: str, *, tool_name: str = "", content: str = "", ok: bool
     turns that changed something or went wrong.
     """
     if not ok:
+        if direction == "tool_result" and lookup_miss(content):
+            return "verbose"
         return "error"
     if direction == "tool_result" and tool_name in _READ_ONLY_TOOLS:
         # WHAT A FILE SAYS IS NOT HOW THE READ WENT. A successful Read of code that handles

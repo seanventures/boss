@@ -318,7 +318,84 @@ def withdraw_orphaned(connection, project_id: Optional[str] = None, *,
         if _withdraw(connection, decision, run_id, why=f"its run {run_id} was {ended}",
                      actor=actor):
             withdrawn.append(str(decision["id"]))
+    # AND A BUILD'S MERGE CARD whose run ended without it (withdraw_orphaned_build_cards).
+    withdrawn += withdraw_orphaned_build_cards(connection, project_id, actor=actor)
     return withdrawn
+
+
+# ── a build's merge card whose workflow run ended without it (video 2, 2026-12-02) ──────────────
+#
+# "Merge change #26" (dec_3d839964, a build of wfr_bd86e029) stayed pending a day after its run
+# was REJECTED: the build raised the card 4 s before the run ended, on an install from before
+# `with_builds`, and the boot sweep above only reads a card's own recommendation — a build's
+# card names its run in `packet.work.workflow_run` / its build's finalize context instead. And a
+# build that finalizes AFTER its run ended raises its card after every withdrawal has run.
+# So: a build card is tied to its run through both links; a run that ended REJECTED, CANCELLED,
+# FAILED or was removed withdraws it — at boot for the ones left behind, and at the moment the
+# card is raised for one that comes too late. A COMPLETED run keeps it (a workflow that ends at
+# its pull request still offers the merge), as `withdraw_with_run` does.
+
+#: How a run must have ended for its builds' merge cards to close with it.
+BUILD_CARD_ENDINGS = frozenset({"rejected", "cancelled", "canceled", "failed", "removed"})
+
+
+def build_run_id(connection, decision: Mapping[str, Any]) -> Optional[str]:
+    """The workflow run of the build that raised this card, or None."""
+    rec = _recommendation(decision)
+    work = ((rec.get("packet") or {}).get("work") or {}) if isinstance(rec.get("packet"), dict) \
+        else {}
+    run_id = str(work.get("workflow_run") or "").strip() if isinstance(work, dict) else ""
+    if run_id:
+        return run_id
+    if not decision.get("id"):
+        return None
+    linked = connection.execute(
+        text("SELECT finalize_ctx->>'workflow_run_id' FROM code_task_runs "
+             "WHERE decision_id = :d AND finalize_ctx ? 'workflow_run_id' "
+             "ORDER BY created_at DESC LIMIT 1"), {"d": decision["id"]}).scalar()
+    return str(linked) if linked else None
+
+
+def withdraw_build_card_of_ended_run(connection, decision: Mapping[str, Any], *,
+                                     actor: str = "boss") -> Optional[str]:
+    """Withdraw this build card when its workflow run ended rejected/cancelled/failed/removed.
+    Returns the decision id when it withdrew it. Never raises."""
+    try:
+        if decision.get("status") not in UNANSWERED:
+            return None
+        run_id = build_run_id(connection, decision)
+        if not run_id:
+            return None
+        ended = _how_the_run_ended(connection, run_id)
+        if ended not in BUILD_CARD_ENDINGS:
+            return None
+        if _awaited_by_another_live_run(connection, decision["id"], run_id):
+            return None
+        if _withdraw(connection, decision, run_id, why=f"its run {run_id} was {ended}",
+                     actor=actor):
+            return str(decision["id"])
+    except Exception:  # noqa: BLE001 — a card left open is said by the next sweep
+        return None
+    return None
+
+
+def withdraw_orphaned_build_cards(connection, project_id: Optional[str] = None, *,
+                                  actor: str = "boss") -> list[str]:
+    """The sweep for build cards left open by runs that ended before this rule (idempotent)."""
+    where = ["d.status IN :open",
+             "(d.recommendation->'packet'->'work'->>'workflow_run' IS NOT NULL "
+             " OR d.id IN (SELECT decision_id FROM code_task_runs WHERE decision_id IS NOT NULL "
+             "             AND finalize_ctx ? 'workflow_run_id'))"]
+    params: dict[str, Any] = {"open": list(UNANSWERED)}
+    if project_id:
+        where.append("d.project_id = :p")
+        params["p"] = project_id
+    rows = connection.execute(
+        text("SELECT d.id, d.project_id, d.status, d.recommendation FROM decisions d WHERE "
+             + " AND ".join(where)).bindparams(bindparam("open", expanding=True)),
+        params).mappings().all()
+    return [w for w in (withdraw_build_card_of_ended_run(connection, dict(r), actor=actor)
+                        for r in rows) if w]
 
 
 # ── a build's questions that nothing will answer (factory walk D2) ───────────────────────────

@@ -98,6 +98,8 @@ export type Benchmark = {
   run_id: string; result: "success" | "failure" | "rejected" | null; pr_url: string | null;
   tests_passed: number | null; tests_total: number | null; human_approvals: number | null;
   manual_interventions: number | null; elapsed_minutes: number | null; model_cost_usd: number | null;
+  /** The server's spend label (run_retrospective.spend_label): "$0.53 included", never "$0.00". */
+  model_cost_label?: string | null;
   retries: number | null; deployment_smoke_test: "pass" | "fail" | "not-run" | null;
   /** The run's status as the record read it ("waiting": parked on a person's decision). */
   status?: string;
@@ -115,7 +117,8 @@ export function benchmarkRows(b: Benchmark): [string, string][] {
     ["Tests", b.tests_total === null || b.tests_passed === null ? "not measured" : `${b.tests_passed}/${b.tests_total} passed`],
     ["Human approvals", v(b.human_approvals)], ["Manual interventions", v(b.manual_interventions)],
     ["Elapsed", b.elapsed_minutes === null ? "not measured" : humanDuration(Number(b.elapsed_minutes) * 60)],
-    ["Model cost", b.model_cost_usd === null ? "not measured" : `$${b.model_cost_usd.toFixed(2)}`],
+    ["Model cost", b.model_cost_label ? b.model_cost_label
+      : b.model_cost_usd === null ? "not measured" : `$${b.model_cost_usd.toFixed(2)}`],
     ["Retries", v(b.retries)], ["Deployment smoke test", v(b.deployment_smoke_test)],
   ];
 }

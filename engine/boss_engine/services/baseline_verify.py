@@ -16,8 +16,18 @@ _SKIPPED_LINE_RE = re.compile(
     r"^SKIPPED\s+(?:\[\d+\]\s+)?(?P<test_id>\S+?):?\s*(?:[-\[].*)?$", re.MULTILINE
 )
 
-# vitest/jest: "FAIL path/to/file.test.ts > suite name > test name"
-_JS_FAIL_LINE_RE = re.compile(r"^(?:FAIL|✗|✕)\s+(?P<test_id>\S.*\S)\s*$", re.MULTILINE)
+# GO (`go test`): a package's verdict line, "FAIL\t<import path>\t0.832s" or
+# "FAIL\t<import path> [build failed]" — the package is the unit a base rerun runs again. Go was
+# read as a vitest line ("northgate/internal/proxy\t0.832s") and never rerun, so every Go failure
+# was "caused", pre-existing ones included (laptop chain 2026-12-02, crun_b3e35837: caused 3,
+# pre_existing 0, on a config-only change).
+_GO_FAIL_LINE_RE = re.compile(r"^FAIL\t(?P<test_id>[^\s\t]+)(?:\t[\d.]+s| \[[^\]]+\])\s*$",
+                              re.MULTILINE)
+_GO_OK_LINE_RE = re.compile(r"^ok\s+(?P<test_id>\S+)\s", re.MULTILINE)
+
+# vitest/jest: "FAIL path/to/file.test.ts > suite name > test name" (never a Go package line)
+_JS_FAIL_LINE_RE = re.compile(r"^(?:FAIL|✗|✕)(?!\t[^\s\t]+(?:\t[\d.]+s| \[))[ \t]+(?P<test_id>\S.*\S)[ \t]*$",
+                              re.MULTILINE)
 
 # the pytest FAILURES-section divider that precedes a traceback: "____ test_name ____"
 _SECTION_HEADER_RE = re.compile(r"^_{3,}\s*(?P<name>.+?)\s*_{3,}$", re.MULTILINE)
@@ -83,7 +93,13 @@ def extract_test_ids(output: str) -> list:
     ids = [m.group("test_id") for m in _FAILED_LINE_RE.finditer(text)]
     ids += [m.group("test_id") for m in _SKIPPED_LINE_RE.finditer(text)]
     ids += [m.group("test_id") for m in _JS_FAIL_LINE_RE.finditer(text)]
+    ids += [m.group("test_id") for m in _GO_FAIL_LINE_RE.finditer(text)]
     return list(dict.fromkeys(ids))
+
+
+def go_packages(output: str) -> list:
+    """The Go packages a `go test` run failed (its FAIL verdict lines)."""
+    return list(dict.fromkeys(m.group("test_id") for m in _GO_FAIL_LINE_RE.finditer(output or "")))
 
 
 def _slice_for(test_id: str, output: str) -> str:
@@ -191,7 +207,9 @@ def base_outcomes_from_output(ids, base_output: str) -> dict:
 
 #: A test run's own closing line: pytest's "N passed/failed/error(s) in Xs", "no tests ran".
 _RUN_SUMMARY = re.compile(r"(?m)^\W*(?:\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)\b"
-                          r"|no tests ran\b|Tests\s+\d+)")
+                          r"|no tests ran\b|Tests\s+\d+)"
+                          # `go test`: a package verdict line (ok / FAIL with its time).
+                          r"|^ok\s+\S+\s+(?:[\d.]+s|\(cached\))|^FAIL\t\S+\t[\d.]+s")
 
 
 def _base_run_completed(base_output: str) -> bool:

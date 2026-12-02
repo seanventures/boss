@@ -2894,6 +2894,14 @@ def parse_exercised(reply: str, items: list[dict], *, root: Any, exec_log: Any =
             failed: list[str] = []
             for c in claims:
                 ok, problem = verify_command(c, exec_log)
+                if not ok and not _ws(c.get("excerpt")) and any(
+                        verify_command(o, exec_log)[0] for o in claims if o is not c):
+                    # A BARE MENTION IS NOT A CLAIM (video 2 chain, round 3): "E21 gives the
+                    # same result" quotes nothing, so there is nothing to fabricate; with
+                    # another citation verified it is noted, not held against the item.
+                    refs.append({"kind": "exec", "ref": c["ref"], "excerpt": None,
+                                 "verified": False, "why": problem, "ignored": True})
+                    continue
                 refs.append({"kind": "exec", "ref": c["ref"], "excerpt": c.get("excerpt"),
                              "verified": ok, **({"why": problem} if problem else {})})
                 if not ok:
