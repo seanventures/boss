@@ -34,17 +34,13 @@ def test_a_chat_cli_call_runs_as_boss_never_as_the_builds_sandbox_uid(monkeypatc
     monkeypatch.setattr(owned_process, "run", fake_run)
     adapter = cca.ClaudeCliAdapter.__new__(cca.ClaudeCliAdapter)
     adapter.settings, adapter.model_override = None, None
-    monkeypatch.setattr(adapter, "_command", lambda *a, **k: (["claude"], False), raising=False)
+    monkeypatch.setattr(adapter, "_command", lambda *a, **k: (
+        ["claude", "-p", "hi", *cca.ClaudeCliAdapter._NO_BUILTIN_TOOLS], False), raising=False)
     monkeypatch.setattr(adapter, "_child_env", lambda: {}, raising=False)
     monkeypatch.setattr(adapter, "_scratch_dir", lambda: str(tmp_path), raising=False)
     monkeypatch.setattr(adapter, "_timeouts", lambda: (5, 5), raising=False)
     adapter._invoke_once("hi")
-    assert seen.get("sandboxed") is False
-    assert cca.CliChatBrain.SPAWN == {"sandboxed": False}
-    assert issubclass(codex.CodexCliAdapter, cca.CliChatBrain)
-    import inspect
-    assert "**self.SPAWN" in inspect.getsource(codex.CodexCliAdapter)
-    assert inspect.getsource(cca.ClaudeCliAdapter).count("**self.SPAWN") >= 2
+    assert seen.get("sandboxed") is False      # tool-free (tool_free_spawn): runs as BOSS
 
 
 def test_a_workload_spawn_told_not_to_sandbox_keeps_its_environment():

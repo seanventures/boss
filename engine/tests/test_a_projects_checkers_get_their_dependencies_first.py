@@ -128,12 +128,27 @@ def test_the_acceptance_session_prefetches_go_before_the_seal(tmp_path):
     assert "_prefetch_go(root, ident, settings)" in src
 
 
-def test_build_sandboxes_can_resolve_through_dockers_dnat_ed_dns():
-    """Docker's embedded DNS is DNAT-ed to a random port before the filter sees it: the build
-    sandbox's loopback chain accepts it by its ORIGINAL destination port."""
+def test_a_build_sandbox_needs_no_dns_its_proxy_is_an_address():
+    """PR #437 review: Docker's DNS forwards any name upstream (the compose network is not
+    internal), so a sandbox lookup is a channel out. The fence is unchanged (no rule matches
+    Docker's DNAT-ed resolver port), and the one name a build needs, its egress proxy, is
+    resolved by BOSS and handed over as an address."""
+    from boss_engine.services.sandbox_identity import proxy_by_address
+
     text = (REPO / "scripts" / "sandbox" / "entrypoint.sh").read_text()
-    assert "-d 127.0.0.11/32 -p udp -m conntrack --ctorigdstport 53 -j ACCEPT" in text
-    assert "-d 127.0.0.11/32 -p tcp -m conntrack --ctorigdstport 53 -j ACCEPT" in text
-    # The sealed (Acceptance) chain still refuses Docker's DNS outright.
+    assert "--ctorigdstport" not in text
     assert "iptables -A BOSS_SEALED -d 127.0.0.11/32 -j REJECT" in text
+
+    def fake(host, port, *a):
+        assert host == "egress"
+        return [(2, 1, 6, "", ("172.18.0.5", port))]
+
+    assert proxy_by_address("http://egress:8091", resolve=fake) == "http://172.18.0.5:8091"
+    assert proxy_by_address("http://10.0.0.2:8091", resolve=fake) == "http://10.0.0.2:8091"
+    assert proxy_by_address("http://u:p@egress:8091", resolve=fake) == "http://u:p@172.18.0.5:8091"
+
+    def broken(*a):
+        raise OSError("no resolver")
+
+    assert proxy_by_address("http://egress:8091", resolve=broken) == "http://egress:8091"
     subprocess.run(["sh", "-n", str(REPO / "scripts" / "sandbox" / "entrypoint.sh")], check=True)

@@ -95,6 +95,8 @@ def _first_json_object(text: str) -> Optional[dict]:
     return None
 
 
+from .tool_free_spawn import spawn_kwargs  # noqa: E402 — the one sandbox decision
+
 class CliChatBrain:
     """The half of a CLI chat backend that has nothing to do with WHICH CLI it is.
 
@@ -127,14 +129,9 @@ class CliChatBrain:
     #: without a second map from class to engine somewhere else.
     _engine_name = ""
 
-    #: A MODEL CALL BOSS MAKES FOR ITSELF RUNS AS BOSS (laptop chain, 2026-12-01). These CLIs
-    #: are pure reasoning (their own tools denied), and the review packet, panel seats and
-    #: decisions call them while a build is in progress on the same thread. owned_process then
-    #: spawned them AS THE BUILD'S SANDBOX UID: sandbox_identity.env drops a raw subscription
-    #: login (BOSSAPP-1480) and points CLAUDE_CONFIG_DIR at the sandbox's empty home, so the
-    #: claude CLI answered "Not logged in · Please run /login" while the build's own turns
-    #: (shielded through the model proxy) worked. Every spawn of a chat CLI passes this.
-    SPAWN = {"sandboxed": False}
+    #: WHERE A CHAT CLI RUNS: decided per spawn by tool_free_spawn.spawn_kwargs from its real
+    #: argv and working directory — as BOSS only when the model provably has no tools, else in
+    #: the build's sandbox (PR #437 review). No adapter declares it for itself.
 
     def _invoke(self, prompt: str) -> dict:  # pragma: no cover - subclass responsibility
         raise NotImplementedError
@@ -765,16 +762,17 @@ class ClaudeCliAdapter(CliChatBrain):
         try:
             # Mostly network wait, but it is still a node process in the API's container and
             # nothing here is latency-critical. See services/scheduling.py.
+            argv, cwd = low_priority(cmd), self._scratch_dir()
             proc = owned_process.run(
-                low_priority(cmd),
+                argv,
                 input=(prompt if via_stdin else None),
                 stdin=(None if via_stdin else subprocess.DEVNULL),
                 capture_output=True,
                 text=True,
                 timeout=timeout,
-                cwd=self._scratch_dir(),
+                cwd=cwd,
                 env=self._child_env(),
-                **self.SPAWN,
+                **spawn_kwargs(argv, cwd),
             )
         except FileNotFoundError as exc:
             raise RuntimeError(
@@ -851,11 +849,12 @@ class ClaudeCliAdapter(CliChatBrain):
         timeout, own_timeout = self._timeouts()
         cmd, via_stdin = self._command(prompt, system_prompt, output=self._STREAM_OUTPUT)
         try:
+            argv, cwd = low_priority(cmd), self._scratch_dir()
             proc = owned_process.popen(
-                low_priority(cmd),
+                argv,
                 stdin=(subprocess.PIPE if via_stdin else subprocess.DEVNULL),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
-                cwd=self._scratch_dir(), env=self._child_env(), **self.SPAWN,
+                cwd=cwd, env=self._child_env(), **spawn_kwargs(argv, cwd),
             )
         except FileNotFoundError as exc:
             raise RuntimeError(

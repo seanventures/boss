@@ -71,6 +71,44 @@ MODEL_PROXY_PORTS_ENV = "BOSS_MODEL_PROXY_PORTS"
 MODEL_PROXY_PORTS_DEFAULT = "18300-18331"
 
 
+
+def proxy_by_address(url: str, *, resolve: Any = None) -> str:
+    """The egress proxy URL with its host already resolved — by BOSS, before the spawn.
+
+    A sandbox's own DNS stays shut (PR #437 review): Docker's embedded resolver forwards ANY name
+    upstream on a non-internal network, so a lookup the sandbox could make is a channel out
+    (`<data>.attacker.example`). The proxy is the one name a build needs; handing it over as an
+    address means the sandbox never resolves anything itself, and the proxy (which allow-lists
+    hosts) resolves every name it fetches. Kept as given when it cannot be resolved here."""
+    if not url:
+        return url
+    try:
+        from urllib.parse import urlsplit, urlunsplit
+        import ipaddress
+        import socket
+
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if not host:
+            return url
+        try:
+            ipaddress.ip_address(host)
+            return url                      # already an address
+        except ValueError:
+            pass
+        found = (resolve or socket.getaddrinfo)(host, parts.port or 80, socket.AF_INET,
+                                                socket.SOCK_STREAM)
+        address = found[0][4][0] if found else None
+        if not address:
+            return url
+        netloc = address + (f":{parts.port}" if parts.port else "")
+        if parts.username:
+            netloc = parts.netloc.rsplit("@", 1)[0] + "@" + netloc
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    except Exception:  # noqa: BLE001 — the name as given; the build says why if it fails
+        return url
+
+
 class SandboxUnavailable(RuntimeError):
     """Isolation is required and cannot be provided. The build fails; it never runs unisolated."""
 
@@ -313,7 +351,7 @@ class SandboxIdentity:
             out.setdefault("PIP_CACHE_DIR", f"{tmp}/.cache/pip")
             out.setdefault("MAVEN_OPTS", f"-Dmaven.repo.local={tmp}/.m2")
             return out
-        proxy = (os.environ.get(EGRESS_CONNECT_ENV) or "").strip()
+        proxy = proxy_by_address((os.environ.get(EGRESS_CONNECT_ENV) or "").strip())
         if proxy:
             for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
                 out[name] = proxy

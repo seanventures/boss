@@ -539,6 +539,10 @@ def _call_stage(purpose: Any) -> str:
     return getattr(purpose, "step", None) or "model_call"
 
 
+#: Engines whose chat spawn has a provable no-tools mode (tool_free_spawn).
+TOOL_FREE_ENGINES = frozenset({"claude_code"})
+
+
 def optional_call_adapter(connection: Any, settings: Any, project_id: Optional[str], *,
                           purpose: Any = None) -> Any:
     """The project's chat adapter for a call BOSS can do without (a PR's review packet), with
@@ -562,6 +566,10 @@ def optional_call_adapter(connection: Any, settings: Any, project_id: Optional[s
         others = []
     if not others:
         return primary
+    # AN ENGINE THAT CAN RUN WITHOUT TOOLS NEXT (tool_free_spawn): mid-build, a CLI with tools
+    # (Codex) stays in the build's sandbox, where it may hold no login; a tool-free one runs as
+    # BOSS and can answer. Stable otherwise.
+    others.sort(key=lambda item: item[0] not in TOOL_FREE_ENGINES)
     from .claude_cli_adapter import FallingBackAdapter
 
     chain = primary

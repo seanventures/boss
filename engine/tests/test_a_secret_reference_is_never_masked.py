@@ -62,3 +62,30 @@ def test_is_secret_reference_reads_shapes_not_names():
     assert not identity_redaction.is_secret_reference("demo-not-a-real-key-0000")
     assert not identity_redaction.is_secret_reference("$UPPERCASEPASSWORD1")
     assert not identity_redaction.is_secret_reference(None)
+
+
+# ── PR #437 review: only a WHOLE reference is kept, never a prefix of one ──────────────────────
+
+import pytest  # noqa: E402
+
+from boss_engine.identity.redaction import is_secret_reference, redact_text as _id_mask  # noqa: E402
+from boss_engine.services import validators as _v  # noqa: E402
+from boss_engine.services.redaction import mask_display as _display  # noqa: E402
+
+_LEAKS = ["password=env:hunter2xyz", "password: ${A}sk_live_abcdef123456",
+          "token: //sk_live_abcdef123456", "api_key: secret://ok/path}sk_live_abcdef"]
+
+
+@pytest.mark.parametrize("line", _LEAKS)
+def test_a_value_that_only_starts_like_a_reference_is_masked(line):
+    for masker in (_id_mask, _v.mask):
+        assert "sk_live" not in masker(line) and "hunter2" not in masker(line), (masker, line)
+    assert "sk_live_abcdef123456" not in _display(line)
+
+
+@pytest.mark.parametrize("value,ok", [
+    ("secret://northgate/tenants/lumen-pay/api-key", True), ("${DB_PASSWORD}", True),
+    ("env:DB_PASSWORD", True), ("env:hunter2", False), ("${A}sk_live_x", False),
+    ("//sk_live_abc", False), ("secret://a b", False), ("vault://kv/app#token", True)])
+def test_is_secret_reference_is_a_whole_value_match(value, ok):
+    assert is_secret_reference(value) is ok
