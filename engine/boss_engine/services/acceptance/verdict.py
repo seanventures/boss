@@ -2591,7 +2591,9 @@ _ANSWER_OUTER = re.compile(
     r"(MET|PARTIAL|MISSING|HUMAN|UNCHECKED)\b\**\s*(?:[—–:\-]+\s*)?(.*)$")
 #: A command cited as evidence: E<id> as the session's record numbered it.
 _EXEC_REF = re.compile(r"(?<![\w\-/.])E(\d{1,5})\b")
-_QUOTED = re.compile(r'"([^"]{1,600})"|“([^”]{1,600})”|`([^`]{1,600})`')
+#: A quote may carry its own escaped quotes (`"api_key_ref: \"secret://…\""`, round 4: the
+#: Acceptance Agent quoted a YAML line that way and BOSS read the excerpt as `api_key_ref: \`).
+_QUOTED = re.compile(r'"((?:[^"\\]|\\.){1,600})"|“([^”]{1,600})”|`([^`]{1,600})`')
 _EXIT_CLAIM = re.compile(r"(?i)\bexit(?:\s*code)?\s*[=:]?\s*(-?\d{1,3})\b")
 _STATUS_CLAIM = re.compile(r"(?i)\b(?:HTTP(?:/\d(?:\.\d)?)?|status)\s*[=:]?\s*([1-5]\d\d)\b")
 _LINE_CITE = re.compile(r"(?<![\w/.-])([\w.\-]+(?:/[\w.\-]+)*\.[A-Za-z][\w]{0,8}|[\w.\-]+(?:/[\w.\-]+)+)"
@@ -2632,6 +2634,8 @@ def exec_claims(why: str) -> list[dict[str, Any]]:
         seg = text[m.end(): hits[k + 1].start() if k + 1 < len(hits) else len(text)]
         q = _QUOTED.search(seg)
         excerpt = next((g for g in q.groups() if g), None) if q else None
+        if excerpt and q and q.group(1):
+            excerpt = re.sub(r'\\(["\\])', r"\1", excerpt)      # \" → " and \\ → \
         e = _EXIT_CLAIM.search(seg)
         st = _STATUS_CLAIM.search(seg)
         out.append({"ref": f"E{int(m.group(1))}", "excerpt": excerpt,

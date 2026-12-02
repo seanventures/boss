@@ -174,6 +174,8 @@ export type ChangeSet = {
   commits: { sha: string; message: string; author?: string; date?: string | null; fixes?: number[] }[];
   review: ChangeSetNote[];
   checks: { where: string; run_status: string | null; tests_passed: string | null; gates?: unknown;
+            /** THE one test outcome (engine test_evidence.tests_state; lib/tests-verdict.ts). */
+            tests_state?: string | null; tests_why?: string | null;
             items?: { name: string; status: string | null; conclusion: string | null; app: string | null }[] } | null;
   /** BOSSAPP-1011: structured test evidence + downloadable full per-case results (+ GitHub check run). */
   test_evidence: ChangeSetTestEvidence | null;
@@ -263,6 +265,8 @@ export function parseChangeSet(raw: unknown): ChangeSet {
     })),
     checks: checks ? { where: str(checks.where, "BOSS's sandbox"), run_status: str(checks.run_status) || null,
                        tests_passed: checks.tests_passed == null ? null : str(checks.tests_passed),
+                       tests_state: str(checks.tests_state) || null,
+                       tests_why: str(checks.tests_why ?? checks.tests_note) || null,
                        ...(checks.gates !== undefined ? { gates: checks.gates } : {}),
                        ...(Array.isArray(checks.items) ? { items: arr(checks.items).map((i) => ({ name: str(i.name),
                          status: str(i.status) || null, conclusion: str(i.conclusion) || null, app: str(i.app) || null })) } : {}) } : null,

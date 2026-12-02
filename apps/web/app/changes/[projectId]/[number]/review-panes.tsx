@@ -15,6 +15,7 @@
  *
  * Every call names its change (ChangeAt), so a local change set and a GitHub PR are one page.
  */
+import { testsLabel, testsVerdict } from "../../../../lib/tests-verdict";
 import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
   ArrowRight, CaretDown, CaretRight, ChatCircleDots, CheckCircle, CircleNotch, ClockCounterClockwise, Code,
@@ -546,8 +547,9 @@ export function timeline(cs: ChangeSet): Omit<Event, "icon">[] {
   }
   for (const n of cs.review) out.push({ key: `n${n.id}`, at: null, text: `${n.author} ${noteVerb(n)}` });
   if (cs.checks) {
-    const t = cs.checks.tests_passed;
-    if (t === "true" || t === "false") out.push({ key: "tests", at: null, text: t === "true" ? "Tests passed" : "Tests failed" });
+    // THE ONE READING (lib/tests-verdict): a failure not caused by this change is never "Tests failed".
+    const v = testsVerdict(cs.checks);
+    if (v.state !== "unknown") out.push({ key: "tests", at: null, text: testsLabel(v) });
   }
   for (const t of cs.comments.filter((x) => x.author_kind === "human")) {
     out.push({ key: `c${t.id}`, at: t.created_at, thread: t.id,
@@ -639,9 +641,10 @@ export function Review({ notes, threads = [], at, onChanged, onOpen, commitHref 
 export function checksWords(cs: ChangeSet): { tone: "green" | "red" | "amber" | "grey"; label: string } {
   const c = cs.checks;
   if (!c) return { tone: "grey", label: "No checks" };
-  const tests = c.tests_passed;
-  if (tests === "false") return { tone: "red", label: "Tests failed" };
-  if (tests === "true") return { tone: "green", label: "Tests passed" };
+  const v = testsVerdict(c);
+  if (v.state === "failed") return { tone: "red", label: "Tests failed" };
+  if (v.state === "passed") return { tone: "green", label: "Tests passed" };
+  if (v.state === "not_caused") return { tone: "green", label: "Tests: not caused by this change" };
   const failing = (c.items ?? []).some((i) => /fail|error|cancel|timed/.test(String(i.conclusion)));
   if (failing) return { tone: "red", label: "Checks failed" };
   const s = (c.run_status ?? "").toLowerCase();

@@ -70,15 +70,37 @@ def _tests_reading(row: Any) -> tuple[Optional[str], Optional[str]]:
     null, with the reason — never "Tests failed"."""
     from .test_evidence import suite_unknown
 
-    tests = row["tests"]
+    state, _words = _tests_state(row)
+    if state != "not_caused":
+        return row["tests"], None
     old = row.get("old_tests") if hasattr(row, "get") else None
     if isinstance(old, str):
         try:
             old = json.loads(old)
         except ValueError:
             old = None
-    why = suite_unknown({"tests_passed": tests == "true", "old_tests": old or {}})
-    return (None, why) if why else (tests, None)
+    return None, suite_unknown({"tests_passed": False, "old_tests": old or {}})
+
+
+def _tests_state(row: Any) -> tuple[str, Optional[str]]:
+    """test_evidence.tests_state for a code_task_runs row (tests, old_tests): THE one reading."""
+    from .test_evidence import tests_state
+
+    old = row.get("old_tests") if hasattr(row, "get") else None
+    if isinstance(old, str):
+        try:
+            old = json.loads(old)
+        except ValueError:
+            old = None
+    return tests_state({"tests_passed": row["tests"], "old_tests": old or {}})
+
+
+def _tests_fields(row: Any) -> dict[str, Any]:
+    """The checks' `tests_state` / `tests_why`, which every web surface reads."""
+    if not row:
+        return {"tests_state": "unknown"}
+    state, why = _tests_state(row)
+    return {"tests_state": state, **({"tests_why": why} if why else {})}
 
 
 class ChangeReviewError(ValueError):
@@ -557,7 +579,8 @@ class LocalSource:
             return None
         tests, note = _tests_reading(r)
         return {"where": "BOSS's sandbox", "run_status": r["status"], "tests_passed": tests,
-                **({"tests_note": note} if note else {}), "gates": r["gates"], "items": []}
+                **({"tests_note": note} if note else {}), **_tests_fields(r),
+                "gates": r["gates"], "items": []}
 
     def threads(self) -> list[dict[str, Any]]:
         out = local_review.threads(self.c, self.row["id"])
@@ -994,7 +1017,7 @@ class GitHubSource:
         tests, note = _tests_reading(r) if r else (None, None)
         return {"where": "BOSS's sandbox and GitHub" if r else "GitHub",
                 "run_status": r["status"] if r else None, "tests_passed": tests,
-                **({"tests_note": note} if note else {}),
+                **({"tests_note": note} if note else {}), **_tests_fields(r),
                 "gates": r["gates"] if r else None,
                 "items": [{"name": i.get("name"), "status": i.get("status"),
                            "conclusion": i.get("conclusion"), "app": i.get("app")} for i in items]}

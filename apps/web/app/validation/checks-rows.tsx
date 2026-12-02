@@ -9,6 +9,7 @@
  * ID · rule · line · original → now · fix · status, each line a link into Files changed), the
  * overrides, the open risks and a link to its Rules. Validation has no page of its own.
  */
+import { suiteVerdict, testsVerdict } from "../../lib/tests-verdict";
 import React from "react";
 
 import type { ChangeSet } from "../../lib/repo-links";
@@ -196,10 +197,16 @@ export function CheckRows({ cs, v, packet: decisionPacket, onJump, projectId = "
       {suites.length ? suites.map((t) => (
         <Plain key={t.id || t.suite} tone={suiteFailed(t) ? "bad" : "ok"} name={suites.length > 1 ? `Tests · ${t.suite}` : "Tests"}
                words={suiteWords(t)} testid="ck-tests" />
-      )) : tests != null || c?.run_status != null ? (
-        <Plain tone={tests === "true" ? "ok" : tests === "false" ? "bad" : "wait"} name="Tests"
-               words={tests === "true" ? "passed" : tests === "false" ? "failed" : tests ?? "not run yet"} testid="ck-tests" />
-      ) : null}
+      )) : tests != null || c?.run_status != null ? (() => {
+        // THE ONE READING (lib/tests-verdict): baseline-aware, never raw tests_passed.
+        const tv = testsVerdict(c);
+        return (
+          <Plain tone={tv.state === "failed" ? "bad" : tv.state === "unknown" ? "wait" : "ok"} name="Tests"
+                 words={tv.state === "passed" ? "passed" : tv.state === "failed" ? "failed"
+                   : tv.state === "not_caused" ? `not caused by this change${tv.why ? ` — ${tv.why}` : ""}` : "not run yet"}
+                 testid="ck-tests" />
+        );
+      })() : null}
       {(c?.items ?? []).map((i) => (
         <Plain key={`${i.app}${i.name}`} testid="gr-check-run" name={i.name}
                tone={i.conclusion === "success" || i.conclusion === "skipped" || i.conclusion === "neutral" ? "ok" : /fail|error|cancel|timed/.test(String(i.conclusion)) ? "bad" : "wait"}
@@ -223,11 +230,14 @@ export function CheckRows({ cs, v, packet: decisionPacket, onJump, projectId = "
 
 /** ONE VERDICT PER SUITE, said the way its tone shows it (video 2, round 3: "✗ Tests passed" —
  *  the suite failed with no counts and the words fell through to "passed"). */
-export function suiteFailed(t: { ok?: boolean | null; failed?: number | null }): boolean {
-  return Boolean(t.failed) || t.ok === false;
+export function suiteFailed(t: { ok?: boolean | null; failed?: number | null; not_caused?: string | null }): boolean {
+  return suiteVerdict(t).state === "failed";
 }
 
-export function suiteWords(t: { ok?: boolean | null; failed?: number | null; passed?: number | null }): string {
+export function suiteWords(t: { ok?: boolean | null; failed?: number | null; passed?: number | null;
+                                not_caused?: string | null }): string {
+  const v = suiteVerdict(t);
+  if (v.state === "not_caused") return `not caused by this change${v.why ? ` — ${v.why}` : ""}`;
   if (t.failed) return `${t.failed} failed · ${t.passed ?? 0} passed`;
   if (t.ok === false) return t.passed ? `failed · ${t.passed} passed` : "failed";
   return t.passed ? `${t.passed} passed` : "passed";

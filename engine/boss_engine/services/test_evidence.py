@@ -211,6 +211,26 @@ def suite_unknown(evidence: Optional[Mapping[str, Any]]) -> Optional[str]:
     return str(old.get("why") or "the suite could not run here")
 
 
+def tests_state(evidence: Optional[Mapping[str, Any]]) -> tuple[str, Optional[str]]:
+    """THE ONE TEST OUTCOME every surface shows (round 4: the PR said "fails on the base commit
+    too" and "Old tests pass ✅" while the Checks tab said "✗ Tests failed" and the card "Not
+    ready — a failing test suite"): ("passed" | "failed" | "not_caused" | "unknown", why).
+    `not_caused` — the suite failed, but every failure fails on the base commit too or could not
+    run here (suite_unknown); it is said with its why, never as "Tests failed"."""
+    ev = evidence or {}
+    tp = ev.get("tests_passed")
+    if isinstance(tp, str):
+        tp = {"true": True, "false": False}.get(tp.strip().lower())
+    if tp is True:
+        return "passed", None
+    why = suite_unknown({**ev, "tests_passed": tp})
+    if why:
+        return "not_caused", suite_unknown_words({**ev, "tests_passed": tp}) or why
+    if tp is False:
+        return "failed", None
+    return "unknown", None
+
+
 def _collect_suites(
     evidence: Mapping[str, Any],
     local_validation: Optional[Mapping[str, Any]],

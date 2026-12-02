@@ -6,7 +6,7 @@ import type { Permission } from "../lib/identity/permissions.gen";
 import { routeForStep, useRunRoutes } from "./why-this-model";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { localWith } from "../lib/local-time";
-import { ArrowLeft, CornersIn, CornersOut, PauseCircle } from "@phosphor-icons/react";
+import { ArrowLeft, CornersIn, CornersOut, PauseCircle, Warning } from "@phosphor-icons/react";
 import { ShareRunButton } from "./improve/share-run";
 import { OPEN_GATE, needsYou as gateNeedsYou, personWait, stepClock, waitsForMerge as mergeWait } from "../lib/step-timing";
 
@@ -2533,7 +2533,8 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
           Agents
         </button>
         <CreditsButton chain={chain} runId={run.id} projectId={projectId} viewer={actor}
-                       title={runSubject(run) ?? run.workflow_name} live={!terminal} />
+                       title={runSubject(run) ?? run.workflow_name} live={!terminal}
+                       endedHow={terminal ? run.status : null} />
         {onOpenWorkflow ? (
           <button type="button" className="wf-link" data-testid="dw-run-open-workflow"
                   title={`${run.workflow_name} v${run.version}`}
@@ -2774,6 +2775,10 @@ export function RunActionsBar({ run, busy, handlers }: {
 }) {
   const actions = runLevelActions(run)
     .filter((a): a is RunAction & { key: RunLevelKey } => a.key in RUN_ACTION_VIEW);
+  // ASKED IN PLACE, BEFORE IT ENDS THE WORK (video 2, round 4: one click cancelled the run):
+  // the stopping actions open the console's inline confirm (the change-set cockpit's
+  // "Stop every lane?" pattern); nothing is sent until the second press.
+  const [confirming, setConfirming] = useState<RunLevelKey | null>(null);
   if (!actions.length) return null;
   return (
     <div className="dw-run-actions" data-testid="dw-run-actions">
@@ -2786,7 +2791,8 @@ export function RunActionsBar({ run, busy, handlers }: {
             <button type="button"
                     className={`cap-btn${view.tone === "primary" ? " primary"
                       : view.tone === "stop" ? " dw-stop" : ""}`}
-                    onClick={handlers[action.key]}
+                    onClick={CONFIRM_FIRST.has(action.key) ? () => setConfirming(action.key) : handlers[action.key]}
+                    aria-expanded={CONFIRM_FIRST.has(action.key) ? confirming === action.key : undefined}
                     disabled={!!busy || !action.enabled}
                     title={action.reason ?? undefined}
                     data-enabled={action.enabled ? "true" : "false"}
@@ -2799,9 +2805,29 @@ export function RunActionsBar({ run, busy, handlers }: {
           </span>
         );
       })}
+      {confirming ? (
+        <div className="mr-ui-note" data-tone="warn" role="alertdialog" data-testid="dw-stop-confirm"
+             aria-label={confirming === "stop" ? "Stop this run?" : "Stop this run and start it again?"}>
+          <Warning size={15} weight="bold" aria-hidden />
+          <div className="mr-confirm">
+            <span>{confirming === "stop"
+              ? "Stop this run? Every pending step is cancelled, and so is a build still going. It cannot be resumed."
+              : `Stop this run and start ${run.workflow_name} again from the beginning?`}</span>
+            <button type="button" className="ag-btn" data-testid="dw-stop-keep"
+                    onClick={() => setConfirming(null)}>Keep it running</button>
+            <button type="button" className="ag-btn dw-stop" data-testid="dw-stop-yes" disabled={!!busy}
+                    onClick={() => { const key = confirming; setConfirming(null); handlers[key](); }}>
+              {confirming === "stop" ? "Stop" : "Stop and restart"}
+            </button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
+
+/** Run actions that end work: asked in place before they are sent. */
+const CONFIRM_FIRST: ReadonlySet<RunLevelKey> = new Set<RunLevelKey>(["stop", "stop_and_rerun"]);
 
 /**
  * WHERE THIS SHIPS, the half of the release decision that was missing.
