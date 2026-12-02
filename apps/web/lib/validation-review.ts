@@ -90,7 +90,9 @@ export type ReviewPacket = {
   validators: { id: string; ruleset: string; before: number; after_open: number; after_waived: number; exit: number | null; evidence: string;
     /** Why the checker could not run here (a download it could not make, output that is no report). */
     error?: string }[];
-  tests: { id: string; suite: string; passed: number; failed: number; evidence: string; ok: boolean | null }[];
+  tests: { id: string; suite: string; passed: number; failed: number; evidence: string; ok: boolean | null;
+           /** Why the suite's failure is not this change's (baseline: fails on base / couldn't run here). */
+           not_caused?: string | null }[];
   contract: ContractCase[];
   risks: { text: string; refs: string[] }[];
   claims: { text: string; refs: string[] }[];
@@ -232,7 +234,7 @@ export function parsePacket(v: unknown): ReviewPacket | null {
     findings,
     vs_input: { file: s(vi.file), hunks: n(vi.hunks), added: n(vi.added), removed: n(vi.removed), hunks_by_finding: hbf, unexplained_hunks: strs(vi.unexplained_hunks) },
     validators: a(x.validators).map((y) => { const z = o(y); return { id: s(z.id), ruleset: s(z.ruleset), before: n(z.before), after_open: n(z.after_open), after_waived: n(z.after_waived), exit: nn(z.exit), evidence: s(z.evidence), ...(s(z.error) ? { error: s(z.error) } : {}) }; }),
-    tests: a(x.tests).map((y) => { const z = o(y); return { id: s(z.id), suite: s(z.suite), passed: n(z.passed), failed: n(z.failed), evidence: s(z.evidence), ok: typeof z.ok === "boolean" ? z.ok : null }; }),
+    tests: a(x.tests).map((y) => { const z = o(y); return { id: s(z.id), suite: s(z.suite), passed: n(z.passed), failed: n(z.failed), evidence: s(z.evidence), ok: typeof z.ok === "boolean" ? z.ok : null, not_caused: s(z.not_caused) || null }; }),
     contract: a(x.contract).map(parseCase).filter((k) => k.case),
     risks: a(x.risks).map((y) => ({ text: s(o(y).text), refs: strs(o(y).refs) })).filter((r) => r.text),
     claims: a(x.claims).map((y) => ({ text: s(o(y).text), refs: strs(o(y).refs) })).filter((r) => r.text),

@@ -184,8 +184,13 @@ export function CreditsDialog({ chain, runId, projectId, viewer, title, onClose 
  * The run header's `Credits` button. Hidden until the run has signed work to credit. Opens by
  * itself once when a run you are watching goes from live to finished.
  */
-export function CreditsButton({ chain, runId, projectId, viewer, title, live, autoOpen = true, className }: {
+export function CreditsButton({ chain, runId, projectId, viewer, title, live, autoOpen = true, className,
+                               endedHow }: {
   chain: Chain | null; runId: string; projectId: string; viewer: string; title: string; live: boolean;
+  /** How the run ended (its status). The credits open by themselves only for a run that
+   *  COMPLETED: a run a person just stopped (cancelled), or one rejected or failed, is not a
+   *  finish to celebrate (video 2, round 4: "Made by" popped up over "Stop this run"). */
+  endedHow?: string | null;
   /** Open by itself at the finish (the run view). The Factory cockpit never pops it. */
   autoOpen?: boolean;
   /** Its look where a tag would read as disabled (the cockpit header: a real button). */
@@ -198,11 +203,13 @@ export function CreditsButton({ chain, runId, projectId, viewer, title, live, au
   const hasWork = !!chain && chain.acts.some((a) => a.roleKey);
   useEffect(() => {
     if (live) { sawLive.current = true; return; }
+    const completed = endedHow == null || /^(completed|succeeded|done)$/i.test(endedHow);
+    if (autoOpen && sawLive.current && hasWork && !completed) { sawLive.current = false; return; }
     if (autoOpen && sawLive.current && hasWork) {
       sawLive.current = false;
       if (!shownBefore(runId)) { markShown(runId); setOpen(true); }
     }
-  }, [live, hasWork, runId, autoOpen]);
+  }, [live, hasWork, runId, autoOpen, endedHow]);
   const close = useCallback(() => setOpen(false), []);
   if (!chain || !hasWork) return null;
   return (

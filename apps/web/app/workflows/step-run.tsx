@@ -310,6 +310,19 @@ function messageWords(message: unknown): string {
   return id ? kindWords(id[1]) : firstClause(m);
 }
 
+/** The diagnostic line a successful command's output carries — a compiler-style warning or a
+ *  deprecation, with or without a `file:line:` lead — or null when there is none. */
+export function warningLine(body: unknown): string | null {
+  for (const raw of String(body ?? "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^(?:[\w./@-]+:\d+(?::\d+)?:\s*)?(?:warning|warn|deprecated|deprecation(?:warning)?)\b\s*[:\]-]?/i.test(line)
+        || /\b\w*(?:Deprecation)?Warning:\s/.test(line)) {
+      return line.length > 160 ? `${line.slice(0, 157)}…` : line;
+    }
+  }
+  return null;
+}
+
 /** A log row as a sentence a person reads, or null for bookkeeping the panel leaves out. */
 export function stepLogSentence(item: Pick<ActivityLogItem, "source" | "kind" | "level" | "title" | "data"> & { body?: string }): string | null {
   const data = (item.data ?? {}) as Record<string, unknown>;
@@ -338,7 +351,13 @@ export function stepLogSentence(item: Pick<ActivityLogItem, "source" | "kind" | 
     const tool = String(data.tool ?? item.kind.split(".")[2] ?? "");
     const what = TOOL_WORDS[tool.toLowerCase()] ?? (tool ? `the ${tool} tool` : "a tool");
     const stage = stageWords(data.stage);
-    const said = firstClause(item.body);
+    // A COMMAND THAT SUCCEEDED is not a failure, and the words its output happens to contain
+    // ("error" in a file it printed, `go vet`'s `# package config` header) are not a warning
+    // (video 2, round 4: "Review panel: a shell command warned — package config"). Only a real
+    // diagnostic line ("warning: …", "x.go:3:1: deprecated …") is worth a line, said as itself.
+    const warned = item.level === "error" ? null : warningLine(item.body);
+    if (item.level !== "error" && !warned) return null;
+    const said = warned ?? firstClause(item.body);
     const verb = item.level === "error" ? "failed" : "warned";
     const head = `${stage ? `${stage}: ` : ""}${stage ? what : what[0].toUpperCase() + what.slice(1)} ${verb}`;
     return said ? `${head} — ${said}` : head;

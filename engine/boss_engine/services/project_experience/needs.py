@@ -88,7 +88,8 @@ def tests_of(connection: Connection, project_id: str, pr_url: Optional[str]) -> 
     if not pr_url:
         return None
     row = connection.execute(text(
-        "SELECT state->'tests_passed' AS ok, state->>'last_verify_output' AS out FROM code_task_runs "
+        "SELECT state->'tests_passed' AS ok, state->'old_tests' AS old_tests, "
+        "state->>'last_verify_output' AS out FROM code_task_runs "
         "WHERE project_id = :p AND pull_request_url = :u AND state ? 'tests_passed' "
         "ORDER BY created_at DESC LIMIT 1"), {"p": project_id, "u": pr_url}).mappings().first()
     if not row:
@@ -99,7 +100,19 @@ def tests_of(connection: Connection, project_id: str, pr_url: Optional[str]) -> 
         if found:
             count = int(found[-1])
             break
-    return {"passed": row["ok"] is True, "count": count}
+    from ..test_evidence import tests_state as _tests_state
+
+    old = row["old_tests"]
+    if isinstance(old, str):
+        import json as _json
+
+        try:
+            old = _json.loads(old)
+        except ValueError:
+            old = None
+    state, why = _tests_state({"tests_passed": row["ok"], "old_tests": old or {}})
+    return {"passed": state in ("passed", "not_caused"), "count": count, "state": state,
+            **({"why": why} if why else {})}
 
 
 def _target_env(connection: Connection, target_id: str) -> Optional[str]:
