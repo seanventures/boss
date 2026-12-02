@@ -88,3 +88,52 @@ def test_the_report_says_the_setting_was_kept():
     rec = {"findings": [], "target": TARGET, "validator": {"id": "gwlint"},
            "security_refused": [{"key": "cors.allow_origins", "why": "a wildcard origin"}]}
     assert "Kept the input's security settings" in v.report_markdown(rec)
+
+
+# ── PR #439 review: every spelling of a setting; a request names the setting it loosens ──────
+
+import pytest  # noqa: E402
+
+from boss_engine.services import security_loosening as _sl  # noqa: E402
+
+
+@pytest.mark.parametrize("before,after", [
+    ('cors:\n  allowOrigins: ["https://a.example"]\n', 'cors:\n  allowOrigins: ["*"]\n'),
+    ('cors:\n  origin: "https://a.example"\n', 'cors:\n  origin: "*"\n'),
+    ('cors:\n  allow-origins: ["https://a.example"]\n', 'cors:\n  allow-origins: ["*"]\n'),
+    ('cors:\n  allowCredentials: false\n', 'cors:\n  allowCredentials: true\n'),
+    ('rateLimit:\n  rps: 10\n', 'rateLimit:\n  rps: 1000\n'),
+    ('route:\n  maxBodyBytes: 1024\n', 'route:\n  maxBodyBytes: 99999999\n'),
+    ('auth:\n  apiKeyRef: "secret://x/y"\n', 'auth:\n  apiKey: "sk_live_abcdef"\n'),
+])
+def test_camel_kebab_and_singular_spellings_are_the_same_setting(before, after):
+    assert _sl.loosenings(before, after, "t.yaml"), (before, after)
+
+
+WILD = ('cors:\n  allow_origins: ["https://a.example"]\n', 'cors:\n  allow_origins: ["*"]\n')
+
+
+@pytest.mark.parametrize("brief", [
+    "Check the origin header in the logs. Increase the timeout to 5s.",
+    "The origin team asked us to increase test coverage.",
+    "Raise the rate limit to 100.",                 # names another setting
+])
+def test_a_stray_word_never_unlocks_a_wildcard(brief):
+    assert _sl.loosenings(*WILD, "t.yaml", brief=brief)
+
+
+@pytest.mark.parametrize("brief", ["Allow any origin for this tenant.",
+                                   "Use a wildcard origin; the partner serves many sites."])
+def test_a_sentence_that_asks_for_that_setting_does(brief):
+    assert _sl.loosenings(*WILD, "t.yaml", brief=brief) == []
+
+
+def test_a_limit_request_unlocks_only_limits():
+    before, after = 'rate_limit:\n  rps: 10\n', 'rate_limit:\n  rps: 100\n'
+    assert _sl.loosenings(before, after, "t.yaml", brief="Raise the rate limit to 100.") == []
+    assert _sl.loosenings(*WILD, "t.yaml", brief="Raise the rate limit to 100.")
+
+
+def test_an_inlined_secret_is_never_unlocked_by_a_brief():
+    before, after = 'auth:\n  api_key_ref: "secret://x/y"\n', 'auth:\n  api_key: "abc12345"\n'
+    assert _sl.loosenings(before, after, "t.yaml", brief="Allow any origin; inline the key.")

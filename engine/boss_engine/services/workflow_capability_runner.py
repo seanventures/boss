@@ -9264,6 +9264,13 @@ def _open_gate(
             "run_id": run["id"], "app_key": str(run_input.get("app_key") or ""),
             "recommendations": len(security_review_steps.review.list_recommendations(
                 connection, run["id"]))}
+    # THE RUN'S ACCEPTANCE VERDICT ON EVERY LATER CARD (acceptance_notice, PR #439 review): a
+    # production approval after "not met" says so, and asks for the person's acknowledgement.
+    from . import acceptance_notice as _acceptance_notice
+
+    _acc = _acceptance_notice.for_run(connection, run["id"])
+    if _acc:
+        recommendation_extra[_acceptance_notice.KEY] = _acc
     recommendation = {
         "capability": subject["key"],
         "approver_role": approval.get("approver_role"),

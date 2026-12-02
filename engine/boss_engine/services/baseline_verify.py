@@ -93,13 +93,67 @@ def extract_test_ids(output: str) -> list:
     ids = [m.group("test_id") for m in _FAILED_LINE_RE.finditer(text)]
     ids += [m.group("test_id") for m in _SKIPPED_LINE_RE.finditer(text)]
     ids += [m.group("test_id") for m in _JS_FAIL_LINE_RE.finditer(text)]
-    ids += [m.group("test_id") for m in _GO_FAIL_LINE_RE.finditer(text)]
+    ids += [f for f, _block in go_failures(text)]
     return list(dict.fromkeys(ids))
 
 
-def go_packages(output: str) -> list:
-    """The Go packages a `go test` run failed (its FAIL verdict lines)."""
-    return list(dict.fromkeys(m.group("test_id") for m in _GO_FAIL_LINE_RE.finditer(output or "")))
+#: `go test`'s per-test verdict, top-level or a subtest (indented): "--- FAIL: TestX/sub (0.00s)".
+_GO_TEST_FAIL_RE = re.compile(r"^\s*--- FAIL: (?P<name>\S+)")
+#: The separator between a Go package and one of its tests in a failure id.
+GO_SEP = "::"
+
+
+def go_failures(output: str) -> list:
+    """[(id, block)] of a `go test` run, TEST BY TEST (PR #439 review): `<pkg>::TestX` and
+    `<pkg>::TestX/sub` for every `--- FAIL:` line, attributed to the package verdict line that
+    follows it. Package granularity only where Go names no test: `[build failed]` /
+    `[setup failed]`, or a package FAIL with no `--- FAIL:` before it (a panic in TestMain, a
+    crashed binary) — those ids are the bare `<pkg>`, judged against the SAME package-level
+    failure on the base. A failing package therefore never hides a new failing test in it.
+    `block` is the test's own output: the log lines since the previous test's verdict, its
+    verdict line and its indented report."""
+    out: list = []
+    pending: list = []                  # (name, block) waiting for their package line
+    since: list = []                    # lines since the previous verdict (the test's own logs)
+    lines = (output or "").splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = _GO_TEST_FAIL_RE.match(line)
+        if m:
+            block = since + [line]
+            j = i + 1
+            while j < len(lines) and lines[j].startswith((" ", "\t")) \
+                    and not _GO_TEST_FAIL_RE.match(lines[j]):
+                block.append(lines[j])
+                j += 1
+            pending.append((m.group("name"), "\n".join(block)))
+            since = []
+            i = j
+            continue
+        pkg = _GO_FAIL_LINE_RE.match(line)
+        if pkg:
+            name = pkg.group("test_id")
+            if "[" in line or not pending:
+                out.append((name, "\n".join(since + [line])))
+            else:
+                out += [(f"{name}{GO_SEP}{t}", block) for t, block in pending]
+            pending, since = [], []
+            i += 1
+            continue
+        if line.startswith(("ok ", "ok\t", "?   ")):
+            pending, since = [], []
+        else:
+            since.append(line)
+        i += 1
+    return list(dict.fromkeys(out))
+
+
+def go_packages(failing: "Sequence[str] | str") -> list:
+    """The Go packages to rerun: of failure ids (`<pkg>::TestX` or `<pkg>`), or of a `go test`
+    run's output."""
+    ids = [f for f, _b in go_failures(failing)] if isinstance(failing, str) else list(failing)
+    return list(dict.fromkeys(str(i).split(GO_SEP, 1)[0] for i in ids))
 
 
 def _slice_for(test_id: str, output: str) -> str:
@@ -107,6 +161,9 @@ def _slice_for(test_id: str, output: str) -> str:
     "____ test_name ____" divider well BEFORE the short-summary "FAILED id - reason" line, so
     the block starts at that divider (matched against the test's own short name) when present,
     and always includes the short-summary/SKIPPED/FAIL header line itself at the end."""
+    for go_id, block in go_failures(output):
+        if go_id == test_id:
+            return block
     lines = (output or "").splitlines()
     short_name = test_id.rsplit("::", 1)[-1].split("[", 1)[0]
 
@@ -140,6 +197,21 @@ def _slice_for(test_id: str, output: str) -> str:
 
 def _environment_signal(slice_text: str) -> Optional[str]:
     match = _ENVIRONMENT_SIGNAL_RE.search(slice_text or "")
+    return match.group(0) if match else None
+
+
+#: THE SANDBOX REFUSED A LOOPBACK CONNECTION (laptop chain 2026-12-02, northgate/internal/proxy):
+#: a test's own server on 127.0.0.1 at an ephemeral port is outside the run's loopback port
+#: slice (BOSSAPP-1537 isolation), so `dial tcp 127.0.0.1:33503: connect: connection refused` —
+#: the test could not run here, it did not find a defect. Only in the test's OWN output.
+_LOOPBACK_REFUSED_RE = re.compile(
+    r"(?:dial|listen) tcp6? (?:127\.\d+\.\d+\.\d+|\[::1\]|localhost):\d+: "
+    r"(?:connect|bind): (?:connection refused|permission denied|operation not permitted)")
+
+
+def loopback_refused(slice_text: str) -> Optional[str]:
+    """The loopback refusal in a test's own output, or None."""
+    match = _LOOPBACK_REFUSED_RE.search(slice_text or "")
     return match.group(0) if match else None
 
 
@@ -222,6 +294,10 @@ def default_classify_environment(test_id: str, slice_text: str, signal: Optional
     error, a collection failure) before any assertion ran means the change did not cause it."""
     if signal:
         return ("environment", f"{signal} before any assertion on the change")
+    refused = loopback_refused(slice_text)
+    if refused:
+        return ("environment", "couldn't run here: the sandbox refused the test's own loopback "
+                               f"connection ({refused})")
     return ("caused", "new failure introduced by this change")
 
 

@@ -27,19 +27,64 @@ from typing import Any, Iterable, Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
-_ORIGIN_KEYS = {"allow_origins", "allowed_origins", "origins", "cors_origins",
-                "access_control_allow_origin"}
-_CREDENTIAL_FLAGS = {"allow_credentials", "credentials"}
-_LIMIT_KEYS = {"rps", "burst", "max_body_bytes", "max_request_bytes", "max_connections",
-               "requests_per_second", "requests_per_minute", "limit"}
-_LIMIT_BLOCKS = {"rate_limit", "ratelimit", "limits"}
+def norm_key(key: Any) -> str:
+    """One spelling of a setting's name: camelCase and kebab-case to snake_case, lower case, the
+    last word singular — `allowOrigins`, `allow-origins`, `allow_origin` and `cors.origin`'s
+    `origin` all read `allow_origin` / `origin` (PR #439 review)."""
+    k = re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", str(key or "")).replace("-", "_").lower()
+    k = re.sub(r"_+", "_", k).strip("_")
+    head, _, last = k.rpartition("_")
+    if len(last) > 3 and last.endswith("s") and not last.endswith("ss"):
+        last = last[:-1]
+    return f"{head}_{last}" if head else last
+
+
+def _norm_set(*names: str) -> frozenset:
+    return frozenset(norm_key(n) for n in names)
+
+
+_ORIGIN_KEYS = _norm_set("allow_origins", "allowed_origins", "origins", "cors_origins",
+                         "access_control_allow_origin")
+_CREDENTIAL_FLAGS = _norm_set("allow_credentials", "credentials")
+_LIMIT_KEYS = _norm_set("rps", "burst", "max_body_bytes", "max_request_bytes",
+                        "max_connections", "requests_per_second", "requests_per_minute",
+                        "limit")
+_LIMIT_BLOCKS = _norm_set("rate_limit", "ratelimit", "limits")
 _SECRET_VALUE_KEYS = re.compile(r"(?i)(api_?key|token|secret|password|passwd|credential)s?$")
 _NONE_WORDS = {"none", "off", "disabled", "anonymous", "public", ""}
 
-#: The words a brief uses to ask for a looser setting on purpose.
-_ASK_WORDS = re.compile(r"(?i)\b(allow (?:any|all)|any origin|wildcard|loosen|relax|widen|"
-                        r"remove (?:the )?(?:rate limit|limit|auth|cap)|raise|increase|"
-                        r"disable (?:tls|verification|auth))\b")
+#: A REQUEST FOR A LOOSER SETTING NAMES THAT SETTING IN THE SAME SENTENCE (PR #439 review: a
+#: stray "origin" and an "increase" anywhere in a brief must never unlock a wildcard). One
+#: pattern per kind of setting; the brief is read sentence by sentence.
+_ASKS = {
+    "origin": re.compile(r"(?i)\b(?:(?:allow|accept|permit|open (?:up )?)\s+(?:any|all|every)"
+                         r"\s+(?:cors\s+)?origins?|wildcard\s+(?:cors\s+)?origins?|"
+                         r"(?:allow|add)\s+(?:the\s+)?origin\s+\S+|origins?\s*(?:to|=|:)\s*\*)"),
+    "credential": re.compile(r"(?i)\b(?:turn on|enable|allow|keep)\s+(?:cors\s+)?credentials\b"),
+    "limit": re.compile(r"(?i)\b(?:raise|increase|lift|remove|drop)\s+(?:the\s+)?(?:\w+\s+){0,2}"
+                        r"(?:rate[ _-]?limits?|rps|burst|size cap|body (?:size|limit)|"
+                        r"max_body_bytes|limits?)\b"),
+    "auth": re.compile(r"(?i)\b(?:remove|disable|turn off|drop)\s+(?:the\s+)?(?:\w+\s+)?"
+                       r"(?:auth|authentication|jwt|scopes?)\b"),
+    "transport": re.compile(r"(?i)\b(?:allow|use|switch to)\s+(?:plain\s+)?http\b|"
+                            r"\bdisable\s+(?:tls|certificate|verification)\b"),
+}
+
+
+def _kind_of(change: dict) -> Optional[str]:
+    leaf = norm_key(str(change.get("key") or "").rsplit(".", 1)[-1])
+    why = str(change.get("why") or "")
+    if leaf in _ORIGIN_KEYS or "origin" in why:
+        return "origin"
+    if leaf in _CREDENTIAL_FLAGS or "credentials" in why:
+        return "credential"
+    if "limit" in why:
+        return "limit"
+    if "auth" in why or "scope" in why:
+        return "auth"
+    if "transport" in why:
+        return "transport"
+    return None                    # a secret ref inlined: no brief unlocks it
 
 
 Path = tuple
@@ -80,8 +125,9 @@ def loosens(key_path: Sequence[str], old: Any, new: Any, *, removed: bool = Fals
     setting, or None. The ONE rule (module note)."""
     from . import validators as _v
 
-    leaf = str(key_path[-1] if key_path else "").lower()
-    parents = {str(p).lower() for p in key_path[:-1]}
+    raw_leaf = str(key_path[-1] if key_path else "")
+    leaf = norm_key(raw_leaf)
+    parents = {norm_key(p) for p in key_path[:-1]}
     if leaf in _ORIGIN_KEYS:
         if removed:
             return None
@@ -110,13 +156,13 @@ def loosens(key_path: Sequence[str], old: Any, new: Any, *, removed: bool = Fals
         if _v.hardening(f"{leaf}: {n}", f"{leaf}: {o}"):
             return "a weaker transport setting (the reverse of a hardening)"
     if "auth" in parents or leaf == "auth":
-        if _SECRET_VALUE_KEYS.search(leaf):
+        if _SECRET_VALUE_KEYS.search(raw_leaf) or _SECRET_VALUE_KEYS.search(leaf):
             return None                       # an inline secret removed: never a loosening
         if removed:
             return "an auth setting removed"
         if leaf == "type" and str(new or "").strip().lower() in _NONE_WORDS:
             return "authentication turned off"
-        if leaf == "scopes" and isinstance(old, list):
+        if leaf == "scope" and isinstance(old, list):
             dropped = [s for s in old if s not in (new if isinstance(new, list) else [])]
             if dropped:
                 return f"a required scope dropped ({', '.join(map(str, dropped[:3]))})"
@@ -127,7 +173,7 @@ def _ref_inlined(old_flat: dict, new_flat: dict) -> list[dict]:
     """A secret reference (`<x>_ref`) replaced by an inline secret in the same block."""
     out = []
     for path in old_flat:
-        leaf = str(path[-1]) if path else ""
+        leaf = norm_key(path[-1]) if path else ""
         if not leaf.endswith("_ref") or path in new_flat:
             continue
         parent = path[:-1]
@@ -173,7 +219,7 @@ def loosenings(input_text: Optional[str], out_text: Optional[str], path: str,
         if why:
             found.append({"key": ".".join(p), "old": old, "new": new, "why": why})
     for p, new in new_flat.items():
-        if p not in old_flat and str(p[-1] if p else "").lower() in _ORIGIN_KEYS:
+        if p not in old_flat and norm_key(p[-1] if p else "") in _ORIGIN_KEYS:
             why = loosens(p, [], new)
             if why and _alive(p, old_flat):
                 found.append({"key": ".".join(p), "old": None, "new": new, "why": why})
@@ -182,15 +228,14 @@ def loosenings(input_text: Optional[str], out_text: Optional[str], path: str,
 
 
 def asked_by_brief(change: dict, brief: Optional[str]) -> bool:
-    """The person's brief asks for this looser setting: it names the setting AND asks for a looser
-    one in words (`allow any origin`, `raise the rate limit`…)."""
-    text = str(brief or "")
-    if not text:
+    """The person's brief asks for THIS looser setting: one sentence of it asks, in words, for a
+    looser setting of this kind (`allow any origin`, `raise the rate limit to 100`). A word for
+    the setting here and a word for loosening there is not a request (PR #439 review)."""
+    kind = _kind_of(change)
+    if not kind or not brief:
         return False
-    leaf = str(change.get("key") or "").rsplit(".", 1)[-1].replace("_", " ")
-    names_it = leaf.lower() in text.lower().replace("_", " ") or (
-        "origin" in leaf and "origin" in text.lower())
-    return bool(names_it and _ASK_WORDS.search(text))
+    pattern = _ASKS[kind]
+    return any(pattern.search(sentence) for sentence in re.split(r"[.;!?\n]+", str(brief)))
 
 
 def refuse(input_text: str, out_text: str, path: str, brief: Optional[str] = None,

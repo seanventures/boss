@@ -64,3 +64,25 @@ def test_a_card_raised_after_its_run_was_rejected_is_closed_at_birth(eng, projec
             {}, "review_pull_request")
         assert _status(c, did2) == "pending"
         assert json.loads(json.dumps({"ok": True}))["ok"]
+
+
+def test_a_failed_runs_build_card_stays_open_it_can_be_revived(eng, project):  # noqa: F811
+    """PR #439 review: a FAILED run can be revived (Retry), and its merge card is its way on."""
+    with eng.begin() as c:
+        run = _run(c, project)
+        card = _merge_decision(c, project)
+        _build(c, project, run["id"], decision=card)
+        _end(c, run["id"], "failed")
+        assert card not in run_decisions.withdraw_orphaned(c, project, actor="t")
+        assert _status(c, card) == "pending"
+
+
+def test_a_cancelled_runs_build_card_closes(eng, project):  # noqa: F811
+    with eng.begin() as c:
+        run = _run(c, project)
+        card = _merge_decision(c, project)
+        _build(c, project, run["id"], decision=card)
+        _end(c, run["id"], "cancelled")
+        assert card in run_decisions.withdraw_orphaned(c, project, actor="t")
+    assert run_decisions.BUILD_CARD_ENDINGS >= {"rejected", "cancelled"}
+    assert "failed" not in run_decisions.BUILD_CARD_ENDINGS

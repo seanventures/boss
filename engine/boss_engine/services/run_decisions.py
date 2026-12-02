@@ -330,13 +330,14 @@ def withdraw_orphaned(connection, project_id: Optional[str] = None, *,
 # `with_builds`, and the boot sweep above only reads a card's own recommendation — a build's
 # card names its run in `packet.work.workflow_run` / its build's finalize context instead. And a
 # build that finalizes AFTER its run ended raises its card after every withdrawal has run.
-# So: a build card is tied to its run through both links; a run that ended REJECTED, CANCELLED,
-# FAILED or was removed withdraws it — at boot for the ones left behind, and at the moment the
-# card is raised for one that comes too late. A COMPLETED run keeps it (a workflow that ends at
-# its pull request still offers the merge), as `withdraw_with_run` does.
+# So: a build card is tied to its run through both links; a run that ended REJECTED or
+# CANCELLED (or was removed) withdraws it — at boot for the ones left behind, and at the moment
+# the card is raised for one that comes too late. A FAILED run keeps it: a failed run can be
+# revived (Retry, _revivable_runs), and its merge card is still its way on (PR #439 review). A
+# COMPLETED run keeps it too (a workflow that ends at its pull request still offers the merge).
 
-#: How a run must have ended for its builds' merge cards to close with it.
-BUILD_CARD_ENDINGS = frozenset({"rejected", "cancelled", "canceled", "failed", "removed"})
+#: How a run must have ended for its builds' merge cards to close with it: for good.
+BUILD_CARD_ENDINGS = frozenset({"rejected", "cancelled", "canceled", "removed"})
 
 
 def build_run_id(connection, decision: Mapping[str, Any]) -> Optional[str]:
@@ -358,7 +359,8 @@ def build_run_id(connection, decision: Mapping[str, Any]) -> Optional[str]:
 
 def withdraw_build_card_of_ended_run(connection, decision: Mapping[str, Any], *,
                                      actor: str = "boss") -> Optional[str]:
-    """Withdraw this build card when its workflow run ended rejected/cancelled/failed/removed.
+    """Withdraw this build card when its workflow run ended for good (rejected, cancelled,
+    removed) — never a failed run, which can be revived.
     Returns the decision id when it withdrew it. Never raises."""
     try:
         if decision.get("status") not in UNANSWERED:

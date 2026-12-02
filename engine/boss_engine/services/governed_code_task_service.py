@@ -4993,8 +4993,12 @@ def suite_failures_not_caused(record: Any) -> str:
     if caused or not (pre or env):
         return ""
     names = ", ".join(str(c.test_id) for c in (pre + env)[:6])
-    return (f"fails on the base commit too, not caused by this change: {names}"
-            if pre else f"errored before any assertion, not caused by this change: {names}")
+    if pre:
+        return f"fails on the base commit too, not caused by this change: {names}"
+    refused = next((c.reason for c in env if str(c.reason).startswith("couldn't run here")), "")
+    if refused:
+        return f"{refused}: {names}"        # environment, said as such (never a test failure)
+    return f"errored before any assertion, not caused by this change: {names}"
 
 
 def base_rerun_argv(test_cmd: str, failing_ids: Sequence[str]) -> list[str]:
@@ -5013,7 +5017,9 @@ def base_rerun_argv(test_cmd: str, failing_ids: Sequence[str]) -> list[str]:
     if len(tokens) >= 2 and tokens[0] == "go" and tokens[1] == "test":
         flags = [t for t in tokens[2:] if t.startswith("-") and "/" not in t
                  and not t.startswith("-count")]
-        return ["go", "test", "-count=1", *flags, *sorted(failing_ids)]
+        # Failure ids are `<pkg>::TestX` (baseline_verify.go_failures): the PACKAGES rerun.
+        return ["go", "test", "-count=1", *flags,
+                *sorted(baseline_verify.go_packages(list(failing_ids)))]
     return _test_cmd_without_paths(test_seg) + sorted(failing_ids)
 
 

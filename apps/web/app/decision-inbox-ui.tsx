@@ -1274,6 +1274,19 @@ function mergePhrases(rec: Record<string, unknown>): { tone: CardLines["tone"]; 
  * The engine's own records (packet, checks_failing, followups, acceptance, prd, gate) are the
  * only sources; nothing is invented here.
  */
+/** The run's Acceptance verdict a card carries (engine acceptance_notice), or null. */
+export function acceptanceOf(rec: Record<string, unknown>): {
+  words: string; needs_ack: boolean; gaps: number; workflow_run_id: string;
+} | null {
+  const a = rec.acceptance;
+  if (!a || typeof a !== "object") return null;
+  const v = a as Record<string, unknown>;
+  if (typeof v.words !== "string" || !v.words) return null;
+  return { words: v.words, needs_ack: v.needs_ack === true,
+           gaps: typeof v.gaps === "number" ? v.gaps : 0,
+           workflow_run_id: typeof v.workflow_run_id === "string" ? v.workflow_run_id : "" };
+}
+
 export function decisionCardLines(decision: DecisionFeedItem, projectId: string, orgId?: string): CardLines {
   const rec = decision.recommendation || {};
   const action = recText(rec, "action");
@@ -1438,6 +1451,18 @@ export function decisionCardLines(decision: DecisionFeedItem, projectId: string,
       unreviewed ? `${unreviewed} never reviewed` : "",
     ].filter(Boolean)));
     if (release.needs_reason) tone = "bad";
+  }
+
+  // THE RUN'S ACCEPTANCE VERDICT (engine acceptance_notice): "Acceptance: Not met · 2 gaps",
+  // red when approving needs the person's acknowledgement; the run's report one press away.
+  const acceptance = acceptanceOf(rec);
+  if (acceptance) {
+    phrases.push(`Acceptance: ${acceptance.words}`);
+    if (acceptance.needs_ack) tone = "bad";
+    if (acceptance.workflow_run_id) {
+      addLink({ label: "Run report", href: linkTo({ area: "delivery_workflows", wfr: acceptance.workflow_run_id }, orgId),
+                testid: "decision-link-acceptance-report" });
+    }
   }
 
   // ONE PHRASE EACH (wireframe B): the cost note, the CI hold, the re-raises.
@@ -1947,6 +1972,10 @@ export function DecisionActions({ decision, projectId, actorId, compact = false,
   // …or a work item's review stage that asks for a comment (execution_policy, BOSSAPP-831): the
   // note is the reviewer's record, not an override, so it is not sent forced.
   const stageComment = decision.recommendation.action === "execution_stage";
+  // …or an approval after the run's Acceptance check came back "not met" (acceptance_notice).
+  const accepted = acceptanceOf(decision.recommendation);
+  const gapsAck = accepted?.needs_ack ? accepted : null;
+  const [ackTicked, setAckTicked] = useState(false);
   const reasonPrompt = typeof decision.recommendation.reason_prompt === "string"
     ? decision.recommendation.reason_prompt
     : stageComment ? "What did you check? Your comment is recorded on the stage." : "";
@@ -2036,6 +2065,15 @@ export function DecisionActions({ decision, projectId, actorId, compact = false,
   const reasonedBody = reasoned ? (
     <>
       {stageComment ? null : <input type="hidden" name="force" value="true" />}
+      {gapsAck ? (
+        // ACCEPTANCE "NOT MET" (engine acceptance_notice): the person ticks that they read the
+        // gaps before Approve can be pressed; their words go with it.
+        <label className="dq-ack" data-testid="decision-ack-gaps">
+          <input type="checkbox" checked={ackTicked} onChange={(e) => setAckTicked(e.target.checked)}
+                 aria-label={`I have read the ${gapsAck.gaps} acceptance gaps`} />
+          {` I've read the ${gapsAck.gaps} acceptance gap${gapsAck.gaps === 1 ? "" : "s"} and approve anyway`}
+        </label>
+      ) : null}
       {Array.isArray(decision.recommendation.blocked_rows) && decision.recommendation.blocked_rows.length ? (
         // A blocked review packet: the open P0/P1 rows this merge goes past, one per line.
         <ul className="dq-blocked-rows" data-testid="decision-blocked-rows">
@@ -2049,13 +2087,16 @@ export function DecisionActions({ decision, projectId, actorId, compact = false,
         className="textarea decision-note"
         name="note"
         rows={2}
-        placeholder={reasonPrompt || (shipsUnreviewed
+        placeholder={reasonPrompt || (gapsAck
+          ? "Why go ahead with the acceptance gaps? Recorded with the approval."
+          : shipsUnreviewed
           ? "Why ship commits from rejected or unreviewed runs? Recorded with the release."
           : "Why merge it with its checks failing? Recorded with the merge.")}
         data-testid="decision-reason"
       />
       <SubmitButton permission="decision:approve" className="dq-btn reject" name="action"
                     value="approve" title={reasoned.effect || undefined}
+                    disabled={gapsAck && !ackTicked ? true : undefined}
                     data-testid="decision-approve">
         {reasoned.label}
       </SubmitButton>
