@@ -780,7 +780,9 @@ def _seed_toolchains(ident: SandboxIdentity, project_id: Optional[str]) -> None:
     try:
         from . import toolchains
 
-        toolchains.write_proxy_config(ident.home, os.environ.get(EGRESS_CONNECT_ENV))
+        # The proxy as an ADDRESS (proxy_by_address): the sandbox resolves no names itself.
+        toolchains.write_proxy_config(
+            ident.home, proxy_by_address((os.environ.get(EGRESS_CONNECT_ENV) or "").strip()))
         toolchains.restore_cache(ident.home, project_id)
     except Exception as exc:  # noqa: BLE001 — a cold cache is slower, not broken
         log.warning("toolchain setup for run %s failed: %s", ident.key, exc)
