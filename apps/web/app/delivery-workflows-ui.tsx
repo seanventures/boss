@@ -1570,6 +1570,51 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
 
 /* ── Running ─────────────────────────────────────────────────────────────────── */
 
+/** What a step parked on an environment blocker recorded (engine environment_blockers). */
+type EnvironmentBlock = {
+  cause?: string; sentence?: string; headline?: string; fix?: string; since?: string;
+  detail?: string; resumed_at?: string; rerouted_to?: string;
+};
+
+/** The environment wait a live run is in, or has just come out of (`resumed_at`). */
+function environmentWait(run: Run): EnvironmentBlock | null {
+  if (run.finished) return null;
+  for (const step of run.steps ?? []) {
+    const block = (step.output as { env_blocker?: EnvironmentBlock } | undefined)?.env_blocker;
+    if (!block || typeof block !== "object" || !(block.sentence || block.headline)) continue;
+    if (!block.resumed_at) return block;
+    // "Resumed at …" for a few minutes, and never over another reason the run now gives.
+    const ago = Date.now() - new Date(block.resumed_at).getTime();
+    if (!run.blocked_reason?.startsWith("Waiting on") && run.blocked_reason
+        && !run.blocked_reason.startsWith("Resumed at")) continue;
+    if (ago >= 0 && ago < 10 * 60 * 1000) return block;
+  }
+  return null;
+}
+
+function EnvironmentWaitNotice({ run }: { run: Run }) {
+  const block = environmentWait(run);
+  if (!block) return null;
+  const at = (iso?: string) => (iso ? new Date(iso).toISOString().slice(11, 16) + " UTC" : "");
+  const resumed = Boolean(block.resumed_at);
+  return (
+    <div className="dw-blocked" data-testid="dw-environment-wait" data-resumed={resumed}>
+      <p>
+        {resumed
+          ? `Resumed at ${at(block.resumed_at)}. ${block.headline ?? ""}`.trim()
+          : (run.blocked_reason && run.blocked_reason.startsWith("Waiting on")
+              ? run.blocked_reason : block.sentence)}
+      </p>
+      {block.detail ? (
+        <details className="dw-record" data-testid="dw-environment-detail">
+          <summary>Details</summary>
+          <pre>{block.detail}</pre>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
 /** How long a step took, or "waiting on you · since …" while a person holds it — from the one
  *  clock (lib/step-timing.ts), which never counts waiting on a person as working time. */
 function stepDuration(step: RunStep): string {
@@ -1914,6 +1959,11 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
                                    onRetry={(note) => onRetryStep(run.id, stopped.step_id, note)}
                                    onSkip={(reason) => onSkipStep(run.id, stopped.step_id, reason)} />
               </div>
+            ) : environmentWait(run) ? (
+              // WAITING ON THE ENVIRONMENT (BOSSAPP-1561): no internet, a usage limit, a login,
+              // the disk. Not a failure: the plain reason and its fix, the provider's own words
+              // (redacted by the server) only behind Details, then "Resumed at …" once clear.
+              <EnvironmentWaitNotice run={run} />
             ) : run.blocked_reason ? (
               // A DENIED RELEASE IS A DECISION, NOT A FAULT. "step 'deploy' was rejected"
               // rendered in the same red as a crash, with no hint of what happens next, so a

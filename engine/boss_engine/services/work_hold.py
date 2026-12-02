@@ -190,6 +190,11 @@ def release(connection: Any, *, actor: str, reason: str = "",
         from .workflow_advancer import wake_runs_with_ready_steps
 
         woken = wake_runs_with_ready_steps(connection, reason="infra hold released")
+        # A step that met the full disk itself (environment_blockers) goes with the hold.
+        from . import environment_blockers
+
+        environment_blockers.poke(connection, reason="infra hold released",
+                                  causes=(environment_blockers.DISK_FULL,), resolve_now=True)
         _emit(connection, project_id, "infra.hold.released", actor, incident_id,
               {"incident_id": incident_id, "resumed_jobs": len(resumed),
                "woken_runs": len(woken), "reason": (reason or "")[:300]})

@@ -26,6 +26,8 @@ KNOWN: dict[str, tuple[str, str, str, Optional[int]]] = {
     # The storage watch (Infra Agent, BOSSAPP-1157): readings → forecast → incidents; the
     # deterministic executor advances on its tick. The Infra Agent itself is an agent, not here.
     "storage_watch": ("Storage watch", "thread", "api", 30),
+    # Environment blockers (BOSSAPP-1561): parked work's network / login / limit / disk probes.
+    "environment_blockers": ("Environment blockers", "thread", "api", 30),
     "reaper": ("Reaper", "thread", "api", None),
     "stop_watch": ("Stop watch", "thread", "api", None),
     "ledger": ("Ownership ledger", "thread", "api", None),

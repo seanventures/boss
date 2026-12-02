@@ -8101,6 +8101,20 @@ def _register_debug_session_tools(reg: ToolRegistry) -> None:
                          "this one's output are told it was skipped. Check back with "
                          "describe_workflow_run.")}
 
+    def _waiting_on_environment(steps):
+        for s in steps:
+            out = s["output"] if isinstance(s["output"], dict) else {}
+            blocked = out.get("env_blocker") if isinstance(out, dict) else None
+            if s["status"] == "ready" and isinstance(blocked, dict) \
+                    and not blocked.get("resumed_at"):
+                return {"waiting_on_environment": {
+                    "step_id": s["step_id"], "cause": blocked.get("cause"),
+                    "reason": blocked.get("headline"), "fix": blocked.get("fix"),
+                    "since": blocked.get("since"), "sentence": blocked.get("sentence"),
+                    "note": ("Not a failure: it resumes by itself the moment this clears. "
+                             "Tell the operator the fix; do not retry or skip the step.")}}
+        return {}
+
     @reg.tool(
         "describe_workflow_run",
         "THE ONE CALL for 'what happened to this workflow run' (wfr_...): its status, the "
@@ -8215,6 +8229,9 @@ def _register_debug_session_tools(reg: ToolRegistry) -> None:
             "status": run["status"],
             "error": run["error"],
             "blocked_reason": run["blocked_reason"],
+            # WAITING ON THE ENVIRONMENT (environment_blockers, BOSSAPP-1561): the same one line
+            # and fix the console shows — never a failure, nothing for the agent to retry.
+            **_waiting_on_environment(steps),
             "started_by": run["actor"],
             "started_at": _json_safe(run["created_at"]),
             "completed_at": _json_safe(run["completed_at"]),

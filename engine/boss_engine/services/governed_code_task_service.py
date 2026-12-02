@@ -14378,6 +14378,20 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 return handed
         if _owned.was_cancelled(run_id) or isinstance(exc, _owned.OwnerCancelled):
             return _honour_cancel(CodeTaskCancelled(f"stopped while running: {exc}"[:300]))
+        # THE ENVIRONMENT IS NOT THE WORK (environment_blockers, BOSSAPP-1561): no internet, a
+        # usage limit, a login that expired, a full disk. The build is never failed for it and
+        # no partial PR carries the raw error: its job goes back with no attempt spent and it
+        # resumes from its last completed stage the moment the blocker clears. A Claude org
+        # spend cap keeps its own path (spend_cap_failover hops the run onto another engine).
+        from . import environment_blockers as _env_blockers
+        from .harness_failures import failure_of as _harness_verdict
+        from .spend_cap_failover import is_claude_monthly_spend_limit as _spend_cap
+        _blocker = _env_blockers.classify(exc, engine=build_engine,
+                                          verdict=_harness_verdict(exc, run_id))
+        if _blocker is not None and not _spend_cap(str(exc)):
+            _finish_vms(success=False)
+            return _env_blockers.park_build(engine, jobs, run_id, project_id, fencing_token,
+                                            _blocker, stage=_current_phase_name(engine, run_id))
         _finish_vms(success=False)  # retain stage VMs for root-causing via the console
         # THE ENGINE COULD NOT RUN (harness_failures) — whatever exception carried the run here
         # (a stage may have swallowed the HarnessFailure and died of what followed), the verdict

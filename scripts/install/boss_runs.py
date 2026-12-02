@@ -145,6 +145,9 @@ def cmd_show(boss: Boss, args) -> int:
         print(json.dumps(body, indent=2))
         return 0
     print(f"  {body.get('id')}  {body.get('status')}  {tags_text(body.get('tags') or {})}")
+    if body.get("blocked_reason"):
+        # "Waiting on Claude Code sign-in · since 13:02 UTC · …" — the console's own sentence.
+        print(f"  {body['blocked_reason']}")
     for step in body.get("steps") or []:
         print("    %-24s %s" % (step.get("step_id"), step.get("status")))
     return 0
@@ -282,9 +285,15 @@ def cmd_follow(boss: Boss, args) -> int:
         if last.get("") != status:
             last[""] = status
             changes.append({"run": body.get("id"), "status": status})
+        said = str(body.get("blocked_reason") or "")
+        if said and last.get("blocked_reason") != said:
+            last["blocked_reason"] = said
+            changes.append({"run": body.get("id"), "status": status, "reason": said})
         for change in changes:
             if args.json:
                 print(json.dumps(change), flush=True)
+            elif "reason" in change:
+                print(f"  run {change['run']}: {change['reason']}", flush=True)
             elif "run" in change:
                 print(f"  run {change['run']}: {change['status']}", flush=True)
             else:

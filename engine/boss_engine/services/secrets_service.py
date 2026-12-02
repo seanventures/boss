@@ -140,6 +140,12 @@ def put_secret(connection, settings: Settings, *, project_id: str, name: str,
     emit_event(connection, project_id, "secret.written", actor, "secret_ref", row["id"],
                {"name": name, "backend": backend, "kind": secret_kind,
                 "fingerprint": meta["fingerprint"], **({"version": version} if version else {})})
+    # A ROTATED SECRET may be the login or key a parked step waits on (environment_blockers):
+    # it is tried again now. One still refused parks again at once, its `since` kept.
+    from . import environment_blockers
+
+    environment_blockers.poke(connection, reason="a secret was written",
+                              causes=environment_blockers.CREDENTIAL_CAUSES, resolve_now=True)
     return {"secret_ref_id": row["id"], "name": name, "ref_key": key,
             "backend": backend, "secret_kind": secret_kind,
             "fingerprint": meta["fingerprint"], "last4": meta["last4"],

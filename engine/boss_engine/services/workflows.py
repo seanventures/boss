@@ -6534,6 +6534,17 @@ def claim_step(
     from . import work_hold
 
     if work_hold.active(connection, "workflow.step"):
+        # SAID ON THE RUN (BOSSAPP-1561): the step panel showed no reason for a held step.
+        from .environment_blockers import hold_sentence
+
+        said = hold_sentence(connection)
+        if said and run.get("blocked_reason") != said:
+            connection.execute(
+                text("UPDATE workflow_runs SET blocked_reason = :s, updated_at = now() "
+                     "WHERE id = :id AND status IN ('running', 'waiting') AND EXISTS ("
+                     "SELECT 1 FROM workflow_step_runs s WHERE s.workflow_run_id = :id "
+                     "AND s.status = 'ready')"),
+                {"s": said[:1000], "id": run_id})
         return None
     # Attempts past their step's timeout end first, so one is failed (and maybe retried, or
     # sent down its error path) rather than reclaimed below as a mere lapsed lease.
@@ -6709,6 +6720,14 @@ def claim_step(
                  "WHERE id=:id AND blocked_reason=:sentence"),
             {"id": run_id, "sentence": str(waited["sentence"])[:1000]},
         )
+    # An environment blocker's "Resumed at …" and the infra hold's "Waiting on disk space …"
+    # (environment_blockers) end when a step is claimed again too.
+    connection.execute(
+        text("UPDATE workflow_runs SET blocked_reason=NULL, updated_at=now() WHERE id=:id "
+             "AND (blocked_reason LIKE 'Resumed at %' OR blocked_reason LIKE "
+             "'Waiting on disk space · %')"),
+        {"id": run_id},
+    )
     _emit_step_event(
         connection,
         run,
@@ -7837,6 +7856,15 @@ def fail_step(
         raise WorkflowNotFoundError("Workflow step run not found.")
     if row["status"] not in {"leased", "running"} or row["lease_owner"] != worker_id:
         raise WorkflowLeaseError("Workflow step is not leased by this worker.")
+    # THE ENVIRONMENT IS NOT THE WORK (environment_blockers, BOSSAPP-1561): no internet, a
+    # usage limit, a login that expired, a full disk. Never a failure and never an attempt:
+    # the step parks "Waiting on …" and resumes the moment the blocker clears.
+    from . import environment_blockers
+
+    blocker = environment_blockers.classify(exception if exception is not None else error)
+    if blocker is not None:
+        return _serialize_step(environment_blockers.park_step(
+            connection, project_id=project_id, row=row, blocker=blocker))
     original = error
     cause: object = exception if exception is not None else error
     error, retryable = retryable_failure(error, retryable)
