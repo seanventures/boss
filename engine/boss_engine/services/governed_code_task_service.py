@@ -5158,7 +5158,7 @@ def classify_against_base(*, project_id: str, root: Path, base_branch: str, test
                            fail_output: str, cwd_rel: str = ".",
                            cache: Optional[dict] = None,
                            rerun: Optional[Callable[[str, Sequence[str]], str]] = None,
-                           engine: Any = None,
+                           engine: Any = None, loopback_slice: Optional[tuple] = None,
                            ) -> Optional["baseline_verify.BaselineRecord"]:
     """L1 baseline-aware verification, wired to the real verify gate: the failing test ids the
     gate just saw, reclassified against the commit the build started from, so a repair round is
@@ -5186,7 +5186,21 @@ def classify_against_base(*, project_id: str, root: Path, base_branch: str, test
     base_outcomes = {tid: bucket[tid] for tid in failing_ids if tid in bucket}
     return baseline_verify.classify(
         failing_ids, fail_output, base_outcomes,
-        classify_environment=baseline_verify.default_classify_environment)
+        classify_environment=baseline_verify.environment_classifier(loopback_slice))
+
+
+def _run_loopback_slice(sandbox: Any) -> Optional[tuple]:
+    """The build sandbox's own loopback port slice (BOSSAPP-1537), or None when it has none."""
+    ident = getattr(sandbox, "_sandbox", None)
+    uid = getattr(ident, "uid", None)
+    if uid is None:
+        return None
+    try:
+        from .sandbox_identity import loopback_port_range_for_uid
+
+        return loopback_port_range_for_uid(int(uid))
+    except Exception:  # noqa: BLE001 — unknown slice: a refusal is the change's
+        return None
 
 
 #: The slice of the implement budget kept for the same-model warm fix (pre-mortem finding 11).
@@ -10536,7 +10550,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     baseline_record = classify_against_base(
                         project_id=project_id, root=root, base_branch=base_branch,
                         test_cmd=test_cmd, fail_output=fail_output,
-                        cwd_rel=last_verify_cwd or ".", engine=engine)
+                        cwd_rel=last_verify_cwd or ".", engine=engine,
+                        loopback_slice=_run_loopback_slice(sandbox))
                 except Exception:  # noqa: BLE001 — baseline classification never blocks a build
                     _log_caught(logger)
                     baseline_record = None

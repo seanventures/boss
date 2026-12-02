@@ -289,16 +289,36 @@ def _base_run_completed(base_output: str) -> bool:
     return bool(_RUN_SUMMARY.search(base_output or ""))
 
 
-def default_classify_environment(test_id: str, slice_text: str, signal: Optional[str]) -> tuple:
-    """The production classify_environment: an environment signal (import/module/permission
-    error, a collection failure) before any assertion ran means the change did not cause it."""
-    if signal:
-        return ("environment", f"{signal} before any assertion on the change")
-    refused = loopback_refused(slice_text)
-    if refused:
-        return ("environment", "couldn't run here: the sandbox refused the test's own loopback "
-                               f"connection ({refused})")
-    return ("caused", "new failure introduced by this change")
+def refused_port(slice_text: str) -> Optional[int]:
+    """The port of the loopback refusal in a test's own output, or None."""
+    match = re.search(r":(\d+): (?:connect|bind): ", loopback_refused(slice_text) or "")
+    return int(match.group(1)) if match else None
+
+
+def environment_classifier(loopback_slice: Optional[tuple] = None) -> Callable:
+    """The classify_environment for one run. A REFUSED LOOPBACK CONNECTION is the sandbox's
+    doing only when its port is PROVABLY outside the run's own loopback slice [start, end] (the
+    fence refused it, BOSSAPP-1537); without the slice, or with the port inside it, the refusal
+    is a server the change should have started and did not — CAUSED (PR #439 review: a change
+    that stops TestHealth's server from starting must fail `nothing_broke`). A test that fails
+    the same way on the base never reaches here (classify: pre_existing)."""
+    def classify_environment(test_id: str, slice_text: str, signal: Optional[str]) -> tuple:
+        if signal:
+            return ("environment", f"{signal} before any assertion on the change")
+        refused = loopback_refused(slice_text)
+        port = refused_port(slice_text) if refused else None
+        if port is not None and loopback_slice:
+            start, end = int(loopback_slice[0]), int(loopback_slice[1])
+            if not start <= port <= end:
+                return ("environment", "couldn't run here: the sandbox refused the test's own "
+                                       f"loopback connection to port {port}, outside this "
+                                       f"run's ports {start}-{end} ({refused})")
+        return ("caused", "new failure introduced by this change")
+    return classify_environment
+
+
+#: No slice known: a loopback refusal is never assumed to be the sandbox's.
+default_classify_environment = environment_classifier(None)
 
 
 def cleanup_findings(record: BaselineRecord) -> list:

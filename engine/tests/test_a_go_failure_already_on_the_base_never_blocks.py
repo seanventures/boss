@@ -110,9 +110,31 @@ def test_a_refused_loopback_connection_is_couldnt_run_here_not_a_failure():
             "--- FAIL: TestPlain (0.00s)\n    p_test.go:4: wrong answer\nFAIL\n"
             f"FAIL\t{PROXY}\t0.8s\n")
     ids = bv.extract_test_ids(head)
-    rec = bv.classify(ids, head, {}, classify_environment=bv.default_classify_environment)
+    # The run's own slice is 21000-21009: port 33503 is outside it, so the fence refused it.
+    fenced = bv.environment_classifier((21000, 21009))
+    rec = bv.classify(ids, head, {}, classify_environment=fenced)
     assert [c.test_id for c in rec.environment] == [OAUTH]
     assert "couldn't run here" in rec.environment[0].reason
     assert [c.test_id for c in rec.caused] == [f"{PROXY}::TestPlain"]   # its own output: a defect
-    only_env = bv.classify([OAUTH], head, {}, classify_environment=bv.default_classify_environment)
+    only_env = bv.classify([OAUTH], head, {}, classify_environment=fenced)
     assert g.suite_failures_not_caused(only_env).startswith("couldn't run here")
+    # No slice known: a refusal is never assumed to be the sandbox's.
+    unknown = bv.classify([OAUTH], head, {}, classify_environment=bv.default_classify_environment)
+    assert [c.test_id for c in unknown.caused] == [OAUTH]
+
+
+def test_a_refused_connection_inside_the_runs_own_ports_is_the_changes_failure():
+    """PR #439 review: TestHealth fails with `connection refused` on a port INSIDE the run's
+    slice and passed on the base — the change stopped the server from starting. Caused, and
+    nothing_broke fails."""
+    health = f"{PROXY}::TestHealth"
+    head = ("    health_test.go:20: Get \"http://127.0.0.1:21004/healthz\": dial tcp "
+            "127.0.0.1:21004: connect: connection refused\n"
+            "--- FAIL: TestHealth (0.01s)\nFAIL\n"
+            f"FAIL\t{PROXY}\t0.3s\n")
+    ids = bv.extract_test_ids(head)
+    assert ids == [health] or health in ids
+    rec = bv.classify([health], head, {health: "passed"},
+                      classify_environment=bv.environment_classifier((21000, 21009)))
+    assert [c.test_id for c in rec.caused] == [health] and not rec.environment
+    assert g.suite_failures_not_caused(rec) == ""        # nothing_broke stays failed
