@@ -1973,7 +1973,9 @@ def _plural(n: int, one: str, many: str) -> str:
 
 
 def _trim(value: Any, limit: int = 300) -> Optional[str]:
-    lines = [ln.strip() for ln in str(value or "").splitlines() if ln.strip()]
+    from .knowledge.citation_words import in_words
+
+    lines = [ln.strip() for ln in str(in_words(value) or "").splitlines() if ln.strip()]
     if not lines:
         return None
     out = " ".join(lines[:3])

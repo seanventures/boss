@@ -294,7 +294,8 @@ def from_validation(rec: Mapping[str, Any], prefix: str = "") -> tuple[list[dict
           # A repo check of a touched file judges the file, not where each line came from: a
           # change's own edits are not "unexplained" (that rule is a remediation's).
           "unexplained_hunks": ([] if rec.get("kind") == "repo_check" else
-                                [str(h["id"]) for h in hunks if not by_hunk.get(str(h["id"]))])}
+                                [str(h["id"]) for h in hunks if not by_hunk.get(str(h["id"]))
+                                 and not h.get("formatting")])}
     return findings, row, vs
 
 

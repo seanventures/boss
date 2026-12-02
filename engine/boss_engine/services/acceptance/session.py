@@ -1271,6 +1271,24 @@ def prepare_dependencies(root: Path, settings: Any = None, *,
     return notes
 
 
+def _prefetch_go(root: Path, ident: Any, settings: Any = None) -> list[str]:
+    """`go mod download` into the module cache the sealed session's commands read (its TMPDIR,
+    sandbox_identity.env), before the seal. Off with settings.acceptance_install_deps = False.
+    Notes; never raises."""
+    if settings is not None and getattr(settings, "acceptance_install_deps", True) is False:
+        return []
+    if not (Path(root) / "go.mod").is_file():
+        return []
+    try:
+        from ..toolchain_prefetch import prefetch_go
+
+        cache = (ident.env({}) or {}).get("GOMODCACHE") if ident is not None else None
+        return prefetch_go(Path(root), Path(cache) if cache else None)
+    except Exception as exc:  # noqa: BLE001 — said, never raised
+        _log.info("acceptance sandbox: go prefetch failed", exc_info=True)
+        return [f"go modules were not prefetched ({type(exc).__name__})"]
+
+
 def prepare_base(root: Path, base_ref: Optional[str]) -> tuple[Optional[Path], Optional[str], str]:
     """THE BASE COMMIT BESIDE THE CLONE (PR #436 review): a lint failure that already fails on
     the base is not this change's. Checks out the merge base of HEAD and `base_ref` (its tip
@@ -1398,7 +1416,11 @@ def open_sandbox(settings: Any, *, run_id: str, source: Any = None, head_sha: Op
         base_root, base_sha, base_note = prepare_base(root, base_ref)
         _cut_remotes(root)
         head = _git(["rev-parse", "HEAD"], root)
-        setup = prepare_dependencies(root, settings) + ([base_note] if base_note else [])
+        # EVERY DEPENDENCY THE PROJECT'S CHECKS NEED, BEFORE THE SEAL (toolchain_prefetch): Go
+        # modules into the sealed uid's own module cache (`go mod download`, hardened, no repo
+        # code), then the registry-only Node install.
+        setup = _prefetch_go(root, ident, settings) + prepare_dependencies(root, settings) \
+            + ([base_note] if base_note else [])
         protect_clone(root)
         if base_root is not None:
             protect_base(base_root, root)

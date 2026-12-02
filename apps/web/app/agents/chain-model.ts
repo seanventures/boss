@@ -8,7 +8,7 @@
  * Nothing here writes an edge label. Every hop carries the server's `edgeLabel` from the act it
  * stands for (spec §9: edge_label() is the single source).
  */
-import { usd } from "../../lib/money";
+import { spendLabel as moneySpendLabel, usd } from "../../lib/money";
 import type { Act, ActHow, AvatarState, AvatarVariant, Chain } from "../../lib/agent-world-types";
 import { BOSS_RAN_IT, HUMAN, NOT_AN_AGENT } from "../../lib/ran-as";
 
@@ -439,9 +439,7 @@ export function costLabel(cost: number): string {
  * alone said nothing happened (included_spend.py keeps the two apart, and so does this).
  */
 export function spendLabel(cost: number, included = 0): string {
-  if (included > 0 && cost > 0) return `${usd(cost)} + ${usd(included)} included`;
-  if (included > 0) return `${usd(included)} included`;
-  return usd(cost);
+  return moneySpendLabel(cost, included);
 }
 
 /** The ribbon's cost: the same (money, included) pair the chain says, or nothing when both are zero. */

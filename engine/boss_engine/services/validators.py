@@ -257,6 +257,41 @@ def _pairs(h: Mapping[str, Any]) -> list[tuple[int, Optional[str], Optional[str]
             for k in range(max(len(olds), len(news)))]
 
 
+def same_data(old: Optional[str], new: Optional[str]) -> bool:
+    """Two lines that say the same thing in different spelling: the same key with the same
+    parsed YAML value (`path: /v1/payments` and `path: "/v1/payments"`, `x: 1` and `x:  1`).
+    A formatter's re-spelling is not a change of the file's data (video 2 chain, 2026-12-02: the
+    repository's own `gwlint --fix` quoted a path and the merge was blocked on an "unexplained"
+    hunk)."""
+    if old is None or new is None or old == new:
+        return old == new and old is not None
+    import yaml
+
+    def parsed(line: str) -> Any:
+        try:
+            return yaml.safe_load(line.strip())
+        except Exception:  # noqa: BLE001 — not one YAML line: not judged equal
+            return _NOT_YAML
+    a, b = parsed(old), parsed(new)
+    if a is _NOT_YAML or b is _NOT_YAML:
+        return False
+    indent = (len(old) - len(old.lstrip(" -")), len(new) - len(new.lstrip(" -")))
+    dash = (old.lstrip().startswith("-"), new.lstrip().startswith("-"))
+    return a == b and indent[0] == indent[1] and dash[0] == dash[1]
+
+
+_NOT_YAML = object()
+
+
+def formatting_hunks(lines: Sequence[Mapping[str, Any]]) -> set:
+    """The hunks whose every changed line is a re-spelling of the same data (same_data)."""
+    by: dict[str, list] = {}
+    for ln in lines:
+        by.setdefault(str(ln.get("hunk_id")), []).append(ln)
+    return {hid for hid, mine in by.items()
+            if mine and all(same_data(x.get("old"), x.get("new")) for x in mine)}
+
+
 def changed_lines(input_text: str, out_text: Optional[str], auto_text: Optional[str],
                   hint: Sequence[Mapping[str, Any]]) -> tuple[list[dict], list[dict]]:
     """``(hunks of input → target, changed lines)``. Each line: ``{hunk_id, i, j, old, new,
@@ -360,8 +395,55 @@ def hosts(text: Optional[str]) -> set[str]:
     return {m.group(1).lower() for m in _URL_HOST.finditer(str(text or ""))}
 
 
-def security_changes(input_text: str, out_text: Optional[str], lines: Sequence[Mapping[str, Any]]
-                     ) -> list[dict]:
+#: A scheme pair whose second member only adds transport security, the host kept.
+_SECURE_SCHEMES = {"http": "https", "ws": "wss", "ftp": "ftps", "ldap": "ldaps", "amqp": "amqps",
+                   "mqtt": "mqtts", "redis": "rediss"}
+#: key: (weak value, hardened value) — a flag flipped only toward safety.
+_HARDENED_FLAGS = {"insecure": ("true", "false"), "insecure_skip_verify": ("true", "false"),
+                   "skip_verify": ("true", "false"), "verify": ("false", "true"),
+                   "verify_tls": ("false", "true"), "tls_verify": ("false", "true"),
+                   "allow_insecure": ("true", "false")}
+
+
+def _value_of(line: Optional[str]) -> tuple[str, str]:
+    """(key, value) of one YAML line, both stripped of quotes; ("", line) when no key."""
+    m = re.match(r"\s*-?\s*([A-Za-z0-9_.\-]+)\s*:\s*(.*)$", str(line or ""))
+    if not m:
+        return "", str(line or "").strip().strip("\"'")
+    return m.group(1).lower(), m.group(2).split(" #", 1)[0].strip().strip("\"'")
+
+
+def hardening(old: Optional[str], new: Optional[str]) -> bool:
+    """A changed line that ONLY makes the config safer, explained by its own direction: the same
+    URL with a secure scheme (`http://h/x` → `https://h/x`, host and path kept), or a TLS flag
+    flipped toward verification. Anything else — another host, a different path, a flag the
+    other way — is not."""
+    if old is None or new is None:
+        return False
+    k_old, v_old = _value_of(old)
+    k_new, v_new = _value_of(new)
+    if k_old != k_new:
+        return False
+    so, _, rest_old = v_old.partition("://")
+    sn, _, rest_new = v_new.partition("://")
+    if rest_old and rest_new and rest_old == rest_new \
+            and _SECURE_SCHEMES.get(so.lower()) == sn.lower():
+        return True
+    flag = _HARDENED_FLAGS.get(k_new)
+    return bool(flag) and (v_old.lower(), v_new.lower()) == flag
+
+
+def named_by_brief(new: Optional[str], brief: Optional[str]) -> bool:
+    """The person's brief names this exact change: the new value (at least 6 characters, so a
+    bare `true` never counts) appears in it word for word."""
+    if not new or not brief:
+        return False
+    _k, value = _value_of(new)
+    return len(value) >= 6 and value.lower() in str(brief).lower()
+
+
+def security_changes(input_text: str, out_text: Optional[str], lines: Sequence[Mapping[str, Any]],
+                     *, brief: Optional[str] = None) -> list[dict]:
     """The changed lines on security-sensitive keys (auth, jwks, issuer, upstream, tls…) that
     nothing accounts for: ``[{line…, keys, why}]``, ``why`` one of ``unexplained`` (no finding
     asks for the line), ``host_changed`` (a fix that moves a URL to another host: a scheme fix
@@ -381,8 +463,14 @@ def security_changes(input_text: str, out_text: Optional[str], lines: Sequence[M
         why = []
         # The mechanical fixer's own lines are its rule's (it writes nothing else); only the
         # agent's can be unexplained.
+        # EXPLAINED (laptop chain 2026-12-01: a correct `http://` → `https://` on
+        # `upstreams › lumen-pay-core › url` was a P0 "Needs you" while the validator could not
+        # run): a line a validator finding asks for, a pure hardening (the same URL on a secure
+        # scheme, a TLS flag toward verification), or one the person's brief names.
         if on_sensitive and ln["finding"] is None and ln["kind"] != "auto" \
-                and (ln["old"] or "").strip() != (ln["new"] or "").strip():
+                and (ln["old"] or "").strip() != (ln["new"] or "").strip() \
+                and not hardening(ln["old"], ln["new"]) and not named_by_brief(ln["new"], brief) \
+                and not same_data(ln["old"], ln["new"]):
             why.append("unexplained")
         if moved:
             why.append("host_changed")
@@ -437,7 +525,8 @@ def record(*, c: Mapping[str, Any], validator: Mapping[str, Any], version: Optio
            commands: Mapping[str, Optional[str]], exits: Mapping[str, Any],
            out_text: Optional[str], auto_text: Optional[str],
            ruleset: Optional[Mapping[str, Any]] = None, guard: Optional[dict] = None,
-           error: Optional[str] = None) -> dict:
+           error: Optional[str] = None, could_not_run: Optional[Mapping[str, Any]] = None
+           ) -> dict:
     """``boss.validation/v1`` from one validation: the tool's findings on the partner's input
     (V-01…), the fixes as hunks of input → target, its findings on the target.
 
@@ -517,9 +606,14 @@ def record(*, c: Mapping[str, Any], validator: Mapping[str, Any], version: Optio
     fixes: list[dict] = []
     for fid in dict.fromkeys(ln["finding"] for ln in lines if ln["finding"]):
         fixes.append(_entry([ln for ln in lines if ln["finding"] == fid], fid))
+    # A RE-SPELLING IS NOT A CHANGE (same_data): a hunk that only re-quotes or re-spaces values
+    # is recorded as `formatting`, never as an unexplained change a person must accept.
+    respelled = formatting_hunks(lines)
     for hid in dict.fromkeys(ln["hunk_id"] for ln in lines if not ln["finding"]):
-        fixes.append({**_entry([ln for ln in lines if not ln["finding"] and ln["hunk_id"] == hid],
-                               None), "unexplained": True})
+        mine = [ln for ln in lines if not ln["finding"] and ln["hunk_id"] == hid]
+        fixes.append({**_entry(mine, None),
+                      **({"formatting": True} if str(hid) in respelled
+                         else {"unexplained": True})})
     for f in findings:
         mine = [ln for ln in lines if ln["finding"] == f["id"]]
         if mine:
@@ -607,7 +701,7 @@ def record(*, c: Mapping[str, Any], validator: Mapping[str, Any], version: Optio
     # keys are P0 guard findings, and a P0 sharing their hunk (or one whose hunk introduced a new
     # finding) is not fixed until a person accepts the change.
     guards: list[dict] = []
-    sec = security_changes(input_text, out_text, lines)
+    sec = security_changes(input_text, out_text, lines, brief=c.get("_brief"))
     for n, hid in enumerate(dict.fromkeys(x["hunk_id"] for x in sec), start=1):
         mine = [x for x in sec if x["hunk_id"] == hid]
         first = mine[0]
@@ -697,10 +791,15 @@ def record(*, c: Mapping[str, Any], validator: Mapping[str, Any], version: Optio
                   "findings": after_ids} if after_ran else None,
         "findings": findings,
         "hunks": [{"id": h["id"], "line": h["i1"] + 1, "out_line": h["j1"] + 1,
-                   "removed": len(h["before"]), "added": len(h["after"])} for h in all_hunks],
+                   "removed": len(h["before"]), "added": len(h["after"]),
+                   **({"formatting": True} if str(h["id"]) in respelled else {})}
+                  for h in all_hunks],
         "evidence": evidence,
         "guard": guard,
         "error": error or (guard or {}).get("code"),
+        # THE CHECKER COULD NOT RUN HERE ({phase, reason, exit}): unknown, never a rejection
+        # (checks_passed → None). Distinct from `error`, which a guard's refusal also sets.
+        **({"could_not_run": dict(could_not_run)} if could_not_run else {}),
         # Comments in the target that SAY a finding was fixed (review_packet judges them
         # against the findings' status: a claim for an open finding is a claim without evidence).
         "comment_claims": comment_claims(out_lines, findings, in_lines=in_lines),
@@ -851,8 +950,72 @@ def open_blocking(rec: Optional[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
             and f.get("severity") in BLOCKING]
 
 
-def checks_passed(rec: Optional[Mapping[str, Any]]) -> bool:
-    """The record's verdict: no open P0/P1 and no error (a guard that refused the run)."""
+#: What a validator's output says when the CHECKER could not run here, not when the file failed:
+#: (pattern, plain reason). First match wins; anything else that is not a report is said as
+#: "its output was not a report".
+_COULD_NOT_RUN = (
+    (re.compile(r"(?i)(proxyconnect|dial tcp|lookup [^\s]+ on|no such host|network is "
+                r"unreachable|operation not permitted|connection refused|i/o timeout|"
+                r"temporary failure in name resolution|getaddrinfo|ENOTFOUND|EAI_AGAIN|"
+                r"could not resolve host|failed to fetch|ECONNREFUSED)"),
+     "it could not download what it needs (no network in the sandbox)"),
+    (re.compile(r"(?i)(command not found|no such file or directory|not found in \$PATH|"
+                r"executable file not found|cannot find module|ModuleNotFoundError|"
+                r"is not installed)"),
+     "its program is not installed here"),
+    (re.compile(r"(?i)(go: .*requires go|toolchain|unsupported (?:version|engine)|"
+                r"SyntaxError|cannot find package|missing go\.sum entry|undefined:|"
+                r"build failed|compilation failed|error: could not compile)"),
+     "it could not be built here"),
+)
+
+
+def could_not_run(exit_code: Any, output: Optional[str]) -> str:
+    """Why a validator run that produced NO REPORT could not check the file, in plain words.
+    A checker that could not run says nothing about the file: its run is "couldn't validate
+    here", never a rejection of the input (laptop chain 2026-12-01: `go run ./cmd/gwlint` could
+    not download gopkg.in/yaml.v3 in the sealed sandbox and a correct file was rejected)."""
+    text = str(output or "")
+    for pattern, reason in _COULD_NOT_RUN:
+        if pattern.search(text):
+            return reason
+    if exit_code in (None, 126, 127):
+        return "its program could not be started here"
+    return f"its output was not a report (exit {exit_code})"
+
+
+#: The error a record made before `could_not_run` existed (BOSS ≤ 1.0.2) for the same case.
+_LEGACY_NO_REPORT = ("the validator's output on the input is not a report",
+                     "the validator's output on the target is not a report")
+
+
+def unvalidated(rec: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """Why this record could not validate the file here (its checker could not run), or None.
+    A guard's refusal is never this: it is a verdict. Reads a record from before
+    `could_not_run` too (its error said "…is not a report")."""
+    if not rec or rec.get("guard"):
+        return None
+    cnr = rec.get("could_not_run")
+    if isinstance(cnr, Mapping):
+        return str(cnr.get("reason") or "the checker could not run here")
+    err = str(rec.get("error") or "")
+    if err in _LEGACY_NO_REPORT:
+        seed = ((rec.get("fix") or {}).get("seed") or {}) if isinstance(rec.get("fix"),
+                                                                         Mapping) else {}
+        return could_not_run((rec.get("before") or {}).get("exit")
+                             if isinstance(rec.get("before"), Mapping) else None,
+                             str(seed.get("why") or ""))
+    return None
+
+
+def checks_passed(rec: Optional[Mapping[str, Any]]) -> Optional[bool]:
+    """The record's verdict: no open P0/P1 and no error (a guard that refused the run).
+
+    None — UNKNOWN — when the checker could not run here (``could_not_run``): that is never a
+    rejection of the input. A workflow's "checks pass?" (`not (checks_passed == False)`) then
+    goes on to the person's merge, with the report saying the file was not validated here."""
+    if unvalidated(rec):
+        return None
     return bool(rec) and not (rec or {}).get("error") and not open_blocking(rec)
 
 
@@ -880,7 +1043,10 @@ def report_markdown(rec: Optional[Mapping[str, Any]]) -> str:
     fixed = sum(1 for f in findings if f.get("status") == "fixed")
     file_ = (rec.get("input") or {}).get("file") or rec.get("target") or "the file"
     checker = (rec.get("validator") or {}).get("id") or "the repository's checker"
-    if rec.get("error"):
+    if unvalidated(rec):
+        head = (f"**Couldn't validate here:** {_cell(unvalidated(rec))}"
+                " — the file was not judged; a person decides at the merge")
+    elif rec.get("error"):
         head = f"**Not validated:** {_cell(rec.get('error'))}"
     elif blocking:
         head = (f"**{len(blocking)} blocking finding{'s' if len(blocking) != 1 else ''} "

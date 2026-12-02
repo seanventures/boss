@@ -539,6 +539,44 @@ def _call_stage(purpose: Any) -> str:
     return getattr(purpose, "step", None) or "model_call"
 
 
+def optional_call_adapter(connection: Any, settings: Any, project_id: Optional[str], *,
+                          purpose: Any = None) -> Any:
+    """The project's chat adapter for a call BOSS can do without (a PR's review packet), with
+    every OTHER configured flat-rate engine behind it: when the first one is not usable here
+    (not signed in, no credential, its usage limit — FallingBackAdapter's "unavailable"), the
+    call goes to the next instead of failing on a login nobody can fix mid-build (laptop chain,
+    2026-12-01: the claude CLI said "Not logged in" while the Codex subscription was connected).
+    Only unmetered engines are added (UNMETERED: subscriptions and local models) — an optional
+    call never moves onto money nobody chose to spend. A model failure that is the model's own
+    (a bad answer) is not "unavailable" and is not retried elsewhere."""
+    primary = project_chat_adapter(connection, settings, project_id, purpose=purpose)
+    first = getattr(getattr(primary, "_boss_choice", None), "engine", "") or ""
+    try:
+        from .setup_service import connected_engines
+
+        others = [(engine, info) for engine, info in
+                  connected_engines(connection, routed_settings(connection, settings, project_id),
+                                    project_id or "").items()
+                  if engine != first and engine in UNMETERED]
+    except Exception:  # noqa: BLE001 — no list: the primary alone, as before
+        others = []
+    if not others:
+        return primary
+    from .claude_cli_adapter import FallingBackAdapter
+
+    chain = primary
+    resolved = routed_settings(connection, settings, project_id)
+    for engine, info in others:
+        try:
+            nxt = adapter_for(ModelChoice(engine, "another configured engine, for an optional call",
+                                          (info or {}).get("source_id")),
+                              connection, resolved, project_id)
+        except Exception:  # noqa: BLE001 — an engine that cannot be built is skipped
+            continue
+        chain = FallingBackAdapter(chain, nxt)
+    return chain
+
+
 def _failover(adapter: Any, decision: Any, settings: Any, project_id: Optional[str],
               purpose: Any) -> Any:
     """The adapter, recorded against its route and retried on the next source when its own

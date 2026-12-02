@@ -201,6 +201,12 @@ fence_network() {
     if [ "$family" = "ipv4" ]; then
       echo "-A BOSS_SANDBOX_LO -o lo -d 127.0.0.11/32 -p udp --dport 53 -j ACCEPT"
       echo "-A BOSS_SANDBOX_LO -o lo -d 127.0.0.11/32 -p tcp --dport 53 -j ACCEPT"
+      # Docker's embedded DNS DNATs 127.0.0.11:53 to a random port in the nat OUTPUT chain,
+      # which runs BEFORE this filter: the packet filtered here has that port, not 53, and a
+      # build could not resolve `egress` ("lookup egress on 127.0.0.11:53: … operation not
+      # permitted", laptop 2026-12-01). Matched on the ORIGINAL destination port too.
+      echo "-A BOSS_SANDBOX_LO -o lo -d 127.0.0.11/32 -p udp -m conntrack --ctorigdstport 53 -j ACCEPT"
+      echo "-A BOSS_SANDBOX_LO -o lo -d 127.0.0.11/32 -p tcp -m conntrack --ctorigdstport 53 -j ACCEPT"
     fi
     if [ -n "$lo_proxy_ports" ]; then
       echo "-A BOSS_SANDBOX_LO -o lo -d $lo_dst -p tcp --dport $lo_proxy_ports -j ACCEPT"

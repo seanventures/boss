@@ -113,7 +113,7 @@ class CodexCliAdapter(CliChatBrain):
         try:
             proc = owned_process.run(
                 low_priority(cmd), input=prompt, capture_output=True, text=True,
-                timeout=timeout, cwd=self._scratch_dir(), env=self._child_env(),
+                timeout=timeout, cwd=self._scratch_dir(), env=self._child_env(), **self.SPAWN,
             )
         except FileNotFoundError as exc:
             raise RuntimeError(

@@ -87,7 +87,9 @@ export type ReviewPacket = {
   counts: Record<Sev, PacketCount> & { unmapped: number; review: ReviewCount | null };
   findings: Finding[];
   vs_input: { file: string; hunks: number; added: number; removed: number; hunks_by_finding: Record<string, string[]>; unexplained_hunks: string[] };
-  validators: { id: string; ruleset: string; before: number; after_open: number; after_waived: number; exit: number | null; evidence: string }[];
+  validators: { id: string; ruleset: string; before: number; after_open: number; after_waived: number; exit: number | null; evidence: string;
+    /** Why the checker could not run here (a download it could not make, output that is no report). */
+    error?: string }[];
   tests: { id: string; suite: string; passed: number; failed: number; evidence: string; ok: boolean | null }[];
   contract: ContractCase[];
   risks: { text: string; refs: string[] }[];
@@ -229,7 +231,7 @@ export function parsePacket(v: unknown): ReviewPacket | null {
                 ? { found: n(o(c.review).found), open: n(o(c.review).open), deferred: n(o(c.review).deferred), blocking: n(o(c.review).blocking) } : null },
     findings,
     vs_input: { file: s(vi.file), hunks: n(vi.hunks), added: n(vi.added), removed: n(vi.removed), hunks_by_finding: hbf, unexplained_hunks: strs(vi.unexplained_hunks) },
-    validators: a(x.validators).map((y) => { const z = o(y); return { id: s(z.id), ruleset: s(z.ruleset), before: n(z.before), after_open: n(z.after_open), after_waived: n(z.after_waived), exit: nn(z.exit), evidence: s(z.evidence) }; }),
+    validators: a(x.validators).map((y) => { const z = o(y); return { id: s(z.id), ruleset: s(z.ruleset), before: n(z.before), after_open: n(z.after_open), after_waived: n(z.after_waived), exit: nn(z.exit), evidence: s(z.evidence), ...(s(z.error) ? { error: s(z.error) } : {}) }; }),
     tests: a(x.tests).map((y) => { const z = o(y); return { id: s(z.id), suite: s(z.suite), passed: n(z.passed), failed: n(z.failed), evidence: s(z.evidence), ok: typeof z.ok === "boolean" ? z.ok : null }; }),
     contract: a(x.contract).map(parseCase).filter((k) => k.case),
     risks: a(x.risks).map((y) => ({ text: s(o(y).text), refs: strs(o(y).refs) })).filter((r) => r.text),

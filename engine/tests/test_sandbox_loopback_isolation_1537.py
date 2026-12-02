@@ -107,7 +107,8 @@ def _run_fence_capture(tmp_path: Path, *, extra_env: Optional[dict[str, str]] = 
 
 
 def _eval_lo_chain(restore_lines: list[str], *, uid: int, dst_ip: str, proto: str, dport: int,
-                   ctstate: str = "NEW") -> tuple[str, Optional[int]]:
+                   ctstate: str = "NEW", orig_dport: Optional[int] = None
+                   ) -> tuple[str, Optional[int]]:
     """Evaluate a NEW loopback packet against the rendered BOSS_SANDBOX_LO chain.
 
     Returns (verdict, connmark) where verdict is 'ACCEPT' or 'REJECT' and connmark is the
@@ -146,6 +147,10 @@ def _eval_lo_chain(restore_lines: list[str], *, uid: int, dst_ip: str, proto: st
                     break
             if not matched_port:
                 continue
+        # The ORIGINAL destination port (before a DNAT: Docker's DNS on 127.0.0.11:53).
+        m_orig = re.search(r"--ctorigdstport (\d+)", line)
+        if m_orig and int(m_orig.group(1)) != (dport if orig_dport is None else orig_dport):
+            continue
         m_ct = re.search(r"--ctstate (\S+)", line)
         if m_ct and ctstate not in m_ct.group(1).split(","):
             continue
@@ -309,6 +314,14 @@ def test_concurrent_runs_loopback_rules_isolate_peers_and_control_plane(tmp_path
     assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto="udp", dport=53)[0] == "ACCEPT"
     assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto="tcp", dport=53)[0] == "ACCEPT"
     assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto="tcp", dport=8000)[0] == "REJECT"
+    # Docker's embedded DNS, DNAT-ed to a random port before this filter (laptop 2026-12-01:
+    # "lookup egress on 127.0.0.11:53: … operation not permitted"): accepted by its original
+    # port 53, and nothing else on 127.0.0.11 is.
+    for proto in ("udp", "tcp"):
+        assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto=proto,
+                              dport=46163, orig_dport=53)[0] == "ACCEPT", proto
+        assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto=proto,
+                              dport=46163, orig_dport=8000)[0] == "REJECT", proto
     assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.2", proto="tcp", dport=range_a[0])[0] == "REJECT"
 
 

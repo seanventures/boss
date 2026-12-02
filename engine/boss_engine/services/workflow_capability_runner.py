@@ -3174,8 +3174,11 @@ def _repo_contract_cases(connection: Connection, ctx: Any, project_id: str, step
                 connection, settings, project_id, source,
                 {"contract_tests.yaml": contract_tests.REPO_FILE})
                 .get("contract_tests.yaml") or {}).get("text")
-    except Exception:  # noqa: BLE001 — unreadable is the same as absent, said below
-        text_ = None
+    except Exception as error:  # noqa: BLE001 — unreadable is said as unreadable, not absent
+        log.info("contract tests not read for build %s", built, exc_info=True)
+        raise SettledCapabilityError(
+            f"The project's contract tests ({contract_tests.REPO_FILE}) could not be read from "
+            f"build {built}: {type(error).__name__}: {str(error)[:200]}") from error
     try:
         declared = contract_tests.from_repo(text_)
     except contract_tests.CaseError as error:
@@ -3253,7 +3256,10 @@ def _notification_text(context: dict[str, Any], message: Any) -> tuple[str, str]
                          ("Pull request", "pull_request_url"), ("Record", "document_id")):
         value = _from_any_step(context, field)
         if value:
-            lines.append(f"{label}: {value}")
+            # A local change set is said as its name and BOSS's page (repo_links.said_links).
+            from .repo_links import said_links
+
+            lines.append(f"{label}: {said_links(value)}")
     lines.append(f"Run: {context.get('run_id')}")
     return subject, "\n".join(lines)
 
@@ -3287,6 +3293,52 @@ def pull_request_told(connection: Connection, project_id: str, run_id: str,
             "ref": f"change #{number}" if number else "the pull request"}
 
 
+def _post_on_run_pull_request(connection: Connection, ctx: Any, project_id: str,
+                              step: dict[str, Any], context: dict[str, Any],
+                              inputs: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Post a notify step's message as a comment on the pull request this run's build opened
+    (one comment per run and step, kept current), or None when the run opened none. A comment
+    that could not be posted is the step's failure, said — never a claim that it was told."""
+    from . import ci_gate, repo_links
+
+    url = str(_from_any_step(context, "pull_request_url") or "").strip()
+    parsed = ci_gate.parse_pr_url(url) if url else None
+    if not parsed:
+        return None
+    repository, number = parsed
+    run_id = str(context.get("run_id") or "")
+    step_id = str(step.get("id") or "")
+    ref = repo_links.change_ref(url, number, lower=True)
+    subject, body = _notification_text(context, inputs.get("message"))
+    from ..config import get_settings
+    from .github_actions import GitHubActionError, post_comment
+
+    settings = getattr(ctx, "settings", None) or get_settings()
+    try:
+        posted = post_comment(
+            connection, settings, project_id=project_id, actor="workflow", number=number,
+            body=f"**{subject}**\n\n"
+            + (body[len(subject):].lstrip("\n") if body.startswith(subject) else body),
+            repository=repository, marker=f"notify:{run_id}:{step_id}", run_id=run_id)
+    except GitHubActionError as error:
+        return {"capability": "notify", "status": "failed", "posted": False,
+                "pull_request_url": url,
+                "error": f"Could not comment on {ref}: {error} Then retry this step, or skip it."}
+    except Exception as error:  # noqa: BLE001 — a refused comment is the step's result
+        return {"capability": "notify", "status": "failed", "posted": False,
+                "pull_request_url": url,
+                "error": f"Could not comment on {ref}: {type(error).__name__}: "
+                         f"{str(error)[:300]}. Retry this step, or skip it."}
+    receipt = posted.get("comment_url")
+    emit_event(connection, project_id, "workflow.notified", "workflow", "workflow_run", run_id,
+               {"step_id": step_id, "channel": f"pull_request:{number}", "receipt": receipt,
+                "subject": subject})
+    return {"capability": "notify", "status": "succeeded", "posted": True,
+            "told_via": "pull_request_comment", "pull_request_url": url, "receipt": receipt,
+            "subject": subject,
+            "note": f"Told on {ref}: BOSS commented \"{subject}\" there."}
+
+
 def _notify(
     connection: Connection, ctx: Any, project_id: str, step: dict[str, Any],
     context: dict[str, Any], inputs: dict[str, Any],
@@ -3302,6 +3354,13 @@ def _notify(
     """
     channel = str(inputs.get("channel") or "").strip()
     if not channel:
+        # NO CHANNEL SET: THE RUN'S OWN PULL REQUEST IS WHERE IT IS SAID — BOSS POSTS THE STEP'S
+        # MESSAGE THERE (the rejection and its findings), and only a comment that was posted is
+        # "told" (video 2, 2026-12-01: the step said "BOSS's comment on change #27 says why"
+        # while it had posted nothing and the 8 findings were never shown).
+        on_pr = _post_on_run_pull_request(connection, ctx, project_id, step, context, inputs)
+        if on_pr is not None:
+            return on_pr
         told = pull_request_told(connection, project_id, str(context.get("run_id") or ""),
                                  context)
         if told:

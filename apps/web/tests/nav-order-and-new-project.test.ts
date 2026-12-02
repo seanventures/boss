@@ -604,7 +604,10 @@ describe("managing runs, not just watching them", () => {
   });
 
   it("names the pull request by number instead of a truncated url", () => {
-    expect(DW2).toContain("pull request #${number}");
+    // Through the one PR link (repo-links prLink): "pull request #N", or "change #N" locally.
+    expect(DW2).toContain("prLink(pr,");
+    const RL = codeOnly("lib/repo-links.ts");
+    expect(RL).toContain("pull request #${n}");
   });
 });
 

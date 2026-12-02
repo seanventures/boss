@@ -127,6 +127,15 @@ class CliChatBrain:
     #: without a second map from class to engine somewhere else.
     _engine_name = ""
 
+    #: A MODEL CALL BOSS MAKES FOR ITSELF RUNS AS BOSS (laptop chain, 2026-12-01). These CLIs
+    #: are pure reasoning (their own tools denied), and the review packet, panel seats and
+    #: decisions call them while a build is in progress on the same thread. owned_process then
+    #: spawned them AS THE BUILD'S SANDBOX UID: sandbox_identity.env drops a raw subscription
+    #: login (BOSSAPP-1480) and points CLAUDE_CONFIG_DIR at the sandbox's empty home, so the
+    #: claude CLI answered "Not logged in · Please run /login" while the build's own turns
+    #: (shielded through the model proxy) worked. Every spawn of a chat CLI passes this.
+    SPAWN = {"sandboxed": False}
+
     def _invoke(self, prompt: str) -> dict:  # pragma: no cover - subclass responsibility
         raise NotImplementedError
 
@@ -765,6 +774,7 @@ class ClaudeCliAdapter(CliChatBrain):
                 timeout=timeout,
                 cwd=self._scratch_dir(),
                 env=self._child_env(),
+                **self.SPAWN,
             )
         except FileNotFoundError as exc:
             raise RuntimeError(
@@ -845,7 +855,7 @@ class ClaudeCliAdapter(CliChatBrain):
                 low_priority(cmd),
                 stdin=(subprocess.PIPE if via_stdin else subprocess.DEVNULL),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
-                cwd=self._scratch_dir(), env=self._child_env(),
+                cwd=self._scratch_dir(), env=self._child_env(), **self.SPAWN,
             )
         except FileNotFoundError as exc:
             raise RuntimeError(

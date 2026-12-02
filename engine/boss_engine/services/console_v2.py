@@ -542,7 +542,9 @@ def _evidence(state: dict) -> list[dict[str, str]]:
         ("impl_summary", "Implementation summary"),
         ("summary", "Agent summary"),
     ):
-        text = state.get(key)
+        from .knowledge.citation_words import in_words
+
+        text = in_words(state.get(key))
         if isinstance(text, str) and text.strip():
             clipped, cut = _clip(text)
             out.append({"key": key, "title": title, "text": clipped, "truncated": cut})

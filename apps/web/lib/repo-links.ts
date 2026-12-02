@@ -64,6 +64,22 @@ export function changeSubHref(url: string | null | undefined, suffix: string): s
   return `${url.replace(/\/+$/, "")}/${suffix.replace(/^\/+/, "")}`;
 }
 
+/** THE ONE PR LINK a view draws from a recorded pull-request URL: where it goes (changeHref:
+ *  BOSS's change page for a local change set or a GitHub PR in a project), whether it leaves
+ *  the console, and how it is named ("change #27" / "pull request #27"). A raw
+ *  `http://boss-local/...` URL is a name, never an href (video 2, 2026-12-01: the step's
+ *  "pull request #27" opened http://boss-local/local_northgate-gateway/...). */
+export function prLink(url: string, number?: number | string | null): { label: string; href: string; external: boolean } {
+  const n = String(number ?? "").trim() || String(parseLocalChange(url)?.number ?? "")
+    || (/\/pull\/(\d+)/.exec(url)?.[1] ?? "");
+  const href = changeHref(url);
+  return {
+    label: isLocalChangeUrl(url) ? changeRef(url, n || null, true) : (n ? `pull request #${n}` : "the pull request"),
+    href,
+    external: Boolean(linkTarget(href).target),
+  };
+}
+
 /** A link inside BOSS (a change page, a local repository) opens in this tab; the rest in a new one. */
 export function linkTarget(url: string | null | undefined): { target?: string; rel?: string } {
   return isLocalChangeUrl(url) || isLocalRepo(url ?? "") || String(url ?? "").startsWith("/") || parseGithubPr(url)

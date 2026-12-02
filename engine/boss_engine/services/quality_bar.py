@@ -959,6 +959,43 @@ def ready_words(name: str, followups: Mapping[str, Any]) -> str:
     return f"{name} is ready — {followup_words(followups)}"
 
 
+#: The PR's follow-ups sentence when no build has started for them (yet): never a claim of an
+#: action without its id (a follow-up build is named only once it exists — finalize rewrites the
+#: sentence with `followup_started_body` after the spawn returns a run id).
+FOLLOWUPS_NOT_STARTED = "Not fixed in this build; listed for later."
+FOLLOWUP_STARTED_ID_KEY = "followup_run_id"
+
+
+def followup_started_sentence(run_id: str) -> str:
+    return f"BOSS started follow-up build `{run_id}` to fix them on this branch."
+
+
+def followup_sentence(evidence: Optional[Mapping[str, Any]]) -> str:
+    """Who takes the follow-ups, in words that only say what has happened: the follow-up build
+    by its run id once it started, the More tests pass / the branch's owner (both exist when
+    this is written), else listed for later. A queued-but-not-started follow-up is NOT named."""
+    ev = evidence or {}
+    how = handled_by(ev.get(QUEUED_KEY)) or ""
+    started = str(ev.get(FOLLOWUP_STARTED_ID_KEY) or "").strip()
+    if how == "queued" and started:
+        return followup_started_sentence(started)
+    return {"pass_two": "The workflow's More tests pass takes them next, on this branch.",
+            "owner": "The build already working on this branch carries them."}.get(
+        how, FOLLOWUPS_NOT_STARTED)
+
+
+def followup_started_body(body: str, run_id: str) -> str:
+    """The PR description once the follow-up build `run_id` started: the follow-ups section's
+    not-started sentence becomes the started one (the body is unchanged when it has neither)."""
+    text = str(body or "")
+    marker = "## Follow-ups (quality bar:"
+    at = text.find(marker)
+    if at < 0 or not run_id:
+        return text
+    head, tail = text[:at], text[at:]
+    return head + tail.replace(FOLLOWUPS_NOT_STARTED, followup_started_sentence(run_id), 1)
+
+
 def pr_section(evidence: Optional[Mapping[str, Any]]) -> str:
     """The PR description's follow-ups section ("" when there are none): the gates the bar let
     through, the flaky tests, then every other follow-up (a deferred review finding, P1/P2)."""
@@ -978,10 +1015,7 @@ def pr_section(evidence: Optional[Mapping[str, Any]]) -> str:
         lines.append(f"- {item['tier']} [{item['severity'].upper()}] {item['text']}")
     if not lines:
         return ""
-    who = {"queued": "BOSS has queued a follow-up build that fixes them on this branch.",
-           "pass_two": "The workflow's More tests pass takes them next, on this branch.",
-           "owner": "The build already working on this branch carries them."}.get(
-        handled_by((evidence or {}).get(QUEUED_KEY)) or "", "They are recorded, not dropped.")
+    who = followup_sentence(evidence)
     return (f"## Follow-ups (quality bar: {rec.get('bar') or DEFAULT})\n\n"
             f"These did not block this build at its quality bar. {who}\n\n"
             + "\n".join(lines) + "\n")

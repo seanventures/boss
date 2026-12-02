@@ -17,7 +17,7 @@ from .local_repo_host import LOCAL_PR_HOST, is_local_pr_url
 
 __all__ = ["is_local_repo", "host_of", "host_label", "repo_url", "blob_url", "change_view_path",
            "change_ref", "change_link", "change_title", "local_words",
-           "pr_link", "parse_local_change"]
+           "pr_link", "parse_local_change", "said_links"]
 
 _LOCAL_PR = re.compile(r"://" + re.escape(LOCAL_PR_HOST) + r"/(local_[^/]+)/([^/]+)/pull/(\d+)")
 
@@ -153,3 +153,18 @@ def pr_link(url: Any) -> Optional[str]:
     if is_local_pr_url(url):
         return change_view_path(url)
     return str(url)
+
+
+_LOCAL_PR_ANYWHERE = re.compile(r"https?" + _LOCAL_PR.pattern)
+
+
+def said_links(text_: Any) -> str:
+    """TEXT A PERSON READS with every local change-set URL in it said as its name and BOSS's own
+    page — "change #27 (/changes/<project>/27)" — never the unopenable
+    `http://boss-local/local_<p>/<name>/pull/27` (video 2, 2026-12-01: the onboarding report
+    told the partner "The proposed fix is http://boss-local/…"). A GitHub URL is left as is."""
+    def said(match: "re.Match[str]") -> str:
+        url = match.group(0)
+        return f"{change_ref(url, match.group(3), lower=True)} ({change_view_path(url)})"
+
+    return _LOCAL_PR_ANYWHERE.sub(said, str(text_ or ""))

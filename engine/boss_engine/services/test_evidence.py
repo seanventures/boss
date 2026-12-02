@@ -181,6 +181,24 @@ def parse_case_results(output: str) -> dict[str, Any]:
     }
 
 
+#: `old_tests.state` values that say the suite's FAILURE was not the change's: it could not run
+#: here (a download, a missing tool) or ran no tests on a config-only change (remediation_guards.
+#: config_only_suite_outcome). Its result is unknown, never "Tests failed".
+SUITE_UNKNOWN_STATES = ("unknown", "not_applicable")
+
+
+def suite_unknown(evidence: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """Why the recorded suite failure says nothing about this change (it could not run here),
+    or None. The ONE reading every surface uses (the PR's Tests line and Test evidence, the
+    change's checks): a config-only change's suite that could not download its modules read
+    "❌ Tests failed" on the laptop chain (2026-12-01) while its gate had judged it unknown."""
+    ev = evidence or {}
+    old = ev.get("old_tests") if isinstance(ev.get("old_tests"), Mapping) else {}
+    if ev.get("tests_passed") is True or str(old.get("state") or "") not in SUITE_UNKNOWN_STATES:
+        return None
+    return str(old.get("why") or "the suite could not run here")
+
+
 def _collect_suites(
     evidence: Mapping[str, Any],
     local_validation: Optional[Mapping[str, Any]],
@@ -219,8 +237,13 @@ def _collect_suites(
                 push(item, evidence.get("tests_passed") if isinstance(evidence.get("tests_passed"), bool) else None)
 
     single = evidence.get("test_cmd") or evidence.get("test_command")
+    if suite_unknown(evidence):
+        # Its failure was not the change's: neither passed nor failed.
+        for s in suites:
+            if s.get("ok") is False:
+                s["ok"] = None
     if single and not suites:
-        tp = evidence.get("tests_passed")
+        tp = None if suite_unknown(evidence) else evidence.get("tests_passed")
         ec = evidence.get("test_exit_code")
         push(str(single), bool(tp) if isinstance(tp, bool) else None,
              int(ec) if isinstance(ec, int) else None, source="boss")
@@ -284,7 +307,11 @@ def build_evidence_record(
     suites_failed = sum(1 for s in suites if s.get("ok") is False)
     suites_run = len(suites)
 
-    if suites_failed > 0 or parsed["failed"] > 0 or ev.get("tests_passed") is False or g.get("written_tests_pass") is False:
+    unknown = suite_unknown(ev)
+    if unknown and suites_failed == 0 and parsed["failed"] == 0 \
+            and g.get("written_tests_pass") is not False:
+        status = "could_not_run"
+    elif suites_failed > 0 or parsed["failed"] > 0 or ev.get("tests_passed") is False or g.get("written_tests_pass") is False:
         status = "failed"
     elif suites_passed > 0 or parsed["passed"] > 0 or ev.get("tests_passed") is True or g.get("written_tests_pass") is True:
         status = "passed"
@@ -313,6 +340,8 @@ def build_evidence_record(
     app_serves = ev.get("app_serves")
     if isinstance(app_serves, Mapping) and app_serves.get("skipped"):
         not_run.append(f"app_serves: {app_serves['skipped']}")
+    if unknown:
+        not_run.insert(0, f"the repository's suite: {unknown}")
     if not suites:
         not_run.append("No automated test suite was executed for this change")
     if host == "local":
@@ -369,7 +398,8 @@ def render_pr_section(record: Mapping[str, Any]) -> str:
     cs = int(counts.get("cases_skipped") or 0)
     ct = int(counts.get("cases_total") or (cp + cf + cs))
 
-    status_badge = "✅ Passed" if status == "passed" else ("❌ Failed" if status == "failed" else "⏭ Not run")
+    status_badge = ("✅ Passed" if status == "passed" else "❌ Failed" if status == "failed"
+                    else "⚠️ Couldn't run here" if status == "could_not_run" else "⏭ Not run")
     count_bits = [f"{sr} suite{'s' if sr != 1 else ''} ({sp} passed, {sf} failed)"]
     if ct > 0:
         count_bits.append(f"{ct} case{'s' if ct != 1 else ''} ({cp} passed, {cf} failed, {cs} skipped)")

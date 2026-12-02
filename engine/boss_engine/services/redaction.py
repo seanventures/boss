@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 
+from ..identity.redaction import is_secret_reference
+
 # CREDENTIALS, one class: every token shape a provider issues, and every place a secret is
 # written as text (an assignment, a header, a PEM block, a JWT). Most specific first so a
 # token is never half-masked. These run before the PII patterns and are also usable alone
@@ -77,9 +79,17 @@ def _apply(text: str, patterns: list[tuple[str, re.Pattern]]) -> tuple[str, dict
 
         def _sub(m, _label=label):
             nonlocal count
-            count += 1
             if "value" in m.re.groupindex:  # an assignment keeps its name
+                value = m.group("value")
+                # A SECRET REFERENCE IS NOT A SECRET (identity.redaction.is_secret_reference):
+                # `api_key_ref: "secret://…"`, `password: ${DB_PASSWORD}`. And a URI scheme read
+                # as a key (`secret://x` = `secret` + `:` + `//x`) is no assignment at all.
+                if m.group("sep").strip().endswith(":") and value.startswith("//") \
+                        or is_secret_reference(value):
+                    return m.group(0)
+                count += 1
                 return f"{m.group('name')}{m.group('sep')}[{_label}]"
+            count += 1
             return f"[{_label}]"
 
         out = pattern.sub(_sub, out)
@@ -132,6 +142,9 @@ def mask_display(text: str) -> str:
 
         def _sub(m, _label=label, _loose=loose):
             if "value" in m.re.groupindex:
+                if _loose and (m.group("value").startswith("//")
+                               or is_secret_reference(m.group("value"))):
+                    return m.group(0)
                 if _loose and not _secret_value(
                         m.group("value"), m.group("sep").rstrip().endswith(("'", '"'))):
                     return m.group(0)

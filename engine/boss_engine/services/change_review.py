@@ -64,6 +64,23 @@ _SEV_READ = re.compile(r"^\*\*(Should fix|Nit|Must fix):\*\*\s*", re.I)
 _SHA = re.compile(r"^[0-9a-f]{7,40}$")
 
 
+def _tests_reading(row: Any) -> tuple[Optional[str], Optional[str]]:
+    """(tests_passed as the change shows it, why it is unknown). A suite whose failure was not the
+    change's (test_evidence.suite_unknown: it could not run here) is neither passed nor failed:
+    null, with the reason — never "Tests failed"."""
+    from .test_evidence import suite_unknown
+
+    tests = row["tests"]
+    old = row.get("old_tests") if hasattr(row, "get") else None
+    if isinstance(old, str):
+        try:
+            old = json.loads(old)
+        except ValueError:
+            old = None
+    why = suite_unknown({"tests_passed": tests == "true", "old_tests": old or {}})
+    return (None, why) if why else (tests, None)
+
+
 class ChangeReviewError(ValueError):
     def __init__(self, message: str, status: int = 422, error: str = "change_review_refused"):
         super().__init__(message)
@@ -529,12 +546,14 @@ class LocalSource:
         if not run:
             return None
         r = self.c.execute(text(
-            "SELECT status, phase, state->'gates' AS gates, state->>'tests_passed' AS tests "
+            "SELECT status, phase, state->'gates' AS gates, state->>'tests_passed' AS tests, "
+            "state->'old_tests' AS old_tests "
             "FROM code_task_runs WHERE id = :r"), {"r": run}).mappings().first()
         if not r:
             return None
-        return {"where": "BOSS's sandbox", "run_status": r["status"], "tests_passed": r["tests"],
-                "gates": r["gates"], "items": []}
+        tests, note = _tests_reading(r)
+        return {"where": "BOSS's sandbox", "run_status": r["status"], "tests_passed": tests,
+                **({"tests_note": note} if note else {}), "gates": r["gates"], "items": []}
 
     def threads(self) -> list[dict[str, Any]]:
         out = local_review.threads(self.c, self.row["id"])
@@ -963,12 +982,15 @@ class GitHubSource:
                              lambda: self.adapter.commit_checks(head) if head else [])
         run = self.run_id()
         r = self.c.execute(text(
-            "SELECT status, state->'gates' AS gates, state->>'tests_passed' AS tests "
+            "SELECT status, state->'gates' AS gates, state->>'tests_passed' AS tests, "
+            "state->'old_tests' AS old_tests "
             "FROM code_task_runs WHERE id = :r"), {"r": run}).mappings().first() if run else None
         if not r and not items:
             return None
+        tests, note = _tests_reading(r) if r else (None, None)
         return {"where": "BOSS's sandbox and GitHub" if r else "GitHub",
-                "run_status": r["status"] if r else None, "tests_passed": r["tests"] if r else None,
+                "run_status": r["status"] if r else None, "tests_passed": tests,
+                **({"tests_note": note} if note else {}),
                 "gates": r["gates"] if r else None,
                 "items": [{"name": i.get("name"), "status": i.get("status"),
                            "conclusion": i.get("conclusion"), "app": i.get("app")} for i in items]}

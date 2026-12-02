@@ -78,9 +78,54 @@ def is_sensitive_key(key: Any) -> bool:
     return any(s in joined for s in ("privatekey", "apikey", "accesskey", "clientsecret"))
 
 
+# ---- secret REFERENCES are not secrets ---------------------------------------------------------
+#
+# A value that NAMES where a secret lives (`api_key_ref: "secret://northgate/tenants/x/api-key"`,
+# `password: ${DB_PASSWORD}`, `token: vault://kv/app#token`, an AWS Secrets Manager ARN) holds no
+# secret: masking it corrupts the file and hides what a reviewer must read. On the laptop chain
+# (2026-12-01, wfr_b48aba1f) the partner's corrected tenant file was committed as
+# `api_key_ref: "secret:[SECRET]"`: the scheme `secret:` was read as a `secret: <value>` pair.
+# Both maskers (this module's key=value shape and services.redaction's) keep a reference intact
+# and keep masking a real inlined value.
+_SECRET_REF_SCHEMES = (
+    "secret", "secrets", "vault", "sm", "ssm", "awssm", "aws-sm", "aws-secrets", "gcp-secret",
+    "gcpsm", "gsm", "azure-keyvault", "akv", "keyvault", "op", "onepassword", "doppler",
+    "infisical", "bws", "k8s-secret", "kubernetes", "env", "file", "sops", "conjur", "ref")
+_SECRET_REF = re.compile(
+    r"(?i)^\s*[\"']?(?:"
+    r"(?:" + "|".join(re.escape(s) for s in _SECRET_REF_SCHEMES) + r")://\S+"
+    r"|arn:aws(?:-[a-z]+)?:(?:secretsmanager|ssm|kms):\S+"
+    r"|https://[a-z0-9\-]+\.vault\.azure\.net/secrets/\S*"
+    r"|projects/[^/\s]+/secrets/\S+"
+    # (`}` may sit outside the value a key=value shape captured: `${DB_PASSWORD` is the same.)
+    r"|\$\{[A-Za-z_][A-Za-z0-9_.:\-]*\}?"
+    r"|env:[A-Za-z_][A-Za-z0-9_]*"
+    r")")
+
+
+def is_secret_reference(value: Any) -> bool:
+    """`value` names a secret store entry or an environment variable — a reference, not a
+    secret. Never raises."""
+    try:
+        return bool(_SECRET_REF.match(str(value or "")))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _keep_reference(repl: str):
+    """The key=value shape's replacement, keeping a value that is a secret reference (or a URI
+    scheme read as a key: `secret://…` is `secret` + `:` + `//…`)."""
+    def sub(m: "re.Match[str]") -> str:
+        value = m.group(4)
+        if value.startswith("//") or is_secret_reference(value):
+            return m.group(0)
+        return m.expand(repl)
+    return sub
+
+
 # ---- value shapes --------------------------------------------------------------------------------
 
-_SHAPES: list[tuple[re.Pattern[str], str]] = [
+_SHAPES: list[tuple[re.Pattern[str], Any]] = [
     # PEM blocks (private keys) first: a later pattern must not eat the BEGIN line and leave the
     # body. An unterminated block is cut to the end of the text.
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
@@ -121,7 +166,7 @@ _SHAPES: list[tuple[re.Pattern[str], str]] = [
                 r"client_|console_)?(?:token|secret|password|passwd|assertion|credential|"
                 r"api_key|code_verifier|csrf|xsrf|samlresponse|samlrequest|auth_code|"
                 r"authorization_code|oauth_code|otp|totp))(\"?\s*[=:]\s*\"?)([^\s\"',;}&]+)"),
-     r"\1\2\3" + REDACTED),
+     _keep_reference(r"\1\2\3" + REDACTED)),
 ]
 
 _literals_lock = threading.Lock()

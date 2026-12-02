@@ -160,6 +160,33 @@ def provider_name(source_or_engine: Optional[str]) -> str:
     return _PROVIDER_NAMES.get(str(source_or_engine or ""), "the model")
 
 
+#: Which source a CLI's own error names, for a caller that did not say ("claude CLI exited 1:
+#: … Not logged in" from a review packet's call): its fix then names the right Setup row.
+_SOURCE_IN_TEXT = (("claude cli", "anthropic_claude_code"), ("claude code", "anthropic_claude_code"),
+                   ("codex cli", "openai_codex_chatgpt"), ("codex ", "openai_codex_chatgpt"))
+
+
+def source_named_in(error: object) -> Optional[str]:
+    text = str(error or "").lower()
+    return next((sid for marker, sid in _SOURCE_IN_TEXT if marker in text), None)
+
+
+def one_line(error: object, *, source_id: Optional[str] = None, what: str = "") -> str:
+    """A model failure as ONE plain line a person reads — what happened and the fix — never the
+    CLI's JSON or a stack: "Review notes skipped: The Claude Code subscription login was
+    rejected, so no model call can run. Reconnect … in Setup." Every surface that shows a model
+    error to a person (a PR's review packet, a step log, a report) says it this way."""
+    said = explain(error, source_id=source_id or source_named_in(error))
+    if said.get("kind") == "failed":
+        # Unclassified: its first plain clause, never the JSON that may follow it.
+        clause = re.split(r"[{\[]", str(error or ""), maxsplit=1)[0].strip(" :;,—-\n")
+        cause = cause_line(clause or error)
+        line = f"The model call failed: {cause}." if cause else "The model call failed."
+    else:
+        line = " ".join(x for x in (said.get("headline"), said.get("action")) if x)
+    return f"{what}: {line}" if what else line
+
+
 def is_login_rejected(error: object) -> bool:
     text = str(error or "").lower()
     return any(term in text for term in _LOGIN_REJECTED) or bool(_HTTP_401.search(text))
@@ -626,8 +653,9 @@ def _explain(error: object, *, source_id: Optional[str] = None) -> dict:
     if is_login_rejected(lowered):
         return {
             "kind": "login_rejected",
-            "headline": f"The {who} login was rejected, so no model call can run.",
-            "action": (f"Reconnect the {who} in Setup. A subscription (Codex, "
+            "headline": f"{the_source[0].upper()}{the_source[1:]} login was rejected, so no "
+                        "model call can run.",
+            "action": (f"Reconnect {the_source} in Setup. A subscription (Codex, "
                        "Claude Code, Grok) signs in again inside BOSS: press Sign in there, "
                        "or run `boss connect <provider>`."),
             "href": setup_href(source_id), "retry": False,

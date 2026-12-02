@@ -13,6 +13,7 @@
  */
 import { obsWrite, type WriteResult } from "../app/observability/obs-write";
 import { aaRead } from "./ambient";
+import { prLink } from "./repo-links";
 
 const s = (v: unknown, d = ""): string => (typeof v === "string" ? v : v == null ? d : String(v));
 const sn = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
@@ -109,7 +110,7 @@ export function runLink(d: Decided, projectId: string): { href: string; external
   if (d.links.run_id) return { href: q({ area: "code_tasks", view: "apps", build: d.links.run_id }), external: false };
   if (d.links.deployment_run_id) return { href: q({ area: "infra", view: "deploys", deploy: d.links.deployment_run_id }), external: false };
   const pr = d.links.pr_url || d.links.pull_request_url;
-  if (pr && /^https?:\/\//.test(pr)) return { href: pr, external: true };
+  if (pr && /^https?:\/\//.test(pr)) { const l = prLink(pr); return { href: l.href, external: l.external }; }
   return { href: q({ area: "decisions", decision: d.id }), external: false };
 }
 
