@@ -11688,7 +11688,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     gates.not_applicable_because("nothing_broke", _said)
                     _old_tests.update({"state": "not_applicable", "why": _said})
                 elif _outcome == "could_not_run":
-                    gates["nothing_broke"] = True
+                    # UNPROVEN (PR #441 review): no base compare said the base fails the same
+                    # way, so it is not excused — the gate and every surface say it failed.
+                    gates["nothing_broke"] = False
                     _old_tests.update({"state": "unknown", "why": _said})
                 else:
                     gates["nothing_broke"] = False

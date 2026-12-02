@@ -12,11 +12,13 @@ from __future__ import annotations
 
 from boss_engine.services import change_review, pr_description, test_evidence
 
-WHY = ("couldn't check: the repository's suite could not run here (a Go module could not be "
-       "downloaded), so BOSS cannot say nothing broke")
+# PROVEN by the base compare (PR #441 review): the base failed the same way, recorded
+# `pre_existing` with the couldn't-run words. An UNPROVEN "unknown" is a failure (below).
+WHY = ("couldn't run here: the sandbox refused the test's own loopback connection on the base "
+       "commit and on this change: northgate/internal/proxy::TestOAuth2")
 EVIDENCE = {"test_command": "go vet ./... && go test ./...", "tests_passed": False,
-            "last_verify_output": "go: downloading gopkg.in/yaml.v3 v3.0.1\nproxyconnect tcp",
-            "old_tests": {"state": "unknown", "why": WHY}}
+            "last_verify_output": "dial tcp 127.0.0.1:33503: connect: connection refused",
+            "old_tests": {"state": "pre_existing", "why": WHY}}
 
 
 def test_the_test_evidence_says_couldnt_run_here():
@@ -24,7 +26,7 @@ def test_the_test_evidence_says_couldnt_run_here():
     assert rec["status"] == "could_not_run"
     section = test_evidence.render_pr_section(rec)
     assert "Couldn't run here" in section and "❌" not in section
-    assert any("could not run here" in x for x in rec["not_run"])
+    assert any("couldn't run here" in x for x in rec["not_run"])
 
 
 def test_the_prs_tests_line_says_couldnt_run_here():
@@ -35,10 +37,20 @@ def test_the_prs_tests_line_says_couldnt_run_here():
 
 
 def test_the_change_header_never_says_tests_failed():
-    row = {"tests": "false", "old_tests": {"state": "unknown", "why": WHY}}
+    row = {"tests": "false", "old_tests": {"state": "pre_existing", "why": WHY}}
     assert change_review._tests_reading(row) == (None, WHY)
-    row = {"tests": "false", "old_tests": '{"state": "unknown", "why": "x"}'}
+    row = {"tests": "false", "old_tests": '{"state": "pre_existing", "why": "x"}'}
     assert change_review._tests_reading(row)[0] is None
+
+
+def test_an_unproven_unknown_is_a_failure_not_an_excuse():
+    """PR #441 review: a suite that failed naming no test (a crash, a compile error the change
+    caused) is `unknown` to the gate — never "couldn't run here" without the base's proof."""
+    crashed = {**EVIDENCE, "old_tests": {"state": "unknown", "why": "no test named"}}
+    assert test_evidence.suite_unknown(crashed) is None
+    assert test_evidence.tests_state(crashed) == ("failed", None)
+    assert change_review._tests_reading({"tests": "false",
+                                         "old_tests": crashed["old_tests"]})[0] == "false"
 
 
 def test_a_real_failure_still_fails_everywhere():

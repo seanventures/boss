@@ -416,8 +416,13 @@ def ran_no_tests(run: Mapping[str, Any]) -> bool:
     return bool(_NO_TESTS.search(said))
 
 
+def _same_suite(a: Any, b: Any) -> bool:
+    return " ".join(str(a or "").split()) == " ".join(str(b or "").split())
+
+
 def from_tests(runs: Iterable[Mapping[str, Any]], head_sha: Optional[str],
-               not_caused: Optional[str] = None) -> list[dict]:
+               not_caused: Optional[str] = None,
+               judged_suite: Optional[str] = None) -> list[dict]:
     """The packet's test rows. A suite that RAN NO TESTS is said as such (`no_tests`, ok None):
     it is not a failing test, so it never holds the merge (verdict reads ok is False) — the
     repository's validator and contract tests are a config change's checks.
@@ -429,7 +434,10 @@ def from_tests(runs: Iterable[Mapping[str, Any]], head_sha: Optional[str],
     out = []
     for n, t in enumerate(runs, start=1):
         none = ran_no_tests(t)
-        excused = bool(not_caused) and not none and not t.get("ok")
+        # PER SUITE (PR #441 review): the excuse covers only the suite the base compare judged
+        # (the build's test command), never every failed row — a crashed other suite still fails.
+        excused = (bool(not_caused) and not none and not t.get("ok")
+                   and bool(judged_suite) and _same_suite(t.get("command"), judged_suite))
         out.append({"id": f"T-{n}", "suite": str(t.get("command") or "")[:200],
                     "passed": t.get("passed"), "failed": t.get("failed"),
                     "exit": t.get("exit_code"),
@@ -475,7 +483,8 @@ def build_packet(*, work: Mapping[str, Any], head_sha: Optional[str],
                  apply_overrides: Optional[Callable[[list], list]] = None,
                  evidence_head: Optional[str] = None,
                  explained_hunks: Optional[Mapping[str, Sequence[str]]] = None,
-                 tests_not_caused: Optional[str] = None) -> dict:
+                 tests_not_caused: Optional[str] = None,
+                 tests_judged_suite: Optional[str] = None) -> dict:
     """The packet from step outputs (records only). ``validations`` are boss.validation/v1
     records; ``tests`` the build's test runs; ``reviews`` boss.finding/v1 reviewer findings.
 
@@ -505,7 +514,7 @@ def build_packet(*, work: Mapping[str, Any], head_sha: Optional[str],
         for v in validators:
             v.update(open_counts(findings))
     explain_by_overrides(vs_input, explained_hunks)
-    test_rows = from_tests(tests, head_sha, tests_not_caused)
+    test_rows = from_tests(tests, head_sha, tests_not_caused, tests_judged_suite)
     findings = judge_review_claims(findings, test_rows)
     claims_in_comments = (comment_claims(validations[0], findings) if validations else [])
     stale = bool(validations and evidence_head and head_sha and evidence_head != head_sha)
@@ -801,7 +810,8 @@ def for_run(connection: Any, run_id: str, *, head_sha: Optional[str],
                         apply_overrides=apply_overrides, evidence_head=evidence_head(validation),
                         explained_hunks=explained_hunks,
                         # THE ONE TEST VERDICT (test_evidence.suite_unknown), baseline included.
-                        tests_not_caused=_suite_not_caused(me["state"]))
+                        tests_not_caused=_suite_not_caused(me["state"]),
+                        tests_judged_suite=str(me["state"].get("test_command") or "") or None)
 
 
 #: A re-run with no result after this is overdue: a person's forced merge gets past it

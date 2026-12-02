@@ -186,7 +186,12 @@ def parse_case_results(output: str) -> dict[str, Any]:
 #: config_only_suite_outcome). Its result is unknown, never "Tests failed".
 #: `pre_existing`: every failure also fails on the base commit (baseline_verify) — not this
 #: change's either.
-SUITE_UNKNOWN_STATES = ("unknown", "not_applicable", "pre_existing")
+#: NOT `unknown` (PR #441 review): a suite that failed and named no test — a crash, a compile
+#: error the change caused — is "unknown" to the gate's names, and excusing it let a change that
+#: breaks the build open as ready. "Couldn't run here" is excused only where the base compare
+#: PROVED it (the base failed the same way): that is recorded as `pre_existing` with its words.
+#: `not_applicable` is a suite that ran no tests at all (nothing to fail).
+SUITE_UNKNOWN_STATES = ("not_applicable", "pre_existing")
 
 
 def suite_unknown_words(evidence: Optional[Mapping[str, Any]]) -> Optional[str]:

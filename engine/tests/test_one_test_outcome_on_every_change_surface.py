@@ -10,7 +10,10 @@ PRE = {"tests_passed": False,
        "old_tests": {"state": "pre_existing",
                      "why": "fails on the base commit too, not caused by this change: "
                             "northgate/cmd/northgate-gateway::TestGateway_BootsWithShippedSampleConfig"}}
-ENV = {"tests_passed": False, "old_tests": {"state": "unknown", "why": "no network in the sandbox"}}
+ENV = {"tests_passed": False, "old_tests": {"state": "pre_existing", "why": "couldn't run here: the "
+                                           "sandbox refused the test's own loopback connection "
+                                           "on the base commit and on this change"}}
+UNNAMED = {"tests_passed": False, "old_tests": {"state": "unknown", "why": "no test named"}}
 CAUSED = {"tests_passed": False, "old_tests": {"state": "caused"}}
 
 
@@ -20,6 +23,8 @@ def test_tests_state_is_baseline_aware():
     state, why = test_evidence.tests_state(ENV)
     assert state == "not_caused" and why.startswith("couldn't run here")
     assert test_evidence.tests_state(CAUSED) == ("failed", None)
+    # PR #441 review: a crash or compile error that names no test is a failure.
+    assert test_evidence.tests_state(UNNAMED) == ("failed", None)
     assert test_evidence.tests_state({"tests_passed": True}) == ("passed", None)
     assert test_evidence.tests_state({"tests_passed": "false", "old_tests": PRE["old_tests"]})[0] \
         == "not_caused"
