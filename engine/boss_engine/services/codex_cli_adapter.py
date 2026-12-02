@@ -39,6 +39,8 @@ from .scheduling import low_priority
 _log = logging.getLogger(__name__)
 
 
+from .tool_free_spawn import spawn_kwargs  # noqa: E402 — the one sandbox decision
+
 class CodexCliAdapter(CliChatBrain):
     """OpenAI Codex (`codex exec`) as a completion backend."""
 
@@ -114,6 +116,9 @@ class CodexCliAdapter(CliChatBrain):
             proc = owned_process.run(
                 low_priority(cmd), input=prompt, capture_output=True, text=True,
                 timeout=timeout, cwd=self._scratch_dir(), env=self._child_env(),
+                # SANDBOXED (tool_free_spawn): `exec --sandbox read-only` still runs shell reads,
+                # so Codex never runs as BOSS on a prompt that carries repository content.
+                **spawn_kwargs(cmd, self._scratch_dir()),
             )
         except FileNotFoundError as exc:
             raise RuntimeError(

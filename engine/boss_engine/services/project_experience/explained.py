@@ -463,7 +463,9 @@ def built_from(state: Mapping[str, Any], fctx: Mapping[str, Any],
     if follow:
         facts.append(f"Left as follow-up{'s' if len(follow) != 1 else ''}: " + "; ".join(follow[:2])
                      + (f"; +{len(follow) - 2} more" if len(follow) > 2 else ""))
-    highlights = _highlights(str(state.get("impl_summary") or ""))
+    from ..knowledge.citation_words import in_words
+
+    highlights = _highlights(str(in_words(state.get("impl_summary")) or ""))
     bullets = compose(highlights, facts)
     return {"version": VERSION, "bullets": bullets, "highlights": highlights, "facts": facts,
             "files_changed": files_n, "groups": groups,

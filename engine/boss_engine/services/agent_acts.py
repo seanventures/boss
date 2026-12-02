@@ -2622,16 +2622,47 @@ def step_spend(rows: list[dict[str, Any]], wire: Mapping[str, Mapping[str, Any]]
 
 def _recorded_spend(connection: Connection,
                     rows: list[dict[str, Any]]) -> dict[str, tuple[float, float]]:
-    """(money, included) from the usage each step's panel or build recorded on itself."""
+    """(money, included) from the usage each step's panel or build recorded on itself.
+
+    ONE STEP OWNS ONE PIECE OF WORK: the FIRST step act that names a build or a panel (the step
+    that started it). A later step that only observes it (Review reads the build's gates) is
+    never credited with it again — the laptop's onboarding run said "$0.69 ($0.69 included)"
+    because Review re-counted the build's $0.69 as money (video 2, 2026-12-01).
+
+    A build's split is its model calls' (llm_calls, included_in_subscription per call), the one
+    cost source every surface reads; its own `usage` only when it recorded no calls."""
     from .included_spend import usage_is_included
 
     out: dict[str, tuple[float, float]] = {}
     for table, column in (("code_task_runs", "code_task_run_id"), ("meeting_runs", "meeting_run_id")):
-        ids = {str(r[column]): r["act_id"] for r in rows if r["kind"] == "step" and r.get(column)}
+        ids: dict[str, Any] = {}
+        for r in sorted(rows, key=lambda r: str(r.get("act_id") or "")):   # ULIDs: time order
+            if r["kind"] == "step" and r.get(column):
+                ids.setdefault(str(r[column]), r["act_id"])
         if not ids:
             continue
+        calls: dict[str, tuple[float, float]] = {}
+        if table == "code_task_runs":
+            try:
+                with connection.begin_nested():
+                    for c in connection.execute(text(
+                            "SELECT code_task_run_id AS id, "
+                            "SUM(CASE WHEN COALESCE(included_in_subscription, false) THEN 0 "
+                            "    ELSE COALESCE(cost_usd_micros, 0) END) AS money, "
+                            "SUM(CASE WHEN COALESCE(included_in_subscription, false) "
+                            "    THEN COALESCE(cost_usd_micros, 0) ELSE 0 END) AS included "
+                            "FROM llm_calls WHERE code_task_run_id = ANY(:i) "
+                            "GROUP BY code_task_run_id"), {"i": sorted(ids)}).mappings().all():
+                        calls[str(c["id"])] = (int(c["money"] or 0) / 1e6,
+                                               int(c["included"] or 0) / 1e6)
+            except Exception:  # noqa: BLE001 — no call rows readable: the work's own usage
+                calls = {}
         for u in connection.execute(text(f"SELECT id, usage FROM {table} WHERE id = ANY(:i)"),
                                     {"i": sorted(ids)}).mappings().all():
+            got = calls.get(str(u["id"]))
+            if got is not None and (got[0] or got[1]):
+                out[ids[str(u["id"])]] = got
+                continue
             usage = _json(u["usage"], {}) or {}
             amount = int(usage.get("cost_usd_micros") or 0) / 1e6 if isinstance(usage, dict) else 0
             if amount:

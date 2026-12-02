@@ -137,7 +137,8 @@ def test_the_card_and_the_pr_list_the_follow_ups_p1_first():
         "Recipe box is ready — 2 follow-ups listed for later"
     body = qb.pr_section(evidence)
     assert body.startswith("## Follow-ups (quality bar: standard)")
-    assert "BOSS has queued a follow-up build" in body
+    # No build has started for them yet: the PR never claims one without its id.
+    assert "queued" not in body and qb.FOLLOWUPS_NOT_STARTED in body
     assert "- P1 [MAJOR] styles/globals.css:161 — The serving control overflows" in body
     assert "- P2 [MINOR] pages/new.js:40" in body
     assert qb.merge_followups({"deferred_findings": []}) is None

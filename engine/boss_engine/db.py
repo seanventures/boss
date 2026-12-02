@@ -809,6 +809,20 @@ _LOCKING_SELECT_SQL = re.compile(
 )
 
 
+#: APPEND-ONLY AUDIT ROWS ARE NOT A HELD WRITE. Resolving a stored key appends one
+#: `secret_access_events` row (secret_access_log.record_access, BOSSAPP-865) on the caller's
+#: connection, and that alone marked the transaction "written": every governed embedding call
+#: (the org's Azure embedding key is resolved as the embedder is built) logged
+#: "model_routing.create_embeddings cannot run inside a written database transaction" (laptop,
+#: 2026-12-01). An append to an insert-only log with a fresh id takes no lock another
+#: transaction waits on, so it is not what the guard protects against: a row lock or a table
+#: change held across a slow external call. Any other write still marks the transaction.
+_APPEND_ONLY_AUDIT_SQL = re.compile(
+    r"^\s*INSERT\s+INTO\s+(?:secret_access_events)\b",
+    re.I,
+)
+
+
 def _is_mutating_sql(statement: str) -> bool:
     """True for DML/DDL, CTE writes (`WITH ... INSERT/UPDATE/DELETE/MERGE`), or row-locking reads."""
     cleaned = _SQL_COMMENT_OR_LITERAL.sub(" ", statement or "")
@@ -1198,7 +1212,9 @@ def _on_before_cursor_execute(conn, _cursor, statement, _parameters, _context, _
     stack = _OPEN_TX_STACK.get()
     if not stack:
         return
-    if _is_mutating_sql(str(statement or "")):
+    statement = str(statement or "")
+    if _is_mutating_sql(statement) and not _APPEND_ONLY_AUDIT_SQL.match(
+            _SQL_COMMENT_OR_LITERAL.sub(" ", statement)):
         for frame in stack:
             if frame.connection is conn:
                 frame.written = True

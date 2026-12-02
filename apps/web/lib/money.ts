@@ -11,3 +11,14 @@ export function usd(amount: number): string {
   if (n > 0 && n < 0.005) return "<$0.01";
   return n >= 10 ? `$${n.toFixed(0)}` : `$${n.toFixed(2)}`;
 }
+
+/**
+ * WHAT WORK COST, said one way on every surface (step card, run report header, Run facts,
+ * Credits): money, and what a subscription covered beside it — "$0.69 included",
+ * "$0.10 + $0.69 included", "$0.10". Never "$0.69 ($0.69 included)" (video 2, 2026-12-01).
+ */
+export function spendLabel(cost: number, included = 0): string {
+  if (included > 0 && cost > 0) return `${usd(cost)} + ${usd(included)} included`;
+  if (included > 0) return `${usd(included)} included`;
+  return usd(cost);
+}

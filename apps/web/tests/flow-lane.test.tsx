@@ -135,15 +135,15 @@ describe("a node says what it is and who does it", () => {
     expect(nodes(h)[1].querySelector(".wf-node-title")!.textContent).toBe("Panel on scope");
   });
 
-  it("shows You on a built-in step with no agent, the agent's name when one is named, and A person on a gate", () => {
+  it("shows BOSS on a built-in step with no agent, the agent's name when one is named, and A person on a gate", () => {
     const spec = linear(4, (i) => (i === 1 ? { captain: "qa" }
       : i === 2 ? { kind: "decision", binding: {}, question: "Ship it?" } : {}));
     const h = render(<FlowLane spec={spec} palette={PALETTE} mode="design" />);
     const agents = nodes(h).map((n) => n.querySelector(".wf-node-agent-name")!.textContent);
-    expect(agents).toEqual(["You", "QA Lead", "A person", "You"]);
+    expect(agents).toEqual(["BOSS", "QA Lead", "A person", "BOSS"]);
     // The tooltip leads with the name, so a node too narrow for it still says who.
     expect(nodes(h)[0].querySelector<HTMLElement>('[data-testid="wf-node-agent"]')!.dataset.tip)
-      .toBe("You\nBuilt-in step: runs as whoever starts the workflow.");
+      .toBe("BOSS\nBOSS runs this built-in step itself, under the authority of whoever started the run.");
   });
 
   it("marks a step with a problem and carries the first message as its tooltip", () => {
@@ -408,7 +408,7 @@ describe("a cut title is found by measuring its text, not only its box", () => {
 });
 
 describe("every node says who runs it, at every density and in every mode", () => {
-  const expected = ["You", "QA Lead", "A person", "Auto", "Auto · QA Lead", "You"];
+  const expected = ["BOSS", "QA Lead", "A person", "Auto", "Auto · QA Lead", "BOSS"];
   for (const mode of ["design", "run"] as const) {
     for (const [density, width] of [["comfortable", 4000], ["compact", LANE_AT_1512]] as const) {
       it(`${mode}, ${density}: an avatar and the name, and the name leads the tooltip`, () => {

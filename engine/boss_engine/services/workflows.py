@@ -4190,7 +4190,10 @@ def render_step_text(template: Any, context: Mapping[str, Any]) -> str:
         if _SECRET_REF_VALUE.search(said):
             raise TemplateError(
                 f"{{{path}}} is a reference to a stored secret. A step's text never carries one.")
-        return neutralised(redact_secrets(_APP_SECRET_REF.sub("[SECRET REF]", said)))
+        # A local change set's URL is said as its name and BOSS's page (repo_links.said_links).
+        from .repo_links import said_links
+
+        return neutralised(redact_secrets(_APP_SECRET_REF.sub("[SECRET REF]", said_links(said))))
 
     unresolved: list[str] = []
     for candidate in candidates:

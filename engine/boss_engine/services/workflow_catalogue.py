@@ -1828,7 +1828,10 @@ def _onboard_steps() -> list[dict[str, Any]]:
         tell("report_rollback", "Report the rollback", ONBOARD_REPORTS["rolled_back"]),
         tell("report_rollback_failed", "Report the failed rollback",
              ONBOARD_REPORTS["rollback_failed"]),
-        {**tell("rejected", "Report the rejection", ONBOARD_REPORTS["rejected"]),
+        # ONE TITLE PER STEP: the fix or merge that FAILED is told here, the file the checks
+        # still reject at `not_passing` — two nodes titled "Report the rejection" on one run page
+        # could not be told apart (one Skipped, one Done, one log; video 2, 2026-12-01).
+        {**tell("rejected", "Report the failed fix", ONBOARD_REPORTS["rejected"]),
          "run_outcome": "rejected"},
     ]
 

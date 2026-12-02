@@ -50,11 +50,18 @@ export function yourMove(w: WorkItem, next: NextStep | null = workNextStep(w)): 
   return { label: next.label, href, external: /^https?:\/\//.test(href) };
 }
 
-/** The checker line from the change's validation packet: "gwlint 9 → 0 open" for each checker. */
+/** The checker line from the change's validation packet, said as what it means: "gwlint: 9
+ *  found, 0 left open". A checker that could not run says so, never "0 → 1 open" (video 2,
+ *  2026-12-01: the 0 was a checker that never ran in the sandbox, the 1 BOSS's own guard). */
 export function checkerWords(v: Validation | null): string[] {
   const p = v?.packet;
   if (!p?.validators.length) return [];
-  return p.validators.map((x) => `${x.id} ${x.before} → ${x.after_open} open`);
+  return p.validators.map((x) => {
+    if (x.error) return `${x.id} couldn't run here`;
+    if (!x.before && !x.after_open) return `${x.id}: no findings`;
+    if (!x.before) return `${x.id}: ${x.after_open} open, none in the file as sent`;
+    return `${x.id}: ${x.before} found, ${x.after_open} left open`;
+  });
 }
 
 export function RunWorkLine({ projectId, runId, actor }: { projectId: string; runId: string; actor?: string }) {

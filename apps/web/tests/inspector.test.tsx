@@ -224,9 +224,9 @@ describe("the agent", () => {
     expect(document.querySelector('[data-testid="wf-agent-pop"]')!.textContent).toContain("✗ only a gate");
   });
 
-  it("a built-in step's default is You; a gate's is A person", async () => {
+  it("a built-in step's default is BOSS; a gate's is A person", async () => {
     let el = await mount("build");
-    expect(q(el, "wf-agent-trigger")!.textContent).toContain("You");
+    expect(q(el, "wf-agent-trigger")!.textContent).toContain("BOSS");
     act(() => root?.unmount()); host?.remove();
     el = await mount("gate");
     expect(q(el, "wf-agent-trigger")!.textContent).toContain("A person");

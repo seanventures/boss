@@ -308,7 +308,8 @@ def test_an_automatic_approval_is_recorded_as_such_and_not_as_a_fault():
 def test_cost_and_agents_are_present_but_last():
     """Real, and the footnote — not the headline the first version made them."""
     doc = workflow_markdown(_full())
-    assert "$10.32" in doc
+    # One money wording with the console (lib/money usd): whole dollars from $10.
+    assert "$10" in doc and "$10.32" not in doc
     assert "software_engineer" in doc
     assert doc.index("## Run facts") > doc.index("## What to do next")
 

@@ -78,9 +78,83 @@ def is_sensitive_key(key: Any) -> bool:
     return any(s in joined for s in ("privatekey", "apikey", "accesskey", "clientsecret"))
 
 
+# ---- secret REFERENCES are not secrets ---------------------------------------------------------
+#
+# A value that NAMES where a secret lives (`api_key_ref: "secret://northgate/tenants/x/api-key"`,
+# `password: ${DB_PASSWORD}`, `token: vault://kv/app#token`, an AWS Secrets Manager ARN) holds no
+# secret: masking it corrupts the file and hides what a reviewer must read. On the laptop chain
+# (2026-12-01, wfr_b48aba1f) the partner's corrected tenant file was committed as
+# `api_key_ref: "secret:[SECRET]"`: the scheme `secret:` was read as a `secret: <value>` pair.
+# Both maskers (this module's key=value shape and services.redaction's) keep a reference intact
+# and keep masking a real inlined value.
+_SECRET_REF_SCHEMES = (
+    "secret", "secrets", "vault", "sm", "ssm", "awssm", "aws-sm", "aws-secrets", "gcp-secret",
+    "gcpsm", "gsm", "azure-keyvault", "akv", "keyvault", "op", "onepassword", "doppler",
+    "infisical", "bws", "k8s-secret", "kubernetes", "env", "file", "sops", "conjur", "ref")
+#: A WHOLE VALUE that is a reference — never a prefix (PR #437 review: `password=env:<secret>`,
+#: `${A}<secret>` and `token: //<secret>` must still be masked). Each form allows only the
+#: characters a reference is spelled with, and the match must cover the entire value.
+_REF_PATH = r"[A-Za-z0-9._~/#@+=-]+"
+_SECRET_REF = re.compile(
+    r"(?:"
+    r"(?i:" + "|".join(re.escape(s) for s in _SECRET_REF_SCHEMES) + r")://" + _REF_PATH
+    + r"|arn:aws(?:-[a-z]+)?:(?:secretsmanager|ssm|kms):[A-Za-z0-9._/:+=@-]+"
+    r"|https://[a-z0-9\-]+\.vault\.azure\.net/secrets/[A-Za-z0-9._/-]*"
+    r"|projects/[A-Za-z0-9._-]+/secrets/[A-Za-z0-9._/-]+"
+    r"|\$\{[A-Za-z_][A-Za-z0-9_]*\}"
+    # An environment variable by its conventional name only (upper case): `env:hunter2` is not.
+    r"|env:[A-Z_][A-Z0-9_]*"
+    r")")
+#: Where a value written in text ends (the key=value shapes stop earlier, at `}` too: the whole
+#: token is judged, so `${A}<secret>` is not a reference).
+_VALUE_END = frozenset(" \t\r\n\"',;&")
+
+
+def is_secret_reference(value: Any) -> bool:
+    """The WHOLE `value` (quotes and surrounding space aside) names a secret store entry or an
+    environment variable — a reference, not a secret. Never raises."""
+    try:
+        text_ = str(value or "").strip().strip("\"'")
+        return bool(text_) and _SECRET_REF.fullmatch(text_) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def reference_in_match(m: "re.Match[str]", key: Any, sep: Any, value: Any) -> bool:
+    """Is the value a key=value shape captured, read to its real end, a whole secret reference?
+    `key`/`sep`/`value` are the match's group names or numbers. A URI scheme read as a key
+    (`secret://x` is `secret` + `:` + `//x`) is judged as the URI `secret://x` — only when the
+    separator is exactly `:`; a `token: //x` is a value like any other."""
+    try:
+        s = m.string
+        start, end = m.span(value)
+        while end < len(s) and s[end] not in _VALUE_END:
+            end += 1
+        token = s[start:end]
+        if token.startswith("//"):
+            if m.group(sep) != ":":
+                return False
+            scheme = re.search(r"[A-Za-z0-9_-]+$", m.group(key) or "")
+            if not scheme:
+                return False
+            token = scheme.group(0) + ":" + token
+        return is_secret_reference(token)
+    except Exception:  # noqa: BLE001 — unsure: masked
+        return False
+
+
+def _keep_reference(repl: str):
+    """The key=value shape's replacement, keeping a value that is a whole secret reference."""
+    def sub(m: "re.Match[str]") -> str:
+        if reference_in_match(m, 2, 3, 4):
+            return m.group(0)
+        return m.expand(repl)
+    return sub
+
+
 # ---- value shapes --------------------------------------------------------------------------------
 
-_SHAPES: list[tuple[re.Pattern[str], str]] = [
+_SHAPES: list[tuple[re.Pattern[str], Any]] = [
     # PEM blocks (private keys) first: a later pattern must not eat the BEGIN line and leave the
     # body. An unterminated block is cut to the end of the text.
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
@@ -120,8 +194,11 @@ _SHAPES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?i)(^|[\s,{(\"'])((?:access_|refresh_|id_|api_|session_|setup_|reset_|"
                 r"client_|console_)?(?:token|secret|password|passwd|assertion|credential|"
                 r"api_key|code_verifier|csrf|xsrf|samlresponse|samlrequest|auth_code|"
-                r"authorization_code|oauth_code|otp|totp))(\"?\s*[=:]\s*\"?)([^\s\"',;}&]+)"),
-     r"\1\2\3" + REDACTED),
+                r"authorization_code|oauth_code|otp|totp))(\"?\s*[=:]\s*\"?)"
+                # A `${VAR}` inside a value is part of it: `${A}<secret>` is masked whole.
+                # (and a `}` with more of the value after it never ends the value early).
+                r"((?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\}(?=[A-Za-z0-9_\-])|[^\s\"',;}&])+)"),
+     _keep_reference(r"\1\2\3" + REDACTED)),
 ]
 
 _literals_lock = threading.Lock()

@@ -182,7 +182,15 @@ function agentOf(step: SpecStep, type: StepView["type"], palette: Palette): Step
                : "BOSS picks the agent holding this step's skill." };
   }
   if (type === "builtin") {
-    return { kind: "you", label: "You", tip: "Built-in step: runs as whoever starts the workflow." };
+    // WHO ACTS, THE START FORM'S ANSWER (compose-plan whoDoes): a built-in step a person must
+    // approve is yours; every other one is BOSS's own work, run under the authority of whoever
+    // started the run. The run page drew "You" on every notify, merge and report node while the
+    // start form said BOSS and "Merged automatically" (video 2, 2026-12-01).
+    if (asObj(step.approval).mode === "manual") {
+      return { kind: "you", label: "You", tip: "You approve this step before it runs." };
+    }
+    return { kind: "auto", label: "BOSS",
+             tip: "BOSS runs this built-in step itself, under the authority of whoever started the run." };
   }
   if (type === "subworkflow") {
     return { kind: "you", label: "You", tip: "Starts that workflow as whoever started this one." };

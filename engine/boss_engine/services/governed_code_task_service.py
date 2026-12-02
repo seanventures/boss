@@ -4306,6 +4306,18 @@ def _test_amend_prompt(criteria, ruling_target: str, rationale: str) -> str:
     )
 
 
+def _name_followup_on_pr(github, number: int, followup_run_id: str) -> None:
+    """The PR description's follow-ups sentence, rewritten once the follow-up build exists
+    (quality_bar.followup_started_body). Never raises (the description is extra)."""
+    try:
+        body = str((github.pull_request_meta(number) or {}).get("body") or "")
+        new = _quality_bar.followup_started_body(body, followup_run_id)
+        if new != body:
+            github.update_pull_request_body(number, new)
+    except Exception:  # noqa: BLE001
+        _log_caught(logger)
+
+
 def _correct_followup_card(engine, decision_id: str) -> None:
     """A merge card that said "N follow-ups queued, BOSS is fixing it" when no follow-up build
     started: its words become "listed for later". Never raises (the card is extra)."""
@@ -4359,6 +4371,20 @@ def _already_spawned_followup(engine, parent_run_id: str) -> bool:
         _log_caught(logger)
         logger.exception("could not check for an existing follow-up on %s", parent_run_id)
         return False
+
+
+def _remediation_rejects_input(remediation: Any, validation: Any) -> bool:
+    """A remediation (fix a given file) whose repository checker still reports open blocking
+    findings on it: the file is rejected — the run's workflow says so — never fixed by a
+    follow-up BOSS starts on its own. A checker that could not run is not a rejection
+    (validators.checks_passed is None then), and a build that is not a remediation is not
+    judged here."""
+    if not remediation or not isinstance(validation, dict) \
+            or validation.get("kind") == "repo_check":
+        return False
+    from . import validators as _validators_mod
+
+    return _validators_mod.checks_passed(validation) is False
 
 
 def _findings_to_pass_two(engine, project_id: str, run_id: str, workflow_run_id: str,
@@ -8168,6 +8194,17 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         _remediation["input_ref"] = str(_ref)
             except Exception:  # noqa: BLE001 — an unreadable contract is no contract, said
                 _log_caught(logger)
+        # THE PROJECT'S CHECKERS GET THEIR DEPENDENCIES FIRST (toolchain_prefetch, laptop chain
+        # 2026-12-01: `go run ./cmd/gwlint` could not download gopkg.in/yaml.v3 in the sandbox
+        # and a correct file was rejected). BOSS fetches them as itself, hardened, before the
+        # fixer, the validator, the agents, the suite or the review panel run anything.
+        from . import toolchain_prefetch as _prefetch
+        if sandbox is not None and root is not None and _prefetch.wanted(root, _remediation):
+            _prefetched = _prefetch.for_build(sandbox, root, settings)
+            if _prefetched:
+                with _transaction(engine) as c:
+                    emit_event(c, project_id, "code_task.dependencies_prefetched", "boss",
+                               "code_task_run", run_id, {"notes": _prefetched[:10]})
         if _remediation:
             _validation_build[0] = True
             _remediation["_project_id"] = project_id
@@ -14178,6 +14215,19 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             _followup_ok, _followup_skip_reason = _findings_to_pass_two(
                 engine, project_id, run_id, str(fctx.get("workflow_run_id")),
                 deferred_findings)
+        if deferred_findings and _followup_ok and _remediation_rejects_input(_remediation,
+                                                                         _validation):
+            # THE INPUT IS REJECTED, NOT DEFERRED (video 2 chain, 2026-12-02): a remediation whose
+            # repository checker still reports blocking findings on the file is the input's to
+            # fix — its workflow routes it (the rejection, a person). A follow-up started here
+            # "fixed" the suite the bad file broke while the run was being rejected.
+            _followup_ok = False
+            _followup_skip_reason = ("the repository's checker still rejects the file; its "
+                                     "workflow reports that instead of starting a follow-up")
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.followup_skipped", "boss",
+                           "code_task_run", run_id,
+                           {"reason": _followup_skip_reason, "findings": deferred_findings[:20]})
         if deferred_findings and _followup_ok and not fctx.get("is_followup"):
             from .code_task_service import lineage_branch_owner
 
@@ -14238,6 +14288,11 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                "code_task_run", run_id,
                                {"error": f"{type(exc).__name__}: {exc}"[:300],
                                 "findings": deferred_findings[:20]})
+        # THE PR SAYS WHAT HAPPENED (quality_bar.followup_sentence): its body was written before
+        # the spawn, so it names no follow-up build; now that one exists, it is named by its id.
+        if followup_run_id and proposal.get("pull_request_number"):
+            _name_followup_on_pr(sf.github, int(proposal["pull_request_number"]),
+                                 str(followup_run_id))
         # THE CARD SAYS WHAT HAPPENED: it promised a follow-up build ("queued, BOSS is fixing
         # it") and none started (the PR was merged or closed meanwhile, the spawn failed, the
         # ledger already held every row) — it now says the follow-ups are listed for later.

@@ -323,6 +323,9 @@ export function stepLogSentence(item: Pick<ActivityLogItem, "source" | "kind" | 
   if (item.source === "llm_call") {
     const stage = stageWords(data.stage ?? item.kind.replace(/^llm\./, ""));
     if (data.ok === false) {
+      // The engine's one plain line (model_failures.one_line) when it gave one: what happened and
+      // the fix, never "claude CLI exited 1".
+      if (typeof data.said === "string" && data.said.trim()) return `${stage ? `${stage}: ` : ""}${data.said.trim()}`;
       const why = firstClause(data.error);
       return `${stage ? `${stage}: a` : "A"} model call failed${why ? ` (${why})` : ""}`;
     }
@@ -353,6 +356,11 @@ export function stepLogSentence(item: Pick<ActivityLogItem, "source" | "kind" | 
     const secs = Number(data.duration_seconds);
     const took = Number.isFinite(secs) && secs > 0 ? ` in ${humanDuration(secs)}` : "";
     const which = attempt > 1 ? `Attempt ${attempt}` : "Step";
+    // A STEP THAT STOOD ASIDE is drawn Skipped (phaseOf); its log line says the same, with why.
+    if (status === "succeeded" && data.not_applicable === true) {
+      const note = messageWords(data.note);
+      return note ? `${which} skipped — ${note}` : `${which} skipped`;
+    }
     return status ? `${which} ${status}${took}` : null;
   }
   // The recovery agent (engine step_recovery) says each decision in its own words:

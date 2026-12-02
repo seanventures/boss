@@ -6,7 +6,8 @@
  * all read `stepView`, so these cases are the whole of the rule:
  *   1. captain "human" → A person   2. a named agent → its display name   3. a gate → A person
  *   4. agent task / your step → Auto, or "Auto · <name>" when only one agent can do it
- *   5. a built-in step with no captain → You (it runs as whoever starts the workflow)
+ *   5. a built-in step with no captain → BOSS (its own work, under the starter's authority);
+ *      You only when you approve it (the start form's answer, compose-plan whoDoes)
  */
 import { describe, expect, it } from "vitest";
 
@@ -47,8 +48,9 @@ describe("who runs a step", () => {
                                     tip: "Waits for a person to answer." });
     expect(signOff.badges.approval).toBe(true);
     expect(signOff.type).toBe("builtin");
-    // The same capability, not a gate, is still the starter's.
-    expect(view({ binding: { capability: "ux_review" } }).agent.label).toBe("You");
+    // The same capability, not a gate, is BOSS's own work — yours only when you approve it.
+    expect(view({ binding: { capability: "ux_review" } }).agent.label).toBe("BOSS");
+    expect(view({ binding: { capability: "ux_review" }, approval: { mode: "manual" } }).agent.label).toBe("You");
   });
 
   it("4. an agent task is Auto, and names the only agent that can do it", () => {
@@ -67,9 +69,16 @@ describe("who runs a step", () => {
     expect(view({ binding: { custom_step: "post_slack" } }).agent.label).toBe("Auto · Video Editor");
   });
 
-  it("5. a built-in step with no captain is You — never the capability's default captain", () => {
+  it("5. a built-in step with no captain is BOSS — never You, never the capability's default captain", () => {
     expect(view({ binding: { capability: "build" } }).agent).toEqual({
-      kind: "you", label: "You", tip: "Built-in step: runs as whoever starts the workflow." });
+      kind: "auto", label: "BOSS",
+      tip: "BOSS runs this built-in step itself, under the authority of whoever started the run." });
+    // A notify, a merge: BOSS's (video 2: every one read "You" while the start form said BOSS).
+    expect(view({ binding: { capability: "notify" } }).agent.label).toBe("BOSS");
+    expect(view({ binding: { capability: "merge" } }).agent.label).toBe("BOSS");
+    // A step you approve is yours.
+    expect(view({ binding: { capability: "deploy" }, approval: { mode: "manual" } }).agent)
+      .toEqual({ kind: "you", label: "You", tip: "You approve this step before it runs." });
   });
 
   it("flow steps nobody is assigned to are BOSS's own", () => {

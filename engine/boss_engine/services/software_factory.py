@@ -259,7 +259,11 @@ def fallback_review_packet(
     if omitted:
         lines.append(f"- … {omitted} more files omitted from this list")
     if error:
-        lines.extend(["", f"Model error (not a score): {error[:400]}"])
+        # ONE PLAIN LINE, never the CLI's JSON (laptop chain 2026-12-01 posted
+        # `claude CLI exited 1: {"type":"result",…"Not logged in · Please run /login"…}` here).
+        from .model_failures import one_line
+
+        lines.extend(["", one_line(error, what="Review notes skipped")])
     return "\n".join(lines)
 
 
@@ -2070,7 +2074,9 @@ class SoftwareFactoryService:
                     model_routing.ModelChoice("scripted", "run engine is scripted"),
                     connection, self.settings, project_id,
                 )
-            return model_routing.project_chat_adapter(connection, self.settings, project_id)
+            # OPTIONAL: an engine that is not usable here hands the call to another configured
+            # one (model_routing.optional_call_adapter), never a raw error onto the PR.
+            return model_routing.optional_call_adapter(connection, self.settings, project_id)
         except Exception as error:  # noqa: BLE001 — packet is optional
             return error
 

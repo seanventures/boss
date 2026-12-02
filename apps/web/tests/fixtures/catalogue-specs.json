@@ -11178,7 +11178,7 @@
               }
             },
             "next": [],
-            "title": "Report the rejection",
+            "title": "Report the failed fix",
             "run_outcome": "rejected",
             "max_attempts": 3,
             "approval": {

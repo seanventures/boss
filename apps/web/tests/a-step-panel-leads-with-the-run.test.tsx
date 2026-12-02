@@ -157,9 +157,10 @@ describe("(A) who did it is one line, with the agent's card one press away", () 
   it("names the same actor as the lane node: who ran it, else the step's planned view", async () => {
     const spec = { id: "deploy", kind: "capability", binding: { capability: "notify" } } as never;
     const planned = viewOf(spec, PALETTE).agent;
-    expect(planned.kind).toBe("you");
+    // A notify is BOSS's own work (video 2: it read "You" on the lane and in the panel).
+    expect(planned.kind).toBe("auto");
     await render(<StepDoneBy {...BASE} act={null} phase="ahead" status="pending" planned={planned} />);
-    expect(q('[data-testid="dw-step-doneby-name"]')!.textContent).toBe("You");
+    expect(q('[data-testid="dw-step-doneby-name"]')!.textContent).toBe("BOSS");
     // A gate BOSS approved by itself is BOSS's on the lane and in the panel alike.
     const auto = { outcome: "approved", approved_by: "auto_approval" };
     expect(laneAgentOf(auto, null, "ceo")?.variant).toBe("boss");

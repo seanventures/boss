@@ -369,7 +369,11 @@ SOURCES: dict[str, Source] = {
         raw=("jsonb_build_object('workflow_run_id', t.workflow_run_id, 'step_id', t.step_id, "
              "'step_kind', t.step_kind, 'status', t.status, 'iteration', t.iteration, "
              "'attempt', t.attempt, 'max_attempts', t.max_attempts, "
-             "'last_error', t.last_error)"),
+             "'last_error', t.last_error, "
+             # A STEP THAT STOOD ASIDE (its output's status not_applicable) is drawn skipped;
+             # its log line says so too, never "Step succeeded" beside a Skipped node.
+             "'not_applicable', (t.output->>'status') = 'not_applicable', "
+             "'note', left(coalesce(t.output->>'note', t.output->>'reason', ''), 200))"),
         status=_STEP_STATUS, level=_STEP_LEVEL, kind=_STEP_KIND, actor="'workflow'",
         entity_type="'workflow_step_run'", entity_id="t.id", title=_STEP_ACTION,
         text=_text_of(_STEP_KIND, "'workflow'", "'workflow_step_run'", "t.id", "t.last_error",

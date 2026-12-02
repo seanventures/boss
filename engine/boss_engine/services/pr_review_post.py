@@ -94,7 +94,9 @@ def round_body(entry: dict, round_comments: list[dict], *, ordinal: int, total: 
         if (seat or {}).get("hollow"):
             lines.append(f"> ⚠ This review did not see the change ({seat['hollow']}). Its gate "
                          "failed and the review was run again; it was not counted as a pass.")
-        summary = str((seat or {}).get("summary") or "").strip()
+        from .knowledge.citation_words import in_words
+
+        summary = str(in_words((seat or {}).get("summary") or "")).strip()
         if summary:
             excerpt = summary if len(summary) <= 1800 else summary[:1800] + " …"
             lines += ["<details><summary>What the reviewer wrote</summary>", "",

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 
+from ..identity.redaction import reference_in_match
+
 # CREDENTIALS, one class: every token shape a provider issues, and every place a secret is
 # written as text (an assignment, a header, a PEM block, a JWT). Most specific first so a
 # token is never half-masked. These run before the PII patterns and are also usable alone
@@ -42,7 +44,9 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern]] = [
         # A boolean / null is a flag (`allow_credentials: true`), never a credential: kept.
         # Any other value under a secret-ending name is masked, `allow_credentials` included.
         (?P<value>(?!\[)(?!(?:true|false|null|none|yes|no|off)(?![^\s"'&,;)}\]]))
-                  [^\s"'&,;)}\]]{4,})""")),
+                  # A `${VAR}` inside a value is part of it: `${A}<secret>` is masked whole.
+                  # (and a `}` with more of the value after it never ends the value early).
+                  (?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\}(?=[A-Za-z0-9_\-])|[^\s"'&,;)}\]]){4,})""")),
 ]
 
 # (label, compiled pattern). Order matters: most-specific first so a token isn't half-masked.
@@ -77,9 +81,14 @@ def _apply(text: str, patterns: list[tuple[str, re.Pattern]]) -> tuple[str, dict
 
         def _sub(m, _label=label):
             nonlocal count
-            count += 1
             if "value" in m.re.groupindex:  # an assignment keeps its name
+                # A WHOLE SECRET REFERENCE IS NOT A SECRET (identity.redaction.reference_in_match):
+                # `api_key_ref: "secret://…"`, `password: ${DB_PASSWORD}` — never a prefix of one.
+                if reference_in_match(m, "name", "sep", "value"):
+                    return m.group(0)
+                count += 1
                 return f"{m.group('name')}{m.group('sep')}[{_label}]"
+            count += 1
             return f"[{_label}]"
 
         out = pattern.sub(_sub, out)
@@ -132,8 +141,13 @@ def mask_display(text: str) -> str:
 
         def _sub(m, _label=label, _loose=loose):
             if "value" in m.re.groupindex:
+                if _loose and reference_in_match(m, "name", "sep", "value"):
+                    return m.group(0)
                 if _loose and not _secret_value(
-                        m.group("value"), m.group("sep").rstrip().endswith(("'", '"'))):
+                        # `${A}<secret>`: the value beside an interpolation is judged on its own.
+                        re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", "", m.group("value"))
+                        or m.group("value"),
+                        m.group("sep").rstrip().endswith(("'", '"'))):
                     return m.group(0)
                 return f"{m.group('name')}{m.group('sep')}[{_label}]"
             if _loose:

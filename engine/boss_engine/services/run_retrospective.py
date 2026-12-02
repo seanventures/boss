@@ -194,6 +194,22 @@ def not_checked_banner(why: str) -> dict[str, Any]:
             "counts": {"met": 0, "partial": 0, "missing": 0, "human": 0, "unjudged": 0}}
 
 
+def spend_label(billed: Any, included: Any = 0.0) -> str:
+    """WHAT WORK COST, said one way (the console's lib/money.ts spendLabel): "$0.69 included",
+    "$0.10 + $0.69 included", "$0.10" — never "$0.69 ($0.69 included)"."""
+    def usd(n: float) -> str:
+        if 0 < n < 0.005:
+            return "<$0.01"
+        return f"${n:.0f}" if n >= 10 else f"${n:.2f}"
+
+    money, inc = float(billed or 0.0), float(included or 0.0)
+    if inc > 0 and money > 0:
+        return f"{usd(money)} + {usd(inc)} included"
+    if inc > 0:
+        return f"{usd(inc)} included"
+    return usd(money)
+
+
 def _chain_step_spend(connection: Connection, project_id: str,
                       workflow_run_id: str) -> dict[str, dict[str, Any]]:
     """What each step of a workflow run spent over every attempt, from its signed acts — the
@@ -955,11 +971,7 @@ def workflow_markdown(report: dict[str, Any]) -> str:
     # engineer writing the post-mortem the morning aft…" as an H1 — which names nothing and
     # reads as a broken sentence. The panel titles its PRD; use that when there is one.
     def _money_str(billed_val: Any, included_val: Any = 0.0) -> str:
-        billed_f = float(billed_val or 0.0)
-        inc_f = float(included_val or 0.0)
-        if inc_f > 0:
-            return f"${billed_f:.2f} (${inc_f:.2f} included)"
-        return f"${billed_f:.2f}"
+        return spend_label(billed_val, included_val)
 
     directive = " ".join(str(report.get("directive") or "").split())
     title = product.get("name") or directive or report.get("workflow") or "Workflow run"
@@ -1233,7 +1245,9 @@ def _trim(text: Any, limit: int = 420) -> str:
     Cut on a sentence boundary where there is one near the limit, because a paragraph that
     stops mid-clause reads as truncated data rather than as a summary.
     """
-    cleaned = " ".join(str(text or "").split())
+    from .knowledge.citation_words import in_words
+
+    cleaned = " ".join(str(in_words(text) or "").split())
     if len(cleaned) <= limit:
         return cleaned
     window = cleaned[:limit]

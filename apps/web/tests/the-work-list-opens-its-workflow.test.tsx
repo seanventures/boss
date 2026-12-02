@@ -7,7 +7,7 @@
  *   - a row click opens the task's Work panel in the drawer (Work panel v2, which replaced the
  *     redirect to the run);
  *   - the run screen carries ONE header line: Change · Preview · Staging · Prod · Your move, and a
- *     checker line "gwlint 9 → 0 open · Change #N › Checks" when the change has its packet.
+ *     checker line "gwlint: 9 found, 0 left open · Change #N › Checks" when the change has its packet.
  */
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -177,14 +177,14 @@ describe("the run screen's header line", () => {
     expect($('[data-testid="rwl-prod"]')!.textContent).toBe("Prod —");
   });
 
-  it("the checker line, when the change has its packet: gwlint 9 → 0 open · Change #12 › Checks", async () => {
+  it("the checker line, when the change has its packet: gwlint: 9 found, 0 left open · Change #12 › Checks", async () => {
     const { RunWorkLineView, checkerWords } = await import("../app/workflows/run-work-line");
     const w = await item();
     const v = { packet: { validators: [{ id: "gwlint", ruleset: "r", before: 9, after_open: 0, after_waived: 0, exit: 0, evidence: "" }] } };
-    expect(checkerWords(v as never)).toEqual(["gwlint 9 → 0 open"]);
+    expect(checkerWords(v as never)).toEqual(["gwlint: 9 found, 0 left open"]);
     expect(checkerWords(null)).toEqual([]);
     await mount(<RunWorkLineView w={w} deployments={null} validation={v as never} />);
-    expect($('[data-testid="rwl-checks"]')!.textContent).toContain("gwlint 9 → 0 open");
+    expect($('[data-testid="rwl-checks"]')!.textContent).toContain("gwlint: 9 found, 0 left open");
     const link = $('[data-testid="rwl-checks-link"]')!;
     expect(link.textContent).toBe("Change #12 › Checks");
     expect(link.getAttribute("href")).toContain("tab=checks");

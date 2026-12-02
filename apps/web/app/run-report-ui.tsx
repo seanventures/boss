@@ -1,8 +1,8 @@
 "use client";
 
-import { changeHref, isLocalChangeUrl } from "../lib/repo-links";
+import { changeHref, isLocalChangeUrl, prLink } from "../lib/repo-links";
 import { GatedButton } from "../components/gated";
-import { usd } from "../lib/money";
+import { spendLabel } from "../lib/money";
 import { humanDuration } from "../lib/datetime";
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -110,7 +110,8 @@ export function benchmarkRows(b: Benchmark): [string, string][] {
   return [
     ["Scenario", v(b.scenario)], ["Stack", v(b.stack)], ["Source commit", v(b.source_commit)],
     ["Models", v(b.models)], ["Run", v(b.run_id)], ["Result", v(b.result ?? (b.status === "waiting" ? "waiting on a decision" : "still running"))],
-    ["Pull request", v(b.pr_url)],
+    // A local change set is named, never shown as its unopenable http://boss-local/ URL.
+    ["Pull request", b.pr_url && isLocalChangeUrl(b.pr_url) ? prLink(b.pr_url).label.replace(/^c/, "C") : v(b.pr_url)],
     ["Tests", b.tests_total === null || b.tests_passed === null ? "not measured" : `${b.tests_passed}/${b.tests_total} passed`],
     ["Human approvals", v(b.human_approvals)], ["Manual interventions", v(b.manual_interventions)],
     ["Elapsed", b.elapsed_minutes === null ? "not measured" : humanDuration(Number(b.elapsed_minutes) * 60)],
@@ -407,9 +408,9 @@ export function RunReportPanel(
   const billed = report.total_usd ?? 0;
   const listed = report.list_usd ?? billed;
   const included = report.included_usd ?? Math.max(0, listed - billed);
-  const spendText = included > 0
-    ? `${usd(billed)} (${usd(included)} included)`
-    : usd(billed);
+  // THE ONE SPEND WORDING (chain-model spendLabel), the same the step card and Credits say:
+  // "$0.69 included", never "$0.69 ($0.69 included)" beside a step's "$0.69 included".
+  const spendText = spendLabel(billed, included);
   // In the dialog nothing is folded: the root is a plain block and every section starts open.
   const Root = expanded ? "div" : "details";
   const Summary = expanded ? "div" : "summary";
@@ -670,9 +671,7 @@ export function RunReportPanel(
               <tr key={c.role}>
                 <td>{c.role}</td>
                 <td>{c.turns || "—"}</td>
-                <td>{(c.included_usd ?? 0) > 0
-                  ? `${usd(c.usd)} (${usd(c.included_usd ?? 0)} included)`
-                  : usd(c.usd)}</td>
+                <td>{spendLabel(c.usd, c.included_usd ?? 0)}</td>
               </tr>
             ))}
           </tbody>

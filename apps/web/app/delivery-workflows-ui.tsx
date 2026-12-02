@@ -1,6 +1,6 @@
 "use client";
 
-import { changeHref, isLocalChangeUrl, linkTarget } from "../lib/repo-links";
+import { changeHref, isLocalChangeUrl, linkTarget, prLink } from "../lib/repo-links";
 import { GatedButton, useGate } from "../components/gated";
 import type { Permission } from "../lib/identity/permissions.gen";
 import { routeForStep, useRunRoutes } from "./why-this-model";
@@ -595,6 +595,13 @@ export function skippedBy(step: RunStep): string {
   const who = name || (raw && !/^(usr|mem|svc|acct)_/i.test(raw) ? raw.replace(/_/g, " ") : "") || "an operator";
   const why = String(out.skip_reason ?? "").trim();
   return why ? `skipped by ${who}: ${why}` : `skipped by ${who}`;
+}
+
+/** "Started Lumen Pay tenant onboarding." — a run is named by its title, else its workflow;
+ *  never by its id ("Started wfr_a2053065…", video 2, 2026-12-01). */
+export function startedNotice(name?: string | null, workflow?: string | null): string {
+  const said = String(name ?? "").trim() || String(workflow ?? "").trim();
+  return said ? `Started ${said}.` : "Started.";
 }
 
 function notApplicable(step: RunStep): boolean {
@@ -1412,12 +1419,12 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
               key={`${startWith}:${startExample ? "example" : "own"}`}
               onCancel={() => closeComposer()}
               // STARTED: to Runs, on the new run, opened, highlighted and scrolled into view.
-              onStarted={(runId) => {
+              onStarted={(runId, name) => {
                 closeComposer();
                 if (runId) { setOpenRun(runId); setJustStarted(runId); }
                 setTab("runs");
                 if (runId) setAreaUrl({ wfr: runId }, "replace");
-                setNotice(runId ? `Started ${runId}.` : "Started.");
+                setNotice(startedNotice(name, installed.find((w) => w.workflow_key === startWith)?.name));
                 void load();
               }}
             />
@@ -1650,8 +1657,8 @@ function stepLinks(output: Record<string, unknown>, runAppName = ""): Array<{ la
   if (pr) {
     // Numbered, not a 60-character URL truncated mid-path. The number is what a person says
     // out loud, and the link still goes to the same place.
-    const number = String(output.pull_request_number ?? "").trim() || pr.split("/").pop();
-    out.push({ label: `pull request #${number}`, href: pr, external: true });
+    // THROUGH THE ONE PR LINK (repo-links prLink): a local change set opens BOSS's change page.
+    out.push(prLink(pr, String(output.pull_request_number ?? "").trim() || null));
   }
   // START_PREVIEW NESTS ITS RESULT. The tool returns `{preview: {url, id, ...}}`, and this
   // looked only for a flat `preview_url`, so the one link an operator most wants, to the app

@@ -623,6 +623,16 @@ def _build_llm_call(row: Mapping[str, Any]) -> dict[str, Any]:
         "included_in_subscription": bool(raw.get("included_in_subscription")),
         "act_id": _text(raw.get("act_id")),
     }
+    if not ok and error:
+        # WHAT A PERSON READS (model_failures.one_line): what happened and the fix in one plain
+        # line — the step log said "A model call failed (claude CLI exited 1)". `error` stays
+        # for Details.
+        from .model_failures import one_line
+
+        try:
+            data["said"] = one_line(error, source_id=None)
+        except Exception:  # noqa: BLE001 — the raw first clause is still shown
+            pass
     # A call that failed is an error; one that needed retries got there the hard way.
     level = "error" if not ok else ("warn" if retries else "info")
     return _item(
@@ -828,6 +838,14 @@ def _parse_time(value: Any, name: str) -> Optional[datetime]:
     except ValueError as error:
         raise ValueError(f"{name} must be an ISO timestamp.") from error
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+#: Stages that JUDGE a step's work rather than do it (the review panel, test arbitration). A
+#: step is labelled with the model that did its work — the build's — never its reviewer's: the
+#: onboarding build ran on claude-sonnet-5 and its step read "gpt-6-sol", the reviewer that
+#: answered last (video 2, 2026-12-01).
+REVIEW_STAGES = ("review_panel", "review_code", "review_plan", "security_check",
+                 "consistency_check", "test_arbitration", "acceptance_check")
 
 
 @dataclass
@@ -1407,12 +1425,17 @@ class ActivityLogService:
                                     THEN (raw->>'cost_usd_micros')::bigint ELSE 0 END), 0) AS money,
                               (SELECT raw->>'model' FROM u WHERE src = 'llm_call'
                                  AND coalesce(raw->>'model', '') <> ''
-                                 ORDER BY ts DESC LIMIT 1) AS model
+                                 AND coalesce((raw->>'ok')::boolean, true)
+                                 GROUP BY raw->>'model'
+                                 ORDER BY bool_and(coalesce(raw->>'stage', '') = ANY(:review_stages)),
+                                          sum(coalesce((raw->>'cost_usd_micros')::bigint, 0)) DESC,
+                                          max(ts) DESC
+                                 LIMIT 1) AS model
                        FROM u)
                 SELECT u.*, s.* FROM s LEFT JOIN u ON true
                 ORDER BY CASE u.lvl WHEN 'error' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END,
                          u.ts DESC, u.id COLLATE "C" DESC
-                LIMIT {int(limit)}""", _params(query))
+                LIMIT {int(limit)}""", {**_params(query), "review_stages": list(REVIEW_STAGES)})
         stats = rows[0] if rows else {}
         rows = [r for r in rows if r.get("id")]
         items = [_build(row) for row in rows]

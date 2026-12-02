@@ -39,7 +39,7 @@ def test_it_is_built_only_from_standard_steps_in_order():
     assert [s["title"] for s in ENTRY["steps"] if s.get("title")] == [
         "Fix the file", "Checks pass?", "Report the rejection", "Staging", "Contract tests",
         "Acceptance", "Production", "Report", "Roll back staging", "Report the rollback",
-        "Report the failed rollback", "Report the rejection"]
+        "Report the failed rollback", "Report the failed fix"]
 
 
 def test_every_path_ends_by_reporting_what_happened():

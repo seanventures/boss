@@ -505,7 +505,8 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
   projectId: string; actor: string;
   workflows: Installed[];
   catalogue: CatalogueEntry[];
-  onStarted: (runId: string | null) => void;
+  /** `name`: what the run is called (its title, else the workflow), for the "Started …" notice. */
+  onStarted: (runId: string | null, name?: string) => void;
   /** A workflow the operator asked to start, chosen already. */
   startWith?: string;
   /** "Try an example": the template's own example brief, filled in for the operator to read
@@ -894,7 +895,7 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
     setTalks([]);
     setLayout("one");
     setMapRows([]);
-    onStarted(started.id);
+    onStarted(started.id, String(input.title || heading || "").trim() || undefined);
   };
 
   /** The run to build onto: the app's newest build that BUILT something. */
@@ -996,7 +997,7 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
                     ...(previewId ? { preview_id: previewId } : {}),
                     ...typedInputs(declaredInputs, inputsToSend) };
     const started = await startRun(addPath, input);
-    if (started.ok) onStarted(started.id);
+    if (started.ok) onStarted(started.id, String((input as { title?: unknown }).title || appName || "").trim() || undefined);
   };
 
   // Pre-greyed (P1-18) by what the primary press will do: steer a quick change, convene a
@@ -1763,7 +1764,7 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
                          setTplCard(null);
                          notifyChanged("code-tasks");
                          showToast("success", `${tplCard.card.name} started`);
-                         onStarted(runId);
+                         onStarted(runId, tplCard.name || tplCard.card.name);
                        }} />
       ) : null}
       {composeSet ? (
@@ -1776,7 +1777,7 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
                         setComposeSet(null);
                         notifyChanged("code-tasks");
                         showToast("success", `${composeSet.cards.map((c) => c.name).join(" + ")} started`);
-                        onStarted(runId);
+                        onStarted(runId, composeSet.name || composeSet.cards.map((c) => c.name).join(" + "));
                       }} />
       ) : null}
       {full ? (

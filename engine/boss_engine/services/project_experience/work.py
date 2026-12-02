@@ -31,7 +31,7 @@ from . import work_outcome, work_stages
 from .new_work import issue_of
 from .titles import prd_title, short_title
 from ...identity.cascade import halt_words
-from .common import (ENDED_RUN, LIVE_RUN, age, agents, as_json, aware, face, href,
+from .common import (ENDED_RUN, LIVE_RUN, halted_run, age, agents, as_json, aware, face, href,
                      is_local_project, iso, pr_number,
                      project_href, words)
 
@@ -990,6 +990,11 @@ def _run_items(connection: Connection, project_id: str, limit: int,
             # AN ENDED RUN ASKS NOTHING (the rejected onboarding run read "Your move: Merge change
             # #26"): its open change, gate or wait belonged to the run, which said no.
             gate_id = gate = waiting_step = merge = None
+        elif halted_run(r["status"], r["blocked_reason"]):
+            # A HALTED RUN'S MERGE IS NOT ACTIONABLE NOW (video 2: three Nov 22 runs paused on an
+            # expired permission read "Your move: Merge change #25"): merging would move nothing
+            # until the run is started again — its halt line says that, and is the one move.
+            merge = None
         # A gate that only waits for the merge IS the merge (one next step, one action).
         merge_held = _waits_on_merge(gate, merge) and merge is not None
         if merge_held:

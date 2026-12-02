@@ -426,6 +426,9 @@ def contract(spec: Mapping[str, Any], instructions: str, root: Any, *,
                                   *sibling_answers(root, c["input"], c["output"])]))
     c["answer_files"] = [p for p in answers if p not in (c["input"], c["output"])]
     c["_input_text"] = input_text
+    # The person's brief: a security change it names word for word is explained
+    # (validators.named_by_brief). Underscored: never stored on the record.
+    c["_brief"] = str(instructions or "")
     c["_output_base"] = _read(root / c["output"]) if c["output"] != c["input"] else None
     c["_answer_texts"] = {p: t for p in c["answer_files"]
                           if (t := _read(root / p)) is not None}
@@ -1030,6 +1033,7 @@ def run_validation(root: Any, c: Mapping[str, Any],
     exits: dict[str, Any] = {}
     before_raw = after_raw = None
     auto_text = out_text = guard = error = None
+    could_not: Optional[dict] = None
     scratch = root / ".boss-validation"
     try:
         input_text = str(c.get("_input_text") or "")
@@ -1044,7 +1048,12 @@ def run_validation(root: Any, c: Mapping[str, Any],
                 exits["before"] = getattr(r, "exit_code", None)
                 before_raw = _adapt(v.get("adapter"), getattr(r, "stdout", "") or "", c["input"])
                 if before_raw is None:
-                    error = "the validator's output on the input is not a report"
+                    # NO REPORT: the checker could not run here (a download it could not make,
+                    # a program missing, a build error) — UNKNOWN, never a rejection of the
+                    # file (validators.could_not_run / checks_passed).
+                    said = _v.could_not_run(exits["before"], _output_of(r))
+                    error = f"couldn't validate here: {said}"
+                    could_not = {"phase": "before", "reason": said, "exit": exits["before"]}
             if v.get("fix"):
                 fixed = scratch / "fixed" / name
                 _scratch_write(root, fixed, input_text)
@@ -1059,6 +1068,10 @@ def run_validation(root: Any, c: Mapping[str, Any],
                 r = run(cmd)
                 exits["after"] = getattr(r, "exit_code", None)
                 after_raw = _adapt(v.get("adapter"), getattr(r, "stdout", "") or "", c["output"])
+                if after_raw is None and before_raw is not None and could_not is None:
+                    said = _v.could_not_run(exits["after"], _output_of(r))
+                    error = f"couldn't validate the result here: {said}"
+                    could_not = {"phase": "after", "reason": said, "exit": exits["after"]}
         if c.get("validator_rejected") and not (v.get("check") or v.get("fix")):
             error = f"no validator could run: {c['validator_rejected']}"
         out_text = _read(root / c["output"])
@@ -1071,7 +1084,8 @@ def run_validation(root: Any, c: Mapping[str, Any],
     rec = _v.record(c=c, validator=v, version=v.get("version") or _repo_tool_version(root, v),
                     before_raw=before_raw,
                     after_raw=after_raw, commands=commands, exits=exits, out_text=out_text,
-                    auto_text=auto_text, ruleset=ruleset, guard=guard, error=error)
+                    auto_text=auto_text, ruleset=ruleset, guard=guard, error=error,
+                    could_not_run=could_not)
     rec["_auto_text"] = auto_text            # enforce_autofix reads it; never stored
     # Justification only (check's added-key rule reads the fix hints); never stored.
     rec["_hints"] = [{"rule": f.get("rule_id"), "severity": f.get("native_severity"),
@@ -1081,6 +1095,13 @@ def run_validation(root: Any, c: Mapping[str, Any],
                       **({"why": f["why"]} if f.get("why") else {})}
                      for f in before_raw or []]
     return rec
+
+
+def _output_of(result: Any) -> str:
+    """A runner result's text, stdout and stderr (the reason a checker could not run is in
+    either)."""
+    return (str(getattr(result, "stdout", "") or "") + "\n"
+            + str(getattr(result, "stderr", "") or ""))[-4000:]
 
 
 def _repo_tool_version(root: Path, v: Mapping[str, Any]) -> Optional[str]:

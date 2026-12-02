@@ -225,7 +225,9 @@ def test_all_included_workflow_shows_zero_billed_everywhere_in_run_report_and_ch
 
     # Markdown report names $0.00 billed and names the included amount as included.
     md = run_retrospective.workflow_markdown(report)
-    assert "$0.00" in md and "included" in md
+    # Nothing billed is said as included only (run_retrospective.spend_label), never
+    # "$0.00 ($19 included)" beside a step's "$19 included".
+    assert "included" in md and "$0.00 (" not in md
 
     # Chain panel also sees $0 billed for meeting + build (no misclassified $1.24 meeting!).
     assert chain is not None

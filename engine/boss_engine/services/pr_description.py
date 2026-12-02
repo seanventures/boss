@@ -79,14 +79,23 @@ def render(*, title: str, evidence: dict, gates: dict, paths: Iterable[str] = ()
         out += [f"- {mark} `git diff --check` (exit {docs['exit_code']}).",
                 "- Application tests are inapplicable to this documentation-only tree."]
     elif cmds:
+        from .test_evidence import suite_unknown
+
+        unknown = suite_unknown(evidence)
         for c in cmds[:6]:
             c = c if isinstance(c, dict) else {"command": str(c)}
             ok = c.get("ok") if "ok" in c else c.get("exit_code") == 0
-            out.append(f"- {'✅' if ok else '❌'} `{str(c.get('command') or '')[:160]}`")
+            mark = "✅" if ok else ("⚠️" if unknown else "❌")
+            out.append(f"- {mark} `{str(c.get('command') or '')[:160]}`"
+                       + (f" — couldn't run here: {unknown}" if unknown and not ok else ""))
     elif single:
+        from .test_evidence import suite_unknown
+
+        unknown = suite_unknown(evidence)
         passed = evidence.get("tests_passed")
-        mark = "✅" if passed else ("❌" if passed is False else "•")
-        out.append(f"- {mark} `{str(single)[:160]}`")
+        mark = "✅" if passed else ("⚠️" if unknown else "❌" if passed is False else "•")
+        out.append(f"- {mark} `{str(single)[:160]}`"
+                   + (f" — couldn't run here: {unknown}" if unknown else ""))
     else:
         out.append("- No test command was recorded.")
     # Checks — the review checks as the FINAL review round says, not as the first round left

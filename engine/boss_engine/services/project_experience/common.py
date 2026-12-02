@@ -24,6 +24,15 @@ FAILED_RUN = ("failed", "deadlettered")
 #: A workflow run that ENDED WITHOUT SUCCEEDING: it asks a person for nothing more (a rejected
 #: run's open pull request is not "Your move: Merge" — the run said no).
 ENDED_RUN = ("rejected", "failed", "deadlettered", "cancelled")
+#: A workflow run that is HALTED: paused, or blocked with a reason (an expired permission, a
+#: revoked grant). It cannot move on by itself, so nothing it waits on is a person's move now.
+HALTED_RUN = ("paused", "blocked")
+
+
+def halted_run(status: Any, blocked_reason: Any = None) -> bool:
+    """Whether a run is halted: paused, or blocked for a stated reason."""
+    s = str(status or "")
+    return s == "paused" or (s == "blocked" and bool(str(blocked_reason or "").strip()))
 
 
 def href(project_id: Optional[str] = None, **params: Any) -> str:
