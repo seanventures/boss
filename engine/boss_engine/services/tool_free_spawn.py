@@ -26,37 +26,81 @@ import os
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-#: Programs that have a provable no-tools mode, by basename.
-_TOOL_FREE_PROGRAMS = frozenset({"claude"})
-#: Flags that would give the claude process a tool, a server or a permission back.
-_WIDENING = ("--mcp-config", "--allowedTools", "--allowed-tools", "--add-dir",
-             "--dangerously-skip-permissions", "--permission-mode", "--plugin-dir",
-             "--settings", "--agents")
+#: The program with a provable no-tools mode, by the basename of the executable it runs.
+_TOOL_FREE_PROGRAM = "claude"
+#: The only wrappers allowed in front of it (scheduling.low_priority): `nice -n <n>`, then
+#: optionally `ionice -c <n>`. The program is the first argument after them — never any later
+#: argument that happens to be named `claude`.
+_WRAPPERS = {"nice": "-n", "ionice": "-c"}
+
+#: AN ALLOWLIST, NOT A DENYLIST (PR #437 follow-up): every flag the chat adapter passes, and
+#: nothing else. A flag not named here (`--chrome`, `--ide`, `--setting-sources`,
+#: `--mcp-config`, a new one a later CLI adds) makes the spawn not tool-free.
+#: flag -> None (no value) | "any" (one value) | a set of the values allowed.
+_ALLOWED: dict = {
+    "-p": "prompt", "--print": "prompt",
+    "--output-format": {"json", "stream-json"},
+    "--verbose": None, "--include-partial-messages": None,
+    "--max-turns": "int",
+    "--strict-mcp-config": None, "--disable-slash-commands": None,
+    "--tools": {""},
+    "--system-prompt": "any", "--resume": "any", "--model": "any",
+}
 #: Files a claude process would load from its working directory.
 _PROJECT_FILES = ("CLAUDE.md", "CLAUDE.local.md", ".claude", ".mcp.json")
 
 
-def _program_index(argv: Sequence[Any]) -> Optional[int]:
-    for i, arg in enumerate(argv):
-        if Path(str(arg)).name in _TOOL_FREE_PROGRAMS:
-            return i
+def _program_index(argv: Sequence[str]) -> Optional[int]:
+    """Where the program sits: argv[0], or right after the allowed wrappers. None otherwise."""
+    i = 0
+    while i < len(argv) and Path(argv[i]).name in _WRAPPERS:
+        flag = _WRAPPERS[Path(argv[i]).name]
+        if i + 2 >= len(argv) or argv[i + 1] != flag or not argv[i + 2].isdigit():
+            return None
+        i += 3
+    if i < len(argv) and Path(argv[i]).name == _TOOL_FREE_PROGRAM:
+        return i
     return None
+
+
+def _flags_allowed(own: Sequence[str]) -> bool:
+    """Every argument is an allowed flag with an allowed value; `--tools ""`,
+    `--strict-mcp-config` and `--disable-slash-commands` each exactly once."""
+    seen: dict = {}
+    i = 0
+    while i < len(own):
+        flag = own[i]
+        if flag not in _ALLOWED:
+            return False
+        seen[flag] = seen.get(flag, 0) + 1
+        rule = _ALLOWED[flag]
+        if rule is None:
+            i += 1
+            continue
+        if rule == "prompt":
+            # `-p <prompt>`, or a bare `-p` (the prompt on stdin) when an allowed flag follows.
+            nxt = own[i + 1] if i + 1 < len(own) else None
+            i += 1 if (nxt is None or nxt in _ALLOWED) else 2
+            continue
+        if i + 1 >= len(own):
+            return False
+        value = own[i + 1]
+        if rule == "int" and not value.isdigit():
+            return False
+        if isinstance(rule, set) and value not in rule:
+            return False
+        i += 2
+    if seen.get("-p", 0) + seen.get("--print", 0) != 1:
+        return False
+    return all(seen.get(f) == 1 for f in ("--tools", "--strict-mcp-config",
+                                         "--disable-slash-commands"))
 
 
 def tool_free(argv: Sequence[Any], cwd: Optional[str]) -> bool:
     """Does this spawn start a model with provably no tools? See the module note."""
     args = [str(a) for a in (argv or [])]
     at = _program_index(args)
-    if at is None:
-        return False
-    own = args[at + 1:]
-    if any(a == w or a.startswith(w + "=") for a in own for w in _WIDENING):
-        return False
-    if "--strict-mcp-config" not in own or "--disable-slash-commands" not in own:
-        return False
-    no_tools = any(own[i] == "--tools" and i + 1 < len(own) and own[i + 1] == ""
-                   for i in range(len(own))) or "--tools=" in own
-    if not no_tools:
+    if at is None or not _flags_allowed(args[at + 1:]):
         return False
     if not cwd:
         return False
