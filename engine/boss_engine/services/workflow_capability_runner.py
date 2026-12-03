@@ -2101,6 +2101,21 @@ PASS_ONE_HEAD = "pass_one_head_sha"
 PASS_TWO_FINDINGS = "pass_two_findings"
 
 
+def workflow_rejects_on_checks(connection: Connection, workflow_run_id: str) -> bool:
+    """This workflow run routes its build on the repository's checks (a condition step reading
+    the build's `checks_passed`, as "Onboard a config file" does): a build whose checker still
+    rejects its file is reported by the run, never merged. Unknown is False."""
+    if not workflow_run_id:
+        return False
+    try:
+        steps = workflows._run_spec(connection, workflow_run_id).get("steps") or []
+    except Exception:  # noqa: BLE001
+        return False
+    return any(str(s.get("kind") or "") == "condition"
+               and "checks_passed" in json.dumps(s.get("expression") or {})
+               and s.get("on_false") for s in steps if isinstance(s, dict))
+
+
 def pass_two_pending(connection: Connection, workflow_run_id: str) -> bool:
     """This workflow run has a More tests pass that has not started yet — the next run on the
     build's branch and pull request (two_pass). Every step's row is written when the run
@@ -7818,7 +7833,8 @@ def _unmerged_build(connection: Connection, project_id: str, build_run_id: str,
                                         build_run_id)
     except Exception:  # noqa: BLE001 — unknown never invents a wait
         return None
-    if seen.get("state") in (pr_merge.OPEN, pr_merge.MERGE_PENDING, pr_merge.CLOSED):
+    if seen.get("state") in (pr_merge.OPEN, pr_merge.MERGE_PENDING, pr_merge.CLOSED,
+                             pr_merge.MERGED_BEFORE):
         return seen
     return None
 
@@ -7831,14 +7847,107 @@ def _unmerged_on_record(connection: Connection, build_run_id: str) -> bool:
     try:
         with connection.begin_nested():
             run = connection.execute(
-                text("SELECT pull_request_number, pull_request_url, finalize_ctx, decision_id "
+                text("SELECT project_id, pull_request_number, pull_request_url "
                      "FROM code_task_runs WHERE id = :i"), {"i": build_run_id}).mappings().first()
             if not run or not (run["pull_request_number"] or run["pull_request_url"]):
                 return False
-            merged = pr_merge.recorded_sha(dict(run))
     except Exception:  # noqa: BLE001
         return False
-    return not merged
+    # THE ONE READING (pr_merge.merged_on_record): the build's own record, else BOSS's merge of
+    # its pull request — the merge step waited 20 minutes on a merge BOSS had made (video 2).
+    return not pr_merge.merged_on_record(connection, str(run["project_id"]), build_run_id)
+
+
+def merge_decided(connection: Connection, decision_id: Optional[str]) -> Optional[dict[str, Any]]:
+    """WHO DECIDED THE MERGE, from the decision record (video 2, laptop run 5): the Release
+    manager under dev autonomy was drawn as "A person" and the step said "waiting on you" after
+    it had decided. {by, name, words, agent?, under?} for an answered merge question, else None."""
+    if not decision_id or connection is None:
+        return None
+    try:
+        with connection.begin_nested():
+            row = connection.execute(
+                text("SELECT status, approved_by, executed_by FROM decisions WHERE id = :d"),
+                {"d": decision_id}).mappings().first()
+    except Exception:  # noqa: BLE001 — unknown: nobody is named
+        return None
+    if not row or str(row["status"] or "") not in ("approved", "executed", "merged"):
+        return None
+    by = str(row["approved_by"] or row["executed_by"] or "")
+    from .autonomy_gate import ACTOR_PREFIX, agent_name, decided_words
+
+    if by.startswith(ACTOR_PREFIX):
+        agent = by[len(ACTOR_PREFIX):]
+        return {"by": by, "agent": agent, "name": agent_name(agent), "under": "dev autonomy",
+                "words": decided_words(agent)}
+    from .people_names import principal_name
+
+    name = principal_name(by, connection) or ("BOSS" if by.startswith(("autonomy:", "policy:",
+                                                                      "auto_approval")) else "")
+    return {"by": by, "name": name or "a person",
+            "words": f"Approved by {name}" if name else "Approved"}
+
+
+def _decided_fields(decided: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """What a merge step's output says about who decided: `decided`, and for an agent's
+    decision `ran_as` (the lane draws that agent, never "A person")."""
+    if not decided:
+        return {}
+    out: dict[str, Any] = {"decided": decided}
+    if decided.get("agent"):
+        out["ran_as"] = {"agent": decided["agent"], "how": "dev_autonomy",
+                         "why": decided.get("words") or ""}
+    return out
+
+
+def on_merge_landed(connection: Connection, project_id: str, pull_request_url: str) -> list[str]:
+    """BOSS'S OWN MERGE MOVES ITS STEP AT ONCE (video 2, laptop run 5): every step waiting on
+    the merge of this pull request goes on now, from the merge job itself — never left for a
+    poll. Returns the step runs moved. Never raises."""
+    if not pull_request_url:
+        return []
+    moved: list[str] = []
+    try:
+        with connection.begin_nested():
+            builds = [str(r) for r in connection.execute(
+                text("SELECT id FROM code_task_runs WHERE project_id = :p "
+                     "AND pull_request_url = :u"),
+                {"p": project_id, "u": pull_request_url}).scalars().all()]
+            if not builds:
+                return []
+            steps = connection.execute(
+                text("SELECT id, output->'await'->>'id' AS build, "
+                     "output->'await'->>'decision_id' AS decision FROM workflow_step_runs "
+                     "WHERE project_id = :p AND status = 'waiting' "
+                     "AND output->'await'->>'kind' = :k AND output->'await'->>'id' = ANY(:b)"),
+                {"p": project_id, "k": MERGE_AWAIT_KIND, "b": builds}).mappings().all()
+            from . import pr_merge
+
+            for step in steps:
+                # ONLY A BUILD WHOSE COMMITS THE MERGE HOLDS (pr_merge.covers): a follow-up
+                # committed on the same pull request after it stays waiting.
+                if not pr_merge.merged_on_record(connection, project_id, str(step["build"])):
+                    continue
+                decided = merge_decided(connection, step["decision"])
+                workflows.requeue_waiting_step(
+                    connection, project_id=project_id, step_run_id=step["id"],
+                    output={"note": "Merged.", "merged_build_run_id": step["build"],
+                            **_decided_fields(decided)},
+                    event="workflow.merge_landed",
+                    data={"build_run_id": step["build"], "decision_id": step["decision"],
+                          "by": "merge_job"})
+                moved.append(str(step["id"]))
+    except Exception:  # noqa: BLE001 — the poll (_follow_merge) still finds it
+        log.debug("merge landed: steps not moved for %s", pull_request_url, exc_info=True)
+        return []
+    if moved:
+        try:
+            from .workflow_advancer import wake_runs_with_ready_steps
+
+            wake_runs_with_ready_steps(connection, reason="merge landed")
+        except Exception:  # noqa: BLE001 — the advancer's sweep finds them
+            pass
+    return moved
 
 
 def _merge_question(connection: Connection, project_id: str,
@@ -7860,11 +7969,20 @@ def _merge_question(connection: Connection, project_id: str,
 
 
 def _merge_note(seen: dict[str, Any], question: Optional[dict[str, Any]],
-                url: Optional[str] = None) -> str:
+                url: Optional[str] = None, decided: Optional[dict[str, Any]] = None) -> str:
     from .local_repo_host import is_local_pr_url
     from .repo_links import change_ref
 
     pr = change_ref(url, seen.get("number"))
+    if seen.get("state") == "merged_before_its_commits":
+        # A FOLLOW-UP ON A MERGED PULL REQUEST: its commits came after the merge.
+        return (f"Waiting for the merge: {pr} was merged before this build's commits, so they "
+                "are not in it. Approve this build's change to merge them; this step goes on by "
+                "itself once they are merged.")
+    if decided and not seen.get("manual"):
+        # DECIDED: BOSS merges it; nobody is waited on (the step goes on when it lands).
+        return (f"{decided.get('words') or 'Approved'}; BOSS is merging {pr}. This step goes on "
+                "by itself once it is merged.")
     if seen.get("state") == "merge_pending" or (question or {}).get("status") in (
             "approved", "executed"):
         if is_local_pr_url(url):
@@ -7904,8 +8022,11 @@ def _merge_step(connection: Connection, project_id: str, step: Any, context: dic
     if not has_pr:
         return {"capability": "merge", "tool": None, "status": "not_applicable",
                 "note": "The build opened no change, so there is nothing to merge."}
+    decided = merge_decided(connection, (_merge_question(connection, project_id, built)
+                                         or {}).get("id"))
     return {"capability": "merge", "tool": None, "status": "succeeded",
-            "merged_build_run_id": built, "note": "Merged."}
+            "merged_build_run_id": built, **_decided_fields(decided),
+            "note": f"Merged. {decided['words']}." if decided else "Merged."}
 
 
 def _merge_wait(connection: Connection, project_id: str,
@@ -7923,13 +8044,16 @@ def _merge_wait_on_record(connection: Connection, project_id: str,
     record waits, whatever the merge approval said or GitHub could not tell."""
     if not build_run_id or not _unmerged_on_record(connection, build_run_id):
         return None
-    number = connection.execute(
-        text("SELECT pull_request_number FROM code_task_runs WHERE id = :i"),
-        {"i": build_run_id}).scalar()
+    row = connection.execute(
+        text("SELECT pull_request_number, pull_request_url, finalize_ctx FROM code_task_runs "
+             "WHERE id = :i"), {"i": build_run_id}).mappings().first()
     from . import pr_merge
 
+    before = bool(row) and bool(pr_merge._head_of_build(dict(row))) and \
+        pr_merge._merged_before(connection, project_id, dict(row))
     return _merge_await(connection, project_id, build_run_id,
-                        {"state": pr_merge.MERGE_PENDING, "number": number})
+                        {"state": pr_merge.MERGED_BEFORE if before else pr_merge.MERGE_PENDING,
+                         "number": (row or {}).get("pull_request_number")})
 
 
 def _merge_await(connection: Connection, project_id: str, build_run_id: str,
@@ -7942,13 +8066,39 @@ def _merge_await(connection: Connection, project_id: str, build_run_id: str,
     url = connection.execute(
         text("SELECT pull_request_url FROM code_task_runs WHERE id = :i"),
         {"i": build_run_id}).scalar() if connection is not None else None
+    # A merge decided for an EARLIER build of this pull request decides nothing for this one.
+    decided = (None if seen.get("state") == pr_merge.MERGED_BEFORE
+               else merge_decided(connection, (question or {}).get("id")))
     return {"capability": "deploy", "tool": None, "status": workflow_outcomes.AWAITING,
             "await": {"kind": MERGE_AWAIT_KIND, "id": build_run_id,
                       "decision_id": (question or {}).get("id"),
                       "looked_at": now_utc().isoformat()},
-            "merge": {"state": seen.get("state"), "pull_request_number": seen.get("number"),
-                      "pull_request_url": url},
-            "note": _merge_note(seen, question, url)}
+            "merge": _merge_facts(seen, url, decided),
+            **_decided_fields(decided),
+            "note": _merge_note(seen, question, url, decided)}
+
+
+def _merge_refresh(connection: Connection, seen: dict[str, Any],
+                   question: Optional[dict[str, Any]], url: Optional[str],
+                   qid: Optional[str]) -> dict[str, Any]:
+    from . import pr_merge
+
+    decided = (None if seen.get("state") == pr_merge.MERGED_BEFORE
+               else merge_decided(connection, qid))
+    return {"merge": _merge_facts(seen, url, decided), **_decided_fields(decided),
+            "note": _merge_note(seen, question, url, decided)}
+
+
+def _merge_facts(seen: dict[str, Any], url: Optional[str],
+                 decided: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """The step's `merge` facts. `person_needed`: the merge is a person's to answer or to do
+    (an open question, or a manual merge pending) — False once it was decided and BOSS merges,
+    so no surface says "waiting on you" for it."""
+    return {"state": seen.get("state"), "pull_request_number": seen.get("number"),
+            "pull_request_url": url,
+            "person_needed": bool(not decided or seen.get("manual")),
+            **({"decided_by": decided.get("name"), "decided_words": decided.get("words")}
+               if decided else {})}
 
 
 def _follow_merge(connection: Connection, *, project_id: str, run_id: str, step: Any,
@@ -7993,13 +8143,12 @@ def _follow_merge(connection: Connection, *, project_id: str, run_id: str, step:
                 "await": {**handle, "decision_id": qid, "looked_at": now_utc().isoformat()},
                 # Refreshed on every look, so the console's "Merge PR #N in GitHub" link is there
                 # for a step that started waiting before it carried one.
-                "merge": {"state": seen.get("state"), "pull_request_number": seen.get("number"),
-                          "pull_request_url": url},
-                "note": _merge_note(seen, question, url)})})
+                **_merge_refresh(connection, seen, question, url, qid)})})
         return None
     workflows.requeue_waiting_step(
         connection, project_id=project_id, step_run_id=step["id"],
-        output={"note": "Merged — deploying.", "merged_build_run_id": build_run_id},
+        output={"note": "Merged — deploying.", "merged_build_run_id": build_run_id,
+                **_decided_fields(merge_decided(connection, qid))},
         event="workflow.merge_landed", data={"build_run_id": build_run_id,
                                               "decision_id": qid})
     return {"run_id": run_id, "step_id": step["step_id"], "outcome": "merged_deploying",
