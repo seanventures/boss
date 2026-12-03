@@ -1038,11 +1038,15 @@ def execute_job(job: LeasedJob, client: ControlPlaneClient) -> dict[str, Any]:
         # scan whose tools failed is a recorded result (status failed, with why), not a retry.
         return client.run_security_scan({"scan_id": job.payload["scan_id"]})
     if job.kind == "acceptance.check":
-        # Acceptance Agent step (AA-G, BOSSAPP-1222): runs in-engine against the DB engine when
-        # available, else delegates to the API control plane.
+        # Acceptance Agent step (AA-G, BOSSAPP-1222): the API runs it — its container is the one
+        # with the SEALED sandbox (the sandbox entrypoint, NET_ADMIN); this one has no fence, and
+        # a check run here refused every command (laptop run 9, 2026-12-03). In-process only for
+        # a client with no control plane (tests).
         run_acc = getattr(client, "run_acceptance_check", None)
         if callable(run_acc):
-            return run_acc({"job_id": job.id, **(job.payload or {})})
+            # The lease, and nothing else: the API reads the payload from the job row.
+            return run_acc({"job_id": job.id, "worker_id": client.worker_id,
+                            "lease_token": job.lease_token})
         from boss_engine.config import get_settings
         from boss_engine.db import get_engine
         from boss_engine.services.acceptance.session import run_job as _run_acceptance_job

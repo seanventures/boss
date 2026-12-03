@@ -43,6 +43,7 @@ import ipaddress
 import logging
 import os
 import re
+import threading
 import shlex
 import contextlib
 import json
@@ -201,6 +202,15 @@ def _host_of(url: str) -> str:
 class AcceptanceFenceUnavailable(RuntimeError):
     """The sealed sandbox cannot be provided here: the acceptance session refuses to run commands
     rather than run them unfenced. Said in the words of the one thing to fix."""
+
+
+#: How a check that could not run for want of the sealed sandbox begins its `why`: the step reads
+#: it as an ENVIRONMENT blocker (environment_blockers.SANDBOX_ISOLATION), never as a retry.
+FENCE_UNAVAILABLE = "Sandbox isolation unavailable"
+
+
+def fence_unavailable(why: Any) -> bool:
+    return str(why or "").startswith(FENCE_UNAVAILABLE)
 
 
 def fence_problem(settings: Any) -> Optional[str]:
@@ -1863,6 +1873,81 @@ def _answer_now(agent: Any, prompt: str, root: Any, first: Mapping[str, Any],
             "turns": int(first.get("turns") or 0) + int(again.get("turns") or 0)}
 
 
+#: Acceptance checks one API process runs at once (BOSS_ACCEPTANCE_API_SLOTS). A check runs for
+#: minutes; past this the worker's job is handed back to the queue (no attempt spent) instead of
+#: tying up the API's threads.
+API_SLOTS = max(1, int(os.environ.get("BOSS_ACCEPTANCE_API_SLOTS", "2") or 2))
+_API_SLOTS = threading.BoundedSemaphore(API_SLOTS)
+#: How long a job handed back for want of a slot waits before it is leased again.
+BUSY_RETRY_SECONDS = 15
+#: Keys a job payload may never carry into the sandbox: where to clone from and with what.
+#: The check clones the BUILD's own repository (run_job reads it from the build row).
+_NEVER_FROM_PAYLOAD = ("source", "token", "owner", "repo", "web_base", "branch", "head_sha")
+
+
+class LeaseRefused(RuntimeError):
+    """The worker's lease is not this job's live lease, or the job is not an acceptance check."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def _server_payload(connection: Any, job: Mapping[str, Any]) -> dict[str, Any]:
+    """The job's payload as BOSS wrote it, made safe to run: nothing that names a clone source
+    or a credential, and the egress target only when the run itself deployed there."""
+    from sqlalchemy import text as _text
+
+    data = dict(job.get("payload") or {}) if isinstance(job.get("payload"), Mapping) else {}
+    data["project_id"] = str(job.get("project_id") or data.get("project_id") or "")
+    for key in _NEVER_FROM_PAYLOAD:
+        data.pop(key, None)
+    url = str(data.get("deployed_url") or "")
+    wfr = str(data.get("workflow_run_id") or "")
+    if url:
+        # THE ONE EGRESS HOST IS THE RUN'S OWN TARGET: a URL some step of this run deployed to.
+        deployed = bool(wfr) and connection.execute(_text(
+            "SELECT 1 FROM workflow_step_runs WHERE workflow_run_id = :r AND project_id = :p "
+            "AND output->>'deployed_url' = :u LIMIT 1"),
+            {"r": wfr, "p": data["project_id"], "u": url}).first() is not None
+        if not deployed:
+            data.pop("deployed_url", None)
+            data.pop("deployment_id", None)
+    return data
+
+
+def execute_leased_job(db_engine: Any, settings: Any, *, job_id: str, worker_id: str,
+                       lease_token: str, slots: Optional[threading.BoundedSemaphore] = None,
+                       run: Optional[Callable[..., dict]] = None) -> dict[str, Any]:
+    """The worker's leased `acceptance.check`, run in THIS (the api) container, which holds the
+    sealed sandbox. The request names only the lease; the API checks it is this worker's live
+    lease of an acceptance check and reads the payload from the job row BOSS wrote. LeaseRefused
+    (409) otherwise, and nothing runs. With every slot taken, the job goes back to the queue
+    without spending an attempt (`job_deferred`), and the worker leaves it there."""
+    from ..jobs import JobLeaseService, LeaseNotFoundError
+
+    jobs = JobLeaseService(settings)
+    with db_engine.begin() as conn:
+        try:
+            job = jobs.require_active_lease(conn, worker_id, job_id, lease_token)
+        except LeaseNotFoundError as exc:
+            raise LeaseRefused(409, f"lease: {exc}") from exc
+        if str(job.get("kind") or "") != "acceptance.check":
+            raise LeaseRefused(409, "lease: this job is not an acceptance check")
+        payload = _server_payload(conn, job)
+    slots = slots if slots is not None else _API_SLOTS
+    if not slots.acquire(blocking=False):
+        with db_engine.begin() as conn:
+            jobs.defer_leased(conn, worker_id, job_id, lease_token,
+                              delay_seconds=BUSY_RETRY_SECONDS, reason="acceptance_busy",
+                              message=f"{API_SLOTS} acceptance checks are already running here")
+        return {"job_deferred": True, "reason": "acceptance_busy"}
+    try:
+        return (run or run_job)(db_engine, settings, payload)
+    finally:
+        slots.release()
+
+
 def run_job(
     db_engine: Any,
     settings: Any,
@@ -2102,7 +2187,7 @@ def run_job(
             exhausted=bool(sess_result.stop and "budget" in str(sess_result.stop).lower()),
         )
     except AcceptanceFenceUnavailable as exc:
-        infra_error = str(exc)
+        infra_error = f"{FENCE_UNAVAILABLE}: {exc}"
     except Exception as exc:  # noqa: BLE001 — infra failure is not_run, retryable
         infra_error = f"{type(exc).__name__}: {exc}"
     finally:

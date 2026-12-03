@@ -4186,6 +4186,42 @@ def send_acceptance_back(
     return followup_id
 
 
+def _park_acceptance_on_sandbox(connection: Connection, *, project_id: str, run_id: str,
+                                step: Any, why: str, done: list[dict[str, Any]]) -> None:
+    """Park the Acceptance step on the `sandbox_isolation` blocker (environment_blockers): one
+    plain sentence on the run, woken by the watcher's probe, failed by `park_refusal`'s cap. The
+    step's output is rewritten when it runs again, so the park count is read from its events."""
+    from . import environment_blockers as _eb
+
+    row = dict(connection.execute(text("SELECT * FROM workflow_step_runs WHERE id = :i"),
+                                  {"i": step["id"]}).mappings().one())
+    blocker = _eb.sandbox_blocker(why)
+    parked = connection.execute(text(
+        "SELECT min(created_at) AS first, max(created_at) AS last, count(*) AS n FROM events "
+        "WHERE project_id = :p AND event_type = 'workflow.step_waiting_on_environment' "
+        "AND entity_id = :r AND data->>'step_id' = :s AND data->>'key' = :k"),
+        {"p": project_id, "r": row["workflow_run_id"], "s": row["step_id"],
+         "k": blocker.key}).mappings().one()
+    output = dict(row.get("output") or {}) if isinstance(row.get("output"), dict) else {}
+    if int(parked["n"] or 0):
+        output["env_blocker"] = {"key": blocker.key, "parks": int(parked["n"]),
+                                 "first_parked_at": parked["first"].isoformat(),
+                                 "parked_at": parked["last"].isoformat()}
+    row["output"] = output
+    # A waiting (awaited) step parks like a leased one: back to ready, woken by the probe.
+    parked_row, refused = _eb.park_step(connection, project_id=project_id, row=row,
+                                        blocker=blocker)
+    if refused:
+        workflows.force_fail_waiting_step(
+            connection, project_id=project_id, step_run_id=step["id"], error=refused[:500],
+            output={"status": "failed", "awaited_status": "not_run", "note": refused})
+        done.append({"run_id": run_id, "step_id": step["step_id"], "outcome": "failed",
+                     "because": refused})
+        return
+    done.append({"run_id": run_id, "step_id": step["step_id"],
+                 "outcome": "waiting_on_environment", "cause": blocker.cause})
+
+
 def _settle_acceptance_step(
     connection: Connection,
     ctx: Any,
@@ -4315,6 +4351,16 @@ def _settle_acceptance_step(
         done.append({"run_id": run_id, "step_id": step["step_id"],
                      "outcome": f"parked_{settled}", "decision_id": decision_id,
                      "options": opts["options"]})
+        return
+
+    # NO SEALED SANDBOX HERE IS THE ENVIRONMENT, NOT A FLAKE (laptop run 9, 2026-12-03: 53 min of
+    # retries saying "will not run commands unfenced"): the step waits on one blocker that says
+    # the fix, resumes the moment the sandbox is there, and stops after the blockers' own cap.
+    from .acceptance import session as _acc_session
+
+    if _acc_session.fence_unavailable(check.get("why")):
+        _park_acceptance_on_sandbox(connection, project_id=project_id, run_id=run_id,
+                                    step=step, why=str(check.get("why") or ""), done=done)
         return
 
     # `retry`: verdict == 'not_run' (infra failure). Retry up to 2 attempts, then fail naming fix.

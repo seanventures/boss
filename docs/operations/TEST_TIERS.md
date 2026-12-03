@@ -207,14 +207,17 @@ every release and merge, so none of them comes back unnoticed.
 ```bash
 scripts/e2e-gate.sh onboarding_chain                       # this checkout, all four steps (~2.5 min)
 scripts/e2e-gate.sh onboarding_chain --steps 1,2           # only some steps
-scripts/e2e-gate.sh onboarding_chain --boss-root ../old    # an older checkout, to prove a check bites
+scripts/e2e-gate.sh onboarding_chain --under-test ../old   # an older checkout, to prove a check bites
 scripts/e2e-gate.sh onboarding_chain --known <check>       # report a check as KNOWN-FAIL (never relaxed)
 ```
 
-**What runs.** A throwaway container of the installed **API** image, started through its own
-sandbox entrypoint with `NET_ADMIN`, so build commands run fenced and the Acceptance Agent's
-sandbox is sealed, as on an install. Inside it, the driver starts BOSS's API and worker processes
-from the checkout under test (transport auth on) against a throwaway Postgres, with the scripted
+**What runs.** The installer's compose layout, from the checkout under test: the **API** in a
+container of the api image started through its sandbox entrypoint with `NET_ADMIN` (fenced build
+commands, a sealed Acceptance sandbox), and the **worker** in its own container of the worker
+image, its own entrypoint, as `boss`, with no capabilities — so a job the worker runs itself has
+no fence, exactly as on an install (laptop run 9: Acceptance retried for 53 min there). They
+share the work directory as an install's services share their volumes. The driver runs in the
+API container (transport auth on, a throwaway Postgres), with the scripted
 conformance engine (no model, $0) and the e2e model stub for chat surfaces. The project's code is
 the northgate-gateway sample (`tests/e2e/fixtures/northgate-gateway/repo`, its own `.boss`
 validators, ruleset and contract tests, one Go test that already fails on main), imported as a
@@ -230,7 +233,12 @@ Runs start through Start with a hand-filled form (no example checklist).
 | 3. cancel a run whose build is held at its plan card | its builds cancelled, its cards withdrawn | #443, #446 |
 | 4. an unsafe file (inline secret, admin route with no auth, wildcard CORS with credentials) whose only fix is a rate limit | never a merge or production card; its P0/P1 findings stay blocking and the fix is only the rate limit; Acceptance never reads accepted and the run report names the open gaps | #446 |
 
-One row per assertion, each failing with a one-line reason; a step that stops leaves its rows
+The BOSS under test is always the checkout the gate runs from (a `--boss-root`, which the merge
+gate passes to every tier, is ignored here and said so: it would run the install's older code
+under newer checks); the image only supplies Python, Go, Node and the sandbox helper, and a module
+this checkout needs that the image lacks fails `0.stack_and_world` naming it. One row per
+assertion, each failing with a one-line reason, and one `failed <check>: <reason>` line per
+failure before the verdict (which names the first ones too); a step that stops leaves its rows
 judged on what it gathered (a stuck run is detected after 60 s with nothing pending). Removing
 #445's revert-before-gate makes step 2 fail on its merge card (`tests_failed`), its base failure
 (blamed on the change), staging, contract tests, Acceptance and production rows.

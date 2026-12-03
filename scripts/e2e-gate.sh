@@ -21,10 +21,11 @@
 #       golden_journeys, BOSSAPP-1284) plays every journey that runs on the scripted engine
 #       against BOSS's REAL API app, and each must come out green on the Acceptance Agent's
 #       verdict (tests/e2e/gate/journeys.py). Same container and world as `engines`.
-#   scripts/e2e-gate.sh onboarding_chain [--boss-root DIR] [--image IMAGE] [--keep] [--steps 1,2,3,4] [--known CHECK]
+#   scripts/e2e-gate.sh onboarding_chain [--under-test DIR] [--image IMAGE] [--keep] [--steps 1,2,3,4] [--known CHECK]
 #       Tier A, no model, ~2.5 min: "Onboard a config file" end to end on BOSS's real API and
-#       worker processes, in a container of the API image started through its sandbox entrypoint
-#       (NET_ADMIN: fenced builds, a sealed Acceptance sandbox) — bad file, corrected file,
+#       worker laid out as the installer's compose lays them out: the API in the api image
+#       through its sandbox entrypoint (NET_ADMIN: fenced builds, a sealed Acceptance sandbox),
+#       the worker in its own worker-image container with no fence — bad file, corrected file,
 #       cancel, unsafe file; one row per assertion (tests/e2e/gate/onboarding_chain.py).
 #   --inner-sandbox seccomp|seccomp+apparmor  (plumbing, engines) create the gate container with the
 #       security profiles an install with BOSS_ENGINE_INNER_SANDBOX gives its api and worker
@@ -72,6 +73,8 @@ case "$TIER" in
 esac
 
 BOSS_ROOT="$ROOT"
+GIVEN_ROOT=0
+UNDER_TEST=""
 IMAGE=""
 KEEP=0
 INNER=off
@@ -82,7 +85,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --steps) ONB_STEPS="${2:?--steps needs a list, e.g. 1,2,3}"; shift 2 ;;
     --known) ONB_KNOWN="${ONB_KNOWN:+$ONB_KNOWN,}${2:?--known needs a check name}"; shift 2 ;;
-    --boss-root) BOSS_ROOT="$(cd "${2:?--boss-root needs a directory}" && pwd)"; shift 2 ;;
+    --boss-root) BOSS_ROOT="$(cd "${2:?--boss-root needs a directory}" && pwd)"; GIVEN_ROOT=1; shift 2 ;;
+    --under-test) UNDER_TEST="$(cd "${2:?--under-test needs a directory}" && pwd)"; shift 2 ;;
     --image) IMAGE="${2:?--image needs an image}"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --enterprise-env) ENT_ENV="${2:?--enterprise-env needs an install .env}"; shift 2
@@ -95,6 +99,20 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+# THE ONBOARDING CHAIN TESTS THE CODE IT SHIPS WITH. Its checks exercise what this checkout's
+# BOSS does (its engine, API, worker and scripted engine), so the BOSS under test is THIS checkout.
+# The merge gate passes `--boss-root ~/boss` (the installed source) to every tier; for this tier
+# that would test the install's older code with newer checks (PR #448's gate run: 15 of 24
+# failed on main 5521f456a). --boss-root is therefore ignored here, and said; --under-test DIR
+# names another checkout deliberately (an older commit, to prove a check bites).
+if [ "$TIER" = onboarding_chain ]; then
+  if [ "$GIVEN_ROOT" = 1 ] && [ "$BOSS_ROOT" != "$ROOT" ]; then
+    echo "e2e-gate onboarding_chain: --boss-root $BOSS_ROOT ignored; the journey tests this" \
+         "checkout ($(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo '?')). Use --under-test DIR for another." >&2
+  fi
+  BOSS_ROOT="${UNDER_TEST:-$ROOT}"
+fi
 
 started=$(date +%s)
 command -v docker >/dev/null || { echo "e2e-gate: docker is not available" >&2; exit 2; }
@@ -146,6 +164,8 @@ cleanup() {
   # -v: the Postgres image declares a data VOLUME, and `rm -f` without it left a ~435 MB
   # anonymous volume behind on every run (BOSSAPP-1459). The label sweeps any a crash left.
   docker rm -f -v "$GATE" >/dev/null 2>&1 || true
+  docker rm -f -v "$GATE-worker" >/dev/null 2>&1 || true
+  docker volume rm "$GATE-work" >/dev/null 2>&1 || true
   docker rm -f -v "$PG" >/dev/null 2>&1 || true
   docker volume ls -q --filter label=boss-e2egate=1 --filter dangling=true 2>/dev/null |
     xargs docker volume rm >/dev/null 2>&1 || true
@@ -209,7 +229,26 @@ echo "== e2e-gate $TIER: BOSS $(git -C "$BOSS_ROOT" rev-parse --short HEAD 2>/de
 # tier starts the gate directly, its builds' network unfenced.
 RUNMODE=(--entrypoint "" -e BOSS_SANDBOX_NETWORK=off)
 if [ "$TIER" = onboarding_chain ]; then
+  # AS THE INSTALLER'S COMPOSE LAYS IT OUT (scripts/install/community-compose.yml): the API in
+  # the api image through its sandbox entrypoint (root + NET_ADMIN, then boss); the WORKER in its
+  # own container of the worker image, its own entrypoint, as boss, NO capabilities — so a job
+  # the worker runs itself has no fence (laptop run 9: Acceptance retried for 53 min). They
+  # share the work directory as an install's api and worker share their volumes.
+  WORKER_IMAGE="$(docker inspect -f '{{.Config.Image}}' boss-community-worker-1 2>/dev/null || true)"
+  [ -n "$WORKER_IMAGE" ] || WORKER_IMAGE="boss-community-worker:boss-community"
+  docker volume create --label boss-e2egate=1 "$GATE-work" >/dev/null
+  docker run --rm --entrypoint "" -u 0:0 -v "$GATE-work":/w "$IMAGE" chown boss:boss /w
+  docker run -d --name "$GATE-worker" --network "$NET" --label boss-e2egate=1 --init \
+    -e PYTHONPATH=/boss:/boss/engine -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 \
+    -e BOSS_SANDBOX_ISOLATION=required \
+    -v "$BOSS_ROOT":/boss:ro ${MASK_ENV[@]+"${MASK_ENV[@]}"} -v "$GATE-work":/tmp/boss-onboarding \
+    "$WORKER_IMAGE" sh -c 'until [ -f /tmp/boss-onboarding/worker.env.ready ]; do sleep 1; done
+      . /tmp/boss-onboarding/worker.env.ready; cd /boss; exec python -m apps.worker.boss_worker.main' \
+    >/dev/null || { echo "e2e-gate: could not start the worker container" >&2; exit 2; }
   RUNMODE=(--cap-add NET_ADMIN -u 0:0 --init -e BOSS_SANDBOX_NETWORK=enforce
+           -v "$GATE-work":/tmp/boss-onboarding
+           -e BOSS_ONBOARDING_WORKER=container -e "BOSS_ONBOARDING_API_HOST=$GATE"
+           -e "BOSS_ONBOARDING_IMAGE=$IMAGE" -e "BOSS_ONBOARDING_WORKER_IMAGE=$WORKER_IMAGE"
            -e "BOSS_ONBOARDING_STEPS=${ONB_STEPS:-1,2,3,4}" -e "BOSS_ONBOARDING_KNOWN=$ONB_KNOWN")
 fi
 docker run --name "$GATE" --network "$NET" --label boss-e2egate=1 ${SECURITY[@]+"${SECURITY[@]}"} ${ENTERPRISE[@]+"${ENTERPRISE[@]}"} \
@@ -222,6 +261,7 @@ docker run --name "$GATE" --network "$NET" --label boss-e2egate=1 ${SECURITY[@]+
   ${ENTRY[@]+"${ENTRY[@]}"} python3 "/gate-src/tests/e2e/gate/$TIER.py" \
   --out /tmp/boss-gate-output/results.json > "$WORK/out/gate.log" 2>&1
 status=$?
+[ "$TIER" = onboarding_chain ] && docker logs "$GATE-worker" > "$WORK/out/worker.log" 2>&1
 oom_killed="$(docker inspect -f '{{.State.OOMKilled}}' "$GATE" 2>/dev/null || echo false)"
 if [ "$status" -gt 128 ] || [ "$oom_killed" = "true" ]; then
   sig=$(( status > 128 ? status - 128 : 9 ))
@@ -261,7 +301,15 @@ skipped = sum(r["status"] == "SKIP" for r in rows)
 # not fail the gate; the day it passes its row says so.
 verdict = "PASS" if rows and all(r["status"] in ("PASS", "KNOWN-FAIL") for r in rows) else "FAIL"
 known = sum(r["status"] == "KNOWN-FAIL" for r in rows)
-print(f"\n{verdict}: {len(rows)} checks, {failed} failed, {skipped} not run"
+# ONE LINE PER FAILING CHECK, then the verdict (the merge gate reads only the last line, so the
+# verdict also names the first ones).
+bad = [r for r in rows if r["status"] in ("FAIL", "SKIP")]
+if bad:
+    print()
+for r in bad:
+    print(f"  failed {r['check']}: {' '.join(str(r.get('detail') or '').split())[:200]}")
+names = ", ".join(r["check"] for r in bad[:4]) + (f", +{len(bad) - 4} more" if len(bad) > 4 else "")
+print(f"\n{verdict}: {len(rows)} checks, {failed} failed{f' ({names})' if bad else ''}, {skipped} not run"
       + (f", {known} known failure(s) (listed, never relaxed)" if known else "") + "; "
       f"{int(time.time()) - started}s in all")
 sys.exit(0 if verdict == "PASS" else 1)

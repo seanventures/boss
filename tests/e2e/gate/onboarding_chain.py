@@ -79,6 +79,8 @@ FIXTURE = HERE.parent / "fixtures" / "northgate-gateway"
 PROJECT = "northgate-gateway"
 TARGET = "config/tenants/lumen-pay.yaml"
 API_PORT = 8000
+#: How the worker container reaches this one (the gate container's name on its network).
+API_HOST = os.environ.get("BOSS_ONBOARDING_API_HOST") or "127.0.0.1"
 #: The e2e harness's OpenAI-compatible stub (tests/e2e/stubs/model_stub.py): the chat surfaces'
 #: model (summaries, panels), $0, and what Start's readiness counts as a connected model.
 MODEL_PORT = 8079
@@ -278,11 +280,31 @@ class Stack:
             return ""
         return " | ".join(path.read_text(errors="replace").splitlines()[-n:])[-900:]
 
+    def deps_problem(self) -> Optional[str]:
+        """Whether the image can run THIS checkout's code: its API and worker import with the
+        image's Python packages. A module the code needs and the image lacks is named."""
+        for what, module in (("API", "apps.api.app.main"), ("worker", "apps.worker.boss_worker.runner")):
+            got = subprocess.run([sys.executable, "-c", f"import {module}"], cwd=str(BOSS),
+                                 env=self.env, capture_output=True, text=True, timeout=300)
+            if got.returncode == 0:
+                continue
+            missing = re.search(r"No module named '([^']+)'", got.stderr or "")
+            image = os.environ.get("BOSS_ONBOARDING_IMAGE") or "the installed image"
+            if missing:
+                return (f"the {what} of this checkout needs Python module {missing.group(1)!r}, "
+                        f"which {image} does not have: rebuild the images from this checkout "
+                        "(`boss upgrade`, or pass --image)")
+            return f"the {what} of this checkout does not import in {image}: " + \
+                " ".join((got.stderr or "").strip().splitlines()[-1:])[:300]
+        return None
+
     def up(self) -> str:
+        problem = self.deps_problem()
+        need(problem is None, problem or "")
         stub = self._spawn("model-stub", [sys.executable, str(TESTS / "e2e" / "stubs" / "model_stub.py"),
                                           "--port", str(MODEL_PORT)])
         self.wait_http(f"http://127.0.0.1:{MODEL_PORT}/health", "model-stub", stub, timeout=30)
-        api = self._spawn("api", [sys.executable, "-m", "apps.api.serve", "--host", "127.0.0.1",
+        api = self._spawn("api", [sys.executable, "-m", "apps.api.serve", "--host", "0.0.0.0",
                                   "--port", str(API_PORT)])
         self.wait_http(f"{self.api_url}/health", "API", api)
         seed = subprocess.run([sys.executable, "-c", "from boss_engine.bootstrap import seed; seed()"],
@@ -293,7 +315,26 @@ class Stack:
 
     def start_worker(self) -> str:
         """The worker, started once the install has its Owner (as an install's worker restarts
-        with it): it mints its own short-lived credential from the claimed install's vault."""
+        with it): it mints its own short-lived credential from the claimed install's vault.
+
+        AS THE INSTALLER'S COMPOSE RUNS IT (laptop run 9, 2026-12-03): in its OWN container of
+        the worker image, its default entrypoint, as `boss`, no NET_ADMIN — no sandbox fence.
+        scripts/e2e-gate.sh starts that container beside this one; it waits for this env file
+        (0600, the throwaway stack's keys) and execs the worker. Only without it (a developer
+        running this file by hand) does the worker run as a process here."""
+        if os.environ.get("BOSS_ONBOARDING_WORKER") == "container":
+            env = {**self.env, "BOSS_CONTROL_PLANE_URL": f"http://{API_HOST}:{API_PORT}",
+                   "BOSS_SANDBOX_NETWORK": ""}
+            for k in ("BOSS_SANDBOX_ROOT_PATH",):
+                env.pop(k, None)
+            path = self.work / "worker.env"
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                for k, v in env.items():
+                    if k not in ("PATH", "HOME") and "\n" not in v:
+                        fh.write(f"export {k}={json.dumps(v)}\n")
+            os.replace(path, self.work / "worker.env.ready")
+            return "worker started in its own container (the worker image, no sandbox fence)"
         self._spawn("worker", [sys.executable, "-m", "apps.worker.boss_worker.main"])
         return "worker started"
 
@@ -887,7 +928,8 @@ class Chain:
             check = (f2.get("acceptance") or {}).get("check") or {}
             items = check.get("items") or []
             need(check.get("verdict") in ("met", "not_met"),
-                 f"Acceptance verdict {check.get('verdict')!r} (no contract or not run)")
+                 f"Acceptance verdict {check.get('verdict')!r}: "
+                 + (str(check.get("why") or "")[:200] or "no contract or not run"))
             need(len(items) >= 5, f"Acceptance held the file to {len(items)} contract items (< 5)")
             return f"{check.get('verdict')}: {len(items)} contract items"
 
@@ -1147,8 +1189,14 @@ def main() -> int:
     args = ap.parse_args()
     out = Path(args.out).parent
     work = Path(os.environ.get("BOSS_ONBOARDING_WORK") or "/tmp/boss-onboarding")
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
+    # The work directory may be a volume the worker container shares (scripts/e2e-gate.sh):
+    # emptied, never removed.
+    work.mkdir(parents=True, exist_ok=True)
+    for child in work.iterdir():
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child, ignore_errors=True)
+        else:
+            child.unlink(missing_ok=True)
     LOG = open(out / "onboarding.log", "a")
     KNOWN.update(k.strip() for k in (os.environ.get("BOSS_ONBOARDING_KNOWN", "").split(",") + args.known)
                  if k.strip())
