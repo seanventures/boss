@@ -19,6 +19,14 @@ from boss_engine.identity.principal import PrincipalKind, PrincipalStatus
 from boss_engine.services.acceptance import console
 
 
+class AcceptanceJobLease(BaseModel):
+    """A worker's lease of one `acceptance.check` job: all it may say. Nothing else is read."""
+    model_config = ConfigDict(extra="forbid")
+    job_id: str = Field(min_length=1, max_length=100)
+    worker_id: str = Field(min_length=1, max_length=200)
+    lease_token: str = Field(min_length=1, max_length=500)
+
+
 class FindingMove(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: Literal["waived", "wont_fix", "open"]
@@ -54,21 +62,25 @@ def build_acceptance_console_router(*, engine, settings, require_reader,
 
     @router.post("/v1/acceptance-checks/run")
     @permit(P.WORKER_LEASE)
-    def run_acceptance_check(body: dict):
-        """The worker hands its leased `acceptance.check` job here (acceptance-sandbox-on-install,
-        2026-12-03). The Acceptance Agent's commands run in the SEALED sandbox (a loopback-only
-        uid, `scripts/sandbox/entrypoint.sh seal_network`), and only this container is started
-        with the sandbox entrypoint and NET_ADMIN: the worker container has no fence, so a check
-        run there refused every command and retried for an hour. Holds no transaction while it
-        runs."""
+    def run_acceptance_check(body: AcceptanceJobLease):
+        """The worker hands its LEASED `acceptance.check` job here (acceptance-sandbox-on-install,
+        2026-12-03): only this container runs the sandbox entrypoint with NET_ADMIN, so only here
+        is the Acceptance Agent's sandbox sealed. The body names the lease and nothing else; the
+        payload — the build, the run's target, the policy's limits — is read from the job row
+        BOSS wrote, once the lease is proven this worker's and live (409 otherwise, nothing
+        runs). At most API_SLOTS run at once; past that the job is handed back to the queue."""
         from apps.api.app.main import require_worker_principal
         from boss_engine.db import background
         from boss_engine.services.acceptance import session as acc_session
 
         require_worker_principal()
-        payload = {k: v for k, v in dict(body or {}).items() if k != "job_id"}
-        with background():
-            return acc_session.run_job(engine, settings(), payload)
+        try:
+            with background():
+                return acc_session.execute_leased_job(
+                    engine, settings(), job_id=body.job_id, worker_id=body.worker_id,
+                    lease_token=body.lease_token)
+        except acc_session.LeaseRefused as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
 
     @router.get("/v1/workflow-runs/{run_id}/acceptance")
     @permit(P.WORKFLOW_RUN_READ, scope=Scope.of("workflow_run", path="run_id"))

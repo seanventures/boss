@@ -116,6 +116,10 @@ _EXCLUDED_EXACT = {
     # The worker hands its leased engine.check job (Setup's write check, engine_policy) to the
     # API, which runs it under a build's sandbox identity: a worker protocol.
     "/v1/setup/engine-check/execute": "engine_check_worker_lease_protocol",
+    # The worker hands its leased acceptance.check job to the API, whose container holds the
+    # sealed Acceptance sandbox; the body names only the lease (acceptance.session
+    # execute_leased_job): a worker protocol.
+    "/v1/acceptance-checks/run": "acceptance_check_worker_lease_protocol",
     # The demo users' passwords: a secret's value, revealed to a stepped-up owner in the console
     # (project_experience/demo_logins.reveal), never to an agent's tool call.
     "/v1/projects/{project_id}/demo-logins/reveal": "secret_reveal_returns_raw_material",

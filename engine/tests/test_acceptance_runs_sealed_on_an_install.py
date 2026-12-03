@@ -31,7 +31,7 @@ from .test_workflow_capability_runner import Ctx, _steps
 REPO = Path(__file__).resolve().parents[2]
 
 
-def test_the_worker_hands_acceptance_to_the_api_container():
+def test_the_worker_hands_only_its_lease_to_the_api_container():
     import sys
 
     sys.path.insert(0, str(REPO / "apps" / "worker"))
@@ -42,19 +42,129 @@ def test_the_worker_hands_acceptance_to_the_api_container():
     sent = {}
 
     class _Client:
+        worker_id = "w-1"
+
         def run_acceptance_check(self, payload):
             sent.update(payload)
             return {"ok": True, "verdict": "met"}
 
     class _Job:
         id, kind, project_id = "job_1", "acceptance.check", "p"
-        payload = {"acceptance_check_id": "acc_1", "project_id": "p"}
+        payload = {"acceptance_check_id": "acc_1", "project_id": "p", "source": "/etc"}
         lease_token, attempt, task_id, data_boundary = "t", 1, None, "internal"
 
     got = worker_runner.execute_job(_Job(), _Client())
-    assert got.get("verdict") == "met" and sent["acceptance_check_id"] == "acc_1"
+    assert got.get("verdict") == "met"
+    assert sent == {"job_id": "job_1", "worker_id": "w-1", "lease_token": "t"}
     route = (REPO / "apps" / "api" / "app" / "routers" / "acceptance_console.py").read_text()
     assert '"/v1/acceptance-checks/run"' in route and "P.WORKER_LEASE" in route
+
+
+def test_the_route_takes_nothing_but_a_lease():
+    import pydantic
+
+    from apps.api.app.routers.acceptance_console import AcceptanceJobLease
+
+    AcceptanceJobLease(job_id="j", worker_id="w", lease_token="t")
+    for forged in ({"job_id": "j", "worker_id": "w", "lease_token": "t", "source": "/etc"},
+                   {"job_id": "j", "worker_id": "w", "lease_token": "t",
+                    "deployed_url": "http://attacker.example"},
+                   {"job_id": "j", "worker_id": "w"}):
+        try:
+            AcceptanceJobLease(**forged)
+        except pydantic.ValidationError:
+            continue
+        raise AssertionError(f"accepted a forged body: {sorted(forged)}")
+
+
+def _leased(c, proj: str, *, kind: str = "acceptance.check", payload=None,
+            worker: str = "w-1") -> tuple[str, str]:
+    from boss_engine.config import get_settings
+    from boss_engine.services.jobs import JobLeaseService, enqueue_job
+
+    job = enqueue_job(c, proj, kind, payload or {"acceptance_check_id": "acc_x"})
+    job_id = str(job["id"] if isinstance(job, dict) else job)
+    lease = JobLeaseService(get_settings()).lease_owned_job(
+        c, project_id=proj, job_id=job_id, worker_id=worker, lease_ttl_seconds=600)
+    return job_id, str(lease["lease_token"])
+
+
+def test_a_forged_or_dead_lease_is_refused_and_nothing_runs(eng, proj):  # noqa: F811
+    import threading
+
+    import pytest
+
+    from boss_engine.config import get_settings
+
+    ran = []
+
+    def run(*a, **k):
+        ran.append(a)
+        return {"ok": True}
+
+    with eng.begin() as c:
+        job_id, token = _leased(c, proj)
+        other_id, other_token = _leased(c, proj, kind="engine.check")
+        expired_id, expired_token = _leased(c, proj)
+        c.execute(text("UPDATE jobs SET lease_expires_at = now() - interval '1 minute' "
+                       "WHERE id = :i"), {"i": expired_id})
+    for job, worker, tok in ((job_id, "w-1", "forged"), (job_id, "w-2", token),
+                             ("job_missing", "w-1", token), (other_id, "w-1", other_token),
+                             (expired_id, "w-1", expired_token)):
+        with pytest.raises(acc_session.LeaseRefused) as got:
+            acc_session.execute_leased_job(eng, get_settings(), job_id=job, worker_id=worker,
+                                           lease_token=tok, run=run,
+                                           slots=threading.BoundedSemaphore(2))
+        assert got.value.status == 409
+    assert ran == []
+
+
+def test_the_payload_comes_from_the_job_row_and_the_egress_from_the_run(eng, proj):  # noqa: F811
+    import threading
+
+    from boss_engine.config import get_settings
+
+    got = {}
+
+    def run(_engine, _settings, payload):
+        got.update(payload)
+        return {"ok": True, "verdict": "met"}
+
+    with eng.begin() as c:
+        job_id, token = _leased(c, proj, payload={
+            "acceptance_check_id": "acc_x", "project_id": "someone-else",
+            "source": "/var/lib/boss/repos/other/x.git", "token": "ghp_x", "owner": "o",
+            "repo": "r", "head_sha": "abc", "deployed_url": "http://attacker.example",
+            "deployment_id": "dep_x", "workflow_run_id": "wfr_none", "policy": {"budget_usd": 1}})
+    out = acc_session.execute_leased_job(eng, get_settings(), job_id=job_id, worker_id="w-1",
+                                         lease_token=token, run=run,
+                                         slots=threading.BoundedSemaphore(2))
+    assert out["verdict"] == "met"
+    assert got["project_id"] == proj, "the project is the job's, never the payload's"
+    for key in ("source", "token", "owner", "repo", "head_sha", "deployed_url", "deployment_id"):
+        assert key not in got, key
+    assert got["policy"] == {"budget_usd": 1}, "the limits BOSS wrote on the job stand"
+
+
+def test_a_busy_api_hands_the_job_back_without_spending_an_attempt(eng, proj):  # noqa: F811
+    import threading
+
+    from boss_engine.config import get_settings
+
+    slots = threading.BoundedSemaphore(1)
+    slots.acquire()
+    with eng.begin() as c:
+        job_id, token = _leased(c, proj)
+        before = c.execute(text("SELECT attempt FROM jobs WHERE id = :i"), {"i": job_id}).scalar()
+    out = acc_session.execute_leased_job(eng, get_settings(), job_id=job_id, worker_id="w-1",
+                                         lease_token=token, slots=slots,
+                                         run=lambda *a: (_ for _ in ()).throw(AssertionError()))
+    with eng.begin() as c:
+        row = c.execute(text("SELECT status, attempt, lease_owner FROM jobs WHERE id = :i"),
+                        {"i": job_id}).mappings().one()
+    assert out == {"job_deferred": True, "reason": "acceptance_busy"}
+    assert row["status"] == "queued" and row["lease_owner"] is None
+    assert int(row["attempt"] or 0) < int(before or 0), "the lease's attempt is handed back"
 
 
 def test_compose_gives_the_fence_to_the_api_only():

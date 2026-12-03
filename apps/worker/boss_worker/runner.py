@@ -1044,7 +1044,9 @@ def execute_job(job: LeasedJob, client: ControlPlaneClient) -> dict[str, Any]:
         # a client with no control plane (tests).
         run_acc = getattr(client, "run_acceptance_check", None)
         if callable(run_acc):
-            return run_acc({"job_id": job.id, **(job.payload or {})})
+            # The lease, and nothing else: the API reads the payload from the job row.
+            return run_acc({"job_id": job.id, "worker_id": client.worker_id,
+                            "lease_token": job.lease_token})
         from boss_engine.config import get_settings
         from boss_engine.db import get_engine
         from boss_engine.services.acceptance.session import run_job as _run_acceptance_job

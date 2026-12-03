@@ -293,7 +293,12 @@ class ControlPlaneClient:
     def run_acceptance_check(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Ask the API container to run one Acceptance check: its sealed sandbox lives there
         (the api service runs the sandbox entrypoint with NET_ADMIN; this container does not)."""
-        response = self._client.post("/v1/acceptance-checks/run", json=payload)
+        response = self._client.post(
+            "/v1/acceptance-checks/run",
+            json={key: payload[key] for key in ("job_id", "worker_id", "lease_token")})
+        if response.status_code == 409:
+            # The lease is gone (another worker has it, or it ran out): nothing to retry here.
+            return {"status": "refused", "retry": False, "error": (response.text or "")[:300]}
         if response.status_code >= 500:
             raise StepCrashed(response.status_code, _detail_of(response))
         response.raise_for_status()
