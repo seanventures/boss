@@ -493,10 +493,15 @@ def reconcile_run_cost(connection, run_id: str) -> Optional[dict]:
     ends. Returns {before, after} when it changed, else None. Never raises."""
     try:
         with connection.begin_nested():
-            ledger = run_cost_micros(connection, run_id)
-            before = connection.execute(
-                text("SELECT (state->>'cost_usd_micros')::bigint FROM code_task_runs "
-                     "WHERE id = :r"), {"r": run_id}).scalar()
+            # Every `cost +=` of a build is a model call recorded here (llm_calls); a cost that
+            # is not a model call is kept on `non_model_cost_usd_micros` and ADDED, never lost
+            # (none exists today).
+            row = connection.execute(
+                text("SELECT (state->>'cost_usd_micros')::bigint AS c, "
+                     "COALESCE((state->>'non_model_cost_usd_micros')::bigint, 0) AS n "
+                     "FROM code_task_runs WHERE id = :r"), {"r": run_id}).mappings().first()
+            before = row["c"] if row else None
+            ledger = run_cost_micros(connection, run_id) + int((row or {}).get("n") or 0)
             if before is not None and int(before) == ledger:
                 return None
             connection.execute(

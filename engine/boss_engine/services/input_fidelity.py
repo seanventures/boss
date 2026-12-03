@@ -1505,6 +1505,63 @@ def unexplained_hunks(rec: Mapping[str, Any]) -> list[str]:
             and str(x.get("hunk_id")) not in explained]
 
 
+def _whole_moves(all_hunks: Sequence[Mapping[str, Any]], wanted: set) -> set:
+    """`wanted` (hunks to put back) with every MOVE made whole: hunks that delete and insert the
+    same line are one unit — all put back when none of them is explained, all kept otherwise."""
+    from . import validators as _v
+
+    deleted: dict[str, set] = {}
+    inserted: dict[str, set] = {}
+    for h in all_hunks:
+        for _k, old, new in _v._pairs(h):
+            # A replaced pair is a delete of `old` and an insert of `new` too.
+            if old is not None and old != new and old.strip():
+                deleted.setdefault(old.strip(), set()).add(str(h["id"]))
+            if new is not None and old != new and new.strip():
+                inserted.setdefault(new.strip(), set()).add(str(h["id"]))
+    groups: list[set] = []
+    for line, dels in deleted.items():
+        if line in inserted:
+            unit = dels | inserted[line]
+            if len(unit) > 1:
+                groups.append(unit)
+    # Join groups that share a hunk.
+    merged: list[set] = []
+    for g in groups:
+        for m in [m for m in merged if m & g]:
+            g |= m
+            merged.remove(m)
+        merged.append(g)
+    out = set(wanted)
+    for unit in merged:
+        if unit <= out:
+            continue                       # all unexplained: put back together
+        out -= unit                        # any half explained: kept together
+    return out
+
+
+def _open_count(rec: Mapping[str, Any]) -> int:
+    return sum(1 for f in rec.get("findings") or []
+               if isinstance(f, Mapping) and f.get("status") in ("open", "reverted"))
+
+
+def _worse_validation(new: Mapping[str, Any], old: Mapping[str, Any]) -> str:
+    """Why `new` (after the revert) validates worse than `old` (the agent's edit), or ""."""
+    from . import validators as _v
+
+    if (new.get("error") or _v.unvalidated(new)) and not (old.get("error")
+                                                         or _v.unvalidated(old)):
+        return f"the reverted file no longer validates ({new.get('error') or _v.unvalidated(new)})"
+    if _open_count(new) > _open_count(old):
+        return (f"the reverted file has more open findings ({_open_count(new)} against "
+                f"{_open_count(old)})")
+    after_new = (new.get("after") or {}).get("exit")
+    after_old = (old.get("after") or {}).get("exit")
+    if isinstance(after_new, int) and isinstance(after_old, int) and after_new > 1 >= after_old:
+        return f"the checker failed on the reverted file (exit {after_new})"
+    return ""
+
+
 def enforce_minimal(root: Any, c: Mapping[str, Any], rec: dict,
                     run: Optional[Callable[[str], Any]], *,
                     ruleset: Optional[Mapping[str, Any]] = None) -> dict:
@@ -1535,11 +1592,19 @@ def enforce_minimal(root: Any, c: Mapping[str, Any], rec: dict,
             return rec
         from . import validators as _v
 
+        all_hunks = _v.hunks(input_text, out_text)
+        # A MOVE IS ONE CHANGE (review of #444): the same line deleted in one hunk and inserted
+        # in another (`pii_fields` moved next to the new `rate_limit`). Its halves are kept or
+        # put back together — reverting only the delete left the key twice, which a YAML
+        # parser rejects. A move touching an explained hunk is kept whole.
+        wanted = _whole_moves(all_hunks, wanted)
+        if not wanted:
+            return rec
         refuse: set = set()
         reverted: list[dict] = []
         by_id = {str(x.get("hunk_id")): x for x in rec.get("fixes") or []
                  if isinstance(x, Mapping)}
-        for h in _v.hunks(input_text, out_text):
+        for h in all_hunks:
             if str(h["id"]) not in wanted:
                 continue
             for k, _old, _new in _v._pairs(h):
@@ -1554,6 +1619,13 @@ def enforce_minimal(root: Any, c: Mapping[str, Any], rec: dict,
             return rec
         out_path.write_text(refused_text(input_text, out_text, refuse))
         new_rec = run_validation(root, c, run, ruleset=ruleset)
+        worse = _worse_validation(new_rec, rec)
+        if worse:
+            # NEVER A REVERT THAT VALIDATES WORSE than the agent's own edit (a parse error, more
+            # open findings): the agent's file stands, and the merge guard judges it as before.
+            out_path.write_text(out_text)
+            return {**rec, "minimal_skipped": {"why": worse,
+                                               "hunks": [x["hunk"] for x in reverted]}}
         keep = {k: rec[k] for k in ("refused", "refused_error", "security_refused") if k in rec}
         return {**new_rec, **keep, "minimal_reverted": reverted}
     except Exception:  # noqa: BLE001 — a revert that could not run is said on the record

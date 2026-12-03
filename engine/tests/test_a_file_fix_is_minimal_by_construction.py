@@ -25,11 +25,11 @@ RULESET = {"rules": {"tenant-rate-limit-required": {"severity": "P1", "autofix":
 AUTO = INPUT.replace("  - path: /v1/payments\n", '  - path: "/v1/payments"\n')
 
 
-def _record(out_text: str) -> dict:
+def _record(out_text: str, after=None) -> dict:
     return validators.record(
         c={"input": TARGET, "output": TARGET, "_input_text": INPUT},
         validator={"name": "gwlint", "rules_doc": "rules/api-guidelines.yaml"},
-        version="507519c", before_raw=BEFORE, after_raw=[],
+        version="507519c", before_raw=BEFORE, after_raw=after or [],
         commands={"before": "gwlint validate in", "fix": "gwlint --fix", "after": "gwlint validate out"},
         exits={"before": 1, "fix": 0, "after": 0}, out_text=out_text, auto_text=AUTO,
         ruleset=RULESET)
@@ -95,3 +95,78 @@ def test_the_agent_is_told_and_every_attempt_is_held_to_it():
     assert "CHANGE ONLY THE LINES THE FINDINGS NAME" in said
     src = inspect.getsource(gov._fidelity_check)
     assert src.index("enforce_minimal(") < src.index("executed_commands(")
+
+
+RATE = "rate_limit:\n  rps: 50\n  burst: 50\n"
+PII = 'pii_fields: ["customer_email", "card_last4"]\n'
+
+
+def _yaml_checker(target):
+    """A checker that, like Go's YAML, rejects a duplicate key."""
+    def run(root, c, run_, ruleset=None):
+        text = target.read_text()
+        if text.count("pii_fields:") > 1:
+            return {**_record(text), "error": "parse error: mapping key \"pii_fields\" already defined"}
+        return _record(text)
+    return run
+
+
+def test_a_moved_line_is_one_change_kept_or_put_back_whole(tmp_path, monkeypatch):
+    """Review of #444: the agent moved `pii_fields` next to its new `rate_limit`. Its insert
+    shares the explained hunk; the delete alone was put back, and the key appeared twice."""
+    moved = INPUT.replace(PII, "").replace("tier: standard\n", "tier: standard\n" + RATE + PII)
+    target = tmp_path / TARGET
+    target.parent.mkdir(parents=True)
+    target.write_text(moved)
+    rec = _record(moved)
+    monkeypatch.setattr(input_fidelity, "run_validation", _yaml_checker(target))
+    c = {"input": TARGET, "output": TARGET, "_input_text": INPUT}
+    out = input_fidelity.enforce_minimal(tmp_path, c, rec, None)
+    now = target.read_text()
+    assert now.count("pii_fields:") == 1, "never the key twice"
+    assert not out.get("error")
+    # The move is whole: kept with the explained insert (the file is the agent's) — or, when
+    # nothing explains it, put back whole (the partner's order).
+    assert now in (moved, INPUT)
+    assert now == moved and not out.get("minimal_reverted")
+
+
+def test_an_unexplained_move_alone_is_put_back_whole(tmp_path, monkeypatch):
+    # The fix (a tenant rate_limit) at the end, away from the move; the move alone, unexplained.
+    moved = INPUT.replace(PII, "").replace("tier: standard\n", "tier: standard\n" + PII)
+    with_rate = moved + RATE
+    target = tmp_path / TARGET
+    target.parent.mkdir(parents=True)
+    target.write_text(with_rate)
+    rec = _record(with_rate)
+    monkeypatch.setattr(input_fidelity, "run_validation", _yaml_checker(target))
+    out = input_fidelity.enforce_minimal(tmp_path, {"input": TARGET, "output": TARGET,
+                                                    "_input_text": INPUT}, rec, None)
+    now = target.read_text()
+    assert now.count("pii_fields:") == 1 and not out.get("error")
+    assert now.index("data_classification:") < now.index("pii_fields:"), \
+        "the move went back whole"
+    assert now.endswith(RATE), "the finding's fix is kept"
+    assert len(out["minimal_reverted"]) == 2
+
+
+def test_a_revert_that_validates_worse_is_dropped(tmp_path, monkeypatch):
+    target = tmp_path / TARGET
+    target.parent.mkdir(parents=True)
+    target.write_text(BUILT)
+    rec = _record(BUILT)
+
+    def checker(root, c, run_, ruleset=None):
+        text = target.read_text()
+        # A checker that (here) flags the partner's own credentials setting once it is back.
+        after = ([{"rule_id": "cors-credentials", "line": 29, "native_severity": "error",
+                   "title": "credentials with a partner origin"}]
+                 if "allow_credentials: true" in text else [])
+        return _record(text, after=after)
+
+    monkeypatch.setattr(input_fidelity, "run_validation", checker)
+    out = input_fidelity.enforce_minimal(tmp_path, {"input": TARGET, "output": TARGET,
+                                                    "_input_text": INPUT}, rec, None)
+    assert target.read_text() == BUILT, "the agent's file stands"
+    assert out["minimal_skipped"]["why"].startswith("the reverted file has more open findings")
+    assert "minimal_reverted" not in out
