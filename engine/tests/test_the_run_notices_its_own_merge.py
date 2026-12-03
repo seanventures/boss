@@ -43,31 +43,36 @@ def _tidy_artifacts(eng, project):  # noqa: F811
         c.execute(text("DELETE FROM artifacts WHERE project_id = :p"), {"p": project})
 
 
-def _build(c, project_id: str) -> tuple[str, str, str]:
+def _build(c, project_id: str, *, url: str = "", head: str = "",
+           status: str = "executed") -> tuple[str, str, str]:
     crun = f"crun_{uuid.uuid4().hex[:12]}"
-    url = f"http://boss-local/local_northgate/gateway/pull/{uuid.uuid4().int % 9000 + 1}"
+    url = url or f"http://boss-local/local_northgate/gateway/pull/{uuid.uuid4().int % 9000 + 1}"
     dec = f"dec_{uuid.uuid4().hex[:12]}"
     c.execute(text("INSERT INTO code_task_runs (id, project_id, title, status, spec, state, "
                    "finalize_ctx, pull_request_url, pull_request_number, decision_id) VALUES "
-                   "(:i, :p, 't', 'completed', '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, :u, 35, :d)"),
-              {"i": crun, "p": project_id, "u": url, "d": dec})
+                   "(:i, :p, 't', 'completed', '{}'::jsonb, '{}'::jsonb, CAST(:f AS JSONB), :u, "
+                   "35, :d)"),
+              {"i": crun, "p": project_id, "u": url, "d": dec,
+               "f": json.dumps({"final_head_sha": head} if head else {})})
     c.execute(text("INSERT INTO decisions (id, project_id, question, recommendation, options, "
                    "risk_tier, status, approved_by, approved_at) VALUES (:i, :p, 'merge?', "
-                   "CAST(:r AS JSONB), '[]'::jsonb, 2, 'executed', :a, now())"),
-              {"i": dec, "p": project_id, "a": RELEASE_MANAGER,
+                   "CAST(:r AS JSONB), '[]'::jsonb, 2, :s, :a, now())"),
+              {"i": dec, "p": project_id, "s": status,
+               "a": RELEASE_MANAGER if status == "executed" else None,
                "r": json.dumps({"action": "review_pull_request", "pull_request_url": url,
-                                "run_id": crun})})
+                                "run_id": crun, **({"head_sha": head} if head else {})})})
     return crun, url, dec
 
 
-def _boss_merges(c, settings, project_id: str, url: str, dec: str) -> list[str]:
+def _boss_merges(c, settings, project_id: str, url: str, dec: str,
+                 head: str = "") -> list[str]:
     """What the merge job's second transaction does (software_factory.merge_pull_request): the
     `merge_result` artifact, then the workflow step. The build's own record is NOT written —
     exactly the laptop's case."""
     create_artifact(c, settings, project_id, None, "merge_result", "Merge result",
                     {"decision_id": dec, "pull_request_url": url, "merged": True,
                      "merged_sha": "ecfff6ede3261a53cc6efba6185ab1ebf887ea16",
-                     "pull_request_number": 35})
+                     "merged_head_sha": head or None, "pull_request_number": 35})
     return runner.on_merge_landed(c, project_id, url)
 
 
@@ -172,3 +177,50 @@ def test_the_merge_job_and_the_step_read_the_one_merged_record():
         "_on_merge_landed(c, project_id, pull_request_url)")
     assert "merged_on_record(" in inspect.getsource(runner._unmerged_on_record)
     assert "merged_on_record(" in inspect.getsource(pr_merge.observe)
+
+
+def test_a_follow_up_committed_after_the_merge_is_not_merged_by_it(eng, project, world,
+                                                                  monkeypatch):  # noqa: F811
+    """Review of PR #443: build A merges; follow-up B, on the same branch and pull request,
+    commits after the merge. B is not merged and its step does not advance; A's does."""
+    a_head, b_head = "a" * 40, "b" * 40
+    with eng.begin() as c:
+        a, url, a_dec = _build(c, project, head=a_head)
+        b, _, _ = _build(c, project, url=url, head=b_head, status="pending")
+    monkeypatch.setattr(runner, "_unmerged_build", lambda *a, **k: None)
+    run_a, fake_a = _start(eng, world, project, a, url)
+    monkeypatch.setattr(runner, "_perform_capability", fake_a)
+    _drive(eng, world, project, run_a["id"],
+           until=lambda s: s.get("merge", {}).get("status") == "waiting")
+    run_b, fake_b = _start(eng, world, project, b, url)
+    monkeypatch.setattr(runner, "_perform_capability", fake_b)
+    _drive(eng, world, project, run_b["id"],
+           until=lambda s: s.get("merge", {}).get("status") == "waiting")
+    with eng.begin() as c:
+        moved = _boss_merges(c, world["settings"], project, url, a_dec, head=a_head)
+        assert len(moved) == 1, "only A's step moves"
+        assert _steps(c, run_a["id"])["merge"]["status"] == "ready"
+        assert _steps(c, run_b["id"])["merge"]["status"] == "waiting"
+        assert pr_merge.merged_on_record(c, project, a).startswith("ecfff6e")
+        assert pr_merge.merged_on_record(c, project, b) == "", "B's commits are not in A's merge"
+        held = runner._merge_wait_on_record(c, project, b)
+        assert held["merge"]["state"] == pr_merge.MERGED_BEFORE
+        assert held["merge"]["person_needed"] is True and "ran_as" not in held
+        assert "merged before this build's commits" in held["note"]
+        assert "Approve this build's change" in held["note"]
+    monkeypatch.setattr(runner, "_perform_capability", fake_a)
+    steps = _drive(eng, world, project, run_a["id"], until=_shipped)
+    assert steps["merge"]["status"] == "succeeded" and _shipped(steps)
+    with eng.begin() as c:
+        assert _steps(c, run_b["id"])["merge"]["status"] == "waiting"
+
+
+def test_a_merge_holds_a_build_only_when_it_holds_its_commits():
+    merge = {"merged_sha": "e" * 40, "merged_head_sha": "a" * 40, "decision_id": "dec_a",
+             "pull_request_url": "https://github.com/o/r/pull/3"}
+    assert pr_merge.covers({"decision_id": "dec_a"}, merge)                  # its own card
+    assert pr_merge.covers({"finalize_ctx": {"final_head_sha": "a" * 40}}, merge)
+    assert pr_merge.covers({"finalize_ctx": {"final_head_sha": "e" * 40}}, merge)
+    assert not pr_merge.covers({"finalize_ctx": {"final_head_sha": "b" * 40},
+                                "decision_id": "dec_b"}, merge)
+    assert not pr_merge.covers({"decision_id": "dec_b"}, merge)

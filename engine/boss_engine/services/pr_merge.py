@@ -146,34 +146,91 @@ def record(connection: Any, run_id: str, sha: str, *, source: str) -> None:
 
 
 def record_for_pull_request(connection: Any, project_id: str, pull_request_url: str, sha: str,
-                            *, source: str) -> None:
+                            *, source: str, merged_head_sha: Optional[str] = None,
+                            decision_id: Optional[str] = None) -> None:
     """Write a real merge onto EVERY build attempt that carries this pull request (a lineage's
     attempts share one PR, and the branch names only the root)."""
     if not pull_request_url or not sha:
         return
-    ids = [str(r) for r in connection.execute(
-        text("SELECT id FROM code_task_runs WHERE project_id = :p AND pull_request_url = :u"),
-        {"p": project_id, "u": pull_request_url}).scalars().all()]
-    for run_id in ids:
-        record(connection, run_id, sha, source=source)
+    rows = connection.execute(
+        text("SELECT id, pull_request_url, finalize_ctx, decision_id FROM code_task_runs "
+             "WHERE project_id = :p AND pull_request_url = :u"),
+        {"p": project_id, "u": pull_request_url}).mappings().all()
+    merge = {"merged_sha": sha, "merged_head_sha": merged_head_sha or "",
+             "decision_id": decision_id or "", "pull_request_url": pull_request_url}
+    for row in rows:
+        # Only an attempt whose commits the merge holds (`covers`): a follow-up already on the
+        # branch with later commits is not merged by it.
+        if (merged_head_sha or decision_id) and not covers(dict(row), merge):
+            continue
+        record(connection, str(row["id"]), sha, source=source)
+
+
+#: A pull request merged BEFORE this build's commits were on it: a follow-up on the same branch
+#: and pull request, spawned after the merge. Its commits are not in the merge; it is not merged.
+MERGED_BEFORE = "merged_before_its_commits"
+
+
+def _head_of_build(run: Mapping[str, Any]) -> str:
+    fctx = _json(run.get("finalize_ctx")) or {}
+    return str((fctx.get("final_head_sha") if isinstance(fctx, Mapping) else "") or "").strip()
+
+
+def _contains(pull_request_url: str, older: str, newer: str) -> bool:
+    """`older` is `newer` or an ancestor of it, where BOSS can read the repository's history
+    (a repository on this machine). Elsewhere only equality is known."""
+    if not older or not newer:
+        return False
+    if older == newer or newer.startswith(older) or older.startswith(newer):
+        return True
+    try:
+        from . import local_repo
+        from .ci_gate import parse_pr_url
+
+        repo = (parse_pr_url(pull_request_url) or (None, None))[0]
+        if not repo or "/" not in repo:
+            return False
+        owner, name = repo.split("/", 1)
+        if not local_repo.is_local_owner(owner) or not local_repo.exists(owner, name):
+            return False
+        return local_repo.is_ancestor(local_repo.bare_path(owner, name), older, newer)
+    except Exception:  # noqa: BLE001 — unknown history: not contained
+        return False
+
+
+def covers(run: Mapping[str, Any], merge: Mapping[str, Any]) -> bool:
+    """Does this merge hold THIS build's work? Its recorded head (`finalize_ctx.final_head_sha`)
+    is the merged commit, the merged branch head, or an ancestor of either — or the merge was
+    of this build's own merge card. Review of PR #443: a
+    follow-up committed on the same branch and pull request after the merge was read "Merged"
+    by URL alone."""
+    # ITS OWN MERGE CARD, merged: the card was raised for this build's head (a squash or a
+    # restack rewrites the commits, so ancestry alone would miss it).
+    own = str(run.get("decision_id") or "")
+    if own and own == str(merge.get("decision_id") or ""):
+        return True
+    head = _head_of_build(run)
+    url = str(run.get("pull_request_url") or merge.get("pull_request_url") or "")
+    return bool(head) and any(_contains(url, head, str(merge.get(k) or "").strip())
+                              for k in ("merged_head_sha", "merged_sha"))
 
 
 def merged_on_record(connection: Any, project_id: str, run_id: str) -> str:
     """THE ONE "IS IT MERGED ON RECORD" (video 2, laptop run 5, 2026-12-03): the build's own
-    merge record, else the merge BOSS's merge job made for its pull request (a `merge_result`
-    artifact, whichever decision asked for it) — which is then written onto the build too.
+    merge record, else a merge BOSS's merge job made of its pull request (a `merge_result`
+    artifact) THAT HOLDS THIS BUILD'S COMMITS (`covers`) — which is then written onto the build.
 
     Change #35 was merged by BOSS (`merge_result` ecfff6e, 04:32:27) while its build was still
     finishing; the merge job's write of the build's own record did not land, and the merge step
-    read only that record — "approved but not merged yet" for twenty minutes, while `observe`
-    (which read the artifact) said merged. Every reader now asks this. "" when not merged."""
+    read only that record — "approved but not merged yet" for twenty minutes. "" when not
+    merged (or merged before this build's commits)."""
     if not run_id:
         return ""
     try:
         with connection.begin_nested():
             run = connection.execute(
-                text("SELECT pull_request_url, finalize_ctx FROM code_task_runs WHERE id = :i"),
-                {"i": run_id}).mappings().first()
+                text("SELECT pull_request_url, finalize_ctx, decision_id FROM code_task_runs "
+                     "WHERE id = :i"), {"i": run_id}).mappings().first()
     except Exception:  # noqa: BLE001 — unread: nothing is claimed merged
         return ""
     if not run:
@@ -183,16 +240,21 @@ def merged_on_record(connection: Any, project_id: str, run_id: str) -> str:
         return sha
     try:
         with connection.begin_nested():
-            sha = str(connection.execute(
-                text("SELECT content->>'merged_sha' FROM artifacts WHERE project_id = :p "
+            merges = connection.execute(
+                text("SELECT content FROM artifacts WHERE project_id = :p "
                      "AND artifact_type = 'merge_result' "
                      "AND content->>'pull_request_url' = :u "
                      "AND COALESCE(content->>'merged', 'true') <> 'false' "
                      "AND COALESCE(content->>'merged_sha', '') <> '' "
-                     "ORDER BY created_at DESC LIMIT 1"),
-                {"p": project_id, "u": str(run["pull_request_url"])}).scalar() or "")
+                     "ORDER BY created_at DESC LIMIT 10"),
+                {"p": project_id, "u": str(run["pull_request_url"])}).scalars().all()
     except Exception:  # noqa: BLE001
         return ""
+    for merge in merges:
+        merge = _json(merge) or {}
+        if isinstance(merge, Mapping) and covers(dict(run), merge):
+            sha = str(merge.get("merged_sha") or "")
+            break
     if sha:
         try:
             with connection.begin_nested():
@@ -248,7 +310,15 @@ def observe(connection: Any, settings: Any, project_id: str, run_id: str, *,
                         (None, None))[0] or run.get("repo")
                 reader = ci_gate.reader_for_project(connection, settings, project_id, repo)
             pr = reader.pull_request(number) or {}
-            if pr.get("merged") or pr.get("merged_at"):
+            merged_github = bool(pr.get("merged") or pr.get("merged_at"))
+            if merged_github and not covers(run, {
+                    "merged_sha": pr.get("merge_commit_sha"),
+                    "merged_head_sha": (pr.get("head") or {}).get("sha"),
+                    "pull_request_url": run.get("pull_request_url")}) and _head_of_build(run):
+                # MERGED BEFORE THIS BUILD'S COMMITS (a follow-up on the same pull request):
+                # its commits are not in that merge, so it is not merged.
+                out["github"] = MERGED_BEFORE
+            elif merged_github:
                 sha = str(pr.get("merge_commit_sha") or (pr.get("head") or {}).get("sha")
                           or "merged")
                 record(connection, run_id, sha, source="github")
@@ -266,6 +336,10 @@ def observe(connection: Any, settings: Any, project_id: str, run_id: str, *,
     st = state(run, decision)
     if out.get("github") == CLOSED and st != MERGED:
         st = CLOSED
+    if out.get("github") == MERGED_BEFORE and st != MERGED:
+        st = MERGED_BEFORE
+    if st != MERGED and _head_of_build(run) and _merged_before(connection, project_id, run):
+        st = MERGED_BEFORE
     out["state"] = st
     sha = recorded_sha(run, decision)
     if sha:
@@ -273,6 +347,19 @@ def observe(connection: Any, settings: Any, project_id: str, run_id: str, *,
     if st == MERGE_PENDING:
         out["manual"] = manual_merge_pending(connection, project_id, run.get("decision_id"))
     return out
+
+
+def _merged_before(connection: Any, project_id: str, run: Mapping[str, Any]) -> bool:
+    """BOSS merged this build's pull request, but not this build's commits."""
+    try:
+        with connection.begin_nested():
+            return bool(connection.execute(
+                text("SELECT 1 FROM artifacts WHERE project_id = :p "
+                     "AND artifact_type = 'merge_result' AND content->>'pull_request_url' = :u "
+                     "AND COALESCE(content->>'merged', 'true') <> 'false' LIMIT 1"),
+                {"p": project_id, "u": str(run.get("pull_request_url") or "")}).scalar())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 #: An open pull request is asked of GitHub at most this often from a page read. A merge that
@@ -362,6 +449,8 @@ def sentence(observed: Mapping[str, Any]) -> str:
         why = "its merge was approved and has not happened yet"
     elif st == CLOSED:
         why = "it was closed without merging"
+    elif st == MERGED_BEFORE:
+        why = "it was merged before this build's commits, which are not in that merge"
     else:
         why = "it is still open"
     unread = " (GitHub could not be read just now; this is BOSS's record)" \
@@ -370,5 +459,5 @@ def sentence(observed: Mapping[str, Any]) -> str:
             "not the merged default branch.")
 
 
-__all__ = ["CLOSED", "MERGED", "MERGE_PENDING", "OPEN", "RECORD_KEY", "manual_merge_pending",
-           "merged_on_record", "merged_shas", "observe", "record", "record_for_pull_request", "recorded_sha", "sentence", "state"]
+__all__ = ["CLOSED", "MERGED", "MERGED_BEFORE", "MERGE_PENDING", "OPEN", "RECORD_KEY", "covers",
+           "manual_merge_pending", "merged_on_record", "merged_shas", "observe", "record", "record_for_pull_request", "recorded_sha", "sentence", "state"]

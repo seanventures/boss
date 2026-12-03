@@ -4004,6 +4004,9 @@ class SoftwareFactoryService:
                     "pull_request_url": pull_request_url,
                     "branch_name": branch_name,
                     "merged_sha": merge.sha,
+                    # THE BRANCH HEAD MERGED (the card's pinned head): which builds' commits the
+                    # merge holds (pr_merge.covers).
+                    "merged_head_sha": approved_head,
                     "merged": merge.merged,
                     "message": merge.message,
                     "merge_method": self.settings.sandbox_merge_method,
@@ -4045,7 +4048,8 @@ class SoftwareFactoryService:
 
             try:
                 with c.begin_nested():
-                    _record_merge(c, project_id, pull_request_url, merge.sha, source="boss")
+                    _record_merge(c, project_id, pull_request_url, merge.sha, source="boss",
+                                  merged_head_sha=approved_head, decision_id=decision_id)
             except Exception:  # noqa: BLE001 — the merge_result artifact still records it
                 pass
             # THE MERGE MOVES ITS WORKFLOW STEP NOW (video 2, laptop run 5): a step waiting on

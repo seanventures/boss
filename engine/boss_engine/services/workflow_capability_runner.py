@@ -7833,7 +7833,8 @@ def _unmerged_build(connection: Connection, project_id: str, build_run_id: str,
                                         build_run_id)
     except Exception:  # noqa: BLE001 — unknown never invents a wait
         return None
-    if seen.get("state") in (pr_merge.OPEN, pr_merge.MERGE_PENDING, pr_merge.CLOSED):
+    if seen.get("state") in (pr_merge.OPEN, pr_merge.MERGE_PENDING, pr_merge.CLOSED,
+                             pr_merge.MERGED_BEFORE):
         return seen
     return None
 
@@ -7920,7 +7921,13 @@ def on_merge_landed(connection: Connection, project_id: str, pull_request_url: s
                      "WHERE project_id = :p AND status = 'waiting' "
                      "AND output->'await'->>'kind' = :k AND output->'await'->>'id' = ANY(:b)"),
                 {"p": project_id, "k": MERGE_AWAIT_KIND, "b": builds}).mappings().all()
+            from . import pr_merge
+
             for step in steps:
+                # ONLY A BUILD WHOSE COMMITS THE MERGE HOLDS (pr_merge.covers): a follow-up
+                # committed on the same pull request after it stays waiting.
+                if not pr_merge.merged_on_record(connection, project_id, str(step["build"])):
+                    continue
                 decided = merge_decided(connection, step["decision"])
                 workflows.requeue_waiting_step(
                     connection, project_id=project_id, step_run_id=step["id"],
@@ -7967,6 +7974,11 @@ def _merge_note(seen: dict[str, Any], question: Optional[dict[str, Any]],
     from .repo_links import change_ref
 
     pr = change_ref(url, seen.get("number"))
+    if seen.get("state") == "merged_before_its_commits":
+        # A FOLLOW-UP ON A MERGED PULL REQUEST: its commits came after the merge.
+        return (f"Waiting for the merge: {pr} was merged before this build's commits, so they "
+                "are not in it. Approve this build's change to merge them; this step goes on by "
+                "itself once they are merged.")
     if decided and not seen.get("manual"):
         # DECIDED: BOSS merges it; nobody is waited on (the step goes on when it lands).
         return (f"{decided.get('words') or 'Approved'}; BOSS is merging {pr}. This step goes on "
@@ -8032,13 +8044,16 @@ def _merge_wait_on_record(connection: Connection, project_id: str,
     record waits, whatever the merge approval said or GitHub could not tell."""
     if not build_run_id or not _unmerged_on_record(connection, build_run_id):
         return None
-    number = connection.execute(
-        text("SELECT pull_request_number FROM code_task_runs WHERE id = :i"),
-        {"i": build_run_id}).scalar()
+    row = connection.execute(
+        text("SELECT pull_request_number, pull_request_url, finalize_ctx FROM code_task_runs "
+             "WHERE id = :i"), {"i": build_run_id}).mappings().first()
     from . import pr_merge
 
+    before = bool(row) and bool(pr_merge._head_of_build(dict(row))) and \
+        pr_merge._merged_before(connection, project_id, dict(row))
     return _merge_await(connection, project_id, build_run_id,
-                        {"state": pr_merge.MERGE_PENDING, "number": number})
+                        {"state": pr_merge.MERGED_BEFORE if before else pr_merge.MERGE_PENDING,
+                         "number": (row or {}).get("pull_request_number")})
 
 
 def _merge_await(connection: Connection, project_id: str, build_run_id: str,
@@ -8051,13 +8066,26 @@ def _merge_await(connection: Connection, project_id: str, build_run_id: str,
     url = connection.execute(
         text("SELECT pull_request_url FROM code_task_runs WHERE id = :i"),
         {"i": build_run_id}).scalar() if connection is not None else None
-    decided = merge_decided(connection, (question or {}).get("id"))
+    # A merge decided for an EARLIER build of this pull request decides nothing for this one.
+    decided = (None if seen.get("state") == pr_merge.MERGED_BEFORE
+               else merge_decided(connection, (question or {}).get("id")))
     return {"capability": "deploy", "tool": None, "status": workflow_outcomes.AWAITING,
             "await": {"kind": MERGE_AWAIT_KIND, "id": build_run_id,
                       "decision_id": (question or {}).get("id"),
                       "looked_at": now_utc().isoformat()},
             "merge": _merge_facts(seen, url, decided),
             **_decided_fields(decided),
+            "note": _merge_note(seen, question, url, decided)}
+
+
+def _merge_refresh(connection: Connection, seen: dict[str, Any],
+                   question: Optional[dict[str, Any]], url: Optional[str],
+                   qid: Optional[str]) -> dict[str, Any]:
+    from . import pr_merge
+
+    decided = (None if seen.get("state") == pr_merge.MERGED_BEFORE
+               else merge_decided(connection, qid))
+    return {"merge": _merge_facts(seen, url, decided), **_decided_fields(decided),
             "note": _merge_note(seen, question, url, decided)}
 
 
@@ -8115,9 +8143,7 @@ def _follow_merge(connection: Connection, *, project_id: str, run_id: str, step:
                 "await": {**handle, "decision_id": qid, "looked_at": now_utc().isoformat()},
                 # Refreshed on every look, so the console's "Merge PR #N in GitHub" link is there
                 # for a step that started waiting before it carried one.
-                "merge": _merge_facts(seen, url, merge_decided(connection, qid)),
-                **_decided_fields(merge_decided(connection, qid)),
-                "note": _merge_note(seen, question, url, merge_decided(connection, qid))})})
+                **_merge_refresh(connection, seen, question, url, qid)})})
         return None
     workflows.requeue_waiting_step(
         connection, project_id=project_id, step_run_id=step["id"],
