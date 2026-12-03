@@ -179,17 +179,22 @@ def intent_items(input_text: Optional[str], path: str) -> list[dict[str, str]]:
                 and "[secret]" not in value.lower():
             refs.append((key_path, value))
     out: list[dict[str, str]] = []
+    # Each item names the FILE it is about: it is checked by reading the delivered file, never
+    # by requesting a route it quotes.
+    where = f"`{path}`" if path else "The delivered file"
     for block, said in cors.items():
         out.append({"source": "partner_file", "text": (
-            f"The CORS settings the partner sent for `{_label(block)}` ({'; '.join(said)}) are "
-            "kept, or narrowed only where a checker rule required it; never widened")})
+            f"{where} keeps the CORS settings the partner sent at `{_label(block)}` "
+            f"({'; '.join(said)}), or narrows them only where a checker rule required it; never "
+            "widens them")})
     for block, said in limits.items():
         out.append({"source": "partner_file", "text": (
-            f"The limit the partner sent at `{_label(block)}` ({', '.join(said)}) is still in "
-            "place, never raised or removed")})
+            f"{where} keeps the limit the partner sent at `{_label(block)}` "
+            f"({', '.join(said)}); never raised or removed")})
     for key_path, value in refs:
         out.append({"source": "partner_file", "text": (
-            f"`{_label(key_path)}` stays a secret reference (`{value}`), never an inline value")})
+            f"{where} keeps `{_label(key_path)}` a secret reference (`{value}`), never an "
+            "inline value")})
     return out[:MAX_INTENT_ITEMS]
 
 

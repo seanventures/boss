@@ -77,7 +77,7 @@ def test_the_items_come_from_the_checker_the_contract_tests_and_the_partners_fil
     partner = " ".join(kinds["partner_file"])
     assert "https://dashboard.lumenpay.example" in partner and "allow_credentials: true" in partner
     assert "rps 10" in partner, "the partner's rate limit is held"
-    assert "stays a secret reference (`secret://northgate/tenants/lumen-pay/api-key`)" in partner
+    assert "a secret reference (`secret://northgate/tenants/lumen-pay/api-key`)" in partner
     assert sum(len(v) for v in kinds.values()) >= 5
 
 
@@ -203,3 +203,15 @@ def test_the_card_and_the_report_read_one_banner():
         gaps["words"] == "Not accepted · 2 gaps"
     banner = acc_report.verdict_banner({"verdict": "not_run", "why": "budget", "counts": {}})
     assert acc_report.verdict_words(banner) == "Not checked"
+
+
+def test_a_file_item_that_quotes_a_route_is_not_a_request():
+    """The scripted Acceptance Agent asks the target only for an item that names the answer it
+    expects; a partner-intent item quoting `routes[path=/v1/payments]` is judged on the record."""
+    texts = [i["text"] for i in rc.intent_items(CORRECTED, TARGET)]
+    contract = "THE CONTRACT:\n" + "".join(f"AC-{n} [partner_file]: {t}\n"
+                                           for n, t in enumerate(texts, start=1))
+    plan = scripted_engine._acceptance_agent_reply(  # noqa: SLF001
+        "PLAN one line per item\nTHE RUN'S TARGET: http://h:1 — x\n" + contract)
+    assert "HTTP: GET" not in plan
+    assert all(t.startswith(f"`{TARGET}` keeps") for t in texts)

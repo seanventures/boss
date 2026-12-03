@@ -580,6 +580,7 @@ def _changed_files(prompt: str) -> list[str]:
 REMEDIATION_MARKER = "INPUT FIDELITY (remediation)"
 #: A contract item that names a path on the deployed app ("/healthz returns 200").
 _ITEM_PATH = re.compile(r"(?<![\w.])(/[a-z0-9][\w\-./]*)")
+_ITEM_STATUS = re.compile(r"\b[1-5]\d\d\b")
 _HTTP_HEAD = re.compile(r"(?m)^\[(E\d+)\] [^\n]*· HTTP [A-Z]+ (\S+)$")
 _HTTP_STATUS = re.compile(r"^\s*HTTP (\d{3})")
 _REC_HEAD = re.compile(r"(?m)^\[(E\d+)\] (?:exit (-?\d+)|HTTP (\d+)|REFUSED|TIMED OUT)[^\n]*$")
@@ -612,7 +613,11 @@ def _acceptance_agent_reply(text: str) -> str:
     contract = text.split("THE CONTRACT:", 1)[-1]
     items = re.findall(r"(?m)^(AC-\d+) \[", contract)
     texts = dict(re.findall(r"(?m)^(AC-\d+) \[[^\]]*\]: (.*)$", contract))
+    # AN ITEM ABOUT AN ANSWER names the status it expects ("answers GET /healthz with 200"); an
+    # item about a file's settings that only quotes a route (`routes[path=/v1/payments]`) is
+    # judged on the record, never by requesting that path (video 2 run 8).
     paths = {i: m.group(1) for i in items
+             if _ITEM_STATUS.search(texts.get(i, ""))
              for m in [_ITEM_PATH.search(texts.get(i, ""))] if m}
     if "PLAN one line per item" in text:
         target = re.search(r"(?m)^THE RUN'S TARGET: (\S+)", text)
