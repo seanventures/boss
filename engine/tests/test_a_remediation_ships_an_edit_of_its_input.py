@@ -581,18 +581,18 @@ def test_one_attempts_check_fails_a_copied_answer_with_its_record(tmp_path):
 
 def test_the_implement_loop_sends_a_violation_to_repair_and_the_gate_holds():
     src = inspect.getsource(g._run_governed_code_task)
-    loop = src[src.index("for attempt in range(max_repair + 2):"):
+    loop = src[src.index("for attempt in range(implement_attempts(max_repair)):"):
                src.index("# The implement budget ends with the stage")]
     # Every attempt is checked, and a violation is that attempt's failure ...
     assert "_fidelity = _fidelity_check(engine, run_id, root, _remediation, sandbox," in loop
     assert 'ok = ok and bool(_fidelity.get("ok"))' in loop
     assert loop.index('ok = ok and bool(_fidelity.get("ok"))') < loop.index(
-        "if ok or attempt == max_repair + 1")
+        "if ok or attempt >= max_repair")
     # ... sent back with its exact reasons as the repair evidence.
     assert "_input_fidelity.repair_evidence(_fidelity)" in loop
     # The contract is taken before any agent runs, and every stage is told.
     assert src.index("_input_fidelity.contract(_spec_c, _person_brief, root,") < src.index(
-        "for attempt in range(max_repair + 2):")
+        "for attempt in range(implement_attempts(max_repair)):")
     assert "_input_fidelity.brief(_remediation)" in src
     # The gate: judged, blocking at every bar, and never opened past.
     assert "gates[_input_fidelity.GATE] = bool(_fidelity.get(\"ok\"))" in src

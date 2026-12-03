@@ -76,7 +76,15 @@ describe("4. the step log is sentences", () => {
     expect(db).toBe("Database: model_routing.create_embeddings cannot run inside a written database transaction");
     const svc = stepLogSentence({ source: "app_log", kind: "log.governed_code_task_service", level: "warn", title: "Log Governed Code Task Service",
       data: { logger: "governed_code_task_service", message: "code_task.fix_round_changed_nothing run=crun_5f round=1" } });
-    expect(svc).toBe("Build runner: Fix round changed nothing");
+    expect(svc).toBe("The fix round made no changes");
+    // The logger as the laptop's process wrote it (video 2, run 6): a module path, said plainly.
+    expect(stepLogSentence({ source: "app_log", kind: "log.x", level: "warn", title: "x",
+      data: { logger: "boss_engine.services.governed_code_task_service",
+              message: "code_task.fix_round_changed_nothing run=crun_2caf round=1" } }))
+      .toBe("The fix round made no changes");
+    expect(stepLogSentence({ source: "app_log", kind: "log.x", level: "warn", title: "x",
+      data: { logger: "boss_engine.services.governed_code_task_service", message: "sandbox ready late" } }))
+      .toBe("Build runner: sandbox ready late");
     expect(stepLogSentence({ source: "event", kind: "code_task.pr_opened_with_checks_failing", level: "error",
       title: "Code Task Pr Opened With Checks Failing", data: {} })).toBe("PR opened with checks failing");
     // A tool call that went fine, and the prompt itself, are not log lines.
@@ -85,7 +93,7 @@ describe("4. the step log is sentences", () => {
     // A named stage still leads a model call.
     expect(stepLogSentence({ source: "llm_call", kind: "llm.plan", level: "info", title: "x", data: { stage: "plan", ok: true } }))
       .toBe("Plan: model call");
-    for (const s of [failedCall, tool, db, svc]) expect(s).not.toMatch(/Turn Tool|Log Db|Model call: model call/);
+    for (const s of [failedCall, tool, db, svc]) expect(s).not.toMatch(/Turn Tool|Log Db|Model call: model call|Boss engine/);
   });
 
   it("an agent tool's raw error tags and git's own-file warnings never reach the log (video 2, laptop run 4)", async () => {

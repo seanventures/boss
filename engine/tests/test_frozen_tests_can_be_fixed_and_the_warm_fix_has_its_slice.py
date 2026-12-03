@@ -74,7 +74,7 @@ def test_the_test_arbiter_has_a_tree_when_implement_tests_fail():
 
 def test_the_arbiter_runs_before_the_same_model_warm_fix():
     src = inspect.getsource(g._run_governed_code_task)
-    loop = src[src.index("for attempt in range(max_repair + 2):"):src.index(
+    loop = src[src.index("for attempt in range(implement_attempts(max_repair)):"):src.index(
         "# The implement budget ends with the stage")]
     arb = loop.index('_arbitrate_tests(fail_output[-6000:], f"implement-{attempt}")')
     assert loop.index("if (_warm_fix[0] and do_separate_tests") < arb
@@ -95,11 +95,12 @@ def test_the_warm_fix_has_a_reserved_slice_of_the_implement_budget():
                and isinstance(node.func, ast.Name) and node.func.id == "set_llm_context"]
     assert any(kw.arg == "stage_deadline" and isinstance(kw.value, ast.Name)
                and kw.value.id == "_impl_work_deadline" for call in setters for kw in call.keywords)
-    loop = src[src.index("for attempt in range(max_repair + 2):"):]
+    loop = src[src.index("for attempt in range(implement_attempts(max_repair)):"):]
     # The warm fix runs to the real deadline; a cold attempt past the work slice jumps to it.
     assert "set_llm_context(stage_deadline=_impl_deadline)" in loop
     assert '"code_task.warm_fix_reserved"' in loop
-    assert "if ok or attempt == max_repair + 1 or _warm_fix_ran[0]:" in loop
+    # One cap, the escalation included (video 2, run 6: implement_attempts).
+    assert "if ok or attempt >= max_repair or _warm_fix_ran[0]:" in loop
 
 
 def test_escalation_skipped_names_the_engine_and_the_model_that_ran():
