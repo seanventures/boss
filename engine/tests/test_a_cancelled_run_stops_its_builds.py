@@ -78,13 +78,17 @@ def test_cancelling_a_run_stops_its_blocked_and_live_builds_and_withdraws_their_
     assert cards == {plan_card: "withdrawn", merge_card: "withdrawn"}
 
 
-def _repair_sql() -> str:
+def _repair_sql() -> list[str]:
+    """The repair's statements as the schema applies them: the cards, then the builds."""
     from pathlib import Path
 
     schema = (Path(__file__).resolve().parents[2] / "db" / "schema.sql").read_text()
     head = schema.index("-- A CANCELLED RUN'S HELD BUILDS END CANCELLED")
-    start = schema.index("UPDATE code_task_runs", head)
-    return schema[start:schema.index(";", start)]
+    out = []
+    for word in ("UPDATE decisions", "UPDATE code_task_runs"):
+        start = schema.index(word, head)
+        out.append(schema[start:schema.index(";", start)])
+    return out
 
 
 def test_the_upgrade_repairs_held_builds_left_under_cancelled_runs(eng, project):  # noqa: F811
@@ -100,12 +104,15 @@ def test_the_upgrade_repairs_held_builds_left_under_cancelled_runs(eng, project)
                                     workflow_version_id=v["id"])["id"] for _ in range(2)]
         c.execute(text("UPDATE workflow_runs SET status = 'cancelled' WHERE id = :r"),
                   {"r": runs[0]})
-        orphan, _ = _build(c, project, runs[0], status="blocked", phase="done")
+        orphan, orphan_card = _build(c, project, runs[0], status="blocked", phase="done",
+                                     card_action="review_pull_request")
         done, _ = _build(c, project, runs[0], status="completed", phase="done")
-        live_run_hold, _ = _build(c, project, runs[1], status="blocked", phase="done")
+        live_run_hold, live_card = _build(c, project, runs[1], status="blocked", phase="done",
+                                          card_action="review_pull_request")
     for _ in range(2):           # idempotent: the second apply changes nothing
         with eng.begin() as c:
-            c.execute(text(_repair_sql()))
+            for stmt in _repair_sql():
+                c.execute(text(stmt))
     with eng.begin() as c:
         rows = {r["id"]: r for r in c.execute(text(
             "SELECT id, status, finalize_ctx FROM code_task_runs WHERE id = ANY(:i)"),
@@ -114,3 +121,7 @@ def test_the_upgrade_repairs_held_builds_left_under_cancelled_runs(eng, project)
     assert rows[orphan]["finalize_ctx"]["cancelled_why"] == "its workflow run was cancelled"
     assert rows[done]["status"] == "completed", "a finished build keeps its ending"
     assert rows[live_run_hold]["status"] == "blocked", "a run still going keeps its hold"
+    with eng.begin() as c:
+        cards = dict(c.execute(text("SELECT id, status FROM decisions WHERE id = ANY(:i)"),
+                               {"i": [orphan_card, live_card]}).all())
+    assert cards == {orphan_card: "withdrawn", live_card: "pending"}, cards

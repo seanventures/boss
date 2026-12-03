@@ -49,12 +49,14 @@ def test_every_deploy_gate_names_its_steps_environment():
 
 def test_a_tier_3_card_says_what_makes_it_tier_3():
     decl = tier_reason.data_declarations(CORRECTED, "config/tenants/lumen-pay.yaml")
-    assert decl == ["data_classification: pii", "pii_fields: customer_email, card_last4"]
+    # Key names only, never the values (PR #446 review).
+    assert decl == ["data_classification", "pii_fields"]
     why = tier_reason.reason(tier=3, capability="promote_config", environment="production",
                              files=["config/tenants/lumen-pay.yaml"], declarations=decl)
     assert why == ("Tier 3: it promotes the configuration staging passed "
                    "(config/tenants/lumen-pay.yaml) to production, and the file declares "
-                   "data_classification: pii; pii_fields: customer_email, card_last4.")
+                   "data_classification, pii_fields.")
+    assert "pii;" not in why and "customer_email" not in why
     assert tier_reason.reason(tier=2, capability="config_deploy", environment="staging") == ""
 
 

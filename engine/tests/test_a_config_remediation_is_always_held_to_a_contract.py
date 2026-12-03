@@ -215,3 +215,32 @@ def test_a_file_item_that_quotes_a_route_is_not_a_request():
         "PLAN one line per item\nTHE RUN'S TARGET: http://h:1 — x\n" + contract)
     assert "HTTP: GET" not in plan
     assert all(t.startswith(f"`{TARGET}` keeps") for t in texts)
+
+
+#: The reviewer's dangerous partner file (PR #446 review).
+DANGEROUS = ("tenant: lumen-pay\nroutes:\n  - path: /v1/payments\n    auth:\n      type: jwt\n"
+             "      api_key: \"sk_live_0000\"\n    cors:\n      allow_origins: [\"*\"]\n"
+             "      allow_credentials: true\n  - path: /v1/admin\n    auth:\n      type: none\n"
+             "  - path: /v1/internal/jobs\n    methods: [\"GET\"]\n")
+
+
+def test_an_unsafe_partner_value_is_never_kept_as_sent():
+    """'Kept as sent' is an item only for a value the rules allow; an unsafe one is held to what
+    the delivered file must have instead, so keeping it is a gap — and a secret is never quoted."""
+    texts = [i["text"] for i in rc.intent_items(DANGEROUS, TARGET)]
+    joined = "\n".join(texts)
+    assert "sk_live" not in joined, "a secret's value is never written into the contract"
+    cors = next(t for t in texts if "CORS" in t)
+    assert "does not combine a wildcard CORS origin with credentials" in cors
+    assert "keeps the CORS" not in cors
+    assert any("has no inline secret at `routes[path=/v1/payments].auth.api_key`" in t
+               for t in texts)
+    admin = [t for t in texts if "unauthenticated sensitive route" in t]
+    assert len(admin) == 2 and "`routes[path=/v1/admin]`" in admin[0] \
+        and "auth type `none`" in admin[0] and "no auth" in admin[1]
+    assert not any(t.startswith(f"`{TARGET}` keeps") and ("*" in t or "api_key" in t)
+                   for t in texts)
+    # A safe file keeps its values as sent.
+    safe = [i["text"] for i in rc.intent_items(CORRECTED, TARGET)]
+    assert any("keeps the CORS settings" in t for t in safe)
+    assert not any("unauthenticated" in t or "inline secret" in t for t in safe)

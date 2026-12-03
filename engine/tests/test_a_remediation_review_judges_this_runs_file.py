@@ -8,8 +8,10 @@ hold:
 
   * every stage's brief names THIS run's original (its first commit) and says no other file of
     the same name is the input, and that a violation's absence is a fix;
-  * the three findings, and the comment-line note, are not this fix's defects: they never block,
-    and a review left with no blocking finding no longer refutes the change;
+  * a finding that names what neither file has (the bad fixture's admin route) is set aside;
+  * a finding on the partner's own line is NEVER set aside (PR #446 review): it keeps blocking
+    and says it is in the partner's file, for a person — an inline key, `auth: none` on an admin
+    route and wildcard CORS with credentials must not reach production;
   * a real defect on a line the fix changed still blocks.
 """
 from __future__ import annotations
@@ -49,17 +51,59 @@ RUN8 = (
     "VERDICT: REFUTED\n")
 
 
-def test_the_three_run_8_findings_are_not_this_fixs_defects():
-    out, demoted = remediation_review.scope_summary(RUN8, target=TARGET, original=ORIGINAL,
+def test_only_the_wrong_fixtures_finding_is_set_aside():
+    out, changed = remediation_review.scope_summary(RUN8, target=TARGET, original=ORIGINAL,
                                                     delivered=DELIVERED)
-    assert len(demoted) == 4
-    whys = [d["why"] for d in demoted]
-    assert whys[0] == whys[1] == "the partner's own line, unchanged by the fix"
-    assert "`/v1/admin/accounts`" in whys[2] and "never had" in whys[2]
-    passed, blocking, deferred = _review_gate_from_findings(out, "refuted", "major")
-    assert passed and not blocking
-    assert all("not this fix" in f["text"] for f in deferred)
-    assert "VERDICT: SURVIVED" in out and "REFUTED" not in out
+    by_line = {c["line"]: c for c in changed}
+    # The admin route is in neither file: judged against another file, set aside.
+    admin = next(c for c in changed if c["line"] is None)
+    assert admin["demoted"] and "`/v1/admin/accounts`" in admin["why"]
+    # The partner's own lines stay MAJOR and say whose they are.
+    for needle in ("api_key_ref", "allow_origins"):
+        got = by_line[_line(DELIVERED, needle)]
+        assert got["partner_line"] and got["blocks"] and got["severity"] == "major"
+    assert by_line[1]["partner_line"] and not by_line[1]["blocks"]   # a MINOR comment note
+    passed, blocking, _ = _review_gate_from_findings(out, "refuted", "major")
+    assert not passed and len(blocking) == 2
+    assert all(remediation_review.PARTNERS_LINE in f["text"] for f in blocking)
+    assert "VERDICT: REFUTED" in out
+
+
+#: The reviewer's proof (PR #446 review): a dangerous partner file, a fix that only added the
+#: tenant rate limit, three findings on the partner's own lines.
+DANGEROUS = (
+    "tenant: lumen-pay\nowner: \"Lumen Pay\"\nroutes:\n"
+    "  - path: /v1/payments\n    auth:\n      type: jwt\n      api_key: \"sk_live_0000\"\n"
+    "    cors:\n      allow_origins: [\"*\"]\n      allow_credentials: true\n"
+    "  - path: /v1/admin\n    auth:\n      type: none\n")
+DANGEROUS_FIXED = DANGEROUS.replace("routes:\n", "rate_limit:\n  rps: 50\n  burst: 50\nroutes:\n", 1)
+
+
+def _f(sev: str, needle: str, words: str) -> str:
+    return f"FINDING: {sev} {TARGET}:{_line(DANGEROUS_FIXED, needle)} — {words}\n"
+
+
+def test_a_dangerous_partner_file_is_never_waved_through():
+    review = (_f("MAJOR", "sk_live", "An inline `api_key` secret ships to production.")
+              + _f("BLOCKER", "type: none", "`/v1/admin` has `auth: none`: an open admin route.")
+              + _f("MINOR", 'allow_origins: ["*"]', "Wildcard CORS origin with "
+                   "`allow_credentials: true`.")
+              + "VERDICT: REFUTED\n")
+    out, changed = remediation_review.scope_summary(review, target=TARGET, original=DANGEROUS,
+                                                    delivered=DANGEROUS_FIXED)
+    assert len(changed) == 3 and not any(c.get("demoted") for c in changed)
+    assert all(c["partner_line"] and c["blocks"] for c in changed)
+    assert NOT_THIS_FIX_WORDS not in out and "VERDICT: REFUTED" in out
+    passed, blocking, _ = _review_gate_from_findings(out, "refuted", "major")
+    # The CORS finding the reviewer graded MINOR is a security finding: it blocks too.
+    assert not passed and len(blocking) == 3
+    assert all("not introduced by the fix" in f["text"] for f in blocking)
+    # Scoping twice changes nothing more.
+    assert remediation_review.scope_summary(out, target=TARGET, original=DANGEROUS,
+                                            delivered=DANGEROUS_FIXED)[1] == []
+
+
+NOT_THIS_FIX_WORDS = remediation_review.NOT_THIS_FIX
 
 
 def test_a_defect_on_a_line_the_fix_changed_still_blocks():
@@ -87,8 +131,9 @@ def test_the_build_applies_it_to_the_reviewers_result(tmp_path):
     (tmp_path / "config" / "tenants").mkdir(parents=True)
     (tmp_path / TARGET).write_text(DELIVERED)
     rem = {"output": TARGET, "input": TARGET, "_input_text": ORIGINAL}
-    result, demoted = _scope_remediation_review({"summary": RUN8}, rem, tmp_path)
-    assert len(demoted) == 4 and result["not_this_fix"] == demoted
+    result, changed = _scope_remediation_review({"summary": RUN8}, rem, tmp_path)
+    assert len(changed) == 4 and result["not_this_fix"] == changed
+    assert sum(1 for c in changed if c.get("demoted")) == 1
     # Any other build: untouched.
     assert _scope_remediation_review({"summary": RUN8}, None, tmp_path) == ({"summary": RUN8}, [])
 

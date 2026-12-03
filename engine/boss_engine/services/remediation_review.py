@@ -8,17 +8,18 @@ fixture", found the repository's `examples/lumen-pay.bad.yaml` and judged the de
 against THAT file's violations. Nothing told it which file this run started from.
 
 The brief now names the original (input_fidelity.original_lines). And the review's findings are
-held to it here, whatever a model read — one rule, before any gate, comment, follow-up or ledger
-row reads the review:
+held to it here, whatever a model read — before any gate, comment, follow-up or ledger row reads
+the review:
 
-  * A finding ON A LINE THE ORIGINAL ALREADY HAD, unchanged by the fix, is about the partner's
-    file, not this change: it never blocks and never becomes a follow-up.
-  * A finding that names something (a path, a key, a value in backticks) that is in NEITHER the
-    original nor the delivered file was judged against a different file: same.
-
-Such a finding is kept in the review's words as a NIT marked "not this fix", so the record
-still shows what the reviewer said; a review whose every blocking finding was one of these no
-longer refutes the change.
+  * ONLY A FINDING JUDGED AGAINST ANOTHER FILE IS SET ASIDE: one that names something (a path,
+    a key, a value in backticks) in NEITHER the original nor the delivered file. It is kept in
+    the reviewer's words as a NIT marked "not this fix"; a review whose every blocking finding
+    was one of these no longer refutes the change.
+  * A FINDING ON THE PARTNER'S OWN LINE (unchanged by the fix) is NEVER set aside (PR #446
+    review: an inline `api_key`, `auth: none` on an admin route and wildcard CORS with
+    credentials, all on the partner's lines, would have reached production). It keeps its
+    severity — a BLOCKER, MAJOR or security finding still blocks — and says so: "in the
+    partner's file, not introduced by the fix", for a person to decide.
 """
 from __future__ import annotations
 
@@ -65,21 +66,41 @@ def unchanged_lines(original: Optional[str], delivered: Optional[str]) -> set[in
     return out
 
 
+#: Words that make a finding a security finding, whatever severity the reviewer gave it.
+_SECURITY = re.compile(r"(?i)secret|api[_ ]?key|token|password|credential|auth|cors|origin|"
+                       r"wildcard|tls|https?\b|plaintext|admin|internal|debug|expos|inject|"
+                       r"scope|jwks|issuer|audience")
+#: What a finding on the partner's own line says first.
+PARTNERS_LINE = "[in the partner's file, not introduced by the fix — a person decides]"
+
+
+def on_partners_line(finding: Any, *, target: str, original: Optional[str],
+                     delivered: Optional[str]) -> bool:
+    """The finding is anchored on a line of the delivered file the fix left as the original
+    had it."""
+    if original is None or delivered is None:
+        return False
+    path = getattr(finding, "path", None)
+    line = getattr(finding, "line", None)
+    out_lines = _lines(delivered)
+    return bool(_same_file(path, target) and line and 1 <= int(line) <= len(out_lines)
+                and out_lines[int(line) - 1]
+                and (int(line) - 1) in unchanged_lines(original, delivered))
+
+
 def why_not_this_fix(finding: Any, *, target: str, original: Optional[str],
                      delivered: Optional[str]) -> Optional[str]:
-    """Why a review finding is not about this fix, or None when it is (module rules)."""
+    """Why a review finding was judged against ANOTHER file (it names only things neither the
+    original nor the delivered file has), or None. A finding on the partner's own line is never
+    one: it is about the file that ships (`on_partners_line`)."""
     if original is None or delivered is None:
         return None
     path = getattr(finding, "path", None)
-    line = getattr(finding, "line", None)
-    body = str(getattr(finding, "body", "") or "")
-    out_lines = _lines(delivered)
-    if _same_file(path, target) and line and 1 <= int(line) <= len(out_lines):
-        if out_lines[int(line) - 1] and (int(line) - 1) in unchanged_lines(original, delivered):
-            return "the partner's own line, unchanged by the fix"
     if path and not _same_file(path, target):
         return None
-    names = _names(body)
+    if on_partners_line(finding, target=target, original=original, delivered=delivered):
+        return None
+    names = _names(str(getattr(finding, "body", "") or ""))
     both = f"{original}\n{delivered}"
     missing = [n for n in names if n not in both and n.strip("/") not in both]
     if missing and len(missing) == len(names):
@@ -87,11 +108,17 @@ def why_not_this_fix(finding: Any, *, target: str, original: Optional[str],
     return None
 
 
+def is_security(finding: Any) -> bool:
+    return bool(_SECURITY.search(str(getattr(finding, "body", "") or "")))
+
+
 def scope_summary(summary: str, *, target: str, original: Optional[str],
                   delivered: Optional[str]) -> tuple[str, list[dict]]:
-    """(the review summary with every finding that is not about this fix made a NIT marked
-    "not this fix", what was demoted). A summary whose every BLOCKER/MAJOR was demoted no longer
-    says REFUTED. Unchanged when the run remediates no file."""
+    """(the review summary held to this run's file, what changed): a finding judged against
+    another file becomes a NIT marked "not this fix" (`demoted`); a finding on the partner's own
+    line keeps its severity and says PARTNERS_LINE (`partner_line`, `blocks` when it is a
+    BLOCKER/MAJOR or a security finding). A summary whose every BLOCKER/MAJOR was demoted no
+    longer says REFUTED. Unchanged when the run remediates no file."""
     from .review_comments import _FINDING_RE, parse_findings
 
     if not summary or original is None or delivered is None:
@@ -100,22 +127,32 @@ def scope_summary(summary: str, *, target: str, original: Optional[str],
     matches = list(_FINDING_RE.finditer(summary))
     if len(found) != len(matches):
         return summary, []
-    demoted: list[dict] = []
+    changed: list[dict] = []
     out = summary
     for m, f in reversed(list(zip(matches, found))):
-        why = why_not_this_fix(f, target=target, original=original, delivered=delivered)
-        if not why:
-            continue
-        demoted.append({"severity": f.severity, "path": f.path, "line": f.line,
-                        "text": f.body, "why": why})
         where = f" {f.path}:{f.line}" if f.path and f.line else ""
-        new = f"FINDING: NIT{where} — {NOT_THIS_FIX}: {why}] {f.body}"
+        why = why_not_this_fix(f, target=target, original=original, delivered=delivered)
+        if why:
+            changed.append({"severity": f.severity, "path": f.path, "line": f.line,
+                            "text": f.body, "why": why, "demoted": True})
+            new = f"FINDING: NIT{where} — {NOT_THIS_FIX}: {why}] {f.body}"
+        elif on_partners_line(f, target=target, original=original, delivered=delivered):
+            if f.body.startswith(PARTNERS_LINE):
+                continue
+            blocks = f.severity in _BLOCKING or is_security(f)
+            # A security finding the reviewer graded low still blocks: the file ships.
+            sev = f.severity if f.severity in _BLOCKING or not blocks else "major"
+            changed.append({"severity": sev, "path": f.path, "line": f.line, "text": f.body,
+                            "why": "partner_line", "partner_line": True, "blocks": blocks})
+            new = f"FINDING: {sev.upper()}{where} — {PARTNERS_LINE} {f.body}"
+        else:
+            continue
         out = out[:m.start()] + m.group(0)[: len(m.group(0)) - len(m.group(0).lstrip())] + new \
             + out[m.end():]
-    if not demoted:
+    if not changed:
         return summary, []
     left = [f for f in parse_findings(out) if f.severity in _BLOCKING]
-    if not left and any(d["severity"] in _BLOCKING for d in demoted):
+    if not left and any(d.get("demoted") and d["severity"] in _BLOCKING for d in changed):
         out = _VERDICT.sub(r"\1SURVIVED", out)
-    demoted.reverse()
-    return out, demoted
+    changed.reverse()
+    return out, changed

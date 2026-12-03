@@ -7,9 +7,9 @@ its capability's (promote_config is 3), and the card now says what that means fo
 what BOSS holds:
 
   * WHAT IT DOES AND WHERE: the step's capability, the environment it ships to, the files;
-  * WHAT THE FILES DECLARE about their data: a classification, personal or payment data fields
-    (keys such as `data_classification`, `pii_fields`, `pci`), read from the file the run
-    started from — the same bytes production gets.
+  * WHAT THE FILES DECLARE about their data: the NAMES of the keys that classify it
+    (`data_classification`, `pii_fields`, `pci`), never their values, read from the file the
+    run started from — the same bytes production gets.
 
 `reason(...)` is pure; `for_gate(...)` reads the run's records. The card shows it beside the
 two-person rule (separation_of_duties.with_progress).
@@ -33,14 +33,8 @@ _ACTIONS = {
 }
 
 
-def _show(value: Any) -> str:
-    if isinstance(value, list):
-        return ", ".join(str(v) for v in value[:4]) + (" …" if len(value) > 4 else "")
-    return str(value)
-
-
 def data_declarations(text: Optional[str], path: str = "") -> list[str]:
-    """`key: value` for each top-level key of the file that declares its data's sensitivity."""
+    """The name of each top-level key of the file that declares its data's sensitivity."""
     if not text:
         return []
     try:
@@ -51,14 +45,16 @@ def data_declarations(text: Optional[str], path: str = "") -> list[str]:
         return []
     if not isinstance(data, Mapping):
         return []
-    return [f"{k}: {_show(v)}" for k, v in data.items()
+    # KEY NAMES ONLY (PR #446 review): a card is read by people who may not see the file's
+    # values; what the file declares is said by name, never quoted.
+    return [str(k) for k, v in data.items()
             if _DATA_KEY.search(str(k)) and v not in (None, "", [], {}, False)]
 
 
 def reason(*, tier: int, capability: str, environment: Optional[str],
            files: Iterable[str] = (), declarations: Iterable[str] = ()) -> str:
     """"Tier 3: it promotes the configuration staging passed (config/tenants/x.yaml) to
-    production, and the file declares data_classification: pii." — or "" below tier 3."""
+    production, and the file declares data_classification, pii_fields." — or "" below tier 3."""
     if int(tier or 0) < 3:
         return ""
     action = _ACTIONS.get(capability, f"runs {capability.replace('_', ' ')}")
@@ -66,7 +62,7 @@ def reason(*, tier: int, capability: str, environment: Optional[str],
     what = action + (f" ({', '.join(names[:3])})" if names else "")
     where = f" to {environment}" if environment else ""
     decl = list(declarations)
-    tail = f", and the file declares {'; '.join(decl)}" if decl else ""
+    tail = f", and the file declares {', '.join(decl)}" if decl else ""
     return f"Tier 3: it {what}{where}{tail}."
 
 

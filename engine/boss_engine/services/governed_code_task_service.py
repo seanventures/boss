@@ -4226,8 +4226,9 @@ def _review_prompt(title, criteria, *, instructions="", ui=False, change="", ope
 def _scope_remediation_review(result: Optional[dict], remediation: Optional[dict],
                               root: Any) -> tuple[Optional[dict], list[dict]]:
     """A remediation's review held to THIS run's original file (remediation_review, video 2
-    run 8): a finding about the partner's own unchanged line, or about something neither the
-    original nor the delivered file has, never blocks. Unchanged for any other build."""
+    run 8): a finding about something neither the original nor the delivered file has is set
+    aside; one on the partner's own line keeps blocking and says it is the partner's, for a
+    person. Unchanged for any other build."""
     if not result or not remediation or root is None:
         return result, []
     from . import remediation_review as _rem_review
@@ -11629,8 +11630,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             # normalize to an empty result so the check just reads as "not_run" (still gated).
             _empty = {"cost_usd_micros": 0, "summary": "", "model": None}
             r3 = r3 or _empty
-            # HELD TO THIS RUN'S ORIGINAL (remediation_review): every refuting seat's findings
-            # about another file or the partner's own lines are notes, not this fix's defects.
+            # HELD TO THIS RUN'S ORIGINAL (remediation_review): a refuting seat's findings about
+            # another file are set aside; the partner's own lines keep blocking, said as such.
             _rem_scoped = [(_scope_remediation_review(rr, _remediation, root), vd)
                            for rr, vd in votes]
             if any(sc[1] for sc, _ in _rem_scoped):
@@ -11645,7 +11646,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 with _transaction(engine) as c:
                     emit_event(c, project_id, "code_task.review_scoped_to_input", "boss",
                                "code_task_run", run_id,
-                               {"demoted": _demoted_all[:20],
+                               {"scoped": _demoted_all[:20],
                                 "file": str((_remediation or {}).get("output") or "")})
             if _ci_static:
                 r3 = {**r3, "summary": (r3.get("summary") or "") + _ci_static}

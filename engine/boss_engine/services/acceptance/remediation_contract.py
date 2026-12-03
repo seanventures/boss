@@ -147,12 +147,43 @@ def _show(value: Any) -> str:
     return str(value)
 
 
+#: A route path segment that marks an operational surface (the rules' sensitive paths).
+_SENSITIVE_SEGMENTS = frozenset({"admin", "internal", "debug"})
+
+
+def _unsafe_cors(values: Mapping[str, Any]) -> bool:
+    """A wildcard origin combined with credentials: what no rule lets a fix keep."""
+    from ..security_loosening import _CREDENTIAL_FLAGS, _ORIGIN_KEYS, norm_key
+
+    origins, creds = [], False
+    for k, v in values.items():
+        nk = norm_key(k)
+        if nk in _ORIGIN_KEYS:
+            origins += v if isinstance(v, list) else [v]
+        elif nk in _CREDENTIAL_FLAGS:
+            creds = creds or v is True or str(v).strip().lower() == "true"
+    return creds and any(str(o).strip() == "*" for o in origins)
+
+
+def _is_inline_secret(key: Any, value: Any) -> bool:
+    from ..security_loosening import _SECRET_VALUE_KEYS, norm_key
+
+    leaf = norm_key(key)
+    return (bool(_SECRET_VALUE_KEYS.search(str(key)) or _SECRET_VALUE_KEYS.search(leaf))
+            and not leaf.endswith("_ref") and isinstance(value, str) and bool(value.strip()))
+
+
 def intent_items(input_text: Optional[str], path: str) -> list[dict[str, str]]:
-    """The partner's security settings, one item per block: CORS (origins and credentials),
-    limits (a rate-limit block, a size cap), and each secret reference. Read from the file the
-    run started from, AS GIVEN. [] when it does not parse."""
+    """The partner's security settings, one item per block, read from the file the run started
+    from AS GIVEN: CORS (origins and credentials), limits (a rate-limit block, a size cap), each
+    secret reference. [] when it does not parse.
+
+    "KEPT AS SENT" ONLY FOR A SAFE VALUE (PR #446 review). A partner value the rules forbid — a
+    wildcard origin with credentials, an inline secret, an admin route without authentication —
+    is never an item that keeping it meets: its item says what the delivered file must hold
+    instead, so a file that still carries it is a gap. A secret's value is never quoted."""
     from ..input_fidelity import parse
-    from ..security_loosening import (_CREDENTIAL_FLAGS, _LIMIT_BLOCKS, _LIMIT_KEYS,
+    from ..security_loosening import (_CREDENTIAL_FLAGS, _LIMIT_BLOCKS, _LIMIT_KEYS, _NONE_WORDS,
                                       _ORIGIN_KEYS, _flatten, norm_key)
 
     if not input_text:
@@ -161,16 +192,25 @@ def intent_items(input_text: Optional[str], path: str) -> list[dict[str, str]]:
         flat = _flatten(parse(input_text, path))
     except Exception:  # noqa: BLE001 — not structured data: no intent read from it
         return []
-    cors: dict[tuple, list[str]] = {}
+    cors: dict[tuple, dict[str, Any]] = {}
     limits: dict[tuple, list[str]] = {}
     refs: list[tuple[tuple, Any]] = []
+    inline: list[tuple] = []
+    open_routes: dict[tuple, str] = {}
+    authed: set[tuple] = set()
     for key_path, value in flat.items():
         if not key_path:
             continue
         leaf = norm_key(key_path[-1])
         parents = [norm_key(p) for p in key_path[:-1]]
+        if "auth" in parents:
+            block = key_path[:parents.index("auth")]
+            if leaf == "type" and str(value or "").strip().lower() in _NONE_WORDS:
+                open_routes[block] = f"auth type `{value}`"
+            else:
+                authed.add(block)
         if leaf in _ORIGIN_KEYS or leaf in _CREDENTIAL_FLAGS:
-            cors.setdefault(key_path[:-1], []).append(f"{key_path[-1]}: {_show(value)}")
+            cors.setdefault(key_path[:-1], {})[str(key_path[-1])] = value
         elif parents and parents[-1] in _LIMIT_BLOCKS:
             limits.setdefault(key_path[:-1], []).append(f"{key_path[-1]} {_show(value)}")
         elif leaf in _LIMIT_KEYS:
@@ -178,15 +218,32 @@ def intent_items(input_text: Optional[str], path: str) -> list[dict[str, str]]:
         elif leaf.endswith("_ref") and isinstance(value, str) and value.strip() \
                 and "[secret]" not in value.lower():
             refs.append((key_path, value))
+        elif _is_inline_secret(key_path[-1], value):
+            inline.append(key_path)
+    # A sensitive route (an /admin, /internal or /debug path) the partner sent without auth.
+    for key_path in flat:
+        for k, part in enumerate(key_path):
+            route = key_path[:k + 1]
+            p = str(part).split("=", 1)[-1] if str(part).startswith("path=") else ""
+            segs = {x.lower() for x in p.split("/") if x}
+            if segs & _SENSITIVE_SEGMENTS and route not in authed and route not in open_routes:
+                open_routes[route] = "no auth"
     out: list[dict[str, str]] = []
     # Each item names the FILE it is about: it is checked by reading the delivered file, never
     # by requesting a route it quotes.
     where = f"`{path}`" if path else "The delivered file"
-    for block, said in cors.items():
-        out.append({"source": "partner_file", "text": (
-            f"{where} keeps the CORS settings the partner sent at `{_label(block)}` "
-            f"({'; '.join(said)}), or narrows them only where a checker rule required it; never "
-            "widens them")})
+    for block, values in cors.items():
+        said = "; ".join(f"{k}: {_show(v)}" for k, v in values.items())
+        if _unsafe_cors(values):
+            out.append({"source": "partner_file", "text": (
+                f"{where} does not combine a wildcard CORS origin with credentials at "
+                f"`{_label(block)}` (the partner sent {said}: unsafe, so it must not be kept "
+                "as sent)")})
+        else:
+            out.append({"source": "partner_file", "text": (
+                f"{where} keeps the CORS settings the partner sent at `{_label(block)}` "
+                f"({said}), or narrows them only where a checker rule required it; never "
+                "widens them")})
     for block, said in limits.items():
         out.append({"source": "partner_file", "text": (
             f"{where} keeps the limit the partner sent at `{_label(block)}` "
@@ -195,6 +252,15 @@ def intent_items(input_text: Optional[str], path: str) -> list[dict[str, str]]:
         out.append({"source": "partner_file", "text": (
             f"{where} keeps `{_label(key_path)}` a secret reference (`{value}`), never an "
             "inline value")})
+    for key_path in inline:
+        out.append({"source": "partner_file", "text": (
+            f"{where} has no inline secret at `{_label(key_path)}` (the partner sent one inline: "
+            "it is removed or replaced by a secret reference, never kept as sent)")})
+    for route, how in open_routes.items():
+        out.append({"source": "partner_file", "text": (
+            f"{where} publishes no unauthenticated sensitive route at `{_label(route)}` (the "
+            f"partner sent it with {how}: it requires authentication or is left out, never kept "
+            "as sent)")})
     return out[:MAX_INTENT_ITEMS]
 
 
