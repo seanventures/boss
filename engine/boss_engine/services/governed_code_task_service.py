@@ -4412,6 +4412,25 @@ def _remediation_rejects_input(remediation: Any, validation: Any) -> bool:
     return _validators_mod.checks_passed(validation) is False
 
 
+def _workflow_rejects_it(engine, fctx: Any, remediation: Any, validation: Any) -> bool:
+    """THE RUN REJECTS THIS BUILD BEFORE ANY MERGE CARD EXISTS (video 2, laptop run 5): a
+    remediation its repository checker still rejects (`_remediation_rejects_input`), built for
+    a workflow run that routes on its checks (workflow_capability_runner.
+    workflow_rejects_on_checks). Its pull request still opens — the run reports it as the
+    proposed fix — but no merge question is raised for the run to withdraw a moment later."""
+    run_id = str((fctx or {}).get("workflow_run_id") or "") if isinstance(fctx, dict) else ""
+    if not run_id or not _remediation_rejects_input(remediation, validation):
+        return False
+    try:
+        from .workflow_capability_runner import workflow_rejects_on_checks
+
+        with _transaction(engine) as c:
+            return workflow_rejects_on_checks(c, run_id)
+    except Exception:  # noqa: BLE001 — unknown: the card is raised as before
+        _log_caught(logger)
+        return False
+
+
 def _findings_to_pass_two(engine, project_id: str, run_id: str, workflow_run_id: str,
                           findings: list[dict]) -> tuple[bool, str]:
     """(follow-up still wanted, why not). When this run's workflow will run its More tests pass
@@ -14089,6 +14108,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             "propose_pull_request",
             [f.path for f in (_pr_files or [])] + [str(p) for p in (_pr_deleted or [])],
         )
+        # REJECTED BEFORE ANY MERGE CARD: decided once, for every attempt below.
+        _no_merge_card = _workflow_rejects_it(engine, fctx, _remediation, _validation)
         proposal = sf.propose_pull_request(
             None, project_id, task_id, reservation_id=reservation_id,
             dedupe_key=f"code:task:{run_id}", title=_change_title,
@@ -14106,7 +14127,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             **({"parent_branch": parent_branch} if parent_branch else {}),
             **({"checks_failing": _checks} if _checks else {}),
             monitoring_removals=_monitoring_removals(spec),
-            db_engine=engine)
+            db_engine=engine, merge_question=not _no_merge_card)
 
         status = proposal.get("status")
         for _pr_attempt in (2, 3):
@@ -14162,7 +14183,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     **({"parent_branch": parent_branch} if parent_branch else {}),
                     **({"checks_failing": _checks} if _checks else {}),
                     monitoring_removals=_monitoring_removals(spec),
-                    db_engine=engine)
+                    db_engine=engine, merge_question=not _no_merge_card)
                 status = proposal.get("status")
             except Exception as exc:  # noqa: BLE001
                 _log_caught(logger)

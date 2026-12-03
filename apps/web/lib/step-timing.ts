@@ -49,7 +49,15 @@ function awaitKind(step: ClockStep): string {
  *  already be approved — BOSS does not merge on every install — and the merge is still a
  *  person's to do, so it needs them until GitHub shows it merged. */
 export function waitsForMerge(step: ClockStep): boolean {
-  return step.status === "waiting" && awaitKind(step) === "merge";
+  return step.status === "waiting" && awaitKind(step) === "merge" && !mergeDecided(step);
+}
+
+/** A merge somebody already decided — the Release manager under dev autonomy, or a person —
+ *  that BOSS is merging (engine runner._merge_facts `person_needed: false`). Nobody is waited
+ *  on; no surface says "waiting on you" (video 2, laptop run 5). */
+export function mergeDecided(step: ClockStep): boolean {
+  const merge = (step.output ?? {}).merge as { person_needed?: unknown } | undefined;
+  return !!merge && merge.person_needed === false;
 }
 
 /** A step needing a person to answer its gate (or merge its PR), right now.
@@ -103,7 +111,7 @@ export function personWait(step: ClockStep): { since: number } | null {
       : null;
   }
   if (awaitKind(step) === "stack_deployment") return { since: started };
-  if (PERSON_AWAITS.has(awaitKind(step))) return { since: started };
+  if (PERSON_AWAITS.has(awaitKind(step)) && !mergeDecided(step)) return { since: started };
   return null;
 }
 

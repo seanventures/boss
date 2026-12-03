@@ -2357,8 +2357,14 @@ class SoftwareFactoryService:
         gate_integrity_reason: Optional[str] = None,
         *,
         db_engine: Any = None,
+        merge_question: bool = True,
     ) -> dict:
         """Open the change's pull request and its merge decision.
+
+        ``merge_question=False``: open the pull request and raise NO merge card — the build's
+        workflow has already decided against merging it (a remediation its checker still
+        rejects; governed_code_task_service._workflow_rejects_it). A card raised then and
+        withdrawn six seconds later was a merge question nobody could answer (video 2, run 5).
 
         ``deleted_paths``: files the build deleted. They are deleted on the branch in the same
         commit, and the branch is READ BACK after the commit (branch_mismatches): a branch that
@@ -3275,7 +3281,7 @@ class SoftwareFactoryService:
                     _superseded_pending = []
             decision_id = None
             try:
-                if not set_member:
+                if not set_member and merge_question:
                     decision_id = self.decisions.create_blocking(
                         c,
                         project_id,
@@ -4042,6 +4048,11 @@ class SoftwareFactoryService:
                     _record_merge(c, project_id, pull_request_url, merge.sha, source="boss")
             except Exception:  # noqa: BLE001 — the merge_result artifact still records it
                 pass
+            # THE MERGE MOVES ITS WORKFLOW STEP NOW (video 2, laptop run 5): a step waiting on
+            # this merge goes on from here, never left for a poll to notice.
+            from .workflow_capability_runner import on_merge_landed as _on_merge_landed
+
+            _on_merge_landed(c, project_id, pull_request_url)
             follow_on_decision_id = self._mark_merge_completed(
                 c,
                 project_id,

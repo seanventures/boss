@@ -158,6 +158,50 @@ def record_for_pull_request(connection: Any, project_id: str, pull_request_url: 
         record(connection, run_id, sha, source=source)
 
 
+def merged_on_record(connection: Any, project_id: str, run_id: str) -> str:
+    """THE ONE "IS IT MERGED ON RECORD" (video 2, laptop run 5, 2026-12-03): the build's own
+    merge record, else the merge BOSS's merge job made for its pull request (a `merge_result`
+    artifact, whichever decision asked for it) — which is then written onto the build too.
+
+    Change #35 was merged by BOSS (`merge_result` ecfff6e, 04:32:27) while its build was still
+    finishing; the merge job's write of the build's own record did not land, and the merge step
+    read only that record — "approved but not merged yet" for twenty minutes, while `observe`
+    (which read the artifact) said merged. Every reader now asks this. "" when not merged."""
+    if not run_id:
+        return ""
+    try:
+        with connection.begin_nested():
+            run = connection.execute(
+                text("SELECT pull_request_url, finalize_ctx FROM code_task_runs WHERE id = :i"),
+                {"i": run_id}).mappings().first()
+    except Exception:  # noqa: BLE001 — unread: nothing is claimed merged
+        return ""
+    if not run:
+        return ""
+    sha = recorded_sha(dict(run))
+    if sha or not run["pull_request_url"]:
+        return sha
+    try:
+        with connection.begin_nested():
+            sha = str(connection.execute(
+                text("SELECT content->>'merged_sha' FROM artifacts WHERE project_id = :p "
+                     "AND artifact_type = 'merge_result' "
+                     "AND content->>'pull_request_url' = :u "
+                     "AND COALESCE(content->>'merged', 'true') <> 'false' "
+                     "AND COALESCE(content->>'merged_sha', '') <> '' "
+                     "ORDER BY created_at DESC LIMIT 1"),
+                {"p": project_id, "u": str(run["pull_request_url"])}).scalar() or "")
+    except Exception:  # noqa: BLE001
+        return ""
+    if sha:
+        try:
+            with connection.begin_nested():
+                record(connection, run_id, sha, source="boss")
+        except Exception:  # noqa: BLE001 — the artifact is the record; this is a copy
+            log.debug("merge record backfill failed for %s", run_id, exc_info=True)
+    return sha
+
+
 def observe(connection: Any, settings: Any, project_id: str, run_id: str, *,
             reader: Any = None) -> dict[str, Any]:
     """This build's pull request as GitHub has it now, recorded on the run when it merged.
@@ -191,6 +235,10 @@ def observe(connection: Any, settings: Any, project_id: str, run_id: str, *,
             decision = {}
     number = int(run["pull_request_number"])
     out: dict[str, Any] = {"number": number}
+    on_record = merged_on_record(connection, project_id, run_id)
+    if on_record:
+        run["finalize_ctx"] = {**(_json(run.get("finalize_ctx")) or {}),
+                               RECORD_KEY: {"sha": on_record}}
     if not recorded_sha(run, decision):
         try:
             if reader is None:
@@ -323,4 +371,4 @@ def sentence(observed: Mapping[str, Any]) -> str:
 
 
 __all__ = ["CLOSED", "MERGED", "MERGE_PENDING", "OPEN", "RECORD_KEY", "manual_merge_pending",
-           "merged_shas", "observe", "record", "record_for_pull_request", "recorded_sha", "sentence", "state"]
+           "merged_on_record", "merged_shas", "observe", "record", "record_for_pull_request", "recorded_sha", "sentence", "state"]

@@ -8685,6 +8685,15 @@ def _cancel_work_this_run_started(
                 logger.exception("could not stop agent run %s", work_id)
 
         # Then the record, so the console and every resume path agree it is over.
+        if kind == "code_task":
+            # A BUILD GOES THROUGH THE BUILD'S OWN STOP (code_task_service.cancel_run): its job,
+            # its acts, its plan question — and a BLOCKED build too (video 2, laptop run 5:
+            # crun_5fbab0e0 sat `blocked` at its plan gate under a cancelled run, because
+            # `blocked` counted as finished here).
+            _cancel_build(connection, project_id, work_id, actor, run_id, reason)
+            stopped.append({"step_id": row["step_id"], "kind": kind, "id": work_id})
+            continue
+
         table = _WORK_TABLES[kind]
         stop = _WORK_CANCEL_SQL.get(table, "status='cancelled', updated_at=now()")
         try:
@@ -8706,12 +8715,70 @@ def _cancel_work_this_run_started(
 
         stopped.append({"step_id": row["step_id"], "kind": kind, "id": work_id})
 
+    # EVERY BUILD THE RUN STARTED, not only the one a step still waits on: a repair or a
+    # follow-up of the run, live or held at a gate, stops with it.
+    seen = {w["id"] for w in stopped if w["kind"] == "code_task"}
+    try:
+        with connection.begin_nested():
+            others = [str(r) for r in connection.execute(
+                text("SELECT id FROM code_task_runs WHERE project_id = :p "
+                     "AND finalize_ctx->>'workflow_run_id' = :r "
+                     "AND status NOT IN ('completed', 'failed', 'cancelled', 'simulated') "
+                     "AND NOT (status = 'blocked' AND phase = 'done')"),
+                {"p": project_id, "r": run_id}).scalars().all()]
+    except Exception:  # noqa: BLE001 — the steps' own work was stopped above
+        others = []
+    for build in others:
+        if build not in seen:
+            _cancel_build(connection, project_id, build, actor, run_id, reason)
+            stopped.append({"step_id": None, "kind": "code_task", "id": build})
+
     if stopped:
         emit_event(
             connection, project_id, "workflow.work_cancelled", actor, "workflow_run", run_id,
             {"stopped": stopped, "reason": reason},
         )
     return stopped
+
+
+def _cancel_build(connection: Connection, project_id: str, build_id: str, actor: str,
+                  run_id: str, reason: str) -> None:
+    """Stop one build of a cancelled run: live, or held at a gate (`blocked` awaiting its plan
+    or a waiver). A build blocked and DONE (a template hold) is over and stays as it is.
+    Never raises."""
+    from .code_task_service import CancelRefused, cancel_run
+
+    try:
+        with connection.begin_nested():
+            row = connection.execute(
+                text("SELECT status, phase FROM code_task_runs WHERE id = :i AND project_id = :p"),
+                {"i": build_id, "p": project_id}).mappings().first()
+            if not row or (row["status"] == "blocked" and row["phase"] == "done"):
+                return
+            cancel_run(connection, build_id, project_id, actor=actor,
+                       reason=f"workflow run {run_id} was cancelled: {reason}")
+    except (CancelRefused, LookupError):
+        pass
+    except Exception:  # noqa: BLE001 — a build that will not stop must not block the cancel
+        logger.exception("could not cancel build %s of run %s", build_id, run_id)
+    # ITS CARDS GO WITH IT: a merge or plan question about a build of a cancelled run asks
+    # nothing anyone can act on.
+    try:
+        with connection.begin_nested():
+            from .run_decisions import UNANSWERED, _withdraw_with_note
+
+            ids = connection.execute(
+                text("SELECT d.id FROM decisions d WHERE d.project_id = :p "
+                     "AND d.status = ANY(:open) AND (d.recommendation->>'run_id' = :b "
+                     "OR d.id = (SELECT decision_id FROM code_task_runs WHERE id = :b))"),
+                {"p": project_id, "open": sorted(UNANSWERED), "b": build_id}).scalars().all()
+            for did in ids:
+                _withdraw_with_note(connection, str(did), project_id,
+                                    f"Withdrawn: its workflow run {run_id} was cancelled",
+                                    actor=actor, why={"code_task_run_id": build_id,
+                                                      "workflow_run_id": run_id})
+    except Exception:  # noqa: BLE001
+        logger.exception("could not withdraw the cards of build %s", build_id)
 
 
 def begin_compensation(
