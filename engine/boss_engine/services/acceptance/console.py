@@ -51,7 +51,10 @@ FINDER_WORDS: dict[str, tuple[str, str]] = {
     "readiness": ("Readiness", "RD"),
 }
 _SOURCE_WORDS = {"ticket": None, "prd": "PRD", "brief": "brief", "criteria": "criteria",
-                 "template": "template", "operator": "operator"}
+                 "template": "template", "operator": "operator",
+                 # A config remediation's own sources (remediation_contract).
+                 "checker": "checker", "contract_tests": "contract tests",
+                 "partner_file": "partner's file"}
 _LIVE_RUN = ("queued", "running")
 _CMD_KEYS = ("id", "cmd", "kind", "exit", "status", "duration_ms", "replay", "refused",
              "timed_out", "method", "url")
