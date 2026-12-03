@@ -138,10 +138,15 @@ P0:
     # The core use cases (schema, workflows start→approve→complete/retry/cancel, a build to its
     # PR, statements per page, every main console page) — also on every merge (core-smoke.yml)
     - scripts/e2e-gate.sh core
+    # "Onboard a config file" end to end (bad file, corrected file, cancel, unsafe file) on the
+    # real API, worker and sealed sandbox: every class the eight laptop runs found (#436-#446).
+    - scripts/e2e-gate.sh onboarding_chain
     - scripts/enterprise-lane.sh
 
 P1:
   engine:
+    # What the onboarding-chain journey found (tests/e2e/gate/onboarding_chain.py).
+    - engine/tests/test_what_the_onboarding_chain_journey_found.py
     # The harness kernel runs decisions, chat, agent steps and meeting seats (AP-P1b): the
     # six-hook middleware with mandatory governance, the conformance suites (old loops and
     # every registered engine), the K4 shadow comparison, and the K14 lint

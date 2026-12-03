@@ -1,0 +1,53 @@
+tenant: orbit-travel
+owner: "Orbit Travel Platform Team"
+contact: "platform@orbittravel.example"
+tier: standard
+data_classification: pii
+pii_fields: ["traveler_email", "passport_number"]
+rate_limit:
+  rps: 50
+  burst: 50
+routes:
+  - path: /v1/bookings
+    description: "List recent bookings for the authenticated traveler."
+    methods: ["GET"]
+    upstream: orbit-travel-core
+    max_body_bytes: 65536
+    auth:
+      type: jwt
+      issuer: "https://issuer.orbittravel.example"
+      audience: "northgate"
+      scopes: ["bookings.read"]
+      jwks_url: "https://mock-upstream-staging-orbit:9003/.well-known/jwks.json"
+    rate_limit:
+      rps: 10
+      burst: 10
+    cors:
+      allow_origins: ["https://app.orbittravel.example"]
+      allow_credentials: false
+  - path: /v1/bookings/new
+    description: "Create a new booking; body is validated against request_schema before it reaches the upstream."
+    methods: ["POST"]
+    upstream: orbit-travel-core
+    max_body_bytes: 65536
+    auth:
+      type: jwt
+      issuer: "https://issuer.orbittravel.example"
+      audience: "northgate"
+      scopes: ["bookings.write"]
+      jwks_url: "https://mock-upstream-staging-orbit:9003/.well-known/jwks.json"
+    rate_limit:
+      rps: 5
+      burst: 5
+    request_schema:
+      type: object
+      required: ["trip_id", "traveler_email"]
+      properties:
+        trip_id:
+          type: string
+        traveler_email:
+          type: string
+upstreams:
+  orbit-travel-core:
+    url: "https://mock-upstream-staging-orbit:9003"
+    timeout_ms: 2000

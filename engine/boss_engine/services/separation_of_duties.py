@@ -502,6 +502,12 @@ def refusal(connection: Connection, decision: Mapping[str, Any], approver_ids: I
         return None
     name = _name(connection, project_id, clash[0])
     what = {PRODUCTION: "a production change", CODE: "a code change", MONEY: "spend"}[category]
+    # THE REFUSAL SAYS WHAT THE CARD SAYS (onboarding-chain journey, 2026-12-03): a staging card's
+    # rule reads "(it deploys to staging)", so its refusal never calls it a production change.
+    env = str(_rec(decision).get("environment") or _rec(decision).get("target_environment")
+              or "").strip()
+    if category == PRODUCTION and env and _named_non_production(env):
+        what = f"a change that deploys to {env}"
     return (f"Separation of duties: {name} asked for this, so someone else approves it — the "
             f"person who requests {what} never also approves it. Ask another of the {people} "
             f"people who may approve here. (An emergency uses a break-glass grant with the "
