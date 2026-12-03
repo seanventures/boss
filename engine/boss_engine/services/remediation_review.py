@@ -11,8 +11,10 @@ The brief now names the original (input_fidelity.original_lines). And the review
 held to it here, whatever a model read — before any gate, comment, follow-up or ledger row reads
 the review:
 
-  * ONLY A FINDING JUDGED AGAINST ANOTHER FILE IS SET ASIDE: one that names something (a path,
-    a key, a value in backticks) in NEITHER the original nor the delivered file. It is kept in
+  * ONLY A FINDING JUDGED AGAINST ANOTHER FILE IS SET ASIDE: one whose path is a file outside
+    the change (neither the partner's input nor the delivered file), or one that names
+    something (a path, a key, a value in backticks) in NEITHER the original nor the delivered
+    file. It is kept in
     the reviewer's words as a NIT marked "not this fix"; a review whose every blocking finding
     was one of these no longer refutes the change.
   * A FINDING ON THE PARTNER'S OWN LINE (unchanged by the fix) is NEVER set aside (PR #446
@@ -89,15 +91,17 @@ def on_partners_line(finding: Any, *, target: str, original: Optional[str],
 
 
 def why_not_this_fix(finding: Any, *, target: str, original: Optional[str],
-                     delivered: Optional[str]) -> Optional[str]:
+                     delivered: Optional[str], inputs: tuple = ()) -> Optional[str]:
     """Why a review finding was judged against ANOTHER file (it names only things neither the
     original nor the delivered file has), or None. A finding on the partner's own line is never
     one: it is about the file that ships (`on_partners_line`)."""
     if original is None or delivered is None:
         return None
     path = getattr(finding, "path", None)
-    if path and not _same_file(path, target):
-        return None
+    if path and not any(_same_file(path, f) for f in (target, *inputs) if f):
+        # A FILE OUTSIDE THE CHANGE (`examples/lumen-pay.bad.yaml`): neither the partner's
+        # input nor the delivered file, so not this change's defect.
+        return f"about `{path}`, a file outside this change"
     if on_partners_line(finding, target=target, original=original, delivered=delivered):
         return None
     names = _names(str(getattr(finding, "body", "") or ""))
@@ -113,7 +117,7 @@ def is_security(finding: Any) -> bool:
 
 
 def scope_summary(summary: str, *, target: str, original: Optional[str],
-                  delivered: Optional[str]) -> tuple[str, list[dict]]:
+                  delivered: Optional[str], inputs: tuple = ()) -> tuple[str, list[dict]]:
     """(the review summary held to this run's file, what changed): a finding judged against
     another file becomes a NIT marked "not this fix" (`demoted`); a finding on the partner's own
     line keeps its severity and says PARTNERS_LINE (`partner_line`, `blocks` when it is a
@@ -131,7 +135,8 @@ def scope_summary(summary: str, *, target: str, original: Optional[str],
     out = summary
     for m, f in reversed(list(zip(matches, found))):
         where = f" {f.path}:{f.line}" if f.path and f.line else ""
-        why = why_not_this_fix(f, target=target, original=original, delivered=delivered)
+        why = why_not_this_fix(f, target=target, original=original, delivered=delivered,
+                               inputs=inputs)
         if why:
             changed.append({"severity": f.severity, "path": f.path, "line": f.line,
                             "text": f.body, "why": why, "demoted": True})

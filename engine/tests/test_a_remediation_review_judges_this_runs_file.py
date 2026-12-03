@@ -157,3 +157,18 @@ def test_every_stage_is_told_which_file_is_the_original(tmp_path):
     assert f"`git show abc1234:{TARGET}`" in words
     assert "`examples/lumen-pay.bad.yaml`" in words and "NO OTHER FILE IS THIS RUN'S INPUT" in words
     assert "is a fix, never a regression" in words
+
+
+def test_a_finding_on_a_file_outside_the_change_is_not_this_change():
+    review = ("FINDING: BLOCKER examples/lumen-pay.bad.yaml:17 — An inline `api_key` secret.\n"
+              f"FINDING: MAJOR {TARGET}:{_line(DANGEROUS_FIXED, 'sk_live')} — Inline secret.\n"
+              "FINDING: MAJOR partner/lumen-pay.yaml:3 — The input's owner is wrong.\n"
+              "VERDICT: REFUTED\n")
+    out, changed = remediation_review.scope_summary(
+        review, target=TARGET, original=DANGEROUS, delivered=DANGEROUS_FIXED,
+        inputs=("partner/lumen-pay.yaml",))
+    outside = next(c for c in changed if c["path"] == "examples/lumen-pay.bad.yaml")
+    assert outside["demoted"] and "a file outside this change" in outside["why"]
+    # The delivered file and the partner's input keep the current rules: still blocking.
+    passed, blocking, _ = _review_gate_from_findings(out, "refuted", "major")
+    assert not passed and {f["path"] for f in blocking} == {TARGET, "partner/lumen-pay.yaml"}

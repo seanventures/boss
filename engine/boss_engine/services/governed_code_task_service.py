@@ -4240,7 +4240,9 @@ def _scope_remediation_review(result: Optional[dict], remediation: Optional[dict
         delivered = None
     summary, demoted = _rem_review.scope_summary(
         str(result.get("summary") or ""), target=target,
-        original=remediation.get("_input_text"), delivered=delivered)
+        original=remediation.get("_input_text"), delivered=delivered,
+        inputs=tuple(str(p) for p in (remediation.get("input"), remediation.get("original_path"))
+                     if p))
     if not demoted:
         return result, []
     return {**result, "summary": summary, "not_this_fix": demoted}, demoted
