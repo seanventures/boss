@@ -3101,6 +3101,13 @@ def _shape_remediation_tree(engine, run_id: str, root, remediation: dict, sandbo
     validation = _input_fidelity.enforce_autofix(root, remediation, validation, _runner)
     # A LOOSENED SECURITY SETTING IS PUT BACK before anything judges the attempt, and said.
     _loosened = _input_fidelity.enforce_no_loosening(root, remediation)
+    if _loosened and isinstance(remediation, dict):
+        # REMEMBERED ON THE CONTRACT, as the minimal reverts are (enforce_minimal): this runs
+        # again on a shaped tree, finds nothing left to put back, and the record the PR reads
+        # must still say it (onboarding-chain journey, 2026-12-03: the PR never named the
+        # wildcard CORS BOSS refused).
+        _said = list(remediation.get("_security_refused") or [])
+        remediation["_security_refused"] = _said + [x for x in _loosened if x not in _said]
     if _loosened:
         _kept = {k: v for k, v in validation.items() if k in ("refused", "refused_error")}
         validation = {**_input_fidelity.run_validation(root, remediation, _runner), **_kept,
@@ -3128,6 +3135,9 @@ def _shape_remediation_tree(engine, run_id: str, root, remediation: dict, sandbo
                                     "sentence": _input_fidelity.reverted_words(_new_reverts)})
         except Exception:  # noqa: BLE001 — the tree is minimal whether or not it was recorded
             _log_caught(logger)
+    if isinstance(remediation, dict) and remediation.get("_security_refused") \
+            and not validation.get("security_refused"):
+        validation = {**validation, "security_refused": list(remediation["_security_refused"])}
     if validation.get("refused"):
         try:
             with _transaction(engine) as c:

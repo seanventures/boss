@@ -1567,14 +1567,30 @@ def pr_section(rec: Optional[Mapping[str, Any]]) -> str:
     """The pull request's account of what BOSS undid in the partner's file: the plain sentence,
     then each line as the partner sent it and as the agent had changed it. "" when nothing."""
     put_back = [x for x in (rec or {}).get("minimal_reverted") or [] if isinstance(x, Mapping)]
-    if not put_back:
+    # A LOOSENED SECURITY SETTING PUT BACK IS AN UNREQUESTED EDIT UNDONE TOO (onboarding-chain
+    # journey, 2026-12-03): the agent's wildcard CORS was refused and nothing in the pull
+    # request said so — only a validation report a clean file never gets.
+    kept = [x for x in (rec or {}).get("security_refused") or [] if isinstance(x, Mapping)]
+    if not put_back and not kept:
         return ""
     from . import validators as _v
 
-    lines = ["## Unrequested edits undone", "", reverted_words(put_back) + ".", ""]
+    lines = ["## Unrequested edits undone", ""]
+    if put_back:
+        lines += [reverted_words(put_back) + ".", ""]
     for x in put_back[:12]:
         lines.append(f"- line {x.get('line')}: kept the partner's `{_v.mask(str(x.get('before') or '')).strip()}`"
                      f" (the agent had `{_v.mask(str(x.get('after') or '')).strip()}`)")
+    if kept:
+        if put_back:
+            lines.append("")
+        n = len(kept)
+        lines += [f"BOSS put back {n} security setting{'s' if n != 1 else ''} the agent had "
+                  "loosened; the partner's values stand.", ""]
+        for x in kept[:12]:
+            lines.append(f"- `{_v.mask(str(x.get('key') or ''))}`: kept "
+                         f"`{_v.mask(json.dumps(x.get('old')))}` (the agent had "
+                         f"`{_v.mask(json.dumps(x.get('new')))}`: {x.get('why') or 'looser'})")
     return "\n".join(lines) + "\n"
 
 

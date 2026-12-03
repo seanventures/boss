@@ -47,6 +47,8 @@ turn, to exercise the fix rounds:
                     (brief_items.py); the send-back is what answers the rest
     crash           every session raises (an engine that cannot run at all)
     unrequested_edit  a remediation's first writing turn re-quotes a route path no finding names
+    loosen_cors     a remediation's first writing turn widens the file's CORS allow_origins to
+                    ["*"] (security_loosening must put it back)
     acceptance_budget_cap  an acceptance pass stops at its spend ceiling (stop_reason budget_cap,
                     a cost, only its first half of items answered, no summary line) — and again
                     on every re-ask whose ceiling is not ABOVE the one that stopped it, the way
@@ -349,20 +351,34 @@ class ScriptedEngine:
             # it before this turn) and edits nothing by hand, so what the rules leave to an agent
             # or a person stays open for BOSS's checks to say. It never writes its fixture app
             # into the partner's repository.
-            if "unrequested_edit" in self.faults and "unrequested_edit" not in state.fired:
-                # THE AGENT'S UNREQUESTED EDIT (video 2, run 7): it re-quotes a route path no
-                # finding names — what BOSS must undo before the gate's tests.
-                m = re.search(r"Output: `([^`]+)`", text)
-                target = root / m.group(1) if m else None
-                if target is not None and target.exists():
-                    body = target.read_text(encoding="utf-8")
-                    edited = re.sub(r"^(\s*- path: )(/[^\s\"']+)$", r'\1"\2"', body, count=1,
+            m = re.search(r"Output: `([^`]+)`", text)
+            target = root / m.group(1) if m else None
+            if target is not None and target.exists():
+                body = edited = target.read_text(encoding="utf-8")
+                said = []
+                if "unrequested_edit" in self.faults and "unrequested_edit" not in state.fired:
+                    # THE AGENT'S UNREQUESTED EDIT (video 2, run 7): it re-quotes a route path no
+                    # finding names — what BOSS must undo before the gate's tests.
+                    quoted = re.sub(r"^(\s*- path: )(/[^\s\"']+)$", r'\1"\2"', edited, count=1,
                                     flags=re.M)
-                    if edited != body:
+                    if quoted != edited:
                         state.fired.add("unrequested_edit")
-                        self._write(root, m.group(1), edited, turns, written)
-                        return ("Kept the mechanical fixer's output and quoted the route path "
-                                "for consistency."), written
+                        edited = quoted
+                        said.append("quoted the route path for consistency")
+                if "loosen_cors" in self.faults and "loosen_cors" not in state.fired:
+                    # THE AGENT LOOSENS CORS (laptop chain 2026-12-02, crun_d2093d29): it widens
+                    # the partner's allowed origins to a wildcard — what BOSS must put back
+                    # (security_loosening) before anything is committed.
+                    widened = re.sub(r"^(\s*allow_origins: )\[[^\]\n]*\]$", r'\1["*"]', edited,
+                                     count=1, flags=re.M)
+                    if widened != edited:
+                        state.fired.add("loosen_cors")
+                        edited = widened
+                        said.append("allowed every origin")
+                if edited != body:
+                    self._write(root, m.group(1), edited, turns, written)
+                    return ("Kept the mechanical fixer's output and " + " and ".join(said) + "."), \
+                        written
             return ("Kept the mechanical fixer's output; the findings it left need an agent's or "
                     "a person's edit."), written
         if stage == "write_tests" and not read_only:

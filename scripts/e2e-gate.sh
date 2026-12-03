@@ -21,6 +21,11 @@
 #       golden_journeys, BOSSAPP-1284) plays every journey that runs on the scripted engine
 #       against BOSS's REAL API app, and each must come out green on the Acceptance Agent's
 #       verdict (tests/e2e/gate/journeys.py). Same container and world as `engines`.
+#   scripts/e2e-gate.sh onboarding_chain [--boss-root DIR] [--image IMAGE] [--keep] [--steps 1,2,3,4] [--known CHECK]
+#       Tier A, no model, ~2.5 min: "Onboard a config file" end to end on BOSS's real API and
+#       worker processes, in a container of the API image started through its sandbox entrypoint
+#       (NET_ADMIN: fenced builds, a sealed Acceptance sandbox) — bad file, corrected file,
+#       cancel, unsafe file; one row per assertion (tests/e2e/gate/onboarding_chain.py).
 #   --inner-sandbox seccomp|seccomp+apparmor  (plumbing, engines) create the gate container with the
 #       security profiles an install with BOSS_ENGINE_INNER_SANDBOX gives its api and worker
 #       (scripts/install/compose_files.sh): BOSS's seccomp profile, plus AppArmor `boss-engine`
@@ -57,11 +62,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TIER="${1:-}"; shift || true
 
 case "$TIER" in
-  plumbing|engines|journeys) ;;
+  plumbing|engines|journeys|onboarding_chain) ;;
   agent) exec python3 "$ROOT/scripts/e2e_gate_agent.py" "$@" ;;
   large-repo) exec python3 "$ROOT/scripts/e2e_gate_large_repo.py" "$@" ;;
   core) exec "$ROOT/scripts/core-smoke.sh" "$@" ;;
-  *) echo "usage: scripts/e2e-gate.sh plumbing|engines|journeys|core [--boss-root DIR] [--image IMAGE] [--keep] [--inner-sandbox MODE]" >&2
+  *) echo "usage: scripts/e2e-gate.sh plumbing|engines|journeys|onboarding_chain|core [--boss-root DIR] [--image IMAGE] [--keep] [--inner-sandbox MODE]" >&2
      echo "       scripts/e2e-gate.sh agent [--brief <name>] [--with-connector] [--budget-min N] [--keep]" >&2
      echo "       scripts/e2e-gate.sh large-repo [--project ID] [--binding-branch BRANCH] [--budget-min 20] [--self-check]" >&2; exit 2 ;;
 esac
@@ -71,8 +76,12 @@ IMAGE=""
 KEEP=0
 INNER=off
 ENT_ENV=""
+ONB_STEPS=""
+ONB_KNOWN="${BOSS_ONBOARDING_KNOWN:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
+    --steps) ONB_STEPS="${2:?--steps needs a list, e.g. 1,2,3}"; shift 2 ;;
+    --known) ONB_KNOWN="${ONB_KNOWN:+$ONB_KNOWN,}${2:?--known needs a check name}"; shift 2 ;;
     --boss-root) BOSS_ROOT="$(cd "${2:?--boss-root needs a directory}" && pwd)"; shift 2 ;;
     --image) IMAGE="${2:?--image needs an image}"; shift 2 ;;
     --keep) KEEP=1; shift ;;
@@ -91,8 +100,14 @@ started=$(date +%s)
 command -v docker >/dev/null || { echo "e2e-gate: docker is not available" >&2; exit 2; }
 docker info >/dev/null 2>&1 || { echo "e2e-gate: the Docker daemon is not answering" >&2; exit 2; }
 if [ -z "$IMAGE" ]; then
-  IMAGE="$(docker inspect -f '{{.Config.Image}}' boss-community-worker-1 2>/dev/null || true)"
-  [ -n "$IMAGE" ] || IMAGE="boss-community-worker:boss-community"
+  if [ "$TIER" = onboarding_chain ]; then
+    # The API image: its own sandbox entrypoint seals the Acceptance sandbox (NET_ADMIN below).
+    IMAGE="$(docker inspect -f '{{.Config.Image}}' boss-community-api-1 2>/dev/null || true)"
+    [ -n "$IMAGE" ] || IMAGE="boss-community-api:boss-community"
+  else
+    IMAGE="$(docker inspect -f '{{.Config.Image}}' boss-community-worker-1 2>/dev/null || true)"
+    [ -n "$IMAGE" ] || IMAGE="boss-community-worker:boss-community"
+  fi
 fi
 docker image inspect "$IMAGE" >/dev/null 2>&1 || {
   echo "e2e-gate: no worker image $IMAGE (install BOSS, or pass --image)" >&2; exit 2; }
@@ -188,9 +203,18 @@ MASK_ENV=()
 [ -e "$BOSS_ROOT/.env" ] && MASK_ENV=(-v /dev/null:/boss/.env:ro)
 
 echo "== e2e-gate $TIER: BOSS $(git -C "$BOSS_ROOT" rev-parse --short HEAD 2>/dev/null || echo '?') in $IMAGE$([ "$INNER" = off ] || echo " (inner sandbox $INNER)")"
+# THE ONBOARDING CHAIN (tests/e2e/gate/onboarding_chain.py) runs BOSS's API and worker as an
+# install does: through the image's own sandbox entrypoint, as root with NET_ADMIN only long
+# enough to fence the build uids and SEAL the Acceptance sandbox, then as `boss`. Every other
+# tier starts the gate directly, its builds' network unfenced.
+RUNMODE=(--entrypoint "" -e BOSS_SANDBOX_NETWORK=off)
+if [ "$TIER" = onboarding_chain ]; then
+  RUNMODE=(--cap-add NET_ADMIN -u 0:0 --init -e BOSS_SANDBOX_NETWORK=enforce
+           -e "BOSS_ONBOARDING_STEPS=${ONB_STEPS:-1,2,3,4}" -e "BOSS_ONBOARDING_KNOWN=$ONB_KNOWN")
+fi
 docker run --name "$GATE" --network "$NET" --label boss-e2egate=1 ${SECURITY[@]+"${SECURITY[@]}"} ${ENTERPRISE[@]+"${ENTERPRISE[@]}"} \
-  --entrypoint "" -w /tmp --env-file "$WORK/gate.env" \
-  -e BOSS_SANDBOX_ISOLATION=required -e BOSS_SANDBOX_NETWORK=off \
+  "${RUNMODE[@]}" -w /tmp --env-file "$WORK/gate.env" \
+  -e BOSS_SANDBOX_ISOLATION=required \
   -e BOSS_BUILD_SERVICES_PREFIX=boss_e2egate_ -e BOSS_ARTIFACTS_DIR=/tmp/boss-e2egate-artifacts \
   -e PYTHONPATH=/boss:/boss/engine -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 \
   -v "$BOSS_ROOT":/boss:ro ${MASK_ENV[@]+"${MASK_ENV[@]}"} -v "$ROOT":/gate-src:ro \
@@ -229,12 +253,16 @@ w = max(len(r["check"]) for r in rows) if rows else 10
 print(f"\n{'check':<{w}}  bug   result   secs  detail")
 print(f"{'-' * w}  ----  ------  -----  ------")
 for r in rows:
-    detail = r.get("detail", "")[:300 if r["status"] == "FAIL" else 140]
-    print(f"{r['check']:<{w}}  {r.get('bug') or '':<4}  {r['status']:<6}  {r['seconds']:>5}  {detail}")
+    detail = r.get("detail", "")[:300 if r["status"] != "PASS" else 140]
+    print(f"{r['check']:<{w}}  {r.get('bug') or '':<4}  {r['status']:<10}  {r['seconds']:>5}  {detail}")
 failed = sum(r["status"] == "FAIL" for r in rows)
 skipped = sum(r["status"] == "SKIP" for r in rows)
-verdict = "PASS" if rows and all(r["status"] == "PASS" for r in rows) else "FAIL"
-print(f"\n{verdict}: {len(rows)} checks, {failed} failed, {skipped} not run; "
+# A KNOWN-FAIL (a check listed with --known, onboarding_chain) is reported, never relaxed, and does
+# not fail the gate; the day it passes its row says so.
+verdict = "PASS" if rows and all(r["status"] in ("PASS", "KNOWN-FAIL") for r in rows) else "FAIL"
+known = sum(r["status"] == "KNOWN-FAIL" for r in rows)
+print(f"\n{verdict}: {len(rows)} checks, {failed} failed, {skipped} not run"
+      + (f", {known} known failure(s) (listed, never relaxed)" if known else "") + "; "
       f"{int(time.time()) - started}s in all")
 sys.exit(0 if verdict == "PASS" else 1)
 PY

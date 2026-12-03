@@ -1,0 +1,256 @@
+services:
+  # mock-upstream-staging mocks lumen-pay's upstream/JWKS. Only lumen-pay's
+  # tenant file points at mock-upstream-staging port 9001 -- orbit-travel and
+  # harbor-health must NOT also point at this same mock, because its
+  # DEMO_JWT_ISSUER/DEMO_JWT_AUDIENCE default to lumen-pay's issuer
+  # (https://issuer.lumenpay.example), which would never match
+  # orbit-travel's configured issuer (https://issuer.orbittravel.example)
+  # -- every oauth2/jwt request against orbit-travel would 401 on issuer
+  # mismatch in a real staging run. See mock-upstream-staging-orbit below.
+  mock-upstream-staging:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["echo-upstream"]
+    environment:
+      - PORT=9001
+      - UPSTREAM_NAME=lumen-pay-core-staging
+      - TLS_HOSTNAME=mock-upstream-staging
+      - CERT_OUT_FILE=/certs/mock-upstream-staging.pem
+      - DEMO_JWT_ISSUER=https://issuer.lumenpay.example
+      - DEMO_JWT_AUDIENCE=northgate
+      - DEMO_JWT_SCOPE=payments.read
+    ports:
+      - "9001:9001"
+    volumes:
+      - certs-staging:/certs
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "--spider", "https://localhost:9001/"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+  # mock-upstream-staging-orbit mocks orbit-travel's upstream/JWKS with
+  # orbit-travel's own issuer/audience -- orbit-travel.yaml must be pointed
+  # at this service's host:port (mock-upstream-staging-orbit port 9003), not at
+  # mock-upstream-staging port 9001, for the same reason noted above.
+  mock-upstream-staging-orbit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["echo-upstream"]
+    environment:
+      - PORT=9003
+      - UPSTREAM_NAME=orbit-travel-core-staging
+      - TLS_HOSTNAME=mock-upstream-staging-orbit
+      - CERT_OUT_FILE=/certs/mock-upstream-staging-orbit.pem
+      - DEMO_JWT_ISSUER=https://issuer.orbittravel.example
+      - DEMO_JWT_AUDIENCE=northgate
+      - DEMO_JWT_SCOPE=bookings.read
+    ports:
+      - "9003:9003"
+    volumes:
+      - certs-staging:/certs
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "--spider", "https://localhost:9003/"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+  gateway-staging:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      mock-upstream-staging:
+        condition: service_healthy
+      mock-upstream-staging-orbit:
+        condition: service_healthy
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8080
+      - CONFIG_DIR=/app/config-staging
+      - UPSTREAM_CA_FILE=/certs/mock-upstream-staging.pem,/certs/mock-upstream-staging-orbit.pem
+      # harbor-health's routes declare auth.type: mtls with
+      # client_ca: /etc/ca.pem (see config/tenants/harbor-health.yaml).
+      # gateway-staging currently listens plain-HTTP (no MTLS_CERT_FILE /
+      # MTLS_KEY_FILE below), so r.TLS is always nil and harbor-health's
+      # mtls routes can never pass in this compose demo regardless of the
+      # CA file below -- VerifyClientCert (internal/auth/mtls.go) still
+      # fails closed per-request rather than silently accepting, so this is
+      # a demo-environment limitation, not a security gap. Run
+      # scripts/gen-harbor-mtls-certs.sh to produce ./certs-harbor-mtls/,
+      # then mount it (see the commented volume below) and set
+      # MTLS_CERT_FILE/MTLS_KEY_FILE/MTLS_CLIENT_CA_FILE to actually
+      # exercise harbor-health's mtls routes end to end.
+      # - MTLS_CLIENT_CA_FILE=/etc/harbor-ca/ca.pem
+    volumes:
+      - ./config:/app/config-staging
+      - certs-staging:/certs
+      # - ./certs-harbor-mtls:/etc/harbor-ca:ro
+      # harbor-health.yaml's client_ca path (/etc/ca.pem) must also be
+      # mounted for the per-route check in internal/proxy/handler.go:
+      # - ./certs-harbor-mtls/ca.pem:/etc/ca.pem:ro
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+  # gateway-staging-mtls is a second staging listener, on a separate port,
+  # with TLS (and client-certificate verification) actually turned on, so
+  # harbor-health's auth.type: mtls routes can be exercised end to end in
+  # the demo -- gateway-staging above stays plain-HTTP (matching its
+  # existing http://localhost:8080 healthcheck and README commands) so
+  # this is purely additive. Requires
+  # ./scripts/gen-harbor-mtls-certs.sh ./certs-harbor-mtls
+  # to have been run first (produces ca.pem/server.pem/server-key.pem/
+  # client.pem/client-key.pem under ./certs-harbor-mtls); the service
+  # fails fast with a clear error if that directory is missing.
+  gateway-staging-mtls:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      mock-upstream-staging:
+        condition: service_healthy
+      mock-upstream-staging-orbit:
+        condition: service_healthy
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8443
+      - CONFIG_DIR=/app/config-staging
+      - UPSTREAM_CA_FILE=/certs/mock-upstream-staging.pem,/certs/mock-upstream-staging-orbit.pem
+      - MTLS_CERT_FILE=/etc/harbor-mtls/server.pem
+      - MTLS_KEY_FILE=/etc/harbor-mtls/server-key.pem
+      - MTLS_CLIENT_CA_FILE=/etc/harbor-mtls/ca.pem
+    volumes:
+      - ./config:/app/config-staging
+      - certs-staging:/certs
+      - ./certs-harbor-mtls:/etc/harbor-mtls:ro
+      # harbor-health.yaml's client_ca path (/etc/ca.pem) is also checked
+      # per-route in internal/proxy/handler.go, independent of the
+      # listener-level MTLS_CLIENT_CA_FILE above:
+      - ./certs-harbor-mtls/ca.pem:/etc/ca.pem:ro
+    ports:
+      - "8443:8443"
+    # No HTTP healthcheck here: this listener is TLS-only and requires a
+    # client certificate per auth.VerifyClientCert's fail-closed check;
+    # gateway-staging's plain-HTTP /healthz above already covers process
+    # liveness for the same config/binary.
+
+  mock-upstream-production:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["echo-upstream"]
+    environment:
+      - PORT=9002
+      - UPSTREAM_NAME=lumen-pay-core-production
+      - TLS_HOSTNAME=mock-upstream-production
+      - CERT_OUT_FILE=/certs/mock-upstream-production.pem
+      - DEMO_JWT_ISSUER=https://issuer.lumenpay.example
+      - DEMO_JWT_AUDIENCE=northgate
+      - DEMO_JWT_SCOPE=payments.read
+    expose:
+      - "9002"
+    volumes:
+      - certs-production:/certs
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "--spider", "https://localhost:9002/"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+  # mock-upstream-production-orbit is orbit-travel's production counterpart
+  # to mock-upstream-staging-orbit -- same reasoning: must not share
+  # lumen-pay's mock/issuer.
+  mock-upstream-production-orbit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["echo-upstream"]
+    environment:
+      - PORT=9004
+      - UPSTREAM_NAME=orbit-travel-core-production
+      - TLS_HOSTNAME=mock-upstream-production-orbit
+      - CERT_OUT_FILE=/certs/mock-upstream-production-orbit.pem
+      - DEMO_JWT_ISSUER=https://issuer.orbittravel.example
+      - DEMO_JWT_AUDIENCE=northgate
+      - DEMO_JWT_SCOPE=bookings.read
+    expose:
+      - "9004"
+    volumes:
+      - certs-production:/certs
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "--spider", "https://localhost:9004/"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+  gateway-production:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      mock-upstream-production:
+        condition: service_healthy
+      mock-upstream-production-orbit:
+        condition: service_healthy
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8081
+      - CONFIG_DIR=/app/config-production
+      - UPSTREAM_CA_FILE=/certs/mock-upstream-production.pem,/certs/mock-upstream-production-orbit.pem
+    volumes:
+      - ./config-prod:/app/config-production
+      - certs-production:/certs
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8081/healthz"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+  # gateway-production-mtls mirrors gateway-staging-mtls: a second
+  # production listener, on its own port, with TLS and client-certificate
+  # verification turned on, so a promoted harbor-health auth.type: mtls
+  # route can be exercised end to end in production too, not just staging.
+  # gateway-production above stays plain-HTTP. Requires
+  # ./scripts/gen-harbor-mtls-certs.sh ./certs-harbor-mtls to have been run
+  # first (same throwaway demo CA/server/client certs as staging).
+  gateway-production-mtls:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      mock-upstream-production:
+        condition: service_healthy
+      mock-upstream-production-orbit:
+        condition: service_healthy
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8444
+      - CONFIG_DIR=/app/config-production
+      - UPSTREAM_CA_FILE=/certs/mock-upstream-production.pem,/certs/mock-upstream-production-orbit.pem
+      - MTLS_CERT_FILE=/etc/harbor-mtls/server.pem
+      - MTLS_KEY_FILE=/etc/harbor-mtls/server-key.pem
+      - MTLS_CLIENT_CA_FILE=/etc/harbor-mtls/ca.pem
+    volumes:
+      - ./config-prod:/app/config-production
+      - certs-production:/certs
+      - ./certs-harbor-mtls:/etc/harbor-mtls:ro
+      - ./certs-harbor-mtls/ca.pem:/etc/ca.pem:ro
+    ports:
+      - "8444:8444"
+    # No HTTP healthcheck here: this listener is TLS-only and requires a
+    # client certificate per auth.VerifyClientCert's fail-closed check;
+    # gateway-production's plain-HTTP /healthz above already covers process
+    # liveness for the same config/binary.
+
+volumes:
+  certs-staging:
+  certs-production:

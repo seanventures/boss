@@ -1,0 +1,17 @@
+ruleset: northgate
+version: 1
+validator: gwlint
+rules:
+  no-inlined-secrets:                {severity: P0, autofix: never,
+     guide: "Delete the key if the route already authenticates another way; otherwise replace with api_key_secret_ref: vault://<tenant>/<name>. Never write a hash you computed."}
+  cors-no-wildcard-with-credentials: {severity: P0, autofix: agent,
+     guide: "Default to allow_credentials: false. Only keep credentials if the partner named exact origins in the brief."}
+  no-sensitive-paths-exposed:        {severity: P0, autofix: human,
+     guide: "Removing a route is a product decision: leave it for a person."}
+  upstream-https-required:           {severity: P0, autofix: mechanical}
+  tenant-rate-limit-required:        {severity: P1, autofix: agent, guide: "rps 50, burst 50 unless the brief names a quota."}
+  rate-limit-required:               {severity: P1, autofix: mechanical}
+  request-size-capped:               {severity: P1, autofix: mechanical}
+  tenant-id-matches-filename:        {severity: P1, autofix: never}
+  pii-fields-declared:               {severity: P2, autofix: agent,
+     guide: "Declare the PII fields the route returns; ask the partner when unsure."}

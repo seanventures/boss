@@ -689,11 +689,18 @@ class AcceptanceSandbox:
                 "" if self.egress == LOOPBACK else " or the run's target")
             return self.record.add(cmd)
         started = time.monotonic()
-        before = self.tree_dirty()          # a server started from files the session wrote
-        cmd.tainted_by = self.tainted_by
-        cmd.plain = True                    # BOSS's own request; the session's taint still applies
+        cmd.plain = True                    # BOSS's own request
+        loopback = _is_loopback(host)
+        # THE SESSION'S TAINT IS A LOOPBACK FACT: a server on loopback may have been started from
+        # files the session wrote, so a request to it carries the clone's state and the taint.
+        # The run's deployed target is another host BOSS deployed to; nothing the session wrote
+        # in its clone, HOME or temp can change what it answers (onboarding-chain journey,
+        # 2026-12-03: `go run` of the repository's own checker filled Go's build cache, and every
+        # contract-test item on staging read "not verified").
+        before = self.tree_dirty() if loopback else False
+        cmd.tainted_by = self.tainted_by if loopback else None
         sealed_request = getattr(self.runner, "request", None)
-        if _is_loopback(host) and callable(sealed_request):
+        if loopback and callable(sealed_request):
             # LOOPBACK FROM THE SEALED UID: the request meets the commands' network fence (a
             # BOSS-process request to loopback could reach BOSS's own services).
             try:
@@ -1391,6 +1398,14 @@ def open_sandbox(settings: Any, *, run_id: str, source: Any = None, head_sha: Op
         sandbox_identity.release(owner_id)
         raise AcceptanceFenceUnavailable("no sealed sandbox uid was leased")
     eph = None
+    if source is None and owner and repo:
+        # A REPOSITORY BOSS KEEPS ON THIS MACHINE (local_repo) is cloned from its bare repository,
+        # as `source` is: it has no GitHub host to fetch from (onboarding-chain journey,
+        # 2026-12-03: every acceptance check of a local project failed MissingGitHubHost).
+        from .. import local_repo
+
+        if local_repo.is_local(owner) and local_repo.exists(str(owner), str(repo), settings):
+            source = local_repo.bare_path(str(owner), str(repo), settings)
     try:
         if source is not None:
             work = ident.workspace("acc-")
@@ -1932,6 +1947,12 @@ def run_job(
                     source_ticket = dict(fctx["ticket"])
         if not lineage:
             lineage = run_id or workflow_run_id or check_id
+        # THE RUN'S OWN REPOSITORY (onboarding-chain journey, 2026-12-03): the workflow step's job
+        # names none, so the sandbox fell back to the install's default GitHub target — a local
+        # project's check failed MissingGitHubHost on every attempt. The build's spec says where
+        # its change lives.
+        repo_owner = str(data.get("owner") or own_spec.get("owner") or "") or None
+        repo_name = str(data.get("repo") or own_spec.get("repo") or "") or None
         # THE BRANCH THE CHANGE LEFT FROM (the lineage root's base: a follow-up's own base is
         # the work branch): a failing project check is compared with it (prepare_base).
         base_ref = str(data.get("base_ref") or "") or None
@@ -2021,8 +2042,8 @@ def run_job(
             source=data.get("source"),
             head_sha=head_sha,
             branch=branch,
-            owner=data.get("owner"),
-            repo=data.get("repo"),
+            owner=repo_owner,
+            repo=repo_name,
             token=data.get("token"),
             egress=egress,
             target_url=deployed_url,

@@ -1,0 +1,44 @@
+tenant: harbor-health
+owner: "Harbor Health Platform Team"
+contact: "platform@harborhealth.example"
+tier: partner-sensitive
+data_classification: phi
+pii_fields: ["patient_id", "diagnosis_code"]
+rate_limit:
+  rps: 50
+  burst: 50
+routes:
+  - path: /v1/records
+    description: "Fetch a patient's health records; requires a client certificate chaining to the configured client_ca."
+    methods: ["GET"]
+    upstream: harbor-health-core
+    max_body_bytes: 65536
+    auth:
+      type: mtls
+      client_ca: /etc/ca.pem
+    rate_limit:
+      rps: 10
+      burst: 10
+  - path: /v1/records/new
+    description: "Submit a new patient health record; requires a client certificate chaining to the configured client_ca."
+    methods: ["POST"]
+    upstream: harbor-health-core
+    max_body_bytes: 65536
+    auth:
+      type: mtls
+      client_ca: /etc/ca.pem
+    rate_limit:
+      rps: 5
+      burst: 5
+    request_schema:
+      type: object
+      required: ["patient_id", "diagnosis_code"]
+      properties:
+        patient_id:
+          type: string
+        diagnosis_code:
+          type: string
+upstreams:
+  harbor-health-core:
+    url: "https://mock-upstream-production:9002"
+    timeout_ms: 2000

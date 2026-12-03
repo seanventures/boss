@@ -4318,10 +4318,16 @@ def _settle_acceptance_step(
         return
 
     # `retry`: verdict == 'not_run' (infra failure). Retry up to 2 attempts, then fail naming fix.
+    # THE COUNT IS THE RETRIES ALREADY SAID (onboarding-chain journey, 2026-12-03): the step's own
+    # `attempt` column is reset by every requeue (requeue_waiting_step starts it afresh) and its
+    # output is rewritten when the capability runs again, so the count read 1 on every pass and
+    # an acceptance check that could never run was retried every two seconds, forever. Each
+    # retry is an `acceptance.retrying` event on this step run; those are what is counted.
     attempt = int(connection.execute(
-        text("SELECT attempt FROM workflow_step_runs WHERE id = :i"),
-        {"i": step["id"]},
-    ).scalar() or 1)
+        text("SELECT count(*) FROM events WHERE project_id = :p AND event_type = "
+             "'acceptance.retrying' AND data->>'workflow_step_run_id' = :i"),
+        {"p": project_id, "i": str(step["id"])},
+    ).scalar() or 0) + 1
     why = str(check.get("why") or "the acceptance check could not run")
     if attempt < 2:
         workflows.requeue_waiting_step(

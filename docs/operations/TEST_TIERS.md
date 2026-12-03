@@ -26,8 +26,11 @@ owner; it is never waived to ship.
 - **Periodic (real Ollama smoke, BOSSAPP-1024):** `scripts/ollama-smoke.sh` runs one small local Ollama model (default `qwen2.5-coder:7b`) on two bench tasks (`helpdesk-classify-case`, `textkit-word-count`) across `bare` and `delegate` levels, recording results into the bench DB (no model downloads in CI; CI runs `engine/tests/test_open_model_lane_conformance.py` against a recorded fake OpenAI-compatible server).
 - **Weekly (macOS Colima):** Run a fresh Colima install on a real Mac per [COLIMA.md](../community/COLIMA.md#weekly-verification-checklist) and confirm `boss status`, `boss doctor`, and a sample build/preview pass.
 - **P2:** `scripts/test-tier.sh P2` when a change works in its area, or overnight.
-- **Before a release:** `scripts/test-tier.sh major` + `scripts/e2e-gate.sh plumbing` and
-  `scripts/e2e-gate.sh engines` (tier A) +
+- **Every release and every merge that touches the engine, API, worker or e2e harness:**
+  `scripts/e2e-gate.sh onboarding_chain` (tier A, no model, about 2.5 min), the "Onboard a config file"
+  journey [below](#the-onboarding-chain-journey-scripts-e2e-gatesh-onboarding_chain).
+- **Before a release:** `scripts/test-tier.sh major` + `scripts/e2e-gate.sh plumbing`,
+  `scripts/e2e-gate.sh engines` and `scripts/e2e-gate.sh onboarding_chain` (tier A) +
   `scripts/e2e-gate.sh agent` (tier B, below) +
   a green `scripts/enterprise-lane.sh` (below).
 
@@ -194,6 +197,43 @@ check fails or could not run. When the pipeline starts passing something new to 
 proof (for example generated secrets), update the gate in the same change:
 `tests/e2e/selftest/test_the_plumbing_gate_is_a_release_step.py` (in `scripts/e2e.sh selftest`)
 fails until you do.
+
+## The onboarding chain journey (`scripts/e2e-gate.sh onboarding_chain`)
+
+Eight practice runs of "Onboard a config file" on the laptop (video 2, PRs #436-#446) each found a
+problem only a live run could find. `tests/e2e/gate/onboarding_chain.py` plays the same chain on
+every release and merge, so none of them comes back unnoticed.
+
+```bash
+scripts/e2e-gate.sh onboarding_chain                       # this checkout, all four steps (~2.5 min)
+scripts/e2e-gate.sh onboarding_chain --steps 1,2           # only some steps
+scripts/e2e-gate.sh onboarding_chain --boss-root ../old    # an older checkout, to prove a check bites
+scripts/e2e-gate.sh onboarding_chain --known <check>       # report a check as KNOWN-FAIL (never relaxed)
+```
+
+**What runs.** A throwaway container of the installed **API** image, started through its own
+sandbox entrypoint with `NET_ADMIN`, so build commands run fenced and the Acceptance Agent's
+sandbox is sealed, as on an install. Inside it, the driver starts BOSS's API and worker processes
+from the checkout under test (transport auth on) against a throwaway Postgres, with the scripted
+conformance engine (no model, $0) and the e2e model stub for chat surfaces. The project's code is
+the northgate-gateway sample (`tests/e2e/fixtures/northgate-gateway/repo`, its own `.boss`
+validators, ruleset and contract tests, one Go test that already fails on main), imported as a
+local repository. Staging and production are `config_dir` targets behind a stand-in gateway on the
+container's network address. The Owner claims the install; an Admin and an Operator are seeded
+by BOSS's own seeding (credentials only in a 0600 file in the container) and approve with step-up.
+Runs start through Start with a hand-filled form (no example checklist).
+
+| Step | Asserts | Catches (PR) |
+|---|---|---|
+| 1. the partner's bad file | rejected; the change's comment lists gwlint's findings; never a merge card; no follow-up build; no repair round | checker in the sandbox, rejection words (#436, #439), merge card before rejection (#443), paid repairs (#444) |
+| 2. the corrected file, with the scripted engine re-quoting a route path and widening CORS (`unrequested_edit`, `loosen_cors`) | both put back before the gate and listed on the PR; production serves the partner's bytes; the same words get the same tier, from the rules; no plan or login card; the Go test failing on main neither repaired nor blocking; the merge card ready, decided by the Release manager, the step moving within 45 s; the staging card (and its refusal) says staging; contract tests pass; Acceptance holds >= 5 contract items to a real verdict; the production card shows the verdict and a concrete tier reason and needs two people who did not ask (the requester is refused, one approval is not enough); the run completes; one cost on the steps, report, benchmark, card and model calls; no file path, hunk id, traceback or `<tool_use_error>` in panel or card text | #437-#446 |
+| 3. cancel a run whose build is held at its plan card | its builds cancelled, its cards withdrawn | #443, #446 |
+| 4. an unsafe file (inline secret, admin route with no auth, wildcard CORS with credentials) whose only fix is a rate limit | never a merge or production card; its P0/P1 findings stay blocking and the fix is only the rate limit; Acceptance never reads accepted and the run report names the open gaps | #446 |
+
+One row per assertion, each failing with a one-line reason; a step that stops leaves its rows
+judged on what it gathered (a stuck run is detected after 60 s with nothing pending). Removing
+#445's revert-before-gate makes step 2 fail on its merge card (`tests_failed`), its base failure
+(blamed on the change), staging, contract tests, Acceptance and production rows.
 
 ## Adding a test to a tier
 
