@@ -94,7 +94,8 @@ def test_the_agent_is_told_and_every_attempt_is_held_to_it():
     said = input_fidelity.brief({"input": TARGET, "output": TARGET})
     assert "CHANGE ONLY THE LINES THE FINDINGS NAME" in said
     src = inspect.getsource(gov._fidelity_check)
-    assert src.index("enforce_minimal(") < src.index("executed_commands(")
+    assert src.index("_shape_remediation_tree(") < src.index("executed_commands(")
+    assert "enforce_minimal(" in inspect.getsource(gov._shape_remediation_tree)
 
 
 RATE = "rate_limit:\n  rps: 50\n  burst: 50\n"

@@ -419,7 +419,11 @@ export function stepLogSentence(item: Pick<ActivityLogItem, "source" | "kind" | 
   }
   // The recovery agent (engine step_recovery) says each decision in its own words:
   // "Harbor: port 8000 held by this app's earlier release (helpdesk-ai) → cleaning it up…".
-  if ((item.kind.startsWith("recovery.") || item.kind === "boss.recommendation_recorded")
+  // BOSS's own edits to the partner's file, said as the engine words them (input_fidelity.
+  // reverted_words): "BOSS undid 1 unrequested edit to the partner's file (a quote change on
+  // /v1/payments)" — the file and hunk stay under Details.
+  if ((item.kind.startsWith("recovery.") || item.kind === "boss.recommendation_recorded"
+       || item.kind === "code_task.unexplained_changes_reverted")
       && typeof data.sentence === "string" && data.sentence.trim()) {
     return cleanStepLogWords(data.sentence.trim());
   }
