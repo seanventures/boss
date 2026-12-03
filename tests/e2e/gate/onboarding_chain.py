@@ -280,7 +280,27 @@ class Stack:
             return ""
         return " | ".join(path.read_text(errors="replace").splitlines()[-n:])[-900:]
 
+    def deps_problem(self) -> Optional[str]:
+        """Whether the image can run THIS checkout's code: its API and worker import with the
+        image's Python packages. A module the code needs and the image lacks is named."""
+        for what, module in (("API", "apps.api.app.main"), ("worker", "apps.worker.boss_worker.runner")):
+            got = subprocess.run([sys.executable, "-c", f"import {module}"], cwd=str(BOSS),
+                                 env=self.env, capture_output=True, text=True, timeout=300)
+            if got.returncode == 0:
+                continue
+            missing = re.search(r"No module named '([^']+)'", got.stderr or "")
+            image = os.environ.get("BOSS_ONBOARDING_IMAGE") or "the installed image"
+            if missing:
+                return (f"the {what} of this checkout needs Python module {missing.group(1)!r}, "
+                        f"which {image} does not have: rebuild the images from this checkout "
+                        "(`boss upgrade`, or pass --image)")
+            return f"the {what} of this checkout does not import in {image}: " + \
+                " ".join((got.stderr or "").strip().splitlines()[-1:])[:300]
+        return None
+
     def up(self) -> str:
+        problem = self.deps_problem()
+        need(problem is None, problem or "")
         stub = self._spawn("model-stub", [sys.executable, str(TESTS / "e2e" / "stubs" / "model_stub.py"),
                                           "--port", str(MODEL_PORT)])
         self.wait_http(f"http://127.0.0.1:{MODEL_PORT}/health", "model-stub", stub, timeout=30)
