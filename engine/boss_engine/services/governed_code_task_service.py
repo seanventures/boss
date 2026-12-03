@@ -5871,9 +5871,16 @@ def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, res
             "Paused for human plan approval (Wire-Phase 2b).",
             run_id=run_id,
         )
+        from . import plan_card as _plan_card
+
         dec_id = open_interrupt(
             c, project_id=project_id, task_id=task_id, item=gate, question=question,
+            # A PLAN APPROVAL, SAID AS ONE (plan_card): the task's name, the plan in one line and
+            # the build's tier with its reason, on the card itself.
             recommendation={
+                # First, so nothing it carries can replace the card's own action.
+                **_plan_card.extras(run_id=run_id, title=title, question=question,
+                                    design=design, connection=c),
                 "action": "resume_code_task",
                 "run_id": run_id,
                 "why": why,

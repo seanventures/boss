@@ -292,6 +292,26 @@ function firstClause(text: unknown): string {
   return t.length > 90 ? `${t.slice(0, 89).trimEnd()}…` : t;
 }
 
+/** LINES A TOOL'S OUTPUT CARRIES THAT SAY NOTHING ABOUT THE WORK (video 2, laptop run 4): git's
+ *  "warning: unable to access '.git/info/exclude': Permission denied" is about git's own files
+ *  in the checkout (its cause, the exclude's mode, is fixed in the engine's sandbox), never the
+ *  agent's command. Dropped before a line is chosen. */
+const TOOL_NOISE = [/^\s*warning: unable to access '\.git\/[^']*': Permission denied\s*$/i];
+
+export function withoutToolNoise(body: unknown): string {
+  return String(body ?? "").split(/\r?\n/).filter((l) => !TOOL_NOISE.some((re) => re.test(l))).join("\n");
+}
+
+/** A tool's error in plain words: no `<tool_use_error>` tags, and the agent tool's "Path does not
+ *  exist: X. Note: your current working directory is …" said as "no such path: X". */
+export function plainToolWords(said: string): string {
+  let t = String(said ?? "").replace(/<\/?tool_use_error>/gi, "").trim();
+  const missing = /^(?:File |Path )?does not exist:?\s*([^\s]+?)\.?(?:\s+Note:.*|…)?$/i.exec(t)
+    ?? /^Path does not exist:\s*(\S+?)\.?(?:\s.*)?$/i.exec(t);
+  if (missing) t = `no such path: ${missing[1].replace(/[.…]+$/, "")}`;
+  return t;
+}
+
 /** What an agent's tool does, in words: "Bash" → "a shell command". */
 const TOOL_WORDS: Record<string, string> = { bash: "a shell command", shell: "a shell command", read: "a file read", write: "a file write",
   edit: "a file edit", multiedit: "a file edit", grep: "a code search", glob: "a file search", webfetch: "a web fetch", websearch: "a web search" };
@@ -355,9 +375,10 @@ export function stepLogSentence(item: Pick<ActivityLogItem, "source" | "kind" | 
     // ("error" in a file it printed, `go vet`'s `# package config` header) are not a warning
     // (video 2, round 4: "Review panel: a shell command warned — package config"). Only a real
     // diagnostic line ("warning: …", "x.go:3:1: deprecated …") is worth a line, said as itself.
-    const warned = item.level === "error" ? null : warningLine(item.body);
+    const body = withoutToolNoise(item.body);
+    const warned = item.level === "error" ? null : warningLine(body);
     if (item.level !== "error" && !warned) return null;
-    const said = warned ?? firstClause(item.body);
+    const said = plainToolWords(warned ?? firstClause(body));
     const verb = item.level === "error" ? "failed" : "warned";
     const head = `${stage ? `${stage}: ` : ""}${stage ? what : what[0].toUpperCase() + what.slice(1)} ${verb}`;
     return said ? `${head} — ${said}` : head;

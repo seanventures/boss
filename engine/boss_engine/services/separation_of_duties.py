@@ -236,6 +236,52 @@ def card_rule(decision: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     return out
 
 
+def progress_words(names: list[str], needed: int) -> str:
+    """The two-person rule as the card says it: "Approved by Ana · needs 1 more approver (not the
+    requester)", or before anyone approved, "Needs 2 approvers (not the requester)"."""
+    left = max(0, int(needed) - len(names))
+    if not names:
+        return f"Needs {needed} approver{'s' if needed != 1 else ''} (not the requester)"
+    who = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    if not left:
+        return f"Approved by {who}"
+    return f"Approved by {who} · needs {left} more approver{'s' if left != 1 else ''} (not the requester)"
+
+
+def with_progress(connection: Any, rule: Optional[dict[str, Any]],
+                  decision: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """`rule` (card_rule) with the TWO-PERSON RULE's progress (identity/approvals) on a pending
+    card of a two-person tier: {needed, approvals: [names], progress_words}. Video 2 (2026-12-03):
+    a tier-3 plan card said only "Approved by someone other than the person who asked for it", so
+    nobody could tell that one approval was in and a second, different person was needed.
+    `rule` unchanged when the rule does not apply, it was waived, or nothing can be read."""
+    if rule is None or connection is None or rule.get("waived"):
+        return rule
+    if str(decision.get("status") or "pending") not in ("pending", "delegated"):
+        return rule
+    try:
+        from ..identity.approvals import TWO_PERSON_TIERS, recorded, waiver
+
+        tier = int(decision.get("risk_tier") or 0)
+        if tier not in TWO_PERSON_TIERS:
+            return rule
+        org = _org_of(connection, str(decision.get("project_id") or ""))
+        point = connection.begin_nested()
+        try:
+            if org and waiver(connection, org)["effective"]:
+                point.commit()
+                return rule
+            approvals = recorded(connection, str(decision["id"]))
+        except Exception as error:  # noqa: BLE001 — an install without identity tables
+            release_failed_savepoint(point, error, connection=connection)
+            return rule
+        point.commit()
+    except Exception:  # noqa: BLE001 — the rule's own words still show
+        return rule
+    names = [str(a.get("display_name") or "someone") for a in approvals]
+    return {**rule, "needed": 2, "approvals": names, "progress_words": progress_words(names, 2)}
+
+
 # ---- who asked --------------------------------------------------------------------------------
 
 def _rows(connection: Connection, sql: str, params: Mapping[str, Any]) -> list[Any]:

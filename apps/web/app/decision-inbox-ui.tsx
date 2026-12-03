@@ -1401,12 +1401,24 @@ export function decisionCardLines(decision: DecisionFeedItem, projectId: string,
     ].filter(Boolean);
     more = { label: "Read spec", href: null };
     if (m?.href) addLink({ label: "Meeting", href: m.href, testid: "decision-link-meeting" });
-  } else if (action === "review_plan_draft" || action === "resume_code_task") {
+  } else if (action === "resume_code_task") {
+    // THE BUILD'S PLAN GATE IS A PLAN APPROVAL (video 2; engine plan_card): titled as one, with
+    // the plan in one line and why it needs a person (the build's tier and its reason) inline.
     variant = "plan";
     const subject = title || shortPhrase(asked.rest, 70);
-    cardTitle = action === "resume_code_task" ? `Resume the work${subject ? ` · ${subject}` : ""}` : `Review the plan${subject ? ` · ${subject}` : ""}`;
-    phrases = [action === "resume_code_task" ? "paused, resumes when you approve" : "code starts when you approve"];
-    more = { label: action === "resume_code_task" ? "Details" : "Read plan", href: null };
+    cardTitle = `Approve the plan${subject ? ` for ${subject}` : ""}`;
+    const summary = recText(rec, "plan_summary");
+    const risk = rec.risk && typeof rec.risk === "object" ? rec.risk as { tier?: unknown; reason?: unknown } : null;
+    const riskWords = risk && typeof risk.reason === "string" && risk.reason ? shortPhrase(risk.reason, 110)
+      : typeof risk?.tier === "number" ? `tier ${risk.tier}` : "";
+    phrases = [summary ? shortPhrase(summary, 140) : "", riskWords, "code starts when you approve"].filter(Boolean);
+    more = { label: "Read plan", href: null };
+  } else if (action === "review_plan_draft") {
+    variant = "plan";
+    const subject = title || shortPhrase(asked.rest, 70);
+    cardTitle = `Review the plan${subject ? ` · ${subject}` : ""}`;
+    phrases = ["code starts when you approve"];
+    more = { label: "Read plan", href: null };
   } else if (action === "review_architecture" || (!action && recText(rec, "capability") === "architecture")) {
     variant = "architecture";
     cardTitle = `Approve the architecture${app ? ` · ${app}` : title ? ` · ${title}` : ""}`;
@@ -1677,11 +1689,14 @@ export function DecisionCard({
  *  exception (the only person on the install, or break-glass) — that it was, which is logged. */
 function SeparationLine({ separation }: { separation: NonNullable<DecisionFeedItem["separation"]> }) {
   const waived = separation.waivedWords ?? null;
+  // THE TWO-PERSON RULE, SAID AS PROGRESS (video 2): who approved and how many more are needed.
+  const progress = waived ? null : separation.progressWords ?? null;
   return (
     <p className="dq-sod" data-testid="decision-separation" data-category={separation.category}
-       data-waived={waived ? "1" : undefined}>
+       data-waived={waived ? "1" : undefined} data-two-person={progress ? "1" : undefined}
+       title={progress ? separation.rule : undefined}>
       <UsersThree size={14} weight="duotone" aria-hidden="true" />
-      <span>{waived ?? separation.rule}</span>
+      <span>{waived ?? progress ?? separation.rule}</span>
     </p>
   );
 }

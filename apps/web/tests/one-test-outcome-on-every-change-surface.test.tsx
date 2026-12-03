@@ -53,3 +53,15 @@ describe("a caused failure", () => {
     expect(testsLabel(suiteVerdict({ ok: false }))).toBe("Tests failed");
   });
 });
+
+describe("a failure this change caused says what it is (video 2, laptop run 4)", () => {
+  it("the bad-file change's header names the findings left for a person, never a bare 'Tests failed'", () => {
+    const why = "the repository's own check fails on the 2 open findings left for a person (V-05, V-07); 23 more fail on the base commit too";
+    const cs = change({ tests_passed: "false", tests_state: "failed", tests_why: why,
+                        tests_short: "2 findings left for a person" });
+    const ck = checksWords(cs);
+    expect(ck.label).toBe("Tests failed · 2 findings left for a person");
+    expect(ck.tone).toBe("red");
+    expect(ck.why).toBe(why);
+  });
+});

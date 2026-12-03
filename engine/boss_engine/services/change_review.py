@@ -92,15 +92,21 @@ def _tests_state(row: Any) -> tuple[str, Optional[str]]:
             old = json.loads(old)
         except ValueError:
             old = None
-    return tests_state({"tests_passed": row["tests"], "old_tests": old or {}})
+    get = row.get if hasattr(row, "get") else (lambda k: None)
+    return tests_state({"tests_passed": row["tests"], "old_tests": old or {},
+                        "baseline": get("baseline"), "validation": get("validation")})
 
 
 def _tests_fields(row: Any) -> dict[str, Any]:
     """The checks' `tests_state` / `tests_why`, which every web surface reads."""
     if not row:
         return {"tests_state": "unknown"}
+    from .test_evidence import caused_short
+
     state, why = _tests_state(row)
-    return {"tests_state": state, **({"tests_why": why} if why else {})}
+    short = caused_short(why) if state == "failed" else None
+    return {"tests_state": state, **({"tests_why": why} if why else {}),
+            **({"tests_short": short} if short else {})}
 
 
 class ChangeReviewError(ValueError):
@@ -573,7 +579,8 @@ class LocalSource:
             return None
         r = self.c.execute(text(
             "SELECT status, phase, state->'gates' AS gates, state->>'tests_passed' AS tests, "
-            "state->'old_tests' AS old_tests "
+            "state->'old_tests' AS old_tests, state->'baseline' AS baseline, "
+            "state->'validation' AS validation "
             "FROM code_task_runs WHERE id = :r"), {"r": run}).mappings().first()
         if not r:
             return None
@@ -1010,7 +1017,8 @@ class GitHubSource:
         run = self.run_id()
         r = self.c.execute(text(
             "SELECT status, state->'gates' AS gates, state->>'tests_passed' AS tests, "
-            "state->'old_tests' AS old_tests "
+            "state->'old_tests' AS old_tests, state->'baseline' AS baseline, "
+            "state->'validation' AS validation "
             "FROM code_task_runs WHERE id = :r"), {"r": run}).mappings().first() if run else None
         if not r and not items:
             return None

@@ -710,6 +710,7 @@ def _load(connection: Any, *, lock: bool = False) -> dict[str, Any]:
     state = raw if isinstance(raw, dict) else {}
     state.setdefault("active", {})
     state.setdefault("recent", [])
+    state.setdefault(SUSPECTED, {})
     return state
 
 
@@ -917,6 +918,171 @@ def poke(connection: Any = None, *, reason: str, causes: Optional[Iterable[str]]
 def _same_source(engine: str, source_id: str) -> bool:
     a, b = engine_label(engine), engine_label(source_id)
     return engine == source_id or (a == b and a not in ("the model",))
+
+
+# ── A lost login is confirmed, never taken from one look ─────────────────────────────────────
+#
+# VIDEO 2, LAPTOP RUN 4 (2026-12-03 01:19 UTC): "Claude Code subscription login stopped working —
+# sign in again?" was raised 17 s after the worker started, by the keep-alive's first look — and
+# every hour before it, on every look, while builds ran on the subscription (01:27, 01:35) and
+# BOSS's own proof answered OK 6 s after the card. One look of a CLI's status is not a lost login.
+#
+# THE RULE: a look that says "signed out" makes a SUSPICION here (the registry's `suspected`),
+# never a card. The watcher (`tick`) looks again with BOSS's own check after
+# LOGIN_CONFIRM_GAP_SECONDS; only a second "signed out" that far from the first CONFIRMS it
+# (`suspect_login_loss` returns True and the caller raises the card). No look counts in the first
+# STARTUP_GRACE_SECONDS of this process: a CLI or credential not ready yet just after a container
+# start is not a lost login. Any look, proof or model call on that login that works clears the
+# suspicion (`clear_login_suspicion`), and the card itself is withdrawn the moment a call on the
+# login succeeds (cleared_causes.on_login_worked).
+
+#: The registry's key for suspected login losses: {key: {project_id, source_id, provider, looks,
+#: next_check_at, detail}}.
+SUSPECTED = "suspected_logins"
+#: Two "signed out" looks at least this far apart confirm a lost login.
+LOGIN_CONFIRM_GAP_SECONDS = 180
+#: No look counts this soon after this process started.
+STARTUP_GRACE_SECONDS = 300
+#: How long a suspicion nobody looks at again is kept.
+SUSPICION_TTL_SECONDS = 6 * 3600
+_PROCESS_STARTED = time.monotonic()
+
+
+def process_uptime() -> float:
+    """Seconds since this process started: the process's own start time where the platform says
+    it (/proc), else since this module was imported."""
+    try:
+        with open(f"/proc/{os.getpid()}/stat", "rb") as fh:
+            ticks = int(fh.read().rsplit(b")", 1)[1].split()[19])
+        with open("/proc/uptime", "rb") as fh:
+            boot_up = float(fh.read().split()[0])
+        return max(0.0, boot_up - ticks / os.sysconf("SC_CLK_TCK"))
+    except Exception:  # noqa: BLE001 — not Linux: this module's import time
+        return time.monotonic() - _PROCESS_STARTED
+
+
+def _suspicion_key(project_id: str, source_id: str) -> str:
+    return f"login:{project_id}:{source_id}"
+
+
+def suspect_login_loss(connection: Any, *, project_id: str, source_id: str, provider: str,
+                       detail: str = "", now: Optional[datetime] = None,
+                       uptime: Optional[float] = None) -> bool:
+    """One look said this login is signed out. True when this look CONFIRMS it (a second look at
+    least LOGIN_CONFIRM_GAP_SECONDS after the first, both past the start-up grace): the caller
+    then raises the card. False: suspected, and the watcher looks again."""
+    now = now or _now()
+    up = process_uptime() if uptime is None else float(uptime)
+    state = _load(connection, lock=True)
+    table = state[SUSPECTED]
+    key = _suspicion_key(project_id, source_id)
+    entry = dict(table.get(key) or {"project_id": project_id, "source_id": source_id,
+                                    "provider": provider, "looks": []})
+    entry["detail"] = _redacted(detail, 240) if detail else entry.get("detail", "")
+    confirmed = False
+    if up < STARTUP_GRACE_SECONDS:
+        # Too soon after start to count: looked at again once the grace is over.
+        entry["next_check_at"] = (now + timedelta(seconds=STARTUP_GRACE_SECONDS - up
+                                                  + 1)).isoformat()
+        entry.setdefault("ignored_at_start", now.isoformat())
+    else:
+        looks = [x for x in entry.get("looks") or [] if _parse(x)] + [now.isoformat()]
+        first = _parse(looks[0]) or now
+        if (now - first).total_seconds() >= LOGIN_CONFIRM_GAP_SECONDS:
+            confirmed = True
+        else:
+            entry["looks"] = looks[-5:]
+            entry["next_check_at"] = (first + timedelta(
+                seconds=LOGIN_CONFIRM_GAP_SECONDS + 1)).isoformat()
+    first_seen = key not in table
+    if confirmed:
+        table.pop(key, None)
+    else:
+        table[key] = entry
+    _store(connection, state)
+    if confirmed:
+        _emit(connection, project_id, "environment.login_loss_confirmed", source_id,
+              {"source_id": source_id, "provider": provider,
+               "looks": (entry.get("looks") or []) + [now.isoformat()],
+               "gap_seconds": LOGIN_CONFIRM_GAP_SECONDS})
+    elif first_seen:
+        _emit(connection, project_id, "environment.login_loss_suspected", source_id,
+              {"source_id": source_id, "provider": provider,
+               "next_check_at": entry.get("next_check_at"),
+               "at_start": up < STARTUP_GRACE_SECONDS})
+    _WAKE.set()
+    return confirmed
+
+
+def clear_login_suspicion(connection: Any, *, source_id: str, project_id: Optional[str] = None,
+                          by: str = "") -> int:
+    """A look, proof or model call on this login worked: its suspicions go (every project's,
+    when `project_id` is None — a subscription login is the install's). Never raises."""
+    def _mine(table: Mapping[str, Any]) -> list[str]:
+        return [k for k, e in table.items() if e.get("source_id") == source_id
+                and (project_id is None or e.get("project_id") == project_id)]
+
+    try:
+        # Read first, lock only when there is something to clear: this runs on every
+        # successful subscription call (cleared_causes.on_login_worked).
+        if not _mine(_load(connection)[SUSPECTED]):
+            return 0
+        state = _load(connection, lock=True)
+        table = state[SUSPECTED]
+        gone = _mine(table)
+        if not gone:
+            return 0
+        for k in gone:
+            entry = table.pop(k)
+            _emit(connection, entry.get("project_id"), "environment.login_loss_cleared",
+                  source_id, {"source_id": source_id, "by": by[:120]})
+        _store(connection, state)
+        return len(gone)
+    except Exception:  # noqa: BLE001 — a suspicion left is looked at again and cleared then
+        _log.debug("login suspicion of %s not cleared", source_id, exc_info=True)
+        return 0
+
+
+def login_suspicions(connection: Any) -> list[dict[str, Any]]:
+    try:
+        return [dict(e, key=k) for k, e in _load(connection)[SUSPECTED].items()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _recheck_logins(engine: Any, now: datetime) -> list[str]:
+    """The watcher's second look at each suspected login that is due (outside any transaction:
+    the look runs a CLI). The look itself, and the card on a confirmation, are the keep-alive's
+    (subscription_keepalive.recheck): the one check BOSS has for a login."""
+    with engine.begin() as c:
+        entries = login_suspicions(c)
+    looked = []
+    for entry in entries:
+        due = _parse(entry.get("next_check_at"))
+        if due is not None and due > now:
+            continue
+        seen = _parse((entry.get("looks") or [None])[-1]) or _parse(entry.get("ignored_at_start"))
+        if seen is not None and (now - seen).total_seconds() > SUSPICION_TTL_SECONDS:
+            with engine.begin() as c:
+                clear_login_suspicion(c, source_id=str(entry.get("source_id")),
+                                      project_id=entry.get("project_id"), by="expired")
+            continue
+        with engine.begin() as c:
+            # A look that cannot tell (a CLI missing, a timeout) is tried again in a minute,
+            # never on every tick.
+            state = _load(c, lock=True)
+            live = state[SUSPECTED].get(str(entry.get("key")))
+            if live is not None:
+                live["next_check_at"] = (now + timedelta(seconds=60)).isoformat()
+                _store(c, state)
+        try:
+            from . import subscription_keepalive
+
+            subscription_keepalive.recheck(engine, entry)
+        except Exception:  # noqa: BLE001 — looked at again on a later tick
+            _log.debug("login recheck of %s failed", entry.get("key"), exc_info=True)
+        looked.append(str(entry.get("key")))
+    return looked
 
 
 # ── Parking ──────────────────────────────────────────────────────────────────────────────────
@@ -1212,6 +1378,10 @@ def tick(engine: Any, *, probes: Optional[Mapping[str, Probe]] = None,
         except Exception:  # noqa: BLE001
             _log.debug("readings not refreshed", exc_info=True)
     _unstick_orphans(engine)
+    try:
+        _recheck_logins(engine, now)
+    except Exception:  # noqa: BLE001 — the blockers below still get their probes
+        _log.debug("login rechecks failed", exc_info=True)
     resolved, still = [], []
     for entry in entries:
         due = _parse(entry.get("next_probe_at"))
@@ -1381,4 +1551,6 @@ __all__ = ["WAITING_STATUS", "WAIT_CODE_PREFIX", "banners", "wait_reason_for", "
            "AUTH_CAUSES", "Blocker", "CAUSES", "CREDENTIAL_CAUSES", "JOB_CODE", "KEY", "PROBES",
            "active", "ModelCallFailed", "park_refusal", "readings_confirm", "refresh_readings", "refusal_of_build", "banner", "classify", "disk_ok", "engine_label",
            "hold_sentence", "host_asleep_blocker", "note_clock", "park_build", "park_job",
-           "park_step", "poke", "raise_blocker", "resolve", "start", "tick"]
+           "park_step", "poke", "raise_blocker", "resolve", "start", "tick",
+           "LOGIN_CONFIRM_GAP_SECONDS", "STARTUP_GRACE_SECONDS", "clear_login_suspicion",
+           "login_suspicions", "process_uptime", "suspect_login_loss"]

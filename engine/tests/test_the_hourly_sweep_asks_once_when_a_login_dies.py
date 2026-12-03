@@ -68,6 +68,16 @@ def connection(pg_engine):
             transaction.rollback()
 
 
+@pytest.fixture(autouse=True)
+def _one_look_confirms(monkeypatch):
+    """These tests are about what a CONFIRMED loss does. When one look is not enough (two looks
+    minutes apart, never at start-up) is test_a_lost_login_is_confirmed_twice_before_a_card."""
+    from boss_engine.services import environment_blockers
+
+    monkeypatch.setattr(environment_blockers, "LOGIN_CONFIRM_GAP_SECONDS", 0)
+    monkeypatch.setattr(environment_blockers, "process_uptime", lambda: 10_000.0)
+
+
 def _codex_source(conn, *, connection_status: str = "connected") -> str:
     source_id = f"src_{uuid.uuid4().hex[:8]}"
     conn.execute(text(

@@ -232,8 +232,78 @@ def tests_state(evidence: Optional[Mapping[str, Any]]) -> tuple[str, Optional[st
     if why:
         return "not_caused", suite_unknown_words({**ev, "tests_passed": tp}) or why
     if tp is False:
-        return "failed", None
+        return "failed", caused_words(ev)
     return "unknown", None
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            import json
+
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value
+
+
+def caused_short(why: Optional[str]) -> Optional[str]:
+    """caused_words in a few words, for a header pill: "2 findings left for a person",
+    "caused here: TestX"."""
+    if not why:
+        return None
+    import re
+
+    m = re.search(r"on the (\d+) open findings? left for a person", why)
+    if m:
+        n = int(m.group(1))
+        return f"{n} finding{'s' if n != 1 else ''} left for a person"
+    head = why.split(";", 1)[0].replace("caused by this change: ", "caused here: ")
+    return head if len(head) <= 60 else head[:59].rstrip() + "\u2026"
+
+
+def caused_words(evidence: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """WHAT FAILED BECAUSE OF THIS CHANGE, in words, for a suite that failed (video 2, laptop run
+    4: the bad-file change read just "Tests failed" while its PR listed only the 23 failures that
+    fail on the base commit too — the two it caused were nowhere in words). From the base compare
+    (`baseline`, baseline_verify) and, for a remediation, its validation record: a caused failure
+    that is the repository's own check failing on the findings left open for a person is said as
+    that. None when the evidence does not say."""
+    ev = evidence or {}
+    base = _json_value(ev.get("baseline"))
+    if not isinstance(base, Mapping):
+        return None
+    caused = [c for c in base.get("caused") or () if isinstance(c, Mapping)]
+    if not caused:
+        return None
+    pre = len([c for c in base.get("pre_existing") or () if isinstance(c, Mapping)])
+    tail = f"; {pre} more fail on the base commit too" if pre else ""
+    val = _json_value(ev.get("validation"))
+    if isinstance(val, Mapping):
+        target = str(val.get("target") or "")
+        open_ = [str(f.get("id")) for f in val.get("findings") or ()
+                 if isinstance(f, Mapping) and f.get("status") == "open" and f.get("id")]
+        name = target.rsplit("/", 1)[-1]
+
+        def _names_it(c: Mapping[str, Any]) -> bool:
+            # The test's own words name the file, or a subtest of it that does (go's parent
+            # test fails because its `/lumen-pay.yaml` subtest did).
+            said = str(c.get("evidence") or "") + str(c.get("test_id") or "")
+            tid = str(c.get("test_id") or "")
+            return name in said or any(
+                str(o.get("test_id") or "").startswith(tid + "/")
+                and name in str(o.get("evidence") or "") + str(o.get("test_id") or "")
+                for o in caused)
+
+        if open_ and name and all(_names_it(c) for c in caused):
+            n = len(open_)
+            return (f"the repository's own check fails on the {n} open finding"
+                    f"{'s' if n != 1 else ''} left for a person ({', '.join(open_[:4])}){tail}")
+    roots = list(dict.fromkeys(str(c.get("test_id") or "").rsplit("::", 1)[-1]
+                               .split("/", 1)[0] for c in caused))
+    roots = [r for r in roots if r]
+    names = ", ".join(roots[:3]) + (f" and {len(roots) - 3} more" if len(roots) > 3 else "")
+    return f"caused by this change: {names or f'{len(caused)} test(s)'}{tail}"
 
 
 def _collect_suites(

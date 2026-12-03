@@ -268,10 +268,20 @@ def classify(
 
 
 def pr_section(record: BaselineRecord) -> str:
-    if not record.pre_existing and not record.environment:
+    if not record.pre_existing and not record.environment and not record.caused:
         return ""
 
-    lines = ["## Not caused by this change", ""]
+    lines: list[str] = []
+    if record.caused:
+        # THE FAILURES THIS CHANGE CAUSED come first (video 2, laptop run 4): the PR listed only
+        # the 23 that fail on the base commit too, and its "❌ Tests" line had no visible cause.
+        lines += ["## Caused by this change", "",
+                  "Failing here, passing on the base commit:"]
+        lines += [f"- `{c.test_id}` — {c.reason}" for c in record.caused]
+        lines.append("")
+        if not record.pre_existing and not record.environment:
+            return "\n".join(lines).strip() + "\n"
+    lines += ["## Not caused by this change", ""]
     if record.pre_existing:
         lines.append("Pre-existing failures (fail on the base commit too):")
         for c in record.pre_existing:

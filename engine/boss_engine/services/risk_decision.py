@@ -54,18 +54,23 @@ def _web_app_tier(tier: int, spec: dict, fctx: dict) -> int:
 
 def _lineage_answers(engine: Any, *, project_id: str, run_id: str, root_run: str,
                      key: str) -> Optional[dict]:
-    """The model's answers an attempt of this lineage (this run included) gave to the same
-    question, or None."""
+    """The model's answers to the same question (the same words, `key`): this run's, else its
+    lineage's newest, else the project's first; or None."""
     try:
         with engine.begin() as c:
             # The attempt's own event, not its `state`: the quality gate rewrites the whole state.
             row = c.execute(sql(
                 "SELECT e.data FROM events e JOIN code_task_runs r ON r.id = e.entity_id "
                 "WHERE e.project_id = :p AND e.event_type = 'code_task.risk_tier_decided' "
-                "AND (r.id = :r OR r.id = :root OR r.finalize_ctx->>'root_run_id' = :root) "
                 "AND e.data->>'key' = :k AND jsonb_typeof(e.data->'answers') = 'object' "
                 "AND e.data->'answers' ? 'tier' "
-                "ORDER BY (r.id = :r) DESC, e.created_at DESC LIMIT 1"),
+                # THE SAME QUESTION GETS THE SAME ANSWER (video 2, 2026-12-03): this attempt's
+                # own record, else its lineage's, else the FIRST answer any build of this project
+                # got to the same words — one input, one tier, however often it is asked.
+                "ORDER BY (r.id = :r) DESC, "
+                "(r.id = :root OR r.finalize_ctx->>'root_run_id' = :root) DESC, "
+                "(CASE WHEN r.id = :r OR r.id = :root OR r.finalize_ctx->>'root_run_id' = :root "
+                "THEN e.created_at END) DESC NULLS LAST, e.created_at ASC LIMIT 1"),
                 {"p": project_id, "r": run_id, "root": root_run, "k": key}).scalar()
     except Exception:  # noqa: BLE001 — unknown lineage: the model is asked
         log.debug("no lineage risk answers for %s", run_id, exc_info=True)
@@ -128,7 +133,10 @@ def decide(engine: Any, settings: Any, *, project_id: str, run_id: str, spec: di
             if prior is not None:
                 by, answers = "lineage", prior
         if by == "no_choice":
-            rt = {"tier": next(iter(outcomes)), "sensitive": False, "ok": False, "answers": {}}
+            from .pipeline_profiles import rule_tier_reason
+
+            rt = {"tier": next(iter(outcomes)), "sensitive": False, "ok": False, "answers": {},
+                  "rule_tier": next(iter(outcomes)), "reason": rule_tier_reason(spec, profile)}
         else:
             if answers is None:
                 if decider_factory is None:
@@ -143,12 +151,33 @@ def decide(engine: Any, settings: Any, *, project_id: str, run_id: str, spec: di
         log.warning("risk tier: the keyword answer stands for %s", run_id, exc_info=True)
         return _keyword_tier(spec, profile, fctx)
     if wanted():
-        record = {"tier": tier, "sensitive": bool(rt.get("sensitive")), "by": by, "key": key}
+        record = {"tier": tier, "sensitive": bool(rt.get("sensitive")), "by": by, "key": key,
+                  # THE TIER AND ITS REASON ON THE BUILD (video 2): what the plan card shows.
+                  "rule_tier": rt.get("rule_tier"),
+                  "reason": str(rt.get("reason") or "")[:400]}
+        if rt.get("ignored_raise"):
+            # A raise the model gave no evidence for: recorded, never used.
+            record["ignored_raise"] = rt["ignored_raise"]
         if rt.get("answers"):
-            # What the model said, for the next attempt of this lineage (`_lineage_answers`).
+            # What the model said, for the next attempt of the same question (`_lineage_answers`).
             record["answers"] = rt["answers"]
         _record(engine, project_id, run_id, record)
     return tier
+
+
+def recorded(connection: Any, run_id: str) -> Optional[dict]:
+    """The build's own risk decision (`code_task.risk_tier_decided`, newest), or None."""
+    try:
+        with connection.begin_nested():   # a failed read never poisons the caller's transaction
+            row = connection.execute(sql(
+                "SELECT data FROM events WHERE entity_id = :r "
+                "AND event_type = 'code_task.risk_tier_decided' ORDER BY created_at DESC LIMIT 1"),
+                {"r": run_id}).scalar()
+    except Exception:  # noqa: BLE001 — no record: the card says the tier without a reason
+        return None
+    if isinstance(row, str):
+        row = json.loads(row)
+    return dict(row) if isinstance(row, dict) else None
 
 
 class RiskTierDecision:
@@ -216,4 +245,4 @@ def start(engine: Any, settings: Any, *, project_id: str, run_id: str, spec: dic
                                          "key": None}))
 
 
-__all__ = ["RiskTierDecision", "decide", "start"]
+__all__ = ["RiskTierDecision", "decide", "recorded", "start"]

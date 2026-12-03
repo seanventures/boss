@@ -340,7 +340,7 @@ describe("a card is three lines", () => {
     const of = (rec: Record<string, unknown>, extra: Partial<DecisionFeedItem> = {}) =>
       decisionCardLines({ ...BASE, id: "d", status: "pending", question: "Q?", recommendation: rec, ...extra } as DecisionFeedItem, PID);
     expect(of({ action: "review_plan_draft", title: "Search filters" }).title).toBe("Review the plan · Search filters");
-    expect(of({ action: "resume_code_task", title: "Search filters" }).title).toBe("Resume the work · Search filters");
+    expect(of({ action: "resume_code_task", title: "Search filters" }).title).toBe("Approve the plan for Search filters");
     expect(of({ action: "review_architecture", app_name: "HelpDesk" }).title).toBe("Approve the architecture · HelpDesk");
     expect(of({ action: "resume_workflow", workflow_run_id: "wfr_9", gate: { workflow_name: "AML Alert Investigation", subject: "ALERT-3" } }).title)
       .toBe("AML Alert Investigation, ALERT-3");
@@ -352,6 +352,34 @@ describe("a card is three lines", () => {
     expect(refusal.tone).toBe("bad");
     expect(refusal.links[0]).toMatchObject({ label: "Open Setup", testid: "decision-link-fix" });
     expect(of({ action: "grant_tool_access" }, { question: "Let the builder use the browser?" }).title).toBe("Let the builder use the browser?");
+  });
+});
+
+describe("a build's plan gate reads as a plan approval (video 2, laptop run 4)", () => {
+  it("is titled as a plan approval, with the plan and why a person signs it inline", () => {
+    const lines = decisionCardLines({ ...BASE, id: "dec_plan", status: "pending",
+      question: "Approve the technical plan for \u201cLumen Pay tenant onboarding (corrected)\u201d before BOSS writes code?",
+      recommendation: { action: "resume_code_task", run_id: "crun_x", title: "Lumen Pay tenant onboarding (corrected)",
+        plan: "Files to change:\n- `config/tenants/lumen-pay.yaml` — insert a rate limit",
+        plan_summary: "Changes config/tenants/lumen-pay.yaml — insert a rate limit",
+        risk: { tier: 3, reason: "tier 3: raised from 1 because the task names \u201cpayments\u201d" } },
+    } as unknown as DecisionFeedItem, PID);
+    expect(lines.title).toBe("Approve the plan for Lumen Pay tenant onboarding (corrected)");
+    expect(lines.title).not.toMatch(/Resume the work/);
+    expect(lines.phrases[0]).toBe("Changes config/tenants/lumen-pay.yaml — insert a rate limit");
+    expect(lines.phrases.join(" · ")).toMatch(/tier 3: raised from 1/);
+  });
+
+  it("says who approved and how many more the two-person rule needs", async () => {
+    const { parseSeparation } = await import("../lib/decisions");
+    const rule = "Approved by someone other than the person who asked for it (it changes code)";
+    const words = "Approved by Paramaguru · needs 1 more approver (not the requester)";
+    const plan = { ...READY, id: "dec_two",
+      separation: parseSeparation({ rule, category: "code", kind: "resume_code_task", progress_words: words }),
+      allowedActions: MERGE_OFFERS.slice(0, 2) } as unknown as DecisionFeedItem;
+    const shown = q(one(plan), '[data-testid="decision-separation"]');
+    expect(shown?.textContent).toBe(words);
+    expect(shown?.dataset.twoPerson).toBe("1");
   });
 });
 
