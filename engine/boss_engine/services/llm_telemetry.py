@@ -477,6 +477,38 @@ def record_llm_call(
     return None
 
 
+def run_cost_micros(connection, run_id: str) -> int:
+    """WHAT A BUILD'S MODEL CALLS COST, from the one recording seam (llm_calls) — every call
+    of the build, a fix round after its review and the pull request's summary included."""
+    return int(connection.execute(
+        text("SELECT COALESCE(SUM(cost_usd_micros), 0) FROM llm_calls "
+             "WHERE code_task_run_id = :r"), {"r": run_id}).scalar() or 0)
+
+
+def reconcile_run_cost(connection, run_id: str) -> Optional[dict]:
+    """ONE SOURCE FOR A BUILD'S COST (video 2, laptop run 6): the build's own record
+    (`state.cost_usd_micros`) was written before its post-review fix round ($0.09) and its PR
+    summary call ($0.02), so it said $0.58 while every console surface, reading llm_calls, said
+    $0.69 — the calls it had really made. The record is set to the ledger's sum when the build
+    ends. Returns {before, after} when it changed, else None. Never raises."""
+    try:
+        with connection.begin_nested():
+            ledger = run_cost_micros(connection, run_id)
+            before = connection.execute(
+                text("SELECT (state->>'cost_usd_micros')::bigint FROM code_task_runs "
+                     "WHERE id = :r"), {"r": run_id}).scalar()
+            if before is not None and int(before) == ledger:
+                return None
+            connection.execute(
+                text("UPDATE code_task_runs SET state = jsonb_set(COALESCE(state, '{}'::jsonb), "
+                     "'{cost_usd_micros}', to_jsonb(CAST(:c AS bigint))) WHERE id = :r"),
+                {"c": ledger, "r": run_id})
+            return {"before": int(before or 0), "after": ledger}
+    except Exception as exc:  # noqa: BLE001 — the ledger still has every call
+        log.warning("build cost not reconciled for %s: %s", run_id, exc)
+        return None
+
+
 def record_agent_turns(
     turns: list,
     *,

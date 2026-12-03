@@ -3113,6 +3113,17 @@ def _fidelity_check(engine, run_id: str, root, remediation: dict, sandbox, *,
                                run_id, {"at": "check", "refused": _loosened[:20]})
             except Exception:  # noqa: BLE001 — the tree is safe whether or not it was recorded
                 _log_caught(logger)
+        # MINIMAL BY CONSTRUCTION: every hunk of the partner's file no finding explains is
+        # put back before review and the merge card, and said (input_fidelity.enforce_minimal).
+        validation = _input_fidelity.enforce_minimal(root, remediation, validation, _runner)
+        if validation.get("minimal_reverted"):
+            try:
+                with _transaction(engine) as c:
+                    emit_event(c, remediation.get("_project_id") or "",
+                               "code_task.unexplained_changes_reverted", "boss", "code_task_run",
+                               run_id, {"reverted": validation["minimal_reverted"][:20]})
+            except Exception:  # noqa: BLE001 — the tree is minimal whether or not it was recorded
+                _log_caught(logger)
         if validation.get("refused"):
             try:
                 with _transaction(engine) as c:
@@ -4396,6 +4407,39 @@ def _already_spawned_followup(engine, parent_run_id: str) -> bool:
         _log_caught(logger)
         logger.exception("could not check for an existing follow-up on %s", parent_run_id)
         return False
+
+
+def implement_attempts(max_repair: Any) -> int:
+    """THE IMPLEMENT STAGE'S CAP, IN ONE PLACE (video 2, laptop run 6): the first attempt plus
+    `repair_max` repairs, the escalation included. `repair_max: 1` ran three attempts (the
+    first, a repair, then a "frontier retry" on top of the cap) and escalated two to Opus."""
+    try:
+        return 1 + max(0, int(max_repair or 0))
+    except (TypeError, ValueError):
+        return 1
+
+
+def failure_caused(*, tests_passed: bool, impl_files: Sequence[Any], tests_untouched: bool,
+                   baseline: Any, fidelity_ok: Optional[bool], remediation: Any) -> bool:
+    """WHETHER THIS ATTEMPT'S FAILURE IS THE CHANGE'S — the one answer the repair loop's "another
+    round" and "a pricier model" read, from the same base compare (baseline_verify) the
+    nothing-broke gate and the merge gate use (#439/#441). Never a round for a failure that is
+    pre-existing or could not run here:
+
+      * a weakened test or an input-fidelity violation is the attempt's own: caused;
+      * no change at all: a remediation whose file needs none is not a failure to repair; any
+        other build that wrote nothing has not done the task (caused);
+      * a failing suite is caused only when the base compare names a caused failure (unknown —
+        no base compare — counts as caused)."""
+    if not tests_untouched or fidelity_ok is False:
+        return True
+    if not impl_files:
+        return not remediation
+    if tests_passed:
+        return False
+    if baseline is None:
+        return True
+    return bool(getattr(baseline, "caused", None))
 
 
 def _remediation_rejects_input(remediation: Any, validation: Any) -> bool:
@@ -10248,14 +10292,18 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         _warm_fix_attempted = [False]
         _warm_context_tokens = [0]
         baseline_record = None
-        for attempt in range(max_repair + 2):
+        # ONE CAP (implement_attempts), the escalation included; another round and a pricier
+        # model only for a failure the change caused (failure_caused).
+        _caused = [True]
+        for attempt in range(implement_attempts(max_repair)):
             _impl_ran[0] = True
             baseline_record = None
             if _warm_fix[0] and attempt:
                 # This attempt IS the warm fix: it runs in the reserved slice.
                 _warm_fix_ran[0] = True
                 set_llm_context(stage_deadline=_impl_deadline)
-            escalate_impl = attempt == max_repair + 1 and not _warm_fix[0]
+            escalate_impl = (attempt == max_repair and attempt > 0 and _caused[0]
+                             and not _warm_fix[0])
             if escalate_impl and not use_microvm and impl_session_id and not _warm_fix_attempted[0]:
                 # BOSSAPP-780: always run a same-model warm fix round with failing tests BEFORE
                 # paying for a cold model switch that throws away the prompt cache.
@@ -10603,9 +10651,14 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                             summary=r2.get("summary"), test_cmd=test_cmd)
                 _validation = _fidelity.pop("_validation", None)
                 ok = ok and bool(_fidelity.get("ok"))
+            _caused[0] = (not ok) and failure_caused(
+                tests_passed=tests_passed, impl_files=impl_files,
+                tests_untouched=tests_untouched, baseline=baseline_record,
+                fidelity_ok=(_fidelity.get("ok") if _fidelity is not None else None),
+                remediation=_remediation)
             repair_log.append({"attempt": attempt, "tests_passed": tests_passed,
                                "tests_untouched": tests_untouched,
-                               "impl_files": len(impl_files),
+                               "impl_files": len(impl_files), "caused": _caused[0],
                                **({"input_fidelity": [v["code"] for v in _fidelity["violations"]]}
                                   if _fidelity is not None else {}),
                                "cost_usd_micros": int(r2.get("cost_usd_micros") or 0)})
@@ -10652,7 +10705,17 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         escalation_rescued=bool(ok),
                         list_cost_usd_micros=int(r2.get("cost_usd_micros") or 0),
                     )
-            if ok or attempt == max_repair + 1 or _warm_fix_ran[0]:
+            if ok or attempt >= max_repair or _warm_fix_ran[0]:
+                break
+            if not _caused[0]:
+                # NOT THE CHANGE'S FAILURE: no repair round, no pricier model (failure_caused).
+                with _transaction(engine) as c:
+                    emit_event(c, project_id, "code_task.repair_skipped", "boss",
+                               "code_task_run", run_id,
+                               {"attempt": attempt,
+                                "why": ("the remediation needed no change" if not impl_files
+                                        else "every failing test fails on the base commit "
+                                             "too or could not run here")})
                 break
             _can_warm_fix = (not use_microvm and bool(impl_session_id)
                              and not _impl_over_budget(final=True))
@@ -10674,7 +10737,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                {"stage": "implement", "budget_minutes": _impl_budget_s // 60,
                                 "attempt": attempt, "failing_tests": failing_tests(fail_output)})
                 break
-            if attempt == max_repair and not use_microvm and not _warm_fix[0]:
+            if attempt == max_repair - 1 and not use_microvm and not _warm_fix[0]:
                 _before = dict(stage_routes.get("implement") or {})
                 try:
                     _esc_route[:] = list(_route_escalated("implement"))
@@ -14315,6 +14378,15 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # was already in the database. Deterministic and read-only, so it is a summary of
         # evidence rather than a second opinion about it, and wrapped because a retrospective
         # that can fail the run it describes is worse than none.
+        # ONE SOURCE FOR THE COST: the build's record is the ledger's sum of its calls, the
+        # fix round after review and the PR summary included (llm_telemetry.reconcile_run_cost).
+        try:
+            from .llm_telemetry import reconcile_run_cost
+
+            with _transaction(engine) as c:
+                reconcile_run_cost(c, run_id)
+        except Exception:  # noqa: BLE001
+            _log_caught(logger)
         try:
             from .run_retrospective import record as _record_retrospective
             with _transaction(engine) as c:

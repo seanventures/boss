@@ -489,6 +489,10 @@ def brief(c: Optional[Mapping[str, Any]]) -> str:
         "- The output must be a MINIMAL EDIT of the input: keep every route/block/key the input "
         "has unless a validator finding requires removing it; add only what a finding requires; "
         "never add routes, blocks or keys the input did not send.",
+        "- CHANGE ONLY THE LINES THE FINDINGS NAME. Do not tighten a setting no finding names "
+        "(`allow_credentials`, a CORS origin, a timeout), re-quote or re-space a value, or tidy "
+        "anything else: BOSS puts every change no finding explains back to the input's lines "
+        "before review, and lists it on the pull request.",
         "- Derive the output FROM THE INPUT (run the fixer on a copy of it, then hand-edit). "
         "Never start from another file, and never leave a pre-existing output in place.",
         "- Only claim a command ran (\"--fix applied\", \"the linter passes\") if you ran it.",
@@ -1484,6 +1488,78 @@ def enforce_no_loosening(root: Any, c: Mapping[str, Any]) -> list[dict]:
     except Exception:  # noqa: BLE001
         logger.info("input_fidelity: security loosening not enforced", exc_info=True)
         return []
+
+
+def unexplained_hunks(rec: Mapping[str, Any]) -> list[str]:
+    """The hunks of the partner's file → target that no finding explains (``fixes`` entries
+    with no finding: unexplained edits AND re-spellings), in the record's own hunk ids."""
+    # A finding of the checker explains its hunk; BOSS's own guard (an "unexplained security
+    # change", U-n) names a hunk precisely because nothing explains it.
+    explained = {str(f.get("hunk_id")) for f in rec.get("findings") or []
+                 if isinstance(f, Mapping) and f.get("hunk_id")
+                 and (f.get("source") or {}).get("kind") != "guard"}
+    explained |= {str(x.get("hunk_id")) for x in rec.get("fixes") or []
+                  if isinstance(x, Mapping) and x.get("finding") and x.get("hunk_id")}
+    return [str(x.get("hunk_id")) for x in rec.get("fixes") or []
+            if isinstance(x, Mapping) and not x.get("finding") and x.get("hunk_id")
+            and str(x.get("hunk_id")) not in explained]
+
+
+def enforce_minimal(root: Any, c: Mapping[str, Any], rec: dict,
+                    run: Optional[Callable[[str], Any]], *,
+                    ruleset: Optional[Mapping[str, Any]] = None) -> dict:
+    """A FIX OF A GIVEN FILE IS MINIMAL BY CONSTRUCTION (video 2, laptop run 6): every hunk of
+    the partner's file that no finding explains is put back to the partner's lines before
+    anything judges the build. The build had flipped `allow_credentials: true → false` and
+    quoted `/v1/payments` beside the one change gwlint asked for (a tenant `rate_limit`); the
+    merge guard then blocked on "an unexplained change in the original file".
+
+    The validator runs again on the reverted file. ``minimal_reverted`` lists what was put back
+    and why (the PR shows it). Returns the record (unchanged when nothing is unexplained). A
+    later build of the change (``_start_text``) is judged the same way, against the partner's
+    file. Never raises."""
+    try:
+        if not rec or rec.get("kind") == "repo_check" or not c.get("output"):
+            return rec
+        if rec.get("guard") or rec.get("error"):
+            # A SUBSTITUTED OR UNVALIDATED OUTPUT is the attempt's failure, judged as it is:
+            # putting lines back would hide a copied answer behind a "minimal" edit.
+            return rec
+        input_text = c.get("_input_text")
+        out_path = Path(root) / str(c["output"])
+        out_text = _read(out_path)
+        if not isinstance(input_text, str) or out_text is None:
+            return rec
+        wanted = set(unexplained_hunks(rec))
+        if not wanted:
+            return rec
+        from . import validators as _v
+
+        refuse: set = set()
+        reverted: list[dict] = []
+        by_id = {str(x.get("hunk_id")): x for x in rec.get("fixes") or []
+                 if isinstance(x, Mapping)}
+        for h in _v.hunks(input_text, out_text):
+            if str(h["id"]) not in wanted:
+                continue
+            for k, _old, _new in _v._pairs(h):
+                refuse.add((h["id"], k))
+            fix = by_id.get(str(h["id"])) or {}
+            reverted.append({"hunk": h["id"], "line": int(h["i1"]) + 1,
+                             "before": _v.mask(fix.get("before")) if fix.get("before") else None,
+                             "after": _v.mask(fix.get("after")) if fix.get("after") else None,
+                             "why": ("a re-spelling no finding asked for" if fix.get("formatting")
+                                     else "no finding or validator rule asked for it")})
+        if not refuse:
+            return rec
+        out_path.write_text(refused_text(input_text, out_text, refuse))
+        new_rec = run_validation(root, c, run, ruleset=ruleset)
+        keep = {k: rec[k] for k in ("refused", "refused_error", "security_refused") if k in rec}
+        return {**new_rec, **keep, "minimal_reverted": reverted}
+    except Exception:  # noqa: BLE001 — a revert that could not run is said on the record
+        logger.info("input_fidelity: minimal edit not enforced", exc_info=True)
+        rec["minimal_error"] = "unexplained changes could not be reverted on this tree"
+        return rec
 
 
 # ── start from a file: the original is the change's first commit ──────────────────────────────

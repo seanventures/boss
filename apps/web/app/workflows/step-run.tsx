@@ -318,7 +318,9 @@ const TOOL_WORDS: Record<string, string> = { bash: "a shell command", shell: "a 
 
 /** A process log's logger as a subsystem name: "db" → "Database". */
 function loggerWords(logger: string): string {
-  const k = logger.toLowerCase();
+  // The module, not its package path: "boss_engine.services.governed_code_task_service" read
+  // "Boss engine services Build runner" (video 2, laptop run 6).
+  const k = (logger.toLowerCase().split(".").pop() ?? "").trim();
   return INTERNAL_SERVICE_LABELS[k] ?? (k === "db" ? "Database" : kindWords(`x.${k}`));
 }
 
@@ -326,9 +328,19 @@ function loggerWords(logger: string): string {
  *  run=crun_5f round=1") as words ("Fix round changed nothing"); anything else, its first clause. */
 function messageWords(message: unknown): string {
   const m = String(message ?? "").trim();
-  const id = /^([a-z0-9_]+(?:\.[a-z0-9_]+)+)(?:\s+[\w.-]+=\S*)*\s*$/.exec(m);
-  return id ? kindWords(id[1]) : firstClause(m);
+  const id = eventIdOf(m);
+  return id ? kindWords(id) : firstClause(m);
 }
+
+function eventIdOf(message: string): string | null {
+  const id = /^([a-z0-9_]+(?:\.[a-z0-9_]+)+)(?:\s+[\w.-]+=\S*)*\s*$/.exec(message);
+  return id ? id[1] : null;
+}
+
+/** Process log events that read as a whole sentence on their own, with no subsystem in front. */
+const PLAIN_LOG_EVENTS: Record<string, string> = {
+  "code_task.fix_round_changed_nothing": "The fix round made no changes",
+};
 
 /** The diagnostic line a successful command's output carries — a compiler-style warning or a
  *  deprecation, with or without a `file:line:` lead — or null when there is none. */
@@ -386,6 +398,8 @@ export function stepLogSentence(item: Pick<ActivityLogItem, "source" | "kind" | 
   // A PROCESS LOG LINE: its subsystem and its own message, never "Log Db".
   if (item.source === "app_log") {
     const logger = String(data.logger ?? data.service ?? item.kind.replace(/^log\./, ""));
+    const plain = PLAIN_LOG_EVENTS[eventIdOf(String(data.message ?? item.body ?? "").trim()) ?? ""];
+    if (plain) return plain;
     const said = messageWords(data.message ?? item.body);
     const who = loggerWords(logger);
     return said ? cleanStepLogWords(`${who}: ${said}`) : null;

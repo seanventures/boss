@@ -1061,6 +1061,14 @@ def report_markdown(rec: Optional[Mapping[str, Any]]) -> str:
         # the input had was put back.
         lines += ["**Kept the input's security settings:** " + "; ".join(
             f"`{_cell(x.get('key'))}` ({_cell(x.get('why'))})" for x in kept[:6]), ""]
+    put_back = [x for x in rec.get("minimal_reverted") or [] if isinstance(x, Mapping)]
+    if put_back:
+        # SAID, NOT ONLY DONE (input_fidelity.enforce_minimal): the partner's lines no finding
+        # asked to change were put back.
+        lines += ["**Put back (no finding asked for these):** " + "; ".join(
+            f"line {_cell(x.get('line'))}: `{_cell(x.get('after') or '')}` → "
+            f"`{_cell(x.get('before') or '')}` ({_cell(x.get('why'))})" for x in put_back[:6]),
+            ""]
     if findings:
         order = {level: n for n, level in enumerate(PLEVELS)}
         rows = sorted(findings, key=lambda f: (f.get("status") != "open",
