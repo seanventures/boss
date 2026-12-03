@@ -47,6 +47,23 @@ def test_a_card_raised_before_the_rule_is_filled_at_display_time():
         {"action": "review_pull_request"}
 
 
+def test_the_producer_adds_only_the_plan_fields():
+    got = plan_card.extras(run_id="crun_x", title="Lumen Pay", question=QUESTION,
+                           design={"plan": PLAN})
+    assert set(got) == {"title", "plan_summary"} and got["title"] == "Lumen Pay"
+
+
+def test_the_plan_card_still_asks_a_person():
+    from boss_engine.services import autonomy_gate, decision_actions
+
+    rule = autonomy_gate.rule_for({"recommendation": {"action": "resume_code_task"}})
+    assert rule is not None
+    assert "resume_code_task" in decision_actions.CARRIED_OUT_ON_APPROVAL
+    # Tier 3: the two-person rule holds it for people, whatever its class.
+    two = autonomy_gate._two_person_tier({"risk_tier": 3}, {"action": "resume_code_task"})
+    assert two == 3
+
+
 def test_the_risk_reason_comes_from_the_builds_own_record():
     got = plan_card.risk_words({"tier": 1, "rule_tier": 1, "by": "lineage",
                                 "reason": "tier 1 by the rules: a bounded change to existing code"})
@@ -59,7 +76,7 @@ def test_the_plan_gate_and_every_card_read_go_through_plan_card():
     from boss_engine.services import governed_code_task_service as gov
 
     src = inspect.getsource(gov._block_for_plan_approval)
-    assert "_plan_card.fill(" in src and '"title":' in src
+    assert "_plan_card.extras(" in src and '"action": "resume_code_task"' in src
     import pathlib
 
     api = (pathlib.Path(__file__).resolve().parents[2] / "apps/api/app/main.py").read_text()

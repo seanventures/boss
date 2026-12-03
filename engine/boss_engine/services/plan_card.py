@@ -107,4 +107,13 @@ def fill(rec: Mapping[str, Any], *, question: Optional[str] = None, design: Any 
     return out
 
 
-__all__ = ["ACTION", "fill", "plan_summary", "risk_words", "task_title"]
+def extras(*, run_id: str, title: Optional[str], question: Optional[str], design: Any = None,
+           connection: Any = None) -> dict[str, Any]:
+    """Only the fields `fill` adds (title, plan_summary, risk), for a producer that writes the
+    card's own action literally (the autonomy and decision-action scans read it there)."""
+    filled = fill({"action": ACTION, "run_id": run_id, "title": str(title or "")[:200]},
+                  question=question, design=design, connection=connection)
+    return {k: filled[k] for k in ("title", "plan_summary", "risk") if filled.get(k)}
+
+
+__all__ = ["ACTION", "extras", "fill", "plan_summary", "risk_words", "task_title"]
