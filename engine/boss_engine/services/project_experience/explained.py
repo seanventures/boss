@@ -426,7 +426,10 @@ def built_from(state: Mapping[str, Any], fctx: Mapping[str, Any],
     files_n = state.get("files_changed") if isinstance(state.get("files_changed"), int) else len(impl) + len(tests)
     rounds = fctx.get("review_rounds") if isinstance(fctx.get("review_rounds"), list) else []
     deferred = [d for d in state.get("deferred_findings") or [] if isinstance(d, dict) and d.get("text")]
-    passed = state.get("tests_passed")
+    from ..test_evidence import tests_state as _tests_state
+
+    _tstate, _twhy = _tests_state(state)      # the ONE reading: baseline-aware
+    passed = {"passed": True, "failed": False}.get(_tstate)
     n_tests = _test_count(state.get("impl_summary"), state.get("qa_summary"))
     raised = _findings_raised(rounds)
 
@@ -442,6 +445,8 @@ def built_from(state: Mapping[str, Any], fctx: Mapping[str, Any],
         t_bits.append(f"all {n_tests} tests pass" if n_tests else "tests pass")
     elif passed is False:
         t_bits.append("tests were failing at the end")
+    elif _tstate == "not_caused":
+        t_bits.append("the failing tests are not this change's (" + str(_twhy or "")[:120] + ")")
     if t_bits:
         facts.append("Tests: " + ", ".join(t_bits))
     r_bits = []

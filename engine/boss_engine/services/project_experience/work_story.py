@@ -171,9 +171,14 @@ def story(connection: Connection, project_id: str, work_id: str) -> dict[str, An
                          _pr_link(pr_url) if _is_local_pr(pr_url) else f"{pr_url}/files")}
                               if pr_url else None)}
     review_bits = []
-    if state.get("tests_passed") is True:
+    from ..test_evidence import tests_state as _tests_state
+
+    _tstate, _ = _tests_state(state)          # the ONE reading: baseline-aware
+    if _tstate == "passed":
         review_bits.append("tests pass")
-    elif state.get("tests_passed") is False:
+    elif _tstate == "not_caused":
+        review_bits.append("test failures not caused by this change")
+    elif _tstate == "failed":
         review_bits.append("tests failing")
     if rounds:
         review_bits.append(f"{len(rounds)} review round{'s' if len(rounds) != 1 else ''}")

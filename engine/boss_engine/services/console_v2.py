@@ -482,7 +482,10 @@ def _gate_rows(state: dict, run: dict) -> list[dict[str, Any]]:
         return {"label": label, "ok": None if skipped else ok,
                 "skipped": skipped, "note": (note or None)}
 
-    tests_passed = state.get("tests_passed")
+    from .test_evidence import tests_state as _tests_state
+
+    _tstate, _twhy = _tests_state(state)      # the ONE reading: baseline-aware
+    tests_passed = True if _tstate == "not_caused" else state.get("tests_passed")
     exit_code = state.get("test_exit_code")
     adversarial = str(state.get("adversarial_verdict") or "")
     security = str(state.get("security_verdict") or "")
@@ -492,7 +495,8 @@ def _gate_rows(state: dict, run: dict) -> list[dict[str, Any]]:
     return [
         row("Code built / tests pass", bool(tests_passed),
             tests_passed is None and exit_code is None,
-            f"exit {exit_code}" if exit_code is not None else None),
+            (_twhy if _tstate == "not_caused"
+             else f"exit {exit_code}" if exit_code is not None else None)),
         row("Code review (adversarial)", adversarial == "survived",
             adversarial in _NOT_RUN, adversarial or None),
         row("Security clean", security == "clean", security in _NOT_RUN, security or None),

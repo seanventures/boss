@@ -58,7 +58,10 @@ def score_delivery(state: dict, *, pr_number: Optional[int],
     problems: list[str] = []
     if not pr_number:
         problems.append("no pull request was opened")
-    if state.get("tests_passed") is not True:
+    from .test_evidence import tests_state as _tests_state
+
+    _tstate, _ = _tests_state(state)          # the ONE reading: baseline-aware
+    if _tstate not in ("passed", "not_caused"):
         problems.append("tests did not pass")
 
     verdicts = {
@@ -82,7 +85,7 @@ def score_delivery(state: dict, *, pr_number: Optional[int],
 
     if not problems:
         grade = "good"
-    elif pr_number and state.get("tests_passed") is True:
+    elif pr_number and _tstate in ("passed", "not_caused"):
         grade = "fair"          # it shipped and it works; the governance around it did not
     else:
         grade = "poor"
