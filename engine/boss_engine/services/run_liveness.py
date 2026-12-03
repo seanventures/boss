@@ -272,6 +272,13 @@ def stalled_since(*, status: Optional[str], phase: Optional[str], last_activity:
       status was never closed) → stalled once quiet for HANDED_OFF_GRACE_SECONDS;
     * otherwise → stalled once silent past the stall horizon (`progressing`'s rule), job or not.
     """
+    if str(status or "") == "waiting_on_environment" and last_activity is not None:
+        # PARKED ON THE ENVIRONMENT (BOSSAPP-1561): waiting, not stalled, while its job is there
+        # to resume it; with no live job (a park that hit its except path) it is stalled, so it
+        # can never wait for ever (environment_blockers._unstick_orphans hands it back).
+        if live_job:
+            return None
+        return last_activity if (now - last_activity).total_seconds() >= horizon_seconds else None
     if executing or str(status or "") not in WORKING or last_activity is None:
         return None
     quiet = (now - last_activity).total_seconds()

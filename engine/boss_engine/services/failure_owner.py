@@ -418,7 +418,7 @@ def _lineage_newest(c: Any, project_id: str, root: str) -> Optional[dict[str, An
     return dict(row) if row else None
 
 
-_BUILD_LIVE = ("running", "queued", "repairing", "waiting_for_github", "provisioning",
+_BUILD_LIVE = ("running", "queued", "repairing", "waiting_for_github", "waiting_on_environment", "provisioning",
                "waiting_on_person")
 
 

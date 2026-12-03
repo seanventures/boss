@@ -650,6 +650,18 @@ def _explain(error: object, *, source_id: Optional[str] = None) -> dict:
             "action": "Nothing to do — it starts by itself when the work using it finishes.",
             "href": None, "retry": True,
         }
+    # THE ENVIRONMENT, NOT THE MODEL'S ANSWER (environment_blockers, BOSSAPP-1561): no internet,
+    # DNS, a usage limit, no credit, a provider outage — one plain line and its fix, the same
+    # words the parked step shows. Words only here (verify=False): explaining does no I/O.
+    from .environment_blockers import AUTH_CAUSES, classify as _environment
+
+    blocked = _environment(error, source_id=source_id, verify=False)
+    if blocked is not None and blocked.cause not in AUTH_CAUSES:
+        return {
+            "kind": f"environment_{blocked.cause}", "headline": blocked.headline,
+            "action": blocked.fix, "href": None, "retry": True,
+            "detail": blocked.detail[-300:],
+        }
     if is_login_rejected(lowered):
         return {
             "kind": "login_rejected",
@@ -868,6 +880,13 @@ def mark_login(connection, project_id: str, source_id: Optional[str], *, rejecte
              "updated_at = now() WHERE project_id = :p AND source_id = :s"),
         {"state": "rejected" if rejected else "ok", "p": project_id, "s": source_id},
     )
+    if not rejected:
+        # The login just worked: what waited on it goes now (environment_blockers).
+        from . import environment_blockers
+
+        environment_blockers.poke(connection, reason=f"{source_id} login worked",
+                                  causes=environment_blockers.AUTH_CAUSES,
+                                  source_id=source_id, resolve_now=True)
 
 
 def clear_login_state(connection, project_id: str, source_id: Optional[str]) -> None:
@@ -886,3 +905,11 @@ def clear_login_state(connection, project_id: str, source_id: Optional[str]) -> 
              "WHERE project_id = :p AND source_id = :s"),
         {"p": project_id, "s": source_id},
     )
+    # A NEW CREDENTIAL (`boss connect`, Setup's Sign in / Add model): whatever waited on this
+    # source's login, credit or limit is tried again now (environment_blockers). A login that is
+    # still bad parks it again at once, its `since` kept.
+    from . import environment_blockers
+
+    environment_blockers.poke(connection, reason=f"{source_id} credential updated",
+                              causes=environment_blockers.CREDENTIAL_CAUSES,
+                              source_id=source_id, resolve_now=True)

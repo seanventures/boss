@@ -54,3 +54,12 @@
 .sw-stalled-next { font-size: var(--fs-tag); color: var(--ink-soft, inherit); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .sw-stalled-next[data-who="you"] { color: var(--amber); font-weight: 600; }
 .sw-stalled-acts { display: inline-flex; gap: 12px; font-size: var(--fs-tag); }
+/* WAITING ON THE ENVIRONMENT (components/environment-wait.tsx, BOSSAPP-1561): calm, never red —
+   the cause's icon in amber, words and fix as the other why lines. Tokens only. */
+.sw-why-env { align-items: center; }
+.sw-why-env > svg { flex: none; color: var(--amber); }
+.env-banners { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+/* The run card's environment wait (app/delivery-workflows-ui.tsx): a wait, not a failure. */
+.dw-env-wait { color: var(--warn, var(--amber)); display: grid; gap: 6px; }
+.dw-env-wait p { margin: 0; font-size: inherit; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.dw-env-wait[data-resumed="true"] { color: var(--muted); }

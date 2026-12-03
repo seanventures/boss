@@ -541,9 +541,11 @@ def attempt_state(r: Mapping[str, Any], now: datetime, horizon: float
         # OBS-02: no worker holds its job yet (run_liveness.waiting_for_worker_sql) — queued,
         # never Running, on every surface.
         state = "planned"
-    elif status == "waiting_for_github":
+    elif status in ("waiting_for_github", "waiting_on_environment"):
         # BOSSAPP-922: built and committed on this machine, the push waits for GitHub. Never
         # failed, never stalled: BOSS pushes it on its own (the row says when it tries next).
+        # BOSSAPP-1561: parked on the environment (no internet, a login, a limit, the disk):
+        # never failed, never stalled; its why line says what it waits on and the fix.
         return "running", None
     else:
         state = "running"
@@ -1244,7 +1246,7 @@ def _build_items(connection: Connection, project_id: str,
 _NO_BRIEF = "d41d8cd98f00b204e9800998ecf8427e"
 #: A newer build that can take over: still moving, or completed. A failed or cancelled one can't.
 _TAKES_OVER = ("completed", "running", "queued", "provisioning", "repairing",
-               "waiting_for_github")
+               "waiting_for_github", "waiting_on_environment")
 
 
 def _replaced(found: list[dict[str, Any]]) -> None:

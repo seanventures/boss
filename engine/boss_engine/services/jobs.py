@@ -1481,6 +1481,29 @@ class JobLeaseService:
             )
             return held
 
+        # THE ENVIRONMENT IS NOT THE WORK (environment_blockers, BOSSAPP-1561): parked with its
+        # attempt handed back, woken the moment the blocker clears — never dead-lettered for it.
+        # A build parks itself at its stage boundary (park_build); a chat turn has a person
+        # waiting on it and says the plain reason there (model_failures.explain_turn_failure).
+        if not str(row["kind"]).startswith(("code.task", "agent.")):
+            from . import environment_blockers
+
+            # No probe inside this transaction (readings only); a login/limit/outage counts
+            # only when the failure names BOSS's own model source.
+            blocker = environment_blockers.classify(
+                str((error or {}).get("message") or (error or {}).get("error") or ""),
+                source_id=(error or {}).get("source_id") or None, connection=connection)
+            if blocker is not None:
+                prior = connection.execute(text("SELECT last_error FROM jobs WHERE id = :id"),
+                                           {"id": job_id}).scalar()
+                parked, refused = environment_blockers.park_job(connection, self, dict(row),
+                                                                blocker, prior)
+                if parked is not None:
+                    return parked
+                error = {**(error or {}), "message": f"{refused} ({(error or {}).get('message') or ''})"}
+                if refused.startswith("Waited"):
+                    retryable = False
+
         if retryable and int(row["attempt"]) < int(row["max_attempts"]):
             next_run_after = current_time + timedelta(seconds=retry_delay_seconds)
             connection.execute(

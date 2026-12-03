@@ -83,6 +83,16 @@ def start_all(engine: Any, settings: Any) -> dict[str, bool]:
         _log.warning("Codex login refresher not started", exc_info=True)
         started["codex_login"] = False
     try:
+        # Environment blockers (BOSSAPP-1561): re-probe what parked work waits on (network, DNS,
+        # a login, a usage limit's reset, free disk, a host that slept) and wake it when clear.
+        from . import environment_blockers
+
+        environment_blockers.start(engine, settings)
+        started["environment_blockers"] = True
+    except Exception:  # noqa: BLE001
+        _log.warning("environment blocker watch not started", exc_info=True)
+        started["environment_blockers"] = False
+    try:
         # A HOST THAT SLEPT IS NOT A STALLED BUILD (host_suspend): a frozen process is said on
         # the timeline of every build it was executing.
         from . import host_suspend

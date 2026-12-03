@@ -9114,6 +9114,17 @@ def project_host_advice_endpoint(project_id: str) -> dict:
         return host_advice(connection, project_id)
 
 
+@app.get("/v1/projects/{project_id}/environment-blockers")
+@permit(P.SYSTEM_READ, scope=Scope.project(path="project_id"))
+def project_environment_blockers_endpoint(project_id: str) -> dict:
+    """What parked work waits on (environment_blockers, BOSSAPP-1561): ONE banner per blocker —
+    no internet, a login, a usage limit, the disk — each with since when and the fix. Empty when
+    nothing waits: a banner that is always on is one nobody reads."""
+    from boss_engine.services.environment_blockers import banners
+    with begin(engine) as connection:
+        return {"blockers": banners(connection)}
+
+
 @app.post("/v1/self/host-stall")
 @permit(P.WORKER_LEASE)
 def record_host_stall_endpoint(payload: open_bodies.HostStallBody) -> dict:

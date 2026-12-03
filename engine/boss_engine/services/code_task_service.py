@@ -1407,7 +1407,8 @@ def change_request(instructions: str, *, title: Optional[str] = None,
 
 
 #: A follow-up still on its way: a second identical request joins it instead of queuing another.
-FOLLOWUP_IN_FLIGHT = ("queued", "running", "repairing", "waiting_for_github", "waiting_on_person")
+FOLLOWUP_IN_FLIGHT = ("queued", "running", "repairing", "waiting_for_github", "waiting_on_person",
+                      "waiting_on_environment")
 
 
 def followup_brief_key(instructions: Any) -> str:
@@ -2068,7 +2069,9 @@ def lineage_branch_owner(connection, project_id: str, root: str,
     try:
         rows = connection.execute(sql(
             "SELECT id, title, pull_request_number FROM code_task_runs WHERE project_id = :p "
-            "AND status = 'running' AND (id = :r OR finalize_ctx->>'root_run_id' = :r) "
+            # A build PARKED on the environment (BOSSAPP-1561) still holds its branch.
+            "AND status IN ('running', 'waiting_on_environment') "
+            "AND (id = :r OR finalize_ctx->>'root_run_id' = :r) "
             "ORDER BY created_at DESC"), {"p": project_id, "r": root}).mappings().all()
     except Exception:  # noqa: BLE001 — an unreadable lineage never blocks the work
         logger.debug("lineage_branch_owner_failed", exc_info=True)

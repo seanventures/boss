@@ -6202,6 +6202,14 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         return {"status": "superseded", "done": True, "reason": str(exc)}
     if run is None:
         return {"status": "not_found", "done": True}
+    from .environment_blockers import WAITING_STATUS as _ENV_WAITING
+    if run["status"] == _ENV_WAITING:
+        # PARKED ON THE ENVIRONMENT (BOSSAPP-1561) and its job came back without a resolve (the
+        # watcher's safety net): try again; a blocker that still holds parks it again at once.
+        with _transaction(engine) as c:
+            c.execute(sql("UPDATE code_task_runs SET status = 'running', updated_at = now() "
+                          "WHERE id = :id AND status = :w"), {"id": run_id, "w": _ENV_WAITING})
+        run = {**run, "status": "running"}
     if run["status"] != "running" or run["pull_request_url"]:
         return {"status": run["status"], "done": True,
                 "pull_request_url": run["pull_request_url"], "decision_id": run["decision_id"]}
@@ -14510,6 +14518,25 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 return handed
         if _owned.was_cancelled(run_id) or isinstance(exc, _owned.OwnerCancelled):
             return _honour_cancel(CodeTaskCancelled(f"stopped while running: {exc}"[:300]))
+        # THE ENVIRONMENT IS NOT THE WORK (environment_blockers, BOSSAPP-1561): no internet, a
+        # usage limit, a login that expired, a full disk. The build is never failed for it and
+        # no partial PR carries the raw error: its job goes back with no attempt spent and it
+        # resumes from its last completed stage the moment the blocker clears. A Claude org
+        # spend cap keeps its own path (spend_cap_failover hops the run onto another engine).
+        from . import environment_blockers as _env_blockers
+        from .harness_failures import failure_of as _harness_verdict
+        from .spend_cap_failover import is_claude_monthly_spend_limit as _spend_cap
+        _blocker = _env_blockers.classify(exc, engine=build_engine,
+                                          verdict=_harness_verdict(exc, run_id))
+        _env_refused = None
+        if _blocker is not None and not _spend_cap(str(exc)):
+            _parked = _env_blockers.park_build(engine, jobs, run_id, project_id, fencing_token,
+                                               _blocker, stage=_current_phase_name(engine, run_id))
+            if _parked is not None:
+                _finish_vms(success=False)
+                return _parked
+            # Waited too long, or not the environment after all: it fails, saying so.
+            _env_refused = _env_blockers.refusal_of_build(run_id)
         _finish_vms(success=False)  # retain stage VMs for root-causing via the console
         # THE ENGINE COULD NOT RUN (harness_failures) — whatever exception carried the run here
         # (a stage may have swallowed the HarnessFailure and died of what followed), the verdict
@@ -14521,6 +14548,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # and the substrate the run was on (that's the first question when root-causing).
         reason = (harness.sentence() if harness is not None
                   else (str(exc).strip() or f"{type(exc).__name__} with no message"))
+        if _env_refused:
+            reason = f"{_env_refused} ({reason})"
         reason = f"{reason} [substrate={execution_substrate}]"
         from .code_task_service import classify_pipeline_exception
         from .spend_cap_failover import apply_spend_cap_failover
