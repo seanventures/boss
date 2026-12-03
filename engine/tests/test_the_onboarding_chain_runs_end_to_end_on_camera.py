@@ -6,7 +6,8 @@ Acceptance → production): each a class, fixed where it is decided.
     holds the merge (review_packet) and, on a config-only change, never spawns a follow-up build;
   * a gate that does not apply to a config-only change is not "needed" at production;
   * a step that names only the environment deploys to the project's one config target there;
-  * a check with nothing to hold the work to reads "Not checked", never "Accepted"; the step's
+  * a check with nothing to hold the work to reads "Couldn't check: no contract", never
+    "Accepted"; the step's
     note is a sentence, not the report's "VERDICT:" marker;
   * the Acceptance Agent's plan is told where the deployed target is;
   * a run that ends REJECTED withdraws the merge cards of the builds it started;
@@ -134,7 +135,7 @@ def test_a_step_that_names_only_the_environment_finds_the_one_target(eng, projec
 
 def test_nothing_to_check_reads_not_checked_and_the_note_is_a_sentence():
     banner = acc_report.verdict_banner({"verdict": "no_items", "counts": {}, "items": []})
-    assert banner["headline"].startswith("VERDICT: ! Not checked")
+    assert banner["headline"].startswith("VERDICT: ! Couldn't check: no contract")
     assert "Accepted" not in banner["headline"]
     met = acc_report.verdict_banner({"verdict": "met", "counts": {"met": 7}, "items": [
         {"n": i, "status": "met"} for i in range(1, 8)]})

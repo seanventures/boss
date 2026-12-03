@@ -18900,3 +18900,19 @@ DO $$ BEGIN
   END IF;
 END $$;
 
+
+-- A CANCELLED RUN'S HELD BUILDS END CANCELLED (video 2, practice run 8). A build held `blocked`
+-- (its plan, a gate override, a template hold, a PR not created) under a workflow run that was
+-- cancelled stayed `blocked` for ever: the cancel left a blocked build whose phase was `done`,
+-- and the console listed it under Stopped where it could not be stopped (crun_c988a283). The
+-- cancel now stops it (workflows._cancel_build); this repairs the ones it left. Applied by the
+-- upgrade's schema migration. Idempotent: a repaired row is no longer `blocked`.
+UPDATE code_task_runs
+   SET status = 'cancelled',
+       updated_at = now(),
+       error = 'Stopped: its workflow run was cancelled',
+       finalize_ctx = COALESCE(finalize_ctx, '{}'::jsonb) || jsonb_build_object(
+         'cancelled_by', 'boss', 'cancelled_phase', COALESCE(phase, ''),
+         'cancelled_why', 'its workflow run was cancelled', 'blocked_error', COALESCE(error, ''))
+ WHERE status = 'blocked'
+   AND finalize_ctx->>'workflow_run_id' IN (SELECT id FROM workflow_runs WHERE status = 'cancelled');

@@ -151,6 +151,44 @@ def plain_headline(banner: Mapping[str, Any]) -> str:
     return re.sub(r"^\s*VERDICT:\s*[✓✗!]?\s*", "", str(banner.get("headline") or "")).strip()
 
 
+#: The words for a check that had no contract to hold the work to (stored verdict `no_items`).
+NO_CONTRACT_WORDS = "Couldn't check: no contract"
+#: Every verdict a surface shows (card, report, step, Findings): one of these, from
+#: `verdict_banner`, never a surface's own reading of the stored verdict.
+BANNER_VERDICTS = ("met", "not_met", "not_run", "no_contract")
+
+
+def banner_verdict(stored: Any, accepted: bool) -> str:
+    """The shown verdict of a stored one: `met` only when accepted, `no_contract` for a check
+    with nothing to hold the work to, `not_run` for one that did not run, else `not_met`."""
+    v = str(stored or "not_run").lower()
+    if accepted:
+        return "met"
+    if v == "no_items":
+        return "no_contract"
+    return "not_run" if v == "not_run" else "not_met"
+
+
+def verdict_words(banner: Mapping[str, Any]) -> str:
+    """The banner's verdict in a few words, for a card or a chip, in the report's own words:
+    "Accepted", "Not accepted · 2 gaps", "Not accepted · 3 open findings", "Couldn't check: no
+    contract", "Not checked"."""
+    v = str(banner.get("verdict") or "")
+    if v == "no_contract":
+        return NO_CONTRACT_WORDS
+    if v == "not_run":
+        return "Not checked"
+    if banner.get("accepted"):
+        return "Accepted"
+    c = dict(banner.get("counts") or {})
+    gaps = sum(int(c.get(k) or 0) for k in ("partial", "missing", "unjudged", "human"))
+    if gaps:
+        return f"Not accepted · {gaps} gap{'s' if gaps != 1 else ''}"
+    headline = str(banner.get("headline") or "")
+    tail = headline.rsplit(" · ", 1)[-1] if " · " in headline else headline.split("— ", 1)[-1]
+    return f"Not accepted · {tail.strip()}" if "open finding" in tail else "Not accepted"
+
+
 def verdict_banner(check: Mapping[str, Any], *,
                    open_rows: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Verdict banner data for the report and UI, enforcing Invariant I4."""
@@ -194,9 +232,10 @@ def verdict_banner(check: Mapping[str, Any], *,
     counts_text = " · ".join(bits) if bits else (check.get("why") or verdict)
     if accepted:
         headline = f"VERDICT: ✓ Accepted — {counts_text}"
-    elif verdict == "no_items" and not blocking:
-        headline = ("VERDICT: ! Not checked — the run named no acceptance criteria to hold the "
-                    "work to")
+    elif verdict == "no_items":
+        # NO CONTRACT, NO VERDICT (video 2 run 8): nothing was checked, so it is neither a pass
+        # nor "Not accepted" — open findings stay listed in the detail, never as the verdict.
+        headline = f"VERDICT: ! {NO_CONTRACT_WORDS}"
     elif verdict == "not_run":
         headline = f"VERDICT: ! Not checked — {check.get('why') or 'check did not run'}"
     else:
@@ -224,10 +263,12 @@ def verdict_banner(check: Mapping[str, Any], *,
         detail_parts.append(f"since last check: {diff_line}")
     if check.get("why") == "budget":
         detail_parts.append(str(check.get("budget_note") or "stopped at budget"))
+    if verdict == "no_items" and blocking:
+        detail_parts.append(bits[-1] if bits else "open findings")
 
     return {
         "accepted": accepted,
-        "verdict": "met" if accepted else ("not_run" if verdict == "not_run" else "not_met"),
+        "verdict": banner_verdict(verdict, accepted),
         "headline": headline,
         "detail": " · ".join(detail_parts),
         "diff_line": diff_line,
@@ -608,4 +649,7 @@ __all__ = [
     "refresh_run_report",
     "ticket_comment",
     "verdict_banner",
+    "verdict_words",
+    "banner_verdict",
+    "NO_CONTRACT_WORDS",
 ]

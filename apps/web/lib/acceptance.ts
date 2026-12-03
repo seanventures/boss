@@ -102,7 +102,7 @@ export type AccCommand = {
   stdout?: string; stderr?: string;
 };
 export type Banner = {
-  accepted: boolean; verdict: "met" | "not_met" | "not_run"; headline: string; detail: string; diff_line: string;
+  accepted: boolean; verdict: "met" | "not_met" | "not_run" | "no_contract"; headline: string; detail: string; diff_line: string;
   counts: { met: number; partial: number; missing: number; human: number; unjudged: number };
 };
 export type FlowNode = { key: string; label: string; detail: string; state: "done" | "bad" | "now" | "todo"; run_id?: string };
@@ -146,7 +146,8 @@ export function parseBanner(v: unknown): Banner {
     accepted: b.accepted === true,
     // NO VERDICT IS NOT CHECKED, never "Not accepted" (a skipped Acceptance step read "Not
     // accepted · 4 P1"): only a check that judged the work says not_met.
-    verdict: verdict === "met" || verdict === "not_met" ? verdict : "not_run",
+    // NO CONTRACT is its own verdict (engine report.verdict_banner): "Couldn't check: no contract".
+    verdict: verdict === "met" || verdict === "not_met" || verdict === "no_contract" ? verdict : "not_run",
     headline: s(b.headline), detail: s(b.detail), diff_line: s(b.diff_line),
     counts: { met: n(c.met), partial: n(c.partial), missing: n(c.missing), human: n(c.human), unjudged: n(c.unjudged) },
   };
@@ -358,13 +359,15 @@ export function cardAcceptanceOf(recommendation: unknown): CardAcceptance | null
 
 // ── sentences ───────────────────────────────────────────────────────────────────────────────
 
-/** "Not accepted" / "Accepted" / "Not checked": the banner's own word, never the raw verdict. */
+/** "Not accepted" / "Accepted" / "Not checked" / "Couldn't check: no contract": the banner's
+ *  own word (the engine's report.verdict_words), never the raw verdict. */
 export function verdictWord(b: Pick<Banner, "accepted" | "verdict">): string {
   if (b.accepted) return "Accepted";
+  if (b.verdict === "no_contract") return "Couldn't check: no contract";
   return b.verdict === "not_run" ? "Not checked" : "Not accepted";
 }
 export function verdictTone(b: Pick<Banner, "accepted" | "verdict">): Tone {
-  return b.accepted ? "green" : b.verdict === "not_run" ? "amber" : "red";
+  return b.accepted ? "green" : b.verdict === "not_run" || b.verdict === "no_contract" ? "amber" : "red";
 }
 
 /** "11 min", "45 s", "1 h 4 min". */
@@ -377,6 +380,13 @@ export function durationWords(ms: number): string {
   return `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
 }
 export const money = (usd: number): string => `$${(usd || 0).toFixed(2)}`;
+/** A check's cost as people read it ("$0.42", "<$0.01"), or "" when it cost nothing: a raw
+ *  "0.00" is never shown. */
+export function costWords(usd: number | null | undefined): string {
+  const v = Number(usd) || 0;
+  if (v <= 0) return "";
+  return v < 0.01 ? "<$0.01" : money(v);
+}
 export const sha7 = (sha: string): string => sha.slice(0, 7);
 
 /** The card's one line: "9 of 21 must-haves missing, 4 partial. Assay ran it at 92f7785 (11 min, $0.92)." */
@@ -385,6 +395,7 @@ export function cardLine(c: CardAcceptance): { lead: string; rest: string } {
   const { missing, partial, human, met, unjudged } = c.counts;
   let lead: string;
   if (c.accepted) lead = `All ${total} must-haves met`;
+  else if (c.verdict === "no_contract") lead = "Couldn't check: no contract";
   else if (c.verdict === "not_run") lead = "Must-haves not checked";
   else if (missing) lead = `${missing} of ${total} must-haves missing`;
   else if (partial) lead = `${partial} of ${total} must-haves partial`;
@@ -393,7 +404,7 @@ export function cardLine(c: CardAcceptance): { lead: string; rest: string } {
   if (!c.accepted && missing && partial) bits.push(`${partial} partial`);
   if (unjudged) bits.push(`${unjudged} not judged`);
   if (human) bits.push(c.accepted ? `${human} confirmed by a person` : `${human} need a person`);
-  const took = [durationWords(c.durationMs), c.costUsd ? money(c.costUsd) : ""].filter(Boolean).join(", ");
+  const took = [durationWords(c.durationMs), costWords(c.costUsd)].filter(Boolean).join(", ");
   const ran = `${c.agentName} ran it${c.headSha ? ` at ${sha7(c.headSha)}` : ""}${took ? ` (${took})` : ""}.`;
   return { lead, rest: `${bits.length ? `, ${bits.join(", ")}` : c.accepted ? " with proof" : ""}. ${ran}` };
 }

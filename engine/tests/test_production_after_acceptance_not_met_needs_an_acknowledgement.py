@@ -3,7 +3,8 @@
 The corrected tenant file's Acceptance check came back "not met" (1 partial, 1 unjudged) and
 the "Production — <run>" card asked nothing about it; a person approved production unaware.
 Every approval card a run raises after its Acceptance step carries the verdict
-(acceptance_notice): "Met" or "Not met · N gaps", with the run whose report says which. A
+(acceptance_notice): "Accepted" or "Not accepted · N gaps" — the run report's own verdict
+(video 2 run 8: one verdict source) — with the run whose report says which. A
 not-met card is approved only with the person's acknowledgement (forced, with their words);
 a met card, or one with the acknowledgement, approves as before.
 """
@@ -25,10 +26,10 @@ from .test_workflow_capability_runner import eng, project  # noqa: F401 - fixtur
 
 def test_the_card_fact_says_met_or_not_met_with_gaps():
     met = an.notice("met", {"met": 7}, workflow_run_id="wfr_x")
-    assert met["words"] == "Met" and not met["needs_ack"] and met["gaps"] == 0
+    assert met["words"] == "Accepted" and not met["needs_ack"] and met["gaps"] == 0
     gaps = an.notice("not_met", {"met": 5, "partial": 1, "unjudged": 1},
                      workflow_run_id="wfr_x", check_id="acc_1")
-    assert gaps["words"] == "Not met · 2 gaps" and gaps["needs_ack"]
+    assert gaps["words"] == "Not accepted · 2 gaps" and gaps["needs_ack"]
     assert gaps["workflow_run_id"] == "wfr_x" and gaps["check_id"] == "acc_1"
     assert an.notice("not_run", {}, workflow_run_id="w")["needs_ack"] is False
 
@@ -51,7 +52,7 @@ def test_the_cards_approve_asks_for_the_persons_words():
     offers = decision_actions.allowed_actions({"recommendation": rec, "status": "pending",
                                                "reason_code": "workflow_gate"})
     approve = next(a for a in offers if a["action"] == "approve")
-    assert approve.get("needs") == "note" and "Not met · 2 gaps" in approve["effect"]
+    assert approve.get("needs") == "note" and "Not accepted · 2 gaps" in approve["effect"]
 
 
 def _ceo(c, pid):
@@ -87,7 +88,7 @@ def test_the_runs_latest_check_is_read_and_enforced_on_approve(eng, member):  # 
     with eng.begin() as c:
         _check(c, project, run_id, "not_met", {"met": 5, "partial": 1, "unjudged": 1})
         notice = an.for_run(c, run_id)
-        assert notice["words"] == "Not met · 2 gaps" and notice["needs_ack"]
+        assert notice["words"] == "Not accepted · 2 gaps" and notice["needs_ack"]
         assert an.for_run(c, "wfr_none") is None
         card = create_blocking_decision(
             c, project, None, f"Production — onboarding {run_id}",

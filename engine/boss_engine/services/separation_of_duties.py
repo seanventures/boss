@@ -195,6 +195,25 @@ RULE_WORDS = {
 }
 
 
+def rule_words(category: str, rec: Mapping[str, Any]) -> str:
+    """The rule in words, from what the card TARGETS (video 2 run 8: a staging config deploy said
+    "(it changes production)"). A deploy card naming a non-production environment says that
+    environment; production, an unknown name or none keeps the category's words."""
+    env = str(rec.get("environment") or rec.get("target_environment") or "").strip()
+    if category == PRODUCTION and env and _named_non_production(env):
+        return ("Approved by someone other than the person who asked for it (it deploys to "
+                f"{env})")
+    return RULE_WORDS[category]
+
+
+def _named_non_production(env: str) -> bool:
+    """Only a name that SAYS staging or development changes the words: an unknown name reads
+    as production, the way every decision about asking a person reads it."""
+    from .production import is_named_non_production
+
+    return is_named_non_production(env)
+
+
 def _rec(decision: Mapping[str, Any]) -> dict[str, Any]:
     rec = decision.get("recommendation")
     if isinstance(rec, str):
@@ -225,7 +244,8 @@ def card_rule(decision: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     found = kind_of(decision)
     if found is None:
         return None
-    out: dict[str, Any] = {"rule": RULE_WORDS[found[1]], "category": found[1], "kind": found[0]}
+    out: dict[str, Any] = {"rule": rule_words(found[1], _rec(decision)), "category": found[1],
+                           "kind": found[0]}
     waived = _rec(decision).get("separation_waived")
     if isinstance(waived, Mapping) and waived.get("reason"):
         out["waived"] = dict(waived)
@@ -279,7 +299,10 @@ def with_progress(connection: Any, rule: Optional[dict[str, Any]],
     except Exception:  # noqa: BLE001 — the rule's own words still show
         return rule
     names = [str(a.get("display_name") or "someone") for a in approvals]
-    return {**rule, "needed": 2, "approvals": names, "progress_words": progress_words(names, 2)}
+    # WHY TWO (video 2 run 8): the card's own facts, never only "tier 3 needs two people".
+    why = str(_rec(decision).get("risk_reason") or "").strip()
+    return {**rule, "needed": 2, "approvals": names, "progress_words": progress_words(names, 2),
+            **({"why": why} if why else {})}
 
 
 # ---- who asked --------------------------------------------------------------------------------

@@ -337,8 +337,9 @@ def _flow(check: Optional[Mapping[str, Any]], pending: Optional[Mapping[str, Any
     else:
         n = len((check or {}).get("items") or [])
         nodes.append({"key": "contract", "label": "Contract",
-                      "detail": f"{n} items" if n else "no contract yet",
-                      "state": "done" if n else "todo"})
+                      "detail": f"{n} items" if n else ("no contract" if check else
+                                                         "no contract yet"),
+                      "state": "done" if n else ("bad" if check else "todo")})
     cmds = [c for c in (check or {}).get("commands") or [] if isinstance(c, Mapping)]
     http = sum(1 for c in cmds if c.get("kind") == "http")
     execs = len(cmds) - http
@@ -347,6 +348,8 @@ def _flow(check: Optional[Mapping[str, Any]], pending: Optional[Mapping[str, Any
     elif cmds:
         ran = {"detail": f"{execs} command{'s' if execs != 1 else ''} · {http} HTTP",
                "state": "done"}
+    elif check and not contract and not (check.get("items") or []):
+        ran = {"detail": "nothing to check", "state": "todo"}
     elif check:
         ran = {"detail": "read the tree" if check.get("mode") == "static" else "nothing ran",
                "state": "done" if check.get("mode") == "static" else "todo"}
@@ -360,6 +363,8 @@ def _flow(check: Optional[Mapping[str, Any]], pending: Optional[Mapping[str, Any
         verdict = {"detail": "not checked", "state": "todo"}
     elif banner.get("accepted"):
         verdict = {"detail": "accepted", "state": "done"}
+    elif banner.get("verdict") == "no_contract":
+        verdict = {"detail": "couldn't check: no contract", "state": "bad"}
     elif banner.get("verdict") == "not_run":
         verdict = {"detail": "not checked", "state": "bad"}
     else:

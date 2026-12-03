@@ -8723,8 +8723,7 @@ def _cancel_work_this_run_started(
             others = [str(r) for r in connection.execute(
                 text("SELECT id FROM code_task_runs WHERE project_id = :p "
                      "AND finalize_ctx->>'workflow_run_id' = :r "
-                     "AND status NOT IN ('completed', 'failed', 'cancelled', 'simulated') "
-                     "AND NOT (status = 'blocked' AND phase = 'done')"),
+                     "AND status NOT IN ('completed', 'failed', 'cancelled', 'simulated')"),
                 {"p": project_id, "r": run_id}).scalars().all()]
     except Exception:  # noqa: BLE001 — the steps' own work was stopped above
         others = []
@@ -8743,9 +8742,10 @@ def _cancel_work_this_run_started(
 
 def _cancel_build(connection: Connection, project_id: str, build_id: str, actor: str,
                   run_id: str, reason: str) -> None:
-    """Stop one build of a cancelled run: live, or held at a gate (`blocked` awaiting its plan
-    or a waiver). A build blocked and DONE (a template hold) is over and stays as it is.
-    Never raises."""
+    """Stop one build of a cancelled run: live, or held (`blocked` awaiting its plan, a waiver,
+    a gate override, a template hold). A held build of a cancelled run is never left `blocked`
+    (video 2 run 8: crun_c988a283 sat blocked/done under its cancelled run, listed as Stopped
+    where nobody could stop it). Never raises."""
     from .code_task_service import CancelRefused, cancel_run
 
     try:
@@ -8753,7 +8753,7 @@ def _cancel_build(connection: Connection, project_id: str, build_id: str, actor:
             row = connection.execute(
                 text("SELECT status, phase FROM code_task_runs WHERE id = :i AND project_id = :p"),
                 {"i": build_id, "p": project_id}).mappings().first()
-            if not row or (row["status"] == "blocked" and row["phase"] == "done"):
+            if not row:
                 return
             cancel_run(connection, build_id, project_id, actor=actor,
                        reason=f"workflow run {run_id} was cancelled: {reason}")

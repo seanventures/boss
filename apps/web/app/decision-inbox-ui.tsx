@@ -1465,7 +1465,7 @@ export function decisionCardLines(decision: DecisionFeedItem, projectId: string,
     if (release.needs_reason) tone = "bad";
   }
 
-  // THE RUN'S ACCEPTANCE VERDICT (engine acceptance_notice): "Acceptance: Not met · 2 gaps",
+  // THE RUN'S ACCEPTANCE VERDICT (engine acceptance_notice): "Acceptance: Not accepted · 2 gaps",
   // red when approving needs the person's acknowledgement; the run's report one press away.
   const acceptance = acceptanceOf(rec);
   if (acceptance) {
@@ -1697,6 +1697,9 @@ function SeparationLine({ separation }: { separation: NonNullable<DecisionFeedIt
        title={progress ? separation.rule : undefined}>
       <UsersThree size={14} weight="duotone" aria-hidden="true" />
       <span>{waived ?? progress ?? separation.rule}</span>
+      {/* WHAT MAKES IT TIER 3 (video 2 run 8): the facts, never only "tier 3 needs two". */}
+      {!waived && progress && separation.why
+        ? <span className="dq-sod-why" data-testid="decision-separation-why">{separation.why}</span> : null}
     </p>
   );
 }

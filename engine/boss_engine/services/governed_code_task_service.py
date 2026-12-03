@@ -4223,6 +4223,28 @@ def _review_prompt(title, criteria, *, instructions="", ui=False, change="", ope
     )
 
 
+def _scope_remediation_review(result: Optional[dict], remediation: Optional[dict],
+                              root: Any) -> tuple[Optional[dict], list[dict]]:
+    """A remediation's review held to THIS run's original file (remediation_review, video 2
+    run 8): a finding about the partner's own unchanged line, or about something neither the
+    original nor the delivered file has, never blocks. Unchanged for any other build."""
+    if not result or not remediation or root is None:
+        return result, []
+    from . import remediation_review as _rem_review
+
+    target = str(remediation.get("output") or remediation.get("input") or "")
+    try:
+        delivered = (Path(root) / target).read_text(errors="replace") if target else None
+    except OSError:
+        delivered = None
+    summary, demoted = _rem_review.scope_summary(
+        str(result.get("summary") or ""), target=target,
+        original=remediation.get("_input_text"), delivered=delivered)
+    if not demoted:
+        return result, []
+    return {**result, "summary": summary, "not_this_fix": demoted}, demoted
+
+
 # Severity ladder for the review gate. Index = how blocking it is; a finding at or above the
 # configured threshold fails `code_review_passed`, everything below is recorded as follow-up work.
 _SEVERITY_ORDER = ["nit", "minor", "major", "blocker"]
@@ -11607,6 +11629,24 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             # normalize to an empty result so the check just reads as "not_run" (still gated).
             _empty = {"cost_usd_micros": 0, "summary": "", "model": None}
             r3 = r3 or _empty
+            # HELD TO THIS RUN'S ORIGINAL (remediation_review): every refuting seat's findings
+            # about another file or the partner's own lines are notes, not this fix's defects.
+            _rem_scoped = [(_scope_remediation_review(rr, _remediation, root), vd)
+                           for rr, vd in votes]
+            if any(sc[1] for sc, _ in _rem_scoped):
+                _demoted_all = [d for sc, _ in _rem_scoped for d in sc[1]]
+                r3 = next((sc[0] for (sc, _), (orig, _v) in zip(_rem_scoped, votes)
+                           if orig is r3), r3)
+                _rescoped = [("refuted" if vd == "refuted"
+                              and _parse_verdict((sc[0] or {}).get("summary", "")) == "refuted"
+                              else ("survived" if vd == "refuted" else vd))
+                             for sc, vd in _rem_scoped]
+                verdict, review_confidence = _aggregate_panel(_rescoped, review_quorum)
+                with _transaction(engine) as c:
+                    emit_event(c, project_id, "code_task.review_scoped_to_input", "boss",
+                               "code_task_run", run_id,
+                               {"demoted": _demoted_all[:20],
+                                "file": str((_remediation or {}).get("output") or "")})
             if _ci_static:
                 r3 = {**r3, "summary": (r3.get("summary") or "") + _ci_static}
             r4 = r4 or _empty
@@ -12954,6 +12994,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         rr, _hollow = _reseat["review_code"]
                         cost += int(rr.get("cost_usd_micros") or 0)
                         rr = _with_ci_static(rr, accumulated if use_microvm else sandbox.diff())
+                        rr = _scope_remediation_review(rr, _remediation, root)[0]
                         if _hollow:
                             _hollow_seats["review_code"] = _hollow
                         else:
@@ -13487,6 +13528,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                             max_turns=escalated, **_rev_ceiling))
                         cost += int(rr.get("cost_usd_micros") or 0)
                         rr = _with_ci_static(rr, accumulated if use_microvm else sandbox.diff())
+                        rr = _scope_remediation_review(rr, _remediation, root)[0]
                         if _hollow:
                             _hollow_seats["review_code"] = _hollow
                         else:

@@ -5,7 +5,7 @@ production card asked "Production — <run>" with nothing about it: a person app
 without being told the run's own acceptance check had gaps.
 
 So every approval card a workflow run raises after its Acceptance step carries that check's
-verdict (`recommendation["acceptance"]`): Met, or Not met · N gaps, and the run whose report
+verdict (`recommendation["acceptance"]`): Accepted, or Not accepted · N gaps, and the run whose report
 says which. When it is not met, approving is a person's stated decision — the same rule as a
 merge with checks failing or a release with unreviewed commits: the approval must be sent
 forced, with the person's words (decisions.transition refuses anything else), and the card
@@ -40,18 +40,22 @@ def gaps_of(counts: Mapping[str, Any]) -> int:
 
 
 def notice(verdict: Any, counts: Mapping[str, Any], *, workflow_run_id: str,
-           check_id: Optional[str] = None) -> dict:
-    """The card's acceptance fact: {verdict, met, gaps, words, workflow_run_id, check_id}."""
-    v = str(verdict or "not_run")
+           check_id: Optional[str] = None, items: Any = (),
+           open_rows: Any = ()) -> dict:
+    """The card's acceptance fact: {verdict, met, gaps, words, workflow_run_id, check_id}.
+
+    ONE VERDICT ON EVERY SURFACE (video 2 run 8: the card said "Not checked" while the run
+    report said "Not accepted"): the card's verdict and words are the run report's banner
+    (acceptance.report.verdict_banner) over the same check and the lineage's open rows."""
+    from .acceptance import report as _report
+
+    banner = _report.verdict_banner(
+        {"verdict": verdict, "counts": dict(counts or {}), "items": list(items or [])},
+        open_rows=list(open_rows or []))
+    v = str(banner["verdict"])
     met = v == "met"
     gaps = 0 if met else gaps_of(counts)
-    if met:
-        words = "Met"
-    elif v in ("not_run", "no_items"):
-        words = "Not checked"
-    else:
-        words = f"Not met · {gaps} gap{'s' if gaps != 1 else ''}"
-    return {"verdict": v, "met": met, "gaps": gaps, "words": words,
+    return {"verdict": v, "met": met, "gaps": gaps, "words": _report.verdict_words(banner),
             "needs_ack": v == "not_met", "workflow_run_id": workflow_run_id,
             **({"check_id": check_id} if check_id else {})}
 
@@ -64,17 +68,30 @@ def for_run(connection: Any, workflow_run_id: Optional[str]) -> Optional[dict]:
     try:
         from sqlalchemy import text
 
+        from .acceptance import ledger as _ledger
+
         with connection.begin_nested():
             row = connection.execute(text(
-                "SELECT id, verdict, counts FROM acceptance_checks WHERE workflow_run_id = :r "
+                "SELECT id, project_id, lineage_root_run_id, verdict, counts, items "
+                "FROM acceptance_checks WHERE workflow_run_id = :r "
                 "ORDER BY created_at DESC, id DESC LIMIT 1"),
                 {"r": str(workflow_run_id)}).mappings().first()
+            if row is None:
+                return None
+            rows = _ledger.open_for(connection, project_id=str(row["project_id"]),
+                                    lineage=str(row["lineage_root_run_id"]),
+                                    min_severity="minor")
     except Exception:  # noqa: BLE001 — no check readable: the card says nothing about it
         return None
-    if row is None:
-        return None
+    items = row["items"]
+    if isinstance(items, str):
+        try:
+            items = json.loads(items)
+        except ValueError:
+            items = []
     return notice(row["verdict"], _counts(row["counts"]), workflow_run_id=str(workflow_run_id),
-                  check_id=str(row["id"]))
+                  check_id=str(row["id"]), items=items if isinstance(items, list) else [],
+                  open_rows=rows)
 
 
 def of_recommendation(recommendation: Any) -> Optional[dict]:

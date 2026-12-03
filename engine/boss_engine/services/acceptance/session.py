@@ -1952,6 +1952,15 @@ def run_job(
             contract_row = _contract.ensure_for_run(
                 conn, run_id=run_id or lineage, fctx=fctx, own_spec=own_spec,
             )
+        # A CONFIG REMEDIATION IS ALWAYS HELD TO A CONTRACT (video 2 run 8): its checker, its
+        # ruleset's P0 rules, the contract tests it ran and the partner's own settings, beside
+        # whatever the brief listed (remediation_contract).
+        from . import remediation_contract as _rem_contract
+
+        contract_row = _rem_contract.ensure(
+            conn, contract_row, project_id=project_id, run_id=run_id, lineage=lineage,
+            own_spec=own_spec,
+            workflow_run_id=workflow_run_id or (fctx or {}).get("workflow_run_id"))
         prior_check = _checks.latest(
             conn, project_id=project_id, lineage_root_run_id=lineage, layer="step",
         )
