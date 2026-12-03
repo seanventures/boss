@@ -304,6 +304,17 @@ def infer(instructions: str, root: Path) -> Optional[dict]:
             "validator": validator, "source": "brief"}
 
 
+def sibling_inputs(root: Path, input_path: str, output_path: str) -> list[str]:
+    """Data files of the same subject that are NOT answers (`examples/lumen-pay.bad.yaml` for a
+    run fixing `config/tenants/lumen-pay.yaml`): other candidate inputs, never this run's."""
+    subject = _subject(input_path)
+    if not subject:
+        return []
+    return sorted(p for p in _data_files(root)
+                  if p not in (input_path, output_path) and not is_answer_path(p)
+                  and _subject(p) == subject)
+
+
 def sibling_answers(root: Path, input_path: str, output_path: str) -> list[str]:
     """Answer files of the same subject anywhere in the tree (`lumen-pay.good.yaml` for
     `lumen-pay.bad.yaml`)."""
@@ -425,6 +436,13 @@ def contract(spec: Mapping[str, Any], instructions: str, root: Any, *,
     answers = list(dict.fromkeys([*c["answer_files"],
                                   *sibling_answers(root, c["input"], c["output"])]))
     c["answer_files"] = [p for p in answers if p not in (c["input"], c["output"])]
+    # OTHER CANDIDATE INPUTS of the same subject (`examples/lumen-pay.bad.yaml` beside a run
+    # that started from an upload): never this run's input (video 2 run 8, the reviewer judged
+    # the corrected file against the repository's bad example). Named on the brief.
+    others = [p for p in sibling_inputs(root, c["input"], c["output"])
+              if p not in c["answer_files"] and p != _clean_path(c.get("original_path"))]
+    if others:
+        c["other_inputs"] = others
     c["_input_text"] = input_text
     # The person's brief: a security change it names word for word is explained
     # (validators.named_by_brief). Underscored: never stored on the record.
@@ -479,6 +497,32 @@ def public(c: Optional[Mapping[str, Any]]) -> Optional[dict]:
     return {k: v for k, v in c.items() if not str(k).startswith("_")}
 
 
+def original_lines(c: Mapping[str, Any]) -> list[str]:
+    """WHAT THE FILE WAS GIVEN AS, and what it is judged against (video 2 run 8): every stage —
+    the reviewers above all — compares the delivered file with THIS run's original, never with
+    another file of the same name, and judges it against the brief and the rules."""
+    ref = str(c.get("input_ref") or c.get("original_commit") or "").strip()
+    target = str(c.get("output") or c.get("input") or "")
+    out = []
+    if ref:
+        out.append(f"- THE ORIGINAL FILE AS GIVEN is `git show {ref}:{target}` (the change's "
+                   f"first commit); `git diff {ref} HEAD -- {target}` is the whole fix. Compare "
+                   "with nothing else.")
+    others = [str(p) for p in c.get("other_inputs") or []]
+    out.append(
+        "- NO OTHER FILE IS THIS RUN'S INPUT: "
+        + (", ".join(f"`{p}`" for p in others) + " and any other " if others else "any ")
+        + "file of a similar name (an example, a fixture, another branch, the git history) is "
+        "a different file. Never judge the delivered file against it, and never report what "
+        "it has and this run's original does not.")
+    out.append(
+        "- JUDGE THE DELIVERED FILE AGAINST THE BRIEF AND THE REPOSITORY'S RULES. A line the "
+        "original already had is the partner's, not the fix's. A violation that is absent — "
+        "the partner already corrected it, or the fix removed it — is a fix, never a "
+        "regression: never ask to put a violation back.")
+    return out
+
+
 def brief(c: Optional[Mapping[str, Any]]) -> str:
     """The rule, said to every stage. The check enforces it; this only saves a round."""
     if not c:
@@ -511,6 +555,7 @@ def brief(c: Optional[Mapping[str, Any]]) -> str:
         lines.insert(1, f"- BOSS ALREADY RAN THE MECHANICAL FIXER (`{fix}`) on the input: "
                         f"`{c['output']}` starts as its output. Keep its lines; hand-edit only "
                         "what it left.")
+    lines += original_lines(c)
     if c.get("answer_files"):
         lines.append(
             "- ANSWER FILES ARE OFF LIMITS: do not open, read, copy or diff "

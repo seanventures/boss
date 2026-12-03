@@ -75,6 +75,10 @@ export type DecisionSeparation = {
    *  separation_of_duties.with_progress): "Approved by Ana · needs 1 more approver (not the
    *  requester)". Absent when the rule does not apply or was waived. */
   progressWords?: string | null;
+  /** WHY TWO PEOPLE, in this card's facts (engine tier_reason): "Tier 3: it promotes the
+   *  configuration staging passed (config/tenants/x.yaml) to production, and the file declares
+   *  data_classification: pii." Absent when the two-person rule does not apply. */
+  why?: string | null;
 };
 
 /** The separation-of-duties rule a card carries, read defensively (the generated type predates it). */
@@ -86,7 +90,8 @@ export function parseSeparation(raw: unknown): DecisionSeparation | null {
       || (category !== "production" && category !== "code" && category !== "money")) return null;
   return { rule: value.rule, category, kind: typeof value.kind === "string" ? value.kind : "",
            waivedWords: typeof value.waived_words === "string" && value.waived_words ? value.waived_words : null,
-           progressWords: typeof value.progress_words === "string" && value.progress_words ? value.progress_words : null };
+           progressWords: typeof value.progress_words === "string" && value.progress_words ? value.progress_words : null,
+           why: typeof value.why === "string" && value.why ? value.why : null };
 }
 
 export type DecisionAttention = "needs_action" | "expired" | "resolved";

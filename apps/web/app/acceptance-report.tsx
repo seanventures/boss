@@ -27,7 +27,7 @@ import { GatedButton } from "../components/gated";
 import { changeHref } from "../lib/repo-links";
 import {
   ACC_PATHS, ITEM_TIP, ITEM_TONE, ITEM_WORD, SEV_TIP, SEV_TONE, cardAcceptanceOf, cardLine, durationWords, findingStatusWords,
-  FINDING_TONE, money, parseCheck, parseCommand, parseRunAcceptance, prNumber, sha7, shortId, verdictTone, verdictWord,
+  FINDING_TONE, costWords, parseCheck, parseCommand, parseRunAcceptance, prNumber, sha7, shortId, verdictTone, verdictWord,
   type AccCheck, type AccCommand, type AccItem, type Banner, type CardAcceptance, type Finding, type FlowNode, type ItemStatus,
   type RunAcceptance, type Ticket as TicketT,
 } from "../lib/acceptance";
@@ -66,7 +66,7 @@ export function SeverityTag({ severity }: { severity: Finding["severity"] }) {
 /** The verdict pill: "Not accepted" / "Accepted" / "Not checked". */
 export function VerdictPill({ banner, testid }: { banner: Pick<Banner, "accepted" | "verdict">; testid?: string }) {
   const tone = verdictTone(banner);
-  const I = banner.accepted ? Check : banner.verdict === "not_run" ? Warning : X;
+  const I = banner.accepted ? Check : banner.verdict === "not_run" || banner.verdict === "no_contract" ? Warning : X;
   return (
     <span className="acc-verdict" data-tone={tone} data-testid={testid ?? "acc-verdict-pill"}
           title={banner.accepted ? "Every must-have met with verified proof, and no open blocker or major finding"
@@ -117,7 +117,7 @@ function EvidenceText({ text, onRef, openRef }: { text: string; onRef?: (id: str
 export function VerdictBanner({ check }: { check: AccCheck }) {
   const b = check.banner;
   const tone = verdictTone(b);
-  const I = b.accepted ? Check : b.verdict === "not_run" ? Warning : X;
+  const I = b.accepted ? Check : b.verdict === "not_run" || b.verdict === "no_contract" ? Warning : X;
   const sources = check.contract?.sources ?? [];
   const regressed = check.diff.regressed.length;
   const newly = check.diff.newly_met.length;
@@ -146,7 +146,7 @@ export function VerdictBanner({ check }: { check: AccCheck }) {
       </div>
       <div className="acc-banner-facts">
         {check.duration_ms ? <span title="How long the check took"><Clock size={13} aria-hidden />{durationWords(check.duration_ms)}</span> : null}
-        <span title="What the check cost (model + sandbox)"><CurrencyDollar size={13} aria-hidden />{money(check.cost_usd).slice(1)}</span>
+        {costWords(check.cost_usd) ? <span title="What the check cost (model + sandbox)" data-testid="acc-cost"><CurrencyDollar size={13} aria-hidden />{costWords(check.cost_usd).replace("$", "")}</span> : null}
         <span title={`${check.agent.name}, the ${check.agent.role.replaceAll("_", " ")}`}><ShieldCheck size={13} aria-hidden />{check.agent.name}</span>
       </div>
     </section>

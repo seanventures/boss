@@ -2296,6 +2296,11 @@ def _is_advisory_preview_row(connection: Connection, run_id: str) -> bool:
         return False
 
 
+#: The gates whose card names the environment the step ships to.
+DEPLOY_ENV_CAPABILITIES = frozenset({"deploy", "redeploy", "monitor", "config_deploy",
+                                     "promote_config", "rollback_config"})
+
+
 def deploy_environment(spec_step: dict[str, Any], run_input: Any) -> str:
     """Where a deploy step ships (deploy_policy.step_environment)."""
     from .deploy_policy import step_environment
@@ -9374,8 +9379,21 @@ def _open_gate(
         recommendation_extra["action_preview"] = preview
     # AN ENVIRONMENT ONLY WHERE THERE IS ONE. "staging" on an email step was noise that read as
     # a fact about where the email went.
-    if capability_key in {"deploy", "redeploy", "monitor"}:
-        recommendation_extra["environment"] = str(run_input.get("environment") or "staging")
+    # The step's OWN target (its binding's environment, then the run's): a config deploy's
+    # staging card said "(it changes production)" because nothing on it named staging (video 2
+    # run 8). separation_of_duties.card_rule words the rule from it.
+    if capability_key in DEPLOY_ENV_CAPABILITIES:
+        recommendation_extra["environment"] = deploy_environment(spec_step, run_input)
+    # WHAT MAKES IT TIER 3, in this run's facts (tier_reason): the card states it beside the
+    # two-person rule, never only "a tier-3 card needs two people".
+    from . import tier_reason as _tier_reason
+
+    _why_tier = _tier_reason.for_gate(
+        connection, run_id=run["id"], run_input=run_input if isinstance(run_input, dict) else {},
+        tier=max(2, int(subject["risk_tier"])), capability=capability_key,
+        environment=recommendation_extra.get("environment"))
+    if _why_tier:
+        recommendation_extra["risk_reason"] = _why_tier
     pass_2_of = str((((spec_step.get("binding") or {}).get("inputs") or {}).get("pass_2_of"))
                     or "")
     if capability_key == "deploy" and pass_2_of:
