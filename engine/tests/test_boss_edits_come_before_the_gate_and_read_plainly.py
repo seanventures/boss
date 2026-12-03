@@ -13,6 +13,7 @@ test_a_reverted_edit_still_ships_through_the_gate. These pin the rules beside it
 from __future__ import annotations
 
 import inspect
+from types import SimpleNamespace
 
 from boss_engine.services import governed_code_task_service as gov
 from boss_engine.services import input_fidelity, step_recovery
@@ -35,12 +36,58 @@ def test_boss_shapes_the_file_before_the_verify_in_one_place():
     assert "enforce_minimal(" not in inspect.getsource(gov._fidelity_check)
 
 
-def test_a_reverify_is_judged_like_the_gate():
+REMEDIATION = {"input": "config/tenants/lumen-pay.yaml", "output": "config/tenants/lumen-pay.yaml",
+               "validator": {"check": "python3 tools/tenantlint.py {file} --json"}}
+PRE_EXISTING = SimpleNamespace(caused=(), pre_existing=("tests/test_x.py::test_gw",), environment=())
+CAUSED = SimpleNamespace(caused=("tests/test_x.py::test_paths",), pre_existing=(), environment=())
+
+
+def _ships(*, passed=False, base=PRE_EXISTING, paths=("config/tenants/lumen-pay.yaml",),
+           lane=True, tmp=None):
+    seen = []
+
+    def classify(output):
+        seen.append(output)
+        if isinstance(base, Exception):
+            raise base
+        return base
+
+    return gov.reverify_ships(passed=passed, output="FAILED tests/test_x.py::test_gw",
+                              remediation=REMEDIATION, config_only_lane=lane,
+                              landing_paths=list(paths), root=tmp, classify=classify), seen
+
+
+def test_a_reverify_whose_failures_are_all_on_base_ships_and_a_caused_one_blocks(tmp_path):
+    # Not config-only (a code file landed): the base compare decides.
+    code = ("config/tenants/lumen-pay.yaml", "src/gateway.py")
+    ok, seen = _ships(base=PRE_EXISTING, paths=code, tmp=tmp_path)
+    assert ok is True and seen, "pre-existing failures only: it ships, and the base was asked"
+    blocked, _ = _ships(base=CAUSED, paths=code, tmp=tmp_path)
+    assert blocked is False, "a failure the change caused blocks"
+    unknown, _ = _ships(base=None, paths=code, tmp=tmp_path)
+    assert unknown is False and _ships(base=RuntimeError("x"), paths=code, tmp=tmp_path)[0] is False
+    assert _ships(passed=True, base=CAUSED, paths=code, tmp=tmp_path)[0] is True
+
+
+def test_config_only_is_read_from_the_tree_that_lands(tmp_path):
+    # The config file alone landed: its checker is its gate, the suite is not.
+    ok, seen = _ships(base=CAUSED, tmp=tmp_path)
+    assert ok is True and not seen
+    # A code file landed after the gate: no longer config-only, the caused failure blocks.
+    blocked, seen = _ships(base=CAUSED, paths=("config/tenants/lumen-pay.yaml", "src/gw.py"),
+                           tmp=tmp_path)
+    assert blocked is False and seen
+    # Not the config-only lane at all: the base compare decides.
+    assert _ships(base=CAUSED, lane=False, tmp=tmp_path)[0] is False
+
+
+def test_the_barrier_asks_reverify_ships_with_the_landing_diff():
     src = inspect.getsource(gov._run_governed_code_task)
-    barrier = src[src.index("def _suite_not_the_changes("):src.index("if _gate_tracker.verified_tree_sha:")]
-    assert "classify_against_base(" in barrier and "_config_only" in barrier
-    assert "_reverify_ok = tests_passed or _suite_not_the_changes(last_verify_output)" in barrier
-    assert "if not _reverify_ok:" in barrier and "if not tests_passed:\n" not in barrier
+    barrier = src[src.index("_integrity = _gate_tracker.check_integrity("):
+                  src.index("if _gate_tracker.verified_tree_sha:")]
+    assert "_reverify_ok = reverify_ships(" in barrier
+    assert "landing_paths=[p for p, _c in _landing_pairs_check" in barrier
+    assert "if not _reverify_ok:" in barrier and "impl_files" not in barrier
 
 
 def test_what_boss_undid_survives_the_second_check(tmp_path):

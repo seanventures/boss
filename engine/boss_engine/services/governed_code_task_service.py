@@ -4427,6 +4427,28 @@ def _already_spawned_followup(engine, parent_run_id: str) -> bool:
         return False
 
 
+def reverify_ships(*, passed: bool, output: Any, remediation: Any, config_only_lane: bool,
+                   landing_paths: Sequence[str], root: Any,
+                   classify: Callable[[Any], Any]) -> bool:
+    """THE INTEGRITY BARRIER'S RE-VERIFY, JUDGED LIKE THE GATE (video 2, run 7): a tree that
+    changed after the gate is re-run, and it ships when the run passed, when the change that
+    LANDS is config-only (its checker is its gate: `landing_paths`, never the diff from before
+    the gate), or when every failure fails on the base commit too (`classify`, baseline_verify).
+    Only a failure the change caused stops the build. Unknown is a failure."""
+    if passed:
+        return True
+    from . import remediation_guards as _rg
+
+    if config_only_lane and _rg.config_only(remediation, list(landing_paths), root=root):
+        return True
+    try:
+        base = classify(output)
+    except Exception:  # noqa: BLE001 — unknown: the failure stands
+        _log_caught(logger)
+        return False
+    return base is not None and not getattr(base, "caused", None)
+
+
 def implement_attempts(max_repair: Any) -> int:
     """THE IMPLEMENT STAGE'S CAP, IN ONE PLACE (video 2, laptop run 6): the first attempt plus
     `repair_max` repairs, the escalation included. `repair_max: 1` ran three attempts (the
@@ -13998,21 +14020,6 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                               changed_files=[])
         except Exception:  # noqa: BLE001 — Merge stays held by the open comments (ci_gate)
             _log_caught(logger)
-        def _suite_not_the_changes(output: Any) -> bool:
-            """No failure of this suite run is the change's: a config-only change (its checker is
-            its gate) or every failure fails on the base commit too (baseline_verify)."""
-            if _config_only and _co_guards.config_only(_remediation, impl_files, root=root):
-                return True
-            try:
-                _rv_base = classify_against_base(
-                    project_id=project_id, root=root, base_branch=base_branch,
-                    test_cmd=test_cmd, fail_output=str(output or ""),
-                    cwd_rel=last_verify_cwd or ".", engine=engine)
-            except Exception:  # noqa: BLE001 — unknown: the failure stands
-                _log_caught(logger)
-                return False
-            return _rv_base is not None and not _rv_base.caused
-
         # GATE INTEGRITY BARRIER (BOSSAPP-1029): verify that the exact tree about to land on
         # the branch is byte-for-byte identical to the tree verified by the last authoritative
         # test run. Any repair/edit after the last test run invalidates the prior pass and forces
@@ -14048,7 +14055,18 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     # changed after the gate is judged like the gate's own run — a config-only
                     # change's suite is not its gate, and failures the base commit has too are
                     # not the change's. Only a failure the change caused stops the build.
-                    _reverify_ok = tests_passed or _suite_not_the_changes(last_verify_output)
+                    _reverify_ok = reverify_ships(
+                        passed=tests_passed, output=last_verify_output, remediation=_remediation,
+                        config_only_lane=_config_only,
+                        # CONFIG-ONLY FROM THE TREE THAT LANDS, never the diff before the gate:
+                        # a later edit to a code file makes the change not config-only.
+                        landing_paths=[p for p, _c in _landing_pairs_check
+                                       if not _is_test_path(p)],
+                        root=root,
+                        classify=lambda out: classify_against_base(
+                            project_id=project_id, root=root, base_branch=base_branch,
+                            test_cmd=test_cmd, fail_output=str(out or ""),
+                            cwd_rel=last_verify_cwd or ".", engine=engine))
                     official_tests_passed = tests_passed
                     official_test_exit = _reverify.exit_code
                     official_verify_output = last_verify_output
