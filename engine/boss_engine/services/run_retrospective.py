@@ -837,7 +837,7 @@ def assemble_workflow(
     working_s = max(0.0, ((last_work - started).total_seconds() if (last_work and started)
                           else elapsed_s) - stalled_s - gate_wait_s)
 
-    run_findings = workflow_findings(steps, host)
+    run_findings = workflow_findings(steps, host) + open_check_findings(step_rows)
     product = _product_and_build(connection, project_id, steps)
 
     # AA-H (BOSSAPP-1223): attach latest acceptance check + open findings ledger rows for v2 report.
@@ -968,6 +968,48 @@ def workflow_findings(steps: list[dict[str, Any]], host: dict) -> list[dict[str,
                           "so a reader never has to assume a human saw it.",
             })
 
+    return out
+
+
+def open_check_findings(step_rows: Any) -> list[dict[str, str]]:
+    """The repository checker's findings a run's steps left OPEN at P0/P1 (a config file's
+    validation, input_fidelity), each a blocker on the report. An unsafe partner file that
+    a run rejects ended with "Not checked" and nothing else on its report: the gaps a person
+    must close were only on the change (onboarding-chain journey, 2026-12-03)."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for row in step_rows or []:
+        output = row.get("output") if isinstance(row, Mapping) else None
+        if isinstance(output, str):
+            try:
+                output = json.loads(output)
+            except ValueError:
+                output = None
+        validation = (output or {}).get("validation") if isinstance(output, Mapping) else None
+        if not isinstance(validation, Mapping):
+            continue
+        checker = str((validation.get("validator") or {}).get("id") or "the checker") \
+            if isinstance(validation.get("validator"), Mapping) else "the checker"
+        for f in validation.get("findings") or []:
+            if not isinstance(f, Mapping) or f.get("status") != "open" \
+                    or str(f.get("severity")) not in ("P0", "P1"):
+                continue
+            rule = str((f.get("source") or {}).get("rule_id") or f.get("id") or "")
+            loc = f.get("location") or {}
+            key = f"{rule}:{loc.get('file')}:{loc.get('partner_line') or loc.get('line')}"
+            if key in seen:
+                continue
+            seen.add(key)
+            where = f" ({loc.get('file')}, line {loc.get('line')})" if loc.get("file") else ""
+            person = " — the repository's rules leave it to a person" \
+                if str(f.get("fix_kind") or "") in ("human", "never") else ""
+            out.append({
+                "severity": "blocker", "area": "functionality",
+                "finding": f"{f.get('severity')} {rule} open{where}: "
+                           f"{f.get('title') or 'a finding of ' + checker}{person}",
+                "action": f"Fix it in the file and run again; {checker} must pass before the "
+                          "file can ship.",
+            })
     return out
 
 

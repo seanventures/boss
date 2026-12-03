@@ -1,0 +1,13 @@
+version: 1
+name: northgate-gateway
+kind: compose
+compose:
+  file: docker-compose.yml
+  service: gateway-staging
+health:
+  - url: "{target.public_url}/healthz"
+    expect: 200
+metrics:
+  path: /metrics
+open:
+  url: "{target.public_url}"

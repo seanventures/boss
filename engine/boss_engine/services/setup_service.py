@@ -346,7 +346,23 @@ def connected_engines(
         if engine in known and engine not in found:
             found[engine] = entry
     _offer_agent_sdk(rows, settings, known, found)
+    _offer_conformance_engine(known, found)
     return found
+
+
+def _offer_conformance_engine(known: set, found: dict[str, dict[str, Any]]) -> None:
+    """THE SCRIPTED CONFORMANCE ENGINE (scripted_engine) runs a build with no credential and no
+    spend, so where the conformance gate turned it on (BOSS_SCRIPTED_ENGINE=1, never an
+    operator's choice; `known` lists it only then) it is connected like a local model: a build
+    the install is configured to run on it is routed to it, as a real engine's would be
+    (tests/e2e/gate/onboarding_chain.py starts its runs through Start, as a person does)."""
+    from . import scripted_engine
+
+    if scripted_engine.ENGINE in known and scripted_engine.ENGINE not in found \
+            and scripted_engine.enabled():
+        found[scripted_engine.ENGINE] = {
+            "engine": scripted_engine.ENGINE, "why": "the conformance gate's scripted engine",
+            "source_id": None, "saved_at": None, "kind": "local", "working": True}
 
 
 def _offer_agent_sdk(rows: list, settings: Settings, known: set,
