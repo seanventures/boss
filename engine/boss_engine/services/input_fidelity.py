@@ -1490,6 +1490,49 @@ def enforce_no_loosening(root: Any, c: Mapping[str, Any]) -> list[dict]:
         return []
 
 
+def _edit_words(x: Mapping[str, Any]) -> str:
+    """One undone edit, plainly: "a quote change on /v1/payments", "a change to
+    allow_credentials" — never a file name or a hunk id."""
+    before = str(x.get("before") or "")
+    after = str(x.get("after") or "")
+    if re.sub(r"[\"'\s]", "", before) == re.sub(r"[\"'\s]", "", after) and before != after:
+        value = before.split(":", 1)[-1].strip().strip("\"'") or before.strip()
+        return f"a quote change on {value}" if ('"' in before + after or "'" in before + after) \
+            else f"a spacing change on {value}"
+    line = (before or after).strip().lstrip("- ")
+    key = line.split(":", 1)[0].strip() if ":" in line else ""
+    return f"a change to {key}" if key else "an edit no finding asked for"
+
+
+def reverted_words(reverted: Sequence[Mapping[str, Any]]) -> str:
+    """What BOSS undid, as the run panel and the card say it (video 2, run 7): "BOSS undid 1
+    unrequested edit to the partner's file (a quote change on /v1/payments)". The file, the line
+    and the hunk stay in the details (the event's `reverted`, the PR's validation report)."""
+    items = [x for x in reverted or () if isinstance(x, Mapping)]
+    if not items:
+        return ""
+    n = len(items)
+    what = "; ".join(dict.fromkeys(_edit_words(x) for x in items[:3]))
+    more = f"; and {n - 3} more" if n > 3 else ""
+    return (f"BOSS undid {n} unrequested edit{'s' if n != 1 else ''} to the partner's file "
+            f"({what}{more})")
+
+
+def pr_section(rec: Optional[Mapping[str, Any]]) -> str:
+    """The pull request's account of what BOSS undid in the partner's file: the plain sentence,
+    then each line as the partner sent it and as the agent had changed it. "" when nothing."""
+    put_back = [x for x in (rec or {}).get("minimal_reverted") or [] if isinstance(x, Mapping)]
+    if not put_back:
+        return ""
+    from . import validators as _v
+
+    lines = ["## Unrequested edits undone", "", reverted_words(put_back) + ".", ""]
+    for x in put_back[:12]:
+        lines.append(f"- line {x.get('line')}: kept the partner's `{_v.mask(str(x.get('before') or '')).strip()}`"
+                     f" (the agent had `{_v.mask(str(x.get('after') or '')).strip()}`)")
+    return "\n".join(lines) + "\n"
+
+
 def unexplained_hunks(rec: Mapping[str, Any]) -> list[str]:
     """The hunks of the partner's file → target that no finding explains (``fixes`` entries
     with no finding: unexplained edits AND re-spellings), in the record's own hunk ids."""
@@ -1565,6 +1608,25 @@ def _worse_validation(new: Mapping[str, Any], old: Mapping[str, Any]) -> str:
 def enforce_minimal(root: Any, c: Mapping[str, Any], rec: dict,
                     run: Optional[Callable[[str], Any]], *,
                     ruleset: Optional[Mapping[str, Any]] = None) -> dict:
+    """`_enforce_minimal_once`, remembering on the contract (``c["_minimal_reverted"]``) what
+    this build put back: the revert runs BEFORE the gate's tests (video 2, run 7), and the
+    record judged after them — the one the PR and the card read — still says what was undone."""
+    out = _enforce_minimal_once(root, c, rec, run, ruleset=ruleset)
+    if not isinstance(c, dict):
+        return out
+    memory = list(c.get("_minimal_reverted") or [])
+    for x in (out.get("minimal_reverted") or []) if out is not rec else []:
+        if x not in memory:
+            memory.append(x)
+    if not memory:
+        return out
+    c["_minimal_reverted"] = memory
+    return {**out, "minimal_reverted": memory}
+
+
+def _enforce_minimal_once(root: Any, c: Mapping[str, Any], rec: dict,
+                          run: Optional[Callable[[str], Any]], *,
+                          ruleset: Optional[Mapping[str, Any]] = None) -> dict:
     """A FIX OF A GIVEN FILE IS MINIMAL BY CONSTRUCTION (video 2, laptop run 6): every hunk of
     the partner's file that no finding explains is put back to the partner's lines before
     anything judges the build. The build had flipped `allow_credentials: true → false` and

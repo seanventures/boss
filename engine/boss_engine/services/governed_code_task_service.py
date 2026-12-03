@@ -3086,6 +3086,59 @@ def _autofix_commit_guard(engine, run_id: str, project_id: str, root, sandbox,
     return guard
 
 
+def _shape_remediation_tree(engine, run_id: str, root, remediation: dict, sandbox) -> dict:
+    """EVERY EDIT BOSS MAKES TO A REMEDIATION'S FILE, IN ONE PLACE, BEFORE THE GATE'S TESTS
+    (video 2, laptop run 7): the autofix policy, the no-loosening rule and the minimal-diff
+    revert (input_fidelity.enforce_minimal). They ran after the suite had recorded its verified
+    tree, so the integrity barrier saw the tree change ("verified tree 18d3f98 != current
+    9fb1c38") and the build ended blocked with no PR. The implement loop calls this before its
+    verify; `_fidelity_check` calls it again (a no-op on a shaped tree). Returns the
+    validator's record. Raises nothing it can catch."""
+    _runner = (lambda cmd: sandbox.run(cmd, timeout=180)) if sandbox is not None else None
+    validation = _input_fidelity.run_validation(root, remediation, _runner)
+    # THE RULESET'S AUTOFIX POLICY, IN CODE: the agent's lines for a `human` / `never` rule
+    # are put back to the partner's and the finding stays "Needs you" (a proposal).
+    validation = _input_fidelity.enforce_autofix(root, remediation, validation, _runner)
+    # A LOOSENED SECURITY SETTING IS PUT BACK before anything judges the attempt, and said.
+    _loosened = _input_fidelity.enforce_no_loosening(root, remediation)
+    if _loosened:
+        _kept = {k: v for k, v in validation.items() if k in ("refused", "refused_error")}
+        validation = {**_input_fidelity.run_validation(root, remediation, _runner), **_kept,
+                      "security_refused": _loosened}
+        try:
+            with _transaction(engine) as c:
+                emit_event(c, remediation.get("_project_id") or "",
+                           "code_task.security_loosening_refused", "boss", "code_task_run",
+                           run_id, {"at": "check", "refused": _loosened[:20]})
+        except Exception:  # noqa: BLE001 — the tree is safe whether or not it was recorded
+            _log_caught(logger)
+    # MINIMAL BY CONSTRUCTION: every hunk of the partner's file no finding explains is
+    # put back before review and the merge card, and said (input_fidelity.enforce_minimal).
+    _before_reverts = list(remediation.get("_minimal_reverted") or [])
+    validation = _input_fidelity.enforce_minimal(root, remediation, validation, _runner)
+    _new_reverts = [x for x in validation.get("minimal_reverted") or []
+                    if x not in _before_reverts]
+    if _new_reverts:
+        try:
+            with _transaction(engine) as c:
+                emit_event(c, remediation.get("_project_id") or "",
+                           "code_task.unexplained_changes_reverted", "boss", "code_task_run",
+                           run_id, {"reverted": _new_reverts[:20],
+                                    # The panel's words; file, line and hunk stay in `reverted`.
+                                    "sentence": _input_fidelity.reverted_words(_new_reverts)})
+        except Exception:  # noqa: BLE001 — the tree is minimal whether or not it was recorded
+            _log_caught(logger)
+    if validation.get("refused"):
+        try:
+            with _transaction(engine) as c:
+                emit_event(c, remediation.get("_project_id") or "", "code_task.autofix_refused",
+                           "boss", "code_task_run", run_id,
+                           {"refused": validation["refused"][:20]})
+        except Exception:  # noqa: BLE001 — the refusal holds whether or not it was recorded
+            _log_caught(logger)
+    return validation
+
+
 def _fidelity_check(engine, run_id: str, root, remediation: dict, sandbox, *,
                     summary: Any = None, test_cmd: Any = None) -> dict:
     """One attempt's input-fidelity verdict (input_fidelity.check), with the validator's record
@@ -3096,42 +3149,7 @@ def _fidelity_check(engine, run_id: str, root, remediation: dict, sandbox, *,
     validation = None
     try:
         _runner = (lambda cmd: sandbox.run(cmd, timeout=180)) if sandbox is not None else None
-        validation = _input_fidelity.run_validation(root, remediation, _runner)
-        # THE RULESET'S AUTOFIX POLICY, IN CODE: the agent's lines for a `human` / `never` rule
-        # are put back to the partner's and the finding stays "Needs you" (a proposal).
-        validation = _input_fidelity.enforce_autofix(root, remediation, validation, _runner)
-        # A LOOSENED SECURITY SETTING IS PUT BACK before anything judges the attempt, and said.
-        _loosened = _input_fidelity.enforce_no_loosening(root, remediation)
-        if _loosened:
-            _kept = {k: v for k, v in validation.items() if k in ("refused", "refused_error")}
-            validation = {**_input_fidelity.run_validation(root, remediation, _runner), **_kept,
-                          "security_refused": _loosened}
-            try:
-                with _transaction(engine) as c:
-                    emit_event(c, remediation.get("_project_id") or "",
-                               "code_task.security_loosening_refused", "boss", "code_task_run",
-                               run_id, {"at": "check", "refused": _loosened[:20]})
-            except Exception:  # noqa: BLE001 — the tree is safe whether or not it was recorded
-                _log_caught(logger)
-        # MINIMAL BY CONSTRUCTION: every hunk of the partner's file no finding explains is
-        # put back before review and the merge card, and said (input_fidelity.enforce_minimal).
-        validation = _input_fidelity.enforce_minimal(root, remediation, validation, _runner)
-        if validation.get("minimal_reverted"):
-            try:
-                with _transaction(engine) as c:
-                    emit_event(c, remediation.get("_project_id") or "",
-                               "code_task.unexplained_changes_reverted", "boss", "code_task_run",
-                               run_id, {"reverted": validation["minimal_reverted"][:20]})
-            except Exception:  # noqa: BLE001 — the tree is minimal whether or not it was recorded
-                _log_caught(logger)
-        if validation.get("refused"):
-            try:
-                with _transaction(engine) as c:
-                    emit_event(c, remediation.get("_project_id") or "", "code_task.autofix_refused",
-                               "boss", "code_task_run", run_id,
-                               {"refused": validation["refused"][:20]})
-            except Exception:  # noqa: BLE001 — the refusal holds whether or not it was recorded
-                _log_caught(logger)
+        validation = _shape_remediation_tree(engine, run_id, root, remediation, sandbox)
         executed = None
         try:
             with engine.connect() as c:
@@ -4407,6 +4425,28 @@ def _already_spawned_followup(engine, parent_run_id: str) -> bool:
         _log_caught(logger)
         logger.exception("could not check for an existing follow-up on %s", parent_run_id)
         return False
+
+
+def reverify_ships(*, passed: bool, output: Any, remediation: Any, config_only_lane: bool,
+                   landing_paths: Sequence[str], root: Any,
+                   classify: Callable[[Any], Any]) -> bool:
+    """THE INTEGRITY BARRIER'S RE-VERIFY, JUDGED LIKE THE GATE (video 2, run 7): a tree that
+    changed after the gate is re-run, and it ships when the run passed, when the change that
+    LANDS is config-only (its checker is its gate: `landing_paths`, never the diff from before
+    the gate), or when every failure fails on the base commit too (`classify`, baseline_verify).
+    Only a failure the change caused stops the build. Unknown is a failure."""
+    if passed:
+        return True
+    from . import remediation_guards as _rg
+
+    if config_only_lane and _rg.config_only(remediation, list(landing_paths), root=root):
+        return True
+    try:
+        base = classify(output)
+    except Exception:  # noqa: BLE001 — unknown: the failure stands
+        _log_caught(logger)
+        return False
+    return base is not None and not getattr(base, "caused", None)
 
 
 def implement_attempts(max_repair: Any) -> int:
@@ -10598,6 +10638,13 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 else:  # tier 0: the implementer wrote the tests too
                     test_files = [fc.path for fc in sandbox.diff() if _is_test_path(fc.path)]
                     tampered = []
+                if _remediation:
+                    # BOSS'S OWN EDITS TO THE FILE COME FIRST: the gate verifies the tree that
+                    # ships, never one BOSS changes after it (_shape_remediation_tree).
+                    try:
+                        _shape_remediation_tree(engine, run_id, root, _remediation, sandbox)
+                    except Exception:  # noqa: BLE001 — the fidelity check below shapes it again
+                        _log_caught(logger)
                 impl_files = [fc.path for fc in sandbox.diff() if not _is_test_path(fc.path)]
                 # Authoritative verification — BOSS runs the tests itself.
                 with _transaction(engine) as c:
@@ -14004,6 +14051,22 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 if not use_microvm:
                     _reverify = _run_verify(record=True)
                     tests_passed = bool(_reverify.ok)
+                    # THE SAME VERDICT AS THE GATE (video 2, run 7): the re-verify of a tree
+                    # changed after the gate is judged like the gate's own run — a config-only
+                    # change's suite is not its gate, and failures the base commit has too are
+                    # not the change's. Only a failure the change caused stops the build.
+                    _reverify_ok = reverify_ships(
+                        passed=tests_passed, output=last_verify_output, remediation=_remediation,
+                        config_only_lane=_config_only,
+                        # CONFIG-ONLY FROM THE TREE THAT LANDS, never the diff before the gate:
+                        # a later edit to a code file makes the change not config-only.
+                        landing_paths=[p for p, _c in _landing_pairs_check
+                                       if not _is_test_path(p)],
+                        root=root,
+                        classify=lambda out: classify_against_base(
+                            project_id=project_id, root=root, base_branch=base_branch,
+                            test_cmd=test_cmd, fail_output=str(out or ""),
+                            cwd_rel=last_verify_cwd or ".", engine=engine))
                     official_tests_passed = tests_passed
                     official_test_exit = _reverify.exit_code
                     official_verify_output = last_verify_output
@@ -14016,7 +14079,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         # The same door as every other re-judgement (a config-only change's
                         # crashed suite fails, one that ran no tests does not apply).
                         _set_nothing_broke(tests_passed)
-                    if not tests_passed:
+                    if not _reverify_ok:
                         evidence["gate_integrity_invalidated"] = True
                         evidence["gate_integrity_reason"] = (
                             f"Re-verification after post-gate edit failed: {_integrity['reason']}"
@@ -14163,6 +14226,11 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         if _acc_section:
             _cf_lead = _cf_section(_checks)
             _pr_summary = _cf_lead + _acc_section + _pr_summary[len(_cf_lead):]
+        # WHAT BOSS UNDID IN THE PARTNER'S FILE (input_fidelity.enforce_minimal), on the PR.
+        _undone = _input_fidelity.pr_section(_validation if isinstance(_validation, dict)
+                                             else None)
+        if _undone:
+            _pr_summary = _pr_summary.rstrip() + "\n\n" + _undone
         _expected_digest = (
             None if (_recheck or _checks) else _gate_tracker.verified_changes_digest
         )

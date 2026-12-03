@@ -1547,6 +1547,34 @@ _DOING = {
 }
 
 
+#: Internals a person on the run panel never reads: code files, hunk ids, commit / tree hashes.
+_INTERNALS = (
+    re.compile(r"(?:\s+(?:in|of|from)\s+)?\b[\w./-]+\.(?:py|pyi|ts|tsx|js|go|rs|java|sh|ya?ml|json|toml)\b(?:'s)?", re.I),
+    re.compile(r"\b(?:hunk\s+)?h-\d{1,3}\b", re.I),
+    re.compile(r"\b(?:tree\s+|sha\s+|commit\s+)?[0-9a-f]{7,40}\b"),
+)
+
+
+def plain_cause(text: Any, limit: int = 220) -> str:
+    """A recovery agent's cause as the run panel says it (video 2, run 7: "…hunk h-02… tripping
+    gate_integrity.py's re-verificati"): code file names, hunk ids and hashes taken out, empty
+    brackets dropped, and cut at a word, never mid-word. The full cause stays on the entry for
+    Details."""
+    t = str(text or "").strip()
+    for rx in _INTERNALS:
+        t = rx.sub("", t)
+    t = re.sub(r"\(\s*[,;:]?\s*(?:[,;:]\s*)*\)", "", t)
+    t = re.sub(r"\s+([,.;:)])", r"\1", t)
+    t = re.sub(r"[,;:]+\)", ")", t)
+    t = re.sub(r"([(])\s+", r"\1", t)
+    t = re.sub(r",\s*,", ",", t)
+    t = re.sub(r"\s{2,}", " ", t).strip(" ,;:")
+    if len(t) > limit:
+        cut = t[:limit].rsplit(" ", 1)[0].rstrip(" ,;:")
+        t = cut + "…"
+    return t
+
+
 def sentence(agent: str, entry: Mapping[str, Any]) -> str:
     """"Harbor: port 8000 held by this app's earlier release (helpdesk-ai) → cleaning it up and
     deploying again"."""
@@ -1559,7 +1587,7 @@ def sentence(agent: str, entry: Mapping[str, Any]) -> str:
         doing = "fixing the app in a repair build"
     if action == ASK_PERSON and entry.get("question"):
         doing = f"asking you: {entry['question']}"
-    cause = str(entry.get("cause") or "it failed").strip().rstrip(".")
+    cause = plain_cause(entry.get("cause") or "it failed").rstrip(".") or "it failed"
     return f"{agent}: {cause} → {doing}"[:600]
 
 

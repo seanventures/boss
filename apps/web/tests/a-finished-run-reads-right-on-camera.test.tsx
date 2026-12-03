@@ -96,6 +96,16 @@ describe("4. the step log is sentences", () => {
     for (const s of [failedCall, tool, db, svc]) expect(s).not.toMatch(/Turn Tool|Log Db|Model call: model call|Boss engine/);
   });
 
+  it("BOSS's undone edit is one plain line, never a hunk id or a file (video 2, run 7)", async () => {
+    const { stepLogSentence } = await import("../app/workflows/step-run");
+    const said = stepLogSentence({ source: "event", kind: "code_task.unexplained_changes_reverted", level: "info",
+      title: "Code Task Unexplained Changes Reverted",
+      data: { sentence: "BOSS undid 1 unrequested edit to the partner's file (a quote change on /v1/payments)",
+              reverted: [{ hunk: "h-02", line: 9 }] } });
+    expect(said).toBe("BOSS undid 1 unrequested edit to the partner's file (a quote change on /v1/payments)");
+    expect(said).not.toMatch(/h-0|\.ya?ml|\.py/);
+  });
+
   it("an agent tool's raw error tags and git's own-file warnings never reach the log (video 2, laptop run 4)", async () => {
     const { stepLogSentence } = await import("../app/workflows/step-run");
     const search = stepLogSentence({ source: "agent_turn", kind: "turn.tool_result.Grep", level: "error", title: "x",
