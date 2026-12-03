@@ -638,11 +638,13 @@ export function Review({ notes, threads = [], at, onChanged, onOpen, commitHref 
 
 // ── Checks ───────────────────────────────────────────────────────────────────────────────────
 
-export function checksWords(cs: ChangeSet): { tone: "green" | "red" | "amber" | "grey"; label: string } {
+export function checksWords(cs: ChangeSet): { tone: "green" | "red" | "amber" | "grey"; label: string; why?: string | null } {
   const c = cs.checks;
   if (!c) return { tone: "grey", label: "No checks" };
   const v = testsVerdict(c);
-  if (v.state === "failed") return { tone: "red", label: "Tests failed" };
+  // A FAILED SUITE SAYS WHAT FAILED HERE (video 2): "Tests failed · 2 findings left for a person",
+  // its full words (and how many fail on the base commit too) on hover.
+  if (v.state === "failed") return { tone: "red", label: v.short ? `Tests failed · ${v.short}` : "Tests failed", why: v.why };
   if (v.state === "passed") return { tone: "green", label: "Tests passed" };
   if (v.state === "not_caused") return { tone: "green", label: "Tests: not caused by this change" };
   const failing = (c.items ?? []).some((i) => /fail|error|cancel|timed/.test(String(i.conclusion)));
@@ -802,7 +804,8 @@ export function BranchChips({ cs }: { cs: ChangeSet }) {
 export function ChecksPill({ cs }: { cs: ChangeSet }) {
   const ck = checksWords(cs);
   return (
-    <span className="cs-pill" data-tone={ck.tone} title={cs.checks ? `In ${cs.checks.where}` : "No build recorded"}>
+    <span className="cs-pill" data-tone={ck.tone} data-testid="change-tests-pill"
+          title={ck.why ? `${ck.why} (in ${cs.checks?.where ?? "BOSS's sandbox"})` : cs.checks ? `In ${cs.checks.where}` : "No build recorded"}>
       {ck.tone === "green" ? <CheckCircle size={12} weight="fill" aria-hidden /> : ck.tone === "red" ? <XCircle size={12} weight="fill" aria-hidden /> : <ShieldCheck size={12} aria-hidden />}{ck.label}
     </span>
   );

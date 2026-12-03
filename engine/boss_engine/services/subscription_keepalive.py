@@ -242,14 +242,36 @@ def record_cli_sign_out_check(
     }
 
 
-def _sweep_one(engine, settings: Any, project_id: str, source_id: str, provider: str) -> None:
+def _boss_token_held(provider: str, settings: Any) -> bool:
+    """THE LOGIN BUILDS RUN ON IS BOSS'S OWN LONG-LIVED TOKEN (claude_credential: `claude
+    setup-token` on this server), passed to every `claude` child in its environment — not the
+    CLI's own login, which `claude auth status` reads. On the laptop the CLI's own login was
+    absent ("loggedIn": false) while every build ran on the token, so this check said "signed
+    out" every hour (video 2, 2026-12-03). The same rule as cli_harness.detect: a held token is
+    the answer; whether it still works is the real proof's question (`_reprove`)."""
+    if provider != "claude_code" or settings is None:
+        return False
+    try:
+        from .claude_credential import boss_obtained_token_stored
+
+        return bool(boss_obtained_token_stored(settings))
+    except Exception:  # noqa: BLE001 — cannot tell: the CLI's own status is read
+        return False
+
+
+def _look(engine, settings: Any, project_id: str, source_id: str, provider: str) -> Optional[str]:
+    """ONE LOOK at a login: the CLI's signed-out words when it says signed out, "" when it does
+    not (or BOSS holds the token builds run on), None when the look cannot tell or does not
+    apply (not connected, CLI missing, a network blip)."""
     ping_name = _PING_FUNCS.get(provider)
     if ping_name is None:
-        return
+        return None
     ping = globals()[ping_name]
     with engine.begin() as conn:
         if _connection_status(conn, project_id, source_id) != "connected":
-            return
+            return None
+    if _boss_token_held(provider, settings):
+        return ""
     if provider == "codex":
         try:
             codex_login.refresh_if_due()
@@ -271,17 +293,45 @@ def _sweep_one(engine, settings: Any, project_id: str, source_id: str, provider:
         # the login was revoked (boss-1, 2026-10-30: every real request 401 "invalidated
         # oauth token", the badge said Working). Only a real question (`_reprove`) clears a
         # login a real call refused.
-        return
+        return ""
     if not _cli_reports_signed_out(output):
-        return  # a transient failure (CLI missing, network blip) — leave state untouched
+        return None  # a transient failure (CLI missing, network blip) — leave state untouched
+    return output or "signed out"
+
+
+def _judge_look(engine, settings: Any, project_id: str, source_id: str, provider: str) -> None:
+    """A look, then what it means. "Signed out" is a SUSPICION in the environment-blocker
+    registry (environment_blockers.suspect_login_loss); only a second look, minutes later and
+    past the start-up grace, confirms it and raises the card. A look that works clears it."""
+    from . import environment_blockers
+
+    output = _look(engine, settings, project_id, source_id, provider)
+    if output is None:
+        return
     with engine.begin() as conn:
-        record_cli_sign_out_check(
-            conn,
-            project_id=project_id,
-            source_id=source_id,
-            provider=provider,
-            output=output,
-        )
+        if output == "":
+            environment_blockers.clear_login_suspicion(
+                conn, source_id=source_id, project_id=project_id, by="keep-alive look worked")
+            return
+        if environment_blockers.suspect_login_loss(conn, project_id=project_id,
+                                                   source_id=source_id, provider=provider,
+                                                   detail=output):
+            record_cli_sign_out_check(conn, project_id=project_id, source_id=source_id,
+                                      provider=provider, output=output)
+
+
+def _sweep_one(engine, settings: Any, project_id: str, source_id: str, provider: str) -> None:
+    _judge_look(engine, settings, project_id, source_id, provider)
+
+
+def recheck(engine, entry: Any, settings: Any = None) -> None:
+    """The environment-blocker watcher's second look at a suspected login (its tick)."""
+    if settings is None:
+        from ..config import get_settings
+
+        settings = get_settings()
+    _judge_look(engine, settings, str(entry.get("project_id") or ""),
+                str(entry.get("source_id") or ""), str(entry.get("provider") or ""))
 
 
 def _reprove(engine, settings: Any, project_id: str, *, now: Optional[datetime] = None) -> int:

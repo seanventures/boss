@@ -5871,11 +5871,16 @@ def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, res
             "Paused for human plan approval (Wire-Phase 2b).",
             run_id=run_id,
         )
+        from . import plan_card as _plan_card
+
         dec_id = open_interrupt(
             c, project_id=project_id, task_id=task_id, item=gate, question=question,
-            recommendation={
+            # A PLAN APPROVAL, SAID AS ONE (plan_card): the task's name, the plan in one line and
+            # the build's tier with its reason, on the card itself.
+            recommendation=_plan_card.fill({
                 "action": "resume_code_task",
                 "run_id": run_id,
+                "title": (title or "")[:200],
                 "why": why,
                 "sensitive": markers,
                 "plan_ok": plan_ok,
@@ -5891,7 +5896,7 @@ def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, res
                 # the ones it skips with a reason, and how many re-plans that took.
                 "coverage": {k: coverage.get(k) for k in (
                     "ok", "items", "missing", "skipped", "replans", "unjudged")} if coverage else None,
-            },
+            }, question=question, design=design, connection=c),
             cost_summary={"phase": "plan", "risk_tier": risk_tier},
             reason=why,
             risk_tier=risk_tier, create=create_blocking_decision)

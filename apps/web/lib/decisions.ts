@@ -71,6 +71,10 @@ export type DecisionSeparation = {
   /** Set once the requester approved it under an exception (the only person on the install, or
    *  a break-glass grant): the words the card shows. The approval is also in the audit log. */
   waivedWords?: string | null;
+  /** THE TWO-PERSON RULE'S PROGRESS on a pending card of a two-person tier (engine
+   *  separation_of_duties.with_progress): "Approved by Ana · needs 1 more approver (not the
+   *  requester)". Absent when the rule does not apply or was waived. */
+  progressWords?: string | null;
 };
 
 /** The separation-of-duties rule a card carries, read defensively (the generated type predates it). */
@@ -81,7 +85,8 @@ export function parseSeparation(raw: unknown): DecisionSeparation | null {
   if (typeof value.rule !== "string" || !value.rule
       || (category !== "production" && category !== "code" && category !== "money")) return null;
   return { rule: value.rule, category, kind: typeof value.kind === "string" ? value.kind : "",
-           waivedWords: typeof value.waived_words === "string" && value.waived_words ? value.waived_words : null };
+           waivedWords: typeof value.waived_words === "string" && value.waived_words ? value.waived_words : null,
+           progressWords: typeof value.progress_words === "string" && value.progress_words ? value.progress_words : null };
 }
 
 export type DecisionAttention = "needs_action" | "expired" | "resolved";

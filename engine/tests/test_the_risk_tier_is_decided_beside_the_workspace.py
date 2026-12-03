@@ -96,7 +96,9 @@ def test_an_attempt_of_the_same_lineage_reuses_the_answers(eng, project):  # noq
         2, PROFILES["lean"].get("tier_cap", 3))
     # Different words are a different question.
     other, f4 = _run(eng, project, root=first)
-    _decide(eng, project, other, f4, again, spec={**SPEC, "instructions": "Rotate the API key."})
+    # (Not a sensitive change: a sensitive rule tier is the answer outright, no model asked.)
+    _decide(eng, project, other, f4, again,
+            spec={**SPEC, "instructions": "Let a person download the orders table as JSON."})
     assert again.calls == 1
 
 
@@ -108,7 +110,7 @@ def test_a_failed_decision_is_the_keyword_tier(eng, project):  # noqa: F811
 
 def test_the_decision_runs_beside_the_build_with_its_context(eng, project, monkeypatch):  # noqa: F811
     rid, fctx = _run(eng, project)
-    d = _Decider(tier="1", delay=0.5)
+    d = _Decider(tier="2", delay=0.5)   # the rule tier is the floor (video 2): SPEC is 2
     real = risk_decision.decide
     monkeypatch.setattr(risk_decision, "decide",
                         lambda *a, **k: real(*a, **{**k, "decider_factory": d}))
@@ -119,7 +121,7 @@ def test_the_decision_runs_beside_the_build_with_its_context(eng, project, monke
                                       profile=PROFILES["balanced"], fctx=fctx)
         assert time.monotonic() - started < 0.2, "starting it never waits for the model"
         assert pending.peek() is None and not pending.done()
-        assert pending.tier() == 1 and pending.peek() == 1
+        assert pending.tier() == 2 and pending.peek() == 2
     finally:
         clear_llm_context()
     assert d.seen_run == rid, "the decider ran under the build's own context"

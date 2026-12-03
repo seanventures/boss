@@ -3591,6 +3591,11 @@ def decision_card_from_row(row, connection=None, project_id: Optional[str] = Non
     from boss_engine.services import merge_failures as _merge_failures
 
     rec = _merge_failures.for_display(rec)
+    if isinstance(rec, dict):
+        # A PLAN GATE IS SAID AS A PLAN APPROVAL (plan_card), a card raised before the rule too.
+        from boss_engine.services import plan_card as _plan_card
+
+        rec = _plan_card.fill(rec, question=row.get("question"), connection=connection)
     _merge_url = rec.get("pull_request_url") if isinstance(rec, dict) else None
     # A MEETING'S PRD carries its record (BOSSAPP-929): every surface reading this card shows
     # the PRD, the panel that argued it and its file in the repository from one source.
@@ -3643,7 +3648,11 @@ def decision_card_from_row(row, connection=None, project_id: Optional[str] = Non
         **decision_actions.describe(row),
         prd=prd,
         held=held,
-        separation=_separation.card_rule({"recommendation": rec}) if isinstance(rec, dict) else None,
+        separation=(_separation.with_progress(
+            connection, _separation.card_rule({"recommendation": rec}),
+            {**dict(row), "recommendation": rec,
+             "project_id": row.get("project_id") or project_id})
+            if isinstance(rec, dict) else None),
         **_decision_form(row, rec, connection),
     )
 

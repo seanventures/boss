@@ -352,7 +352,8 @@ def _rigor_questions():
     return [
         Question(
             key="tier",
-            instructions="How much rigor does this software task need?",
+            instructions=("How much rigor does this software task need? Quote, in backticks, "
+                          "the path or words from the CONTEXT your answer rests on."),
             options={
                 "0": "Presentation-only edit to code that already exists: styling, colours, "
                      "spacing, wording, labels, icons, typos. No behaviour changes.",
@@ -370,7 +371,9 @@ def _rigor_questions():
                 "credentials, secrets or API keys, payments, billing or invoicing, encryption, "
                 "data migrations or schema changes to existing data, deployment or "
                 "infrastructure, or permissions and access control? Mentioning one of those "
-                "words is not changing it: restyling a login button is 'no'."
+                "words is not changing it: restyling a login button is 'no'. If 'yes', your "
+                "reason must quote, in backticks, the exact path, setting or words from the "
+                "CONTEXT that make it sensitive; a 'yes' with no such quote is not used."
             ),
             options={"yes": "It changes a sensitive surface.", "no": "It does not."},
         ),
@@ -393,54 +396,137 @@ def risk_context_key(spec: dict) -> str:
 
 def risk_tier_outcomes(spec: dict, profile: dict) -> set[int]:
     """Every tier `model_risk_tier` can return for this task and profile, over every answer the
-    model may give (and no answer). One element: the model's answer cannot change the tier, so
-    no model needs to be asked (BOSSAPP-1513)."""
-    answers = [None] + [{"tier": t, "sensitive": s} for t in ("0", "1", "2", "3")
-                        for s in ("yes", "no")]
+    model may give (with and without evidence, and no answer). One element: the model's answer
+    cannot change the tier, so no model needs to be asked (BOSSAPP-1513)."""
+    answers = [None] + [{"tier": t, "sensitive": s, "evidence": e}
+                        for t in ("0", "1", "2", "3") for s in ("yes", "no")
+                        for e in ("", "evidence")]
     return {int(model_risk_tier(spec, profile, None, answers=a or {})["tier"]) for a in answers}
+
+
+#: Why a tier is what the rules say, in words the plan card shows.
+_RULE_TIER_WORDS = {
+    0: "a presentation-only edit to existing code",
+    1: "a bounded change to existing code",
+    2: "a new build or substantial new behaviour",
+    3: "it changes a sensitive surface",
+}
+
+
+def rule_tier_reason(spec: dict, profile: dict) -> str:
+    """The rule tier's reason, in words: the sensitive words it matched, an explicit tier, or the
+    size of the change."""
+    tier = infer_risk_tier(spec, profile)
+    explicit = spec.get("risk_tier")
+    markers = sensitive_markers_in(spec)
+    if isinstance(explicit, int) and 0 <= explicit <= 3:
+        why = f"the task set its risk tier ({explicit})"
+    elif markers:
+        why = "it mentions " + ", ".join(_MARKER_HUMAN.get(m, m) for m in markers[:4])
+    else:
+        why = _RULE_TIER_WORDS.get(tier, "the rules")
+    return f"tier {tier} by the rules: {why}"
+
+
+#: A quoted fragment in a model's reason: `...`, "...", '...', or “...”.
+_QUOTED = re.compile(r"`([^`]{3,160})`|\"([^\"]{3,160})\"|“([^”]{3,160})”|'([^']{3,160})'")
+#: Words that name a sensitive surface the keyword list does not (the recall the model adds,
+#: BOSSAPP-960): matched at a word start, so "oauth" and "vaults" count.
+_EVIDENCE_WORDS = ("oauth", "jwt", "sso", "saml", "session", "sign in", "sign-in", "signin",
+                   "sign up", "mfa", "2fa", "passkey", "vault", "kms", "cert", "tls", "ssh",
+                   "private key", "signing", "rbac", "iam", "role", "grant", "admin", "prod",
+                   "pii", "phi", "pci", "gdpr", "hipaa", "card", "iban", "stripe", "refund",
+                   "charge", "ledger", "wallet", "payout", "salary", "schema", "drop table",
+                   "delete from", "terraform", "kubernetes", "dns", "firewall")
+_PATHISH = re.compile(r"[\w.-]+/[\w./-]+|[\w-]+\.(?:ya?ml|json|toml|env|tf|sql|py|go|ts|js|ini|conf)\b", re.I)
+
+
+def raise_evidence(reason: str, context: str) -> str:
+    """THE EVIDENCE A MODEL'S RAISE STANDS ON (video 2, 2026-12-03): a fragment the model QUOTED
+    in its reason that is really in what it was shown, and that is specific — a path or file, or
+    a sensitive word. "" when there is none: the raise is then unexplained and ignored.
+
+    The same config-only remediation was tier 1 three times and tier 3 once, `sensitive: yes`
+    with no reason, and that one answer put a plan gate and the two-person rule in front of a
+    demo. A raise must point at something in the diff, a sensitive path or the data."""
+    hay = (context or "").lower()
+    for found in _QUOTED.finditer(str(reason or "")):
+        quote = next(g for g in found.groups() if g).strip()
+        low = quote.lower()
+        if len(low) < 3 or low not in hay:
+            continue
+        if _PATHISH.search(quote) or any(_matches(m, low) for m in SENSITIVE_MARKERS) \
+                or any(re.search(r"\b" + w, low) for w in _EVIDENCE_WORDS):
+            return quote[:160]
+    return ""
 
 
 def model_risk_tier(spec: dict, profile: dict, decider, *,
                     answers: Optional[dict] = None) -> dict:
-    """infer_risk_tier, judged by a model instead of keyword lists.
+    """infer_risk_tier, which a model may RAISE — never lower — with a recorded reason.
 
-    Same precedence and the same safety floor: an explicit tier still wins, and a task the model
-    calls sensitive never runs below tier 2 whatever the profile says. Returns the clamped tier
-    plus the raw judgement, so a caller can log why and fall back when the model fails.
+    THE RULE TIER IS THE FLOOR (video 2, 2026-12-03). The same input always gets at least the
+    same rule tier; the model may raise it only when its reason quotes something specific from
+    the task (`raise_evidence`: a path, a file, a sensitive word that is really there). An
+    unexplained raise is ignored and recorded as ignored. Production, auth, money and secrets
+    keep their rule tier (infer_risk_tier's sensitive markers), whatever the model says.
 
-    `answers` ({"tier", "sensitive"}: the model's answers to these questions, from an earlier
-    attempt of the same task — see risk_context_key) are used instead of asking again; `{}` is
-    "the model gave no answer". `answers` in the result carries what the model said, for reuse.
-    """
+    `answers` ({"tier", "sensitive", "reason", "evidence"}: the model's answers from an earlier
+    attempt of the same question — see risk_context_key) are used instead of asking again; `{}`
+    is "the model gave no answer". `evidence` was checked against the same context when it was
+    recorded. Returns the tier, its reason in words, and what the model said, for the record."""
+    rule = infer_risk_tier(spec, profile)
+    rule_reason = rule_tier_reason(spec, profile)
+    reason_t = reason_s = ""
     if answers is not None:
         from .typed_decisions import Decision
 
         tier_d = Decision(answers.get("tier"), None) if answers.get("tier") is not None else None
         sens_d = (Decision(answers.get("sensitive"), None)
                   if answers.get("sensitive") is not None else None)
+        evidence = str(answers.get("evidence") or "")
+        said_reason = str(answers.get("reason") or "")
         batch = None
     else:
-        batch = decider.decide(risk_context(spec), _rigor_questions())
+        context = risk_context(spec)
+        batch = decider.decide(context, _rigor_questions())
         tier_d, sens_d = batch.decisions.get("tier"), batch.decisions.get("sensitive")
+        reason_t = str(getattr(tier_d, "reason", "") or "")
+        reason_s = str(getattr(sens_d, "reason", "") or "")
+        said_reason = (reason_s if sens_d is not None and sens_d.answer == "yes" else reason_t) \
+            or reason_t or reason_s
+        evidence = raise_evidence(reason_s, context) or raise_evidence(reason_t, context)
     ok = bool(tier_d and tier_d.answer is not None and sens_d and sens_d.answer is not None)
-    sensitive = bool(sens_d and sens_d.answer == "yes")
+    said_sensitive = bool(ok and sens_d.answer == "yes")
     explicit = spec.get("risk_tier")
-    if isinstance(explicit, int) and 0 <= explicit <= 3:
-        tier = explicit
-    elif not ok:
-        tier = infer_risk_tier(spec, profile)  # the model failed; the keyword answer stands
-    elif sensitive:
-        tier = 3
-    else:
-        tier = min(int(tier_d.answer), 2)
-    clamped = max(int(profile.get("tier_floor", 0)), min(int(profile.get("tier_cap", 3)), tier))
-    if sensitive:
-        clamped = max(clamped, 2)
-    if isinstance(explicit, int) and explicit >= 3:
-        clamped = 3  # a requested human plan gate is never capped away (see infer_risk_tier)
-    said = ({"tier": str(tier_d.answer), "sensitive": str(sens_d.answer)} if ok else {})
-    return {"tier": clamped, "raw_tier": tier, "sensitive": sensitive, "ok": ok, "batch": batch,
-            "answers": said}
+    tier, reason, ignored = rule, rule_reason, None
+    if ok:
+        if isinstance(explicit, int) and 0 <= explicit <= 3:
+            # A STATED TIER is the task's own; only a sensitive surface lifts it (to standard),
+            # as a sensitive word does in infer_risk_tier.
+            wanted = max(rule, 2) if said_sensitive else rule
+        else:
+            wanted = 3 if said_sensitive else min(int(tier_d.answer), 2)
+            wanted = max(int(profile.get("tier_floor", 0)),
+                         min(int(profile.get("tier_cap", 3)), wanted))
+        if said_sensitive:
+            wanted = max(wanted, 2)       # a sensitive surface: never below standard
+        if wanted > rule:
+            if evidence:
+                tier = wanted
+                reason = (f"tier {wanted}: raised from {rule} because the task names "
+                          f"\u201c{evidence}\u201d"
+                          + (f" — {said_reason.strip()[:200]}" if said_reason.strip() else ""))
+            else:
+                ignored = {"wanted": wanted, "reason": said_reason.strip()[:300],
+                           "why": "the model gave no specific evidence from the task"}
+    said = ({"tier": str(tier_d.answer), "sensitive": str(sens_d.answer),
+             **({"evidence": evidence} if evidence else {}),
+             **({"reason": said_reason.strip()[:300]} if said_reason.strip() else {})}
+            if ok else {})
+    return {"tier": tier, "rule_tier": rule, "raw_tier": tier, "sensitive": said_sensitive
+            and bool(evidence) or bool(sensitive_markers_in(spec)), "ok": ok, "batch": batch,
+            "answers": said, "reason": reason, "ignored_raise": ignored}
 
 
 def model_for_step(profile: dict, step: str) -> str:

@@ -881,12 +881,15 @@ def mark_login(connection, project_id: str, source_id: Optional[str], *, rejecte
         {"state": "rejected" if rejected else "ok", "p": project_id, "s": source_id},
     )
     if not rejected:
-        # The login just worked: what waited on it goes now (environment_blockers).
+        # The login just worked: what waited on it goes now (environment_blockers), and so does
+        # a suspicion that it was lost.
         from . import environment_blockers
 
         environment_blockers.poke(connection, reason=f"{source_id} login worked",
                                   causes=environment_blockers.AUTH_CAUSES,
                                   source_id=source_id, resolve_now=True)
+        environment_blockers.clear_login_suspicion(connection, source_id=source_id,
+                                                   by=f"{source_id} login worked")
 
 
 def clear_login_state(connection, project_id: str, source_id: Optional[str]) -> None:

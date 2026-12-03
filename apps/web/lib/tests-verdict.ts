@@ -7,10 +7,12 @@
  */
 export type TestsState = "passed" | "failed" | "not_caused" | "unknown";
 
-export type TestsVerdict = { state: TestsState; why: string | null };
+/** `short`: a failed suite's cause in a few words (engine test_evidence.caused_short): "2 findings
+ *  left for a person", "caused here: TestX". */
+export type TestsVerdict = { state: TestsState; why: string | null; short?: string | null };
 
 type ChecksLike = { tests_passed?: string | null; tests_state?: string | null; tests_why?: string | null;
-                    tests_note?: string | null } | null | undefined;
+                    tests_short?: string | null; tests_note?: string | null } | null | undefined;
 
 const STATES: TestsState[] = ["passed", "failed", "not_caused", "unknown"];
 
@@ -18,7 +20,7 @@ const STATES: TestsState[] = ["passed", "failed", "not_caused", "unknown"];
 export function testsVerdict(c: ChecksLike): TestsVerdict {
   if (!c) return { state: "unknown", why: null };
   const s = String(c.tests_state ?? "");
-  if ((STATES as string[]).includes(s)) return { state: s as TestsState, why: c.tests_why ?? null };
+  if ((STATES as string[]).includes(s)) return { state: s as TestsState, why: c.tests_why ?? null, short: c.tests_short ?? null };
   if (c.tests_note) return { state: "not_caused", why: c.tests_note };
   if (c.tests_passed === "true") return { state: "passed", why: null };
   if (c.tests_passed === "false") return { state: "failed", why: null };

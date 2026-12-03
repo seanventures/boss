@@ -69,6 +69,16 @@ PULL_REQUEST_QUESTIONS: frozenset[str] = frozenset({"review_pull_request"})
 #: the same build was planning, reviewing its plan and calling tools.
 STUCK_QUESTIONS: frozenset[str] = frozenset({"stuck_work_needs_person"})
 
+#: decision actions that say a model subscription's login stopped working (the keep-alive's and
+#: a refused run's `sign_in_to_subscription_again`), and are moot the moment a model call on
+#: that login succeeds after the card was raised. Laptop, 2026-12-03 01:19: the card sat in
+#: Needs you while BOSS's own proof answered OK 6 s later and builds ran on the login.
+LOGIN_QUESTIONS: frozenset[str] = frozenset({"sign_in_to_subscription_again"})
+
+#: A subscription source -> the engines whose calls run on its login (llm_calls.engine).
+_LOGIN_ENGINES = {"anthropic_claude_code": ("claude_code",),
+                  "openai_codex_chatgpt": ("codex",)}
+
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -211,6 +221,13 @@ def _judge(connection: Any, decision: Mapping[str, Any]) -> Optional[tuple[str, 
         moving = _stuck_builds_moving(connection, rec, decision.get("created_at"))
         if moving:
             return moving
+    if action in LOGIN_QUESTIONS:
+        worked = _login_worked_after(connection, rec, decision.get("created_at"))
+        if worked:
+            return (f"its cause cleared \u2014 a {worked['engine']} call on that login succeeded "
+                    "after it was raised, so the login works and nothing waits on a sign-in.",
+                    {"kind": "login_worked", "source_id": rec.get("source_id"),
+                     "llm_call_id": worked["id"], "engine": worked["engine"]})
     if action in PULL_REQUEST_QUESTIONS:
         merged = _merged_on_record(
             connection, project_id, url=str(rec.get("pull_request_url") or "") or None,
@@ -391,7 +408,7 @@ def _candidates(connection: Any, project_id: Optional[str], *,
     params: dict[str, Any] = {"open": _open_statuses(),
                               "reasons": sorted(EFFECT_FAILURE_CAUSES),
                               "actions": sorted(PULL_REQUEST_QUESTIONS | DEPLOY_QUESTIONS
-                                                | STUCK_QUESTIONS)}
+                                                | STUCK_QUESTIONS | LOGIN_QUESTIONS)}
     binds = [bindparam("open", expanding=True), bindparam("reasons", expanding=True),
              bindparam("actions", expanding=True)]
     if project_id:
@@ -493,6 +510,59 @@ def on_pull_request_settled(connection: Any, run_id: str, state: str, *,
     if not run_id or not hasattr(connection, "begin_nested"):
         return []
     return _guarded(_on_pull_request_settled, connection, run_id, state, actor)
+
+
+def _login_engines(rec: Mapping[str, Any]) -> tuple[str, ...]:
+    source = str(rec.get("source_id") or "")
+    if source.startswith("pool:"):
+        return ()                      # one pooled account: its own reconnect clears it
+    named = str(rec.get("engine") or "")
+    return tuple(dict.fromkeys([*([named] if named else []), *_LOGIN_ENGINES.get(source, ())]))
+
+
+def _login_worked_after(connection: Any, rec: Mapping[str, Any],
+                        created_at: Any) -> Optional[dict[str, Any]]:
+    """The first successful subscription call on this card's login after it was raised (any
+    project: a subscription login is the install's), or None."""
+    engines = _login_engines(rec)
+    if not engines or created_at is None:
+        return None
+    row = connection.execute(
+        text("SELECT id, engine FROM llm_calls WHERE ok AND included_in_subscription "
+             "AND engine IN :engines AND created_at > :at ORDER BY created_at LIMIT 1")
+        .bindparams(bindparam("engines", expanding=True)),
+        {"engines": list(engines), "at": created_at}).mappings().first()
+    return dict(row) if row else None
+
+
+def _on_login_worked(connection: Any, engine_name: str, actor: str) -> list[str]:
+    from . import environment_blockers
+
+    out: list[str] = []
+    sources = [s for s, engines in _LOGIN_ENGINES.items() if engine_name in engines]
+    for source in sources:
+        environment_blockers.clear_login_suspicion(connection, source_id=source,
+                                                   by=f"a {engine_name} call worked")
+    rows = connection.execute(
+        text("SELECT id, project_id, status, recommendation, created_at FROM decisions "
+             "WHERE status IN :open AND recommendation->>'action' IN :actions")
+        .bindparams(bindparam("open", expanding=True), bindparam("actions", expanding=True)),
+        {"open": _open_statuses(), "actions": sorted(LOGIN_QUESTIONS)}).mappings().all()
+    for decision in rows:
+        if engine_name not in _login_engines(_json(decision.get("recommendation"))):
+            continue
+        verdict = _judge(connection, dict(decision))
+        if verdict and _withdraw(connection, dict(decision), verdict[0], verdict[1], actor):
+            out.append(str(decision["id"]))
+    return out
+
+
+def on_login_worked(connection: Any, engine_name: str, *, actor: str = "boss") -> list[str]:
+    """A model call on a subscription's login succeeded (llm_telemetry.record_llm_call): the
+    login works, so its "sign in again?" cards are withdrawn and its suspicions cleared."""
+    if not engine_name or not hasattr(connection, "begin_nested"):
+        return []
+    return _guarded(_on_login_worked, connection, str(engine_name), actor)
 
 
 def on_deploy_healthy(connection: Any, project_id: str, *, actor: str = "boss") -> list[str]:

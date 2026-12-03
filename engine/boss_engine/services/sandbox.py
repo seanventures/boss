@@ -414,6 +414,12 @@ class EphemeralSandbox:
                     destination.rmdir()
                 raise
             self.path = destination
+            # .git/info/exclude was written while the checkout sat in BOSS's private staging,
+            # so it got the private mode (0600, BOSS's): the run's uid could not read it, and
+            # every git the agent ran said "warning: unable to access '.git/info/exclude':
+            # Permission denied" (video 2, laptop run 4). Now inside the run directory, it is
+            # written again with the mode the run's uid can read.
+            self._share_local_excludes()
             # A lineage's claimed path outlives this run — teardown must never rmtree it;
             # purge() (lineage_sandbox's one teardown path) owns that lifecycle instead.
             self._owns_dir = warm_dir is None
@@ -680,6 +686,18 @@ class EphemeralSandbox:
         dir_mode = 0o2777 if mode == 0o666 else 0o755
         workspace_perms.write_nofollow(self.path, self._EXCLUDE, text.encode("utf-8"), mode=mode,
                                        trusted=self._trusted_root(), dir_mode=dir_mode)
+
+    def _share_local_excludes(self) -> None:
+        """Rewrite .git/info/exclude as it is, with the mode its place now gives it
+        (`_write_exclude`: readable by the run's uid inside its own run directory). Best-effort."""
+        if self.path is None or getattr(self, "_sandbox", None) is None:
+            return
+        try:
+            existing = self._read_exclude()
+            if existing:
+                self._write_exclude(existing)
+        except OSError:
+            pass
 
     def _write_local_excludes(self) -> None:
         assert self.path is not None

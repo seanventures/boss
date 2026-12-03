@@ -22,17 +22,23 @@ def test_prose_is_no_answer():
 
 
 class _Fixed:
-    def __init__(self, tier, sensitive):
-        self._d = {"tier": Decision(tier, 0.9), "sensitive": Decision(sensitive, 0.9)}
+    def __init__(self, tier, sensitive, reason=""):
+        self._d = {"tier": Decision(tier, 0.9, reason),
+                   "sensitive": Decision(sensitive, 0.9, reason)}
 
     def decide(self, context, questions):
         return DecisionBatch(self._d, "fake", "fake", 0)
 
 
 def test_a_sensitive_verdict_holds_the_floor_even_in_lean():
+    # A raise quotes the task (video 2: an unexplained "yes" is ignored).
     r = model_risk_tier({"title": "let people sign in with Google"}, PROFILES["lean"],
-                        _Fixed("1", "yes"))
+                        _Fixed("1", "yes", "it adds `sign in with google`, a new login path"))
     assert r["tier"] >= 2 and r["sensitive"]
+    bare = model_risk_tier({"title": "let people sign in with Google"}, PROFILES["lean"],
+                           _Fixed("1", "yes"))
+    assert bare["tier"] == infer_risk_tier({"title": "let people sign in with Google"},
+                                           PROFILES["lean"]) and bare["ignored_raise"]
 
 
 def test_a_failed_model_falls_back_to_the_keyword_tier():

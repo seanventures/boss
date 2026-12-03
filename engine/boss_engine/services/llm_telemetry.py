@@ -446,6 +446,12 @@ def record_llm_call(
                             event=u.get("rate_limit") if isinstance(u.get("rate_limit"), dict)
                             else None, error=None if ok else error,
                             ok_model=(model or "") if ok else None)
+            if ok and included:
+                # A CALL ON A SUBSCRIPTION'S LOGIN WORKED: a "sign in again?" card about that
+                # login is withdrawn now, and a suspected loss is cleared (cleared_causes).
+                from .cleared_causes import on_login_worked
+
+                on_login_worked(c, str(engine_name))
 
         if connection is not None:
             # On the caller's transaction, inside a savepoint: a failed telemetry write rolls

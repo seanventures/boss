@@ -87,6 +87,22 @@ describe("4. the step log is sentences", () => {
       .toBe("Plan: model call");
     for (const s of [failedCall, tool, db, svc]) expect(s).not.toMatch(/Turn Tool|Log Db|Model call: model call/);
   });
+
+  it("an agent tool's raw error tags and git's own-file warnings never reach the log (video 2, laptop run 4)", async () => {
+    const { stepLogSentence } = await import("../app/workflows/step-run");
+    const search = stepLogSentence({ source: "agent_turn", kind: "turn.tool_result.Grep", level: "error", title: "x",
+      body: "<tool_use_error>Path does not exist: cmd/gwlint. Note: your current working directory is /var/lib/boss/sandboxes/x</tool_use_error>",
+      data: { stage: "solo", tool: "Grep" } });
+    expect(search).toBe("Solo: a code search failed — no such path: cmd/gwlint");
+    // git's warning about its own exclude file: dropped; a warned line with only that is no line.
+    expect(stepLogSentence({ source: "agent_turn", kind: "turn.tool_result.Bash", level: "warn", title: "x",
+      body: "warning: unable to access '.git/info/exclude': Permission denied\nOn branch main",
+      data: { stage: "solo", tool: "Bash" } })).toBeNull();
+    // A failed command says its own error, not git's warning before it.
+    expect(stepLogSentence({ source: "agent_turn", kind: "turn.tool_result.Bash", level: "error", title: "x",
+      body: "Exit code 1\nwarning: unable to access '.git/info/exclude': Permission denied\ngo: cannot find main module",
+      data: { stage: "solo", tool: "Bash" } })).toBe("Solo: a shell command failed — go: cannot find main module");
+  });
 });
 
 describe("6. a finding's title is what it says", () => {
