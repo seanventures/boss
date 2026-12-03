@@ -130,3 +130,22 @@ def test_the_build_records_its_tier_and_reason_and_the_same_words_get_the_same_t
                                           spec=CONFIG_ONLY, profile=PROFILES["balanced"],
                                           fctx={}, decider_factory=later))
     assert len(set(tiers)) == 1 and later.calls == 0
+
+
+def test_a_webhook_signature_task_is_raised_to_tier_3_when_the_model_says_so():
+    spec = {"title": "Check the partner callback before handling it",
+            "instructions": "Reject a callback whose X-Partner-Sig header does not match the body."}
+    profile = PROFILES["balanced"]
+    rule = infer_risk_tier(spec, profile)
+    assert rule < 3 and sensitive_markers_in(spec) == []
+    # A listed word (webhook / signature / verify, singular or plural) in a quote from the task.
+    word = {**spec, "instructions": "Verify webhook signatures on every partner callback."}
+    got = model_risk_tier(word, profile, _Varying([("3", "yes", "it adds `webhook signatures`")]))
+    assert got["tier"] == 3 and "webhook signatures" in got["reason"]
+    # No listed word: an exact phrase of the task plus the sensitive category it names.
+    said = "`does not match the body` is webhook signature verification, an authentication check"
+    got = model_risk_tier(spec, profile, _Varying([("3", "yes", said)]))
+    assert got["tier"] == 3 and "does not match the body" in got["reason"]
+    # The same quote with no category named is still not a reason.
+    bare = model_risk_tier(spec, profile, _Varying([("3", "yes", "`does not match the body`")]))
+    assert bare["tier"] == rule and bare["ignored_raise"]

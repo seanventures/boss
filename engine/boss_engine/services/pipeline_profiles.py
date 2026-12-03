@@ -431,13 +431,27 @@ def rule_tier_reason(spec: dict, profile: dict) -> str:
 #: A quoted fragment in a model's reason: `...`, "...", '...', or “...”.
 _QUOTED = re.compile(r"`([^`]{3,160})`|\"([^\"]{3,160})\"|“([^”]{3,160})”|'([^']{3,160})'")
 #: Words that name a sensitive surface the keyword list does not (the recall the model adds,
-#: BOSSAPP-960): matched at a word start, so "oauth" and "vaults" count.
-_EVIDENCE_WORDS = ("oauth", "jwt", "sso", "saml", "session", "sign in", "sign-in", "signin",
-                   "sign up", "mfa", "2fa", "passkey", "vault", "kms", "cert", "tls", "ssh",
-                   "private key", "signing", "rbac", "iam", "role", "grant", "admin", "prod",
-                   "pii", "phi", "pci", "gdpr", "hipaa", "card", "iban", "stripe", "refund",
-                   "charge", "ledger", "wallet", "payout", "salary", "schema", "drop table",
-                   "delete from", "terraform", "kubernetes", "dns", "firewall")
+#: BOSSAPP-960), singular and plural, matched as whole words in a quote from the task.
+_EVIDENCE_WORDS = re.compile(
+    r"\b(?:signatures?|signing|signed|webhooks?|verify|verifies|verified|verifications?|hmacs?|"
+    r"jwts?|oauth2?|sso|saml|sessions?|csrf|xsrf|cors|tls|ssl|certificates?|certs?|"
+    r"encryption|encrypts?|encrypted|decrypt\w*|keys?|private keys?|kms|vaults?|"
+    r"permissions?|roles?|rbac|iam|grants?|admins?|access|"
+    r"pii|phi|pci|ssns?|cards?|pans?|iban|gdpr|hipaa|"
+    r"payments?|refunds?|payouts?|charges?|ledgers?|wallets?|stripe|salar(?:y|ies)|"
+    r"audit logs?|sign[- ]?ins?|sign[- ]?ups?|logins?|mfa|2fa|passkeys?|"
+    r"prod|production|schemas?|drop table|delete from|terraform|kubernetes|dns|firewalls?)\b",
+    re.I)
+#: The sensitive CATEGORY a model names in its reason. A raise whose reason quotes any exact
+#: phrase of the task and names one of these is explained, even when the phrase has no listed
+#: word (the keyword list cannot know every sensitive surface).
+_SENSITIVE_CATEGORY = re.compile(
+    r"\b(?:auth\w*|login|sign[- ]?in|session|credential\w*|password\w*|secret\w*|"
+    r"token\w*|api keys?|signatures?|webhooks?|verif\w*|encrypt\w*|crypto\w*|"
+    r"certificates?|tls|permissions?|access control|authori[sz]\w*|roles?|"
+    r"pii|personal data|privacy|payments?|billing|money|financial|refunds?|payouts?|"
+    r"audit\w*|migrations?|schema|deploy\w*|infrastructure|production|security)\b",
+    re.I)
 _PATHISH = re.compile(r"[\w.-]+/[\w./-]+|[\w-]+\.(?:ya?ml|json|toml|env|tf|sql|py|go|ts|js|ini|conf)\b", re.I)
 
 
@@ -456,7 +470,12 @@ def raise_evidence(reason: str, context: str) -> str:
         if len(low) < 3 or low not in hay:
             continue
         if _PATHISH.search(quote) or any(_matches(m, low) for m in SENSITIVE_MARKERS) \
-                or any(re.search(r"\b" + w, low) for w in _EVIDENCE_WORDS):
+                or _EVIDENCE_WORDS.search(quote):
+            return quote[:160]
+        # ANY EXACT PHRASE OF THE TASK, when the reason also names the sensitive category it
+        # touches ("`check the X-Hub header before handling` — webhook signature verification").
+        outside = str(reason or "").replace(found.group(0), " ")
+        if len(low.split()) >= 2 and _SENSITIVE_CATEGORY.search(outside):
             return quote[:160]
     return ""
 
