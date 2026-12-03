@@ -52,6 +52,24 @@ def build_acceptance_console_router(*, engine, settings, require_reader,
             raise HTTPException(404, "not found")
         return str(pid)
 
+    @router.post("/v1/acceptance-checks/run")
+    @permit(P.WORKER_LEASE)
+    def run_acceptance_check(body: dict):
+        """The worker hands its leased `acceptance.check` job here (acceptance-sandbox-on-install,
+        2026-12-03). The Acceptance Agent's commands run in the SEALED sandbox (a loopback-only
+        uid, `scripts/sandbox/entrypoint.sh seal_network`), and only this container is started
+        with the sandbox entrypoint and NET_ADMIN: the worker container has no fence, so a check
+        run there refused every command and retried for an hour. Holds no transaction while it
+        runs."""
+        from apps.api.app.main import require_worker_principal
+        from boss_engine.db import background
+        from boss_engine.services.acceptance import session as acc_session
+
+        require_worker_principal()
+        payload = {k: v for k, v in dict(body or {}).items() if k != "job_id"}
+        with background():
+            return acc_session.run_job(engine, settings(), payload)
+
     @router.get("/v1/workflow-runs/{run_id}/acceptance")
     @permit(P.WORKFLOW_RUN_READ, scope=Scope.of("workflow_run", path="run_id"))
     def run_acceptance(run_id: str):

@@ -23,8 +23,9 @@
 #       verdict (tests/e2e/gate/journeys.py). Same container and world as `engines`.
 #   scripts/e2e-gate.sh onboarding_chain [--boss-root DIR] [--image IMAGE] [--keep] [--steps 1,2,3,4] [--known CHECK]
 #       Tier A, no model, ~2.5 min: "Onboard a config file" end to end on BOSS's real API and
-#       worker processes, in a container of the API image started through its sandbox entrypoint
-#       (NET_ADMIN: fenced builds, a sealed Acceptance sandbox) — bad file, corrected file,
+#       worker laid out as the installer's compose lays them out: the API in the api image
+#       through its sandbox entrypoint (NET_ADMIN: fenced builds, a sealed Acceptance sandbox),
+#       the worker in its own worker-image container with no fence — bad file, corrected file,
 #       cancel, unsafe file; one row per assertion (tests/e2e/gate/onboarding_chain.py).
 #   --inner-sandbox seccomp|seccomp+apparmor  (plumbing, engines) create the gate container with the
 #       security profiles an install with BOSS_ENGINE_INNER_SANDBOX gives its api and worker
@@ -146,6 +147,8 @@ cleanup() {
   # -v: the Postgres image declares a data VOLUME, and `rm -f` without it left a ~435 MB
   # anonymous volume behind on every run (BOSSAPP-1459). The label sweeps any a crash left.
   docker rm -f -v "$GATE" >/dev/null 2>&1 || true
+  docker rm -f -v "$GATE-worker" >/dev/null 2>&1 || true
+  docker volume rm "$GATE-work" >/dev/null 2>&1 || true
   docker rm -f -v "$PG" >/dev/null 2>&1 || true
   docker volume ls -q --filter label=boss-e2egate=1 --filter dangling=true 2>/dev/null |
     xargs docker volume rm >/dev/null 2>&1 || true
@@ -209,7 +212,25 @@ echo "== e2e-gate $TIER: BOSS $(git -C "$BOSS_ROOT" rev-parse --short HEAD 2>/de
 # tier starts the gate directly, its builds' network unfenced.
 RUNMODE=(--entrypoint "" -e BOSS_SANDBOX_NETWORK=off)
 if [ "$TIER" = onboarding_chain ]; then
+  # AS THE INSTALLER'S COMPOSE LAYS IT OUT (scripts/install/community-compose.yml): the API in
+  # the api image through its sandbox entrypoint (root + NET_ADMIN, then boss); the WORKER in its
+  # own container of the worker image, its own entrypoint, as boss, NO capabilities — so a job
+  # the worker runs itself has no fence (laptop run 9: Acceptance retried for 53 min). They
+  # share the work directory as an install's api and worker share their volumes.
+  WORKER_IMAGE="$(docker inspect -f '{{.Config.Image}}' boss-community-worker-1 2>/dev/null || true)"
+  [ -n "$WORKER_IMAGE" ] || WORKER_IMAGE="boss-community-worker:boss-community"
+  docker volume create --label boss-e2egate=1 "$GATE-work" >/dev/null
+  docker run --rm --entrypoint "" -u 0:0 -v "$GATE-work":/w "$IMAGE" chown boss:boss /w
+  docker run -d --name "$GATE-worker" --network "$NET" --label boss-e2egate=1 --init \
+    -e PYTHONPATH=/boss:/boss/engine -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 \
+    -e BOSS_SANDBOX_ISOLATION=required \
+    -v "$BOSS_ROOT":/boss:ro ${MASK_ENV[@]+"${MASK_ENV[@]}"} -v "$GATE-work":/tmp/boss-onboarding \
+    "$WORKER_IMAGE" sh -c 'until [ -f /tmp/boss-onboarding/worker.env.ready ]; do sleep 1; done
+      . /tmp/boss-onboarding/worker.env.ready; cd /boss; exec python -m apps.worker.boss_worker.main' \
+    >/dev/null || { echo "e2e-gate: could not start the worker container" >&2; exit 2; }
   RUNMODE=(--cap-add NET_ADMIN -u 0:0 --init -e BOSS_SANDBOX_NETWORK=enforce
+           -v "$GATE-work":/tmp/boss-onboarding
+           -e BOSS_ONBOARDING_WORKER=container -e "BOSS_ONBOARDING_API_HOST=$GATE"
            -e "BOSS_ONBOARDING_STEPS=${ONB_STEPS:-1,2,3,4}" -e "BOSS_ONBOARDING_KNOWN=$ONB_KNOWN")
 fi
 docker run --name "$GATE" --network "$NET" --label boss-e2egate=1 ${SECURITY[@]+"${SECURITY[@]}"} ${ENTERPRISE[@]+"${ENTERPRISE[@]}"} \
@@ -222,6 +243,7 @@ docker run --name "$GATE" --network "$NET" --label boss-e2egate=1 ${SECURITY[@]+
   ${ENTRY[@]+"${ENTRY[@]}"} python3 "/gate-src/tests/e2e/gate/$TIER.py" \
   --out /tmp/boss-gate-output/results.json > "$WORK/out/gate.log" 2>&1
 status=$?
+[ "$TIER" = onboarding_chain ] && docker logs "$GATE-worker" > "$WORK/out/worker.log" 2>&1
 oom_killed="$(docker inspect -f '{{.State.OOMKilled}}' "$GATE" 2>/dev/null || echo false)"
 if [ "$status" -gt 128 ] || [ "$oom_killed" = "true" ]; then
   sig=$(( status > 128 ? status - 128 : 9 ))

@@ -203,6 +203,15 @@ class AcceptanceFenceUnavailable(RuntimeError):
     rather than run them unfenced. Said in the words of the one thing to fix."""
 
 
+#: How a check that could not run for want of the sealed sandbox begins its `why`: the step reads
+#: it as an ENVIRONMENT blocker (environment_blockers.SANDBOX_ISOLATION), never as a retry.
+FENCE_UNAVAILABLE = "Sandbox isolation unavailable"
+
+
+def fence_unavailable(why: Any) -> bool:
+    return str(why or "").startswith(FENCE_UNAVAILABLE)
+
+
 def fence_problem(settings: Any) -> Optional[str]:
     """Why the sealed acceptance sandbox cannot run commands here, or None."""
     from .. import sandbox_identity
@@ -2102,7 +2111,7 @@ def run_job(
             exhausted=bool(sess_result.stop and "budget" in str(sess_result.stop).lower()),
         )
     except AcceptanceFenceUnavailable as exc:
-        infra_error = str(exc)
+        infra_error = f"{FENCE_UNAVAILABLE}: {exc}"
     except Exception as exc:  # noqa: BLE001 — infra failure is not_run, retryable
         infra_error = f"{type(exc).__name__}: {exc}"
     finally:

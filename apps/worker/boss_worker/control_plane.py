@@ -290,6 +290,15 @@ class ControlPlaneClient:
         response.raise_for_status()
         return response.json()
 
+    def run_acceptance_check(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Ask the API container to run one Acceptance check: its sealed sandbox lives there
+        (the api service runs the sandbox entrypoint with NET_ADMIN; this container does not)."""
+        response = self._client.post("/v1/acceptance-checks/run", json=payload)
+        if response.status_code >= 500:
+            raise StepCrashed(response.status_code, _detail_of(response))
+        response.raise_for_status()
+        return response.json()
+
     def run_validation_rerun(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Ask the API container to re-run a validator after an override (finding_overrides)."""
         response = self._client.post(f"/v1/validation-reruns/{payload['rerun_id']}/run", json={})

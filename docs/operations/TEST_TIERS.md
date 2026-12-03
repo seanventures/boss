@@ -211,10 +211,13 @@ scripts/e2e-gate.sh onboarding_chain --boss-root ../old    # an older checkout, 
 scripts/e2e-gate.sh onboarding_chain --known <check>       # report a check as KNOWN-FAIL (never relaxed)
 ```
 
-**What runs.** A throwaway container of the installed **API** image, started through its own
-sandbox entrypoint with `NET_ADMIN`, so build commands run fenced and the Acceptance Agent's
-sandbox is sealed, as on an install. Inside it, the driver starts BOSS's API and worker processes
-from the checkout under test (transport auth on) against a throwaway Postgres, with the scripted
+**What runs.** The installer's compose layout, from the checkout under test: the **API** in a
+container of the api image started through its sandbox entrypoint with `NET_ADMIN` (fenced build
+commands, a sealed Acceptance sandbox), and the **worker** in its own container of the worker
+image, its own entrypoint, as `boss`, with no capabilities — so a job the worker runs itself has
+no fence, exactly as on an install (laptop run 9: Acceptance retried for 53 min there). They
+share the work directory as an install's services share their volumes. The driver runs in the
+API container (transport auth on, a throwaway Postgres), with the scripted
 conformance engine (no model, $0) and the e2e model stub for chat surfaces. The project's code is
 the northgate-gateway sample (`tests/e2e/fixtures/northgate-gateway/repo`, its own `.boss`
 validators, ruleset and contract tests, one Go test that already fails on main), imported as a

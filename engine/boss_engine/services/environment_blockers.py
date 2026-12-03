@@ -85,9 +85,12 @@ NOT_LOGGED_IN = "not_logged_in"
 HOST_ASLEEP = "host_asleep"
 DISK_FULL = "disk_full"
 PROVIDER_OUTAGE = "provider_outage"
+#: The sealed sandbox the Acceptance Agent's commands need is not there (acceptance.session
+#: fence_problem): never run unfenced; wait, say the fix, resume when it is there.
+SANDBOX_ISOLATION = "sandbox_isolation"
 
 CAUSES = (NETWORK_DOWN, DNS, MODEL_RATE_LIMITED, MODEL_QUOTA_EXHAUSTED, AUTH_EXPIRED,
-          AUTH_INVALID, NOT_LOGGED_IN, HOST_ASLEEP, DISK_FULL, PROVIDER_OUTAGE)
+          AUTH_INVALID, NOT_LOGGED_IN, HOST_ASLEEP, DISK_FULL, PROVIDER_OUTAGE, SANDBOX_ISOLATION)
 AUTH_CAUSES = frozenset({AUTH_EXPIRED, AUTH_INVALID, NOT_LOGGED_IN})
 #: Causes a credential or model change can lift.
 CREDENTIAL_CAUSES = AUTH_CAUSES | {MODEL_QUOTA_EXHAUSTED, MODEL_RATE_LIMITED}
@@ -386,6 +389,29 @@ def _probe_auth(entry: Mapping[str, Any]) -> bool:
         return False
 
 
+def _probe_sandbox(entry: Mapping[str, Any]) -> bool:
+    """The sealed sandbox is there again: the Acceptance Agent's own check (it runs in this
+    process's container, the API's)."""
+    try:
+        from ..config import get_settings
+        from .acceptance.session import fence_problem
+
+        return fence_problem(get_settings()) is None
+    except Exception:  # noqa: BLE001 — a probe that could not run proves nothing
+        return False
+
+
+def sandbox_blocker(detail: str) -> Blocker:
+    """"Waiting on sandbox isolation · since 10:02 UTC · The Acceptance Agent's sealed sandbox
+    is not available on this host. …" — never a run of its commands without it."""
+    return Blocker(SANDBOX_ISOLATION, "host",
+                   "The Acceptance Agent's sealed sandbox is not available on this host.",
+                   "Fix: start BOSS's api service with its sandbox (the installer's compose runs it "
+                   "as root with NET_ADMIN, then as boss); `boss doctor` names what is missing. "
+                   "Acceptance resumes by itself when it is there.",
+                   "sandbox isolation", _redacted(detail))
+
+
 #: A login's test turn, at most once per blocker in this long.
 AUTH_TURN_EVERY_SECONDS = 600
 _LAST_TURN: dict[str, float] = {}
@@ -395,6 +421,7 @@ PROBES: dict[str, Probe] = {
     MODEL_RATE_LIMITED: _probe_rate, MODEL_QUOTA_EXHAUSTED: _probe_quota,
     PROVIDER_OUTAGE: _probe_outage, NOT_LOGGED_IN: _probe_auth, AUTH_EXPIRED: _probe_auth,
     AUTH_INVALID: _probe_auth, HOST_ASLEEP: lambda entry: True,
+    SANDBOX_ISOLATION: _probe_sandbox,
 }
 
 
