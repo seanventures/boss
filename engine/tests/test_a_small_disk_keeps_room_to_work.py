@@ -162,7 +162,8 @@ def test_boss_own_buildx_builder_is_cleared_through_it_and_never_the_daemon(tmp_
 
 def test_a_builder_with_the_docker_driver_is_the_daemons_shared_one_and_not_boss_own(tmp_path):
     w = _world(tmp_path, free_gb=5, cache="4.2GB", BOSS_BUILDX_BUILDER="desktop-linux", FAKE_DRIVER="docker")
-    prunes = [c for c in w["calls"] if "builder prune" in c or "buildx prune" in c]
+    prunes = [c for c in w["calls"] if ("builder prune" in c or "buildx prune" in c)
+              and not c.endswith("--help")]
     assert prunes == ["docker builder prune -f --keep-storage 10gb"], prunes
     assert "uses the docker driver (the daemon's shared builder)" in w["out"]
     assert "build cache left to you" in w["out"]

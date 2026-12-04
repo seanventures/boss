@@ -52,7 +52,8 @@ def _prunes(line: str) -> bool:
 
 def _broad(line: str) -> bool:
     flags = line.split("prune", 1)[-1] if "prune" in line else line.split('"${CACHE_PRUNE[@]}"', 1)[-1]
-    return bool(_ALL_FLAG.search(flags)) or "--keep-storage" not in flags
+    capped = any(cap in flags for cap in ("--keep-storage", "--max-used-space", '"$CAP_FLAG"'))
+    return bool(_ALL_FLAG.search(flags)) or not capped
 
 
 def _enclosing(lines: list[str], i: int) -> list[str]:
@@ -84,6 +85,8 @@ def test_the_guard_reads_else_branches_and_every_spelling_of_all():
     assert all(_broad(f"run \"${{CACHE_PRUNE[@]}}\" {f} --keep-storage 1gb") for f in ("-af", "-fa", "-a -f", "--all -f"))
     assert _broad('run "${D[@]}" builder prune -f')                      # keep-less
     assert not _broad('run "${CACHE_PRUNE[@]}" -f --keep-storage "${CACHE_CAP_GB}gb"')
+    assert not _broad('run "${CACHE_PRUNE[@]}" -f "$CAP_FLAG" "${CACHE_CAP_GB}gb"')
+    assert _broad('run "${CACHE_PRUNE[@]}" -af "$CAP_FLAG" "${CACHE_CAP_GB}gb"')
     code = ['if [[ "$OWNS_CACHE" -eq 1 ]]; then', '  x', 'else', '  run "${CACHE_PRUNE[@]}" -af', 'fi']
     assert _enclosing(code, 3) == ["else"]
     nested = ['if [[ "$OWNS_CACHE" -eq 1 ]]; then', '  if [[ a ]]; then', '    y', '  fi',
@@ -167,7 +170,7 @@ def test_cleanup_preview_does_not_mutate_even_on_a_full_dedicated_host(tmp_path)
     calls = (tmp_path / "docker.log").read_text().splitlines()
     # Reads only (`context inspect` and `system df` measure Docker's disk and cache).
     assert calls and all(call.split()[0] in {"info", "ps", "images", "context", "system"}
-                         for call in calls)
+                         or call.endswith("prune --help") for call in calls)
     assert not any(call.split()[0] == "run" for call in calls)
     assert "would run: docker image prune" in result.stdout
     assert "would run: docker builder prune" in result.stdout

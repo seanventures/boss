@@ -201,3 +201,60 @@ def test_the_install_gives_the_api_the_backup_role():
     assert "BOSS_BACKUP_DB_PASSWORD" in entry.split("OWNER_ENV=", 1)[1].split("\n", 1)[0]
     assert "BOSS_BACKUP_DB_PASSWORD" in (root / "scripts/install/reconcile_api_credentials.py").read_text()
     assert "BOSS_BACKUP_DB_PASSWORD" in (root / "scripts/install/restore_preserved_env.sh").read_text()
+
+
+def _secdef(engine) -> list[str]:
+    with engine.connect() as c:
+        return [r[0] for r in c.execute(text(
+            "SELECT p.oid::regprocedure::text FROM pg_proc p "
+            "WHERE p.prosecdef AND p.pronamespace = to_regnamespace(current_schema())")).all()]
+
+
+def _can_execute(engine, role: str) -> list[str]:
+    with engine.connect() as c:
+        return [r[0] for r in c.execute(text(
+            "SELECT p.oid::regprocedure::text FROM pg_proc p WHERE p.prosecdef "
+            "AND p.pronamespace = to_regnamespace(current_schema()) "
+            "AND has_function_privilege(:r, p.oid, 'EXECUTE')"), {"r": role}).all()]
+
+
+def test_the_backup_role_can_execute_no_security_definer_function(world):
+    """One runs as its owner: EXECUTE on it would be a way to write as the owner."""
+    assert len(_secdef(world["owner"])) >= 15
+    assert _can_execute(world["owner"], world["backup_role"]) == []
+    # The app role keeps exactly its own doors.
+    assert set(_can_execute(world["owner"], world["app_role"])) >= {"boss_analyze(text)",
+                                                                     "boss_month_partition(text,date)"}
+    for call in ("SELECT boss_analyze('orgs')", "SELECT boss_purge_project_ledger('p_none')",
+                 "SELECT boss_default_partition('run_events')"):
+        with world["backup"].connect() as c, pytest.raises(DBAPIError, match="permission denied"):
+            c.execute(text(call))
+
+
+def test_a_security_definer_function_added_later_is_not_the_backup_roles_either(world):
+    from boss_engine.db import ensure_schema
+
+    with world["owner"].begin() as c:
+        c.execute(text("CREATE OR REPLACE FUNCTION boss_t_later_door() RETURNS int LANGUAGE sql "
+                       "SECURITY DEFINER SET search_path = pg_catalog AS 'SELECT 1'"))
+    try:
+        # The next migration (schema.sql's last block, then the roles) closes it.
+        ensure_schema(world["owner"])
+        db_roles.provision(world["owner"], app_password=secrets.token_hex(8), app_role=world["app_role"],
+                           backup_password=secrets.token_hex(8), backup_role=world["backup_role"])
+        assert "boss_t_later_door()" not in _can_execute(world["owner"], world["backup_role"])
+    finally:
+        with world["owner"].begin() as c:
+            c.execute(text("DROP FUNCTION IF EXISTS boss_t_later_door()"))
+
+
+@pytest.mark.parametrize("statement", [
+    "INSERT INTO orgs (id, name) VALUES ('org_nope2', 'nope')",
+    "UPDATE org_isolation_policies SET cmk_key_ref = 'x'",
+    "DELETE FROM backups",
+    "CREATE TABLE boss_t_nope (id int)",
+    "CREATE TEMP TABLE boss_t_nope (id int)",
+])
+def test_the_backup_role_cannot_write(world, statement):
+    with world["backup"].connect() as c, pytest.raises(DBAPIError):
+        c.execute(text(statement))

@@ -249,7 +249,8 @@ def test_a_cache_still_over_its_cap_is_a_failure_not_a_claim(tmp_path):
 def test_a_dry_run_changes_nothing_and_says_what_it_would_run(tmp_path):
     out = _prune(tmp_path, "20.7GB|13.5GB", "1GB|0B", "--dry-run")
     assert out.returncode == 0
-    assert not any("prune" in c for c in _calls(tmp_path))
+    # Only reads: asking the CLI which flag caps the cache (`--help`) changes nothing.
+    assert not any("prune" in c and not c.endswith("--help") for c in _calls(tmp_path))
     assert "would run: docker builder prune -af --keep-storage 10gb" in out.stdout
 
 

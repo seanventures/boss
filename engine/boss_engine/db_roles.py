@@ -460,6 +460,17 @@ def provision(owner_engine: Any, *, app_password: str, app_role: str = APP_ROLE,
                 cursor.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(db_ident, bk))
                 cursor.execute(sql.SQL("GRANT pg_read_all_data TO {}").format(bk))
                 cursor.execute(sql.SQL("ALTER ROLE {} SET default_transaction_read_only = on").format(bk))
+                # NO SECURITY DEFINER FUNCTION: one runs as its owner, so EXECUTE on it would be a
+                # way to write. None is PUBLIC's (the app role keeps its own grants), none is this
+                # role's, and functions the owner creates later grant it nothing (schema.sql's
+                # last block does the same for boss_backup at every migration).
+                cursor.execute("SELECT p.oid::regprocedure::text FROM pg_catalog.pg_proc p "
+                               "WHERE p.prosecdef AND p.pronamespace = to_regnamespace(%s)", (schema,))
+                for (signature,) in cursor.fetchall():
+                    cursor.execute(sql.SQL("REVOKE ALL ON FUNCTION {} FROM PUBLIC").format(sql.SQL(signature)))
+                cursor.execute(sql.SQL("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {} FROM {}").format(ns, bk))
+                cursor.execute(sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} REVOKE "
+                                       "EXECUTE ON FUNCTIONS FROM {}").format(owner_ident, ns, bk))
                 out["backup"] = True
     if selftest_password:
         _selftest_extensions(owner_engine, selftest_database, selftest_role)

@@ -266,6 +266,14 @@ else
   CACHE_PRUNE=("${D[@]}" builder prune)
   OWNS_CACHE="$DEDICATED"
 fi
+# THE CAP FLAG. --keep-storage was the cap ("keep at most this much cache"); since BuildKit and
+# buildx 0.17 (Docker 27.3+) the cap is --max-used-space and --keep-storage is a deprecated alias
+# of --reserved-space, a FLOOR that bounds nothing. The flag this CLI lists in its own --help
+# wins; an older Docker without it keeps --keep-storage, which is the cap there.
+CAP_FLAG=--keep-storage
+# Read whole, then matched: `| grep -q` would close the pipe early and, under pipefail, fail.
+CAP_HELP="$("${CACHE_PRUNE[@]}" --help 2>&1 </dev/null || true)"
+[[ "$CAP_HELP" != *--max-used-space* ]] || CAP_FLAG=--max-used-space
 LEFT_TO_YOU=()   # what BOSS would have cleared on its own Docker, and the command for it
 leave() { LEFT_TO_YOU+=("$1|$2"); }
 # "<size GB>|<freeable GB>" of the cache in that scope ("<size>|" when Docker does not say what
@@ -294,15 +302,15 @@ cache_reading() {
 cache_before=""
 if [[ "$CACHE_CAP_GB" -gt 0 ]]; then
   cache_before="$(cache_reading)"
-  run "${CACHE_PRUNE[@]}" -f --keep-storage "${CACHE_CAP_GB}gb"
+  run "${CACHE_PRUNE[@]}" -f "$CAP_FLAG" "${CACHE_CAP_GB}gb"
   # A plain prune passes over some unused cache: what can be freed may still be over the cap.
   freeable="$(cache_reading)"; freeable="${freeable#*|}"
   if [[ -n "$freeable" ]] && awk -v f="$freeable" -v c="$CACHE_CAP_GB" 'BEGIN { exit !(f + 0 > c + 0) }'; then
     if [[ "$OWNS_CACHE" -eq 1 ]]; then
-      run "${CACHE_PRUNE[@]}" -af --keep-storage "${CACHE_CAP_GB}gb"
+      run "${CACHE_PRUNE[@]}" -af "$CAP_FLAG" "${CACHE_CAP_GB}gb"
     else
       leave "${freeable} GB of build cache Docker can free is over the ${CACHE_CAP_GB} GB cap" \
-            "docker builder prune -af --keep-storage ${CACHE_CAP_GB}gb"
+            "docker builder prune -af $CAP_FLAG ${CACHE_CAP_GB}gb"
     fi
   fi
 else
@@ -315,7 +323,7 @@ if [[ "$now" -ge "$THRESHOLD" ]]; then
   if [[ "$OWNS_CACHE" -eq 1 ]]; then
     total_gb=$(df -BG -P / 2>/dev/null | awk 'NR==2 {gsub("G","",$2); print $2}' || echo 0)
     keep=$(( total_gb / 5 )); [[ "$keep" -lt 1 ]] && keep=1
-    run "${CACHE_PRUNE[@]}" -f --filter until=72h --keep-storage "${keep}gb"
+    run "${CACHE_PRUNE[@]}" -f --filter until=72h "$CAP_FLAG" "${keep}gb"
   else
     printf 'disk %s%% used; older build cache left alone beyond the cap (not a dedicated BOSS host). On a machine that\n' "$now"
     printf 'runs only BOSS: %s --dedicated\n' "$0"
@@ -388,7 +396,7 @@ if [[ "$CACHE_CAP_GB" -gt 0 && ( "$OWNS_CACHE" -eq 1 || "$ROOM" -eq 1 ) ]]; then
     if [[ "$MIN_CACHE_GB" -gt 0 && $(( free_gb + cache_gb - MIN_CACHE_GB )) -lt "$FLOOR_GB" ]]; then
       keep=0
     fi
-    keep_args=(); [[ "$keep" -eq 0 ]] || keep_args=(--keep-storage "${keep}gb")
+    keep_args=(); [[ "$keep" -eq 0 ]] || keep_args=("$CAP_FLAG" "${keep}gb")
     if [[ "$OWNS_CACHE" -eq 1 ]]; then
       if [[ "$TARGET_FREE_GB" -eq "$FLOOR_GB" ]]; then
         printf "Docker's disk has %s GB free, under the %s GB floor (BOSS_DISK_FLOOR_GB): keeping %s GB of build cache\n" \

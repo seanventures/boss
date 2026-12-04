@@ -765,6 +765,19 @@ def verb_du(env: Env, args: dict, *, dry_run: bool, runner: Callable) -> tuple[l
     return [f"{k}={v}" for k, v in sorted(s.get("by_type", {}).items())], 0.0
 
 
+def cap_flag(prune: list[str], runner: Callable) -> str:
+    """The flag that CAPS the build cache on this Docker (prune.sh does the same). Since BuildKit and
+    buildx 0.17 (Docker 27.3+) it is --max-used-space, and --keep-storage is a deprecated alias of
+    --reserved-space: a floor that bounds nothing. An older CLI, whose --help does not list the new
+    flag (or that cannot say), keeps --keep-storage, which is the cap there."""
+    try:
+        res = runner([*prune, "--help"], timeout=30)
+        listed = f"{getattr(res, 'stdout', '') or ''}{getattr(res, 'stderr', '') or ''}"
+    except Exception:  # noqa: BLE001 — cannot tell: the flag every Docker accepts
+        listed = ""
+    return "--max-used-space" if "--max-used-space" in listed else "--keep-storage"
+
+
 def verb_prune_build_cache(env: Env, args: dict, *, dry_run: bool, runner: Callable) -> tuple[list[str], float]:
     keep = int(args.get("keep_storage_gb") or 10)
     if not owns_build_cache(env, runner):
@@ -780,10 +793,9 @@ def verb_prune_build_cache(env: Env, args: dict, *, dry_run: bool, runner: Calla
     items = [f"build-cache:{scope}:above-{keep}GB"] if over > 0 else []
     if dry_run or not items:
         return items, over
-    if builder:
-        argv = [*env.docker, "buildx", "prune", "--builder", builder, "-f", "--keep-storage", f"{keep}gb"]
-    else:
-        argv = [*env.docker, "builder", "prune", "-f", "--keep-storage", f"{keep}gb"]
+    prune = ([*env.docker, "buildx", "prune", "--builder", builder] if builder
+             else [*env.docker, "builder", "prune"])
+    argv = [*prune, "-f", cap_flag(prune, runner), f"{keep}gb"]
     res = runner(argv, timeout=900)
     if res.returncode != 0:
         raise Refused(f"docker builder prune failed: {(res.stderr or '').strip()[:160]}")
