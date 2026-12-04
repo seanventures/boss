@@ -547,9 +547,11 @@ def prune_disk(*, binary: str = "docker", install_id: Optional[str] = None,
                 binary=binary, timeout=300)
         did.append("dangling BOSS images")
     if os.environ.get("BOSS_DEDICATED_HOST", "").strip() in ("1", "true", "yes"):
+        from .build_cache_cap import cap_flag
+
         keep_gb = max(1, int(usage["total_gb"] * 0.20))
         _docker(["builder", "prune", "-f", "--filter", "until=72h",
-                 "--keep-storage", f"{keep_gb}gb"], binary=binary, timeout=900)
+                 cap_flag((binary, "builder", "prune")), f"{keep_gb}gb"], binary=binary, timeout=900)
         did.append(f"build cache older than 72h (kept {keep_gb} GB)")
     after = disk_usage("/")
     return {"pruned": True, "actions": did, "before": usage, "after": after}

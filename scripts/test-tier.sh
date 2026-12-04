@@ -31,6 +31,10 @@ case "$TIER" in P0|P1|P2|major|changed) ;; *)
 esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
+# NO TEST TOUCHES THE REAL HOME: every suite below runs with a temporary HOME
+# (scripts/lib/test_home.sh; the pytest suites add their own guard, boss_engine/dev/test_home.py).
+. "$ROOT/scripts/lib/test_home.sh"
+boss_test_home_enter || exit 2
 OUT="${TEST_TIER_OUT:-$(mktemp -d -t boss-tier-XXXX)}"
 # A reused TEST_TIER_OUT must not judge an earlier run's logs.
 rm -f "$OUT"/*.log "$OUT"/*.files "$OUT"/api.shard* "$OUT"/failed.txt "$OUT"/passed.txt \

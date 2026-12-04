@@ -33,7 +33,7 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
 #: What ships enabled. `backups` is proposed by the first incident, not pre-approved (LLD §12).
 DEFAULT_RULES: dict[str, dict[str, Any]] = {
     "images": {"keep_versions": 2},             # current + prev-<tag> (upgrade.sh)
-    "build_cache": {"cap_gb": 10},              # docker builder prune --keep-storage
+    "build_cache": {"cap_gb": 10},              # the cache cap (build_cache_cap.cap_flag)
     "logs": {"max_size_mb": 50, "max_file": 3}, # compose logging caps (Layer 1) + truncate
     "telemetry": {"keep_days": 30, "tables": {}},  # per-table days: telemetry_retention.POLICIES
     "scratch_db": {"ttl_hours": 24},            # boss_scratch_* databases

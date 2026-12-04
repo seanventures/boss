@@ -30,9 +30,10 @@ A typical install: one to three projects, used daily. The budget is the warn lin
 | Database: telemetry | 2 GB | Per-table retention, hourly (`telemetry_retention.POLICIES` and `RETENTION_OWNERS`). |
 | Test databases | 0 (8 GB with a test Postgres) | Only `boss dev up` makes a test Postgres. Without one, test databases and its volume are leftovers BOSS removes. |
 | Backups | 5 GB | Tiered retention, then a count and size cap (`BOSS_BACKUP_MAX_COUNT` 12, `BOSS_BACKUP_SCHEDULED_CAP_GB` 5). |
+| Upgrade backups | 10 GB | The pre-upgrade recovery archives under `BOSS_BACKUP_DIR` (`~/boss-backups`, about 1 GB each). The newest `BOSS_BACKUP_KEEP` (5) and the newest of each day for `BOSS_BACKUP_KEEP_DAYS` (7), within `BOSS_BACKUP_CAP_GB` (10); applied after every upgrade's backup and by `boss prune --yes`, which lists each backup it keeps and its size. `boss prune` without `--yes` only says what it would remove, and `prune.sh` refuses to run without `--dir` and the install's `BOSS_INSTALL_ID` (a test run once trimmed a real `~/boss-backups`, 2026-12-03). Before 2026-12-03 every backup of the last 7 days was kept, so an install upgraded every hour or two sat at the old 20 GB cap. |
 | Sandboxes | 3 GB | A run's directory goes when the run ends; one a dead run left is reaped after 24 h. |
 | Other BOSS volumes | 5 GB | Sign-in homes, the toolchain cache (rebuildable), artifacts, repositories. |
-| Unused volumes | 1 GB | Every container BOSS removes takes its anonymous volumes with it (`docker rm -v`). |
+| Unused volumes | 1 GB | Every container BOSS removes takes its anonymous volumes with it (`docker rm -v`), and the e2e gate's throwaway Postgres keeps its data in memory (`--tmpfs`), so even a killed run leaves no volume. The doctor counts the anonymous ones; `docker volume prune -f` removes only unused anonymous volumes (Docker 23+), never a named one. Measured 2026-12-03: 43 anonymous Postgres data volumes, 9.1 GB, from e2e-gate runs before BOSSAPP-1459 and from ad-hoc copies of its old pattern (`docker rm -f` without `-v`). |
 | Containers and logs | 2 GB | Compose caps each log (50 MB × 3). |
 
 Steady state for a typical install: a fresh install on the enterprise lane (30 GB VM, 2026-11-24,
@@ -108,6 +109,23 @@ every one of the 29 graphs on the laptop belongs to a live project; `kg_view_tre
 big repositories are indexed in several projects (seven projects of ~51,000 nodes each). That is
 live knowledge, so nothing deletes it: the budget warns, and deleting a project drops its graph.
 The one stale part was `kg_vec_1536`'s dead space, which the compaction pass returns.
+
+## Growth by source, measured on the laptop install, 2026-12-03
+
+The operator kept running `docker builder prune -af` by hand. Measured per source, with creation
+times and labels (Docker 29.1, Docker Desktop on macOS; upgrades every 1-3 hours that day):
+
+| Source | Adds | Bounded? | Cause |
+|---|---|---|---|
+| Pre-upgrade backups (`~/boss-backups`) | ~1.15 GB per upgrade | At the 20 GB cap only | The rule kept every backup of the last 7 days. 17 backups, 19.8 GB. Now one a day beyond the newest 5, 10 GB cap, also applied by `boss prune`. |
+| Anonymous Postgres volumes | 180-450 MB per throwaway Postgres | Never removed | `postgres` declares `VOLUME /var/lib/postgresql/data`; containers removed with `docker rm -f` (no `-v`) left it. 43 volumes, 9.1 GB: e2e-gate runs before BOSSAPP-1459 (Nov 13-26) and an ad-hoc copy of the old pattern (14 on Dec 3). The gate's Postgres now uses `--tmpfs`; a test fails any script that starts one that could leave a volume. |
+| Build cache | ~15 GB written per full upgrade; ~6 GB of it becomes freeable once its images rotate out | Yes: Docker Desktop's own GC keeps 20 GB of freeable cache, and the rest (27 GB) is layers of the current and rollback images | Not a leak. `docker system df` lists the shared layers under Build Cache too, so it looks like 38 GB. |
+| Rollback images | One image set (~6 GB unique) per upgrade, replaced by the next | Yes | Intended: `boss rollback`. |
+| Scheduled DB dumps (`boss_community_backups`) | ~0.54 GB per hour | Count/size cap, asked once on a production-tier install | 7.5 GB, over its 5 GB line: the cap decision has been unanswered since 2026-11-24. |
+| Database | KG ~1 GB per 100k nodes per project; telemetry trimmed hourly | Yes, by retention and project deletion | Data, not a leak: six copies of a ~51k-node demo graph account for most of the 5.8 GB of KG. `events_legacy` (621 MB, Oct-Nov) drops by the 90-day rule. |
+
+Docker Desktop hands freed space back to macOS: `Docker.raw` held 91 GB on disk, and the VM's own
+`df` showed 90 GB used. Docker was 90 GB of the 380 GB used on the Mac; the rest is not Docker.
 
 ## The rules
 

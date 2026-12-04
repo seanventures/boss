@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from ._prune_support import named
+
 ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "scripts" / "install"
 ROLLBACK = INSTALL / "rollback.sh"
@@ -203,7 +205,8 @@ def test_a_newer_schema_rolls_back_after_restoring_into_a_new_database(install):
 
 
 def test_prune_never_removes_the_rollback_point(install):
-    done = _sh("bash", str(INSTALL / "prune.sh"), "--dry-run", env=install["env"], check=False)
+    done = _sh("bash", str(INSTALL / "prune.sh"), *named(install["dir"], dry=True), env=install["env"],
+               check=False)
     assert done.returncode == 0, done.stderr
     assert "boss-community-api:older-one" in done.stdout
     assert "prev-boss-community" not in done.stdout

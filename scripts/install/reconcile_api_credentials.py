@@ -125,7 +125,8 @@ def reconcile(path: Path, *, ensure_worker: bool = False) -> None:
     # update that knows them, and never replaced (the roles' stored verifiers follow .env on the
     # next start, so a replaced value would still work, but nothing needs it to change). Hex, so
     # each is safe inside a database URL.
-    for key in ("BOSS_APP_DB_PASSWORD", "BOSS_SELFTEST_DB_PASSWORD"):
+    # BOSS_BACKUP_DB_PASSWORD is the scheduled dump's read-only BYPASSRLS role (boss_backup).
+    for key in ("BOSS_APP_DB_PASSWORD", "BOSS_SELFTEST_DB_PASSWORD", "BOSS_BACKUP_DB_PASSWORD"):
         if not values.get(key, "").strip():
             lines = _set(lines, key, secrets.token_hex(24))
     # THE INSTALL'S ID (BOSSAPP-1157). Every container, image, volume and backup BOSS makes carries

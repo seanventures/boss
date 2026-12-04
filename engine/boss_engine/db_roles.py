@@ -40,7 +40,15 @@ the live database (CONNECT on it is granted to the app role only). The app role 
 INHERIT TRUE, SET FALSE, so the storage cleanup can drop an expired scratch database the
 self-test role made, and can never become that role to create one.
 
-Credentials: BOSS_APP_DB_PASSWORD and BOSS_SELFTEST_DB_PASSWORD (install.sh and
+THE BACKUP ROLE (`boss_backup`). The scheduled self-backup (services/backup_scheduler.py) runs
+`pg_dump` from the API. As the app role it failed on every run from the first table with row-level
+security (org_isolation_policies, BOSSAPP-1523): pg_dump turns row security off and refuses a table
+whose policy would hide rows, rather than dump part of it, and boss_app is NOBYPASSRLS on purpose.
+So the dump connects as its own role: LOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOREPLICATION,
+BYPASSRLS, and READ ONLY (pg_read_all_data, CONNECT): it can read every row of every table for the
+dump and change none. Its URL is BOSS_BACKUP_DATABASE_URL; the API never connects as it otherwise.
+
+Credentials: BOSS_APP_DB_PASSWORD, BOSS_SELFTEST_DB_PASSWORD and BOSS_BACKUP_DB_PASSWORD (install.sh and
 reconcile_api_credentials.py generate them, like BOSS_DB_PASSWORD). The password reaches Postgres
 only as a SCRAM verifier computed here, so no statement (or a server log line about one) ever
 carries it. Nothing in this module prints a URL or a password.
@@ -55,11 +63,13 @@ from typing import Any, Optional
 APP_ROLE = "boss_app"
 SELFTEST_ROLE = "boss_selftest"
 SELFTEST_DATABASE = "boss_selffix_test"
+BACKUP_ROLE = "boss_backup"
 
 OWNER_URL_ENV = "BOSS_DB_OWNER_URL"
 APP_PASSWORD_ENV = "BOSS_APP_DB_PASSWORD"
 APP_ROLE_ENV = "BOSS_APP_DB_ROLE"
 SELFTEST_PASSWORD_ENV = "BOSS_SELFTEST_DB_PASSWORD"
+BACKUP_PASSWORD_ENV = "BOSS_BACKUP_DB_PASSWORD"
 
 _ROLE_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
@@ -338,10 +348,12 @@ def _verifier(dbapi_connection: Any, password: str, role: str) -> str:
     return raw.decode("ascii")
 
 
-def _login_role(cursor: Any, dbapi_connection: Any, role: str, password: str, *, createdb: bool) -> None:
+def _login_role(cursor: Any, dbapi_connection: Any, role: str, password: str, *, createdb: bool,
+                bypassrls: bool = False) -> None:
     from psycopg import sql
 
-    attrs = ("LOGIN NOSUPERUSER NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT "
+    attrs = ("LOGIN NOSUPERUSER NOCREATEROLE NOREPLICATION INHERIT "
+             + ("BYPASSRLS " if bypassrls else "NOBYPASSRLS ")
              + ("CREATEDB" if createdb else "NOCREATEDB"))
     cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
     verb = "ALTER" if cursor.fetchone() else "CREATE"
@@ -351,19 +363,20 @@ def _login_role(cursor: Any, dbapi_connection: Any, role: str, password: str, *,
 
 def provision(owner_engine: Any, *, app_password: str, app_role: str = APP_ROLE,
               selftest_password: str = "", selftest_role: str = SELFTEST_ROLE,
-              selftest_database: str = SELFTEST_DATABASE) -> dict[str, Any]:
-    """Create or update the app role (and the self-test role when its password is given), and
+              selftest_database: str = SELFTEST_DATABASE, backup_password: str = "",
+              backup_role: str = BACKUP_ROLE) -> dict[str, Any]:
+    """Create or update the app role (and the self-test and backup roles when their passwords are given), and
     grant exactly what each may do, in the owner session's schema (`public` on an install; a test
     run's private schema in a test). Idempotent; runs at every migration. Returns what it did,
     with no credential in it."""
     from psycopg import sql
 
-    for name in (app_role, selftest_role):
+    for name in (app_role, selftest_role, backup_role):
         if not _ROLE_NAME.match(name):
             raise ValueError("a database role name must be a lower-case identifier")
     if not app_password:
         raise ValueError(f"{APP_PASSWORD_ENV} is empty")
-    out: dict[str, Any] = {"app_role": app_role, "graphs": 0, "selftest": False}
+    out: dict[str, Any] = {"app_role": app_role, "graphs": 0, "selftest": False, "backup": False}
     with owner_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
         raw = connection.connection.dbapi_connection
         with raw.cursor() as cursor:
@@ -438,6 +451,27 @@ def provision(owner_engine: Any, *, app_password: str, app_role: str = APP_ROLE,
                     cursor.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(st_db, st))
                 cursor.execute(sql.SQL("GRANT {} TO {} WITH INHERIT TRUE, SET FALSE").format(st, ident))
                 out["selftest"] = True
+            if backup_password:
+                # THE BACKUP ROLE: reads every row (BYPASSRLS + pg_read_all_data), writes none, so
+                # the scheduled dump is whole and never partial. pg_dump refuses an RLS table it
+                # cannot read in full, which is how boss_app failed every hour (module docstring).
+                _login_role(cursor, raw, backup_role, backup_password, createdb=False, bypassrls=True)
+                bk = sql.Identifier(backup_role)
+                cursor.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(db_ident, bk))
+                cursor.execute(sql.SQL("GRANT pg_read_all_data TO {}").format(bk))
+                cursor.execute(sql.SQL("ALTER ROLE {} SET default_transaction_read_only = on").format(bk))
+                # NO SECURITY DEFINER FUNCTION: one runs as its owner, so EXECUTE on it would be a
+                # way to write. None is PUBLIC's (the app role keeps its own grants), none is this
+                # role's, and functions the owner creates later grant it nothing (schema.sql's
+                # last block does the same for boss_backup at every migration).
+                cursor.execute("SELECT p.oid::regprocedure::text FROM pg_catalog.pg_proc p "
+                               "WHERE p.prosecdef AND p.pronamespace = to_regnamespace(%s)", (schema,))
+                for (signature,) in cursor.fetchall():
+                    cursor.execute(sql.SQL("REVOKE ALL ON FUNCTION {} FROM PUBLIC").format(sql.SQL(signature)))
+                cursor.execute(sql.SQL("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {} FROM {}").format(ns, bk))
+                cursor.execute(sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} REVOKE "
+                                       "EXECUTE ON FUNCTIONS FROM {}").format(owner_ident, ns, bk))
+                out["backup"] = True
     if selftest_password:
         _selftest_extensions(owner_engine, selftest_database, selftest_role)
     return out
@@ -592,7 +626,7 @@ def _owner_engine(owner_url: str) -> Any:
 
 
 def migrate(owner_url: str, *, app_password: str, app_role: str = APP_ROLE,
-            selftest_password: str = "") -> dict[str, Any]:
+            selftest_password: str = "", backup_password: str = "") -> dict[str, Any]:
     """BEFORE THE API STARTS: the schema and the roles, nothing that rewrites a table. On a large
     install a conversion or a compaction could outlast the start's health window, so those run in
     `maintain`, after the start (review of BOSSAPP-1535)."""
@@ -605,7 +639,7 @@ def migrate(owner_url: str, *, app_password: str, app_role: str = APP_ROLE,
             raise RuntimeError("the database did not answer within 180 s")
         ensure_schema(engine, get_settings())
         return provision(engine, app_password=app_password, app_role=app_role,
-                         selftest_password=selftest_password)
+                         selftest_password=selftest_password, backup_password=backup_password)
     finally:
         engine.dispose()
 
@@ -640,7 +674,7 @@ def _main(argv: list[str]) -> int:
     if argv[:1] not in (["migrate"], ["maintain"]):
         sys.stderr.write("usage: python -m boss_engine.db_roles migrate|maintain\n"
                          f"  reads {OWNER_URL_ENV}, {APP_PASSWORD_ENV} and (optional) "
-                         f"{SELFTEST_PASSWORD_ENV} from the environment\n")
+                         f"{SELFTEST_PASSWORD_ENV} and {BACKUP_PASSWORD_ENV} from the environment\n")
         return 2
     owner_url = (os.environ.get(OWNER_URL_ENV) or "").strip()
     app_password = os.environ.get(APP_PASSWORD_ENV) or ""
@@ -661,13 +695,15 @@ def _main(argv: list[str]) -> int:
     role = (os.environ.get(APP_ROLE_ENV) or APP_ROLE).strip()
     try:
         report = migrate(owner_url, app_password=app_password, app_role=role,
-                         selftest_password=os.environ.get(SELFTEST_PASSWORD_ENV) or "")
+                         selftest_password=os.environ.get(SELFTEST_PASSWORD_ENV) or "",
+                         backup_password=os.environ.get(BACKUP_PASSWORD_ENV) or "")
     except Exception as exc:  # noqa: BLE001 — one line, never a URL
         sys.stderr.write(f"db_roles: migration failed: {type(exc).__name__}: "
                          f"{str(exc).splitlines()[0][:300] if str(exc) else ''}\n")
         return 1
     graphs = f"; {report['graphs']} graph(s) handed to the app role" if report["graphs"] else ""
     selftest = "; self-test role ready" if report["selftest"] else ""
+    selftest += "; backup role ready" if report.get("backup") else ""
     print(f"[db_roles] schema migrated as the owner; app role {report['app_role']} granted DML "
           f"only{selftest}{graphs}", flush=True)
     return 0

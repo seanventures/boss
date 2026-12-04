@@ -18932,3 +18932,21 @@ UPDATE code_task_runs
          'cancelled_why', 'its workflow run was cancelled', 'blocked_error', COALESCE(error, ''))
  WHERE status = 'blocked'
    AND finalize_ctx->>'workflow_run_id' IN (SELECT id FROM workflow_runs WHERE status = 'cancelled');
+
+-- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
+-- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
+-- pg_read_all_data) and must write none. A SECURITY DEFINER function runs as its owner, so one it
+-- could EXECUTE would be a way to write (or to drop a partition) as the owner. Every migration ends
+-- here: no SECURITY DEFINER function of this schema is executable by PUBLIC (the app role holds
+-- its own grants, db_roles.APP_FUNCTIONS) or by boss_backup — also one added after this block was
+-- written, at the migration that adds it — and functions created later grant it nothing by default.
+DO $$ DECLARE r RECORD; s TEXT := current_schema(); BEGIN
+  FOR r IN SELECT p.oid::regprocedure AS f FROM pg_catalog.pg_proc p
+            WHERE p.prosecdef AND p.pronamespace = to_regnamespace(s) LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', r.f);
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'boss_backup') THEN
+    EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA %I FROM boss_backup', s);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE EXECUTE ON FUNCTIONS FROM boss_backup', s);
+  END IF;
+END $$;

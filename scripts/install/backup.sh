@@ -59,8 +59,8 @@ uploaded with mandatory server-side encryption (--sse aws:kms --sse-kms-key-id w
 --s3-kms-key-id / BOSS_BACKUP_S3_KMS_KEY_ID is set, otherwise --sse AES256).
 
 After a complete backup, older backups in BACKUP_ROOT are removed by the retention rule
-(storage hygiene layer 1): keep the newest BOSS_BACKUP_KEEP (10) and anything from the last
-BOSS_BACKUP_KEEP_DAYS (7) days, within BOSS_BACKUP_CAP_GB (20); oldest first; never the backup
+(storage hygiene layer 1): keep the newest BOSS_BACKUP_KEEP (5) and the newest of each day of the
+last BOSS_BACKUP_KEEP_DAYS (7), within BOSS_BACKUP_CAP_GB (10); oldest first; never the backup
 just taken. Set them in .env or the environment. --retention-dry-run only says what would go;
 --no-retention skips it. One line per removal, on stderr.
 EOF
@@ -523,9 +523,9 @@ env_or_dotenv() {
   printf '%s\n' "${value:-$2}"
 }
 if [[ "$RETENTION" -eq 1 ]]; then
-  retention_args=(--keep "$(env_or_dotenv BOSS_BACKUP_KEEP 10)"
+  retention_args=(--keep "$(env_or_dotenv BOSS_BACKUP_KEEP 5)"
                   --keep-days "$(env_or_dotenv BOSS_BACKUP_KEEP_DAYS 7)"
-                  --cap-gb "$(env_or_dotenv BOSS_BACKUP_CAP_GB 20)"
+                  --cap-gb "$(env_or_dotenv BOSS_BACKUP_CAP_GB 10)"
                   --protect "$BACKUP")
   [[ "$RETENTION_DRY_RUN" -eq 0 ]] || retention_args+=(--dry-run)
   python3 "$ARCHIVE_HELPER" retention "$BACKUP_ROOT" "${retention_args[@]}" </dev/null >&2 ||

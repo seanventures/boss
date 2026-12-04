@@ -26,6 +26,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from boss_engine.services.build_cache_cap import CAP_FLAG, LEGACY_CAP_FLAG as LEGACY
+
+from ._prune_support import named
 
 from boss_engine.services import disk_budget as dbu
 
@@ -201,7 +204,7 @@ def _prune(tmp_path: Path, before: str, after_all: str, *args: str, own: bool = 
                 "FAKE_CACHE_STATE": str(tmp_path / "cache"), "FAKE_AFTER_ALL": after_all,
                 **({"BOSS_DEDICATED_HOST": "1"} if own else {}), **extra})
     (tmp_path / "log").unlink(missing_ok=True)
-    return subprocess.run(["bash", str(PRUNE), "--cache-only", "--dir", str(install), *args], env=env,
+    return subprocess.run(["bash", str(PRUNE), "--cache-only", *named(install), *args], env=env,
                           capture_output=True, text=True, timeout=60)
 
 
@@ -214,19 +217,19 @@ def test_an_upgrade_that_left_the_cache_over_its_cap_brings_it_under_and_prints_
     # 9.9 GB freeable is within the 10 GB cap: nothing more to drop, and the 7.3 GB that images
     # share is named as theirs — the 17.2 GB the doctor used to warn about.
     assert out.returncode == 0, out.stderr
-    assert "docker builder prune -af --keep-storage 10gb" not in _calls(tmp_path)
+    assert f"docker builder prune -af {LEGACY} 10gb" not in _calls(tmp_path)
     assert "build cache: 17.2 GB before (9.9 GB Docker can free), 17.2 GB after" in out.stdout
     assert "7.3 GB of it is layers installed images still use" in out.stdout
 
     out = _prune(tmp_path, "20.7GB|13.5GB", "8.6GB|1.4GB")
     assert out.returncode == 0, out.stderr
     calls = _calls(tmp_path)
-    assert calls.index("docker builder prune -f --keep-storage 10gb") < \
-        calls.index("docker builder prune -af --keep-storage 10gb")
+    assert calls.index(f"docker builder prune -f {LEGACY} 10gb") < \
+        calls.index(f"docker builder prune -af {LEGACY} 10gb")
     assert ("build cache: 20.7 GB before (13.5 GB Docker can free), 8.6 GB after (1.4 GB Docker can "
             "free); the cap is 10 GB") in out.stdout
     # --all never goes below the cap on a shared machine: every --all prune keeps the cap.
-    assert all("--keep-storage 10gb" in c for c in calls if " -af" in c)
+    assert all(f"{LEGACY} 10gb" in c for c in calls if " -af" in c)
 
 
 def test_on_a_shared_docker_the_rest_is_left_to_the_person_with_the_command(tmp_path):
@@ -235,7 +238,7 @@ def test_on_a_shared_docker_the_rest_is_left_to_the_person_with_the_command(tmp_
     assert not any(" -af" in c for c in _calls(tmp_path))
     assert "build cache left to you" in out.stdout
     assert "13.5 GB of build cache Docker can free is over the 10 GB cap. To free it yourself: " \
-           "docker builder prune -af --keep-storage 10gb" in out.stdout
+           f"docker builder prune -af {LEGACY} 10gb" in out.stdout
 
 
 def test_a_cache_still_over_its_cap_is_a_failure_not_a_claim(tmp_path):
@@ -247,13 +250,15 @@ def test_a_cache_still_over_its_cap_is_a_failure_not_a_claim(tmp_path):
 def test_a_dry_run_changes_nothing_and_says_what_it_would_run(tmp_path):
     out = _prune(tmp_path, "20.7GB|13.5GB", "1GB|0B", "--dry-run")
     assert out.returncode == 0
-    assert not any("prune" in c for c in _calls(tmp_path))
-    assert "would run: docker builder prune -af --keep-storage 10gb" in out.stdout
+    # Only reads: asking the CLI which flag caps the cache (`--help`) changes nothing.
+    assert not any("prune" in c and not c.endswith("--help") for c in _calls(tmp_path))
+    assert f"would run: docker builder prune -af {LEGACY} 10gb" in out.stdout
 
 
 def test_the_upgrade_runs_the_prune_the_installer_runs_after_its_build():
     upgrade = (REPO / "scripts" / "install" / "upgrade.sh").read_text()
-    assert 'bash "$INSTALL_DIR/scripts/install/prune.sh" --dir "$INSTALL_DIR" --room </dev/null' in upgrade
+    assert ('bash "$INSTALL_DIR/scripts/install/prune.sh" --dir "$INSTALL_DIR" --room --yes \\\n'
+            '    --install-id "$(env_or_dotenv BOSS_INSTALL_ID \'\')" </dev/null') in upgrade
     install = (REPO / "install.sh").read_text()
     block = install[install.index("# ---- room to work after the build"):install.index("# ---- models and subscriptions")]
     # The installer shows Docker's reading whichever way the prune went, never only a claim.
@@ -267,10 +272,10 @@ def test_on_a_shared_docker_doctor_and_govern_say_the_rest_is_the_persons_with_t
     row = next(r for r in dbu.evaluate(measured) if r["key"] == "build_cache")
     assert row["level"] == "over"
     assert "This Docker is shared" in row["action"] and "Run `boss prune`" not in row["action"]
-    assert "docker builder prune -af --keep-storage 10gb" in row["action"]
+    assert f"docker builder prune -af {LEGACY} 10gb" in row["action"]
     assert problems_free(row)
     own = next(r for r in dbu.evaluate({**measured, dbu.CACHE_OWNED_KEY: True}) if r["key"] == "build_cache")
-    assert own["action"] == "Run `boss prune` to cap it."
+    assert own["action"] == "Run `boss prune --yes` to cap it."
 
 
 def problems_free(row) -> bool:

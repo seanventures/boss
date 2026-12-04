@@ -592,8 +592,10 @@ def budget(connection: Any, sample: Mapping[str, Any]) -> dict[str, Any]:
         "logs": _f(sample.get("logs_gb")),
         "db_records": db["db_records"], "db_knowledge": db["db_knowledge"],
         "db_telemetry": db["db_telemetry"], "test_data": db["test_databases"],
-        "backups": (None if app_backups is None and host_backups is None
-                    else (app_backups or 0.0) / 1e9 + (host_backups or 0.0)),
+        # The scheduled dumps and the host's pre-upgrade backups have their own rules and their
+        # own budgets: one sum hid 19 GB of upgrade backups under a 5 GB line (2026-12-03).
+        "backups": None if app_backups is None else app_backups / 1e9,
+        "upgrade_backups": host_backups,
         "sandboxes": _sandboxes_gb(),
     }
     test_server = test_server_present()

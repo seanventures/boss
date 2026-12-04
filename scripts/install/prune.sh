@@ -27,15 +27,25 @@
 #     a tight Mac under a Colima/Desktop VM, the cache down to what fits above that floor
 #     (BOSSAPP-1447). On a shared Docker those are printed with the exact command and left to the
 #     person: its cache may be their own projects'.
+#   * pre-upgrade backups past their retention rule (BOSS_BACKUP_KEEP 5, one a day for
+#     BOSS_BACKUP_KEEP_DAYS 7, within BOSS_BACKUP_CAP_GB 10), with backup.sh's own helper;
 #   * --cache-only: the build cache steps alone (4 and 5; no image, container or rollback point is
 #     touched mid-build), for the installer BETWEEN two image families (BOSSAPP-1458).
 # Never volumes, never `system prune`, never a container or image without a BOSS name/label.
+#
+# IT NAMES ITS INSTALL AND ASKS BEFORE IT REMOVES (2026-12-03: a test run of this script resolved
+# the operator's real ~/boss-backups and deleted 9 backups). It refuses to run without --dir DIR
+# and an install id (--install-id ID, or BOSS_INSTALL_ID) equal to the one in DIR/.env, and it is a
+# dry run unless --yes: every caller that removes says so.
 set -euo pipefail
 
 DEDICATED=0
 ROOM=0
 CACHE_ONLY=0
 DRY=0
+YES=0
+DIR_GIVEN=0
+WANT_ID="${BOSS_INSTALL_ID:-}"
 THRESHOLD=75
 TARGET_FREE_GB=""
 MIN_CACHE_GB=0
@@ -47,15 +57,37 @@ while [[ $# -gt 0 ]]; do
     --room) ROOM=1; shift ;;
     --cache-only) CACHE_ONLY=1; shift ;;
     --dry-run) DRY=1; shift ;;
+    --yes|-y) YES=1; shift ;;
+    --install-id) [[ $# -ge 2 ]] || { printf 'prune: --install-id needs the install id (BOSS_INSTALL_ID in .env)\n' >&2; exit 2; }
+                  WANT_ID="$2"; shift 2 ;;
     --threshold) THRESHOLD="${2:?}"; shift 2 ;;
     --target-free) TARGET_FREE_GB="${2:?--target-free needs a number of GB}"; shift 2 ;;
     --min-cache) MIN_CACHE_GB="${2:?--min-cache needs a number of GB}"; shift 2 ;;
-    --dir) INSTALL_DIR="${2:?--dir needs a path}"; shift 2 ;;
+    --dir) INSTALL_DIR="${2:?--dir needs a path}"; DIR_GIVEN=1; shift 2 ;;
     *) printf 'prune: unknown option %s\n' "$1" >&2; exit 2 ;;
   esac
 done
 [[ -z "$TARGET_FREE_GB" || "$TARGET_FREE_GB" =~ ^[0-9]+$ ]] || { printf 'prune: --target-free must be a whole number of GB (got %s)\n' "$TARGET_FREE_GB" >&2; exit 2; }
 [[ "$MIN_CACHE_GB" =~ ^[0-9]+$ ]] || { printf 'prune: --min-cache must be a whole number of GB (got %s)\n' "$MIN_CACHE_GB" >&2; exit 2; }
+# THE INSTALL, NAMED TWICE: the directory, and its id as the caller knows it. A guessed directory
+# (this script's own checkout, a test's fake install) or an install without an id cleans nothing.
+if [[ "$DIR_GIVEN" -ne 1 ]]; then
+  printf 'prune: name the install: --dir DIR --install-id ID (BOSS_INSTALL_ID in DIR/.env); nothing was removed\n' >&2
+  exit 2
+fi
+HAVE_ID="$(grep -m 1 '^BOSS_INSTALL_ID=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2- | tr -d "\"' " || true)"
+if [[ -z "$HAVE_ID" ]]; then
+  printf 'prune: %s/.env names no BOSS_INSTALL_ID, so it is not an install prune may clean; nothing was removed\n' "$INSTALL_DIR" >&2
+  exit 2
+fi
+if [[ "$WANT_ID" != "$HAVE_ID" ]]; then
+  printf 'prune: --install-id (or BOSS_INSTALL_ID) must equal BOSS_INSTALL_ID in %s/.env; nothing was removed\n' "$INSTALL_DIR" >&2
+  exit 2
+fi
+if [[ "$YES" -ne 1 && "$DRY" -ne 1 ]]; then
+  DRY=1
+  printf 'prune: dry run (nothing is removed); pass --yes to remove\n'
+fi
 # A setting comes from the environment, else from the install's .env, else the default.
 env_or_dotenv() {
   local value="${!1:-}"
@@ -184,6 +216,24 @@ if [[ "$CACHE_ONLY" -eq 0 && -f "$ROLLBACK_FILE" && -z "$(rb_value BOSS_PREV_EXP
   fi
 fi
 
+
+# 3c. PRE-UPGRADE BACKUPS (BOSSAPP-1146's rule, applied here too). backup.sh applies it only after
+#     the next backup, so a lowered setting, or a directory that filled before the rule became one
+#     a day (19 GB on the operator's laptop, 2026-12-03), waited for the next upgrade. The same
+#     helper and settings as backup.sh; only `boss-<stamp>-<pid>` directories are candidates, the
+#     newest is never removed, and --dry-run only says what would go.
+#     Only backups whose manifest names THIS install (BOSS_INSTALL_ID in .env) are candidates: an
+#     install without an id, another install sharing the directory, or a test's fake install
+#     touches nothing (a test run once trimmed the operator's real ~/boss-backups, 2026-12-03).
+BACKUP_ROOT="$(env_or_dotenv BOSS_BACKUP_DIR "$HOME/boss-backups")"
+ARCHIVE_HELPER="$SCRIPT_DIR/backup_archive.py"
+INSTALL_ID="$HAVE_ID"
+if [[ "$CACHE_ONLY" -eq 0 && -n "$INSTALL_ID" && -d "$BACKUP_ROOT" && -f "$ARCHIVE_HELPER" ]] && command -v python3 >/dev/null 2>&1; then
+  retention=(--keep "$(env_or_dotenv BOSS_BACKUP_KEEP 5)" --keep-days "$(env_or_dotenv BOSS_BACKUP_KEEP_DAYS 7)"
+             --cap-gb "$(env_or_dotenv BOSS_BACKUP_CAP_GB 10)" --install-id "$INSTALL_ID")
+  [[ "$DRY" -eq 0 ]] || retention+=(--dry-run)
+  python3 "$ARCHIVE_HELPER" retention "$BACKUP_ROOT" "${retention[@]}" </dev/null 2>&1 || true
+fi
 # 4. Build cache. The cap holds on every host: Docker keeps the newest BOSS_BUILD_CACHE_CAP_GB
 #    of cache and drops the rest, so the cache can no longer grow without bound between deploys.
 #    The cap counts what Docker can free (Reclaimable): the rest is layers that installed images
@@ -216,6 +266,14 @@ else
   CACHE_PRUNE=("${D[@]}" builder prune)
   OWNS_CACHE="$DEDICATED"
 fi
+# THE CAP FLAG. --keep-storage was the cap ("keep at most this much cache"); since BuildKit and
+# buildx 0.17 (Docker 27.3+) the cap is --max-used-space and --keep-storage is a deprecated alias
+# of --reserved-space, a FLOOR that bounds nothing. The flag this CLI lists in its own --help
+# wins; an older Docker without it keeps --keep-storage, which is the cap there.
+CAP_FLAG=--keep-storage
+# Read whole, then matched: `| grep -q` would close the pipe early and, under pipefail, fail.
+CAP_HELP="$("${CACHE_PRUNE[@]}" --help 2>&1 </dev/null || true)"
+[[ "$CAP_HELP" != *--max-used-space* ]] || CAP_FLAG=--max-used-space
 LEFT_TO_YOU=()   # what BOSS would have cleared on its own Docker, and the command for it
 leave() { LEFT_TO_YOU+=("$1|$2"); }
 # "<size GB>|<freeable GB>" of the cache in that scope ("<size>|" when Docker does not say what
@@ -244,15 +302,15 @@ cache_reading() {
 cache_before=""
 if [[ "$CACHE_CAP_GB" -gt 0 ]]; then
   cache_before="$(cache_reading)"
-  run "${CACHE_PRUNE[@]}" -f --keep-storage "${CACHE_CAP_GB}gb"
+  run "${CACHE_PRUNE[@]}" -f "$CAP_FLAG" "${CACHE_CAP_GB}gb"
   # A plain prune passes over some unused cache: what can be freed may still be over the cap.
   freeable="$(cache_reading)"; freeable="${freeable#*|}"
   if [[ -n "$freeable" ]] && awk -v f="$freeable" -v c="$CACHE_CAP_GB" 'BEGIN { exit !(f + 0 > c + 0) }'; then
     if [[ "$OWNS_CACHE" -eq 1 ]]; then
-      run "${CACHE_PRUNE[@]}" -af --keep-storage "${CACHE_CAP_GB}gb"
+      run "${CACHE_PRUNE[@]}" -af "$CAP_FLAG" "${CACHE_CAP_GB}gb"
     else
       leave "${freeable} GB of build cache Docker can free is over the ${CACHE_CAP_GB} GB cap" \
-            "docker builder prune -af --keep-storage ${CACHE_CAP_GB}gb"
+            "docker builder prune -af $CAP_FLAG ${CACHE_CAP_GB}gb"
     fi
   fi
 else
@@ -265,7 +323,7 @@ if [[ "$now" -ge "$THRESHOLD" ]]; then
   if [[ "$OWNS_CACHE" -eq 1 ]]; then
     total_gb=$(df -BG -P / 2>/dev/null | awk 'NR==2 {gsub("G","",$2); print $2}' || echo 0)
     keep=$(( total_gb / 5 )); [[ "$keep" -lt 1 ]] && keep=1
-    run "${CACHE_PRUNE[@]}" -f --filter until=72h --keep-storage "${keep}gb"
+    run "${CACHE_PRUNE[@]}" -f --filter until=72h "$CAP_FLAG" "${keep}gb"
   else
     printf 'disk %s%% used; older build cache left alone beyond the cap (not a dedicated BOSS host). On a machine that\n' "$now"
     printf 'runs only BOSS: %s --dedicated\n' "$0"
@@ -338,7 +396,7 @@ if [[ "$CACHE_CAP_GB" -gt 0 && ( "$OWNS_CACHE" -eq 1 || "$ROOM" -eq 1 ) ]]; then
     if [[ "$MIN_CACHE_GB" -gt 0 && $(( free_gb + cache_gb - MIN_CACHE_GB )) -lt "$FLOOR_GB" ]]; then
       keep=0
     fi
-    keep_args=(); [[ "$keep" -eq 0 ]] || keep_args=(--keep-storage "${keep}gb")
+    keep_args=(); [[ "$keep" -eq 0 ]] || keep_args=("$CAP_FLAG" "${keep}gb")
     if [[ "$OWNS_CACHE" -eq 1 ]]; then
       if [[ "$TARGET_FREE_GB" -eq "$FLOOR_GB" ]]; then
         printf "Docker's disk has %s GB free, under the %s GB floor (BOSS_DISK_FLOOR_GB): keeping %s GB of build cache\n" \

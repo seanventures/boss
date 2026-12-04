@@ -557,6 +557,7 @@ def test_helper_label_gate_backups_need_a_manifest_naming_this_install(env, keyp
 
 
 def test_select_backups_cap_wins_but_never_below_the_floor():
+    orig_resolve, orig_is_symlink = Path.resolve, Path.is_symlink
     now = time.time()
     root = Path("/tmp/fake-root")
     backups = [{"path": f"/tmp/fake-root/boss-2026100{i}T000000Z-{i}", "name": f"b{i}", "bytes": 10e9,
@@ -580,6 +581,21 @@ def test_select_backups_cap_wins_but_never_below_the_floor():
     assert pick(keep_newest=5, keep_days=0.5, cap_gb=45) == ["b6", "b5"]
     assert pick(keep_newest=5, keep_days=0.5, cap_gb=25) == ["b6", "b5", "b4"]
     assert pick(keep_newest=5, keep_days=0.5, cap_gb=1) == ["b6", "b5", "b4"], "never below CAP_FLOOR"
+    # one a day inside the window: beyond the newest N, a day keeps only its newest backup
+    noon = 1_796_472_000.0                                     # 2026-12-05 12:00 UTC
+    saved = list(backups)
+    backups[:] = [{"path": f"/tmp/fake-root/boss-s{i}", "name": f"s{i}", "bytes": 1e9,
+                   "mtime": noon - 86400 - i * 3600, "install_id": "inst_abc"} for i in range(3)]
+    backups.insert(0, {"path": "/tmp/fake-root/boss-t", "name": "t", "bytes": 1e9, "mtime": noon,
+                       "install_id": "inst_abc"})
+    Path.resolve, Path.is_symlink = (lambda self: self), (lambda self: False)
+    try:
+        picked = [b["name"] for b in steward.select_backups(
+            backups, install_id="inst_abc", root=root, now=noon, keep_newest=1, keep_days=7, cap_gb=1000)]
+    finally:
+        Path.resolve, Path.is_symlink = orig_resolve, orig_is_symlink
+    assert picked == ["s2", "s1"]
+    backups[:] = saved
     # a foreign or unlabelled entry is never selected
     backups.append({"path": "/tmp/fake-root/boss-x", "name": "foreign", "bytes": 99e9, "mtime": now - 400 * 86400,
                     "install_id": "inst_other"})

@@ -43,6 +43,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from boss_engine.services.build_cache_cap import CAP_FLAG, LEGACY_CAP_FLAG as LEGACY
 from sqlalchemy import create_engine, text
 
 from boss_engine.services import (host_jobs, storage_cleanup, storage_incidents, storage_rules,
@@ -121,8 +122,11 @@ class FakeDocker:
                 {"Type": "Build Cache", "Size": f"{self.cache / GB:g}GB", "Reclaimable": f"{self.cache / GB:g}GB"},
                 {"Type": "Local Volumes", "Size": f"{self.volumes_bytes() / GB:g}GB", "Reclaimable": "0B"},
                 {"Type": "Containers", "Size": "0B", "Reclaimable": "0B"}])
+        elif a[:2] == ["builder", "prune"] and "--help" in a:
+            out = f"      {CAP_FLAG} bytes   Maximum amount of disk space allowed to keep for cache"
         elif a[:2] == ["builder", "prune"]:
-            keep = float(a[a.index("--keep-storage") + 1].lower().rstrip("gb")) * GB
+            flag = CAP_FLAG if CAP_FLAG in a else LEGACY
+            keep = float(a[a.index(flag) + 1].lower().rstrip("gb")) * GB
             self.cache = min(self.cache, keep)
         elif a[:1] == ["images"]:
             want = next((f.split("=", 2)[2] for f in self._filters(a) if f.startswith("label=boss.install_id=")), None)

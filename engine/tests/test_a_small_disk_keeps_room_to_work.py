@@ -14,6 +14,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from boss_engine.services.build_cache_cap import CAP_FLAG, LEGACY_CAP_FLAG as LEGACY
+
+from ._prune_support import named
 
 REPO = Path(__file__).resolve().parents[2]
 PRUNE = REPO / "scripts" / "install" / "prune.sh"
@@ -49,7 +52,7 @@ def _world(tmp_path: Path, free_gb: int, cache: str = "4.2GB", room: bool = True
     env.update({"PATH": f"{bindir}{os.pathsep}{env['PATH']}", "FAKE_DOCKER_LOG": str(tmp_path / "log"),
                 "FAKE_FREE_KB": str(free_gb * 1048576), "FAKE_CACHE": cache, **extra})
     args = ["--room"] if room else []
-    out = subprocess.run(["bash", str(PRUNE), *(["--dry-run"] if dry else []), "--dir", str(install), *args], env=env,
+    out = subprocess.run(["bash", str(PRUNE), *named(install, dry=dry), *args], env=env,
                          capture_output=True, text=True, timeout=60, check=True)
     # Every docker call the script made, against the fake (a dry run never starts the container
     # that measures a VM's disk, so these tests run for real against the fake docker).
@@ -72,18 +75,18 @@ def test_a_30gb_box_after_its_first_build_drops_the_whole_build_cache(tmp_path):
 
 def test_a_tight_disk_keeps_only_the_cache_that_fits_above_the_floor(tmp_path):
     w = _world(tmp_path, free_gb=15, cache="10.4GB", **OWN)
-    assert "docker builder prune -af --keep-storage 5gb" in w["calls"], w["out"]
+    assert f"docker builder prune -af {LEGACY} 5gb" in w["calls"], w["out"]
 
 
 def test_the_floor_is_a_setting(tmp_path):
     w = _world(tmp_path, free_gb=5, cache="4GB", BOSS_DISK_FLOOR_GB="8", **OWN)
-    assert "docker builder prune -af --keep-storage 1gb" in w["calls"], w["out"]
+    assert f"docker builder prune -af {LEGACY} 1gb" in w["calls"], w["out"]
 
 
 def test_a_roomy_disk_keeps_its_capped_cache(tmp_path):
     w = _world(tmp_path, free_gb=60)
     assert not any("prune -af" in c for c in w["calls"]), w["out"]
-    assert "docker builder prune -f --keep-storage 10gb" in w["calls"]     # the cap still holds
+    assert f"docker builder prune -f {LEGACY} 10gb" in w["calls"]     # the cap still holds
 
 
 def test_an_unmeasurable_disk_says_so_and_keeps_the_cap(tmp_path):
@@ -144,7 +147,7 @@ def test_a_shared_desktop_docker_on_a_tight_mac_keeps_the_persons_cache_and_says
     w = _world(tmp_path, free_gb=30, cache="12GB", DOCKER_CONTEXT="desktop-linux", DOCKER_HOST="")
     assert not any(" -a" in c and "prune" in c for c in w["calls"]), w["calls"]
     assert not any(c.rstrip().endswith("prune -af") for c in w["calls"]), w["calls"]
-    assert "docker builder prune -f --keep-storage 10gb" in w["calls"]       # the plain cap still holds
+    assert f"docker builder prune -f {LEGACY} 10gb" in w["calls"]       # the plain cap still holds
     assert "build cache left to you" in w["out"]
     assert "the Mac backing this install has 14 GiB free" in w["out"]
     assert "To free it yourself: docker builder prune -af" in w["out"]
@@ -160,8 +163,9 @@ def test_boss_own_buildx_builder_is_cleared_through_it_and_never_the_daemon(tmp_
 
 def test_a_builder_with_the_docker_driver_is_the_daemons_shared_one_and_not_boss_own(tmp_path):
     w = _world(tmp_path, free_gb=5, cache="4.2GB", BOSS_BUILDX_BUILDER="desktop-linux", FAKE_DRIVER="docker")
-    prunes = [c for c in w["calls"] if "builder prune" in c or "buildx prune" in c]
-    assert prunes == ["docker builder prune -f --keep-storage 10gb"], prunes
+    prunes = [c for c in w["calls"] if ("builder prune" in c or "buildx prune" in c)
+              and not c.endswith("--help")]
+    assert prunes == [f"docker builder prune -f {LEGACY} 10gb"], prunes
     assert "uses the docker driver (the daemon's shared builder)" in w["out"]
     assert "build cache left to you" in w["out"]
 

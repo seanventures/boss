@@ -765,6 +765,19 @@ def verb_du(env: Env, args: dict, *, dry_run: bool, runner: Callable) -> tuple[l
     return [f"{k}={v}" for k, v in sorted(s.get("by_type", {}).items())], 0.0
 
 
+def cap_flag(prune: list[str], runner: Callable) -> str:
+    """The flag that CAPS the build cache on this Docker (prune.sh does the same). Since BuildKit and
+    buildx 0.17 (Docker 27.3+) it is --max-used-space, and --keep-storage is a deprecated alias of
+    --reserved-space: a floor that bounds nothing. An older CLI, whose --help does not list the new
+    flag (or that cannot say), keeps --keep-storage, which is the cap there."""
+    try:
+        res = runner([*prune, "--help"], timeout=30)
+        listed = f"{getattr(res, 'stdout', '') or ''}{getattr(res, 'stderr', '') or ''}"
+    except Exception:  # noqa: BLE001 — cannot tell: the flag every Docker accepts
+        listed = ""
+    return "--max-used-space" if "--max-used-space" in listed else "--keep-storage"
+
+
 def verb_prune_build_cache(env: Env, args: dict, *, dry_run: bool, runner: Callable) -> tuple[list[str], float]:
     keep = int(args.get("keep_storage_gb") or 10)
     if not owns_build_cache(env, runner):
@@ -780,10 +793,9 @@ def verb_prune_build_cache(env: Env, args: dict, *, dry_run: bool, runner: Calla
     items = [f"build-cache:{scope}:above-{keep}GB"] if over > 0 else []
     if dry_run or not items:
         return items, over
-    if builder:
-        argv = [*env.docker, "buildx", "prune", "--builder", builder, "-f", "--keep-storage", f"{keep}gb"]
-    else:
-        argv = [*env.docker, "builder", "prune", "-f", "--keep-storage", f"{keep}gb"]
+    prune = ([*env.docker, "buildx", "prune", "--builder", builder] if builder
+             else [*env.docker, "builder", "prune"])
+    argv = [*prune, "-f", cap_flag(prune, runner), f"{keep}gb"]
     res = runner(argv, timeout=900)
     if res.returncode != 0:
         raise Refused(f"docker builder prune failed: {(res.stderr or '').strip()[:160]}")
@@ -1156,8 +1168,9 @@ def select_backups(backups: list[dict[str, Any]], *, keep_newest: int, keep_days
                    install_id: str, root: Path, now: Optional[float] = None) -> list[dict[str, Any]]:
     """The retention rule, pure (backup_archive's rule, so the script and the agent agree):
     only backups under `root` named boss-* whose manifest named THIS install; keep the newest N
-    and anything younger than keep_days; everything else goes. Then the cap: while the kept set
-    is over cap_gb and more than CAP_FLOOR remain, the oldest kept one goes too. Oldest first."""
+    and the newest of each (UTC) day younger than keep_days; everything else goes. Then the cap:
+    while the kept set is over cap_gb and more than CAP_FLOOR remain, the oldest kept one goes
+    too. Oldest first."""
     now = now or time.time()
     root_real = root.resolve()
     ours = []
@@ -1176,7 +1189,12 @@ def select_backups(backups: list[dict[str, Any]], *, keep_newest: int, keep_days
     ours.sort(key=lambda b: b["mtime"], reverse=True)       # newest first
     keep_n = max(0, int(keep_newest))
     protected = {b["path"] for b in ours[:keep_n]}
-    protected |= {b["path"] for b in ours if now - b["mtime"] < float(keep_days) * 86400}
+    days = {time.strftime("%Y-%m-%d", time.gmtime(b["mtime"])) for b in ours[:keep_n]}
+    for b in ours[keep_n:]:                                  # one a day inside the window
+        day = time.strftime("%Y-%m-%d", time.gmtime(b["mtime"]))
+        if now - b["mtime"] < float(keep_days) * 86400 and day not in days:
+            protected.add(b["path"])
+            days.add(day)
     to_delete = [b for b in reversed(ours) if b["path"] not in protected]     # oldest first
     kept = [b for b in ours if b["path"] in protected]                      # newest first
     cap = float(cap_gb) * 1e9
@@ -1188,8 +1206,8 @@ def select_backups(backups: list[dict[str, Any]], *, keep_newest: int, keep_days
 
 def verb_remove_backups(env: Env, args: dict, *, dry_run: bool, runner: Callable) -> tuple[list[str], float]:
     backups = walk_backups(env)
-    chosen = select_backups(backups, keep_newest=int(args.get("keep_newest") or 10),
-                            keep_days=float(args.get("keep_days") or 7), cap_gb=float(args.get("cap_gb") or 20),
+    chosen = select_backups(backups, keep_newest=int(args.get("keep_newest") or 5),
+                            keep_days=float(args.get("keep_days") or 7), cap_gb=float(args.get("cap_gb") or 10),
                             install_id=env.install_id, root=env.backup_root)
     items = [b["name"] for b in chosen]
     size = sum(b["bytes"] for b in chosen)

@@ -173,7 +173,7 @@ cleanup() {
   rm -f "$WORK/pg.env" "$WORK/gate.env"
   if [ "$KEEP" = 1 ]; then echo "e2e-gate: kept $WORK/out"; else rm -rf "$WORK"; fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT INT TERM HUP
 
 PW="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 umask 077
@@ -183,8 +183,12 @@ umask 022
 unset PW
 
 docker network create "$NET" >/dev/null
-docker run -d --name "$PG" --network "$NET" --env-file "$WORK/pg.env" \
-  --label boss-e2egate=1 --mount type=volume,dst=/var/lib/postgresql/data,volume-label=boss-e2egate=1 \
+# The data lives in memory (--tmpfs over the image's declared VOLUME): no volume exists, so a run
+# killed before its trap (SIGKILL, a closed terminal) or a copy of these lines that forgets `-v`
+# cannot leave one. 43 anonymous Postgres volumes (9.1 GB) had piled up on the operator's laptop
+# by 2026-12-03. The gate's databases peak at ~450 MB; BOSS_E2E_GATE_PG_TMPFS raises the ceiling.
+docker run -d --name "$PG" --network "$NET" --env-file "$WORK/pg.env" --label boss-e2egate=1 \
+  --tmpfs "/var/lib/postgresql/data:rw,size=${BOSS_E2E_GATE_PG_TMPFS:-2g}" \
   postgres:16-alpine >/dev/null || { echo "e2e-gate: could not start Postgres" >&2; exit 2; }
 for _ in $(seq 1 60); do
   docker exec "$PG" pg_isready -U postgres -q >/dev/null 2>&1 && break

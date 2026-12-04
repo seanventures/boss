@@ -56,6 +56,12 @@ CACHE_OWNED_KEY = "build_cache_owned"
 #: Build cache Docker cannot free because installed images share its layers (`docker system df`
 #: Size minus Reclaimable). Not a category: those bytes are the images', and no prune frees them.
 CACHE_SHARED_KEY = "build_cache_shared"
+#: (count, GB) of the unused volumes that are anonymous: a note under Unused volumes.
+ANON_VOLUMES_KEY = "anonymous_volumes"
+#: (count, directory, GB each) of the pre-upgrade backups: a note under Upgrade backups.
+UPGRADE_BACKUPS_N_KEY = "upgrade_backups_n"
+#: What backup.sh names a backup (backup_archive.BACKUP_NAME): the only directories counted.
+UPGRADE_BACKUP_NAME = re.compile(r"^boss-\d{8}T\d{6}Z-\d+$")
 #: The test Postgres's volumes (current labelled key and the retired one), per Compose project.
 TEST_VOLUME_KEYS = ("boss_community_pg_test_v2", "boss_community_pg_test")
 
@@ -92,15 +98,15 @@ CATEGORIES: tuple[Category, ...] = (
     Category("rollback_images", "Rollback images", 10.0,
              f"one previous set only, dropped {ROLLBACK_KEEP_HOURS_DEFAULT:g} h after a healthy upgrade "
              "(scripts/install/prune.sh) or by the next upgrade",
-             "Run `boss prune` to drop them once the upgrade is known good."),
+             "Run `boss prune --yes` to drop them once the upgrade is known good."),
     Category("stale_images", "Old BOSS images", 0.0,
              "tags of earlier releases and local builds go with every upgrade, update and "
              "`boss prune` (scripts/install/prune.sh); only the release and its rollback point stay",
-             "Run `boss prune` to remove them."),
+             "Run `boss prune --yes` to remove them."),
     Category("build_cache", "Build cache", 10.0,
              "capped at BOSS_BUILD_CACHE_CAP_GB by every prune (scripts/install/prune.sh); only the "
              "cache Docker can free counts: layers it shares with installed images are theirs",
-             "Run `boss prune` to cap it."),
+             "Run `boss prune --yes` to cap it."),
     Category("db_records", "Database: records", 3.0,
              "the live records; projects deleted in Projects take their rows with them",
              "Open Govern › Storage to see which tables grew.", where="db"),
@@ -123,6 +129,12 @@ CATEGORIES: tuple[Category, ...] = (
              "install, one storage decision on a production install",
              "Approve the backup decision in Decisions; or set BOSS_BACKUP_MAX_COUNT and "
              "BOSS_BACKUP_SCHEDULED_CAP_GB in .env and run `boss update`."),
+    Category("upgrade_backups", "Upgrade backups", 10.0,
+             "the newest BOSS_BACKUP_KEEP (5) and one a day for BOSS_BACKUP_KEEP_DAYS (7), within "
+             "BOSS_BACKUP_CAP_GB (10), applied after every upgrade's backup and by `boss prune` "
+             "(scripts/install/backup_archive.py retention)",
+             "Run `boss prune --yes` to apply the backup rule now, or lower BOSS_BACKUP_CAP_GB in .env "
+             "first; the newest backup always stays."),
     Category("sandboxes", "Sandboxes", 3.0,
              "a run's directory goes when the run ends; one left behind is reaped after 24 h "
              "(resource_reaper.reap_sandbox_dirs)",
@@ -132,10 +144,12 @@ CATEGORIES: tuple[Category, ...] = (
              "rebuildable and removed by a storage cleanup",
              "Open Govern › Storage to see which volume grew."),
     Category("dangling_volumes", "Unused volumes", 1.0,
-             "BOSS removes the anonymous volumes of every container it removes (`docker rm -v`); "
-             "volumes BOSS did not label are never touched",
-             "Review them with `docker volume ls --filter dangling=true` and remove the ones you "
-             "know are not needed; BOSS leaves volumes it did not label alone."),
+             "BOSS removes the anonymous volumes of every container it removes (`docker rm -v`), "
+             "and its throwaway Postgres (the e2e gate) keeps its data in memory; volumes BOSS did "
+             "not label are never touched",
+             "Review them with `docker volume ls --filter dangling=true`, then run `docker volume "
+             "prune -f`, which removes only unused anonymous volumes (Docker 23 and later), never "
+             "a named one; BOSS leaves volumes it did not label alone."),
     Category("logs", "Containers and logs", 2.0,
              "capped per container by Compose (50 MB × 3)",
              "Nothing to do: Compose caps each log by itself."),
@@ -260,10 +274,12 @@ def _action(cat: Category, measured: Mapping[str, Any]) -> str:
     rest — possibly another project's — to the person, with the command."""
     if cat.key == "build_cache" and measured.get(CACHE_OWNED_KEY) is not None \
             and not measured.get(CACHE_OWNED_KEY):
+        from .build_cache_cap import advice
+
         cap = cat.budget_gb
         return ("This Docker is shared (no BOSS_DEDICATED_HOST=1 or BOSS_BUILDX_BUILDER), so BOSS "
-                "leaves the rest of the cache to you: run `docker builder prune -af --keep-storage "
-                f"{cap:g}gb` if it is not another project's, or set BOSS_DEDICATED_HOST=1 on a "
+                f"leaves the rest of the cache to you: run {advice('docker builder prune -af', cap)} "
+                "if it is not another project's, or set BOSS_DEDICATED_HOST=1 on a "
                 "machine that runs only BOSS.")
     return cat.action
 
@@ -274,6 +290,15 @@ def _note(key: str, measured: Mapping[str, Any]) -> str:
     if key == "build_cache" and shared is not None and float(shared) >= 0.05:
         return (f"{float(shared):.1f} GB more is layers installed images use: it goes with those "
                 "images (old BOSS ones go with `boss prune`), and no cache prune frees it.")
+    anon = measured.get(ANON_VOLUMES_KEY)
+    if key == "dangling_volumes" and anon:
+        return (f"{int(anon[0])} of them are anonymous ({float(anon[1]):.1f} GB): left by "
+                "containers removed without `-v`, such as a throwaway `postgres` whose image "
+                "declares a data volume.")
+    ups = measured.get(UPGRADE_BACKUPS_N_KEY)
+    if key == "upgrade_backups" and ups:
+        return (f"{int(ups[0])} backups in {ups[1]}, about {float(ups[2]):.1f} GB each; "
+                "`boss prune` lists each one it keeps and why.")
     kept = measured.get(PREV_KEPT_KEY)
     if key == "stale_images" and kept is not None and float(kept) >= 0.05:
         refs = " ".join(str(measured.get(PREV_KEPT_REFS) or "").split()[:8])
@@ -422,6 +447,8 @@ def measure_docker(docker: Sequence[str], *, project: str, tag: str,
                     sizes[str(v["Name"])] = parse_size(v.get("Size"))
         dangling = set((run([*docker, "volume", "ls", "-q", "--filter", "dangling=true"]).stdout
                         or "").split())
+        anonymous = set((run([*docker, "volume", "ls", "-q", "--filter", "dangling=true", "--filter",
+                              "label=com.docker.volume.anonymous"]).stdout or "").split())
     except (OSError, subprocess.TimeoutExpired):
         return out
     if sizes:
@@ -443,6 +470,9 @@ def measure_docker(docker: Sequence[str], *, project: str, tag: str,
             elif name in dangling:
                 by["dangling_volumes"] += size
         out.update({k: v / GB for k, v in by.items()})
+        anon = [sizes[n] for n in anonymous if n in sizes and n in dangling]
+        if anon:
+            out[ANON_VOLUMES_KEY] = (len(anon), sum(anon) / GB)
     return out
 
 
@@ -522,6 +552,33 @@ def rollback_age_hours(install_dir: Path, now: Optional[datetime] = None) -> Opt
     return ((now or datetime.now(timezone.utc)) - saved).total_seconds() / 3600.0
 
 
+def measure_upgrade_backups(root: Path) -> tuple[Optional[float], Optional[tuple[int, str, float]]]:
+    """(GB, (count, root, GB each)) of the pre-upgrade backups backup.sh wrote under `root`
+    (BOSS_BACKUP_DIR, ~/boss-backups); (0, None) when there are none, (None, None) unreadable.
+    Only `boss-<stamp>-<pid>` directories count: an operator's own copies there are not BOSS's."""
+    if not root.is_dir():
+        return 0.0, None
+    sizes = []
+    try:
+        for child in root.iterdir():
+            if child.is_symlink() or not child.is_dir() or not UPGRADE_BACKUP_NAME.match(child.name):
+                continue
+            total_b = 0
+            for dirpath, _dirs, files in os.walk(child):
+                for f in files:
+                    try:
+                        total_b += os.lstat(os.path.join(dirpath, f)).st_size
+                    except OSError:
+                        continue
+            sizes.append(total_b)
+    except OSError:
+        return None, None
+    if not sizes:
+        return 0.0, None
+    gb = sum(sizes) / GB
+    return gb, (len(sizes), str(root), gb / len(sizes))
+
+
 def read_env_file(path: Path) -> dict[str, str]:
     """KEY=value lines (no interpolation, no shell); a missing file is {}."""
     out: dict[str, str] = {}
@@ -560,6 +617,9 @@ def host_report(install_dir: Path, *, docker: Sequence[str] = ("docker",),
     tv, td = measured.pop("test_volumes", None), db.get("test_databases")
     measured["test_data"] = None if tv is None and td is None else (tv or 0.0) + (td or 0.0)
     measured.pop("db_volume", None)
+    backup_root = Path(os.path.expanduser(os.environ.get("BOSS_BACKUP_DIR")
+                                          or env.get("BOSS_BACKUP_DIR") or "~/boss-backups"))
+    measured["upgrade_backups"], measured[UPGRADE_BACKUPS_N_KEY] = measure_upgrade_backups(backup_root)
     rows = evaluate(measured, test_server=test_server, rollback_age_hours=rollback_age_hours(install_dir),
                     keep_hours=rollback_keep_hours(env))
     return {"tier": env.get("BOSS_INSTALL_TIER") or "unset", "test_server": test_server,

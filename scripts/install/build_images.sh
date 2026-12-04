@@ -61,7 +61,9 @@ family=""
 while read -r service next; do
   [[ -n "$service" ]] || continue
   if [[ -n "$family" && "$next" != "$family" ]]; then
-    bash "$HERE/prune.sh" --dir "$DIR" --room --cache-only </dev/null 2>&1 | grep 'under the .* floor' || true
+    bash "$HERE/prune.sh" --dir "$DIR" --room --cache-only --yes \
+      --install-id "$(grep -m 1 '^BOSS_INSTALL_ID=' "$DIR/.env" 2>/dev/null | cut -d= -f2- | tr -d "\"' " || true)" \
+      </dev/null 2>&1 | grep 'under the .* floor' || true
   fi
   family="$next"
   printf '  • Building %s (one image at a time)\n' "$service"
