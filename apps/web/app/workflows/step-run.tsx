@@ -309,7 +309,13 @@ export function plainToolWords(said: string): string {
   const missing = /^(?:File |Path )?does not exist:?\s*([^\s]+?)\.?(?:\s+Note:.*|…)?$/i.exec(t)
     ?? /^Path does not exist:\s*(\S+?)\.?(?:\s.*)?$/i.exec(t);
   if (missing) t = `no such path: ${missing[1].replace(/[.…]+$/, "")}`;
-  return t;
+  // git asked for a file at a commit that does not have it (laptop run 10: "fatal: path
+  // 'config/tenants/lumen-pay.yaml' exists on disk, but not in '8cd43a99…'"): the file, in words,
+  // never git's "fatal:" or a hash.
+  const atCommit = /^fatal: path '([^']+)' (?:exists on disk, but not in|does not exist in) '[^']*'?/i.exec(t)
+    ?? /^fatal: invalid object name '([^']+)'/i.exec(t);
+  if (atCommit) t = `${atCommit[1]} is not in that commit`;
+  return t.replace(/^fatal:\s*/i, "").replace(/\b[0-9a-f]{12,40}…?/g, "a commit");
 }
 
 /** What an agent's tool does, in words: "Bash" → "a shell command". */

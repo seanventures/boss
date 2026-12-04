@@ -148,6 +148,7 @@ P1:
     # What the onboarding-chain journey found (tests/e2e/gate/onboarding_chain.py).
     - engine/tests/test_what_the_onboarding_chain_journey_found.py
     - engine/tests/test_acceptance_runs_sealed_on_an_install.py
+    - engine/tests/test_a_toolchains_own_cache_never_taints_acceptance.py
     # The harness kernel runs decisions, chat, agent steps and meeting seats (AP-P1b): the
     # six-hook middleware with mandatory governance, the conformance suites (old loops and
     # every registered engine), the K4 shadow comparison, and the K14 lint

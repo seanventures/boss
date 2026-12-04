@@ -113,6 +113,8 @@ class Command:
     #: The earlier code-writing command (E-id) that changed files outside the tracked tree —
     #: ignored files, the session's HOME or temp — before this ran (F1, BOSSAPP-1316).
     tainted_by: Optional[str] = None
+    #: What that command changed, in words ("changed files outside the tracked tree (x in …)").
+    tainted_why: Optional[str] = None
     #: A PLAIN CALL into the delivered work (calls.plain_call: a tracked script, a target of the
     #: tracked Makefile, a script of the tracked package.json, ...)? Only those are evidence.
     plain: Optional[bool] = None
@@ -197,6 +199,126 @@ def _host_of(url: str) -> str:
         return (urllib.parse.urlsplit(url).hostname or "").lower()
     except ValueError:
         return ""
+
+
+#: The toolchain calls whose OWN caches a session may ADD to without tainting it: building,
+#: testing and fetching the clone (review of #450). Never an exec-style subcommand (`npm exec`,
+#: `pnpm dlx`, `yarn exec`/`dlx`, npx) nor a program from outside the clone (`go run /tmp/x`,
+#: `go run mod@version`): their children may write anything, and a planted Go test-result entry
+#: would print "ok (cached)" for a test that never ran. Their caches are content-addressed or
+#: verified (Go: by the hash of every input, modules against go.sum; npm/pnpm: cacache by
+#: integrity; pip, cargo, Maven, Gradle: by artefact and version), and BOSS's prefetch fills them
+#: before the seal. Even these may only ADD entries: one that rewrites or deletes an entry already
+#: there taints (a planted output must displace the real one, so it is seen). Test results never
+#: come from a cache at all (GOFLAGS=-count=1, Gradle's build cache off: sandbox_identity).
+TOOLCHAINS = frozenset({"go", "npm", "pnpm", "yarn", "pip", "pip3", "cargo", "mvn", "gradle"})
+_MVN_GOALS = frozenset({"clean", "validate", "compile", "test-compile", "test", "package",
+                        "verify", "install", "dependency:go-offline", "dependency:resolve"})
+_GRADLE_TASKS = frozenset({"clean", "build", "test", "check", "assemble", "classes",
+                           "testClasses", "compileJava", "compileTestJava", "compileKotlin",
+                           "dependencies"})
+
+
+#: The environment names of those caches (sandbox_identity.env places them in TMPDIR).
+TOOL_CACHE_VARS = ("GOCACHE", "GOMODCACHE", "npm_config_cache", "npm_config_store_dir",
+                   "YARN_CACHE_FOLDER", "PIP_CACHE_DIR", "CARGO_HOME", "GRADLE_USER_HOME")
+
+
+def _repo_path(arg: str) -> bool:
+    """A path inside the clone, as a toolchain argument: relative, no `..`, no version."""
+    a = str(arg)
+    return (a == "." or a.startswith("./")) and ".." not in a.split("/") and "@" not in a
+
+
+def tool_invocation(argv: list) -> bool:
+    """A toolchain building, testing or fetching the clone (TOOLCHAINS' note), by its name and
+    subcommand — never by its first word alone."""
+    argv = [str(a) for a in argv or []]
+    if not argv or argv[0] not in TOOLCHAINS:
+        return False
+    tool, rest = argv[0], argv[1:]
+    words = [a for a in rest if not a.startswith("-")]
+    sub = words[0] if words else ""
+    args = words[1:]
+    if tool == "go":
+        if sub in ("build", "test", "vet", "list"):
+            return all(_repo_path(a) for a in args)
+        if sub == "run":
+            return bool(args) and _repo_path(args[0])
+        return sub == "mod" and args[:1] == ["download"]
+    if tool == "npm":
+        if sub in ("ci", "test"):
+            return True
+        if sub == "install":
+            return not args                         # the lockfile's packages, none named
+        return sub == "run" and len(args) >= 1
+    if tool in ("pnpm", "yarn"):
+        if sub in ("install", "test"):
+            return not (sub == "install" and args)
+        return (sub == "run" and len(args) >= 1) or (tool == "yarn" and not sub)
+    if tool in ("pip", "pip3"):
+        if sub == "download":
+            return True
+        if sub == "install":
+            flags = [a for a in rest if a.startswith("-")]
+            reqs = [rest[i + 1] for i, a in enumerate(rest[:-1]) if a in ("-r", "--requirement")]
+            others = [a for a in args if a not in reqs]
+            return bool(reqs) and not others and all(_repo_path("./" + r.lstrip("./"))
+                                                     and not r.startswith("/") for r in reqs) \
+                and not any(f in ("-e", "--editable") for f in flags)
+        return False
+    if tool == "cargo":
+        return sub in ("build", "test", "check", "fetch")
+    if tool == "mvn":
+        return bool(words) and all(w in _MVN_GOALS for w in words)
+    if tool == "gradle":
+        return bool(words) and all(w in _GRADLE_TASKS for w in words)
+    return False
+
+
+def tool_cache_dirs(env: Mapping[str, Any]) -> tuple:
+    """The directories of TOOL_CACHE_VARS (and Maven's repository) in a session's environment."""
+    found = [str(env[name]) for name in TOOL_CACHE_VARS if env.get(name)]
+    m = re.search(r"-Dmaven\.repo\.local=(\S+)", str(env.get("MAVEN_OPTS") or ""))
+    if m:
+        found.append(m.group(1))
+    return tuple(dict.fromkeys(p for p in found if p.startswith("/")))
+
+
+#: Toolchain state a tool writes in HOME on every run, turned off before the seal (laptop run 10:
+#: Go's telemetry counters under ~/.config/go/telemetry tainted every later command). A file BOSS
+#: writes: (relative path in HOME, content).
+TOOL_STATE_OFF = ((".config/go/telemetry/mode", "off\n"),)
+
+
+def quiet_tool_state(home: Path) -> list[str]:
+    """Write TOOL_STATE_OFF into the sealed session's HOME, as BOSS, before its first command.
+    Notes when it could not (the taint check then says what the tool wrote); never raises."""
+    notes = []
+    for rel, content in TOOL_STATE_OFF:
+        path = Path(home) / rel
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+            for p in [path, *list(path.parents)]:
+                if p == Path(home):
+                    break
+                os.chmod(p, 0o755 if p.is_dir() else 0o644)
+        except OSError as exc:
+            notes.append(f"{rel} could not be written before the seal ({type(exc).__name__})")
+    return notes
+
+
+def _where(path: str, root: Any, watch: Iterable[Any]) -> str:
+    """A changed path as a person reads it: relative to the clone, HOME or TMPDIR."""
+    for base, name in ((root, "the clone"), *[(w, "the session's HOME or temp") for w in watch]):
+        try:
+            rel = os.path.relpath(path, str(base))
+        except ValueError:
+            continue
+        if not rel.startswith(".."):
+            return f"{rel} in {name}"
+    return os.path.basename(path)
 
 
 class AcceptanceFenceUnavailable(RuntimeError):
@@ -435,6 +557,11 @@ class AcceptanceSandbox:
     writer_uid: Optional[int] = None
     #: The session's own TMPDIR: writes there never taint (it is the session's scratch).
     own_tmp: Optional[Path] = None
+    #: The toolchains' own caches (Go's build and module caches, npm/pnpm/yarn, pip, cargo,
+    #: Maven, Gradle: sandbox_identity puts them in the session's TMPDIR). A TOOLCHAIN invoked on
+    #: the clone writes there as a function of the tracked tree; those writes never taint. Any
+    #: other command's write there still does (`tool_invocation`).
+    tool_caches: tuple = ()
     #: What BOSS prepared before the seal (dependencies installed, or why not).
     setup_notes: list = field(default_factory=list)
     #: THE BASE COMMIT, checked out read-only beside the clone (prepare_base): a project check
@@ -512,6 +639,7 @@ class AcceptanceSandbox:
         # produced it unusable; a file an EARLIER command wrote does.
         before = self.tree_dirty()
         cmd.tainted_by = self.tainted_by
+        cmd.tainted_why = self.tainted_why
         # ONLY A PLAIN CALL INTO THE DELIVERED WORK (calls.py, an allow-list) can be evidence.
         # Anything else may plant what a later plain call reads — a gitignored .env, a patched
         # node_modules/vendor file, a file in HOME or temp — which the tracked-tree check cannot
@@ -529,7 +657,12 @@ class AcceptanceSandbox:
             cmd.not_plain = "ran on the base commit (a comparison, never evidence)"
         cmd.plain = cmd.not_plain is None
         writes_code = not cmd.plain
-        snap = self.snapshot() if writes_code else None
+        try:
+            skip = self.tool_caches if tool_invocation(shlex.split(command)) else ()
+        except ValueError:
+            skip = ()
+        snap = self.snapshot(skip=skip) if writes_code else None
+        caches = self._cache_snapshot() if (writes_code and skip) else None
         # A PLAIN CALL is watched too (PR #154 review): it may write a gitignored file it was
         # NAMED (`pytest --junitxml=.env`), or anything outside the clone (`--basetemp=/tmp/x`).
         try:
@@ -557,9 +690,20 @@ class AcceptanceSandbox:
         if not self.tainted_by:
             why = None
             if writes_code:
-                after = self.snapshot()
+                after = self.snapshot(skip=skip)
                 if snap is None or after is None or snap != after:
                     why = "changed files outside the tracked tree"
+                    moved = sorted(set(snap or {}) ^ set(after or {})) or sorted(
+                        k for k in (snap or {}) if (after or {}).get(k) != snap[k])
+                    if moved:
+                        why += f" ({_where(moved[0], self.root, self.watch)})"
+                if why is None and caches is not None:
+                    after_caches = self._cache_snapshot()
+                    gone = sorted(k for k, v in caches.items()
+                                  if after_caches is None or after_caches.get(k) != v)
+                    if after_caches is None or gone:
+                        why = ("rewrote an existing tool-cache entry"
+                               + (f" ({_where(gone[0], self.root, self.watch)})" if gone else ""))
             changed = [p for p in named if _sig(p) != named_before[p]]
             if why is None and changed:
                 why = ("changed an untracked file it named: "
@@ -567,7 +711,7 @@ class AcceptanceSandbox:
             if why is None:
                 outside = self._outside_writes(since)
                 if outside:
-                    why = f"wrote outside the clone: {outside}"
+                    why = f"wrote outside the clone ({_where(outside, self.root, self.watch)})"
             if why:
                 self.tainted_by, self.tainted_why = cmd.id, why
         return self.record.add(cmd)
@@ -629,23 +773,46 @@ class AcceptanceSandbox:
                                       .split("\0") if x)
         return self._tracked
 
-    def snapshot(self) -> Optional[dict]:
+    def snapshot(self, skip: Iterable[str] = ()) -> Optional[dict]:
         """Every file in the clone (outside .git) and in the watched directories, as
         {path: (size, mtime_ns)}; None past SNAPSHOT_CAP entries or when a directory cannot be
-        read (fail closed: an unknown is a change)."""
+        read (fail closed: an unknown is a change). `skip`: directories left out (a toolchain's
+        own caches, for a toolchain's own invocation)."""
         try:
-            return self._snapshot()
+            return self._snapshot(skip)
         except OSError:
             return None
 
-    def _snapshot(self) -> Optional[dict]:
+    def _cache_snapshot(self) -> Optional[dict]:
+        """The tool caches' entries, {path: signature}; None past SNAPSHOT_CAP (fail closed)."""
         out: dict = {}
+        try:
+            for base in self.tool_caches:
+                if not os.path.isdir(base):
+                    continue
+                for dirpath, _dirs, filenames in os.walk(base, onerror=_raise):
+                    for n in filenames:
+                        full = os.path.join(dirpath, n)
+                        st = os.lstat(full)
+                        out[full] = (st.st_size, st.st_mtime_ns, st.st_ino)
+                        if len(out) > SNAPSHOT_CAP:
+                            return None
+        except OSError:
+            return None
+        return out
+
+    def _snapshot(self, skip: Iterable[str] = ()) -> Optional[dict]:
+        out: dict = {}
+        skipped = {os.path.realpath(str(x)) for x in skip or ()}
         for base in (self.root, *[Path(w) for w in self.watch or ()]):
             if not Path(base).exists():
                 continue
             for dirpath, dirnames, filenames in os.walk(base, onerror=_raise):
                 if Path(dirpath) == self.root:
                     dirnames[:] = [d for d in dirnames if d != ".git"]
+                if skipped:
+                    dirnames[:] = [d for d in dirnames
+                                   if os.path.realpath(os.path.join(dirpath, d)) not in skipped]
                 for n in filenames + [d for d in dirnames
                                       if os.path.islink(os.path.join(dirpath, d))]:
                     full = os.path.join(dirpath, n)
@@ -1445,7 +1612,7 @@ def open_sandbox(settings: Any, *, run_id: str, source: Any = None, head_sha: Op
         # modules into the sealed uid's own module cache (`go mod download`, hardened, no repo
         # code), then the registry-only Node install.
         setup = _prefetch_go(root, ident, settings) + prepare_dependencies(root, settings) \
-            + ([base_note] if base_note else [])
+            + ([base_note] if base_note else []) + quiet_tool_state(Path(ident.home))
         protect_clone(root)
         if base_root is not None:
             protect_base(base_root, root)
@@ -1455,6 +1622,7 @@ def open_sandbox(settings: Any, *, run_id: str, source: Any = None, head_sha: Op
                                  runner=_FencedRunner(settings, owner_id, project_id),
                                  owner=eph, identity_owner=owner_id,
                                  watch=(ident.home, ident.tmp),
+                                 tool_caches=tool_cache_dirs(ident.env({}) or {}),
                                  outside=("/tmp", "/var/tmp", "/dev/shm", str(ident.home)),
                                  writer_uid=int(ident.uid), own_tmp=ident.tmp)
     except Exception:
