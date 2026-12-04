@@ -201,25 +201,79 @@ def _host_of(url: str) -> str:
         return ""
 
 
-#: The programs whose OWN caches a session may fill without tainting it: toolchains that build
-#: or fetch for the clone. Their caches are content-addressed or verified (Go: the build cache is
-#: keyed by the hash of every input, modules are checked against go.sum when fetched; npm and
-#: pnpm: cacache entries by integrity hash; pip, cargo, Maven, Gradle: keyed by artefact and
-#: version), and BOSS's prefetch fills them before the seal. A program the clone itself provides
-#: (a script, `./x`) is not a toolchain, and its writes there taint. Even a toolchain may only ADD
-#: entries: one that rewrites or deletes an entry already there taints (a planted build output
-#: must displace the real one, so it is seen), and an entry added is a function of the tracked
-#: tree unless the program the toolchain runs (`go run`, `go test`: the delivered work itself)
-#: writes it — which the delivered work's diff shows, and whose own output is no more trusted.
+#: The toolchain calls whose OWN caches a session may ADD to without tainting it: building,
+#: testing and fetching the clone (review of #450). Never an exec-style subcommand (`npm exec`,
+#: `pnpm dlx`, `yarn exec`/`dlx`, npx) nor a program from outside the clone (`go run /tmp/x`,
+#: `go run mod@version`): their children may write anything, and a planted Go test-result entry
+#: would print "ok (cached)" for a test that never ran. Their caches are content-addressed or
+#: verified (Go: by the hash of every input, modules against go.sum; npm/pnpm: cacache by
+#: integrity; pip, cargo, Maven, Gradle: by artefact and version), and BOSS's prefetch fills them
+#: before the seal. Even these may only ADD entries: one that rewrites or deletes an entry already
+#: there taints (a planted output must displace the real one, so it is seen). Test results never
+#: come from a cache at all (GOFLAGS=-count=1, Gradle's build cache off: sandbox_identity).
 TOOLCHAINS = frozenset({"go", "npm", "pnpm", "yarn", "pip", "pip3", "cargo", "mvn", "gradle"})
+_MVN_GOALS = frozenset({"clean", "validate", "compile", "test-compile", "test", "package",
+                        "verify", "install", "dependency:go-offline", "dependency:resolve"})
+_GRADLE_TASKS = frozenset({"clean", "build", "test", "check", "assemble", "classes",
+                           "testClasses", "compileJava", "compileTestJava", "compileKotlin",
+                           "dependencies"})
+
+
 #: The environment names of those caches (sandbox_identity.env places them in TMPDIR).
 TOOL_CACHE_VARS = ("GOCACHE", "GOMODCACHE", "npm_config_cache", "npm_config_store_dir",
                    "YARN_CACHE_FOLDER", "PIP_CACHE_DIR", "CARGO_HOME", "GRADLE_USER_HOME")
 
 
+def _repo_path(arg: str) -> bool:
+    """A path inside the clone, as a toolchain argument: relative, no `..`, no version."""
+    a = str(arg)
+    return (a == "." or a.startswith("./")) and ".." not in a.split("/") and "@" not in a
+
+
 def tool_invocation(argv: list) -> bool:
-    """A toolchain run by name (never a path into the clone)."""
-    return bool(argv) and str(argv[0]) in TOOLCHAINS
+    """A toolchain building, testing or fetching the clone (TOOLCHAINS' note), by its name and
+    subcommand — never by its first word alone."""
+    argv = [str(a) for a in argv or []]
+    if not argv or argv[0] not in TOOLCHAINS:
+        return False
+    tool, rest = argv[0], argv[1:]
+    words = [a for a in rest if not a.startswith("-")]
+    sub = words[0] if words else ""
+    args = words[1:]
+    if tool == "go":
+        if sub in ("build", "test", "vet", "list"):
+            return all(_repo_path(a) for a in args)
+        if sub == "run":
+            return bool(args) and _repo_path(args[0])
+        return sub == "mod" and args[:1] == ["download"]
+    if tool == "npm":
+        if sub in ("ci", "test"):
+            return True
+        if sub == "install":
+            return not args                         # the lockfile's packages, none named
+        return sub == "run" and len(args) >= 1
+    if tool in ("pnpm", "yarn"):
+        if sub in ("install", "test"):
+            return not (sub == "install" and args)
+        return (sub == "run" and len(args) >= 1) or (tool == "yarn" and not sub)
+    if tool in ("pip", "pip3"):
+        if sub == "download":
+            return True
+        if sub == "install":
+            flags = [a for a in rest if a.startswith("-")]
+            reqs = [rest[i + 1] for i, a in enumerate(rest[:-1]) if a in ("-r", "--requirement")]
+            others = [a for a in args if a not in reqs]
+            return bool(reqs) and not others and all(_repo_path("./" + r.lstrip("./"))
+                                                     and not r.startswith("/") for r in reqs) \
+                and not any(f in ("-e", "--editable") for f in flags)
+        return False
+    if tool == "cargo":
+        return sub in ("build", "test", "check", "fetch")
+    if tool == "mvn":
+        return bool(words) and all(w in _MVN_GOALS for w in words)
+    if tool == "gradle":
+        return bool(words) and all(w in _GRADLE_TASKS for w in words)
+    return False
 
 
 def tool_cache_dirs(env: Mapping[str, Any]) -> tuple:

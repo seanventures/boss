@@ -2741,6 +2741,10 @@ def manufactured(cmd: Any) -> Optional[str]:
     made = inline_code(argv)
     if made:
         return made
+    if argv[:2] == ["go", "test"] and "(cached)" in str(_field(cmd, "stdout") or ""):
+        # A RESULT GO'S TEST CACHE REPLAYED is not a run (review of #450): the session runs Go
+        # tests with -count=1, so "(cached)" here means a test that did not run this time.
+        return "go test printed a cached result: the test did not run this time"
     plain = _field(cmd, "plain")
     if plain is False:
         return ("not a plain call into the delivered work"

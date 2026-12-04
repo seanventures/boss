@@ -152,3 +152,56 @@ def test_the_cache_dirs_come_from_the_sessions_environment():
     assert asn.tool_invocation(["go", "run", "."]) and not asn.tool_invocation(["./go"])
     assert not asn.tool_invocation(["python3", "plant.py"])
     assert os.sep not in "go"
+
+
+# ── review of #450: only building, testing and fetching the clone; never a cached test ───────
+
+@pytest.mark.parametrize("command,exempt", [
+    ("go build ./...", True), ("go test ./...", True), ("go vet ./...", True),
+    ("go list ./...", True), ("go run ./cmd/gwlint validate x.yaml", True),
+    ("go mod download", True), ("npm ci", True), ("npm install", True), ("npm test", True),
+    ("npm run lint", True), ("pnpm install", True), ("yarn test", True),
+    ("pip install -r requirements.txt", True), ("pip download -d d x", True),
+    ("cargo test", True), ("mvn -q test", True), ("gradle build", True),
+    ("npm exec planter", False), ("npx planter", False), ("pnpm dlx planter", False),
+    ("yarn dlx planter", False), ("yarn exec planter", False), ("go run /tmp/x", False),
+    ("go run example.com/x@latest", False), ("go build ../other", False),
+    ("go generate ./...", False), ("go test example.com/x@v1", False),
+    ("npm install left-pad", False), ("pip install ./local", False), ("pip install -e .", False),
+    ("pip install -r /etc/reqs.txt", False), ("mvn exec:java", False), ("gradle run", False),
+    ("cargo run", False), ("./gradlew build", False)])
+def test_only_building_testing_and_fetching_the_clone_is_exempt(command, exempt):
+    assert asn.tool_invocation(command.split()) is exempt, command
+
+
+@pytest.mark.parametrize("planter", ["npm exec planter", "pnpm dlx planter", "go run /tmp/x"])
+def test_an_exec_style_child_writing_a_cache_entry_taints(world, planter):
+    root, home, tmp, gocache = world
+    sbx = _sandbox(root, home, tmp, gocache, {planter: [(gocache / "ab" / "ab12-a", "ok")]})
+    sbx.exec(planter)
+    after = sbx.exec(AGAIN)
+    assert after.tainted_by == "E1", planter
+    assert "changed files outside the tracked tree" in sbx.tainted_why
+
+
+def test_go_test_evidence_never_comes_from_the_test_cache():
+    cached = asn.Command(id="E1", cmd="go test ./...", kind="exec", argv=["go", "test", "./..."],
+                         exit=0, plain=True, tree_dirty=False,
+                         stdout="ok  \tnorthgate/cmd/gwlint\t(cached)\n")
+    ran = asn.Command(id="E2", cmd="go test ./...", kind="exec", argv=["go", "test", "./..."],
+                      exit=0, plain=True, tree_dirty=False, stdout="ok  \tnorthgate/cmd/gwlint\t0.4s\n")
+    assert "cached result" in (av.manufactured(cached) or "")
+    assert not av.manufactured(ran)
+
+
+
+def test_the_sealed_sessions_env_never_reads_a_cached_test(tmp_path, monkeypatch):
+    from boss_engine.services import sandbox_identity, toolchains
+
+    monkeypatch.setattr(toolchains, "sandbox_env",
+                        lambda home: {"GOFLAGS": "-modcacherw", "GOCACHE": f"{home}/.cache/go-build"})
+    ident = sandbox_identity.SandboxIdentity(key="k", uid=61900, run_dir=tmp_path, sealed=True)
+    env = ident.env({})
+    assert env["GOFLAGS"].split() == ["-modcacherw", "-count=1"]
+    assert "-Dorg.gradle.caching=false" in env["GRADLE_OPTS"]
+    assert env["GOCACHE"].startswith(str(ident.tmp)), "the caches stay in TMPDIR"

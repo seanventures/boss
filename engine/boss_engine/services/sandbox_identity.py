@@ -352,6 +352,15 @@ class SandboxIdentity:
             # No tool writes its own update checks or telemetry into HOME (a write outside the
             # clone and TMPDIR taints the session): npm, pip, .NET say so in the environment;
             # Go's telemetry mode file is written before the seal (acceptance.session).
+            # A TEST RESULT IS A RUN, NEVER A CACHE HIT (review of #450): Go's test cache would
+            # print "ok (cached)" for a test this session never ran; Gradle's build cache could
+            # restore a test task's outcome.
+            flags = str(out.get("GOFLAGS") or "").split()
+            if not any(f.startswith("-count") for f in flags):
+                out["GOFLAGS"] = " ".join(flags + ["-count=1"])
+            gradle = str(out.get("GRADLE_OPTS") or "")
+            if "org.gradle.caching" not in gradle:
+                out["GRADLE_OPTS"] = (gradle + " -Dorg.gradle.caching=false").strip()
             out.update({"NPM_CONFIG_UPDATE_NOTIFIER": "false",
                         "PIP_DISABLE_PIP_VERSION_CHECK": "1",
                         "DOTNET_CLI_TELEMETRY_OPTOUT": "1"})
