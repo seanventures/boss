@@ -28,6 +28,7 @@ import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from boss_engine.services.build_cache_cap import CAP_FLAG, LEGACY_CAP_FLAG as LEGACY
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -221,8 +222,11 @@ class _ScratchDocker:
                 {"Type": "Local Volumes", "Size": f"{self.volumes_bytes() / GB:g}GB", "Reclaimable": "0B"},
                 {"Type": "Containers", "Size": "0B", "Reclaimable": "0B"},
             ])
+        elif a[:2] == ["builder", "prune"] and "--help" in a:
+            out = f"      {CAP_FLAG} bytes   Maximum amount of disk space allowed to keep for cache"
         elif a[:2] == ["builder", "prune"]:
-            keep = float(a[a.index("--keep-storage") + 1].lower().rstrip("gb")) * GB
+            flag = CAP_FLAG if CAP_FLAG in a else LEGACY
+            keep = float(a[a.index(flag) + 1].lower().rstrip("gb")) * GB
             self.cache_bytes = min(self.cache_bytes, keep)
             self.pruned_cache = True
         elif a[:1] == ["images"]:

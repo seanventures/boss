@@ -25,6 +25,7 @@ import tempfile
 import uuid
 
 import pytest
+from boss_engine.services.build_cache_cap import CAP_FLAG, LEGACY_CAP_FLAG as LEGACY
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
@@ -348,7 +349,9 @@ def test_the_watch_says_disk_and_prunes_cache_only_when_it_may(world, client, en
     # The server may run the person's own workloads: only the plain capped prune runs, and the
     # full one is named for them (review of the enterprise disk port).
     prunes = [c for c in machines.calls if "builder prune" in c]
-    assert all("--keep-storage 10gb" in c and " -af" not in c for c in prunes), prunes
+    # capped with the flag that server's Docker lists (build_cache_cap.shell_cap_flag)
+    assert all(f"(*{CAP_FLAG}*) echo {CAP_FLAG}" in c and " 10gb" in c and " -af" not in c
+               for c in prunes), prunes
     assert out["left_to_you"] == "docker builder prune -af"
     log = " | ".join(x["line"] for x in _view(engine, host_id)["log"])
     assert "Pruned Docker build cache alone" in log and "83% → 40%" in log

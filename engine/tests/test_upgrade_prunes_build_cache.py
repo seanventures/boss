@@ -169,10 +169,10 @@ if cmd == "system" and len(args) > 1 and args[1] == "df":
         print(f"Build Cache|{st['cache_gb']:.1f}GB")
     sys.exit(0)
 if cmd == "builder" and len(args) > 1 and args[1] == "prune" and "--help" in args:
-    print("      --keep-storage bytes   Amount of disk space to keep for cache")   # an older Docker
+    print("      --max-used-space bytes   Maximum amount of disk space allowed to keep for cache")
     sys.exit(0)
 if cmd == "builder" and len(args) > 1 and args[1] == "prune":
-    m = re.search(r"--keep-storage\\s+(\\d+)gb", joined)
+    m = re.search(r"--max-used-space\\s+(\\d+)gb", joined)
     keep = float(m.group(1)) if m else 0.0
     if st["cache_gb"] > keep:
         freed = round(st["cache_gb"] - keep, 1)

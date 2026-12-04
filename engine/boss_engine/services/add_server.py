@@ -843,7 +843,9 @@ def cache_prune(watch: Mapping[str, Any]) -> tuple[str, str]:
     plain capped prune — and names the full prune for the person instead of running it."""
     if watch.get("dedicated"):
         return "docker builder prune -af >/dev/null 2>&1; true", ""
-    return (f"docker builder prune -f --keep-storage {SHARED_CACHE_CAP_GB}gb >/dev/null 2>&1; true",
+    from .build_cache_cap import shell_cap_flag
+
+    return (f"docker builder prune -f {shell_cap_flag()} {SHARED_CACHE_CAP_GB}gb >/dev/null 2>&1; true",
             "docker builder prune -af")
 
 def watch_one(connection, settings: Settings, host_id: str) -> dict[str, Any]:

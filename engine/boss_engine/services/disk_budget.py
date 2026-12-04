@@ -274,10 +274,12 @@ def _action(cat: Category, measured: Mapping[str, Any]) -> str:
     rest — possibly another project's — to the person, with the command."""
     if cat.key == "build_cache" and measured.get(CACHE_OWNED_KEY) is not None \
             and not measured.get(CACHE_OWNED_KEY):
+        from .build_cache_cap import advice
+
         cap = cat.budget_gb
         return ("This Docker is shared (no BOSS_DEDICATED_HOST=1 or BOSS_BUILDX_BUILDER), so BOSS "
-                "leaves the rest of the cache to you: run `docker builder prune -af --keep-storage "
-                f"{cap:g}gb` if it is not another project's, or set BOSS_DEDICATED_HOST=1 on a "
+                f"leaves the rest of the cache to you: run {advice('docker builder prune -af', cap)} "
+                "if it is not another project's, or set BOSS_DEDICATED_HOST=1 on a "
                 "machine that runs only BOSS.")
     return cat.action
 

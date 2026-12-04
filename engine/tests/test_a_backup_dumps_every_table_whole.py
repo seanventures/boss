@@ -258,3 +258,34 @@ def test_a_security_definer_function_added_later_is_not_the_backup_roles_either(
 def test_the_backup_role_cannot_write(world, statement):
     with world["backup"].connect() as c, pytest.raises(DBAPIError):
         c.execute(text(statement))
+
+
+def test_the_app_role_holds_an_explicit_grant_on_every_function_it_calls(world):
+    """PUBLIC executes no SECURITY DEFINER function, so every role that calls one needs its own
+    grant. Every service on BOSS's database (api, worker, kg-mcp, egress, model-gateway) logs in
+    as the app role (test_the_install_connects_as_the_app_role); the migration runs as the owner.
+    The app role's doors are db_roles.APP_FUNCTIONS and the security log's three functions."""
+    calls = set(db_roles.APP_FUNCTIONS) | {"identity_audit_checkpoint(jsonb,bytea,bytea)",
+                                          "identity_audit_prune(text,bigint,text[])",
+                                          "identity_audit_rekey(text,bigint[],bytea[],bytea[])"}
+    with world["owner"].connect() as c:
+        rows = c.execute(text(
+            "SELECT p.oid::regprocedure::text, "
+            "  EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a "
+            "          WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS public_exec, "
+            "  EXISTS (SELECT 1 FROM aclexplode(p.proacl) a JOIN pg_roles r ON r.oid = a.grantee "
+            "          WHERE r.rolname = :r AND a.privilege_type = 'EXECUTE') AS app_grant "
+            "FROM pg_proc p WHERE p.prosecdef AND p.pronamespace = to_regnamespace(current_schema())"),
+            {"r": world["app_role"]}).all()
+    have = {name: (public, granted) for name, public, granted in rows}
+    assert set(have) == {f.replace("timestamp with time zone", "timestamp with time zone") for f in calls}, \
+        "a SECURITY DEFINER function nobody is granted, or a door the app role lost"
+    for name, (public, granted) in have.items():
+        assert not public, f"PUBLIC may execute {name}"
+        assert granted, f"the app role has no explicit EXECUTE on {name}"
+    with world["app"].connect() as c:
+        for name in have:
+            assert c.execute(text("SELECT has_function_privilege(CAST(:f AS regprocedure), 'EXECUTE')"),
+                             {"f": name}).scalar(), name
+        # and it really runs one (a bounded, harmless door)
+        c.execute(text("SELECT boss_analyze('orgs')"))

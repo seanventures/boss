@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from boss_engine.services.build_cache_cap import CAP_FLAG, LEGACY_CAP_FLAG as LEGACY
 
 from ._prune_support import named
 
@@ -29,7 +30,7 @@ def test_the_host_prune_never_touches_volumes_or_prunes_the_system():
         assert forbidden not in code, forbidden
     # Build cache is shared across projects: beyond the plain capped prune, only BOSS's own scope
     # (a Docker that runs only BOSS, or BOSS's buildx builder) is cleared — every broad prune
-    # (--all in any spelling, or no --keep-storage) runs through that scope and in the THEN
+    # (--all in any spelling, or no a cap flag) runs through that scope and in the THEN
     # branch of its ownership check; never in an else, never outside it.
     assert 'OWNS_CACHE="$DEDICATED"' in code and 'buildx prune --builder "$BUILDER"' in code
     lines = code.splitlines()
@@ -52,7 +53,7 @@ def _prunes(line: str) -> bool:
 
 def _broad(line: str) -> bool:
     flags = line.split("prune", 1)[-1] if "prune" in line else line.split('"${CACHE_PRUNE[@]}"', 1)[-1]
-    capped = any(cap in flags for cap in ("--keep-storage", "--max-used-space", '"$CAP_FLAG"'))
+    capped = any(cap in flags for cap in (f"{LEGACY}", "--max-used-space", '"$CAP_FLAG"'))
     return bool(_ALL_FLAG.search(flags)) or not capped
 
 
@@ -82,9 +83,9 @@ def _enclosing(lines: list[str], i: int) -> list[str]:
 
 
 def test_the_guard_reads_else_branches_and_every_spelling_of_all():
-    assert all(_broad(f"run \"${{CACHE_PRUNE[@]}}\" {f} --keep-storage 1gb") for f in ("-af", "-fa", "-a -f", "--all -f"))
+    assert all(_broad(f"run \"${{CACHE_PRUNE[@]}}\" {f} {LEGACY} 1gb") for f in ("-af", "-fa", "-a -f", "--all -f"))
     assert _broad('run "${D[@]}" builder prune -f')                      # keep-less
-    assert not _broad('run "${CACHE_PRUNE[@]}" -f --keep-storage "${CACHE_CAP_GB}gb"')
+    assert not _broad(f'run "${{CACHE_PRUNE[@]}}" -f {LEGACY} "${{CACHE_CAP_GB}}gb"')
     assert not _broad('run "${CACHE_PRUNE[@]}" -f "$CAP_FLAG" "${CACHE_CAP_GB}gb"')
     assert _broad('run "${CACHE_PRUNE[@]}" -af "$CAP_FLAG" "${CACHE_CAP_GB}gb"')
     code = ['if [[ "$OWNS_CACHE" -eq 1 ]]; then', '  x', 'else', '  run "${CACHE_PRUNE[@]}" -af', 'fi']
@@ -141,7 +142,7 @@ def test_the_reaper_prunes_build_cache_only_on_a_dedicated_host(tmp_path, monkey
     monkeypatch.setenv("BOSS_DEDICATED_HOST", "1")
     resource_reaper.prune_disk(binary=str(exe), install_id="inst_x", usage=full)
     log = (tmp_path / "docker.log").read_text()
-    assert "builder prune -f --filter until=72h --keep-storage 15gb" in log
+    assert f"builder prune -f --filter until=72h {LEGACY} 15gb" in log
     assert "volume" not in log and "system" not in log
 
 

@@ -126,8 +126,72 @@ def test_the_steward_asks_the_cli_which_flag_caps(help_text, want):
     assert seen == [["docker", "builder", "prune", "--help"]]
 
 
-def test_no_cache_prune_sends_keep_storage_unconditionally():
+#: The only files that may name the pre-0.17 flag: the fallback itself, once per runtime (the
+#: engine's helper; prune.sh and the host steward run without the engine), and this guard, whose
+#: fake Docker models the older generation.
+LEGACY_ALLOWED = {"engine/boss_engine/services/build_cache_cap.py", "scripts/install/prune.sh",
+                  "scripts/install/steward.py",
+                  "engine/tests/test_the_cache_cap_flag_bounds_the_cache.py"}
+
+
+def test_nothing_else_in_the_repository_names_the_old_flag():
+    legacy = "--keep-" + "storage"
+    found = subprocess.run(["git", "grep", "-l", "-F", "--", legacy], cwd=REPO,
+                           capture_output=True, text=True, timeout=120)
+    assert found.returncode in (0, 1), found.stderr
+    offenders = sorted(set(found.stdout.split()) - LEGACY_ALLOWED)
+    assert not offenders, (f"{legacy} is a floor on Docker 27.3+, not a cap: use "
+                           f"boss_engine/services/build_cache_cap.py instead, in {offenders}")
+
+
+def test_the_fallbacks_send_the_old_flag_only_when_the_cli_lacks_the_new_one():
+    legacy = "--keep-" + "storage"
     prune = "\n".join(ln for ln in PRUNE.read_text().splitlines() if not ln.lstrip().startswith("#"))
+    assert prune.count(legacy) == 1 and f"CAP_FLAG={legacy}" in prune
     steward = (REPO / "scripts/install/steward.py").read_text()
-    assert prune.count("--keep-storage") == 1 and "CAP_FLAG=--keep-storage" in prune   # the fallback only
-    assert '"--keep-storage", f"' not in steward
+    assert f'"{legacy}", f"' not in steward
+    from boss_engine.services import build_cache_cap as bc
+
+    assert bc.LEGACY_CAP_FLAG == legacy and bc.CAP_FLAG == "--max-used-space"
+
+
+@pytest.mark.parametrize("gen, want", [("new", "--max-used-space"), ("old", "--keep-" + "storage")])
+def test_the_engine_helper_and_its_shell_form_pick_the_flag_the_cli_lists(tmp_path, gen, want):
+    from boss_engine.services import build_cache_cap as bc
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    exe = bindir / "docker"
+    exe.write_text(FAKE_DOCKER)
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    env = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "FAKE_GEN": gen,
+           "FAKE_DOCKER_LOG": str(tmp_path / "log"), "FAKE_CACHE_STATE": str(tmp_path / "cache")}
+    (tmp_path / "cache").write_text("30|30\n")
+    os.environ["FAKE_GEN"] = gen
+    try:
+        assert bc.cap_flag((str(exe), "builder", "prune")) == want
+    finally:
+        del os.environ["FAKE_GEN"]
+    # the remote form (add_server's capped prune on a watched server) bounds the cache too
+    cmd = f"docker builder prune -f {bc.shell_cap_flag()} 10gb"
+    done = subprocess.run(["sh", "-c", cmd], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert int((tmp_path / "cache").read_text().split("|")[0]) <= 10
+
+
+def test_the_reaper_caps_with_the_flag_the_cli_lists(tmp_path, monkeypatch):
+    from boss_engine.services import resource_reaper
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    exe = bindir / "docker"
+    exe.write_text(FAKE_DOCKER)
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    (tmp_path / "cache").write_text("300|300\n")
+    for k, v in {"FAKE_GEN": "new", "FAKE_DOCKER_LOG": str(tmp_path / "log"),
+                 "FAKE_CACHE_STATE": str(tmp_path / "cache"), "BOSS_DEDICATED_HOST": "1"}.items():
+        monkeypatch.setenv(k, v)
+    full = {"total_gb": 100.0, "free_gb": 10.0, "used_fraction": 0.9}
+    resource_reaper.prune_disk(binary=str(exe), usage=full)
+    assert int((tmp_path / "cache").read_text().split("|")[0]) <= 20       # 20% of the disk
+    assert any("--max-used-space 20gb" in ln for ln in (tmp_path / "log").read_text().splitlines())

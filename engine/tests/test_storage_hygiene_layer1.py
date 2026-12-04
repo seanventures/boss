@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from boss_engine.services.build_cache_cap import CAP_FLAG, LEGACY_CAP_FLAG as LEGACY
 
 from ._prune_support import named
 
@@ -251,7 +252,7 @@ def test_prune_keeps_the_release_its_rollback_point_and_what_runs_and_removes_th
                              + ["boss-community-worker:in-use"])   # in use only as the api image
     assert not any("prev-boss-community" in c or ":boss-community" in c for c in calls if "rmi" in c)
     # the cap holds on every host, dedicated or not, below the disk threshold or not
-    assert "docker builder prune -f --keep-storage 10gb" in calls
+    assert f"docker builder prune -f {LEGACY} 10gb" in calls
     assert not any("until=72h" in c for c in calls)        # the shared-machine rule still holds
     # the locally built database image (pinned by version, not pullable) and any repository
     # that is not tagged per release are never candidates
@@ -281,7 +282,7 @@ def test_the_current_tag_and_the_cache_cap_are_settings_read_from_the_installs_e
     assert "docker rmi boss-community-api:custom" not in calls
     assert "docker rmi boss-community-api:prev-boss-community" not in calls   # any prev- is safe
     assert "docker rmi boss-community-api:boss-community" in calls            # not the tag now
-    assert "docker builder prune -f --keep-storage 25gb" in calls
+    assert f"docker builder prune -f {LEGACY} 25gb" in calls
     assert any("until=72h" in c for c in calls)            # dedicated + 90% used: the old rule too
     off = _sh("bash", INSTALL / "prune.sh", *named(w["install"], dry=True),
               env={**w["env"], "BOSS_BUILD_CACHE_CAP_GB": "0", "BOSS_DEDICATED_HOST": "0"})
