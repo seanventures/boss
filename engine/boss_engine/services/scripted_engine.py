@@ -597,6 +597,8 @@ REMEDIATION_MARKER = "INPUT FIDELITY (remediation)"
 #: A contract item that names a path on the deployed app ("/healthz returns 200").
 _ITEM_PATH = re.compile(r"(?<![\w.])(/[a-z0-9][\w\-./]*)")
 _ITEM_STATUS = re.compile(r"\b[1-5]\d\d\b")
+#: A repository file an item names (`config/tenants/x.yaml`).
+_ITEM_FILE = re.compile(r"`([\w.\-]+(?:/[\w.\-]+)+\.[A-Za-z]\w{0,8})`")
 _HTTP_HEAD = re.compile(r"(?m)^\[(E\d+)\] [^\n]*· HTTP [A-Z]+ (\S+)$")
 _HTTP_STATUS = re.compile(r"^\s*HTTP (\d{3})")
 _REC_HEAD = re.compile(r"(?m)^\[(E\d+)\] (?:exit (-?\d+)|HTTP (\d+)|REFUSED|TIMED OUT)[^\n]*$")
@@ -654,6 +656,7 @@ def _acceptance_agent_reply(text: str) -> str:
         outputs[m.group(1)] = (int(m.group(2)) if m.group(2) else None,
                                max(lines, key=len) if lines else "")
     asked = {m.group(2).split("?", 1)[0]: m.group(1) for m in _HTTP_HEAD.finditer(record)}
+    heads = {m.group(1): m.group(0) for m in _REC_HEAD.finditer(record)}
     states = dict(_CHECK_LINE.findall(text))
     failed = [e for e, st in states.items() if st == "FAILED"]
     passed = [e for e, st in states.items() if st == "passed" and outputs.get(e, (None, ""))[1]]
@@ -673,7 +676,11 @@ def _acceptance_agent_reply(text: str) -> str:
             lines.append(f"{i}: MISSING — the project's own check fails on what it ships: "
                          f"{failed[0]} (exit {outputs.get(failed[0], (1, ''))[0]})")
         elif passed:
-            e = passed[0]
+            # THE COMMAND ABOUT THIS ITEM'S FILE, as a model cites it (laptop run 10): an item on
+            # `config/tenants/x.yaml` cites the check run on that file, not the first one listed —
+            # so a later command's evidence is judged after the earlier commands ran.
+            named = _ITEM_FILE.findall(texts.get(i, ""))
+            e = next((x for x in passed if any(f in heads.get(x, "") for f in named)), passed[0])
             lines.append(f"{i}: MET — evidence: {e} (exit 0) `{outputs[e][1]}`")
         else:
             lines.append(f"{i}: HUMAN — nothing BOSS ran shows it either way")

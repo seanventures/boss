@@ -30,7 +30,6 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
-import json
 import logging
 import os
 import shutil
@@ -349,6 +348,14 @@ class SandboxIdentity:
                 if value and str(value).startswith(home):
                     out[name] = tmp + str(value)[len(home):]
             out.setdefault("PIP_CACHE_DIR", f"{tmp}/.cache/pip")
+            out.setdefault("YARN_CACHE_FOLDER", f"{tmp}/.cache/yarn")
+            # No tool writes its own update checks or telemetry into HOME (a write outside the
+            # clone and TMPDIR taints the session): npm, pip, .NET say so in the environment;
+            # Go's telemetry mode file is written before the seal (acceptance.session).
+            out.update({"NPM_CONFIG_UPDATE_NOTIFIER": "false",
+                        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+                        "DOTNET_CLI_TELEMETRY_OPTOUT": "1"})
+            out.setdefault("npm_config_store_dir", f"{tmp}/.cache/pnpm-store")
             out.setdefault("MAVEN_OPTS", f"-Dmaven.repo.local={tmp}/.m2")
             return out
         proxy = proxy_by_address((os.environ.get(EGRESS_CONNECT_ENV) or "").strip())

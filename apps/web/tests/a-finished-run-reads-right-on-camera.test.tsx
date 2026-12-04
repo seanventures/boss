@@ -120,6 +120,12 @@ describe("4. the step log is sentences", () => {
     expect(stepLogSentence({ source: "agent_turn", kind: "turn.tool_result.Bash", level: "error", title: "x",
       body: "Exit code 1\nwarning: unable to access '.git/info/exclude': Permission denied\ngo: cannot find main module",
       data: { stage: "solo", tool: "Bash" } })).toBe("Solo: a shell command failed — go: cannot find main module");
+    // git asked for a file at a commit without it (laptop run 10): the file in words, no hash.
+    const gitShow = stepLogSentence({ source: "agent_turn", kind: "turn.tool_result.Bash", level: "error", title: "x",
+      body: "Exit code 128\nfatal: path 'config/tenants/lumen-pay.yaml' exists on disk, but not in '8cd43a99dc5121276ab0c1d2e3f40516273849ab'",
+      data: { stage: "review_panel", tool: "Bash" } });
+    expect(gitShow).toBe("Review panel: a shell command failed — config/tenants/lumen-pay.yaml is not in that commit");
+    expect(gitShow).not.toMatch(/fatal|[0-9a-f]{12}/);
   });
 });
 

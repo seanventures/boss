@@ -2756,6 +2756,10 @@ def manufactured(cmd: Any) -> Optional[str]:
     if tainted:
         # A HIDDEN plant: the tracked tree is clean, but a code-writing command changed what
         # the work reads (a gitignored .env, node_modules, HOME, temp) — BOSSAPP-1316.
+        what = str(_field(cmd, "tainted_why") or "").strip()
+        if what:
+            return (f"an earlier command ({tainted}) that wrote its own code {what}, which later "
+                    "commands may read")
         return (f"an earlier command ({tainted}) that wrote its own code changed files outside "
                 "the tracked tree (ignored files, HOME or temp) that later commands may read")
     return None

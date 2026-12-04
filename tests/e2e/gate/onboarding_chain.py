@@ -931,7 +931,16 @@ class Chain:
                  f"Acceptance verdict {check.get('verdict')!r}: "
                  + (str(check.get("why") or "")[:200] or "no contract or not run"))
             need(len(items) >= 5, f"Acceptance held the file to {len(items)} contract items (< 5)")
-            return f"{check.get('verdict')}: {len(items)} contract items"
+            # THE CORRECTED FILE IS ACCEPTED, every item met on evidence BOSS verified (laptop run
+            # 10: 9 of 12 items "unjudged" because `go run` of the repository's checker filled
+            # Go's cache and the session read that as tampering).
+            open_ = [f"{i.get('id')} {i.get('status')}: "
+                     + str(i.get("evidence") or "").split("(evidence not verified:")[-1][-260:]
+                     for i in items if i.get("status") != "met"]
+            need(check.get("verdict") == "met" and not open_,
+                 f"Acceptance reads {check.get('verdict')!r} on the corrected file: "
+                 f"{len(open_)} not met, first {open_[0] if open_ else '-'}")
+            return f"{check.get('verdict')}: {len(items)} contract items, every one met"
 
         def production_card() -> str:
             a = card_of("production")
