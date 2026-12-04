@@ -12,6 +12,14 @@ that went read-only lost everything since the last upgrade. This thread closes t
   child's environment, never its argv — and records one `backups` row per attempt.
 * EVERY DUMP IS VERIFIED with `pg_restore --list` before it counts. A dump that does not list is
   `failed`, its file removed, and the system doctor says so (backup_failed).
+* EVERY TABLE, WHOLE (2026-12-01: 58 hourly dumps failed in a row). The dump connects as
+  BOSS_BACKUP_DATABASE_URL, the read-only BYPASSRLS `boss_backup` role (db_roles), never as the
+  app role, which row-level security keeps from reading org_isolation_policies in full. pg_dump
+  always runs with row security off, so it refuses such a table instead of dumping part of it; on
+  top of that, a dump whose role cannot read an RLS table is refused BEFORE it runs, with the role
+  and the tables named, and a verified dump must list the data of every RLS table. A failed dump is
+  never only a log line: the doctor's card (backup_failed) and the failure owner's action item
+  (failure_owner.Backups) both say so.
 * OPTIONAL OFF-HOST COPY: with BOSS_BACKUP_S3_UPLOAD=true and the S3_* settings (S3_ENDPOINT for
   MinIO), each verified dump is uploaded; an upload that fails keeps the local copy and says so.
 * TIERED RETENTION (grandfather-father-son): the newest `keep_hourly` verified dumps, plus the
@@ -40,6 +48,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 
 def _json_dumps(value: Any) -> str:
@@ -169,6 +178,46 @@ def is_due(connection: Any, settings: Any, now: datetime) -> bool:
     return last is None or now - _utc(last) >= _interval(settings)
 
 
+def dump_url(settings: Any) -> str:
+    """The URL the dump connects as: the backup role's when set, else DATABASE_URL's."""
+    return str(getattr(settings, "backup_database_url", None) or "").strip() or settings.database_url
+
+
+def rls_tables(connection: Any) -> list[tuple[str, str]]:
+    """(schema, table) of every table with row-level security whose rows a dump must carry.
+    Leaf tables only: a partitioned parent has no data of its own (its partitions are listed)."""
+    return [(str(r[0]), str(r[1])) for r in connection.execute(text(
+        "SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE c.relrowsecurity AND c.relkind = 'r' "
+        "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+        "AND n.nspname NOT LIKE 'pg_toast%' ORDER BY 1, 2")).all()]
+
+
+def unreadable_reason(connection: Any, role: str, tables: list[tuple[str, str]]) -> Optional[str]:
+    """Why `role` cannot dump `tables` whole (None when it can, or when the role is not known
+    here: pg_dump then refuses on its own, row security off, rather than dump part of a table)."""
+    if not tables or not role:
+        return None
+    row = connection.execute(text(
+        "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = :r"), {"r": role}).first()
+    if row is None or row[0]:
+        return None
+    names = ", ".join(t for _s, t in tables[:5]) + (" …" if len(tables) > 5 else "")
+    return (f"the backup connects as {role}, which row-level security keeps from reading "
+            f"{len(tables)} table(s) in full ({names}); a dump without their rows would not "
+            "restore BOSS. Set BOSS_BACKUP_DATABASE_URL to the boss_backup role (boss update "
+            "creates it and sets it)")
+
+
+def missing_from_toc(listing: str, tables: list[tuple[str, str]]) -> list[str]:
+    """The RLS tables whose data `pg_restore --list` does not show (a partial dump)."""
+    import re
+
+    have = {(m.group(1), m.group(2)) for m in re.finditer(
+        r"TABLE DATA (\S+) (\S+) ", listing)}
+    return [f"{s}.{t}" for s, t in tables if (s, t) not in have]
+
+
 def _pg_env(database_url: str) -> dict[str, str]:
     """libpq variables for the dump: the password reaches the child's environment, not argv."""
     from sqlalchemy.engine import make_url
@@ -194,8 +243,10 @@ def _short(text_: Any, limit: int = 400) -> str:
     return " ".join(str(text_ or "").split())[:limit]
 
 
-def verify(path: Path, settings: Any, runner: Runner = subprocess.run) -> Optional[str]:
-    """None when `pg_restore --list` reads the archive; otherwise why it could not."""
+def verify(path: Path, settings: Any, runner: Runner = subprocess.run,
+           must_hold: Iterable[tuple[str, str]] = ()) -> Optional[str]:
+    """None when `pg_restore --list` reads the archive and it holds the data of every table in
+    `must_hold`; otherwise why not."""
     try:
         done = runner([getattr(settings, "backup_pg_restore", "pg_restore"), "--list", str(path)],
                       capture_output=True, text=True, timeout=VERIFY_TIMEOUT_SECONDS)
@@ -205,6 +256,10 @@ def verify(path: Path, settings: Any, runner: Runner = subprocess.run) -> Option
         return f"pg_restore --list failed ({done.returncode}): {_short(done.stderr)}"
     if not str(done.stdout or "").strip():
         return "pg_restore --list read an empty archive"
+    missing = missing_from_toc(str(done.stdout), list(must_hold))
+    if missing:
+        return (f"the dump is partial: it holds no rows of {len(missing)} row-level-security "
+                f"table(s) ({', '.join(missing[:5])})")
     return None
 
 
@@ -288,8 +343,19 @@ def run_backup(engine: Any, settings: Any = None, *, now: Optional[datetime] = N
             partial.unlink()
         os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         os.chmod(partial, 0o600)
+        # EVERY TABLE, WHOLE: a role row-level security would filter is refused here, named.
+        url = dump_url(settings)
+        from sqlalchemy.engine import make_url
+
+        with engine.connect() as c:
+            must_hold = rls_tables(c)
+            refused = unreadable_reason(c, make_url(url).username or "", must_hold)
+        if refused:
+            raise RuntimeError(refused)
+        # Never --enable-row-security: pg_dump's default (row security off) fails a table it
+        # cannot read in full instead of writing part of it.
         done = runner([getattr(settings, "backup_pg_dump", "pg_dump"), "-Fc", "--no-password",
-                       "-f", str(partial)], env=_pg_env(settings.database_url),
+                       "-f", str(partial)], env=_pg_env(url),
                       capture_output=True, text=True, timeout=DUMP_TIMEOUT_SECONDS)
         if done.returncode != 0:
             raise RuntimeError(f"pg_dump failed ({done.returncode}): {_short(done.stderr)}")
@@ -298,7 +364,7 @@ def run_backup(engine: Any, settings: Any = None, *, now: Optional[datetime] = N
         partial.replace(final)
         row["bytes"] = final.stat().st_size
         row["checksum"] = "sha256:" + _sha256(final)
-        problem = verify(final, settings, runner)
+        problem = verify(final, settings, runner, must_hold)
         if problem:
             raise RuntimeError(problem)
         row["verified_at"] = datetime.now(timezone.utc)
@@ -310,7 +376,7 @@ def run_backup(engine: Any, settings: Any = None, *, now: Optional[datetime] = N
                 row["object_key"] = key
             except Exception as exc:  # noqa: BLE001 — the local copy is still good
                 row["error"] = f"upload failed: {type(exc).__name__}: {_short(exc)}"
-    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+    except (OSError, subprocess.SubprocessError, RuntimeError, SQLAlchemyError) as exc:
         row["status"] = "failed"
         row["error"] = _short(exc) if isinstance(exc, RuntimeError) else \
             f"{type(exc).__name__}: {_short(exc)}"

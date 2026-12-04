@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from ._prune_support import named
+
 from boss_engine.services import disk_budget as dbu
 
 REPO = Path(__file__).resolve().parents[2]
@@ -201,7 +203,7 @@ def _prune(tmp_path: Path, before: str, after_all: str, *args: str, own: bool = 
                 "FAKE_CACHE_STATE": str(tmp_path / "cache"), "FAKE_AFTER_ALL": after_all,
                 **({"BOSS_DEDICATED_HOST": "1"} if own else {}), **extra})
     (tmp_path / "log").unlink(missing_ok=True)
-    return subprocess.run(["bash", str(PRUNE), "--cache-only", "--dir", str(install), *args], env=env,
+    return subprocess.run(["bash", str(PRUNE), "--cache-only", *named(install), *args], env=env,
                           capture_output=True, text=True, timeout=60)
 
 
@@ -253,7 +255,8 @@ def test_a_dry_run_changes_nothing_and_says_what_it_would_run(tmp_path):
 
 def test_the_upgrade_runs_the_prune_the_installer_runs_after_its_build():
     upgrade = (REPO / "scripts" / "install" / "upgrade.sh").read_text()
-    assert 'bash "$INSTALL_DIR/scripts/install/prune.sh" --dir "$INSTALL_DIR" --room </dev/null' in upgrade
+    assert ('bash "$INSTALL_DIR/scripts/install/prune.sh" --dir "$INSTALL_DIR" --room --yes \\\n'
+            '    --install-id "$(env_or_dotenv BOSS_INSTALL_ID \'\')" </dev/null') in upgrade
     install = (REPO / "install.sh").read_text()
     block = install[install.index("# ---- room to work after the build"):install.index("# ---- models and subscriptions")]
     # The installer shows Docker's reading whichever way the prune went, never only a claim.
@@ -270,7 +273,7 @@ def test_on_a_shared_docker_doctor_and_govern_say_the_rest_is_the_persons_with_t
     assert "docker builder prune -af --keep-storage 10gb" in row["action"]
     assert problems_free(row)
     own = next(r for r in dbu.evaluate({**measured, dbu.CACHE_OWNED_KEY: True}) if r["key"] == "build_cache")
-    assert own["action"] == "Run `boss prune` to cap it."
+    assert own["action"] == "Run `boss prune --yes` to cap it."
 
 
 def problems_free(row) -> bool:

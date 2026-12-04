@@ -61,7 +61,12 @@ def _settings(tmp_path: Path, **over):
 class FakeRunner:
     """pg_dump writes bytes to -f; pg_restore --list answers as told."""
 
-    def __init__(self, *, dump_rc=0, list_rc=0, list_out="; Archive\n123; 1259 TABLE public x\n"):
+    #: A whole dump lists the data of every row-level-security table (backup_scheduler.verify).
+    WHOLE = ("; Archive\n123; 1259 TABLE public x\n"
+             "124; 0 16390 TABLE DATA public org_isolation_policies boss\n"
+             "125; 0 16391 TABLE DATA public org_super_admin_audit boss\n")
+
+    def __init__(self, *, dump_rc=0, list_rc=0, list_out=WHOLE):
         self.dump_rc, self.list_rc, self.list_out = dump_rc, list_rc, list_out
         self.calls: list[list[str]] = []
         self.envs: list[dict] = []

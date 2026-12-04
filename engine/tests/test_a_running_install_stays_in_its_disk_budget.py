@@ -30,6 +30,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from ._prune_support import named
 from sqlalchemy import create_engine, text
 
 from boss_engine.services import backup_scheduler as bs
@@ -307,7 +309,7 @@ def _world(tmp_path: Path, saved_hours_ago: float, **env_over) -> tuple[dict, Pa
 
 
 def _prune(env: dict, install: Path, *extra: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["bash", str(INSTALL / "prune.sh"), "--dir", str(install), *extra],
+    return subprocess.run(["bash", str(INSTALL / "prune.sh"), *named(install), *extra],
                           capture_output=True, text=True, env=env, timeout=60)
 
 

@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from ._prune_support import named
+
 REPO = Path(__file__).resolve().parents[2]
 PRUNE = REPO / "scripts" / "install" / "prune.sh"
 
@@ -49,7 +51,7 @@ def _world(tmp_path: Path, free_gb: int, cache: str = "4.2GB", room: bool = True
     env.update({"PATH": f"{bindir}{os.pathsep}{env['PATH']}", "FAKE_DOCKER_LOG": str(tmp_path / "log"),
                 "FAKE_FREE_KB": str(free_gb * 1048576), "FAKE_CACHE": cache, **extra})
     args = ["--room"] if room else []
-    out = subprocess.run(["bash", str(PRUNE), *(["--dry-run"] if dry else []), "--dir", str(install), *args], env=env,
+    out = subprocess.run(["bash", str(PRUNE), *named(install, dry=dry), *args], env=env,
                          capture_output=True, text=True, timeout=60, check=True)
     # Every docker call the script made, against the fake (a dry run never starts the container
     # that measures a VM's disk, so these tests run for real against the fake docker).

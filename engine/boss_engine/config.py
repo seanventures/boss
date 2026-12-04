@@ -129,6 +129,9 @@ class Settings(BaseSettings):
     backup_s3_sse: str = Field(default="AES256", alias="BOSS_BACKUP_S3_SSE")
     backup_s3_kms_key_id: Optional[str] = Field(default=None, alias="BOSS_BACKUP_S3_KMS_KEY_ID")
     backup_pg_dump: str = Field(default="pg_dump", alias="BOSS_BACKUP_PG_DUMP")
+    # The role the scheduled dump connects as (db_roles.BACKUP_ROLE: BYPASSRLS, read-only). Unset:
+    # DATABASE_URL, which on an install is boss_app and cannot dump a row-level-security table.
+    backup_database_url: Optional[str] = Field(default=None, alias="BOSS_BACKUP_DATABASE_URL")
     backup_pg_restore: str = Field(default="pg_restore", alias="BOSS_BACKUP_PG_RESTORE")
     # EXTENSIONS (BOSSAPP-861, boss_engine/extensions). Installed bundles are copied here
     # (default: <artifacts>/extensions); the scheduler thread fires jobs and pumps event feeds,

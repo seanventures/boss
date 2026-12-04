@@ -102,13 +102,14 @@ Commands:
   uninstall [--purge] Stop BOSS and keep data. --purge also deletes data after a backup and
                       a typed confirmation, then removes the boss command the installer
                       put on PATH for this install. Also: --yes, --dry-run, --backup-dir PATH
-  prune [--dedicated] Free disk BOSS used: stopped previews, unused preview images, BOSS image
+  prune --yes [--dedicated]
+                      Free disk BOSS used: stopped previews, unused preview images, BOSS image
                       tags other than the release and its prev-<tag> rollback point (that too
                       once past BOSS_ROLLBACK_KEEP_HOURS, 72, with a healthy API), the test
                       Postgres volume once no container uses it (boss dev up); caps the
                       build cache at BOSS_BUILD_CACHE_CAP_GB (10); above 75% disk on a BOSS-only
                       host (--dedicated) drops cache older than 72h too. Runs after every
-                      upgrade and update. Also: --dry-run
+                      upgrade and update. Without --yes it only says what it would remove.
   host-sample         macOS: post this Mac's swap and biggest memory users to BOSS's system
                       doctor, which cannot see past Docker Desktop's VM
   dev CMD             Developer tooling for the test Postgres (compose profile `dev`, db-test,
@@ -546,7 +547,8 @@ cmd_upgrade() {
 post_deploy_prune() {
   [[ -x "$INSTALL_DIR/scripts/install/prune.sh" ]] || return 0
   BOSS_DEDICATED_HOST="$(env_value BOSS_DEDICATED_HOST)" \
-    bash "$INSTALL_DIR/scripts/install/prune.sh" || printf 'boss: prune skipped\n' >&2
+    bash "$INSTALL_DIR/scripts/install/prune.sh" --dir "$INSTALL_DIR" \
+      --install-id "$(env_value BOSS_INSTALL_ID)" --yes </dev/null || printf 'boss: prune skipped\n' >&2
 }
 
 # THE MAC UNDER DOCKER DESKTOP, which BOSS cannot see from inside its VM (stability spec §4c):
@@ -610,18 +612,21 @@ cmd_prune() {
   need_install
   # prune.sh fails when a step did not finish or the cache is still over its cap; the test
   # leftovers below are still checked, and `boss prune` then exits with its status.
+  # This install, named (prune.sh refuses to guess one), and a dry run unless --yes.
   local rc=0
   BOSS_DEDICATED_HOST="$(env_value BOSS_DEDICATED_HOST)" \
-    bash "$INSTALL_DIR/scripts/install/prune.sh" "$@" || rc=$?
+    bash "$INSTALL_DIR/scripts/install/prune.sh" --dir "$INSTALL_DIR" \
+      --install-id "$(env_value BOSS_INSTALL_ID)" "$@" || rc=$?
   # The test Postgres's volume, when no container uses it (BOSSAPP-1459): the steward, whose
-  # label gate is the one place BOSS removes a volume.
-  local dry=() arg
+  # label gate is the one place BOSS removes a volume. Also only with --yes.
+  local dry=(--dry-run) arg
   for arg in "$@"; do
     case "$arg" in
       --cache-only) return "$rc" ;;
-      --dry-run) dry=(--dry-run) ;;
+      --yes|-y) dry=() ;;
     esac
   done
+  for arg in "$@"; do [[ "$arg" != --dry-run ]] || dry=(--dry-run); done
   python3 "$INSTALL_DIR/scripts/install/steward.py" --install-dir "$INSTALL_DIR" --test-leftovers \
     ${dry[@]+"${dry[@]}"} </dev/null || printf 'boss: test leftovers not checked\n' >&2
   return "$rc"

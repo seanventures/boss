@@ -1775,12 +1775,12 @@ _build_family=""
 while IFS=' ' read -r _build_service _next_family; do
   [[ -n "$_build_service" ]] || continue
   if [[ -n "$_build_family" && "$_next_family" != "$_build_family" && -f scripts/install/prune.sh ]]; then
-    if _prune_out="$(bash scripts/install/prune.sh --dir "${INSTALL_DIR:-.}" --room --cache-only </dev/null 2>&1)"; then
+    if _prune_out="$(bash scripts/install/prune.sh --dir "${INSTALL_DIR:-.}" --room --cache-only --yes --install-id "${BOSS_INSTALL_ID:-}" </dev/null 2>&1)"; then
       while IFS= read -r _l; do
         case "$_l" in *"under the"*"floor"*) ui_info "$_l" ;; esac
       done <<< "$_prune_out"
     else
-      ui_warn "The build cache could not be trimmed between images; the build continues. If it stops with \"no space left on device\", run: boss prune, then run the installer again."
+      ui_warn "The build cache could not be trimmed between images; the build continues. If it stops with \"no space left on device\", run: boss prune --yes, then run the installer again."
     fi
     unset _prune_out _l
   fi
@@ -2057,7 +2057,7 @@ chmod 600 "$INSTALL_DIR/boss-community.env.sh"
 # capped, and on a small Docker disk it is trimmed to keep BOSS_DISK_FLOOR_GB free. Best effort.
 if [[ -f "$INSTALL_DIR/scripts/install/prune.sh" ]]; then
   _prune_ok=1
-  _prune_out="$(bash "$INSTALL_DIR/scripts/install/prune.sh" --dir "$INSTALL_DIR" --room </dev/null 2>&1)" || _prune_ok=0
+  _prune_out="$(bash "$INSTALL_DIR/scripts/install/prune.sh" --dir "$INSTALL_DIR" --room --yes --install-id "${BOSS_INSTALL_ID:-}" </dev/null 2>&1)" || _prune_ok=0
   # Docker's own before/after reading of the build cache, whichever way it went (ENT-DISK-02).
   while IFS= read -r _l; do
     case "$_l" in *"build cache"*|*"could not be measured"*|"prune: "*) ui_info "$_l" ;; esac
@@ -2065,7 +2065,7 @@ if [[ -f "$INSTALL_DIR/scripts/install/prune.sh" ]]; then
   if [[ "$_prune_ok" -eq 1 ]]; then
     ui_ok "Old images pruned; build cache within its cap"
   else
-    ui_warn "Pruning did not finish (see above); run: boss prune"
+    ui_warn "Pruning did not finish (see above); run: boss prune --yes"
   fi
   unset _prune_out _prune_ok _l
 fi

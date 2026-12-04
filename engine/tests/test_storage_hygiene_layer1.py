@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from ._prune_support import named
+
 REPO = Path(__file__).resolve().parents[2]
 INSTALL = REPO / "scripts" / "install"
 sys.path.insert(0, str(REPO / "engine"))
@@ -241,7 +243,7 @@ def _would(result) -> list[str]:
 
 def test_prune_keeps_the_release_its_rollback_point_and_what_runs_and_removes_the_rest(tmp_path):
     w = _prune_world(tmp_path)
-    out = _sh("bash", INSTALL / "prune.sh", "--dry-run", "--dir", w["install"], env=w["env"])
+    out = _sh("bash", INSTALL / "prune.sh", *named(w["install"], dry=True), env=w["env"])
     calls = _would(out)
     removed = sorted(c.split()[-1] for c in calls if c.startswith("docker rmi "))
     assert removed == sorted([f"{r}:{t}" for r in ("boss-community-api", "boss-community-worker")
@@ -259,7 +261,7 @@ def test_prune_keeps_the_release_its_rollback_point_and_what_runs_and_removes_th
 def test_prune_with_no_container_running_still_keeps_the_database_image_and_the_release(tmp_path):
     """The reviewer's case: `boss prune` on a stopped install printed `rmi boss-community-db:…`."""
     w = _prune_world(tmp_path)
-    out = _sh("bash", INSTALL / "prune.sh", "--dry-run", "--dir", w["install"],
+    out = _sh("bash", INSTALL / "prune.sh", *named(w["install"], dry=True),
               env={**w["env"], "FAKE_NO_CONTAINERS": "1"})
     calls = _would(out)
     removed = sorted(c.split()[-1] for c in calls if c.startswith("docker rmi "))
@@ -274,18 +276,18 @@ def test_the_current_tag_and_the_cache_cap_are_settings_read_from_the_installs_e
     # quoted and padded values are the value inside, as in any .env
     (w["install"] / ".env").write_text("BOSS_COMMUNITY_IMAGE_TAG=\"custom\"\nBOSS_BUILD_CACHE_CAP_GB= '25' \n"
                                        "BOSS_DEDICATED_HOST=1\n")
-    out = _sh("bash", INSTALL / "prune.sh", "--dry-run", "--dir", w["install"], env=w["env"])
+    out = _sh("bash", INSTALL / "prune.sh", *named(w["install"], dry=True), env=w["env"])
     calls = _would(out)
     assert "docker rmi boss-community-api:custom" not in calls
     assert "docker rmi boss-community-api:prev-boss-community" not in calls   # any prev- is safe
     assert "docker rmi boss-community-api:boss-community" in calls            # not the tag now
     assert "docker builder prune -f --keep-storage 25gb" in calls
     assert any("until=72h" in c for c in calls)            # dedicated + 90% used: the old rule too
-    off = _sh("bash", INSTALL / "prune.sh", "--dry-run", "--dir", w["install"],
+    off = _sh("bash", INSTALL / "prune.sh", *named(w["install"], dry=True),
               env={**w["env"], "BOSS_BUILD_CACHE_CAP_GB": "0", "BOSS_DEDICATED_HOST": "0"})
     assert not any("builder prune" in c for c in _would(off))
     assert "cap off" in off.stdout
-    bad = _sh("bash", INSTALL / "prune.sh", "--dry-run", "--dir", w["install"],
+    bad = _sh("bash", INSTALL / "prune.sh", *named(w["install"], dry=True),
               env={**w["env"], "BOSS_BUILD_CACHE_CAP_GB": "ten"}, check=False)
     assert bad.returncode == 2 and "BOSS_BUILD_CACHE_CAP_GB" in bad.stderr
 
@@ -528,13 +530,56 @@ def test_boss_prune_applies_the_backup_rule_only_to_this_installs_backups(tmp_pa
     ours = [_owned_backup(root, d, "inst_ours", pid=d).name for d in range(12)]   # one a day
     theirs = _owned_backup(root, 30, "inst_other", pid=99).name
     env = {**w["env"], "BOSS_BACKUP_DIR": str(root)}
-    # no install id in .env: the step does nothing at all
-    _sh("bash", INSTALL / "prune.sh", "--dir", w["install"], env=env, check=False)
+    # no install id in .env: prune refuses, and nothing at all is touched
+    refused = _sh("bash", INSTALL / "prune.sh", "--dir", w["install"], "--yes", env=env, check=False)
+    assert refused.returncode == 2 and "names no BOSS_INSTALL_ID" in refused.stderr
     assert sorted(p.name for p in root.iterdir()) == sorted(ours + [theirs])
     (w["install"] / ".env").write_text("BOSS_INSTALL_ID=inst_ours\n")
-    dry = _sh("bash", INSTALL / "prune.sh", "--dry-run", "--dir", w["install"], env=env, check=False)
+    dry = _sh("bash", INSTALL / "prune.sh", *named(w["install"], dry=True), env=env, check=False)
     assert "would remove" in dry.stdout and len(list(root.iterdir())) == 13
-    _sh("bash", INSTALL / "prune.sh", "--dir", w["install"], env=env, check=False)
+    # without --yes it is a dry run too
+    plain = _sh("bash", INSTALL / "prune.sh", "--dir", w["install"], "--install-id", "inst_ours",
+                env=env, check=False)
+    assert "dry run" in plain.stdout and len(list(root.iterdir())) == 13
+    _sh("bash", INSTALL / "prune.sh", *named(w["install"]), env=env, check=False)
     left = sorted(p.name for p in root.iterdir())
     assert theirs in left                                   # another install's: never a candidate
     assert sorted(set(left) - {theirs}) == sorted(ours[:7])  # newest 5 + one a day inside 7 days
+
+
+def test_prune_names_its_install_and_removes_nothing_without_yes(tmp_path):
+    """2026-12-03: a test ran prune.sh with the developer's HOME and it trimmed the operator's real
+    ~/boss-backups. Now it refuses without --dir and a matching install id, and only --yes removes."""
+    w = _prune_world(tmp_path)
+    (w["install"] / ".env").write_text("BOSS_INSTALL_ID=inst_ours\n")
+    no_dir = _sh("bash", INSTALL / "prune.sh", "--yes", "--install-id", "inst_ours", env=w["env"],
+                 check=False)
+    assert no_dir.returncode == 2 and "--dir DIR" in no_dir.stderr and "disk before" not in no_dir.stdout
+    for wrong in ([], ["--install-id", "inst_other"]):
+        env = {k: v for k, v in w["env"].items() if k != "BOSS_INSTALL_ID"}
+        out = _sh("bash", INSTALL / "prune.sh", "--dir", w["install"], "--yes", *wrong, env=env,
+                  check=False)
+        assert out.returncode == 2 and "must equal BOSS_INSTALL_ID" in out.stderr, wrong
+        assert "disk before" not in out.stdout
+    # the id may come from the environment, as boss.sh's callers have it
+    by_env = _sh("bash", INSTALL / "prune.sh", "--dir", w["install"],
+                 env={**w["env"], "BOSS_INSTALL_ID": "inst_ours"}, check=False)
+    assert by_env.returncode == 0, by_env.stderr
+    assert "dry run" in by_env.stdout and "would run:" in by_env.stdout
+    assert not [c for c in by_env.stdout.splitlines() if c.startswith("removed")]
+
+
+def test_every_caller_names_the_install_and_says_yes():
+    root = INSTALL.parents[1]
+    for path in (root / "install.sh", INSTALL / "upgrade.sh", INSTALL / "boss.sh",
+                 INSTALL / "build_images.sh", INSTALL / "remote.sh"):
+        text = path.read_text()
+        calls = [ln for ln in text.splitlines()
+                 if "prune.sh" in ln and ln.lstrip().startswith(("bash", "out=", "_prune_out=", "if "))
+                 and "bash" in ln]
+        assert calls, path
+        for i, line in enumerate(text.splitlines()):
+            if line in calls:
+                window = " ".join(text.splitlines()[i:i + 3])
+                assert "--dir" in window and "--install-id" in window, (path.name, line)
+                assert "--yes" in window or '"$@"' in window, (path.name, line)

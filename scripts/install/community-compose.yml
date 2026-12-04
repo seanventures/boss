@@ -466,6 +466,11 @@ services:
       BOSS_DB_OWNER_URL: postgresql+psycopg://boss:${BOSS_DB_PASSWORD:?set BOSS_DB_PASSWORD (install.sh generates it; never the old default)}@db:5432/boss
       BOSS_APP_DB_PASSWORD: ${BOSS_APP_DB_PASSWORD:?set BOSS_APP_DB_PASSWORD (install.sh and boss update generate it)}
       BOSS_SELFTEST_DB_PASSWORD: ${BOSS_SELFTEST_DB_PASSWORD:?set BOSS_SELFTEST_DB_PASSWORD (install.sh and boss update generate it)}
+      BOSS_BACKUP_DB_PASSWORD: ${BOSS_BACKUP_DB_PASSWORD:?set BOSS_BACKUP_DB_PASSWORD (install.sh and boss update generate it)}
+      # THE SCHEDULED DUMP'S ROLE (db_roles.BACKUP_ROLE): read-only and BYPASSRLS, so every table,
+      # row-level-security ones included, is dumped whole. As boss_app the hourly dump failed on
+      # org_isolation_policies every run (2026-12-01).
+      BOSS_BACKUP_DATABASE_URL: postgresql+psycopg://boss_backup:${BOSS_BACKUP_DB_PASSWORD:?set BOSS_BACKUP_DB_PASSWORD (install.sh and boss update generate it)}@db:5432/boss
       # Self-fix runs apps/api tests against its OWN disposable database on the same server, as
       # boss_selftest (CREATEDB, no privilege in the live database); never the live one.
       BOSS_SELF_FIX_TEST_DATABASE_URL: postgresql+psycopg://boss_selftest:${BOSS_SELFTEST_DB_PASSWORD:?set BOSS_SELFTEST_DB_PASSWORD (install.sh and boss update generate it)}@db:5432/boss_selffix_test

@@ -98,15 +98,15 @@ CATEGORIES: tuple[Category, ...] = (
     Category("rollback_images", "Rollback images", 10.0,
              f"one previous set only, dropped {ROLLBACK_KEEP_HOURS_DEFAULT:g} h after a healthy upgrade "
              "(scripts/install/prune.sh) or by the next upgrade",
-             "Run `boss prune` to drop them once the upgrade is known good."),
+             "Run `boss prune --yes` to drop them once the upgrade is known good."),
     Category("stale_images", "Old BOSS images", 0.0,
              "tags of earlier releases and local builds go with every upgrade, update and "
              "`boss prune` (scripts/install/prune.sh); only the release and its rollback point stay",
-             "Run `boss prune` to remove them."),
+             "Run `boss prune --yes` to remove them."),
     Category("build_cache", "Build cache", 10.0,
              "capped at BOSS_BUILD_CACHE_CAP_GB by every prune (scripts/install/prune.sh); only the "
              "cache Docker can free counts: layers it shares with installed images are theirs",
-             "Run `boss prune` to cap it."),
+             "Run `boss prune --yes` to cap it."),
     Category("db_records", "Database: records", 3.0,
              "the live records; projects deleted in Projects take their rows with them",
              "Open Govern › Storage to see which tables grew.", where="db"),
@@ -133,7 +133,7 @@ CATEGORIES: tuple[Category, ...] = (
              "the newest BOSS_BACKUP_KEEP (5) and one a day for BOSS_BACKUP_KEEP_DAYS (7), within "
              "BOSS_BACKUP_CAP_GB (10), applied after every upgrade's backup and by `boss prune` "
              "(scripts/install/backup_archive.py retention)",
-             "Run `boss prune` to apply the backup rule now, or lower BOSS_BACKUP_CAP_GB in .env "
+             "Run `boss prune --yes` to apply the backup rule now, or lower BOSS_BACKUP_CAP_GB in .env "
              "first; the newest backup always stays."),
     Category("sandboxes", "Sandboxes", 3.0,
              "a run's directory goes when the run ends; one left behind is reaped after 24 h "

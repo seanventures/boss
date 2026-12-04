@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ._prune_support import named
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "engine"))
 
@@ -160,7 +162,7 @@ def test_cleanup_preview_does_not_mutate_even_on_a_full_dedicated_host(tmp_path)
     df.chmod(df.stat().st_mode | stat.S_IEXEC)
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}",
            "BOSS_DEDICATED_HOST": "1"}
-    result = subprocess.run(["bash", str(PRUNE), "--dry-run"], env=env,
+    result = subprocess.run(["bash", str(PRUNE), *named(tmp_path / "install", dry=True)], env=env,
                             capture_output=True, text=True, check=True)
     calls = (tmp_path / "docker.log").read_text().splitlines()
     # Reads only (`context inspect` and `system df` measure Docker's disk and cache).

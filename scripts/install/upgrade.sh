@@ -442,9 +442,19 @@ disk_check() {
     fi
   fi
 }
+# AN INSTALL FROM BEFORE BOSSAPP-1157 HAS NO BOSS_INSTALL_ID, and prune.sh cleans only an install
+# named by its id (2026-12-03). It gets one here, as reconcile_api_credentials.py gives one on the
+# installer's pass (which runs after these prunes): random, then never replaced.
+ensure_install_id() {
+  [[ "$DRY_RUN" -eq 0 && -f "$INSTALL_DIR/.env" ]] || return 0
+  grep -q '^BOSS_INSTALL_ID=.' "$INSTALL_DIR/.env" && return 0
+  [[ -z "$(tail -c 1 "$INSTALL_DIR/.env")" ]] || printf '\n' >> "$INSTALL_DIR/.env"
+  printf 'BOSS_INSTALL_ID=inst_%s\n' "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" >> "$INSTALL_DIR/.env"
+}
 prune_stale_build_cache_before_check() {
   local _prune_script="$INSTALL_DIR/scripts/install/prune.sh"
   [[ "$DRY_RUN" -eq 0 && -x "$_prune_script" ]] || return 0
+  ensure_install_id
   local tag floor full incr images cache target_free min_cache=0
   tag="$(image_tag)"
   floor="$(env_or_dotenv BOSS_DISK_FLOOR_GB 20)"
@@ -463,7 +473,8 @@ prune_stale_build_cache_before_check() {
   else
     target_free="$(LC_ALL=C awk -v f="$floor" -v u="$full" 'BEGIN { v = f + u; printf "%d", (v == int(v) ? v : int(v) + 1) }')"
   fi
-  bash "$_prune_script" --dir "$INSTALL_DIR" --cache-only --room \
+  bash "$_prune_script" --dir "$INSTALL_DIR" --cache-only --room --yes \
+    --install-id "$(env_or_dotenv BOSS_INSTALL_ID '')" \
     --target-free "$target_free" --min-cache "$min_cache" </dev/null || true
 }
 if [[ "$DISK_CHECK" -eq 1 && "$(env_or_dotenv BOSS_DISK_CHECK on)" != off ]]; then
@@ -578,8 +589,10 @@ fi
 # it pruned and left 17.2 GB against the 10 GB cap (ENT-DISK-02): prune.sh now prints Docker's
 # own before/after reading of the build cache, and fails when it is still over the cap.
 if [[ -x "$INSTALL_DIR/scripts/install/prune.sh" ]]; then
-  bash "$INSTALL_DIR/scripts/install/prune.sh" --dir "$INSTALL_DIR" --room </dev/null ||
-    echo 'Pruning did not finish (the lines above say what was left); run boss prune later.' >&2
+  ensure_install_id
+  bash "$INSTALL_DIR/scripts/install/prune.sh" --dir "$INSTALL_DIR" --room --yes \
+    --install-id "$(env_or_dotenv BOSS_INSTALL_ID '')" </dev/null ||
+    echo 'Pruning did not finish (the lines above say what was left); run boss prune --yes later.' >&2
 fi
 # VOLUME LABELS (BOSSAPP-1193): the Infra Agent removes an orphan volume only when it carries
 # this install's boss.install_id and a rebuildable boss.kind, and Docker cannot add a label to a

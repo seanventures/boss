@@ -1427,8 +1427,8 @@ def _free_disk(engine, settings, row, evidence, actor):
 
     if not resource_reaper.docker_available():
         return {"result": "BOSS cannot reach Docker from here. On the server run: "
-                          "boss prune --dedicated", "status": "chosen",
-                "command": "boss prune --dedicated"}
+                          "boss prune --yes --dedicated", "status": "chosen",
+                "command": "boss prune --yes --dedicated"}
     with engine.begin() as c:
         inst = install_id(c)
     out = resource_reaper.prune_disk(install_id=inst, force=True)

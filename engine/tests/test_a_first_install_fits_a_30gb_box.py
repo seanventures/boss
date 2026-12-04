@@ -24,6 +24,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ._prune_support import named
+
 import yaml
 
 from boss_engine.services import failure_words as fw
@@ -152,7 +154,7 @@ elif "build" in args:
         "set -euo pipefail\nui_info() { printf 'INFO %s\\n' \"$*\"; }\nui_warn() { printf 'WARN %s\\n' \"$*\"; }\n"
         "die() { printf '%s\\n' \"$*\" >&2; exit 1; }\n"
         f"COMPOSE=({fake}); COMPOSE_PROFILES=''; ENV_FILE=.env; INSTALL_DIR={work}\n"
-        "BOSS_SOURCE_SHA=x BOSS_BUILT_AT=y\n"
+        "BOSS_SOURCE_SHA=x BOSS_BUILT_AT=y BOSS_INSTALL_ID=inst_x\n"
         "COMPOSE_FILES='-f scripts/install/community-compose.yml'\n"
         + _installer_block("serial image builds"))
     result = subprocess.run(["bash", str(script)], cwd=work, capture_output=True, text=True, timeout=30)
@@ -213,7 +215,7 @@ def test_prune_cache_only_touches_no_image_or_container(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOSS_")}
     env["PATH"] = f"{bindir}{os.pathsep}{env['PATH']}"
     prune = REPO / "scripts" / "install" / "prune.sh"
-    out = subprocess.run(["bash", str(prune), "--dry-run", "--cache-only", "--room", "--dir", str(install)],
+    out = subprocess.run(["bash", str(prune), "--cache-only", "--room", *named(install, dry=True)],
                          capture_output=True, text=True, env=env, timeout=30)
     assert out.returncode == 0, out.stderr
     would = [line for line in out.stdout.splitlines() if "would run:" in line]

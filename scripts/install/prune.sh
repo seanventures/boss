@@ -32,12 +32,20 @@
 #   * --cache-only: the build cache steps alone (4 and 5; no image, container or rollback point is
 #     touched mid-build), for the installer BETWEEN two image families (BOSSAPP-1458).
 # Never volumes, never `system prune`, never a container or image without a BOSS name/label.
+#
+# IT NAMES ITS INSTALL AND ASKS BEFORE IT REMOVES (2026-12-03: a test run of this script resolved
+# the operator's real ~/boss-backups and deleted 9 backups). It refuses to run without --dir DIR
+# and an install id (--install-id ID, or BOSS_INSTALL_ID) equal to the one in DIR/.env, and it is a
+# dry run unless --yes: every caller that removes says so.
 set -euo pipefail
 
 DEDICATED=0
 ROOM=0
 CACHE_ONLY=0
 DRY=0
+YES=0
+DIR_GIVEN=0
+WANT_ID="${BOSS_INSTALL_ID:-}"
 THRESHOLD=75
 TARGET_FREE_GB=""
 MIN_CACHE_GB=0
@@ -49,15 +57,37 @@ while [[ $# -gt 0 ]]; do
     --room) ROOM=1; shift ;;
     --cache-only) CACHE_ONLY=1; shift ;;
     --dry-run) DRY=1; shift ;;
+    --yes|-y) YES=1; shift ;;
+    --install-id) [[ $# -ge 2 ]] || { printf 'prune: --install-id needs the install id (BOSS_INSTALL_ID in .env)\n' >&2; exit 2; }
+                  WANT_ID="$2"; shift 2 ;;
     --threshold) THRESHOLD="${2:?}"; shift 2 ;;
     --target-free) TARGET_FREE_GB="${2:?--target-free needs a number of GB}"; shift 2 ;;
     --min-cache) MIN_CACHE_GB="${2:?--min-cache needs a number of GB}"; shift 2 ;;
-    --dir) INSTALL_DIR="${2:?--dir needs a path}"; shift 2 ;;
+    --dir) INSTALL_DIR="${2:?--dir needs a path}"; DIR_GIVEN=1; shift 2 ;;
     *) printf 'prune: unknown option %s\n' "$1" >&2; exit 2 ;;
   esac
 done
 [[ -z "$TARGET_FREE_GB" || "$TARGET_FREE_GB" =~ ^[0-9]+$ ]] || { printf 'prune: --target-free must be a whole number of GB (got %s)\n' "$TARGET_FREE_GB" >&2; exit 2; }
 [[ "$MIN_CACHE_GB" =~ ^[0-9]+$ ]] || { printf 'prune: --min-cache must be a whole number of GB (got %s)\n' "$MIN_CACHE_GB" >&2; exit 2; }
+# THE INSTALL, NAMED TWICE: the directory, and its id as the caller knows it. A guessed directory
+# (this script's own checkout, a test's fake install) or an install without an id cleans nothing.
+if [[ "$DIR_GIVEN" -ne 1 ]]; then
+  printf 'prune: name the install: --dir DIR --install-id ID (BOSS_INSTALL_ID in DIR/.env); nothing was removed\n' >&2
+  exit 2
+fi
+HAVE_ID="$(grep -m 1 '^BOSS_INSTALL_ID=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2- | tr -d "\"' " || true)"
+if [[ -z "$HAVE_ID" ]]; then
+  printf 'prune: %s/.env names no BOSS_INSTALL_ID, so it is not an install prune may clean; nothing was removed\n' "$INSTALL_DIR" >&2
+  exit 2
+fi
+if [[ "$WANT_ID" != "$HAVE_ID" ]]; then
+  printf 'prune: --install-id (or BOSS_INSTALL_ID) must equal BOSS_INSTALL_ID in %s/.env; nothing was removed\n' "$INSTALL_DIR" >&2
+  exit 2
+fi
+if [[ "$YES" -ne 1 && "$DRY" -ne 1 ]]; then
+  DRY=1
+  printf 'prune: dry run (nothing is removed); pass --yes to remove\n'
+fi
 # A setting comes from the environment, else from the install's .env, else the default.
 env_or_dotenv() {
   local value="${!1:-}"
@@ -197,7 +227,7 @@ fi
 #     touches nothing (a test run once trimmed the operator's real ~/boss-backups, 2026-12-03).
 BACKUP_ROOT="$(env_or_dotenv BOSS_BACKUP_DIR "$HOME/boss-backups")"
 ARCHIVE_HELPER="$SCRIPT_DIR/backup_archive.py"
-INSTALL_ID="$(grep -m 1 '^BOSS_INSTALL_ID=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2- | tr -d "\"' " || true)"
+INSTALL_ID="$HAVE_ID"
 if [[ "$CACHE_ONLY" -eq 0 && -n "$INSTALL_ID" && -d "$BACKUP_ROOT" && -f "$ARCHIVE_HELPER" ]] && command -v python3 >/dev/null 2>&1; then
   retention=(--keep "$(env_or_dotenv BOSS_BACKUP_KEEP 5)" --keep-days "$(env_or_dotenv BOSS_BACKUP_KEEP_DAYS 7)"
              --cap-gb "$(env_or_dotenv BOSS_BACKUP_CAP_GB 10)" --install-id "$INSTALL_ID")

@@ -416,7 +416,7 @@ backup_remote() {
 prune_remote() {
   rshq "[ -f '$DIR/scripts/install/prune.sh' ]" || return 0
   local out
-  out="$(rsh "cd '$DIR' && bash scripts/install/prune.sh --dedicated" 2>&1)" \
+  out="$(rsh "cd '$DIR' && bash scripts/install/prune.sh --dedicated --yes --dir \"\$PWD\" --install-id \"\$(grep -m 1 '^BOSS_INSTALL_ID=' .env | cut -d= -f2- | tr -d \\\"\\' )\"" 2>&1)" \
     || { warn "disk prune skipped: ${out##*$'\n'}"; return 0; }
   say "disk: $(printf '%s\n' "$out" | grep -E '^disk (before|after)' | tr '\n' ' ')"
 }

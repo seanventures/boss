@@ -202,6 +202,13 @@ _PLATFORM_FIRST = re.compile(
 
 #: (cause_code, pattern, what a person does) — ordered; the first match wins.
 _PERSON_RULES: tuple[tuple[str, str, str], ...] = (
+    # BOSS's own backup could not read every row (backup_scheduler: the role it dumps as is kept
+    # out of a row-level-security table). A blind retry fails the same way every hour (58 times,
+    # 2026-12-01..03), so the person's item is raised at once, never after the retries.
+    ("backup_role", r"row-level security|BOSS_BACKUP_DATABASE_URL|the dump is partial",
+     "Update BOSS on its host (`boss update`): it creates the read-only boss_backup role and "
+     "points the scheduled backup at it (BOSS_BACKUP_DATABASE_URL in .env). Then press "
+     "Done — retry."),
     ("budget", r"spending cap|max[_ ]budget|budget[_ ]cap|error_max_budget_usd|over the cap|"
                r"budget_denied|raise the cap",
      "Raise the spending cap in Govern › Budget, then press Done — retry."),
@@ -280,6 +287,8 @@ _APP = re.compile(
 
 #: Why BOSS cannot fix a person-side cause itself, in one line.
 _WHY_PERSON = {
+    "backup_role": "The database role a backup connects as is set in the BOSS host's .env, which "
+                   "only an operator changes; until then every scheduled backup fails the same way.",
     "budget": "Raising a budget is a person's call.",
     "no_repository": "Only a person can connect a repository or install the GitHub App.",
     "repo_access": "Only the repository's owner can give BOSS's account access to it.",
