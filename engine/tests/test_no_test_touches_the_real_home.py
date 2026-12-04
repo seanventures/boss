@@ -124,3 +124,56 @@ def test_the_shell_runner_isolates_home_too():
     assert done.returncode == 0, done.stderr
     if REAL is not None:
         assert not done.stdout.startswith(str(REAL) + os.sep) and done.stdout != str(REAL)
+
+
+def _user_site_module() -> str:
+    """A top-level module this interpreter imports from the user's site-packages, if any."""
+    import site
+
+    user = os.path.realpath(site.getusersitepackages())
+    for name, mod in sorted(sys.modules.items()):
+        path = getattr(mod, "__file__", None) or ""
+        if "." not in name and path and os.path.realpath(path).startswith(user + os.sep):
+            return name
+    for entry in sorted(os.listdir(user)) if os.path.isdir(user) else []:
+        if entry.isidentifier() and os.path.isdir(os.path.join(user, entry)):
+            return entry
+    return ""
+
+
+def test_a_package_importable_before_the_home_swap_stays_importable_after_it(isolated_home):
+    """HOME is temporary, but the interpreter's packages are not: a child Python (as the shell
+    runner starts pytest, and as tests start their own) still finds the user's site-packages."""
+    import importlib
+    import site
+
+    assert Path(os.environ["HOME"]) == isolated_home
+    name = _user_site_module()
+    if not name:
+        pytest.skip("this interpreter has no user site-packages to lose")
+    importlib.import_module(name)
+    child = subprocess.run([sys.executable, "-c", f"import {name}, site; print(site.getusersitepackages())"],
+                           capture_output=True, text=True, timeout=120)
+    assert child.returncode == 0, child.stderr
+    assert os.path.realpath(child.stdout.strip()) == os.path.realpath(site.getusersitepackages())
+
+
+def test_the_shell_runner_keeps_the_user_site_packages_too(tmp_path):
+    """Started from a developer's shell (HOME = their home: here a stand-in), the runner moves HOME
+    and every Python it starts still uses the user site-packages of the home it came from."""
+    dev_home = tmp_path / "developer"
+    dev_home.mkdir()
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUSERBASE"}
+    env["HOME"] = str(dev_home)
+    before = subprocess.run([sys.executable, "-c", "import site; print(site.getusersitepackages())"],
+                            env=env, capture_output=True, text=True, timeout=60).stdout.strip()
+    assert before.startswith(str(dev_home))
+    done = subprocess.run(
+        ["bash", "-c", '. "$1"; boss_test_home_enter; printf "%s|" "$HOME"; '
+         '"$2" -c "import site; print(site.getusersitepackages())"',
+         "_", str(ROOT / "scripts/lib/test_home.sh"), sys.executable],
+        env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    home, after = done.stdout.strip().split("|")
+    assert home != str(dev_home)                       # HOME moved…
+    assert after == before                             # …the interpreter's packages did not

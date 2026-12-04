@@ -227,6 +227,15 @@ def activate(repo_root: Path) -> Path:
     docker_config = os.environ.get("DOCKER_CONFIG")
     if docker_config and home and _under(os.path.abspath(os.path.expanduser(docker_config)), str(home)):
         del os.environ["DOCKER_CONFIG"]
+    # THE INTERPRETER'S PACKAGES STAY WHERE THEY ARE. Python finds the user's site-packages
+    # (pip install --user: lxml on the laptop) from HOME when it starts: a child Python started
+    # with the temporary HOME would lose them (a SAML guard failed on `import lxml`, 2026-12-04).
+    # PYTHONUSERBASE pins it, read before HOME moves; HOME itself is still the temporary one.
+    if not os.environ.get("PYTHONUSERBASE"):
+        try:
+            os.environ["PYTHONUSERBASE"] = site.getuserbase()
+        except AttributeError:
+            pass
     os.environ["HOME"] = str(session)
     os.environ["GIT_CONFIG_GLOBAL"] = str(gitconfig)
     for name, sub in (("XDG_CONFIG_HOME", ".config"), ("XDG_CACHE_HOME", ".cache"),

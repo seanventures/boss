@@ -206,9 +206,9 @@ _PERSON_RULES: tuple[tuple[str, str, str], ...] = (
     # out of a row-level-security table). A blind retry fails the same way every hour (58 times,
     # 2026-12-01..03), so the person's item is raised at once, never after the retries.
     ("backup_role", r"row-level security|BOSS_BACKUP_DATABASE_URL|the dump is partial",
-     "Update BOSS on its host (`boss update`): it creates the read-only boss_backup role and "
-     "points the scheduled backup at it (BOSS_BACKUP_DATABASE_URL in .env). Then press "
-     "Done — retry."),
+     "Update BOSS on its host (`boss update`): it creates the read-only database role backups "
+     "connect as and points the scheduled backup at it (`BOSS_BACKUP_DATABASE_URL` in .env). "
+     "Then press Done — retry."),
     ("budget", r"spending cap|max[_ ]budget|budget[_ ]cap|error_max_budget_usd|over the cap|"
                r"budget_denied|raise the cap",
      "Raise the spending cap in Govern › Budget, then press Done — retry."),

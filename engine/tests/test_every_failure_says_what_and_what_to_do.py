@@ -234,6 +234,9 @@ _PERSON_SAMPLES = {
     "approval_expired": "the approval expired before anybody answered",
     "merge_conflict": "the branch does not merge cleanly with its base",
     "host": "Host key verification failed.",
+    # BOSS's own scheduled backup, as the laptop's pg_dump said it 58 times (2026-12-01..03).
+    "backup_role": 'pg_dump failed (1): pg_dump: error: query failed: ERROR: query would be '
+                   'affected by row-level security policy for table "org_isolation_policies"',
     # The network refused a download (network_refusal, #319): one .env setting fixes each.
     "company_ca": "npm ERR! request to https://registry.npmjs.org/x failed, reason: "
                   "SELF_SIGNED_CERT_IN_CHAIN",

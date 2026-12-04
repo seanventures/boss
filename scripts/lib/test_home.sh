@@ -17,6 +17,13 @@ boss_test_home_real() {
 boss_test_home_enter() {
   local real dir
   real="$(boss_test_home_real)"
+  # Python finds the user's site-packages (pip install --user) from HOME when it starts: pinned
+  # here, before HOME moves, so every Python the tests start still imports them (a SAML guard
+  # failed on `import lxml` under the temporary HOME, 2026-12-04).
+  if [ -z "${PYTHONUSERBASE:-}" ] && command -v python3 >/dev/null 2>&1; then
+    PYTHONUSERBASE="$(python3 -c 'import site; print(site.getuserbase())' 2>/dev/null || true)"
+    [ -z "$PYTHONUSERBASE" ] || export PYTHONUSERBASE
+  fi
   dir="$(mktemp -d "${TMPDIR:-/tmp}/boss-test-home.XXXXXX")" || {
     printf 'test_home: could not make a temporary HOME; not running tests\n' >&2
     return 1
