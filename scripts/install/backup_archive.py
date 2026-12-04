@@ -1035,14 +1035,15 @@ def layout(config):
 # operator's laptop held 358 of them (170 GB) after six weeks. The rule, applied after every
 # successful backup and on demand (`backup_archive.py retention DIR`):
 #
-#   keep the newest BOSS_BACKUP_KEEP (10) and anything from the last BOSS_BACKUP_KEEP_DAYS (7)
-#   days, within BOSS_BACKUP_CAP_GB (20) in total; the oldest go first; the backup just taken
-#   (and, failing that, the newest one) is never removed.
+#   keep the newest BOSS_BACKUP_KEEP (5) and the newest of each day of the last
+#   BOSS_BACKUP_KEEP_DAYS (7), within BOSS_BACKUP_CAP_GB (10) in total; the oldest go first; the
+#   backup just taken (and, failing that, the newest one) is never removed. One a day, not every
+#   one: an install upgraded every hour or two otherwise kept them all and sat at the cap.
 #
 # Only directories BOSS's backup.sh named (`boss-<UTC stamp>-<pid>`) are candidates; anything
 # else in the directory (an operator's own copy, the legacy offline dumps) is never touched.
 BACKUP_NAME = re.compile(r'^boss-(\d{8}T\d{6}Z)-\d+$')
-RETENTION_DEFAULTS = {'keep': 10, 'keep_days': 7, 'cap_gb': 20.0}
+RETENTION_DEFAULTS = {'keep': 5, 'keep_days': 7, 'cap_gb': 10.0}
 #: The cap wins over "keep N" and "keep N days" — but never below this many of the newest
 #: backups, so a rollback to the release before last stays possible (review of 02d79ce5e).
 CAP_FLOOR = 3
@@ -1078,8 +1079,18 @@ def _backup_time(path, match):
         return _dt.datetime.fromtimestamp(path.stat().st_mtime, tz=_dt.timezone.utc)
 
 
-def list_backups(root):
-    """[{path, time, bytes}] for every backup directory under `root`, newest first."""
+def _manifest_install_id(path):
+    try:
+        data = json.loads((Path(path) / 'manifest.json').read_text())
+    except (OSError, ValueError):
+        return None
+    return str(data.get('install_id') or '') if isinstance(data, dict) else None
+
+
+def list_backups(root, install_id=None):
+    """[{path, time, bytes}] for every backup directory under `root`, newest first. With
+    `install_id`, only the backups whose manifest.json names that install (the steward's label
+    gate): another install's backups sharing the directory, or a test's, are never candidates."""
     out = []
     root = Path(root)
     if not root.is_dir():
@@ -1087,6 +1098,8 @@ def list_backups(root):
     for child in root.iterdir():
         match = BACKUP_NAME.match(child.name)
         if not match or child.is_symlink() or not child.is_dir():
+            continue
+        if install_id is not None and _manifest_install_id(child) != install_id:
             continue
         out.append({'path': child, 'time': _backup_time(child, match), 'bytes': _tree_bytes(child)})
     out.sort(key=lambda b: b['time'], reverse=True)
@@ -1107,20 +1120,29 @@ def retention_plan(backups, *, keep, keep_days, cap_bytes, protect=None, now=Non
     backups = sorted(({**b, 'time': min(b['time'], now)} for b in backups),
                      key=lambda b: b['time'], reverse=True)
     kept, removed = [], []
+    # ONE A DAY inside the window (beyond the newest N). Every upgrade takes a ~1 GB backup, and an
+    # install upgraded every hour or two kept ALL of them for keep_days, so the set sat at the cap
+    # (19 GB on the operator's laptop, 2026-12-03). A day already covered keeps no second one.
+    days_kept = set()
     for index, backup in enumerate(backups):
         path = Path(backup['path'])
+        day = backup['time'].astimezone(_dt.timezone.utc).date()
         if protect is not None and path.resolve() == protect:
             reason = 'the backup just taken'
         elif index == 0:
             reason = 'the newest backup'
         elif index < keep:
             reason = 'among the newest %d' % keep
+        elif backup['time'] >= horizon and day not in days_kept:
+            reason = 'the newest of its day, less than %g days old' % float(keep_days)
         elif backup['time'] >= horizon:
-            reason = 'less than %g days old' % float(keep_days)
+            removed.append({**backup, 'reason': 'a newer backup of the same day is kept'})
+            continue
         else:
             removed.append({**backup, 'reason': 'older than the newest %d and more than %g days old'
                             % (keep, float(keep_days))})
             continue
+        days_kept.add(day)
         kept.append({**backup, 'reason': reason})
     # THE CAP WINS over "keep N" and "keep N days": a cap the rules can exceed is not a cap.
     # Oldest first; never the protected one, and never below the CAP_FLOOR newest (a rollback
@@ -1147,7 +1169,7 @@ def _gb(n):
 def retention_main(argv):
     parser = argparse.ArgumentParser(
         prog='backup_archive.py retention',
-        description='Remove old pre-upgrade backups: keep the newest N and the last D days, '
+        description='Remove old pre-upgrade backups: keep the newest N and one a day for the last D days, '
                     'within a size cap (which wins, but never below the newest %d). Logs one '
                     'line per removal to stderr; the backup named by --protect is never '
                     'removed.' % CAP_FLOOR)
@@ -1157,7 +1179,11 @@ def retention_main(argv):
     parser.add_argument('--cap-gb', type=float, default=RETENTION_DEFAULTS['cap_gb'])
     parser.add_argument('--protect', default=None, help='the backup just taken')
     parser.add_argument('--dry-run', action='store_true', help='say what would go; remove nothing')
+    parser.add_argument('--install-id', default=None,
+                        help="only this install's backups (manifest.json install_id) are candidates")
     args = parser.parse_args(argv)
+    if args.install_id is not None and not args.install_id.strip():
+        parser.error('--install-id is empty: without the install id no backup can be told to be ours')
     if args.keep < 1:
         parser.error('--keep must be at least 1 (BOSS_BACKUP_KEEP)')
     if args.keep_days < 0 or args.cap_gb < 0:
@@ -1171,7 +1197,7 @@ def retention_main(argv):
     if not root.is_dir():
         log('no backups directory at %s; nothing to do' % root)
         return 0
-    backups = list_backups(root)
+    backups = list_backups(root, install_id=args.install_id)
     kept, removed = retention_plan(backups, keep=args.keep, keep_days=args.keep_days,
                                    cap_bytes=args.cap_gb * 1e9, protect=args.protect)
     now = _dt.datetime.now(tz=_dt.timezone.utc)
@@ -1188,7 +1214,9 @@ def retention_main(argv):
         freed += backup['bytes']
         log('%s %s (%s, %.0f days old): %s' % (verb, backup['path'], _gb(backup['bytes']),
                                                 age_days, backup['reason']))
-    log('%s: kept %d (%s), %s %d (%s); rule: newest %d, last %g days, %.1f GB cap' % (
+    for backup in kept:
+        log('kept %s (%s): %s' % (backup['path'].name, _gb(backup['bytes']), backup['reason']))
+    log('%s: kept %d (%s), %s %d (%s); rule: newest %d, one a day for %g days, %.1f GB cap' % (
         root, len(kept), _gb(sum(b['bytes'] for b in kept)), verb, len(removed), _gb(freed),
         args.keep, args.keep_days, args.cap_gb))
     return 0

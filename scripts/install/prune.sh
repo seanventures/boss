@@ -27,6 +27,8 @@
 #     a tight Mac under a Colima/Desktop VM, the cache down to what fits above that floor
 #     (BOSSAPP-1447). On a shared Docker those are printed with the exact command and left to the
 #     person: its cache may be their own projects'.
+#   * pre-upgrade backups past their retention rule (BOSS_BACKUP_KEEP 5, one a day for
+#     BOSS_BACKUP_KEEP_DAYS 7, within BOSS_BACKUP_CAP_GB 10), with backup.sh's own helper;
 #   * --cache-only: the build cache steps alone (4 and 5; no image, container or rollback point is
 #     touched mid-build), for the installer BETWEEN two image families (BOSSAPP-1458).
 # Never volumes, never `system prune`, never a container or image without a BOSS name/label.
@@ -184,6 +186,24 @@ if [[ "$CACHE_ONLY" -eq 0 && -f "$ROLLBACK_FILE" && -z "$(rb_value BOSS_PREV_EXP
   fi
 fi
 
+
+# 3c. PRE-UPGRADE BACKUPS (BOSSAPP-1146's rule, applied here too). backup.sh applies it only after
+#     the next backup, so a lowered setting, or a directory that filled before the rule became one
+#     a day (19 GB on the operator's laptop, 2026-12-03), waited for the next upgrade. The same
+#     helper and settings as backup.sh; only `boss-<stamp>-<pid>` directories are candidates, the
+#     newest is never removed, and --dry-run only says what would go.
+#     Only backups whose manifest names THIS install (BOSS_INSTALL_ID in .env) are candidates: an
+#     install without an id, another install sharing the directory, or a test's fake install
+#     touches nothing (a test run once trimmed the operator's real ~/boss-backups, 2026-12-03).
+BACKUP_ROOT="$(env_or_dotenv BOSS_BACKUP_DIR "$HOME/boss-backups")"
+ARCHIVE_HELPER="$SCRIPT_DIR/backup_archive.py"
+INSTALL_ID="$(grep -m 1 '^BOSS_INSTALL_ID=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2- | tr -d "\"' " || true)"
+if [[ "$CACHE_ONLY" -eq 0 && -n "$INSTALL_ID" && -d "$BACKUP_ROOT" && -f "$ARCHIVE_HELPER" ]] && command -v python3 >/dev/null 2>&1; then
+  retention=(--keep "$(env_or_dotenv BOSS_BACKUP_KEEP 5)" --keep-days "$(env_or_dotenv BOSS_BACKUP_KEEP_DAYS 7)"
+             --cap-gb "$(env_or_dotenv BOSS_BACKUP_CAP_GB 10)" --install-id "$INSTALL_ID")
+  [[ "$DRY" -eq 0 ]] || retention+=(--dry-run)
+  python3 "$ARCHIVE_HELPER" retention "$BACKUP_ROOT" "${retention[@]}" </dev/null 2>&1 || true
+fi
 # 4. Build cache. The cap holds on every host: Docker keeps the newest BOSS_BUILD_CACHE_CAP_GB
 #    of cache and drops the rest, so the cache can no longer grow without bound between deploys.
 #    The cap counts what Docker can free (Reclaimable): the rest is layers that installed images

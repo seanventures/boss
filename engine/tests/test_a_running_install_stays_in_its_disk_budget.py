@@ -423,7 +423,33 @@ def test_containers_are_removed_with_their_anonymous_volumes():
         assert not re.search(r'(?<!"volume", )"rm", "-f", (?!"-v")', src), f"{rel}: docker rm -f without -v"
     gate = (REPO / "scripts" / "e2e-gate.sh").read_text()
     assert 'docker rm -f "$PG"' not in gate and 'docker rm -f -v "$PG"' in gate
-    assert "volume-label=boss-e2egate=1" in gate
+    # The gate's Postgres keeps its data in memory: no volume exists for a killed run to leave.
+    assert '--tmpfs "/var/lib/postgresql/data' in gate and "trap cleanup EXIT INT TERM HUP" in gate
+
+
+def _shell_commands(text_: str) -> list[str]:
+    """Each shell command with its backslash continuations joined."""
+    return re.sub(r"\\\n\s*", " ", text_).splitlines()
+
+
+def test_no_script_starts_a_throwaway_postgres_that_can_leave_a_volume():
+    """THE CLASS (2026-12-03): the postgres image declares `VOLUME /var/lib/postgresql/data`, so a
+    container started without a mount there gets an anonymous ~180-450 MB volume that `docker rm -f`
+    (no `-v`) leaves behind. 43 of them (9.1 GB) were on the operator's laptop. Every script that
+    starts one must keep the data in memory (--tmpfs), name the volume it removes, or use --rm."""
+    offenders = []
+    roots = [REPO / "scripts", REPO / "tests"]
+    for root in roots:
+        for path in root.rglob("*.sh"):
+            if "node_modules" in path.parts or "fixtures" in path.parts:
+                continue
+            for line in _shell_commands(path.read_text(errors="replace")):
+                if "docker run" not in line or not re.search(r"\bpostgres:|boss-community-db:", line):
+                    continue
+                if "--tmpfs" in line or "--rm" in line or re.search(r"-v\s+\S+:/var/lib/postgresql/data", line):
+                    continue
+                offenders.append(f"{path.relative_to(REPO)}: {line.strip()[:160]}")
+    assert not offenders, offenders
 
 
 # ── the sandbox reaper ──────────────────────────────────────────────────────────────────────

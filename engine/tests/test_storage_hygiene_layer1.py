@@ -71,13 +71,25 @@ def test_the_newest_ten_and_the_last_seven_days_stay_and_the_rest_go(tmp_path):
     kept, removed = _plan(tmp_path)
     assert kept == names[:10]
     assert removed == list(reversed(names[10:]))             # oldest first
-    # 30 backups within the last week stay even though they exceed "newest 10"
-    week = tmp_path / "week"
-    week.mkdir()
-    for i in range(30):
-        _backup(week, i / 5, pid=i)                           # every ~5 hours over 6 days
-    kept, removed = _plan(week)
-    assert len(kept) == 30 and removed == []
+
+
+def test_an_install_upgraded_every_few_hours_keeps_one_backup_a_day_not_every_one(tmp_path):
+    # The operator's laptop, 2026-12-03: an upgrade every 1-3 hours, a ~1.1 GB backup each, and
+    # "anything from the last 7 days" kept all of them, so ~/boss-backups sat at the 20 GB cap.
+    names = [_backup(tmp_path, i / 5, pid=i).name for i in range(30)]   # every ~5 h over 6 days
+    kept, removed = _plan(tmp_path, keep=5)
+    newest_per_day, seen = [], set()
+    for name in names[5:]:
+        day = name[5:13]
+        if day not in seen and day not in {n[5:13] for n in names[:5]}:
+            newest_per_day.append(name)
+        seen.add(day)
+    assert kept == names[:5] + newest_per_day
+    assert len(kept) <= 5 + 7 and len(removed) == 30 - len(kept)
+    assert {n[5:13] for n in kept} == {n[5:13] for n in names}           # every day still has one
+    reasons = {b["reason"] for b in backup_archive.retention_plan(
+        backup_archive.list_backups(tmp_path), keep=5, keep_days=7, cap_bytes=20e9, now=NOW)[1]}
+    assert reasons == {"a newer backup of the same day is kept"}
 
 
 def test_the_cap_wins_over_count_and_age_oldest_first_never_the_backup_just_taken(tmp_path):
@@ -131,14 +143,17 @@ def test_the_command_logs_one_line_per_removal_and_a_dry_run_removes_nothing(tmp
               "--protect", tmp_path / names[0])
     assert dry.stdout == ""                                   # stdout stays the backup path's
     lines = [l for l in dry.stderr.splitlines() if "would remove" in l and "days old" in l]
-    assert len(lines) == 3 and all(l.startswith("backup retention: would remove ") for l in lines)
+    assert len(lines) == 8 and all(l.startswith("backup retention: would remove ") for l in lines)
     assert all((tmp_path / n).exists() for n in names)
     real = _sh(sys.executable, INSTALL / "backup_archive.py", "retention", tmp_path,
                "--protect", tmp_path / names[0])
     removed = [l for l in real.stderr.splitlines() if l.startswith("backup retention: removed ")]
-    assert len(removed) == 3 and all("older than the newest 10" in l for l in removed)
-    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(names[:10])
-    assert "kept 10" in real.stderr and "removed 3" in real.stderr
+    assert len(removed) == 8 and all("older than the newest 5" in l for l in removed)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(names[:5])
+    assert "kept 5" in real.stderr and "removed 8" in real.stderr
+    # every kept backup is listed with the space it takes and why it stays
+    kept_lines = [l for l in real.stderr.splitlines() if l.startswith("backup retention: kept boss-")]
+    assert len(kept_lines) == 5 and all(" GB): " in l for l in kept_lines)
     # settings are validated, in the operator's words
     bad = _sh(sys.executable, INSTALL / "backup_archive.py", "retention", tmp_path, "--keep", "0",
               check=False)
@@ -156,8 +171,8 @@ def test_backup_sh_applies_retention_after_every_complete_backup_from_the_bundle
     retention = backup.index('"$ARCHIVE_HELPER" retention "$BACKUP_ROOT"')
     assert create < retention < backup.index("printf '%s\\n' \"$BACKUP\"")
     assert '--protect "$BACKUP"' in backup and "</dev/null >&2" in backup[retention:retention + 200]
-    for setting, default in (("BOSS_BACKUP_KEEP", "10"), ("BOSS_BACKUP_KEEP_DAYS", "7"),
-                             ("BOSS_BACKUP_CAP_GB", "20")):
+    for setting, default in (("BOSS_BACKUP_KEEP", "5"), ("BOSS_BACKUP_KEEP_DAYS", "7"),
+                             ("BOSS_BACKUP_CAP_GB", "10")):
         assert f'env_or_dotenv {setting} {default}' in backup
     assert "--retention-dry-run" in backup and "--no-retention" in backup
     # a quoted .env value is the number inside; a non-number is the default, said once, never a
@@ -171,7 +186,7 @@ def test_backup_sh_applies_retention_after_every_complete_backup_from_the_bundle
     installer = (REPO / "install.sh").read_text()
     bundled = set(re.findall(r'scripts/install/(backup[a-z_]*\.(?:sh|py))" > "\$_backup_', installer))
     assert bundled == {"backup.sh", "backup_archive.py"}
-    assert backup_archive.RETENTION_DEFAULTS == {"keep": 10, "keep_days": 7, "cap_gb": 20.0}
+    assert backup_archive.RETENTION_DEFAULTS == {"keep": 5, "keep_days": 7, "cap_gb": 10.0}
 
 
 # ------------------------------------------------------------------------------------------ #
@@ -491,3 +506,35 @@ def test_the_gate_is_the_one_place_a_build_is_admitted_and_every_run_shows_the_h
     for service in ("api", "worker"):
         assert COMPOSE["services"][service]["environment"]["BOSS_BUILD_DISK_FLOOR_GB"] == \
             "${BOSS_BUILD_DISK_FLOOR_GB:-8}"
+
+
+def _owned_backup(root: Path, days_ago: float, install_id: str, pid: int) -> Path:
+    """A backup `days_ago` before the REAL now (prune.sh runs the helper against the clock)."""
+    when = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_ago, minutes=5)
+    d = root / f"boss-{when.strftime('%Y%m%dT%H%M%SZ')}-{pid}"
+    d.mkdir()
+    (d / "boss.dump").write_bytes(b"\0" * 1000)
+    (d / "manifest.json").write_text(json.dumps({"complete": True, "install_id": install_id}))
+    return d
+
+
+def test_boss_prune_applies_the_backup_rule_only_to_this_installs_backups(tmp_path):
+    """`boss prune` applies backup.sh's rule too (a directory that filled under the old rule no
+    longer waits for the next upgrade), but only to backups whose manifest names this install:
+    without BOSS_INSTALL_ID nothing is touched (a test run once trimmed a real ~/boss-backups)."""
+    w = _prune_world(tmp_path)
+    root = tmp_path / "backups"
+    root.mkdir()
+    ours = [_owned_backup(root, d, "inst_ours", pid=d).name for d in range(12)]   # one a day
+    theirs = _owned_backup(root, 30, "inst_other", pid=99).name
+    env = {**w["env"], "BOSS_BACKUP_DIR": str(root)}
+    # no install id in .env: the step does nothing at all
+    _sh("bash", INSTALL / "prune.sh", "--dir", w["install"], env=env, check=False)
+    assert sorted(p.name for p in root.iterdir()) == sorted(ours + [theirs])
+    (w["install"] / ".env").write_text("BOSS_INSTALL_ID=inst_ours\n")
+    dry = _sh("bash", INSTALL / "prune.sh", "--dry-run", "--dir", w["install"], env=env, check=False)
+    assert "would remove" in dry.stdout and len(list(root.iterdir())) == 13
+    _sh("bash", INSTALL / "prune.sh", "--dir", w["install"], env=env, check=False)
+    left = sorted(p.name for p in root.iterdir())
+    assert theirs in left                                   # another install's: never a candidate
+    assert sorted(set(left) - {theirs}) == sorted(ours[:7])  # newest 5 + one a day inside 7 days
