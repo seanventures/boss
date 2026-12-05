@@ -12,7 +12,7 @@
  */
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  CloudSlash, CreditCard, Gauge, GlobeSimple, HardDrives, Key, Moon, WifiSlash,
+  CloudSlash, CreditCard, Gauge, GlobeSimple, HardDrives, Key, Moon, Target, WifiSlash,
   type Icon,
 } from "@phosphor-icons/react";
 
@@ -26,7 +26,7 @@ export const ENVIRONMENT_WAIT_PREFIX = "environment";
 const ICONS: Record<string, Icon> = {
   network_down: WifiSlash, dns: GlobeSimple, not_logged_in: Key, auth_expired: Key,
   auth_invalid: Key, model_rate_limited: Gauge, model_quota_exhausted: CreditCard,
-  disk_full: HardDrives, host_asleep: Moon, provider_outage: CloudSlash,
+  disk_full: HardDrives, host_asleep: Moon, provider_outage: CloudSlash, no_deploy_target: Target,
 };
 
 /** The cause in a wait code (`environment:network_down` → `network_down`), or null. */

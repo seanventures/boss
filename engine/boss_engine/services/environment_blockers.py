@@ -88,9 +88,14 @@ PROVIDER_OUTAGE = "provider_outage"
 #: The sealed sandbox the Acceptance Agent's commands need is not there (acceptance.session
 #: fence_problem): never run unfenced; wait, say the fix, resume when it is there.
 SANDBOX_ISOLATION = "sandbox_isolation"
+#: The project has nowhere for a deploy step to ship to in its environment (no production config
+#: target, say): checked BEFORE the step's approval card (deploy_target_preflight), so nobody is
+#: asked to approve a deploy that cannot run. Cleared by a person adding the target.
+NO_DEPLOY_TARGET = "no_deploy_target"
 
 CAUSES = (NETWORK_DOWN, DNS, MODEL_RATE_LIMITED, MODEL_QUOTA_EXHAUSTED, AUTH_EXPIRED,
-          AUTH_INVALID, NOT_LOGGED_IN, HOST_ASLEEP, DISK_FULL, PROVIDER_OUTAGE, SANDBOX_ISOLATION)
+          AUTH_INVALID, NOT_LOGGED_IN, HOST_ASLEEP, DISK_FULL, PROVIDER_OUTAGE, SANDBOX_ISOLATION,
+          NO_DEPLOY_TARGET)
 AUTH_CAUSES = frozenset({AUTH_EXPIRED, AUTH_INVALID, NOT_LOGGED_IN})
 #: Causes a credential or model change can lift.
 CREDENTIAL_CAUSES = AUTH_CAUSES | {MODEL_QUOTA_EXHAUSTED, MODEL_RATE_LIMITED}
@@ -412,6 +417,24 @@ def sandbox_blocker(detail: str) -> Blocker:
                    "sandbox isolation", _redacted(detail))
 
 
+def _probe_target(entry: Mapping[str, Any]) -> bool:
+    """The deploy target the entry names exists now (deploy_target_preflight.still_missing),
+    read on the engine the watcher's tick runs on."""
+    engine = _TICK_ENGINE.get("engine")
+    if engine is None:
+        return False
+    try:
+        from .deploy_target_preflight import still_missing
+
+        with engine.begin() as c:
+            return not still_missing(c, entry)
+    except Exception:  # noqa: BLE001 — a probe that could not run proves nothing
+        return False
+
+
+#: The engine the current `tick` runs on, for a probe that reads the database (_probe_target).
+_TICK_ENGINE: dict[str, Any] = {}
+
 #: A login's test turn, at most once per blocker in this long.
 AUTH_TURN_EVERY_SECONDS = 600
 _LAST_TURN: dict[str, float] = {}
@@ -421,7 +444,7 @@ PROBES: dict[str, Probe] = {
     MODEL_RATE_LIMITED: _probe_rate, MODEL_QUOTA_EXHAUSTED: _probe_quota,
     PROVIDER_OUTAGE: _probe_outage, NOT_LOGGED_IN: _probe_auth, AUTH_EXPIRED: _probe_auth,
     AUTH_INVALID: _probe_auth, HOST_ASLEEP: lambda entry: True,
-    SANDBOX_ISOLATION: _probe_sandbox,
+    SANDBOX_ISOLATION: _probe_sandbox, NO_DEPLOY_TARGET: _probe_target,
 }
 
 
@@ -839,7 +862,7 @@ def banners(connection: Any) -> list[dict[str, Any]]:
     for entry in active(connection):
         out.append({"show": True, "key": entry.get("key"), "cause": entry.get("cause"),
                     "severity": "critical" if entry.get("cause") in AUTH_CAUSES | {
-                        DISK_FULL, MODEL_QUOTA_EXHAUSTED} else "warning",
+                        DISK_FULL, MODEL_QUOTA_EXHAUSTED, NO_DEPLOY_TARGET} else "warning",
                     "headline": waiting_words(entry),
                     "detail": str(entry.get("headline") or ""),
                     "action": str(entry.get("fix") or ""), "since": entry.get("since"),
@@ -1392,6 +1415,7 @@ def tick(engine: Any, *, probes: Optional[Mapping[str, Probe]] = None,
     transaction (they may take seconds)."""
     probes = probes if probes is not None else PROBES
     now = now or _now()
+    _TICK_ENGINE["engine"] = engine
     with engine.begin() as c:
         entries = list(_load(c)["active"].values())
         _readings_at = c.execute(text("SELECT updated_at FROM system_state WHERE key = :k"),

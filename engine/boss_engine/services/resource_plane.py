@@ -2135,6 +2135,10 @@ class ResourcePlaneService:
                 "provider_account_id": row["provider_account_id"],
             },
         )
+        # A run held for want of this target goes on now (deploy_target_preflight).
+        from .deploy_target_preflight import target_added
+
+        target_added(connection, project_id)
         return self._serialize_deployment_target(row)
 
     def list_deployment_targets(

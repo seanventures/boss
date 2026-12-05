@@ -178,14 +178,15 @@ export function FleetTab({ projectId, actor, url, go, query, fleet }: InfraTabPr
 
 const ADD_ITEMS: readonly AddItem[] = ["server", "host", "enroll", "target", "secret", "hwaccount"];
 
-/** `?add=target` asks for an App target; with no machine to place it on, the Host sheet comes first. */
-export function addFromUrl(add: string | null | undefined, hostCount: number): AddItem | null {
+/** `?add=target` asks for an App target; with no machine to place it on, the Host sheet comes first
+ *  — except a Config folder (`kind=config`), which may live on this machine. */
+export function addFromUrl(add: string | null | undefined, hostCount: number, kind?: string | null): AddItem | null {
   if (!add || !(ADD_ITEMS as readonly string[]).includes(add)) return null;
-  return add === "target" && hostCount === 0 ? "host" : (add as AddItem);
+  return add === "target" && hostCount === 0 && kind !== "config" ? "host" : (add as AddItem);
 }
 
 export function InfraAddMenu({ projectId, actor, go, fleet, url }: InfraTabProps & { fleet: Polled<Fleet> }) {
-  const [open, setOpen] = useState<{ item: AddItem; hostId: string | null; environment?: string | null } | null>(null);
+  const [open, setOpen] = useState<{ item: AddItem; hostId: string | null; environment?: string | null; kind?: string | null } | null>(null);
   const pre = fleet.data?.preconditions;
   // A LINK THAT SAYS WHAT TO ADD opens it (the workflow editor's "Set up where it deploys"),
   // once, then drops `add` from the address so Back does not reopen it.
@@ -195,13 +196,16 @@ export function InfraAddMenu({ projectId, actor, go, fleet, url }: InfraTabProps
   const onHost = url?.host ?? null;
   // `env=` names the environment the opener asks for (onboarding asks for staging).
   const askedEnv = url?.env ?? null;
+  // `kind=config` opens the sheet on Config folder (a run waiting on a missing config target).
+  const askedKind = url?.kind ?? null;
   useEffect(() => {
     if (!wanted || !fleet.data) return;
-    const item = addFromUrl(wanted, fleet.data.racks.length);
+    const item = addFromUrl(wanted, fleet.data.racks.length, askedKind);
     const placed = item === "target" && onHost && fleet.data.racks.some((r) => r.id === onHost) ? onHost : null;
-    if (item && pre?.canWrite) setOpen({ item, hostId: placed, environment: item === "target" ? askedEnv : null });
-    go(placed ? { add: null, host: null, env: null } : { add: null, env: null }, "replace");
-  }, [wanted, onHost, askedEnv, fleet.data, pre?.canWrite, go]);
+    if (item && pre?.canWrite) setOpen({ item, hostId: placed, environment: item === "target" ? askedEnv : null,
+                                          kind: item === "target" ? askedKind : null });
+    go(placed ? { add: null, host: null, env: null, kind: null } : { add: null, env: null, kind: null }, "replace");
+  }, [wanted, onHost, askedEnv, askedKind, fleet.data, pre?.canWrite, go]);
   useEffect(() => {
     const on = (e: Event) => {
       const d = (e as CustomEvent<{ item: AddItem; hostId: string | null }>).detail;
@@ -246,7 +250,8 @@ export function InfraAddMenu({ projectId, actor, go, fleet, url }: InfraTabProps
       {open?.item === "hwaccount" ? <HwAccountSheet projectId={projectId} actor={actor} onClose={close} /> : null}
       {open?.item === "secret" ? <SecretsSheet projectId={projectId} actor={actor} onClose={close} /> : null}
       {open?.item === "target" ? (
-        <AppTargetSheet projectId={projectId} actor={actor} racks={fleet.data.racks} hostId={open.hostId} environment={open.environment ?? undefined} onClose={close}
+        <AppTargetSheet projectId={projectId} actor={actor} racks={fleet.data.racks} hostId={open.hostId} environment={open.environment ?? undefined}
+                        initialKind={open.kind === "config" ? "config" : undefined} onClose={close}
                         onCreated={(id) => { close(); fleet.refresh(); if (id) go({ view: null, target: id, host: null }); }} />
       ) : null}
     </>

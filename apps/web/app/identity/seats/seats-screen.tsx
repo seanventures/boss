@@ -15,16 +15,16 @@ import { ErrorLine, Face, Pill } from "../../../components/identity/kit";
 import { ErrorState, type ReadFailure } from "../../../components/identity/states";
 import { IdentityError, enc, idPut, refusalSentence } from "../../../lib/identity/api";
 import { hueOf } from "../../../lib/identity/adapt-people";
-import { nextHolders, seatCards, tiersWords, type SeatCard, type SeatsResponse } from "../../../lib/identity/seats";
+import { nextHolders, personOption, seatCards, sharedNames, tiersWords, type SeatCard, type SeatsResponse } from "../../../lib/identity/seats";
 
-type PersonOption = { id: string; name: string };
+type PersonOption = { id: string; name: string; email?: string | null };
 
 function words(e: unknown): string {
   if (e instanceof IdentityError && e.code === "step_up_cancelled") return "Not confirmed";
   return refusalSentence(e);
 }
 
-function SeatCardView({ card, twoPerson, people }: { card: SeatCard; twoPerson: number[]; people: PersonOption[] }) {
+function SeatCardView({ card, twoPerson, people, shared }: { card: SeatCard; twoPerson: number[]; people: PersonOption[]; shared: Set<string> }) {
   const guarded = useGuardedCall();
   const refresh = useConsoleRefresh();
   const may = useCan("approval_rule:manage").allowed;
@@ -59,8 +59,9 @@ function SeatCardView({ card, twoPerson, people }: { card: SeatCard; twoPerson: 
       </span>
       <span className="idn-row" data-testid={`seat-holders-${card.key}`}>
         {card.holders.map((h) => (
-          <span key={h.id} className="idn-chip" title={h.id}>
+          <span key={h.id} className="idn-chip" title={h.tip} data-testid={`seat-chip-${card.key}-${h.id}`}>
             <Face name={h.name} tone={hueOf(h.id)} size={22} /> {h.name}
+            {h.tell ? <span className="idn-dim" data-testid={`seat-chip-tell-${card.key}-${h.id}`}> · {h.tell}</span> : null}
             {may ? (
               <button type="button" className="idn-btn sm ghost" disabled={busy} aria-label={`Remove ${h.name}`}
                 title={`Remove ${h.name} from this seat`} data-testid={`seat-remove-${card.key}-${h.id}`}
@@ -77,7 +78,7 @@ function SeatCardView({ card, twoPerson, people }: { card: SeatCard; twoPerson: 
           <select className="idn-input" value={adding} onChange={(e) => setAdding(e.target.value)} aria-label={`Add to ${card.label}`}
             data-testid={`seat-pick-${card.key}`}>
             <option value="">Add a person…</option>
-            {candidates.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            {candidates.map((p) => <option key={p.id} value={p.id}>{personOption(p, shared)}</option>)}
           </select>
           <CanButton permission="approval_rule:manage" className="idn-btn sm" disabled={!adding || busy}
             tip="They approve this seat's tiers" data-testid={`seat-add-${card.key}`}
@@ -126,7 +127,8 @@ function OnePersonSwitch({ waiver }: { waiver: { effective?: boolean; setting?: 
 }
 
 export function SeatsScreen({ data, people, failure = null }: { data: SeatsResponse | null; people: PersonOption[]; failure?: ReadFailure | null }) {
-  const cards = data ? seatCards(data) : [];
+  const cards = data ? seatCards(data, people) : [];
+  const shared = sharedNames([...people, ...(data?.seats ?? []).map((r) => ({ id: r.principal_id, name: r.display_name || r.principal_id }))]);
   const vacant = data?.vacant_tiers ?? [];
   return (
     <>
@@ -139,7 +141,7 @@ export function SeatsScreen({ data, people, failure = null }: { data: SeatsRespo
       {failure ? <ErrorState what="approval seats" failure={failure} testId="seats-error" /> : null}
       {data ? <OnePersonSwitch waiver={data.single_operator_waiver} /> : null}
       <div className="idn-glist" data-testid="seats-list">
-        {cards.map((c) => <SeatCardView key={c.key} card={c} twoPerson={data?.two_person_tiers ?? []} people={people} />)}
+        {cards.map((c) => <SeatCardView key={c.key} card={c} twoPerson={data?.two_person_tiers ?? []} people={people} shared={shared} />)}
       </div>
     </>
   );

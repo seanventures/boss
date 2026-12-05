@@ -8,6 +8,13 @@ one goes through the console's own button path (POST /v1/engine/agent/action).
 Reads BOSS_API_URL, BOSS_API_KEY, and BOSS_PROJECT_ID from the environment.
 Never prints the API key.
 
+THE SESSION'S PROJECT CARRIES ACROSS COMMANDS. `/project ID` (or `--project ID`) is remembered
+for this API and key in a small state file (SessionState), so a one-off `--exec` command, a
+script, or a restart lands in the project the person chose, not in a launch default. There is no
+built-in default project: with none chosen and no BOSS_PROJECT_ID, a project-scoped command asks
+which project instead of guessing (on 2026-12-05 a one-off press created a production target in
+boss-dogfood while the operator was working in another project).
+
 THIS FILE IS THE WHOLE CLIENT, AND IT IS STDLIB. The rich terminal (BOSSAPP-761) is two optional
 siblings: metatron_render.py (Rich: banner, Markdown replies, cards, tables, diffs, error panels)
 and metatron_shell.py (prompt_toolkit: the bottom bar, completion, pickers). They only draw what
@@ -52,7 +59,8 @@ class NoRedirectHandler(HTTPRedirectHandler):
 urlopen = build_opener(NoRedirectHandler()).open
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
-DEFAULT_PROJECT_ID = "boss-dogfood"
+#: No default project. A command that acts in a project names the session's project or asks.
+DEFAULT_PROJECT_ID = ""
 DEFAULT_ACTOR = "executive_console"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 
@@ -178,6 +186,76 @@ class Config:
     api_key: str
     project_id: str
     actor: str = DEFAULT_ACTOR
+
+
+#: What to say when a project-scoped command has no project to act in.
+NO_PROJECT_MESSAGE = (
+    "no project is selected for this session, so nothing was sent. Which project? "
+    "`/projects` lists the ones this key can see; `/project ID` (or `--project ID`) picks one "
+    "and later commands keep it."
+)
+
+
+#: Commands that need no project: picking one, listing, the API catalogue, and raw /api
+#: (whose path and body name the project themselves). /op and /api run insert the selected
+#: project only when there is one (invoke).
+PROJECTLESS_COMMANDS = frozenset({
+    "help", "quit", "error", "clear", "project", "projects", "status", "ops", "describe",
+    "op", "coverage", "api_menu", "api_template", "api_run", "api",
+})
+
+
+class SessionState:
+    """THE PROJECT A METATRON SESSION IS IN, KEPT BETWEEN COMMANDS.
+
+    One-off commands (`--exec`, `--print`) are separate processes. The project chosen with
+    `/project` lived only in the process that ran it, so the next command fell back to the
+    launch default (BOSS_PROJECT_ID, which `boss metatron` fills with the install's default
+    project) and a press offered in one project ran in another. The choice is written here and
+    read back by every later command for the same API and key.
+
+    Keyed by a hash of the API URL and key (the key itself is never written). The file lives in
+    BOSS_METATRON_STATE, or $XDG_STATE_HOME/boss/metatron-session.json (~/.local/state/...)."""
+
+    def __init__(self, path: Path, api_url: str, api_key: str):
+        self.path = path
+        self.key = hashlib.sha256(f"{api_url}\0{api_key}".encode("utf-8")).hexdigest()[:24]
+
+    @classmethod
+    def for_config(cls, config: "Config", env: Mapping[str, str] | None = None) -> "SessionState":
+        source = os.environ if env is None else env
+        explicit = (source.get("BOSS_METATRON_STATE") or "").strip()
+        if explicit:
+            path = Path(explicit).expanduser()
+        else:
+            base = (source.get("XDG_STATE_HOME") or "").strip()
+            root = Path(base).expanduser() if base else Path.home() / ".local" / "state"
+            path = root / "boss" / "metatron-session.json"
+        return cls(path, config.api_url, config.api_key)
+
+    def _read_all(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def project_id(self) -> str:
+        entry = self._read_all().get(self.key)
+        value = entry.get("project_id") if isinstance(entry, dict) else None
+        return value.strip() if isinstance(value, str) else ""
+
+    def remember_project(self, project_id: str) -> None:
+        data = self._read_all()
+        data[self.key] = {"project_id": project_id, "saved_at": int(time.time())}
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass  # the in-process choice still holds; only the next command would not see it
 
 
 @dataclass(frozen=True)
@@ -320,12 +398,12 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     if not api_key:
         raise ConfigError("BOSS_API_KEY is required (never print the key).")
     api_url = (source.get("BOSS_API_URL") or DEFAULT_API_URL).strip().rstrip("/")
+    # Empty when unset: the session's own choice (SessionState) or the person decides, never a
+    # built-in default project.
     project_id = (source.get("BOSS_PROJECT_ID") or DEFAULT_PROJECT_ID).strip()
     actor = (source.get("BOSS_ACTOR") or DEFAULT_ACTOR).strip() or DEFAULT_ACTOR
     if not api_url:
         raise ConfigError("BOSS_API_URL is required.")
-    if not project_id:
-        raise ConfigError("BOSS_PROJECT_ID is required.")
     return Config(api_url=api_url, api_key=api_key, project_id=project_id, actor=actor)
 
 
@@ -521,7 +599,8 @@ def parse_line(line: str) -> Command:
 
 def format_banner(config: Config) -> str:
     return (
-        f"Metatron captain  project={config.project_id}  api={config.api_url}\n"
+        f"Metatron captain  project={config.project_id or '(none: /project ID)'}  "
+        f"api={config.api_url}\n"
         f"{HELP_TEXT}"
     )
 
@@ -563,7 +642,10 @@ def build_status(api_url: str, project_id: str, *, health: Any, me: Any, project
               "could not read who this key is", "`boss doctor` checks sign-in.")
 
     project_name = project_id
-    if _ok(projects) and isinstance(projects.get("items"), list):
+    if not project_id:
+        check("project", "Project", False, "no project selected for this session",
+              "`/project` picks one this key can see.")
+    elif _ok(projects) and isinstance(projects.get("items"), list):
         match = next((p for p in projects["items"]
                       if isinstance(p, dict) and p.get("id") == project_id), None)
         if match:
@@ -1293,6 +1375,8 @@ def _request_path(
         raise ValueError(f"undeclared query parameters: {unknown_query}")
     query = dict(query_values)
     if "project_id" in declared_query and "project_id" not in query:
+        if not project_id:
+            raise ValueError(NO_PROJECT_MESSAGE)
         query["project_id"] = project_id
     required_query = sorted(
         name for name, p in declared_query.items() if p.get("required") and name not in query
@@ -1342,8 +1426,10 @@ def _iso_seconds(value: Any) -> Optional[float]:
 class MetatronClient:
     """Thin HTTP client for the captain surface. Inject urlopen in tests."""
 
-    def __init__(self, config: Config, urlopen=None):
+    def __init__(self, config: Config, urlopen=None, state: Optional[SessionState] = None):
         self.config = config
+        #: Where the session's project is kept between commands (None: this process only).
+        self.state = state
         self.project_id = config.project_id
         self.thread_id: Optional[str] = None
         #: The last agent turn, whose offers /pick N and /confirm act on.
@@ -1793,6 +1879,11 @@ class MetatronClient:
             self.project_id = project_id
             self.thread_id = None  # Conversation context must not cross projects.
             self.last_turn = None  # ...and neither may the choices it offered.
+            if self.state is not None:
+                # The next command (a fresh `--exec` process included) stays in this project.
+                self.state.remember_project(project_id)
+        if not self.project_id:
+            return {"active_project_id": "", "note": NO_PROJECT_MESSAGE}
         return {"active_project_id": self.project_id, "note": "The API checks project access on every request."}
 
     # ── Who is asked, which model answers ────────────────────────────────────────────────────
@@ -2294,6 +2385,8 @@ class MetatronClient:
         if isinstance(body, dict) and "project_id" not in body:
             fields = _body_fields(self._openapi_document or {}, operation["request_body"])
             if any(field["name"] == "project_id" for field in fields):
+                if not self.project_id:
+                    return _command_error(NO_PROJECT_MESSAGE)
                 body = {"project_id": self.project_id, **body}
         return self.request(operation["method"], path, body)
 
@@ -2342,6 +2435,10 @@ class MetatronClient:
     def dispatch(self, command: Command) -> Any:
         if command.kind == "empty":
             return None
+        if not self.project_id and command.kind not in PROJECTLESS_COMMANDS:
+            # Every agent turn, press and project read carries the session's project. With
+            # none chosen, ask; never fall back to some default project.
+            return _command_error(NO_PROJECT_MESSAGE)
         if command.kind == "help":
             return HELP_TEXT
         if command.kind == "quit":
@@ -2599,6 +2696,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="start a new conversation first (see /new); with --exec, "
                              "that command then runs in it")
     parser.add_argument("--json", action="store_true", help="emit the one-shot result as JSON")
+    parser.add_argument("--project", metavar="ID", default="",
+                        help="the project to work in (as /project ID); later commands keep it")
     parser.add_argument("--plain", action="store_true",
                         help="plain text: no colours, panels or bottom bar")
     args = parser.parse_args(argv)
@@ -2609,7 +2708,25 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    client = MetatronClient(config)
+    state = SessionState.for_config(config)
+    client = MetatronClient(config, state=state)
+    # THE SESSION'S PROJECT WINS OVER THE LAUNCH DEFAULT. `boss metatron` always fills
+    # BOSS_PROJECT_ID with the install's default project, so a project chosen earlier in this
+    # session (/project, --project) must not be dropped for it between commands.
+    chosen = args.project.strip()
+    if chosen:
+        selected = client.project(chosen)
+        if selected.get("__command_error__"):
+            print(f"error: {selected['message']}", file=sys.stderr)
+            return 2
+    else:
+        remembered = state.project_id()
+        if remembered and remembered != client.project_id:
+            if client.project_id:
+                print(f"metatron: continuing in project {remembered}, chosen earlier in this "
+                      f"session (BOSS_PROJECT_ID={client.project_id} is only the launch "
+                      f"default; /project ID switches)", file=sys.stderr)
+            client.project_id = remembered
     if args.new:
         started = client.new_conversation()
         if isinstance(started, dict) and started.get("__http_error__"):

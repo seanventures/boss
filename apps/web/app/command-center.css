@@ -43,6 +43,8 @@
 .dq-held { flex: 1 1 100%; font-size: var(--fs-meta); line-height: 1.45; color: var(--muted); }
 .dq-sod { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0; font-size: var(--fs-meta); line-height: 1.45; color: var(--muted); }
 .dq-sod-why { flex-basis: 100%; padding-left: 20px; color: var(--muted); }
+/* Who may approve (the seats, not the requester): said before anyone presses Approve. */
+.dq-sod-who { flex-basis: 100%; padding-left: 20px; color: var(--ink-soft); }
 
 /* Agent Studio: the quiet setup check, what Flows holds, and the runs started here. */
 .as-button.ghost { border: 1px solid transparent; background: transparent; color: var(--muted); }
