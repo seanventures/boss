@@ -21,12 +21,12 @@
 #       golden_journeys, BOSSAPP-1284) plays every journey that runs on the scripted engine
 #       against BOSS's REAL API app, and each must come out green on the Acceptance Agent's
 #       verdict (tests/e2e/gate/journeys.py). Same container and world as `engines`.
-#   scripts/e2e-gate.sh onboarding_chain [--under-test DIR] [--image IMAGE] [--keep] [--steps 1,2,3,4] [--known CHECK]
+#   scripts/e2e-gate.sh onboarding_chain [--under-test DIR] [--image IMAGE] [--keep] [--steps 1,2,3,4,5] [--known CHECK]
 #       Tier A, no model, ~2.5 min: "Onboard a config file" end to end on BOSS's real API and
 #       worker laid out as the installer's compose lays them out: the API in the api image
 #       through its sandbox entrypoint (NET_ADMIN: fenced builds, a sealed Acceptance sandbox),
 #       the worker in its own worker-image container with no fence — bad file, corrected file,
-#       cancel, unsafe file; one row per assertion (tests/e2e/gate/onboarding_chain.py).
+#       cancel, unsafe file, no production target; one row per assertion (tests/e2e/gate/onboarding_chain.py).
 #   --inner-sandbox seccomp|seccomp+apparmor  (plumbing, engines) create the gate container with the
 #       security profiles an install with BOSS_ENGINE_INNER_SANDBOX gives its api and worker
 #       (scripts/install/compose_files.sh): BOSS's seccomp profile, plus AppArmor `boss-engine`
@@ -253,7 +253,7 @@ if [ "$TIER" = onboarding_chain ]; then
            -v "$GATE-work":/tmp/boss-onboarding
            -e BOSS_ONBOARDING_WORKER=container -e "BOSS_ONBOARDING_API_HOST=$GATE"
            -e "BOSS_ONBOARDING_IMAGE=$IMAGE" -e "BOSS_ONBOARDING_WORKER_IMAGE=$WORKER_IMAGE"
-           -e "BOSS_ONBOARDING_STEPS=${ONB_STEPS:-1,2,3,4}" -e "BOSS_ONBOARDING_KNOWN=$ONB_KNOWN")
+           -e "BOSS_ONBOARDING_STEPS=${ONB_STEPS:-1,2,3,4,5}" -e "BOSS_ONBOARDING_KNOWN=$ONB_KNOWN")
 fi
 docker run --name "$GATE" --network "$NET" --label boss-e2egate=1 ${SECURITY[@]+"${SECURITY[@]}"} ${ENTERPRISE[@]+"${ENTERPRISE[@]}"} \
   "${RUNMODE[@]}" -w /tmp --env-file "$WORK/gate.env" \

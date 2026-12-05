@@ -43,6 +43,7 @@ from .decisions import SYSTEM_ACTOR as DECISION_SYSTEM_ACTOR
 from .run_decisions import open_step_decision
 from . import release_scope, security_review_steps, workflow_capabilities, workflow_outcomes
 from . import start_from_file, step_attempt
+from . import deploy_target_preflight as _target_preflight
 from .workflow_capabilities import (CAPABILITY_KEYS, TARGET_GATED, approval_mode_for,
                                      get as get_capability)
 
@@ -10677,6 +10678,21 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
             phase = f"decide whether {row['step_id']} needs approval"
             gate_point = connection.begin_nested()
             try:
+                # NOBODY APPROVES A DEPLOY THAT CANNOT RUN (deploy_target_preflight): a deploy
+                # step with no target for its environment waits on one environment blocker
+                # instead of raising its card (video 2 practice run: two people approved a
+                # production promotion with no production target, then it deadlettered).
+                held = None
+                if (spec_step.get("binding") or {}).get("capability") in _target_preflight.CHECKED:
+                    phase = f"check {row['step_id']}'s deploy target"
+                    held = _target_preflight.hold_step(
+                        connection, project_id=project_id, run_id=run_id, row=dict(row),
+                        spec_step=spec_step, context=_run_context(connection, run_id))
+                    phase = f"decide whether {row['step_id']} needs approval"
+                if held is not None:
+                    performed.append(held)
+                    gate_point.commit()
+                    continue
                 waived: dict[str, Any] = {}
                 subject = _gate_subject(
                     connection, project_id, spec_step, _run_context(connection, run_id),

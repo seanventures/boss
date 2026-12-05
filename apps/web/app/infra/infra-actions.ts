@@ -115,6 +115,13 @@ export const updateTarget = (targetId: string, actor: string, patch: Record<stri
   send("PATCH", `/v1/deployment-targets/${enc(targetId)}`, { ...patch, actor }, P(`infra-target-${targetId}`, "Save"));
 export const createRegistryTarget = (projectId: string, actor: string, f: Record<string, unknown>) =>
   send<{ id?: string }>("POST", "/v1/deployments", { project_id: projectId, actor, ...f }, P("infra-target-add", "Create"));
+/** `Config folder` on the App target sheet: where a system's CONFIGURATION deploys (a config
+ *  directory, its reload and health URL) — main.py create_config_target_endpoint, the route
+ *  `boss targets add config` calls too. A run waiting on this target resumes by itself. */
+export const createConfigTarget = (projectId: string, actor: string, f: { app_name: string; environment: string;
+  directory: string; health_url: string; reload_command?: string | null; host_id?: string | null }) =>
+  send<{ target_id?: string; resumed?: string[] }>("POST", `/v1/projects/${enc(projectId)}/config-targets`, { actor, ...f },
+    P("infra-target-add", "Create"));
 
 // ── deploys (§4.6) ──────────────────────────────────────────────────────────────────────────
 
@@ -224,6 +231,7 @@ declareAction(bindSecret, "deployment_target:manage");
 declareAction(createStackTarget, "deployment_target:manage");
 declareAction(updateTarget, "deployment_target:manage");
 declareAction(createRegistryTarget, "deployment_target:manage");
+declareAction(createConfigTarget, "deployment_target:manage");
 declareAction(decideDeploy, "decision:approve");
 declareAction(rollbackDeploy, "deployment:rollback");
 declareAction(redeployDelivery, "deployment:create");

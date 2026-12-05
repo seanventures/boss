@@ -438,6 +438,22 @@ def withdraw_cleared(connection: Any, project_id: Optional[str] = None, *,
             out.append(str(decision["id"]))
             if str(verdict[1].get("kind") or "").startswith("deploy_"):
                 _close_overtaken_deploy(connection, verdict[1], verdict[0], actor)
+    # A DEPLOY THAT FAILED FOR WANT OF A TARGET, once the target is there (a target added while
+    # nothing listened, or before this rule): deploy_target_preflight.withdraw_stale_cards.
+    out.extend(_guarded(_stale_target_cards, connection, project_id))
+    return out
+
+
+def _stale_target_cards(connection: Any, project_id: Optional[str]) -> list[str]:
+    from .deploy_target_preflight import withdraw_stale_cards
+
+    projects = [project_id] if project_id else [str(p) for p in connection.execute(text(
+        "SELECT DISTINCT project_id FROM decisions WHERE status IN ('pending', 'delegated') "
+        "AND (question ~* :rx OR recommendation->>'cause' ~* :rx)"),
+        {"rx": r"(has no [a-z_-]+ config target|no [a-z_-]+ target for )"}).scalars().all()]
+    out: list[str] = []
+    for pid in projects:
+        out.extend(withdraw_stale_cards(connection, pid))
     return out
 
 

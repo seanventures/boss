@@ -268,40 +268,68 @@ def progress_words(names: list[str], needed: int) -> str:
     return f"Approved by {who} · needs {left} more approver{'s' if left != 1 else ''} (not the requester)"
 
 
+def _who_may_approve(connection: Any, org: str, tier: int, read: Any) -> Optional[dict[str, Any]]:
+    """`approvals.who_may_approve` in a savepoint of its own: a seat that could not be read loses
+    only the "who can approve" line, never the two-person progress beside it."""
+    from ..db import rollback_quietly
+
+    point = connection.begin_nested()
+    try:
+        found = read(connection, org, tier)
+        point.commit()
+        return found
+    except Exception:  # noqa: BLE001 — the line is a courtesy; the refusal still names them
+        rollback_quietly(point)
+        return None
+
+
 def with_progress(connection: Any, rule: Optional[dict[str, Any]],
                   decision: Mapping[str, Any]) -> Optional[dict[str, Any]]:
-    """`rule` (card_rule) with the TWO-PERSON RULE's progress (identity/approvals) on a pending
-    card of a two-person tier: {needed, approvals: [names], progress_words}. Video 2 (2026-12-03):
-    a tier-3 plan card said only "Approved by someone other than the person who asked for it", so
-    nobody could tell that one approval was in and a second, different person was needed.
+    """`rule` (card_rule) with, on a pending card:
+
+    * WHO CAN APPROVE (identity/approvals.who_may_approve), for every tier whose decisions need
+      a seat: `approvers_words` ("Who can approve: the CEO or CAO seat (Ana Diaz, Raj Patel), not
+      the requester") and `approvers` {seats, holders, vacant, href}. Video 2 practice run: a new
+      Admin outside those seats learned it only from the refusal after pressing Approve.
+    * the TWO-PERSON RULE's progress on a card of a two-person tier: {needed, approvals: [names],
+      progress_words}. Video 2 (2026-12-03): a tier-3 plan card said only "Approved by someone
+      other than the person who asked for it", so nobody could tell that one approval was in and
+      a second, different person was needed.
+
     `rule` unchanged when the rule does not apply, it was waived, or nothing can be read."""
     if rule is None or connection is None or rule.get("waived"):
         return rule
     if str(decision.get("status") or "pending") not in ("pending", "delegated"):
         return rule
     try:
-        from ..identity.approvals import TWO_PERSON_TIERS, recorded, waiver
+        from ..identity.approvals import TWO_PERSON_TIERS, recorded, waiver, who_may_approve
 
         tier = int(decision.get("risk_tier") or 0)
-        if tier not in TWO_PERSON_TIERS:
-            return rule
         org = _org_of(connection, str(decision.get("project_id") or ""))
         point = connection.begin_nested()
         try:
             if org and waiver(connection, org)["effective"]:
                 point.commit()
                 return rule
-            approvals = recorded(connection, str(decision["id"]))
+            who = _who_may_approve(connection, org, tier, who_may_approve) if org else None
+            approvals = (recorded(connection, str(decision["id"]))
+                         if tier in TWO_PERSON_TIERS else None)
         except Exception as error:  # noqa: BLE001 — an install without identity tables
             release_failed_savepoint(point, error, connection=connection)
             return rule
         point.commit()
     except Exception:  # noqa: BLE001 — the rule's own words still show
         return rule
+    out = dict(rule)
+    if who:
+        out.update(approvers_words=who["words"],
+                   approvers={k: who[k] for k in ("seats", "holders", "vacant", "href")})
+    if approvals is None:
+        return out
     names = [str(a.get("display_name") or "someone") for a in approvals]
     # WHY TWO (video 2 run 8): the card's own facts, never only "tier 3 needs two people".
     why = str(_rec(decision).get("risk_reason") or "").strip()
-    return {**rule, "needed": 2, "approvals": names, "progress_words": progress_words(names, 2),
+    return {**out, "needed": 2, "approvals": names, "progress_words": progress_words(names, 2),
             **({"why": why} if why else {})}
 
 

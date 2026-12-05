@@ -268,6 +268,7 @@ export const ACTION_PERMISSIONS: Readonly<Record<string, Permission>> = {
   "app/infra/infra-actions.ts#createStackTarget": "deployment_target:manage",
   "app/infra/infra-actions.ts#updateTarget": "deployment_target:manage",
   "app/infra/infra-actions.ts#createRegistryTarget": "deployment_target:manage",
+  "app/infra/infra-actions.ts#createConfigTarget": "deployment_target:manage",
   "app/infra/infra-actions.ts#decideDeploy": "decision:approve",
   "app/infra/infra-actions.ts#rollbackDeploy": "deployment:rollback",
   "app/infra/infra-actions.ts#redeployDelivery": "deployment:create",

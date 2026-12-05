@@ -254,6 +254,44 @@ def seat_refusal(db: Any, org_id: str, tier: int, wanted: tuple[str, ...]) -> Ap
                            holders=listed, href=SEATS_SCREEN, href_label="Approval seats")
 
 
+#: How the card names a seat ("ceo" → "CEO"); anything else Title Case. Mirrors the console's
+#: seatLabel (apps/web/lib/identity/seats.ts).
+SEAT_LABELS = {"ceo": "CEO", "cto": "CTO", "cao": "CAO", "vp_agents": "VP Agents",
+               "release_manager": "Release manager"}
+
+
+def seat_label(key: str) -> str:
+    return SEAT_LABELS.get(key) or " ".join(w[:1].upper() + w[1:] for w in
+                                            str(key).replace("-", "_").split("_") if w)
+
+
+def who_may_approve(db: Any, org_id: str, tier: Any) -> Optional[dict[str, Any]]:
+    """WHO CAN APPROVE, SAID ON THE CARD BEFORE ANYONE TRIES (video 2 practice run: a new Admin
+    outside the CEO/CAO seats learned it only from the refusal after pressing Approve).
+    {seats, holders: [names], words}: "Who can approve: the CEO or CAO seat (Ana Diaz, Raj
+    Patel), not the requester". A vacant seat says an Owner stands in, as seat_refusal does.
+    None when the tier needs no seat, or one person approves every tier (the waiver)."""
+    wanted = seats_for_tier(tier)
+    if not wanted:
+        return None
+    if waiver(db, org_id)["effective"]:
+        return None
+    held = holders(db, org_id)
+    ids = list(dict.fromkeys(pid for seat in wanted for pid in held.get(seat, ())))
+    names = _names(db, ids)
+    people = [names.get(pid) or "someone" for pid in ids]
+    seat_words = " or ".join(seat_label(s) for s in wanted)
+    vacant = [s for s in wanted if not held.get(s)]
+    if people:
+        who = f"the {seat_words} seat ({', '.join(people)})"
+        if vacant:
+            who += f"; an Owner stands in for the vacant {' or '.join(seat_label(s) for s in vacant)}"
+    else:
+        who = f"an Owner (the {seat_words} seat is vacant)"
+    return {"seats": list(wanted), "holders": people, "vacant": vacant,
+            "words": f"Who can approve: {who}, not the requester", "href": SEATS_SCREEN}
+
+
 @dataclass(frozen=True)
 class Approval:
     approver: str
@@ -394,9 +432,12 @@ def set_seat(db: Any, ctx: AuthContext, seat_key: str, principal_ids: list[str])
 
 
 def seat_rows(db: Any, org_id: str, seat_key: Optional[str] = None) -> list[dict[str, Any]]:
+    """Each seat holder, with their EMAIL: two people with one display name ("Seed Owner") were
+    two identical chips on Identity › Approval seats (video 2 practice run)."""
     rows = db.execute(text(
-        "SELECT s.seat_key, s.principal_id, p.display_name, s.assigned_by, s.assigned_at "
+        "SELECT s.seat_key, s.principal_id, p.display_name, u.email, s.assigned_by, s.assigned_at "
         "FROM identity_approval_seats s JOIN identity_principals p ON p.id = s.principal_id "
+        "LEFT JOIN identity_users u ON u.principal_id = p.id "
         "WHERE s.org_id = :o AND (CAST(:k AS TEXT) IS NULL OR s.seat_key = :k) ORDER BY s.seat_key, p.display_name"),
         {"o": org_id, "k": seat_key}).mappings().all()
     return [{**dict(r), "assigned_at": r["assigned_at"].isoformat() if r["assigned_at"] else None} for r in rows]

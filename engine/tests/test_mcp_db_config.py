@@ -193,3 +193,85 @@ def test_mcp_server_connects_to_non_default_port_database(monkeypatch, tmp_path:
     assert payload["ok"] is True
     assert payload["ping"] == 1
     assert payload["tool"] == "db_ping"
+
+
+# ── THE API'S CREDENTIAL (BOSSAPP-1535 role split) ────────────────────────────────────────────
+# The laptop MCP server failed every tool with "password authentication failed for user boss":
+# it built its URL as the owner `boss`, while the API connects as `boss_app`. A host MCP server
+# reading the install `.env` must connect with the API's credential source.
+
+_COMPOSE = Path(__file__).resolve().parents[2] / "scripts/install/community-compose.yml"
+
+
+def _api_database_url_template() -> str:
+    """The api service's DATABASE_URL line in the shipped compose file (the API's source)."""
+    import re
+
+    text_ = _COMPOSE.read_text(encoding="utf-8")
+    api = text_.split("\n  api:\n", 1)[1]
+    match = re.search(r"^\s+DATABASE_URL:\s*(\S+)", api, re.M)
+    assert match, "the api service must set DATABASE_URL"
+    return match.group(1)
+
+
+def test_install_env_resolves_to_the_api_role_and_password_variable(tmp_path: Path):
+    import re
+
+    template = _api_database_url_template()
+    api_user = re.match(r"postgresql\+psycopg://([^:]+):\$\{(\w+)", template)
+    assert api_user, template
+    role, password_var = api_user.groups()
+    assert (role, password_var) == ("boss_app", "BOSS_APP_DB_PASSWORD")
+
+    (tmp_path / ".env").write_text(
+        "BOSS_POSTGRES_PORT=5432\n"
+        "BOSS_DB_PASSWORD=owner_secret\n"
+        f"{password_var}=app_secret\n",
+        encoding="utf-8",
+    )
+    cfg = resolve_database_config({}, cwd=tmp_path, search_defaults=False)
+    assert cfg.configured is True
+    assert cfg.sanitized_target == f"{role}@127.0.0.1:5432/boss"
+    assert ":app_secret@" in cfg.url
+    assert "owner_secret" not in cfg.url
+    assert password_var in cfg.source and "BOSS_DB_PASSWORD" not in cfg.source.split(":")[-1].split("+")
+
+
+def test_every_compose_mcp_server_uses_the_api_credential():
+    """kg-mcp (serve-mcp inside compose) connects exactly as the API does."""
+    text_ = _COMPOSE.read_text(encoding="utf-8")
+    block = text_.split("\n  kg-mcp:\n", 1)[1].split("\n  # ", 1)[0]
+    assert f"DATABASE_URL: {_api_database_url_template()}" in block
+
+
+def test_update_keeps_the_mcp_credential_in_step(tmp_path: Path):
+    """`boss update` mints BOSS_APP_DB_PASSWORD on an older install; the MCP server reads it live
+    from the install .env, so after the update it connects as boss_app with no extra rewrite."""
+    import sys
+
+    sys.path.insert(0, str(_COMPOSE.parent))
+    import reconcile_api_credentials as reconcile  # noqa: PLC0415
+
+    env_path = tmp_path / ".env"
+    env_path.write_text("BOSS_API_KEY=owner-key\nBOSS_POSTGRES_PORT=5432\nBOSS_DB_PASSWORD=owner_secret\n",
+                        encoding="utf-8")
+    before = resolve_database_config({}, cwd=tmp_path, search_defaults=False)
+    assert before.sanitized_target.startswith("boss@")       # a pre-split install: the owner
+
+    reconcile.reconcile(env_path)
+    minted = reconcile._values(env_path.read_text().splitlines()).get("BOSS_APP_DB_PASSWORD", "")
+    assert minted
+
+    after = resolve_database_config({}, cwd=tmp_path, search_defaults=False)
+    assert after.sanitized_target.startswith("boss_app@")
+    assert f":{minted}@" in after.url
+
+
+def test_explicit_db_user_still_wins(tmp_path: Path):
+    (tmp_path / ".env").write_text(
+        "BOSS_DB_USER=boss\nBOSS_DB_PASSWORD=owner_secret\nBOSS_APP_DB_PASSWORD=app_secret\n",
+        encoding="utf-8",
+    )
+    cfg = resolve_database_config({}, cwd=tmp_path, search_defaults=False)
+    assert cfg.sanitized_target.startswith("boss@")
+    assert ":owner_secret@" in cfg.url

@@ -3853,6 +3853,12 @@ def start_run(
             "code_version": run_code_pins.release_label(run_code_pins.running_code()),
         },
     )
+    # NOWHERE TO DEPLOY, SAID AT THE START (deploy_target_preflight): a deploy step whose
+    # environment has no target raises its blocker now, while the run works, not at its card.
+    from . import deploy_target_preflight
+
+    deploy_target_preflight.announce_for_run(connection, project_id=project_id, run_id=run_id,
+                                             spec=spec, input_data=input_data or {})
     if queued_slot is None:
         _activate_step(connection, run_id, spec["entry_step"], 0)
         _drain_control_steps(connection, run_id)

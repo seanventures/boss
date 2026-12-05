@@ -204,8 +204,8 @@ def test_config_deploys_promote_and_roll_back_under_the_same_governance_as_an_ap
         assert run["status"] == "succeeded" and run["commit_ref"] == planned["bundle_sha256"]
         assert cs["status"] == "applied" and reservation["status"] == "consumed"
         assert receipts and receipts[0]["status"] == "succeeded"
-        assert [s["step"] for s in run["steps"]] == ["resolve", "preflight", "keep", "transfer", "reload",
-                                                     "observe", "prune"]
+        assert [s["step"] for s in run["steps"]] == ["resolve", "directory", "preflight", "keep",
+                                                     "transfer", "reload", "observe", "prune"]
         assert run["health_check_results"]["healthy"] is True
     staging_run = planned["deployment_run_id"]
 
@@ -289,7 +289,8 @@ def test_the_plan_refuses_what_it_cannot_ship(eng, project, gateway, dirs):  # n
     assert escape["status"] == "failed" and "relative path" in escape["reason"]
     missing = config_deploy.deploy_files(eng, settings, project_id=project, actor=PERSON,
                                          app_name="Nobody", environment="staging", files={"a": "b"})
-    assert missing["status"] == "failed" and "no staging config target" in missing["reason"]
+    assert missing["status"] == "failed" and "No staging target for Nobody" in missing["reason"] \
+        and "create_config_target" not in missing["reason"]
     with eng.begin() as c:
         assert c.execute(text("SELECT COUNT(*) FROM deployment_runs WHERE project_id = :p"),
                          {"p": project}).scalar_one() == 0
