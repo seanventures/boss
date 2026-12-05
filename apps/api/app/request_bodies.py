@@ -365,6 +365,23 @@ class DeploymentTargetCreateBody(OpenProjectBody):
     host_id: SkipValidation[str | None] = None
 
 
+class ConfigTargetCreateBody(OpenRequestBody):
+    """Where a system's CONFIGURATION deploys: a config directory, its reload and health URL
+    (config_deploy.create_config_target). The project is the path's."""
+
+    model_config = ConfigDict(json_schema_extra={"required": ["app_name", "directory", "health_url"]})
+
+    actor: SkipValidation[str | None] = None
+    app_name: SkipValidation[str | None] = None
+    environment: SkipValidation[str | None] = None
+    directory: SkipValidation[str | None] = None
+    host_id: SkipValidation[str | None] = None
+    reload_command: SkipValidation[str | None] = None
+    reload_url: SkipValidation[str | None] = None
+    health_url: SkipValidation[str | None] = None
+    health_expected_status: SkipValidation[int | str | None] = None
+
+
 class DeploymentTargetUpdateBody(OpenRequestBody):
     model_config = ConfigDict(json_schema_extra={"required": ["actor"]})
 

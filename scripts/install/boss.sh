@@ -167,6 +167,11 @@ Commands:
                       preview first and act for the count shown (asked, or --yes; --dry-run
                       only previews); purge needs --reason and is kept in the audit log.
                       --json prints the API's JSON for scripts. Signed by a person, like review
+  targets list | targets add config --app NAME --env staging|production --dir PATH --health-url URL
+                      Where this project deploys (scripts/install/boss_targets.py): list its
+                      deploy targets, or add a config folder target ([--reload-command CMD]
+                      [--reload-url URL] [--host HOST_ID]). A run waiting on that target
+                      resumes by itself. Signed by a person, like review; --json for scripts.
   qa fault CASE --project P [--app A]
                       The test plan's fault cases, one command each (scripts/install/qa_fault.py):
                       clone a LOCAL test project, break its app the way ENT-CASE describes
@@ -2184,6 +2189,21 @@ cmd_runs() {
     python3 "$SELF_DIR/boss_runs.py" "${args[@]+"${args[@]}"}"
 }
 
+cmd_targets() {
+  need_install
+  local project="${BOSS_PROJECT:-}" args=() token
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --project) project="${2:?--project needs an id}"; shift 2 ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  [[ -n "$project" ]] || project="$(project_from_remote)"
+  token="$(person_token)" || exit 1
+  printf '%s\n' "$token" | BOSS_RUNS_API="$(api_url)" BOSS_RUNS_PROJECT="$project" \
+    python3 "$SELF_DIR/boss_targets.py" "${args[@]+"${args[@]}"}"
+}
+
 cmd_mcp() {
   if [[ "${1:-}" == companion ]]; then
     shift
@@ -2245,6 +2265,7 @@ case "$COMMAND" in
   self-fix) cmd_self_fix "$@" ;;
   qa) cmd_qa "$@" ;;
   runs) cmd_runs "$@" ;;
+  targets) cmd_targets "$@" ;;
   version|--version) cmd_version ;;
   *) printf 'boss: unknown command %s\n\n' "$COMMAND" >&2; usage >&2; exit 2 ;;
 esac

@@ -41,6 +41,12 @@ THE STEPS (each assertion is one row, one line of reason when it fails):
   4. an unsafe partner file (inline secret, an admin route with no auth, wildcard CORS with
      credentials) whose only fix is a rate limit: it never reaches production unreviewed —
      its findings stay blocking and Acceptance shows the gaps.
+  5. NO PRODUCTION TARGET (AMEX video 2 practice run, wfr_1e86613c: two people approved a
+     production card for a project with only a staging target, then it deadlettered): the
+     production target retired, the corrected file's run raises ONE "No production target for
+     …" blocker when it starts, its Production step waits on it BEFORE any production card (no
+     card, plain words, no tool name), and once the target is added the blocker clears, the
+     card opens and the run completes with the file in production.
 
 KNOWN FAILURES are never hidden: --known <check> (or BOSS_ONBOARDING_KNOWN=a,b) reports such a
 check as KNOWN-FAIL (and says so loudly the day it passes); the check itself is never relaxed.
@@ -1154,6 +1160,120 @@ class Chain:
         row("4.unsafe.acceptance_and_report_show_the_gaps", acceptance_gaps, "446")
 
 
+def _step5(self: "Chain") -> None:
+    """5. No production target: a blocker before the card, then on once the target is added."""
+    from e2e.harness.client import ApiError
+    from boss_engine.config import get_settings
+    from boss_engine.services import config_deploy
+
+    f: dict[str, Any] = {"answers": []}
+    self.facts["5"] = f
+
+    def answer(d: dict) -> None:
+        q = str(d["question"])
+        if q.startswith("Approve code change"):
+            return
+        f["answers"].append(q)
+        for role in ("owner", "admin", "operator"):
+            try:
+                out = self.w.call("POST", f"/v1/decisions/{d['id']}/approve",
+                                  {"note": "onboarding chain: no target"}, role=role)
+            except ApiError:
+                continue
+            if (out or {}).get("status") != "awaiting_second_approval":
+                break
+
+    def blockers() -> list[dict[str, Any]]:
+        raw = self.w.one("SELECT value FROM system_state WHERE key = 'environment_blockers'")
+        raw = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        return [e for e in (raw.get("active") or {}).values()
+                if e.get("cause") == "no_deploy_target"
+                and (e.get("extra") or {}).get("project_id") == PROJECT]
+
+    try:
+        with self.w.db.begin() as c:
+            c.execute(self.w.text("UPDATE deployment_targets SET status = 'retired' WHERE project_id = :p "
+                           "AND target_kind = 'config_dir' AND environment = 'production'"),
+                      {"p": PROJECT})
+        f["start"] = self.w.one("SELECT now()")
+        f["run"] = rid = self.w.start((PARTNER / "lumen-pay.corrected.yaml").read_text(),
+                                      TITLE + " (no production target)")
+        f["at_start"] = blockers()
+        seen: set[str] = set()
+
+        def tick() -> None:
+            for d in self.w.q("SELECT id, question, status, recommendation FROM decisions WHERE "
+                              "project_id = :p AND status = 'pending' ORDER BY created_at", p=PROJECT):
+                if d["id"] not in seen:
+                    seen.add(d["id"])
+                    answer(d)
+
+        def held(status: str, steps: dict) -> bool:
+            prod = steps.get("production") or {}
+            out = prod.get("output") if isinstance(prod.get("output"), dict) else {}
+            return prod.get("status") == "ready" and \
+                (out.get("env_blocker") or {}).get("cause") == "no_deploy_target"
+
+        self.w.wait(rid, held, "held its Production step on the missing target", on_tick=tick)
+        time.sleep(3)                         # a card raised anyway would show now
+        f["held_blockers"] = blockers()
+        f["blocked_reason"] = self.w.one("SELECT blocked_reason FROM workflow_runs WHERE id = :r",
+                                         r=rid)
+        f["prod_cards"] = self.w.q(
+            "SELECT id, question FROM decisions WHERE project_id = :p AND created_at >= :t AND "
+            "(question ILIKE 'Production%' OR recommendation->>'capability' = 'promote_config')",
+            p=PROJECT, t=f["start"])
+        # A person adds the production target (what Infra › Fleet › + Add › App target › Config
+        # folder and `boss targets add config` call).
+        gw = self.w.gateways["production"]
+        with self.w.db.begin() as c:
+            config_deploy.create_config_target(
+                c, get_settings(), project_id=PROJECT, app_name="Northgate Gateway",
+                environment="production", directory=str(gw.directory),
+                reload_url=f"{gw.url}/-/reload", health_url=f"{gw.url}/readyz",
+                actor=self.w.people.principal("owner"))
+        f["after_add"] = blockers()
+        status, steps = self.run_until_end(rid, answer=answer)
+        f["status"] = status
+    except Exception as exc:  # noqa: BLE001
+        f["stopped"] = f"step 5 stopped: {exc}"[:400]
+
+    def blocker_at_start() -> str:
+        f5 = self.need_facts("5")
+        need(len(f5["at_start"]) == 1, f"{len(f5['at_start'])} no-target blockers when the run started")
+        e = f5["at_start"][0]
+        need(e["headline"] == "No production target for Northgate Gateway.", e["headline"])
+        need("Infra › Fleet › + Add › App target › Config folder" in e["fix"]
+             and "boss targets add config" in e["fix"], f"the fix reads {e['fix']!r}")
+        return e["headline"]
+
+    def held_before_card() -> str:
+        f5 = self.need_facts("5")
+        need(not f5["prod_cards"], f"a production card was raised with no target: "
+             f"{f5['prod_cards'][0]['question'][:120]}" if f5["prod_cards"] else "")
+        words = str(f5["blocked_reason"] or "")
+        need(words.startswith("Waiting on a production target for Northgate Gateway"),
+             f"the run says {words[:160]!r}")
+        need("create_config_target" not in words and "_" not in words.split("·")[0],
+             f"tool words on the run: {words[:160]}")
+        need(len(f5["held_blockers"]) == 1, f"{len(f5['held_blockers'])} blockers while held")
+        return words[:120]
+
+    def resumes_once_added() -> str:
+        f5 = self.need_facts("5")
+        need(not f5["after_add"], "the blocker stayed after the target was added")
+        need(f5.get("status") == "completed", f"the run ended {f5.get('status')} after the target came")
+        need(any(q.startswith("Production") for q in f5["answers"]),
+             "no production card opened after the target was added")
+        shipped = self.w.gateways["production"].directory / "lumen-pay.yaml"
+        need(shipped.exists(), "nothing reached production")
+        return "blocker cleared, production card opened, run completed, file in production"
+
+    row("5.no_target.blocker_at_start", blocker_at_start)
+    row("5.no_target.held_before_card", held_before_card)
+    row("5.no_target.resumes_once_added", resumes_once_added)
+
+
 def journey(args: argparse.Namespace, work: Path, out: Path) -> int:
     started = time.monotonic()
     stack: Optional[Stack] = None
@@ -1172,8 +1292,9 @@ def journey(args: argparse.Namespace, work: Path, out: Path) -> int:
         stack, w = holder.get("stack"), holder.get("w")
         if ok and w is not None:
             chain = Chain(w)
+            Chain.step5 = _step5  # type: ignore[attr-defined]
             steps = {s.strip() for s in args.steps.split(",") if s.strip()}
-            for n in ("1", "2", "3", "4"):
+            for n in ("1", "2", "3", "4", "5"):
                 if n in steps:
                     getattr(chain, f"step{n}")()
     finally:
@@ -1192,7 +1313,7 @@ def main() -> int:
     global LOG
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
-    ap.add_argument("--steps", default=os.environ.get("BOSS_ONBOARDING_STEPS") or "1,2,3,4")
+    ap.add_argument("--steps", default=os.environ.get("BOSS_ONBOARDING_STEPS") or "1,2,3,4,5")
     ap.add_argument("--known", action="append", default=[])
     ap.add_argument("--faults", default="unrequested_edit,loosen_cors")
     args = ap.parse_args()

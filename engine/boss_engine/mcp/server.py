@@ -151,19 +151,32 @@ def _compose_database_url(values: Mapping[str, str]) -> Optional[tuple[str, str]
     `127.0.0.1:${BOSS_POSTGRES_PORT:-5432}` with `POSTGRES_USER=boss`,
     `POSTGRES_DB=boss`, and `BOSS_DB_PASSWORD`. A host process (like MCP on a laptop)
     that reads the install `.env` needs that URL rather than the hardcoded `boss:boss@localhost:5432`.
+
+    THE API'S CREDENTIAL (BOSSAPP-1535): since the role split the API connects as `boss_app` with
+    `BOSS_APP_DB_PASSWORD` (community-compose.yml, the api service's DATABASE_URL), which install.sh
+    and `boss update` (reconcile_api_credentials.py) mint. A host MCP server connects the same way,
+    so it can do exactly what the API can and keeps working when the owner credential is not the
+    one in front of it. Only an install from before the split (no BOSS_APP_DB_PASSWORD) falls back
+    to the owner, `boss` + `BOSS_DB_PASSWORD`.
     """
+    app_password = (values.get("BOSS_APP_DB_PASSWORD") or "").strip()
+    explicit_user = (values.get("BOSS_DB_USER") or "").strip()
     password = (values.get("BOSS_DB_PASSWORD") or values.get("POSTGRES_PASSWORD") or "").strip()
     port = (values.get("BOSS_POSTGRES_PORT") or "").strip()
-    if not password and not port:
+    if not password and not port and not app_password:
         return None
-    user = (values.get("BOSS_DB_USER") or values.get("POSTGRES_USER") or "boss").strip() or "boss"
+    if app_password and not explicit_user:
+        user, password = "boss_app", app_password
+        password_keys: tuple[str, ...] = ("BOSS_APP_DB_PASSWORD",)
+    else:
+        user = (explicit_user or values.get("POSTGRES_USER") or "boss").strip() or "boss"
+        password_keys = ("BOSS_DB_PASSWORD", "POSTGRES_PASSWORD")
     host = (values.get("BOSS_POSTGRES_HOST") or "127.0.0.1").strip() or "127.0.0.1"
     port_str = port or "5432"
     dbname = (values.get("BOSS_DB_NAME") or values.get("POSTGRES_DB") or "boss").strip() or "boss"
     enc_user = quote(user, safe="")
     auth = f"{enc_user}:{quote(password, safe='')}" if password else enc_user
-    keys = [k for k in ("BOSS_POSTGRES_PORT", "BOSS_DB_PASSWORD", "POSTGRES_PASSWORD")
-            if (values.get(k) or "").strip()]
+    keys = [k for k in ("BOSS_POSTGRES_PORT", *password_keys) if (values.get(k) or "").strip()]
     return f"postgresql+psycopg://{auth}@{host}:{port_str}/{dbname}", "+".join(keys)
 
 
@@ -213,8 +226,8 @@ def resolve_database_config(
     Precedence mirrors the API and Community install:
       1. `DATABASE_URL` / `BOSS_DATABASE_URL` in the process environment;
       2. Install `.env` (`BOSS_ENV_FILE`, `$BOSS_INSTALL_DIR/.env`, `./.env`, repo/home `.env`),
-         honouring `DATABASE_URL`, `BOSS_DATABASE_URL`, or compose's `BOSS_POSTGRES_PORT` +
-         `BOSS_DB_PASSWORD`;
+         honouring `DATABASE_URL`, `BOSS_DATABASE_URL`, or compose's `BOSS_POSTGRES_PORT` + the
+         API's `BOSS_APP_DB_PASSWORD` (boss_app; the owner `BOSS_DB_PASSWORD` before the split);
       3. Compose DB variables in the process environment;
       4. `Settings.database_url` default (marked `configured=False`).
     """

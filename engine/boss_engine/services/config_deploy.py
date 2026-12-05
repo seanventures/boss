@@ -230,8 +230,8 @@ def read_target(target: Mapping[str, Any]) -> ConfigTarget:
         raise ConfigDeployError(
             f"{target.get('app_name') or 'This target'} is a {target.get('target_kind')} target, "
             "not a config directory.",
-            "deploy_config ships files to a config_dir target; create one with "
-            "create_config_target.")
+            "Config files ship to a config folder target. " + _add_target_words(
+                str(target.get("app_name") or ""), str(target.get("environment") or "staging")))
     spec = _spec_of(target)
     directory = str(spec.get("directory") or "").strip()
     ref = str(target.get("target_ref") or "")
@@ -325,9 +325,37 @@ def create_config_target(connection: Connection, settings: Settings, *, project_
     connection.execute(
         text("UPDATE deployment_targets SET host_id = :h, status = 'active', updated_at = now() "
              "WHERE id = :i"), {"h": host_id, "i": row["id"]})
-    return {"ok": True, "target_id": row["id"], "app_name": app, "environment": env,
+    # A RUN WAITING ON THIS TARGET GOES ON NOW (deploy_target_preflight): its blocker resolves
+    # and the held step's card opens on the next pass.
+    from .deploy_target_preflight import target_added
+
+    target_added(connection, project_id)
+    # ITS DIRECTORY, CHECKED NOW where that is cheap (this machine): the first deploy makes it
+    # under an allowed root, so "will be created" is fine; a parent BOSS may not write is said
+    # here with its fix rather than at the first deploy. A host's directory is checked by the
+    # deploy's own "directory" step over its pinned SSH key.
+    checked: dict[str, Any] = {}
+    if transport == "local":
+        try:
+            checked = check_target_directory(LocalShell(directory), settings, directory)
+        except Exception:  # noqa: BLE001 — a check that could not run says nothing
+            checked = {}
+    return {**({"directory_check": checked} if checked else {}),
+            **({"warning": checked["problem"]} if checked and not checked.get("ok") else {}),
+            "ok": True, "target_id": row["id"], "app_name": app, "environment": env,
             "target_kind": TARGET_KIND, "directory": directory, "transport": transport,
             "health_url": health_url, "reload_command": reload_command, "reload_url": reload_url}
+
+
+def _add_target_words(app: str, environment: str, *, lead: bool = True) -> str:
+    """How a person adds a config target, in the console and on the command line: never a tool's
+    name (video 2 practice run: the panel said "create_config_target makes one")."""
+    from .deploy_target_preflight import config_fix
+
+    words = config_fix(app or None, str(environment or "staging").lower())
+    words = words[len("Fix: "):] if words.startswith("Fix: ") else words
+    words = words.replace(" The run goes on by itself once it exists.", "")
+    return ("Add one: " if lead else "add one: ") + words
 
 
 def find_target(connection: Connection, project_id: str, *, target_id: Optional[str] = None,
@@ -338,13 +366,14 @@ def find_target(connection: Connection, project_id: str, *, target_id: Optional[
                                  {"i": target_id, "p": project_id}).mappings().first()
         if not row:
             raise ConfigDeployError("No such deployment target in this project.",
-                                    "list_deployments shows the targets that exist.")
+                                    "Infra › Fleet lists the targets that exist (or "
+                                    "`boss targets list`).")
         return dict(row)
     env = str(environment or "").strip().lower()
     app = str(app_name or "").strip()
     if not env:
         raise ConfigDeployError("Name the target: target_id, or app_name and environment.",
-                                "create_config_target makes one.")
+                                _add_target_words(app, "staging"))
     rows = connection.execute(
         text("SELECT * FROM deployment_targets WHERE project_id = :p AND target_kind = :k "
              "AND lower(environment) = :e AND status <> 'retired' ORDER BY created_at"),
@@ -359,7 +388,7 @@ def find_target(connection: Connection, project_id: str, *, target_id: Optional[
         raise ConfigDeployError(
             f"Name the {env} config target: this project has "
             + (f"{len(rows)} ({', '.join(names)})" if rows else "none") + ".",
-            "Give the step an app_name, or create_config_target makes one.")
+            "Give the step an app_name, or " + _add_target_words(app, env, lead=False))
     for row in rows:
         if str(row["app_name"]).strip().lower() == app.lower():
             return dict(row)
@@ -367,8 +396,8 @@ def find_target(connection: Connection, project_id: str, *, target_id: Optional[
         text("SELECT app_name, environment FROM deployment_targets WHERE project_id = :p "
              "AND target_kind = :k AND status <> 'retired'"), {"p": project_id, "k": TARGET_KIND}).mappings()})
     listed = ("Config targets here: " + ", ".join(have) + ". ") if have else ""
-    raise ConfigDeployError(f"{app} has no {env} config target.",
-                            listed + "create_config_target makes one.")
+    raise ConfigDeployError(f"No {env} target for {app}.",
+                            listed + _add_target_words(app, env))
 
 
 # ── The bundle: what is deployed, byte for byte ───────────────────────────────────────────────
@@ -1034,7 +1063,7 @@ def promote(engine: Any, settings: Settings, *, project_id: str, actor: str,
             if not deployment_run_id:
                 raise ConfigDeployError(
                     "Name the deployment to promote (its deployment_run_id).",
-                    "list_deployments shows the succeeded config deployments.")
+                    "Infra › Deploys lists the succeeded config deployments.")
             src = c.execute(text("SELECT * FROM deployment_runs WHERE id = :i AND project_id = :p"),
                             {"i": deployment_run_id, "p": project_id}).mappings().first()
             if not src or not is_config_run(src):
@@ -1120,7 +1149,7 @@ def rollback(engine: Any, settings: Settings, *, project_id: str, actor: str,
         with begin(engine) as c:
             if not deployment_run_id:
                 raise ConfigDeployError("Name the config deployment to roll back (its deployment_run_id).",
-                                        "list_deployments shows the succeeded config deployments.")
+                                        "Infra › Deploys lists the succeeded config deployments.")
             src = c.execute(text("SELECT * FROM deployment_runs WHERE id = :i AND project_id = :p"),
                             {"i": deployment_run_id, "p": project_id}).mappings().first()
             if not src or not is_config_run(src):
@@ -1298,6 +1327,64 @@ def preflight_script(directory: str) -> str:
             f'[ -w "$D" ] || {{ echo "BOSS_NOT_WRITABLE $D"; exit 4; }}; '
             f'command -v base64 >/dev/null 2>&1 || {{ echo BOSS_NO_BASE64; exit 5; }}; '
             f'echo "BOSS_REAL $(cd "$D" && pwd -P)"; echo BOSS_DIR_OK')
+
+
+#: Exit codes of ensure_dir_script, and what each says to a person.
+DIR_PROBLEMS = {
+    7: "none of its parent folders exist",
+    8: "its nearest existing parent folder is outside the allowed config roots",
+    9: "its nearest existing parent folder is not writable by BOSS",
+    10: "BOSS could not create it",
+}
+
+
+def ensure_dir_script(directory: str, roots: list[str], *, create: bool = True) -> str:
+    """THE FIRST DEPLOY MAKES ITS DIRECTORY (laptop, 2026-12-04: a new production target on
+    2.29.2.202 failed "…/production/config/tenants: the directory does not exist" and the
+    deployment sat `blocked`). The directory exists: nothing to do. Else its nearest EXISTING
+    parent must resolve (pwd -P: no symlink walks it out) to an allowed root or beneath one,
+    and be writable; then `mkdir -p`, mode 0755 (the gateway reads it; BOSS writes it), the
+    parent's group, owned by the user BOSS writes as. Never anywhere else. `create=False` only
+    checks (a target's preflight). Prints BOSS_DIR_EXISTS / BOSS_DIR_WOULD_CREATE /
+    BOSS_DIR_CREATED; exits with a DIR_PROBLEMS code otherwise."""
+    cases = " ".join(f'{_q(r.rstrip("/") + "/")}*) ok=1;;' for r in roots if r.startswith("/"))
+    make = ('umask 022; mkdir -p "$D" || { echo "BOSS_MKDIR_FAILED $D"; exit 10; }; '
+            'G=$(stat -c %g "$P" 2>/dev/null || stat -f %g "$P" 2>/dev/null); '
+            '[ -n "$G" ] && chgrp "$G" "$D" 2>/dev/null; chmod 0755 "$D"; '
+            'echo "BOSS_DIR_CREATED $D"' if create else 'echo "BOSS_DIR_WOULD_CREATE $D"')
+    return (f'D={_q(directory)}; [ -d "$D" ] && {{ echo BOSS_DIR_EXISTS; exit 0; }}; '
+            'P="$D"; while [ ! -e "$P" ] && [ "$P" != / ]; do P=$(dirname "$P"); done; '
+            '[ -d "$P" ] && [ "$P" != / ] || { echo "BOSS_NO_PARENT $D"; exit 7; }; '
+            'R=$(cd "$P" && pwd -P); ok=0; '
+            f'case "$R/" in {cases} *) ;; esac; '
+            '[ "$ok" = 1 ] || { echo "BOSS_PARENT_OUTSIDE $R"; exit 8; }; '
+            '[ -w "$P" ] || { echo "BOSS_PARENT_NOT_WRITABLE $P"; exit 9; }; '
+            + make)
+
+
+def dir_problem_words(directory: str, code: int, said: str = "") -> str:
+    """A failed ensure_dir_script, said with its fix (plain words: no script output)."""
+    why = DIR_PROBLEMS.get(code) or (said.strip()[:200] or f"the check exited {code}")
+    fix = {8: "Choose a directory beneath an allowed root (BOSS_CONFIG_DEPLOY_ROOTS), or ask the "
+              "operator to add one.",
+           9: "On the host, give the user BOSS deploys as write access to the parent folder "
+              "(or create the directory yourself), then retry."}.get(
+        code, "Create the parent folder on the host, then retry.")
+    return f"{directory} does not exist and {why}. {fix}"
+
+
+def check_target_directory(shell: Any, settings: Any, directory: str) -> dict[str, Any]:
+    """A config target's preflight, read-only: {ok, state: exists|will_create, problem}."""
+    done = shell.run(ensure_dir_script(directory, _roots_for(settings), create=False), timeout=30)
+    if done.ok:
+        return {"ok": True, "state": "exists" if "BOSS_DIR_EXISTS" in done.stdout else "will_create"}
+    return {"ok": False, "problem": dir_problem_words(directory, done.code, done.stdout + done.stderr)}
+
+
+def _roots_for(settings: Any) -> list[str]:
+    """The allowed roots as written and as this machine resolves them."""
+    roots = deploy_roots(settings)
+    return sorted({*roots, *(os.path.realpath(r) for r in roots)})
 
 
 def keep_script(directory: str, versions: str, paths: list[str]) -> str:
@@ -1521,6 +1608,18 @@ def apply_config(engine: Any, settings: Settings, *, row: dict, governance: dict
             say(h, f"target={cfg.app_name} env={cfg.environment}\ndirectory={cfg.directory} "
                    f"transport={cfg.transport}\nfiles={', '.join(paths)}\n"
                    f"bundle={packet.get('bundle_sha256')}\nchangeset={row['changeset_id']}")
+        if not undo:
+            # A rollback puts back what a deploy replaced: it never makes a directory.
+            with rec.step("directory", label="Make sure the directory exists") as h:
+                made = sh.run(ensure_dir_script(cfg.directory, _roots_for(settings)), timeout=30,
+                              write=True)
+                say(h, (made.stdout + made.stderr).strip())
+                if not made.ok:
+                    reason = dir_problem_words(cfg.directory, made.code, made.stdout + made.stderr)
+                    h.failed(reason)
+            if not made.ok:
+                rec.finish()
+                return {"status": "blocked", "reason": reason}
         with rec.step("preflight") as h:
             pre = sh.run(preflight_script(cfg.directory), timeout=30)
             say(h, (pre.stdout + pre.stderr).strip())
