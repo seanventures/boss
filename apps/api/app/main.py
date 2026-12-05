@@ -9556,6 +9556,56 @@ def register_deployment_target(payload: dict):
     return dict(row)
 
 
+@app.post("/v1/projects/{project_id}/config-targets", status_code=201)
+@permit(P.DEPLOYMENT_TARGET_MANAGE, scope=Scope.project(path="project_id"),
+        production=Production(environment="body:environment"))
+def create_config_target_endpoint(project_id: str, payload: open_bodies.ConfigTargetCreateBody):
+    """Give a system's CONFIGURATION somewhere to deploy (config_deploy.create_config_target):
+    the console's App target › Config folder and `boss targets add config`. Anything a run was
+    waiting on for want of this target is re-checked at once (deploy_target_preflight)."""
+    payload = payload.payload()
+    if not database_is_reachable(engine):
+        raise HTTPException(status_code=503, detail="Postgres is not reachable.")
+    from boss_engine.services.config_deploy import ConfigDeployError, create_config_target
+
+    try:
+        expected = int(payload.get("health_expected_status") or 200)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail={
+            "headline": "health_expected_status is a number such as 200.", "action": "",
+            "message": "health_expected_status is a number such as 200."}) from None
+    with begin(engine) as connection:
+        actor = require_project_write_actor(
+            connection, project_id, payload.get("actor"), "providerops_manage")
+        try:
+            created = create_config_target(
+                connection, settings, project_id=project_id,
+                app_name=str(payload.get("app_name") or "").strip(),
+                environment=str(payload.get("environment") or "staging").strip() or "staging",
+                directory=str(payload.get("directory") or "").strip(),
+                host_id=(str(payload.get("host_id") or "").strip() or None),
+                reload_command=(str(payload.get("reload_command") or "").strip() or None),
+                reload_url=(str(payload.get("reload_url") or "").strip() or None),
+                health_url=(str(payload.get("health_url") or "").strip() or None),
+                health_expected_status=expected, actor=actor)
+        except ConfigDeployError as exc:
+            raise HTTPException(status_code=422, detail={
+                "headline": exc.headline, "action": exc.action,
+                "message": f"{exc.headline} {exc.action}".strip()}) from None
+        # A RUN WAITING ON THIS TARGET RESUMES NOW, not at the watcher's next probe. Never
+        # fails the request: the watcher's probe finds it either way.
+        point = connection.begin_nested()
+        try:
+            from boss_engine.services import deploy_target_preflight
+
+            created["resumed"] = deploy_target_preflight.target_added(connection, project_id)
+            point.commit()
+        except Exception:  # noqa: BLE001
+            point.rollback()
+            created["resumed"] = []
+    return created
+
+
 @app.patch("/v1/deployment-targets/{target_id}")
 # F2: the environment label feeds every production gate, so moving a target to or from
 # production (or changing a production target at all) needs deployment:production. The target

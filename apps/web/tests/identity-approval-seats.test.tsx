@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { pageFor } from "../lib/identity/pages";
-import { nextHolders, seatCards, seatLabel, tiersWords, type SeatsResponse } from "../lib/identity/seats";
+import { nextHolders, personOption, seatCards, seatLabel, sharedNames, tiersWords, type SeatsResponse } from "../lib/identity/seats";
 import { pointedRefusal } from "../lib/server-action";
 import { IdentityError } from "../lib/identity/api";
 
@@ -36,6 +36,31 @@ describe("approval seats", () => {
     expect(tiersWords(ceo.tiers, DATA.two_person_tiers)).toBe("Tier 2 · Tier 3 (two people)");
     expect(tiersWords([], [])).toBe("No tier");
     expect(seatLabel("vp_agents")).toBe("VP Agents");
+  });
+
+  it("tells two people of the same name apart on every chip, with a tooltip, never only an id", () => {
+    const same: SeatsResponse = { ...DATA, seats: [
+      { seat_key: "ceo", principal_id: "usr_owner1", display_name: "Seed Owner", email: "owner@example.test" },
+      { seat_key: "cao", principal_id: "usr_owner2", display_name: "seed owner", email: null },
+      { seat_key: "ceo", principal_id: "usr_c", display_name: "Carol", email: "carol@example.test" },
+    ] };
+    const cards = seatCards(same);
+    const ceo = cards.find((c) => c.key === "ceo")!;
+    const cao = cards.find((c) => c.key === "cao")!;
+    expect(ceo.holders.find((h) => h.id === "usr_owner1")).toMatchObject({ tell: "owner@example.test", tip: "Seed Owner · owner@example.test" });
+    expect(cao.holders[0].tell).toBe("…owner2");                 // no email: a short id, not the raw one
+    const carol = ceo.holders.find((h) => h.id === "usr_c")!;
+    expect(carol.tell).toBeUndefined();                          // a unique name stays plain
+    expect(carol.tip).toBe("Carol · carol@example.test");
+    // A new Admin who shares a holder's name is told apart in the chips AND the picker.
+    const people = [{ id: "usr_admin", name: "Carol", email: "carol.admin@example.test" }];
+    expect(seatCards(same, people).find((c) => c.key === "ceo")!.holders.find((h) => h.id === "usr_c")!.tell).toBe("carol@example.test");
+    const shared = sharedNames([...people, { id: "usr_c", name: "Carol" }]);
+    expect(personOption(people[0], shared)).toBe("Carol (carol.admin@example.test)");
+    expect(personOption({ id: "usr_z", name: "Zed" }, shared)).toBe("Zed");
+    const src = readFileSync(join(process.cwd(), "app/identity/seats/seats-screen.tsx"), "utf8");
+    expect(src).toContain("title={h.tip}");
+    expect(src).not.toContain("title={h.id}");
   });
 
   it("adds and removes one holder without duplicates", () => {

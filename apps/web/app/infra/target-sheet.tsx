@@ -11,6 +11,11 @@
  *                  replacing what the target declared) and the credential bound as `ssh_key`
  *   Cloud account  App, Repository, Environment, Account, Kind, Ref, Domains, Secrets
  *                  → POST /v1/deployments (the registry target)
+ *   Config folder  App, Environment, Directory, Health URL, Reload command, VM (this machine
+ *                  unless a verified VM is picked) → POST /v1/projects/{id}/config-targets —
+ *                  where a system's CONFIGURATION deploys ("Onboard a config file"); the same
+ *                  route as `boss targets add config`. A run waiting on "No production target
+ *                  for <app>" resumes by itself once it exists (Demo video 2 practice run).
  *
  * All the routes stay; only the console converges. The stack-target rules are the old form's
  * (lib/stack-deploy targetFormProblem), said in the operator's words.
@@ -22,24 +27,26 @@ import type { Rack } from "../../lib/infra-view";
 import { DEFAULT_MANIFEST_PATH, targetFormProblem } from "../../lib/stack-deploy";
 import { showToast } from "../client-forms";
 import {
-  afterWrite, bindSecret, createRegistryTarget, createStackTarget, listRepositories, read, updateTarget,
+  afterWrite, bindSecret, createConfigTarget, createRegistryTarget, createStackTarget, listRepositories, read, updateTarget,
 } from "./infra-actions";
 import { ErrorLine } from "./infra-util";
 import { Sheet } from "./kit";
 import { useSecrets } from "./secrets-sheet";
 
-type Kind = "machine" | "cloud";
+export type Kind = "machine" | "cloud" | "config";
 const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
 
-export function AppTargetSheet({ projectId, actor, racks, hostId, environment = "staging", onClose, onCreated }: {
+export function AppTargetSheet({ projectId, actor, racks, hostId, environment = "staging", initialKind = "machine", onClose, onCreated }: {
   projectId: string; actor: string; racks: Rack[]; hostId?: string | null;
+  /** The kind the sheet opens on (`config` from a run's "No production target" link). */
+  initialKind?: Kind;
   /** The environment the opener asks for; a new target is staging unless someone says otherwise. */
   environment?: string;
   onClose: () => void; onCreated: (targetId: string | null) => void;
 }) {
   const vms = racks.filter((r) => r.state.tone === "green" && r.id !== "this");
   const [vm, setVm] = useState(() => (hostId && vms.some((h) => h.id === hostId) ? hostId : vms[0]?.id ?? ""));
-  const [kind, setKind] = useState<Kind>("machine");
+  const [kind, setKind] = useState<Kind>(initialKind);
   const port = useSuggestedPort(projectId, kind === "machine" ? vm : "");
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -102,6 +109,21 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
       onCreated(id);
       return;
     }
+    if (kind === "config") {
+      if (!v("app_name") || !v("directory") || !v("health_url")) { setError("App, directory and health URL"); return; }
+      if (!v("directory").startsWith("/")) { setError("Directory is an absolute path, such as /srv/gateway/tenants."); return; }
+      setBusy(true);
+      const r = await createConfigTarget(projectId, actor, {
+        app_name: v("app_name"), environment: v("environment") || "staging", directory: v("directory"),
+        health_url: v("health_url"), reload_command: v("reload_command") || null, host_id: v("host_id") || null,
+      });
+      setBusy(false);
+      if (!r.ok) { setError(r.error); return; }
+      showToast("success", (r.data.resumed ?? []).length ? "Target created; the waiting run resumes" : "Target created");
+      afterWrite();
+      onCreated(r.data.target_id ? String(r.data.target_id) : null);
+      return;
+    }
     if (!v("app_name") || !v("repo") || !v("target_kind") || !v("target_ref")) { setError("App, repository, kind and ref"); return; }
     setBusy(true);
     const r = await createRegistryTarget(projectId, actor, {
@@ -124,6 +146,8 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
                 title="A stack on a machine BOSS manages" onClick={() => setKind("machine")}>On a machine</button>
         <button type="button" role="radio" aria-checked={kind === "cloud"} className="inf-seg-btn" data-testid="inf-target-kind-cloud"
                 title="An app a cloud provider runs" onClick={() => setKind("cloud")}>Cloud account</button>
+        <button type="button" role="radio" aria-checked={kind === "config"} className="inf-seg-btn" data-testid="inf-target-kind-config"
+                title="A config directory a system reads (a gateway's tenants folder): Onboard a config file deploys there" onClick={() => setKind("config")}>Config folder</button>
       </div>
       <form className="inf-form" key={kind} onSubmit={(e) => { e.preventDefault(); void submit(new FormData(e.currentTarget)); }}>
         {kind === "machine" ? (
@@ -178,6 +202,30 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
                   </select></label>
               </div>
             ) : null}
+          </>
+        ) : kind === "config" ? (
+          <>
+            <div className="inf-form-row">
+              <label className="inf-field" title="The system's name, as runs name it"><span>App</span>
+                <input name="app_name" required placeholder="Northgate Gateway" autoComplete="off" data-testid="inf-target-config-app" /></label>
+              <label className="inf-field"><span>Environment</span>
+                <select name="environment" defaultValue={environment === "production" ? "production" : "staging"} data-testid="inf-target-config-env">
+                  {["staging", "production"].map((e) => <option key={e} value={e}>{e}</option>)}
+                </select></label>
+              <label className="inf-field" title="Files travel over SSH under the VM's pinned key; this machine writes locally"><span>VM</span>
+                <select name="host_id" defaultValue="" data-testid="inf-target-config-vm">
+                  <option value="">This machine</option>
+                  {vms.map((h) => <option key={h.id} value={h.id}>{h.name}{h.address ? `, ${h.address}` : ""}</option>)}
+                </select></label>
+            </div>
+            <div className="inf-form-row">
+              <label className="inf-field" title="Absolute path of the config directory on the target"><span>Directory</span>
+                <input name="directory" required placeholder="/srv/gateway/tenants" autoComplete="off" spellCheck={false} data-testid="inf-target-config-dir" /></label>
+              <label className="inf-field" title="Must answer 200 after the reload"><span>Health URL</span>
+                <input name="health_url" required placeholder="https://gateway.example.com/readyz" autoComplete="off" spellCheck={false} data-testid="inf-target-config-health" /></label>
+              <label className="inf-field" title="Optional: run in the directory after the files are written"><span>Reload command</span>
+                <input name="reload_command" placeholder="optional" autoComplete="off" spellCheck={false} data-testid="inf-target-config-reload" /></label>
+            </div>
           </>
         ) : (
           <>

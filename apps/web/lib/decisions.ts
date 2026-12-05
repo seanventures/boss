@@ -79,6 +79,10 @@ export type DecisionSeparation = {
    *  configuration staging passed (config/tenants/x.yaml) to production, and the file declares
    *  data_classification: pii." Absent when the two-person rule does not apply. */
   why?: string | null;
+  /** WHO MAY APPROVE, before anyone tries (engine separation_of_duties.with_progress): "Who can
+   *  approve: the CEO or CAO seat (Ana Diaz, Raj Patel), not the requester". A new Admin outside
+   *  those seats used to learn it only from the refusal after pressing Approve. */
+  approversWords?: string | null;
 };
 
 /** The separation-of-duties rule a card carries, read defensively (the generated type predates it). */
@@ -91,7 +95,8 @@ export function parseSeparation(raw: unknown): DecisionSeparation | null {
   return { rule: value.rule, category, kind: typeof value.kind === "string" ? value.kind : "",
            waivedWords: typeof value.waived_words === "string" && value.waived_words ? value.waived_words : null,
            progressWords: typeof value.progress_words === "string" && value.progress_words ? value.progress_words : null,
-           why: typeof value.why === "string" && value.why ? value.why : null };
+           why: typeof value.why === "string" && value.why ? value.why : null,
+           approversWords: typeof value.approvers_words === "string" && value.approvers_words ? value.approvers_words : null };
 }
 
 export type DecisionAttention = "needs_action" | "expired" | "resolved";

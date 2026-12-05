@@ -1691,6 +1691,8 @@ function SeparationLine({ separation }: { separation: NonNullable<DecisionFeedIt
   const waived = separation.waivedWords ?? null;
   // THE TWO-PERSON RULE, SAID AS PROGRESS (video 2): who approved and how many more are needed.
   const progress = waived ? null : separation.progressWords ?? null;
+  // WHO MAY APPROVE, before anyone presses Approve (the seats and "not the requester").
+  const who = waived ? null : separation.approversWords ?? null;
   return (
     <p className="dq-sod" data-testid="decision-separation" data-category={separation.category}
        data-waived={waived ? "1" : undefined} data-two-person={progress ? "1" : undefined}
@@ -1700,6 +1702,8 @@ function SeparationLine({ separation }: { separation: NonNullable<DecisionFeedIt
       {/* WHAT MAKES IT TIER 3 (video 2 run 8): the facts, never only "tier 3 needs two". */}
       {!waived && progress && separation.why
         ? <span className="dq-sod-why" data-testid="decision-separation-why">{separation.why}</span> : null}
+      {who ? <span className="dq-sod-who" data-testid="decision-separation-who"
+                   title="Approval seats are set in Identity › Approval seats">{who}</span> : null}
     </p>
   );
 }
