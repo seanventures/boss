@@ -1340,7 +1340,7 @@ DIR_PROBLEMS = {
 
 def ensure_dir_script(directory: str, roots: list[str], *, create: bool = True) -> str:
     """THE FIRST DEPLOY MAKES ITS DIRECTORY (laptop, 2026-12-04: a new production target on
-    2.29.2.202 failed "…/production/config/tenants: the directory does not exist" and the
+    192.0.2.10 failed "…/production/config/tenants: the directory does not exist" and the
     deployment sat `blocked`). The directory exists: nothing to do. Else its nearest EXISTING
     parent must resolve (pwd -P: no symlink walks it out) to an allowed root or beneath one,
     and be writable; then `mkdir -p`, mode 0755 (the gateway reads it; BOSS writes it), the

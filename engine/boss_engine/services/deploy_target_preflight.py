@@ -1,6 +1,6 @@
 """NOBODY APPROVES A DEPLOY THAT CANNOT RUN: a deploy step's target is checked BEFORE its card.
 
-WHY. AMEX video 2 practice run (wfr_1e86613cedad4cdcaa6d, laptop, 2026-12-03): "Onboard a config
+WHY. Demo video 2 practice run (wfr_1e86613cedad4cdcaa6d, laptop, 2026-12-03): "Onboard a config
 file" reached Production, waited about ten hours for its tier-3 card, and two different people
 approved it. Only then did the promotion look for the production config target, fail three times
 and deadletter: "Northgate gateway config has no production config target. Config targets here:

@@ -1,6 +1,6 @@
 """A config target is added through one route the console and the CLI both use.
 
-AMEX video 2 practice run (wfr_1e86613cedad4cdcaa6d): production failed for want of a
+Demo video 2 practice run (wfr_1e86613cedad4cdcaa6d): production failed for want of a
 production config target, and the only way to make one was an MCP tool named on the panel
 ("create_config_target makes one"). POST /v1/projects/{project_id}/config-targets is what
 Infra › Fleet › + Add › App target › Config folder and `boss targets add config` call.

@@ -1,5 +1,5 @@
 /**
- * WHO CAN APPROVE, BEFORE ANYONE TRIES (AMEX video 2 practice run): a new Admin outside the
+ * WHO CAN APPROVE, BEFORE ANYONE TRIES (Demo video 2 practice run): a new Admin outside the
  * CEO/CAO seat learned only from the refusal after pressing Approve that a tier-3 card was not
  * theirs. The engine now puts the seats and "not the requester" on the card's separation rule
  * (`approvers_words`), and the card shows it under the rule, before any approval.

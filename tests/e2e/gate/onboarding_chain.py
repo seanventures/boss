@@ -41,7 +41,7 @@ THE STEPS (each assertion is one row, one line of reason when it fails):
   4. an unsafe partner file (inline secret, an admin route with no auth, wildcard CORS with
      credentials) whose only fix is a rate limit: it never reaches production unreviewed —
      its findings stay blocking and Acceptance shows the gaps.
-  5. NO PRODUCTION TARGET (AMEX video 2 practice run, wfr_1e86613c: two people approved a
+  5. NO PRODUCTION TARGET (Demo video 2 practice run, wfr_1e86613c: two people approved a
      production card for a project with only a staging target, then it deadlettered): the
      production target retired, the corrected file's run raises ONE "No production target for
      …" blocker when it starts, its Production step waits on it BEFORE any production card (no

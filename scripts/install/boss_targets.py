@@ -7,7 +7,7 @@
 
 Every command takes --project (else the working copy's project, else BOSS_PROJECT).
 
-WHY. AMEX video 2 practice run (wfr_1e86613cedad4cdcaa6d): production failed three times for want
+WHY. Demo video 2 practice run (wfr_1e86613cedad4cdcaa6d): production failed three times for want
 of a production config target, after two people had approved it, and the only way to make one was
 an MCP tool the panel named raw. A run now waits on "No production target for <app>" before its
 card, and says this command (or Infra › Fleet › + Add › App target › Config folder) is the fix.

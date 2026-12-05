@@ -1,4 +1,4 @@
-"""NOBODY APPROVES A DEPLOY THAT CANNOT RUN (AMEX video 2 practice run, wfr_1e86613cedad4cdcaa6d).
+"""NOBODY APPROVES A DEPLOY THAT CANNOT RUN (Demo video 2 practice run, wfr_1e86613cedad4cdcaa6d).
 
 "Onboard a config file" waited ~10 hours for its tier-3 production card; two people approved;
 then the promotion found no production config target, failed three times and deadlettered with

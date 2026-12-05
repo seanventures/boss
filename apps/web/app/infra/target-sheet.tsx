@@ -15,7 +15,7 @@
  *                  unless a verified VM is picked) → POST /v1/projects/{id}/config-targets —
  *                  where a system's CONFIGURATION deploys ("Onboard a config file"); the same
  *                  route as `boss targets add config`. A run waiting on "No production target
- *                  for <app>" resumes by itself once it exists (AMEX video 2 practice run).
+ *                  for <app>" resumes by itself once it exists (Demo video 2 practice run).
  *
  * All the routes stay; only the console converges. The stack-target rules are the old form's
  * (lib/stack-deploy targetFormProblem), said in the operator's words.

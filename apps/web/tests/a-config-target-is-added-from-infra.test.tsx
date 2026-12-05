@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /**
- * A config target is added from Infra › Fleet › + Add › App target › Config folder (AMEX video 2
+ * A config target is added from Infra › Fleet › + Add › App target › Config folder (Demo video 2
  * practice run, wfr_1e86613cedad4cdcaa6d): production waited ~10 h on two approvals and then
  * failed for want of a production config target, which only an MCP tool could make. The sheet now
  * posts it to POST /v1/projects/{id}/config-targets (the route `boss targets add config` calls), a
