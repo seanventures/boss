@@ -1196,8 +1196,11 @@ def _step5(self: "Chain") -> None:
                            "AND target_kind = 'config_dir' AND environment = 'production'"),
                       {"p": PROJECT})
         f["start"] = self.w.one("SELECT now()")
-        f["run"] = rid = self.w.start((PARTNER / "lumen-pay.corrected.yaml").read_text(),
-                                      TITLE + " (no production target)")
+        # A revision of the partner's file: after step 2 the corrected file is already on main,
+        # and a run with nothing to change never reaches Production.
+        f["content"] = (PARTNER / "lumen-pay.corrected.yaml").read_text().rstrip("\n") + \
+            "\n# revision 2: no production target yet\n"
+        f["run"] = rid = self.w.start(f["content"], TITLE + " (no production target)")
         f["at_start"] = blockers()
         seen: set[str] = set()
 
@@ -1248,7 +1251,7 @@ def _step5(self: "Chain") -> None:
         return e["headline"]
 
     def held_before_card() -> str:
-        f5 = self.need_facts("5")
+        f5 = self.need_facts("5", "prod_cards", "blocked_reason", "held_blockers")
         need(not f5["prod_cards"], f"a production card was raised with no target: "
              f"{f5['prod_cards'][0]['question'][:120]}" if f5["prod_cards"] else "")
         words = str(f5["blocked_reason"] or "")
@@ -1260,13 +1263,14 @@ def _step5(self: "Chain") -> None:
         return words[:120]
 
     def resumes_once_added() -> str:
-        f5 = self.need_facts("5")
+        f5 = self.need_facts("5", "after_add")
         need(not f5["after_add"], "the blocker stayed after the target was added")
         need(f5.get("status") == "completed", f"the run ended {f5.get('status')} after the target came")
         need(any(q.startswith("Production") for q in f5["answers"]),
              "no production card opened after the target was added")
         shipped = self.w.gateways["production"].directory / "lumen-pay.yaml"
-        need(shipped.exists(), "nothing reached production")
+        need(shipped.exists() and shipped.read_text() == f5["content"],
+             "the revision did not reach production")
         return "blocker cleared, production card opened, run completed, file in production"
 
     row("5.no_target.blocker_at_start", blocker_at_start)
