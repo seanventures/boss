@@ -557,6 +557,15 @@ class AgentStudioService:
             raise ValueError(
                 f"{source.name}: agent {seed_role!r} was deleted by an operator; not re-seeded")
         definition = self._find_agent_by_key(connection, project_id, agent_key)
+        if definition is not None and str(definition.get("source") or "specpack") != "specpack":
+            # A SEED NEVER WRITES INTO A PROFILE IT DID NOT MAKE. A Studio profile an operator
+            # built, or the one a new agent got from its template (agent_from_template), can sit
+            # under a key a later pack ships (an upgrade adds core `security_engineer`). Adding
+            # the pack's version there re-pointed that profile at the pack's role and replaced
+            # what the operator chose. The pack's profile is skipped on this project instead.
+            raise ValueError(
+                f"{source.name}: Studio profile {agent_key!r} was not made by the spec pack "
+                f"(source {definition.get('source')!r}); not overwritten")
         if definition is None:
             definition = self.create_agent(
                 connection,

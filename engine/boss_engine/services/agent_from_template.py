@@ -269,7 +269,10 @@ def _write_profile(connection: Connection, settings: Any, project_id: str, role_
     studio = AgentStudioService(settings)
     agent_key = role_key
     n = 2
-    while studio._find_agent_by_key(connection, project_id, agent_key) is not None:
+    # Never a key taken here, nor one the spec pack seeds a profile under (core or Agency): the
+    # seed would want that key later, and it skips a profile it did not make (_seed_agent).
+    while (studio._find_agent_by_key(connection, project_id, agent_key) is not None
+           or studio._find_template_path(agent_key) is not None):
         agent_key = f"{role_key[:56]}_profile{'' if n == 2 else n}"
         n += 1
     definition = studio.create_agent(
