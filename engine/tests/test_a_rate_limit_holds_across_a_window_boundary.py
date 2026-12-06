@@ -169,3 +169,88 @@ def test_the_real_hit_counts_an_odd_windows_oldest_slice(table):
     assert ratelimit.hit("signin.ip", "x", limit=1, window_seconds=125, db=table).allowed
     table.clock["now"] = 1000.5                              # 124.8 s later: still in the window
     assert not ratelimit.hit("signin.ip", "x", limit=1, window_seconds=125, db=table).allowed
+
+
+# ---- the sweep rides on every hit, bounded --------------------------------------------------------
+
+class RecordingDb:
+    """Records each statement `hit` sends; reads come back empty (no database)."""
+
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, statement, params=None):
+        self.calls.append((str(statement), dict(params or {})))
+        return []
+
+
+@pytest.fixture
+def keyed(monkeypatch):
+    monkeypatch.setattr(ratelimit, "_key", lambda bucket, ident: f"k:{bucket}:{ident}")
+
+
+def _sweeps(db):
+    return [(sql, p) for sql, p in db.calls if sql.startswith("DELETE")]
+
+
+@pytest.mark.parametrize("bucket", sorted(ratelimit.BUCKETS))
+def test_every_bucket_sweeps_on_its_own_hits_not_only_sign_in(bucket, keyed, monkeypatch):
+    """A run-hook or token-exchange install with no sign-ins still sweeps."""
+    monkeypatch.setattr(ratelimit, "should_sweep", lambda: True)
+    db = RecordingDb()
+    assert ratelimit.hit(bucket, "x", limit=5, window_seconds=60, db=db).allowed
+    (sql, params), = _sweeps(db)
+    assert "LIMIT :n" in sql and "SKIP LOCKED" in sql and "window_start < :cut" in sql
+    assert params["n"] == ratelimit.PURGE_BATCH
+
+
+def test_most_hits_do_not_sweep(keyed, monkeypatch):
+    monkeypatch.setattr(ratelimit, "should_sweep", lambda: False)
+    db = RecordingDb()
+    ratelimit.hit("run_hook.ip", "x", limit=5, window_seconds=60, db=db)
+    assert _sweeps(db) == []
+
+
+def test_a_sweep_is_occasional():
+    assert 0 < ratelimit.PURGE_PROBABILITY <= 0.05
+    assert 0 < ratelimit.PURGE_BATCH <= 1000
+    runs = sum(ratelimit.should_sweep() for _ in range(20_000))
+    assert 0 < runs < 20_000 * 0.05
+
+
+def test_a_sweep_never_deletes_a_row_any_caller_still_counts():
+    """The cutoff is past the longest window plus its slice, and no caller may use a longer one."""
+    now = BOUNDARY + 1234.5
+    cut = ratelimit.sweep_cutoff(now).timestamp()
+    longest = ratelimit.MAX_WINDOW_SECONDS
+    assert cut < ratelimit.span_start(now, longest)
+    assert ratelimit.RETAIN_SECONDS >= longest + ratelimit.slice_seconds(longest)
+    with pytest.raises(ValueError):
+        ratelimit.hit("signin.ip", "x", limit=5, window_seconds=longest + 1, db=RecordingDb())
+
+
+def test_every_window_in_use_fits_under_the_sweep():
+    """Every literal window the product passes to hit/peek is within MAX_WINDOW_SECONDS."""
+    import re
+    from pathlib import Path
+
+    from boss_engine.identity import claim, email_signin, signin, tokens  # noqa: F401
+    from boss_engine.oidc_provider import clients, customers, protocol
+
+    root = Path(ratelimit.__file__).resolve().parents[1]          # all of boss_engine
+    literal = [int(m) for p in root.rglob("*.py")
+               for m in re.findall(r"window_seconds=(\d+)", p.read_text(encoding="utf-8"))]
+    named = [signin.ACCOUNT_WINDOW_SECONDS, clients.SECRET_FAILURE_WINDOW_S,
+             *(pair[1] for pair in (customers.ACCOUNT_FAILURES, customers.IP_FAILURES,
+                                    customers.MFA_FAILURES, customers.SIGNUPS_PER_IP,
+                                    customers.CODES_PER_ACCOUNT, protocol.AUTHORIZE_PER_IP,
+                                    protocol.TOKEN_PER_IP, protocol.TOKEN_PER_CLIENT))]
+    assert literal and all(w <= ratelimit.MAX_WINDOW_SECONDS for w in literal + named)
+
+
+def test_purge_never_cuts_inside_the_retention(monkeypatch):
+    monkeypatch.setattr(ratelimit, "time", type("T", (), {"time": staticmethod(lambda: BOUNDARY)}))
+    db = RecordingDb()
+    ratelimit.purge(db, older_than_seconds=10)
+    (_, params), = _sweeps(db)
+    assert params["cut"].timestamp() == BOUNDARY - ratelimit.RETAIN_SECONDS
