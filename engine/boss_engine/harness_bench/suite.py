@@ -8,6 +8,7 @@ made on another suite hash cannot be compared with (compare.py).
 from __future__ import annotations
 
 import copy
+import fnmatch
 import hashlib
 import re
 from pathlib import Path
@@ -25,7 +26,12 @@ KINDS = ("fix", "feature", "new_app")
 SCRIPTED_FAULTS = ("failing_test", "blocker", "crash_on_start", "crash")
 #: Metrics a suite may configure (metrics.METRICS is the authority; kept here to validate early).
 METRIC_NAMES = ("success_rate", "wall_s", "tokens_in", "tokens_out", "cache_share", "cost_usd",
-                "model_calls", "turns", "repair_rounds", "interventions")
+                "model_calls", "turns", "repair_rounds", "interventions", "tests_added",
+                "seeded_bugs_caught", "mutation_score", "test_iterations_to_green")
+#: What a fixture may need from the host to run its held tests (the runner checks it up front).
+REQUIREMENTS = ("browser",)
+#: Words a brief must never contain: they name what the benchmark holds back from the agent.
+_HELD_WORDS = ("bench_acceptance", "seeded_bugs", "seeded bug", "bench/harness")
 GUARD_KEYS = ("max_drop", "max_rise", "max_rise_pct")
 
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
@@ -151,6 +157,25 @@ def validate(raw: Any, base: Path) -> list[str]:
         elif path is not None and tree_sha256(path) != pinned:
             errors.append(f"fixtures.{name}: its files changed since they were pinned "
                           f"(sha256 {tree_sha256(path)} != {pinned}); re-pin it and bump version")
+        _str_list(fx.get("test_paths"), f"fixtures.{name}.test_paths", errors, required=False)
+        for need in _str_list(fx.get("requires"), f"fixtures.{name}.requires", errors,
+                              required=False):
+            if need not in REQUIREMENTS:
+                errors.append(f"fixtures.{name}.requires: unknown requirement {need!r} "
+                              f"(one of {REQUIREMENTS})")
+        if path is not None and any(p.name == "bench_acceptance" for p in path.rglob("*")):
+            errors.append(f"fixtures.{name}: holds a bench_acceptance directory; the held tests "
+                          "live outside every fixture, where no agent sees them")
+    fixture_dirs = [(base / fx["path"]).resolve() for fx in fixtures.values()
+                    if isinstance(fx, dict) and isinstance(fx.get("path"), str)]
+
+    def _held_inside_a_fixture(rel: Any, what: str) -> None:
+        if not isinstance(rel, str):
+            return
+        held = (base / rel).resolve()
+        for fdir in fixture_dirs:
+            if held == fdir or fdir in held.parents:
+                errors.append(f"{what}: {rel} is inside a fixture, so an agent would see it")
 
     tasks = raw.get("tasks")
     if not isinstance(tasks, list) or not tasks:
@@ -177,15 +202,23 @@ def validate(raw: Any, base: Path) -> list[str]:
         for key in ("title", "instructions"):
             if not isinstance(t.get(key), str) or not t[key].strip():
                 errors.append(f"{where}.{key}: text is required")
-        _str_list(t.get("acceptance_criteria"), f"{where}.acceptance_criteria", errors, required=True)
+            elif any(w in t[key].lower() for w in _HELD_WORDS):
+                errors.append(f"{where}.{key}: names what the benchmark holds back from the agent")
+        criteria = _str_list(t.get("acceptance_criteria"), f"{where}.acceptance_criteria", errors,
+                             required=True)
+        if any(w in c.lower() for c in criteria for w in _HELD_WORDS):
+            errors.append(f"{where}.acceptance_criteria: names what the benchmark holds back "
+                          "from the agent")
         _str_list(t.get("test_commands"), f"{where}.test_commands", errors, required=True)
         acc = t.get("acceptance")
         if not isinstance(acc, dict):
             errors.append(f"{where}.acceptance: the benchmark's own checks are required")
         else:
             _dir(base, acc.get("hidden"), f"{where}.acceptance.hidden", errors)
+            _held_inside_a_fixture(acc.get("hidden"), f"{where}.acceptance.hidden")
             for inc in _str_list(acc.get("include"), f"{where}.acceptance.include", errors,
                                  required=False):
+                _held_inside_a_fixture(inc, f"{where}.acceptance.include")
                 path = _dir(base, inc, f"{where}.acceptance.include", errors)
                 if path is not None and not path.is_file():
                     errors.append(f"{where}.acceptance.include: {inc} is not a file")
@@ -201,11 +234,54 @@ def validate(raw: Any, base: Path) -> list[str]:
             errors.append(f"{where}.scripted: the scripted engine's solution is required")
         else:
             _dir(base, scripted.get("solution"), f"{where}.scripted.solution", errors)
+            _held_inside_a_fixture(scripted.get("solution"), f"{where}.scripted.solution")
             for fault in _str_list(scripted.get("faults"), f"{where}.scripted.faults", errors,
                                    required=False):
                 if fault not in SCRIPTED_FAULTS:
                     errors.append(f"{where}.scripted.faults: unknown fault {fault!r}")
+        _check_quality(t, where, base, fixtures, errors, _held_inside_a_fixture)
     return errors
+
+
+def _check_quality(t: dict[str, Any], where: str, base: Path, fixtures: dict[str, Any],
+                   errors: list[str], held_check) -> None:
+    """A task's `quality:` block (BOSSAPP-1578): seeded bugs that apply to the task's reference
+    exactly as written, and the mutation switch."""
+    q = t.get("quality")
+    if q is None:
+        return
+    if not isinstance(q, dict):
+        errors.append(f"{where}.quality: a mapping is required")
+        return
+    unknown = sorted(set(q) - {"seeded_bugs", "mutation", "max_mutants"})
+    if unknown:
+        errors.append(f"{where}.quality: unknown key(s) {', '.join(unknown)}")
+    if "mutation" in q and not isinstance(q["mutation"], bool):
+        errors.append(f"{where}.quality.mutation: true or false")
+    if "max_mutants" in q and (not isinstance(q["max_mutants"], int) or q["max_mutants"] < 1):
+        errors.append(f"{where}.quality.max_mutants: a positive whole number")
+    rel = q.get("seeded_bugs")
+    if rel is None:
+        return
+    path = _dir(base, rel, f"{where}.quality.seeded_bugs", errors)
+    held_check(rel, f"{where}.quality.seeded_bugs")
+    fx = fixtures.get(t.get("fixture")) if isinstance(fixtures, dict) else None
+    solution = (t.get("scripted") or {}).get("solution")
+    if path is None or not isinstance(fx, dict) or not isinstance(solution, str):
+        return
+    from .quality import SeededBugError, apply_bug, load_bugs, reference_tree
+
+    try:
+        bugs = load_bugs(path)
+        fixture_dir, solution_dir = (base / fx["path"]).resolve(), (base / solution).resolve()
+        if not fixture_dir.is_dir() or not solution_dir.is_dir():
+            return
+        reference = reference_tree(tree_files(fixture_dir), tree_files(solution_dir),
+                                   fx.get("test_paths") or [])
+        for bug in bugs:
+            apply_bug(reference, bug)
+    except SeededBugError as exc:
+        errors.append(f"{where}.quality.seeded_bugs: {exc}")
 
 
 def load_suite(path: Optional[Path] = None) -> dict[str, Any]:
@@ -239,6 +315,7 @@ def suite_sha256(suite: dict[str, Any]) -> str:
         names.add(acc.get("hidden"))
         names.update(acc.get("include") or [])
         names.add((t.get("scripted") or {}).get("solution"))
+        names.add((t.get("quality") or {}).get("seeded_bugs"))
     for rel in sorted(n for n in names if n):
         p = (base / rel).resolve()
         digest = tree_sha256(p) if p.is_dir() else hashlib.sha256(p.read_bytes()).hexdigest()
@@ -247,16 +324,22 @@ def suite_sha256(suite: dict[str, Any]) -> str:
 
 
 def select_tasks(suite: dict[str, Any], spec: str = "all") -> list[dict[str, Any]]:
-    """`all`, or a comma-separated list of task ids (in suite order). Raises SuiteError."""
+    """`all`, or a comma-separated list of task ids or globs (`ui-*,svc-*`), in suite order.
+    An id or glob that names no task is refused. Raises SuiteError."""
     tasks = suite["tasks"]
     if not spec or spec.strip() == "all":
         return list(tasks)
     wanted = [s.strip() for s in spec.split(",") if s.strip()]
-    known = {t["id"] for t in tasks}
-    unknown = [w for w in wanted if w not in known]
+    known = [t["id"] for t in tasks]
+    unknown = [w for w in wanted if not fnmatch.filter(known, w)]
     if unknown:
         raise SuiteError(f"unknown task id(s): {', '.join(unknown)} (known: {', '.join(sorted(known))})")
-    return [t for t in tasks if t["id"] in wanted]
+    return [t for t in tasks if any(fnmatch.fnmatchcase(t["id"], w) for w in wanted)]
+
+
+def task_requirements(suite: dict[str, Any], tasks: list[dict[str, Any]]) -> set[str]:
+    """What the given tasks' fixtures need from the host (e.g. {"browser"})."""
+    return {need for t in tasks for need in (suite["fixtures"][t["fixture"]].get("requires") or [])}
 
 
 def engine_class(engine: str) -> str:

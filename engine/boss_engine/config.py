@@ -110,6 +110,9 @@ class Settings(BaseSettings):
     # propose an agent for each step from the prompt, the project's agents and their templates,
     # recorded on the run. Off: every run starts with the workflow's own agents. On by default.
     step_staffing_enabled: bool = Field(default=True, alias="BOSS_STEP_STAFFING")
+    # REPO BROWSE (BOSSAPP-1576, routers/repo_browse.py): a project's repository at any ref —
+    # tree, file, history, blame, compare. On unless the install turns it off.
+    repo_browse_enabled: bool = Field(default=True, alias="BOSS_REPO_BROWSE_ENABLED")
     backup_interval_minutes: int = Field(
         default=60, alias="BOSS_BACKUP_INTERVAL_MINUTES", ge=5, le=7 * 24 * 60
     )

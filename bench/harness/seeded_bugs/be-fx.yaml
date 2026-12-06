@@ -1,0 +1,36 @@
+# Seeded bugs for the harness benchmark task be-fx (BOSSAPP-1578). Held by the benchmark,
+# never shown to an agent. Each bug is a set of exact text edits on the task's REFERENCE
+# (the fixture overlaid with the scripted solution's non-test files); every `find` occurs
+# exactly once there. A test suite catches a bug when it passes on the reference and fails
+# with the bug applied (boss_engine/harness_bench/quality.py).
+bugs:
+- id: next-rate-not-previous
+  class: off-by-one
+  about: a date without its own rate takes the NEXT rate instead of the most recent one before it
+  edits:
+  - file: ledgerjob/fx.py
+    find: |2
+          i = bisect_right([day for day, _ in table], date)
+          if i == 0:
+    replace: |2
+          i = bisect_left([day for day, _ in table], date) + 1
+          if i > len(table):
+  - file: ledgerjob/fx.py
+    find: |
+      from bisect import bisect_right
+    replace: |
+      from bisect import bisect_left
+- id: bankers-rounding
+  class: rounding
+  about: converted amounts round halves to even (0.125 -> 0.12) instead of away from zero
+  edits:
+  - file: ledgerjob/fx.py
+    find: "    return (amount * table[i - 1][1]).quantize(CENT, rounding=ROUND_HALF_UP)"
+    replace: "    return (amount * table[i - 1][1]).quantize(CENT)"
+- id: rate-inverted
+  class: wrong-operator
+  about: amounts are divided by the rate instead of multiplied
+  edits:
+  - file: ledgerjob/fx.py
+    find: "(amount * table[i - 1][1])"
+    replace: "(amount / table[i - 1][1])"

@@ -10,6 +10,7 @@
  *   renders the installed receipt badge, and supports idempotent re-verify.
  * - API error responses surface cleanly in an alert banner.
  */
+import { readFileSync } from "node:fs";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -456,5 +457,14 @@ describe("CrewBundlesCard (BOSSAPP-1548)", () => {
     await settle();
 
     expect($('[data-testid="crew-bundles-error"]')?.textContent).toContain("Project not found.");
+  });
+
+  it("is mounted on the Agents page, not only built (BOSSAPP-1566)", () => {
+    // The card shipped with tests and no page imported it, so no operator could install a crew.
+    // Its click-through lives in directory-keeps-the-grid.test.tsx; this pins the mount.
+    const directory = readFileSync("app/agents/directory-view.tsx", "utf8");
+    expect(directory).toMatch(/import \{ CrewBundlesCard \} from "\.\/crew-bundles-card"/);
+    expect(directory).toContain("<CrewBundlesCard projectId={projectId} actor={actor} />");
+    expect(readFileSync("app/workforce-ui.tsx", "utf8")).toContain("<DirectoryView ");
   });
 });
