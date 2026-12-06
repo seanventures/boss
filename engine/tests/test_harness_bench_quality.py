@@ -390,3 +390,138 @@ def test_a_host_that_cannot_start_a_browser_is_refused_for_the_ui_tasks(tmp_path
     others = _bench("run", "--engine", "scripted", "--tasks", "svc-*,be-*", "--dry-run",
                     extra_env=no_browser)
     assert others.returncode == 0 and "stop here" not in others.stdout
+
+
+# ── a timeout ends the whole tree; the agent's tests never see the real HOME; isolation ─────
+
+_FORKS = ("import subprocess, sys, time\n"
+          "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+          "open(sys.argv[1], 'w').write(str(child.pid))\n"
+          "time.sleep(60)\n")
+
+
+def _gone(pid: int, within: float = 5.0) -> bool:
+    import os
+    import time
+
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        # A zombie still answers kill(0); `ps` says whether it is merely unreaped.
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                               text=True).stdout.strip()
+        if not state or state.startswith("Z"):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_a_timed_out_suite_leaves_no_child_running(tmp_path):
+    script, pidfile = tmp_path / "forks.py", tmp_path / "child.pid"
+    script.write_text(_FORKS)
+    r = quality.default_runner(f"python3 {script} {pidfile}", tmp_path, 2)
+    assert r["ok"] is False and "timed out" in r["tail"]
+    assert _gone(int(pidfile.read_text())), "the forked child outlived the timeout"
+
+
+def test_the_acceptance_runner_also_ends_the_whole_tree(tmp_path):
+    script, pidfile = tmp_path / "forks.py", tmp_path / "child.pid"
+    script.write_text(_FORKS)
+    probe = ("import sys, json; sys.path.insert(0, 'scripts'); import harness_bench as hb; "
+             f"print(json.dumps(hb._run_command('python3 {script} {pidfile}', "
+             f"__import__('pathlib').Path('{tmp_path}'), 2)))")
+    done = subprocess.run(["python3", "-c", probe], cwd=_ROOT, capture_output=True, text=True,
+                          timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    import json
+
+    assert json.loads(done.stdout.strip().splitlines()[-1])["ok"] is False
+    assert _gone(int(pidfile.read_text())), "the forked child outlived the timeout"
+
+
+def test_every_run_gets_its_own_throwaway_home(tmp_path):
+    import os
+
+    iso = quality.Isolation(tmp_path / "work")
+    cmd = "python3 -c \"import os; print(os.environ['HOME'])\""
+    a, b = iso.run(cmd, tmp_path, 30), iso.run(cmd, tmp_path, 30)
+    homes = {a["tail"].strip(), b["tail"].strip()}
+    assert len(homes) == 2, "each run has its own HOME"
+    assert os.environ.get("HOME") not in homes
+    assert all(not Path(h).exists() for h in homes), "a run's HOME is removed after it"
+
+
+def test_unisolated_is_refused_when_isolation_is_required(tmp_path, monkeypatch):
+    from boss_engine.services import sandbox_identity
+
+    monkeypatch.setattr(sandbox_identity, "acquire", lambda *a, **k: None)
+    with pytest.raises(quality.IsolationRequired, match="--allow-unisolated"):
+        with quality.isolation(tmp_path, require=True):
+            pass
+    with quality.isolation(tmp_path, require=False) as iso:
+        assert iso.isolated is False
+    task = next(t for t in SUITE["tasks"] if t["id"] == "be-redelivery")
+    with pytest.raises(quality.IsolationRequired):
+        quality.measure_quality(SUITE, task, checkout=tmp_path, base_sha="x", work=tmp_path,
+                                require_isolation=True, diff_text="")
+
+
+class _FakeSandbox:
+    """Stands in for a leased sandbox uid: wraps every command so the test can see it ran
+    through the sandbox, with the sandbox's own HOME."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.home = root / "sbx-home"
+        self.home.mkdir(parents=True)
+        self.n = 0
+
+    def wrap(self, args, *, shell=False):
+        return ["env", "BENCH_SANDBOXED=1", *[str(a) for a in args]]
+
+    def env(self, env):
+        return {**(env or {}), "HOME": str(self.home)}
+
+    def cwd(self, cwd):
+        return cwd
+
+    def workspace(self, prefix):
+        self.n += 1
+        d = self.root / f"{prefix}{self.n}"
+        d.mkdir()
+        return d
+
+    def killall(self):
+        pass
+
+
+def test_the_agents_tests_run_through_the_sandbox_when_there_is_one(tmp_path, monkeypatch):
+    from boss_engine.services import sandbox_identity
+
+    fake = _FakeSandbox(tmp_path / "sandbox")
+    released = []
+
+    def acquire(owner_id, **_kw):
+        monkeypatch.setitem(sandbox_identity._ACTIVE, owner_id, fake)
+        return fake
+
+    def release(owner_id, **_kw):
+        sandbox_identity._ACTIVE.pop(owner_id, None)
+        released.append(owner_id)
+
+    monkeypatch.setattr(sandbox_identity, "acquire", acquire)
+    monkeypatch.setattr(sandbox_identity, "release", release)
+    cmd = "python3 -c \"import os; print(os.environ.get('BENCH_SANDBOXED'), os.environ['HOME'])\""
+    with quality.isolation(tmp_path / "work", require=True) as iso:
+        assert iso.isolated
+        d = iso.new_dir("ref-")
+        assert fake.root in d.parents, "trees are made inside the sandbox's run directory"
+        r = iso.run(cmd, d, 30)
+    assert r["ok"], r
+    assert r["tail"].split() == ["1", str(fake.home)]
+    assert len(released) == 1, "the lease is released after the measurement"

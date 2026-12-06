@@ -22,6 +22,7 @@ acceptance tests are never in it, and nothing here writes to the branch.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shlex
@@ -29,9 +30,10 @@ import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 import yaml
 
@@ -258,23 +260,108 @@ def select_mutants(mutants: list[Mutant], cap: int) -> list[Mutant]:
 
 # ── running a suite in a throwaway tree ──────────────────────────────────────────────────────
 
-_SAFE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "PLAYWRIGHT_BROWSERS_PATH")
+#: What a suite run inherits from the environment. HOME is never among them: every run gets its
+#: own throwaway HOME (or the sandbox's), so an agent's test never reads or writes the real one.
+_SAFE_ENV = ("PATH", "LANG", "LC_ALL", "SYSTEMROOT", "PLAYWRIGHT_BROWSERS_PATH")
+
+
+class IsolationRequired(RuntimeError):
+    """The agent's tests would run unisolated on a run that did not accept that."""
+
+
+def _owned_run(argv: list[str], *, cwd: Path, env: dict[str, str], timeout: int,
+               owner_id: Optional[str] = None) -> subprocess.CompletedProcess:
+    """One command, OWNED (services/owned_process): its own process group, and on a timeout or
+    any exit the WHOLE tree is ended (npm -> sh -> node included), never just the leader. Under
+    `owner_id` with a bound sandbox uid it runs as that uid, through boss-sandbox-exec."""
+    from ..services import owned_process
+
+    if owner_id is None:
+        return owned_process.run(argv, cwd=cwd, env=env, timeout=timeout, capture_output=True,
+                                 text=True, sandboxed=False)
+    with owned_process.owner_scope("sandbox", owner_id):
+        return owned_process.run(argv, cwd=cwd, env=env, timeout=timeout, capture_output=True,
+                                 text=True)
+
+
+class Isolation:
+    """Where the measured tests run. Agent-written tests are untrusted code.
+
+    * isolated: a sandbox uid leased for the measurement (sandbox_identity, boss-sandbox-exec):
+      every tree is made in its run directory and every command runs as that uid, with the
+      sandbox's own HOME and TMPDIR;
+    * unisolated (no helper on this host): as this process's user, but each command with a fresh
+      throwaway HOME, never the real one. A real-engine run refuses this unless it was started
+      with --allow-unisolated (`require=True` raises IsolationRequired).
+    """
+
+    def __init__(self, work: Path, ident: Any = None, owner_id: Optional[str] = None):
+        self.work = Path(work)
+        self.ident = ident
+        self.owner_id = owner_id if ident is not None else None
+
+    @property
+    def isolated(self) -> bool:
+        return self.ident is not None
+
+    def new_dir(self, prefix: str) -> Path:
+        if self.ident is not None:
+            return Path(self.ident.workspace(prefix))
+        self.work.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=prefix, dir=self.work))
+
+    def run(self, command: str, cwd: Path, timeout: int) -> dict[str, Any]:
+        started = time.monotonic()
+        env = {k: os.environ[k] for k in _SAFE_ENV if k in os.environ}
+        env["CI"] = "1"
+        home = None
+        if self.ident is None:
+            self.work.mkdir(parents=True, exist_ok=True)
+            home = tempfile.mkdtemp(prefix="home-", dir=self.work)
+            env.update(HOME=home, TMPDIR=home)
+        try:
+            done = _owned_run(shlex.split(command), cwd=cwd, env=env, timeout=timeout,
+                              owner_id=self.owner_id)
+            ok, code = done.returncode == 0, done.returncode
+            out = (done.stdout or "") + (done.stderr or "")
+        except subprocess.TimeoutExpired:
+            ok, code, out = False, None, f"timed out after {timeout}s (the whole tree was ended)"
+        except OSError as exc:
+            ok, code, out = False, None, f"could not run: {exc}"
+        finally:
+            if home:
+                shutil.rmtree(home, ignore_errors=True)
+        return {"command": command, "ok": ok, "exit_code": code,
+                "seconds": round(time.monotonic() - started, 2), "tail": out[-800:]}
 
 
 def default_runner(command: str, cwd: Path, timeout: int) -> dict[str, Any]:
-    started = time.monotonic()
-    env = {k: os.environ[k] for k in _SAFE_ENV if k in os.environ}
-    env["CI"] = "1"
+    """One command, unisolated, with its own throwaway HOME and its whole tree ended on timeout."""
+    return Isolation(Path(tempfile.gettempdir()) / "boss-bench-quality").run(command, cwd, timeout)
+
+
+@contextlib.contextmanager
+def isolation(work: Path, *, require: bool = False) -> Iterator[Isolation]:
+    """An Isolation for one measurement: a sandbox uid when this host has boss-sandbox-exec
+    (released, with everything it ran, at the end), else unisolated — refused when `require`."""
+    from ..services import sandbox_identity
+
+    owner_id = f"bench_quality_{uuid.uuid4().hex[:12]}"
+    ident = None
     try:
-        done = subprocess.run(shlex.split(command), cwd=cwd, capture_output=True, text=True,
-                              timeout=timeout, env=env)
-        ok, code, out = done.returncode == 0, done.returncode, done.stdout + done.stderr
-    except subprocess.TimeoutExpired:
-        ok, code, out = False, None, f"timed out after {timeout}s"
-    except OSError as exc:
-        ok, code, out = False, None, f"could not run: {exc}"
-    return {"command": command, "ok": ok, "exit_code": code,
-            "seconds": round(time.monotonic() - started, 2), "tail": out[-800:]}
+        ident = sandbox_identity.acquire(owner_id, what="bench quality", seed_logins=False)
+    except sandbox_identity.SandboxUnavailable as exc:
+        if require:
+            raise IsolationRequired(f"the agent's tests cannot be sandboxed here: {exc}") from None
+    if ident is None and require:
+        raise IsolationRequired(
+            "the agent's tests would run UNISOLATED as you (no boss-sandbox-exec on this host): "
+            "pass --allow-unisolated to accept that, or run in the worker image")
+    try:
+        yield Isolation(work, ident, owner_id)
+    finally:
+        if ident is not None:
+            sandbox_identity.release(owner_id)
 
 
 def run_suite(commands: list[str], cwd: Path, run: Runner, timeout: int) -> dict[str, Any]:
@@ -364,11 +451,13 @@ def reference_tree(fixture: dict[str, bytes], solution: dict[str, bytes],
 
 def seeded_bug_check(*, reference: dict[str, bytes], tests: dict[str, bytes],
                      bugs: list[dict[str, Any]], commands: list[str], work: Path,
-                     run: Runner = default_runner,
+                     run: Optional[Runner] = None, iso: Optional[Isolation] = None,
                      timeout: int = SUITE_TIMEOUT_S) -> dict[str, Any]:
     """How many seeded bugs the given test files catch, on the task's reference."""
+    iso = iso or Isolation(work)
+    run = run or iso.run
     out: dict[str, Any] = {"total": len(bugs), "caught": 0, "valid": False, "bugs": []}
-    base = write_tree({**reference, **tests}, Path(tempfile.mkdtemp(prefix="ref-", dir=work)))
+    base = write_tree({**reference, **tests}, iso.new_dir("ref-"))
     try:
         first = run_suite(commands, base, run, timeout)
     finally:
@@ -381,7 +470,7 @@ def seeded_bug_check(*, reference: dict[str, bytes], tests: dict[str, bytes],
     out["valid"] = True
     for bug in bugs:
         tree = write_tree({**apply_bug(reference, bug), **tests},
-                          Path(tempfile.mkdtemp(prefix=f"bug-{bug['id']}-", dir=work)))
+                          iso.new_dir(f"bug-{bug['id']}-"))
         try:
             r = run_suite(commands, tree, run, timeout)
         finally:
@@ -394,9 +483,12 @@ def seeded_bug_check(*, reference: dict[str, bytes], tests: dict[str, bytes],
 
 def mutation_check(*, tree: dict[str, bytes], diff: dict[str, dict[str, Any]],
                    test_paths: Optional[Iterable[str]], commands: list[str], work: Path,
-                   max_mutants: int = DEFAULT_MAX_MUTANTS, run: Runner = default_runner,
+                   max_mutants: int = DEFAULT_MAX_MUTANTS, run: Optional[Runner] = None,
+                   iso: Optional[Isolation] = None,
                    timeout: int = MUTANT_TIMEOUT_S) -> dict[str, Any]:
     """Mutants on the lines the change added to non-test source files, against its own tests."""
+    iso = iso or Isolation(work)
+    run = run or iso.run
     candidates: list[Mutant] = []
     for path, info in sorted(diff.items()):
         if is_test_path(path, test_paths) or path not in tree or not info["added"]:
@@ -408,7 +500,7 @@ def mutation_check(*, tree: dict[str, bytes], diff: dict[str, dict[str, Any]],
     if not chosen:
         out["reason"] = "no mutable line in the change's source files"
         return out
-    root = write_tree(tree, Path(tempfile.mkdtemp(prefix="mut-", dir=work)))
+    root = write_tree(tree, iso.new_dir("mut-"))
     try:
         first = run_suite(commands, root, run, timeout)
         if not first["ok"]:
@@ -457,9 +549,23 @@ def empty_metrics() -> dict[str, Any]:
 
 
 def measure_quality(suite: dict[str, Any], task: dict[str, Any], *, checkout: Path, base_sha: str,
-                    work: Path, run: Runner = default_runner,
+                    work: Path, run: Optional[Runner] = None, require_isolation: bool = False,
                     diff_text: Optional[str] = None) -> dict[str, Any]:
-    """{"metrics": {...}, "detail": {...}} for the branch checked out at `checkout`."""
+    """{"metrics": {...}, "detail": {...}} for the branch checked out at `checkout`. The
+    branch's tests are untrusted: they run in a sandbox when the host has one (`isolation`),
+    and `require_isolation` refuses to run them otherwise (IsolationRequired)."""
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    with isolation(work, require=require_isolation) as iso:
+        out = _measure(suite, task, checkout=checkout, base_sha=base_sha, work=work, run=run,
+                       iso=iso, diff_text=diff_text)
+    out["detail"]["isolated"] = iso.isolated
+    return out
+
+
+def _measure(suite: dict[str, Any], task: dict[str, Any], *, checkout: Path, base_sha: str,
+             work: Path, run: Optional[Runner], iso: Isolation,
+             diff_text: Optional[str]) -> dict[str, Any]:
     from .suite import resolve, tree_files
 
     cfg = quality_config(suite, task)
@@ -478,12 +584,12 @@ def measure_quality(suite: dict[str, Any], task: dict[str, Any], *, checkout: Pa
         reference = reference_tree(fixture, solution, cfg["test_paths"])
         tests = {rel: data for rel, data in tree.items() if is_test_path(rel, cfg["test_paths"])}
         sb = seeded_bug_check(reference=reference, tests=tests, bugs=bugs, commands=commands,
-                              work=work, run=run)
+                              work=work, run=run, iso=iso)
         metrics["seeded_bugs_caught"], metrics["seeded_bugs_total"] = sb["caught"], sb["total"]
         detail["seeded_bugs"] = sb
     if cfg["mutation"]:
         mu = mutation_check(tree=tree, diff=diff, test_paths=cfg["test_paths"], commands=commands,
-                            work=work, max_mutants=cfg["max_mutants"], run=run)
+                            work=work, max_mutants=cfg["max_mutants"], run=run, iso=iso)
         metrics["mutants_killed"], metrics["mutants_total"] = mu["killed"], mu["total"]
         metrics["mutation_score"] = mu["score"]
         detail["mutation"] = mu

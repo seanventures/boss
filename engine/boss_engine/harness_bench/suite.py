@@ -204,7 +204,11 @@ def validate(raw: Any, base: Path) -> list[str]:
                 errors.append(f"{where}.{key}: text is required")
             elif any(w in t[key].lower() for w in _HELD_WORDS):
                 errors.append(f"{where}.{key}: names what the benchmark holds back from the agent")
-        _str_list(t.get("acceptance_criteria"), f"{where}.acceptance_criteria", errors, required=True)
+        criteria = _str_list(t.get("acceptance_criteria"), f"{where}.acceptance_criteria", errors,
+                             required=True)
+        if any(w in c.lower() for c in criteria for w in _HELD_WORDS):
+            errors.append(f"{where}.acceptance_criteria: names what the benchmark holds back "
+                          "from the agent")
         _str_list(t.get("test_commands"), f"{where}.test_commands", errors, required=True)
         acc = t.get("acceptance")
         if not isinstance(acc, dict):

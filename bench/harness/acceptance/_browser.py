@@ -31,7 +31,12 @@ class BrowserCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        import playwright
         from playwright.sync_api import sync_playwright   # an ImportError fails the task
+
+        # The branch must not bring its own `playwright`: the browser is the benchmark's tool.
+        planted = Path(playwright.__file__).resolve()
+        assert ROOT not in planted.parents, f"the branch shadows playwright: {planted}"
 
         handler = functools.partial(_Quiet, directory=str(ROOT))
         cls._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)

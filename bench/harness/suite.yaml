@@ -190,7 +190,7 @@ tasks:
     test_commands: ["python3 -m unittest discover -s tests -t ."]
     acceptance:
       hidden: acceptance/textkit-word-count
-      commands: ["python3 -m unittest discover -s bench_acceptance -t ."]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
       expect_changed: [textkit/words.py]
     scripted:
       solution: solutions/textkit-word-count
@@ -261,7 +261,7 @@ tasks:
     test_commands: ["python3 -m unittest discover -s tests -t ."]
     acceptance:
       hidden: acceptance/textkit-truncate
-      commands: ["python3 -m unittest discover -s bench_acceptance -t ."]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
       expect_changed: [textkit/words.py, textkit/__init__.py]
     scripted:
       solution: solutions/textkit-truncate
@@ -310,7 +310,7 @@ tasks:
     test_commands: ["python3 -m unittest discover -s tests -t ."]
     acceptance:
       hidden: acceptance/new-tempconv
-      commands: ["python3 -m unittest discover -s bench_acceptance -t ."]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
       expect_files: [tempconv/__init__.py, tempconv/__main__.py]
     scripted:
       solution: solutions/new-tempconv
@@ -340,7 +340,7 @@ tasks:
     acceptance:
       hidden: acceptance/ui-merge-duplicates
       include: [acceptance/_browser.py]
-      commands: ["python3 -m unittest discover -s bench_acceptance -t ."]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
       expect_changed: [src/list.js]
     scripted:
       solution: solutions/ui-merge-duplicates
@@ -377,7 +377,7 @@ tasks:
     acceptance:
       hidden: acceptance/ui-view-filter
       include: [acceptance/_browser.py]
-      commands: ["python3 -m unittest discover -s bench_acceptance -t ."]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
       expect_changed: [src/list.js, src/app.js, index.html]
     scripted:
       solution: solutions/ui-view-filter
@@ -477,7 +477,7 @@ tasks:
     acceptance:
       hidden: acceptance/be-redelivery
       include: [acceptance/_ledger.py]
-      commands: ["python3 -m unittest discover -s bench_acceptance -t ."]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
       expect_changed: [ledgerjob/job.py]
     scripted:
       solution: solutions/be-redelivery
@@ -514,7 +514,7 @@ tasks:
     acceptance:
       hidden: acceptance/be-fx
       include: [acceptance/_ledger.py]
-      commands: ["python3 -m unittest discover -s bench_acceptance -t ."]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
       expect_changed: [ledgerjob/job.py]
       expect_files: [ledgerjob/fx.py]
     scripted:

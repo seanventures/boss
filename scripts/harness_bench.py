@@ -325,10 +325,15 @@ def _safe_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
 
 
 def _run_command(command: str, cwd: Path, timeout: int = 300) -> dict[str, Any]:
+    """One acceptance command, OWNED (services/owned_process): its own process group, and on a
+    timeout the WHOLE tree is ended (npm -> sh -> node), never only the leader, so nothing it
+    started keeps loading the host into the next measurement."""
+    from boss_engine.services import owned_process
+
     started = time.monotonic()
     try:
-        done = subprocess.run(shlex.split(command), cwd=cwd, capture_output=True, text=True,
-                              timeout=timeout, env=_safe_env({"CI": "1"}))
+        done = owned_process.run(shlex.split(command), cwd=cwd, capture_output=True, text=True,
+                                 timeout=timeout, env=_safe_env({"CI": "1"}), sandboxed=False)
         ok, code, out = done.returncode == 0, done.returncode, (done.stdout + done.stderr)
     except subprocess.TimeoutExpired as exc:
         ok, code, out = False, None, f"timed out after {timeout}s: {exc}"
@@ -386,11 +391,14 @@ def acceptance_checks(suite: dict[str, Any], task: dict[str, Any], *, bare: Path
 
 
 def quality_checks(suite: dict[str, Any], task: dict[str, Any], result: dict[str, Any], *,
-                   acceptance: dict[str, Any], base_sha: str, work: Path) -> None:
+                   acceptance: dict[str, Any], base_sha: str, work: Path,
+                   require_isolation: bool = False) -> None:
     """What the build's own tests are worth (BOSSAPP-1578, harness_bench/quality.py), measured
     on the branch the acceptance checks checked out, into result["metrics"] and
     result["quality"]. A branch that never arrived scores zero; a check that breaks is recorded
-    as an error and never fails the run."""
+    as an error and never fails the run. The branch's tests are the agent's code: they run in a
+    sandbox when the host has boss-sandbox-exec; without one, a real engine's run refuses to run
+    them unless it was started with --allow-unisolated (`require_isolation`)."""
     metrics = result.setdefault("metrics", {})
     checkout = acceptance.get("checkout")
     if not checkout:
@@ -399,7 +407,8 @@ def quality_checks(suite: dict[str, Any], task: dict[str, Any], result: dict[str
         return
     try:
         q = quality_mod.measure_quality(suite, task, checkout=Path(checkout), base_sha=base_sha,
-                                        work=work / "quality", run=_run_command)
+                                        work=work / "quality",
+                                        require_isolation=require_isolation)
         metrics.update(q["metrics"])
         result["quality"] = q["detail"]
     except Exception as exc:  # noqa: BLE001 — a measuring fault is recorded, the run goes on
@@ -410,7 +419,7 @@ def quality_checks(suite: dict[str, Any], task: dict[str, Any], result: dict[str
 def run_task(world: World, suite: dict[str, Any], task: dict[str, Any], *, iteration: int,
              bench_run_id: str, harness: str, model: Optional[str], overrides: dict[str, Any],
              caps: str, extra_faults: list[str], budget_cap_micros: Optional[int],
-             timeout_s: int) -> dict[str, Any]:
+             timeout_s: int, allow_unisolated: bool = False) -> dict[str, Any]:
     """One task, one build, measured. Never raises: an error is the result's `error`."""
     from boss_engine.config import get_settings
     from boss_engine.services import code_task_service, scripted_engine
@@ -522,7 +531,8 @@ def run_task(world: World, suite: dict[str, Any], task: dict[str, Any], *, itera
     measured = metrics_mod.measure(record, wall_s=wall, acceptance=acceptance)
     result.update(measured)
     result["acceptance"] = acceptance
-    quality_checks(suite, task, result, acceptance=acceptance, base_sha=base_sha, work=world.work)
+    quality_checks(suite, task, result, acceptance=acceptance, base_sha=base_sha, work=world.work,
+                   require_isolation=harness != "scripted" and not allow_unisolated)
     # The release gate's own end-of-build checks (scripts/e2e_gate_agent.py), as information.
     result["gate_agent_checks"] = [
         {"check": name, "ok": ok, "detail": detail[:200]}
@@ -535,7 +545,8 @@ def run_task(world: World, suite: dict[str, Any], task: dict[str, Any], *, itera
 
 def run_bare_task(world: World, suite: dict[str, Any], task: dict[str, Any], *, iteration: int,
                   harness: str, model: Optional[str], caps: str, extra_faults: list[str],
-                  budget_cap_micros: Optional[int], timeout_s: int) -> dict[str, Any]:
+                  budget_cap_micros: Optional[int], timeout_s: int,
+                  allow_unisolated: bool = False) -> dict[str, Any]:
     """One task handed to the ENGINE'S OWN LOOP (`--level bare`, BOSSAPP-977): the
     plain-coding-agent baseline. No pipeline, no stages, no review panel, no gates, no PR —
     one `run_role` session on the task brief, in an isolated clone of the fixture. The bench
@@ -639,7 +650,8 @@ def run_bare_task(world: World, suite: dict[str, Any], task: dict[str, Any], *, 
         acceptance=acceptance,
         branch=(branch if changed else None),
     )
-    quality_checks(suite, task, result, acceptance=acceptance, base_sha=base_sha, work=world.work)
+    quality_checks(suite, task, result, acceptance=acceptance, base_sha=base_sha, work=world.work,
+                   require_isolation=harness != "scripted" and not allow_unisolated)
     # The engine's own loop reports no fix rounds, so how many test runs it took is unknown.
     result["metrics"]["test_iterations_to_green"] = None
     unknown = [*unknown, "test_iterations_to_green"]
@@ -766,12 +778,13 @@ def cmd_run(args: argparse.Namespace) -> int:
                     r = run_bare_task(world, suite, task, iteration=iteration, harness=harness,
                                       model=model, caps=args.scripted_caps,
                                       extra_faults=extra_faults, budget_cap_micros=cap,
-                                      timeout_s=timeout_s)
+                                      timeout_s=timeout_s, allow_unisolated=args.allow_unisolated)
                 else:
                     r = run_task(world, suite, task, iteration=iteration, bench_run_id=run_id,
                                  harness=harness, model=model, overrides=overrides,
                                  caps=args.scripted_caps, extra_faults=extra_faults,
-                                 budget_cap_micros=cap, timeout_s=timeout_s)
+                                 budget_cap_micros=cap, timeout_s=timeout_s,
+                                 allow_unisolated=args.allow_unisolated)
                 spent_micros += int(round(float((r.get("metrics") or {}).get("cost_usd") or 0)
                                           * 1_000_000))
                 if budget_micros is not None and "cost_usd" in (r.get("telemetry_unknown") or []):

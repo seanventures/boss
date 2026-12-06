@@ -91,6 +91,8 @@ def test_the_suite_has_the_designed_shape(suite):
     (lambda r: _task(r, "be-fx")["quality"].update(seeded_bugs="seeded_bugs/be-redelivery.yaml"),
      "matches 0 times"),
     (lambda r: _task(r, "be-fx")["quality"].update(mutants=3), "unknown key"),
+    (lambda r: _task(r, "be-fx")["acceptance_criteria"].append("bench_acceptance passes"),
+     "acceptance_criteria: names what the benchmark holds back"),
     (lambda r: r["fixtures"]["pantry-ui"].update(requires=["gpu"]), "unknown requirement"),
 ])
 def test_the_validator_catches_a_careless_edit(mutate, words):
@@ -148,7 +150,7 @@ def test_a_fixture_never_holds_what_the_benchmark_holds_back(suite):
             path = resolve(suite, rel)
             for fx in suite["fixtures"].values():
                 assert resolve(suite, fx["path"]) not in path.parents, (t["id"], rel)
-        brief = (t["title"] + t["instructions"]).lower()
+        brief = (t["title"] + t["instructions"] + " ".join(t["acceptance_criteria"])).lower()
         assert "bench_acceptance" not in brief and "seeded" not in brief, t["id"]
 
 
