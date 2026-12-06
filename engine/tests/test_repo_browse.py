@@ -514,3 +514,16 @@ def test_only_a_single_organisation_install_counts_as_single_tenant():
     assert repo_browse.single_org_install(_Orgs(1)) is True
     assert repo_browse.single_org_install(_Orgs(2)) is False
     assert repo_browse.single_org_install(_Orgs(0)) is False
+
+
+def test_a_recursive_tree_lists_every_file_by_path_and_no_folders(repo, fixture_repo):
+    """The Repo tab's file tree and Go to file read the whole tree in one call (BOSSAPP-1577)."""
+    out = repo.tree("main", recursive=True)
+    paths = [i["path"] for i in out["items"]]
+    assert paths == sorted(paths)
+    assert "lib/new.py" in paths and "app.py" in paths and "lib" not in paths
+    assert all(i["type"] != "tree" for i in out["items"])
+    under = repo.tree(fixture_repo["first"], "lib", recursive=True)
+    assert [i["path"] for i in under["items"]] == ["lib/old.py"]
+    # Without it, still one folder: the folder row, not its files.
+    assert "lib" in [i["path"] for i in repo.tree("main")["items"]]

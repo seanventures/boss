@@ -1,7 +1,7 @@
 """A PROJECT'S REPOSITORY AT ANY REF over HTTP (BOSSAPP-1576; services/repo_browse.py).
 
 GET /v1/projects/{id}/repo/refs                         its repositories, branches and tags
-GET /v1/projects/{id}/repo/tree?ref=&path=              one folder at a ref
+GET /v1/projects/{id}/repo/tree?ref=&path=&recursive=   one folder (or every file under it)
 GET /v1/projects/{id}/repo/file?ref=&path=              one file at a ref (binary/large: described)
 GET /v1/projects/{id}/repo/commits?ref=&path=&skip=     the commits touching a path (file history)
 GET /v1/projects/{id}/repo/blame?ref=&path=             per line: commit, author, date
@@ -256,9 +256,12 @@ def repo_refs(project_id: str, repo: Optional[str] = _REPO) -> Any:
 @router.get(BASE + "/tree", responses=_doc(RepoTreeResponse))
 @permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
 def repo_tree(project_id: str, repo: Optional[str] = _REPO, ref: Optional[str] = _REF,
-              path: str = Query(default="", max_length=1000)) -> Any:
-    """One folder at a ref: folders first, then files, each with its type and size."""
-    return _read(project_id, repo, lambda r: r.tree(ref, path))
+              path: str = Query(default="", max_length=1000),
+              recursive: bool = Query(default=False,
+                                      description="Every file under the folder (capped)")) -> Any:
+    """One folder at a ref: folders first, then files, each with its type and size. With
+    `recursive`, every file under it, by path (the Repo tab's tree and Go to file)."""
+    return _read(project_id, repo, lambda r: r.tree(ref, path, recursive=recursive))
 
 
 @router.get(BASE + "/file", responses=_doc(RepoFileResponse))
