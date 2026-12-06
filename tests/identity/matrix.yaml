@@ -161,7 +161,7 @@
 "GET /v1/agent-templates/links": ["permit agent:read @ project(query=project_id)", "OAPVU"]
 "GET /v1/agent-templates/map": ["permit agent:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/agent-templates/map": ["permit agent:publish @ project(body=project_id)", "OA"]
-"POST /v1/agent-templates/{template_id}/agents": ["permit agent:create @ project(body=project_id)", "OAP"]
+"POST /v1/agent-templates/{template_id}/agents": ["permit agent:publish @ project(body=project_id)", "OA"]
 "GET /v1/agent-templates/{template_id}/new-agent": ["permit agent:read @ project(query=project_id)", "OAPVU"]
 "GET /v1/agent-triggers/preview": ["permit agent:read @ project(query=project_id)", "OAPVU"]
 "DELETE /v1/agent-triggers/{trigger_id}": ["permit agent:deploy @ project(query=project_id)", "OA"]

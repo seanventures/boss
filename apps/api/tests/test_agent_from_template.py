@@ -8,7 +8,8 @@ Pinned here, over HTTP on a seeded project:
   receipt names the template, its upstream commit and what was granted;
 * no other role changes: not its skills, MCP servers, spec or Studio profiles — enforced across
   every template of one whole division, including the template's own shared base role;
-* only a principal who may create agents AND grant may do it (403 otherwise);
+* only a principal who may create agents AND grant may do it (403 otherwise); under identity it is
+  agent:publish, as installing a template: an Admin may, an Operator is refused;
 * a retry returns the agent already made (200, nothing written); another existing key or a key
   BOSS ships a role for is refused (409), an unknown template 404, and POST /v1/agents refuses
   the birth kind (it would skip the playbook, profile and link).
@@ -19,9 +20,11 @@ from pathlib import Path
 from uuid import uuid4
 
 import yaml
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from apps.api.app import main as api_main
+from apps.api.tests.identity_fixtures import IdentityWorld
 
 PROJECT = "boss-dogfood"
 TEMPLATE = "agency_testing_api_tester"
@@ -221,3 +224,27 @@ def test_only_a_creator_who_may_grant_may_create_from_a_template(client, engine,
                              "AND event_type = 'agent.born_from_template' "
                              "AND entity_id = 'authz_tester'"), {"p": PROJECT}).scalar()
     assert who == "ceo", "the actor is the signed-in principal"
+
+
+def test_under_identity_an_admin_creates_from_a_template_and_an_operator_is_refused(engine):
+    """agent:publish, as installing a template and Studio publish: owners and admins only."""
+    world = IdentityWorld.create(engine)
+    world.claimed()
+    admin, operator = world.person("t2-admin"), world.person("t2-operator")
+    world.bind(admin, "admin", project=world.project_a)
+    world.bind(operator, "operator", project=world.project_a)
+    client = TestClient(api_main.app, raise_server_exceptions=False)
+    headers = {"sec-fetch-site": "same-origin"}
+    body = {"project_id": world.project_a, "name": "Gate Tester", "skills": [], "mcp_servers": []}
+
+    with world.acting_as(world.ctx(operator)):
+        refused = client.post(f"/v1/agent-templates/{TEMPLATE}/agents", json=body, headers=headers)
+    assert refused.status_code == 403, refused.text
+    with engine.connect() as c:
+        assert not c.execute(text("SELECT 1 FROM roles WHERE project_id = :p AND role_key = 'gate_tester'"),
+                             {"p": world.project_a}).first(), "a refusal writes nothing"
+
+    with world.acting_as(world.ctx(admin)):
+        made = client.post(f"/v1/agent-templates/{TEMPLATE}/agents", json=body, headers=headers)
+    assert made.status_code == 201, made.text
+    assert made.json()["created"] is True and made.json()["role_key"] == "gate_tester"

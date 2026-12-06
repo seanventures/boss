@@ -10,13 +10,16 @@
  *
  * GET  /v1/agent-templates/{id}/new-agent  — the offer (defaults, key, base role, step count)
  * POST /v1/agent-templates/{id}/agents     — the birth (playbook + chosen grants + profile + link)
+ *
+ * Owners and admins only: agent:publish, the permission of installing a template and Studio
+ * publish. Refused, the form says why and its Review and Create stay greyed with that reason.
  */
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Check, Plus, UserPlus } from "@phosphor-icons/react";
 
 import { errorSentence, loadGrantable, type GrantableSkill } from "../../lib/agents";
 import { apiWrite } from "../../lib/api-write";
-import { GatedButton } from "../../components/gated";
+import { GatedButton, useGate } from "../../components/gated";
 import { HelpTip } from "../help-tip";
 
 export type TemplateOffer = {
@@ -54,6 +57,7 @@ export function TemplateAgentForm({ projectId, actor, templateId, onMade, onCanc
   const [step, setStep] = useState<"choose" | "confirm">("choose");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState("");
+  const gate = useGate("agent:publish", projectId);
 
   useEffect(() => {
     let alive = true;
@@ -127,7 +131,7 @@ export function TemplateAgentForm({ projectId, actor, templateId, onMade, onCanc
                   onClick={() => setStep("choose")} disabled={busy}>
             <ArrowLeft size={12} aria-hidden /> Back
           </button>
-          <GatedButton permission="agent:create" type="button" className="wf-btn wf-btn-primary"
+          <GatedButton permission="agent:publish" projectId={projectId} type="button" className="wf-btn wf-btn-primary"
                        data-testid="aq-tpl-create" disabled={busy}
                        title="Makes the agent and grants what is listed, with a receipt"
                        onClick={() => void create()}>
@@ -202,11 +206,13 @@ export function TemplateAgentForm({ projectId, actor, templateId, onMade, onCanc
         ) : null}
       </fieldset>
       {failed ? <p className="aq-bad" role="alert">{failed}</p> : null}
+      {!gate.allowed ? <p className="detail" data-testid="aq-tpl-refused">{gate.reason}</p> : null}
       <div className="aq-row">
         <button type="button" className="wf-btn wf-btn-sm" onClick={onCancel} title="Close without creating">Cancel</button>
-        <button type="button" className="wf-btn wf-btn-primary" data-testid="aq-tpl-review"
-                disabled={!name.trim()} title="See what will be made before it is"
-                onClick={() => setStep("confirm")}>Review</button>
+        <GatedButton permission="agent:publish" projectId={projectId} type="button" className="wf-btn wf-btn-primary"
+                     data-testid="aq-tpl-review" disabled={!name.trim()}
+                     title={name.trim() ? "See what will be made before it is" : "Give it a name first"}
+                     onClick={() => setStep("confirm")}>Review</GatedButton>
       </div>
     </div>
   );

@@ -9,9 +9,25 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const { apiWrite } = vi.hoisted(() => ({ apiWrite: vi.fn() }));
+const { apiWrite, gates } = vi.hoisted(() => ({ apiWrite: vi.fn(), gates: { refused: "" as string, asked: [] as string[] } }));
 vi.mock("../lib/api-write", () => ({ apiWrite }));
-vi.mock("../components/gated", () => ({ GatedButton: ({ permission, ...props }: any) => <button {...props} /> }));
+// The real gate's shape: refused, the control is aria-disabled, its tooltip is the reason, a press does nothing.
+vi.mock("../components/gated", () => {
+  const gate = (permission: string) => {
+    gates.asked.push(permission);
+    const allowed = !gates.refused;
+    return { allowed, reason: gates.refused,
+             props: allowed ? {} : { "aria-disabled": true, title: gates.refused },
+             guard: (fn?: (e: any) => unknown) => (e: any) => { if (allowed) fn?.(e); } };
+  };
+  return {
+    useGate: gate,
+    GatedButton: ({ permission, projectId, onClick, title, ...props }: any) => {
+      const g = gate(permission);
+      return <button {...props} title={g.allowed ? title : g.reason} {...g.props} onClick={g.guard(onClick)} />;
+    },
+  };
+});
 vi.mock("../app/help-tip", () => ({ HelpTip: () => null }));
 
 import { TemplateAgentForm, confirmLines, type TemplateOffer } from "../app/agents/template-agent-form";
@@ -47,6 +63,7 @@ afterEach(() => {
   act(() => { root?.unmount(); });
   host?.remove(); root = null; host = null;
   vi.unstubAllGlobals(); apiWrite.mockReset();
+  gates.refused = ""; gates.asked = [];
 });
 
 async function mount(onMade = vi.fn()) {
@@ -112,4 +129,17 @@ it("words the confirm step for one of each and an unused shared agent", () => {
   const one = { ...OFFER, playbook_skill: null, base_role: { ...OFFER.base_role, named_on_steps: 0 } };
   expect(confirmLines(one, "  ", ["a"], ["b"])).toEqual([
     "New agent API Tester, on its own role", "Holds 1 skill and 1 MCP server", "Integration Validator is not changed"]);
+});
+
+it("is gated on agent:publish: an operator sees why, and Review never opens the confirm step", async () => {
+  gates.refused = "Needs \u201cPublish agents\u201d, ask an Admin";
+  await mount();
+  expect(new Set(gates.asked)).toEqual(new Set(["agent:publish"]));
+  expect($("aq-tpl-refused")!.textContent).toBe("Needs \u201cPublish agents\u201d, ask an Admin");
+  const review = $("aq-tpl-review")!;
+  expect(review.getAttribute("aria-disabled")).toBe("true");
+  expect(review.getAttribute("title")).toBe("Needs \u201cPublish agents\u201d, ask an Admin");
+  await click(review);
+  expect($("aq-tpl-confirm")).toBeNull();
+  expect(apiWrite).not.toHaveBeenCalled();
 });

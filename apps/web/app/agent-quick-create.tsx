@@ -674,10 +674,11 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
               </div>
               <span className="aq-tpl-actions">
                 {agency ? (
-                  <GatedButton permission="agent:create" type="button" className="wf-btn wf-btn-primary"
+                  <GatedButton permission="agent:publish" projectId={projectId} type="button" className="wf-btn wf-btn-primary"
                           data-testid={`aq-template-create-${t.id}`} disabled={!!working}
                           aria-expanded={making === t.id}
-                          title="A new agent on its own role, with this playbook and the skills you choose"
+                          title={working ? "Wait until the template being added finishes"
+                                 : "A new agent on its own role, with this playbook and the skills you choose"}
                           onClick={() => setMaking(making === t.id ? "" : t.id)}>
                     <UserPlus size={14} aria-hidden /> Create agent
                   </GatedButton>

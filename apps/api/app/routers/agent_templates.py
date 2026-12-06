@@ -33,8 +33,10 @@ A NEW AGENT FROM A TEMPLATE (BOSSAPP-1565, engine/boss_engine/services/agent_fro
   missing_skills[], mcp_servers[], missing_integrations[], base_role{role_key, name, installed,
   named_on_steps}, already_made[]}``. ``skills``/``mcp_servers`` are the pre-ticked defaults.
 * ``POST /v1/agent-templates/{template_id}/agents`` ``{project_id, name?, role_key?, purpose?,
-  skills?, mcp_servers?, reports_to?, team?}`` (agent:create; plus workflow_manage when it grants
-  skills or MCP servers beyond the playbook, as POST /v1/agents) — 201 with the new agent,
+  skills?, mcp_servers?, reports_to?, team?}`` (agent:publish — owners and admins, as installing
+  a template and Studio publish; without enforced identity the same role_review member check the
+  Install route makes; plus workflow_manage when it grants skills or MCP servers beyond the
+  playbook, as POST /v1/agents) — 201 with the new agent,
   ``created: true``, ``granted``, ``studio_profile``, ``receipt_id``. The same template asked
   again under the same key is a retry: 200 with ``created: false`` and nothing written. Any other
   existing key, or a key BOSS ships a role for, is 409; an unknown template 404.
@@ -116,11 +118,13 @@ def build_agent_templates_router(
                 _fail(error)
 
     @router.post("/v1/agent-templates/{template_id}/agents", status_code=201)
-    @permit(P.AGENT_CREATE, scope=Scope.project(body="project_id"))
+    @permit(P.AGENT_PUBLISH, scope=Scope.project(body="project_id"))
     def create_agent_from_template(template_id: str, body: AgentFromTemplateBody,
                                    response: Response) -> dict[str, Any]:
         """A NEW agent from the template, on its own role: playbook, profile, chosen grants."""
         with begin(engine) as connection:
+            # Owners and admins only (agent:publish, as POST /v1/agent-studio/templates/{id}/install);
+            # without enforced identity, the same role_review member check that route makes.
             actor = require_write_actor(connection, body.project_id, body.actor, "role_review")
             if body.skills != [] or body.mcp_servers != []:
                 # Granting is the same permission everywhere it happens (POST /v1/agents).
