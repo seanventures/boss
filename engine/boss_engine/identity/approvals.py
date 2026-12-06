@@ -275,8 +275,7 @@ def seat_refusal(db: Any, org_id: str, tier: int, wanted: tuple[str, ...]) -> Ap
     """Who to ask, not just "ask an Admin": the refusal names the people who hold the seat(s) now
     and where seats are changed (Identity › Approval seats). A vacant seat says an Owner stands in."""
     held = holders(db, org_id)
-    ids = eligible_people(db, list(dict.fromkeys(pid for seat in wanted for pid in held.get(seat, ()))),
-                          exclude)
+    ids = eligible_people(db, list(dict.fromkeys(pid for seat in wanted for pid in held.get(seat, ()))), ())
     names = _names(db, ids)
     listed = [{"principal_id": pid, "display_name": names.get(pid, pid)} for pid in ids]
     seat_words = " or ".join(wanted)
@@ -315,7 +314,8 @@ def who_may_approve(db: Any, org_id: str, tier: Any, exclude: Any = ()) -> Optio
     if waiver(db, org_id)["effective"]:
         return None
     held = holders(db, org_id)
-    ids = list(dict.fromkeys(pid for seat in wanted for pid in held.get(seat, ())))
+    ids = eligible_people(db, list(dict.fromkeys(pid for seat in wanted for pid in held.get(seat, ()))),
+                          exclude)
     names = _names(db, ids)
     people = [names.get(pid) or "someone" for pid in ids]
     seat_words = " or ".join(seat_label(s) for s in wanted)

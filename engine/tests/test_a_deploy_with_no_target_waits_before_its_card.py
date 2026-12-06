@@ -241,3 +241,22 @@ def test_who_can_approve_is_eligible_people_once_never_the_requester(monkeypatch
                                     exclude={"usr_req"})
     assert got == ["usr_a", "usr_b"]
     assert approvals.eligible_people(None, ["usr_a", "usr_a"]) == ["usr_a"]
+
+
+def test_the_card_and_the_refusal_use_the_eligible_list(monkeypatch):
+    """Review of the video 2 fix: the card's list must drop the requester's alternate account,
+    and the seat refusal must still build (it raised NameError when the call sat in the wrong
+    function)."""
+    from boss_engine.identity import approvals
+
+    people = {"usr_req": ("req@example.com", "pat lee"), "usr_alt": ("req@example.com", "pat (alt)"),
+              "usr_a": ("ana@example.com", "ana diaz"), "usr_a2": ("ana@example.com", "ana d.")}
+    monkeypatch.setattr(approvals, "_identities", lambda db, ids: {i: people[i] for i in ids if i in people})
+    monkeypatch.setattr(approvals, "waiver", lambda db, org: {"effective": False})
+    monkeypatch.setattr(approvals, "holders",
+                        lambda db, org: {"ceo": ["usr_alt", "usr_a"], "cao": ["usr_a2"]})
+    monkeypatch.setattr(approvals, "_names", lambda db, ids: {i: people[i][1] for i in ids})
+    card = approvals.who_may_approve(None, "org_1", 3, exclude={"usr_req"})
+    assert card["holders"] == ["ana diaz"]
+    refused = approvals.seat_refusal(None, "org_1", 3, ("ceo", "cao"))
+    assert refused.code == "seat_required" and "ana diaz" in refused.message
