@@ -28787,7 +28787,8 @@ def start_delivery_workflow_endpoint(payload: WorkflowStartBody) -> dict:
 
 
 def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = None, *,
-                            ticket: Optional[dict] = None) -> dict:
+                            ticket: Optional[dict] = None,
+                            staffing: Optional[dict] = None) -> dict:
     """THE start path behind POST /v1/delivery-workflows/start: the one door, for HTTP and the
     chat's start card (a route handler is FastAPI's to call: test_no_code_calls_a_route_handler).
 
@@ -28798,7 +28799,11 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
     `ticket`: an `input.ticket` a server-side caller already resolved (ticket_intake.ticket_input
     — New work, Start from a ticket). Otherwise the door resolves it itself, ONCE, before its
     transaction: `input.ticket` names one (a key, a link, {connection_id, key}; its content is
-    never the caller's), else the first ticket reference in the directive (BOSSAPP-1047)."""
+    never the caller's), else the first ticket reference in the directive (BOSSAPP-1047).
+
+    `staffing`: who runs each step (step_staffing), settled by a caller BEFORE the transaction
+    it hands in as `connection_in`. Without one, and with no `connection_in`, the door settles it
+    itself before its own transaction — the only place a start asks a model about it."""
     import contextlib as _contextlib
 
     def _tx():
@@ -29109,6 +29114,14 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
     ticket_note = None
     if ticket is None:
         ticket, ticket_note = _ticket_for_start(project_id, run_input)
+    # WHO RUNS EACH STEP (step_staffing, BOSSAPP-1567): a close call is settled by the one model
+    # call HERE, before the transaction below takes the workflow_reach lock; start_run only
+    # applies it. Cached, so a consent or readiness 409 pressed again pays nothing twice.
+    if staffing is None and connection_in is None:
+        from boss_engine.services.step_staffing import settle_for_start
+
+        staffing = settle_for_start(engine, settings, project_id, run_input=run_input,
+                                    workflow_key=workflow_key, work_class=work_class)
     with _tx() as connection:
         require_project_actor(connection, project_id, actor, "workflow_execute")
         _authorize_delivery_target_input(connection, project_id, actor, run_input)
@@ -29216,6 +29229,7 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
                 # a caller put in `input`.
                 adopted=adopted,
                 precheck_record=precheck,
+                staffing=staffing,
             )
         except workflow_runtime.WorkflowMappingNotFoundError as error:
             # The honest failure: nobody chose a workflow for this class of work. Picking one

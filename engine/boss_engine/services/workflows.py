@@ -3480,9 +3480,13 @@ SPEC_BY_START_KEY = "_spec_approved_by_start"
 #: caller's input (a webhook's signed payload, an agent's start_workflow `inputs`, a run token's
 #: start) never sets it: the build step hands it to its build as a trusted value.
 NEW_APP_INPUT = "new_app"
+#: WHO BOSS PROPOSES FOR EACH STEP (step_staffing, BOSSAPP-1567): computed by start_run from the
+#: version that will run, never taken from a caller — a caller names agents through the start
+#: card's `step_agents`, which beats the proposal.
+STAFFING_INPUT = "step_staffing"
 SERVER_ONLY_INPUTS = frozenset({"replaces", CHECKED_REPLACES_KEY, "quality_bar",
                                 "quality_bar_gates", "_quality_bar_by", "_quality_bar_raised",
-                                SPEC_BY_START_KEY, NEW_APP_INPUT,
+                                SPEC_BY_START_KEY, NEW_APP_INPUT, STAFFING_INPUT,
                                 "skip_without_host", "skip_without_deploy_ask"})
 
 
@@ -3541,8 +3545,14 @@ def start_run(
     spec_approved_by_start: Optional[str] = None,
     declared_new_app: bool = False,
     concurrency_key: Optional[str] = None,
+    staffing: Any = None,
 ) -> dict[str, Any]:
     """Start a run.
+
+    `staffing` (step_staffing, BOSSAPP-1567): who BOSS proposes for each step. A proposal a
+    person's start door settled BEFORE its transaction (`step_staffing.settle_for_start`, the
+    only place a model is asked), else None: the deterministic rule decides here, and never asks
+    a model inside this transaction. False (a webhook, an event trigger) records none.
 
     `declared_new_app`: the door decided this run builds a NEW app (NEW_APP_INPUT); never read
     from `input_data`, which drops it for every caller.
@@ -3666,6 +3676,16 @@ def start_run(
     from .start_from_file import mask_run_input
 
     input_data = mask_run_input(input_data)
+    if mode == "normal":
+        # WHO RUNS EACH STEP OF THIS RUN (step_staffing): proposed from the prompt, the
+        # project's agents and their templates, before the consent below asks for them —
+        # so a person consents to the agents that will act. Off, or no prompt: unchanged.
+        # No model is asked here: this transaction holds the workflow_reach lock.
+        from ..config import get_settings
+        from .step_staffing import staff_run
+
+        input_data = staff_run(connection, get_settings(), project_id, spec, input_data,
+                               given=staffing, version_id=str(version["id"]))
 
     run_id = make_id("wfr")
     root_run_id = run_id

@@ -614,6 +614,15 @@ def workflow_needs(db: Any, project_id: str, spec: Any, input_data: Any) -> tupl
         candidates = [step.get("captain"), binding.get("role_key"), binding.get("agent")]
         if isinstance(named, dict):
             candidates.append(named.get(step.get("id")))
+        # BOSS's proposal for this run (step_staffing), where no card named the step: it takes
+        # the place of a soft catalogue default, as with_run_agent applies it.
+        from ..services.step_agents import is_default_captain, proposed_agent
+        proposed = ("" if isinstance(named, dict) and named.get(step.get("id"))
+                    else proposed_agent(input_data, step.get("id")))
+        if proposed and proposed != "human" and proposed != step.get("captain"):
+            if is_default_captain(step):
+                candidates = [c for c in candidates if c != step.get("captain")]
+            candidates.append(proposed)
         for seat_key in ("reviewers", "seats", "review_seats", "panel"):
             seats = step.get(seat_key) or binding.get(seat_key)
             if isinstance(seats, list):

@@ -32,8 +32,15 @@ THE ONE RULE, in the order it is applied
 TWO DELIBERATE EXCEPTIONS, both recorded with their reason rather than hidden
 -----------------------------------------------------------------------------
 * A BUILT-IN capability that names nobody runs as whoever started the run. Its tool is one of
-  BOSS's own and needs no grant, and all twelve catalogue workflows name nobody — moving them
-  to a model-picked agent would change who acts on every Build. `ran_as.how == "run_actor"`.
+  BOSS's own and needs no grant. The catalogue workflows put a SOFT default agent
+  (workflow_catalogue.DEFAULT_STEP_AGENTS) only on steps that are some agent's work, and leave
+  BOSS's own machinery (report, deploy, notify, ...) naming nobody; moving those to a
+  model-picked agent would change who acts on every run. `ran_as.how == "run_actor"`.
+
+WHO A RUN PROPOSES (step_staffing, BOSSAPP-1567). When a run starts from a prompt, BOSS records
+a proposal per step on the run (RUN_STAFFING). `with_run_agent` applies it exactly where a start
+card's pick could go — a step naming nobody or only a soft default — and always after the card;
+`resolve` below stays the one run-time decider and says "proposed for this run: <why>".
 * A custom step in a version published BEFORE these rules (no `step_agent_rules` stamp), that
   names nobody and binds a skill or an MCP tool no agent may run, runs as the workflow exactly
   as it did when it was published: the builder's default for such a step was "no agent — runs
@@ -159,30 +166,73 @@ def is_default_captain(step: dict[str, Any]) -> bool:
 RUN_STEP_AGENTS = "step_agents"
 #: Marks a step whose agent came from that card, so `resolve` says so on the run.
 NAMED_ON_START_CARD = "named_on_start_card"
+#: The run-input key BOSS's own proposal is recorded under (step_staffing.propose, written by
+#: workflows.start_run, never by a caller): {"steps": {step_id: {agent, how, why, ...}}, ...}.
+RUN_STAFFING = "step_staffing"
+#: Marks a step whose agent came from that proposal; its value is the proposal's reason.
+PROPOSED_FOR_RUN = "proposed_for_run"
+
+
+def proposed_agent(run_input: Any, step_id: Any) -> str:
+    """The agent BOSS's proposal put on this step of this run, or ""."""
+    entry = _proposal_entry(run_input, step_id)
+    return str(entry.get("agent") or "").strip().lower()
+
+
+def _proposal_entry(run_input: Any, step_id: Any) -> dict[str, Any]:
+    staffing = run_input.get(RUN_STAFFING) if isinstance(run_input, dict) else None
+    steps = staffing.get("steps") if isinstance(staffing, dict) else None
+    entry = steps.get(str(step_id or "")) if isinstance(steps, dict) else None
+    return entry if isinstance(entry, dict) else {}
 
 
 def with_run_agent(connection: Connection, project_id: str, step: dict[str, Any],
                    run_input: Any) -> dict[str, Any]:
-    """This step as this RUN runs it: with the agent the start card named, when it named one.
+    """This step as this RUN runs it: with the agent the start card named, when it named one,
+    else the agent BOSS proposed for this run (step_staffing), when it proposed one.
 
     A card is the operator's choice, pressed, so it fills a step that names nobody and replaces
     a catalogue's soft default; an agent the workflow itself names (a real choice, made when it
     was published) and a gate's approver are never replaced. The card's agent must be one of
     this project's agents and on duty — anything else leaves the step exactly as published.
+
+    A PROPOSAL IS BOSS'S OWN ADVICE, SO IT IS SOFT. It fills only what a card may fill and never
+    beats the card (a step the card names ignores the proposal, even when the card's agent is
+    off duty). On a built-in step it stays a soft default (`default_captain`), so an agent paused
+    or deleted since the run started hands the step back to Auto in `resolve` instead of failing.
     """
-    chosen = (run_input or {}).get(RUN_STEP_AGENTS) if isinstance(run_input, dict) else None
-    if not isinstance(chosen, dict) or not isinstance(step, dict) or is_gate(step):
+    if not isinstance(step, dict) or not isinstance(run_input, dict) or is_gate(step):
         return step
-    key = str(chosen.get(str(step.get("id") or "")) or "").strip().lower()
+    step_id = str(step.get("id") or "")
     named = named_agent(step)
-    if not key or key == named or key == "human" or (named and not is_default_captain(step)):
+    if named and not is_default_captain(step):
         return step
-    off = _lifecycle_of(connection, project_id, key)
+    chosen = run_input.get(RUN_STEP_AGENTS)
+    key = str(chosen.get(step_id) or "").strip().lower() if isinstance(chosen, dict) else ""
+    if key:
+        if key == named or key == HUMAN:
+            return step
+        off = _lifecycle_of(connection, project_id, key)
+        if off is None or off[0] != "active":
+            return step
+        out = {k: v for k, v in step.items() if k != "default_captain"}
+        out["captain"] = key
+        out[NAMED_ON_START_CARD] = True
+        return out
+    proposed = proposed_agent(run_input, step_id)
+    if not proposed or proposed == HUMAN:
+        return step
+    if proposed == named:
+        return step  # the proposal kept what the step has: it runs, and reads, as published
+    why = str(_proposal_entry(run_input, step_id).get("why") or "BOSS's pick for this prompt")
+    off = _lifecycle_of(connection, project_id, proposed)
     if off is None or off[0] != "active":
         return step
     out = {k: v for k, v in step.items() if k != "default_captain"}
-    out["captain"] = key
-    out[NAMED_ON_START_CARD] = True
+    out["captain"] = proposed
+    if is_default_captain({**step, "captain": proposed, "default_captain": proposed}):
+        out["default_captain"] = proposed
+    out[PROPOSED_FOR_RUN] = why
     return out
 
 
@@ -923,6 +973,9 @@ def resolve(
                if connection is not None else None)
         if gap is not None:
             raise StepAgentError(retired_gap_words(named, gap))
+        if step.get(PROPOSED_FOR_RUN) and not step.get(NAMED_ON_START_CARD):
+            return _record(named, "proposed",
+                           f"proposed for this run: {step[PROPOSED_FOR_RUN]}", [named])
         return _record(named, "named",
                        "named on the start card you pressed" if step.get(NAMED_ON_START_CARD)
                        else "named on the step", [named])

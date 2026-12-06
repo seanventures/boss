@@ -106,6 +106,10 @@ class Settings(BaseSettings):
     # AGENT TEMPLATE LINKS (BOSSAPP-1564, services/agent_templates.py): which Agency template each
     # agent relates to, and the mapper that links them at seed, boot and create. On by default.
     agent_template_links_enabled: bool = Field(default=True, alias="BOSS_AGENT_TEMPLATE_LINKS")
+    # STEP STAFFING (BOSSAPP-1567, services/step_staffing.py): when a run starts from a prompt,
+    # propose an agent for each step from the prompt, the project's agents and their templates,
+    # recorded on the run. Off: every run starts with the workflow's own agents. On by default.
+    step_staffing_enabled: bool = Field(default=True, alias="BOSS_STEP_STAFFING")
     # REPO BROWSE (BOSSAPP-1576, routers/repo_browse.py): a project's repository at any ref —
     # tree, file, history, blame, compare. On unless the install turns it off.
     repo_browse_enabled: bool = Field(default=True, alias="BOSS_REPO_BROWSE_ENABLED")

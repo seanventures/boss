@@ -655,7 +655,8 @@ def _step_state(row: dict[str, Any], output: dict[str, Any]) -> Optional[str]:
 #: and its word-overlap fallback are both BOSS picking; the workflow running a step, or the
 #: decision model answering one, is BOSS's own machinery acting for the person who started it.
 _HOW_FROM_RAN_AS = {
-    "named": "named", "only_holder": "only_holder", "only_candidate": "only_candidate",
+    "named": "named", "proposed": "named", "only_holder": "only_holder",
+    "only_candidate": "only_candidate",
     "model": "model_pick", "word_overlap": "model_pick", "model_pick": "model_pick",
     "captain": "captain", "run_actor": "run_actor", "workflow_runner": "run_actor",
     "legacy_workflow_runner": "run_actor", "decision_model": "run_actor",
