@@ -1211,10 +1211,7 @@ def production_refusal(connection: Any, *, code_task_run_id: Optional[str] = Non
             code_task_run_id = str(packet.get("code_task_run_id") or "") or None
             workflow_run_id = workflow_run_id or (str(packet.get("workflow_run_id") or "") or None)
         if not code_task_run_id and workflow_run_id:
-            code_task_run_id = connection.execute(text(
-                "SELECT id FROM code_task_runs WHERE project_id IS NOT NULL AND "
-                "(finalize_ctx->>'workflow_run_id' = :w OR finalize_ctx->'origin'->>'workflow_run_id' = :w) "
-                "ORDER BY created_at DESC LIMIT 1"), {"w": workflow_run_id}).scalar()
+            code_task_run_id = _build_of_workflow_run(connection, workflow_run_id)
         if not code_task_run_id:
             return None if config_only_ok else NOT_JUDGED.format(why="no build could be found")
         run = connection.execute(text(
@@ -1237,6 +1234,16 @@ def production_refusal(connection: Any, *, code_task_run_id: Optional[str] = Non
     except Exception:  # noqa: BLE001
         logger.warning("quality bar: pass 2 not read", exc_info=True)
         needs.append("Pass 2 (More tests) could not be read; production waits for it.")
+    # A PERSON DECIDED (the production card's acknowledgement): exactly the "a person decides"
+    # findings the required approvers acknowledged, with a reason, on an approved production
+    # card, no longer block. Anything else (a new finding, a gate, a must-have) still does.
+    try:
+        with connection.begin_nested():
+            needs = [n for n in needs if n not in acknowledged_findings(
+                connection, workflow_run_id=workflow_run_id,
+                code_task_run_ids=[code_task_run_id, judging])]
+    except Exception:  # noqa: BLE001 — an unreadable acknowledgement is no acknowledgement
+        logger.warning("quality bar: acknowledgements not read", exc_info=True)
     if not needs:
         return None
     listed = "\n".join(f"- {n}" for n in needs[:40])
@@ -1245,6 +1252,173 @@ def production_refusal(connection: Any, *, code_task_run_id: Optional[str] = Non
             "passed at a lighter bar and these are still needed. Fix them (Fix these, or the "
             "follow-up build) and release again:\n" + listed
             + (f"\n{RECHECK_ACTION}" if unrun else ""))
+
+
+def _build_of_workflow_run(connection: Any, workflow_run_id: str) -> Optional[str]:
+    from sqlalchemy import text
+
+    return connection.execute(text(
+        "SELECT id FROM code_task_runs WHERE project_id IS NOT NULL AND "
+        "(finalize_ctx->>'workflow_run_id' = :w OR finalize_ctx->'origin'->>'workflow_run_id' = :w) "
+        "ORDER BY created_at DESC LIMIT 1"), {"w": workflow_run_id}).scalar()
+
+
+# ---------------------------------------------------------------------------------------------
+# A PERSON DECIDES: the production card's acknowledgement of the open partner findings
+# ---------------------------------------------------------------------------------------------
+#
+# A remediation's review keeps a BLOCKER/MAJOR (or security) finding on a line of the partner's
+# file the fix left unchanged at its severity, marked remediation_review.PARTNERS_LINE: "a person
+# decides". The person decides on the production card. When the card is approved (status
+# approved: the seat and two-person rules held, decisions.transition / identity.approvals) and an
+# approver acknowledged the open findings with a reason, the production bar honours that decision
+# for EXACTLY the findings that approver saw. Nothing else is waivable this way: a gate that
+# failed (security_clean, no_committed_secrets ...), a must-have, a finding the fix introduced, or
+# a finding that appeared after the approval still blocks.
+
+#: The decision field (recommendation) holding each acknowledgement, and the audit event.
+ACK_KEY = "open_findings_acknowledged"
+ACK_EVENT = "decision.open_findings_acknowledged"
+#: The tier of a production card (default_safety risk_tier_requirements: tier 3 = ceo or cao,
+#: two people). A lower-tier card's note never answers the production bar.
+ACK_MIN_TIER = 3
+
+
+def person_decides(needs: Iterable[str]) -> list[str]:
+    """The production needs that are "a person decides" findings (a review or consistency
+    finding on the partner's own unchanged line), in order."""
+    from .remediation_review import PARTNERS_LINE
+
+    return [n for n in needs or ()
+            if str(n).startswith(("Review finding (", "Consistency finding ("))
+            and f": {PARTNERS_LINE}" in str(n)]
+
+
+def open_person_decides(connection: Any, *, workflow_run_id: Optional[str] = None,
+                        code_task_run_id: Optional[str] = None) -> list[str]:
+    """The "a person decides" findings still open on this build at the production bar (what an
+    approver acknowledges on the production card). Never raises: [] when nothing can be read."""
+    try:
+        with connection.begin_nested():
+            run_id = code_task_run_id or (
+                _build_of_workflow_run(connection, workflow_run_id) if workflow_run_id else None)
+            if not run_id:
+                return []
+            _judging, needs, why = judging_run(connection, str(run_id))
+            return [] if why else person_decides(needs)
+    except Exception:  # noqa: BLE001
+        logger.warning("quality bar: open findings not read", exc_info=True)
+        return []
+
+
+def _decision_links(connection: Any, row: Mapping[str, Any]) -> tuple[Optional[str], Optional[str]]:
+    """(workflow run, build) a decision answers for: the workflow step it gates, else what its
+    recommendation names."""
+    import json
+
+    from sqlalchemy import text
+
+    rec = row.get("recommendation")
+    rec = json.loads(rec) if isinstance(rec, str) else (rec or {})
+    rec = rec if isinstance(rec, Mapping) else {}
+    build = rec.get("build") if isinstance(rec.get("build"), Mapping) else {}
+    wf = connection.execute(text(
+        "SELECT workflow_run_id FROM workflow_step_runs WHERE decision_id = :d "
+        "ORDER BY created_at DESC LIMIT 1"), {"d": str(row["id"])}).scalar()
+    wf = str(wf or rec.get("workflow_run_id") or build.get("workflow_run_id") or "") or None
+    ct = str(rec.get("code_task_run_id") or build.get("code_task_run_id") or "") or None
+    return wf, ct
+
+
+def record_acknowledgement(connection: Any, row: Mapping[str, Any], *, actor: str,
+                           principal_id: Optional[str], note: Optional[str],
+                           acknowledge: Optional[bool]) -> Optional[dict]:
+    """At an approve of a production card (decisions.transition, before the approval is
+    recorded): when the build behind it has "a person decides" findings open and the approver
+    acknowledged them — a reason in `note` (a surface's placeholder is no reason) and
+    `acknowledge` not False — record who, when, why and exactly which findings on the decision
+    and in the audit trail. Returns the record, or None when nothing was acknowledged.
+
+    Raises ValueError when the approver ticked the acknowledgement (`acknowledge` True) without
+    a reason: acknowledging needs the person's words."""
+    from .core import emit_event, now_utc
+    from .decisions import person_reject_note
+
+    if int(row.get("risk_tier") or 0) < ACK_MIN_TIER or acknowledge is False:
+        return None
+    workflow_run_id, code_task_run_id = _decision_links(connection, row)
+    if not (workflow_run_id or code_task_run_id):
+        return None
+    findings = open_person_decides(connection, workflow_run_id=workflow_run_id,
+                                   code_task_run_id=code_task_run_id)
+    if not findings:
+        return None
+    reason = person_reject_note(note)
+    if not reason:
+        if acknowledge:
+            raise ValueError(
+                f"Acknowledging the {len(findings)} open finding(s) needs your reason: say why "
+                "production may ship with them, then approve again.")
+        return None
+    import json
+
+    from sqlalchemy import text
+
+    ack = {"actor": actor, "principal_id": principal_id or None, "at": now_utc().isoformat(),
+           "reason": reason[:1000], "findings": findings, "workflow_run_id": workflow_run_id,
+           "code_task_run_id": code_task_run_id}
+    connection.execute(text(
+        "UPDATE decisions SET recommendation = COALESCE(recommendation, '{}'::jsonb) || "
+        "jsonb_build_object(CAST(:k AS TEXT), COALESCE(recommendation->CAST(:k AS TEXT), "
+        "'[]'::jsonb) || CAST(:a AS JSONB)) WHERE id = :d"),
+        {"k": ACK_KEY, "a": json.dumps([ack]), "d": str(row["id"])})
+    emit_event(connection, str(row["project_id"]), ACK_EVENT, actor, "decision", str(row["id"]),
+               {**ack, "decision_id": str(row["id"]), "count": len(findings)})
+    return ack
+
+
+def acknowledged_findings(connection: Any, *, workflow_run_id: Optional[str] = None,
+                          code_task_run_ids: Iterable[Optional[str]] = ()) -> set[str]:
+    """The findings a person decided for this build: those listed by an acknowledgement on an
+    APPROVED production-tier card of this workflow run or build, made with a reason by a person
+    whose approval counts on that card (its final approver, or a recorded approval of the two)."""
+    import json
+
+    from sqlalchemy import text
+
+    runs = [str(r) for r in code_task_run_ids or () if r]
+    if not (workflow_run_id or runs):
+        return set()
+    rows = connection.execute(text(
+        "SELECT d.id, d.approved_by, d.recommendation->:k AS acks FROM decisions d "
+        "WHERE d.status = 'approved' AND d.risk_tier >= :tier "
+        "AND jsonb_typeof(d.recommendation->:k) = 'array' AND EXISTS ("
+        " SELECT 1 FROM jsonb_array_elements(d.recommendation->:k) a"
+        " WHERE (CAST(:w AS TEXT) IS NOT NULL AND a->>'workflow_run_id' = CAST(:w AS TEXT))"
+        " OR a->>'code_task_run_id' = ANY(CAST(:runs AS TEXT[])))"),
+        {"k": ACK_KEY, "tier": ACK_MIN_TIER, "w": workflow_run_id, "runs": runs}).mappings().all()
+    out: set[str] = set()
+    for r in rows:
+        try:
+            with connection.begin_nested():
+                counted = {str(x[0]) for x in connection.execute(text(
+                    "SELECT principal_id FROM identity_decision_approvals WHERE decision_id = :d"),
+                    {"d": str(r["id"])})}
+        except Exception:  # noqa: BLE001 — no identity table: the final approver alone counts
+            counted = set()
+        counted.add(str(r["approved_by"] or ""))
+        counted.discard("")
+        acks = json.loads(r["acks"]) if isinstance(r["acks"], str) else (r["acks"] or [])
+        for a in acks if isinstance(acks, list) else []:
+            if not isinstance(a, Mapping) or not str(a.get("reason") or "").strip():
+                continue
+            if not ({str(a.get("actor") or ""), str(a.get("principal_id") or "")} & counted):
+                continue
+            if not ((workflow_run_id and a.get("workflow_run_id") == workflow_run_id)
+                    or a.get("code_task_run_id") in runs):
+                continue
+            out.update(str(f) for f in a.get("findings") or [])
+    return out
 
 
 def pass_two_needs(connection: Any, workflow_run_id: Optional[str]) -> list[str]:
