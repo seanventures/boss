@@ -140,6 +140,11 @@ CALLERS = {
         "operator: PUT /v1/agents/{role_key}/template",
     "services/agent_templates.py::record_install -> _write_link":
         "operator: POST /v1/agent-studio/templates/{id}/install",
+    # BOSSAPP-1565: a new agent from an Agency template, on its own role (never an existing key).
+    "services/agent_from_template.py::create_from_template -> create_agent":
+        "operator: POST /v1/agent-templates/{id}/agents",
+    "services/agent_templates.py::record_born -> _write_link":
+        "operator: POST /v1/agent-templates/{id}/agents",
 }
 
 #: The seed paths, each of which must consult the exclusions before it writes.

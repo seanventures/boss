@@ -1032,6 +1032,7 @@ def create_agent(
     persona: Optional[dict[str, Any]] = None,
     born_from: Optional[dict[str, Any]] = None,
     team: Optional[str] = None,
+    _template_birth: bool = False,
 ) -> dict[str, Any]:
     """Make an agent and give it what it holds, in one transaction.
 
@@ -1083,7 +1084,7 @@ def create_agent(
         if asked == "shipped":
             born_from = {"kind": "blank"}
 
-    origin, blueprint = _blueprint(born_from)
+    origin, blueprint = _blueprint(born_from, template_birth=_template_birth)
     if blueprint:
         purpose = purpose or str(blueprint.get("mission") or "")
         if boundaries is None and isinstance(blueprint.get("boundaries"), dict):
@@ -1245,15 +1246,27 @@ def _install_shipped(connection: Connection, project_id: str, key: str,
 
 #: The kinds of birth POST /v1/agents accepts. `pack` is the seed's; `clone` is phase 2.
 BIRTH_KINDS = ("blank", "template", "archetype", "shipped")
+#: Born from an Agency template (BOSSAPP-1565): only through agent_from_template, which also
+#: grants its playbook, writes its Studio profile and its template link in the same transaction.
+AGENCY_TEMPLATE_BIRTH = "agency_template"
 
 
-def _blueprint(born_from: Optional[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _blueprint(born_from: Optional[dict[str, Any]], *,
+               template_birth: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """(born_from as stored, the role YAML it starts from — {} for a blank agent)."""
     if not born_from:
         return {"kind": "blank"}, {}
     if not isinstance(born_from, dict):
         raise AgentError("born_from must be {kind: blank|template|archetype, …}.")
     kind = str(born_from.get("kind") or "blank").strip().lower()
+    if kind == AGENCY_TEMPLATE_BIRTH:
+        if not template_birth:
+            raise AgentError(
+                "an agent born from an Agency template is created with "
+                "POST /v1/agent-templates/{template_id}/agents, which also gives it the "
+                "template's playbook, profile and link.")
+        # The caller has already resolved what it inherits; nothing is filled in here.
+        return dict(born_from), {}
     if kind not in BIRTH_KINDS:
         raise AgentError(f"born_from.kind must be one of {', '.join(BIRTH_KINDS)}.")
     if kind == "blank":
