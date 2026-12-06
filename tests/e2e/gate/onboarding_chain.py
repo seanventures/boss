@@ -98,7 +98,9 @@ ORG = "org_boss"
 #: Go checker and the gateway's own Go suite are what take time).
 RUN_TIMEOUT_S = float(os.environ.get("BOSS_ONBOARDING_RUN_TIMEOUT_S", "180"))
 #: The merge step must notice BOSS's own merge within this (PR #443: the run never noticed it).
-MERGE_NOTICE_S = float(os.environ.get("BOSS_ONBOARDING_MERGE_NOTICE_S", "45"))
+#: BELOW THE 30 s GITHUB LOOK (runner._MERGE_LOOK_SECONDS), or a notice that waited out that
+#: throttle (PR #471: ~30-40 s) passes: at 45 s this row could not catch the bug it guards.
+MERGE_NOTICE_S = float(os.environ.get("BOSS_ONBOARDING_MERGE_NOTICE_S", "20"))
 #: What a person types into "What should the fix do?" (not the form's example).
 DIRECTIVE = "Get Lumen Pay's tenant file through our checks so we can onboard them."
 #: A run that has not moved for this long, with no build running and no card pending, is stuck.
@@ -581,7 +583,7 @@ class World:
 
     def builds(self, run_id: str) -> list[dict[str, Any]]:
         return self.q("SELECT id, status, phase, decision_id, pull_request_number, error, "
-                      "created_at, spec, state, finalize_ctx FROM code_task_runs WHERE "
+                      "created_at, spec, state, finalize_ctx, pull_request_url FROM code_task_runs WHERE "
                       "finalize_ctx->>'workflow_run_id' = :r ORDER BY created_at", r=run_id)
 
     def wait(self, run_id: str, until: Callable[[str, dict], bool], what: str,
@@ -672,6 +674,42 @@ class Chain:
         return self.w.q("SELECT event_type, entity_id, data, created_at FROM events WHERE "
                         "project_id = :p AND created_at >= :a AND event_type = ANY(:t) "
                         "ORDER BY created_at", p=PROJECT, a=start, t=list(types))
+
+    def merge_timeline(self, f: dict[str, Any], build: dict[str, Any]) -> dict[str, Any]:
+        """WHEN THE MERGE STEP MOVED, measured: the card raised and decided, BOSS's merge, and
+        the merge step's own events (leased, waiting, merge_landed and by whom, succeeded),
+        each in seconds from the merge. One line for the row's detail, so a failure says which
+        leg was slow instead of only that it was."""
+        url = str(build.get("pull_request_url") or "")
+        rid = str(f.get("run") or "")
+        rows = self.events(f["start"], (
+            "decision.created", "decision.auto_decided", "software_factory.pull_request_merged",
+            "workflow.merge_landed", "workflow.step_ready", "workflow.step_leased",
+            "workflow.step_waiting", "workflow.step_succeeded", "workflow.step_failed",
+            "workflow.step_claim_gated"))
+        merged = [e for e in rows if e["event_type"] == "software_factory.pull_request_merged"
+                  and (e["data"] or {}).get("pull_request_url") == url]
+        decided = [e for e in rows if e["event_type"] == "decision.auto_decided"
+                   and e["entity_id"] == build.get("decision_id")]
+        mine = [e for e in rows if e["entity_id"] == rid
+                and ((e["data"] or {}).get("step_id") == "merge"
+                     or e["event_type"] == "workflow.merge_landed")]
+        zero = (merged or decided or mine or [{"created_at": None}])[0]["created_at"]
+        parts = []
+        for e in decided[:1] + merged[:1] + mine:
+            name = e["event_type"].split(".", 1)[1]
+            by = (e["data"] or {}).get("by")
+            at = (e["created_at"] - zero).total_seconds() if zero else 0.0
+            parts.append(f"{name}{'(' + by + ')' if by else ''} {at:+.1f}s")
+        done = [e for e in mine if e["event_type"] == "workflow.step_succeeded"]
+        landed = [e for e in mine if e["event_type"] == "workflow.merge_landed"]
+        words = "timeline from the merge: " + (", ".join(parts) or "no merge events")
+        leased = [e for e in mine if e["event_type"] == "workflow.step_leased"]
+        return {"words": words,
+                "merged_at": merged[0]["created_at"] if merged else None,
+                "landed_at": landed[0]["created_at"] if landed else None,
+                "first_leased_at": leased[0]["created_at"] if leased else None,
+                "merge_succeeded_at": done[0]["created_at"] if done else None}
 
     def change(self, number: Any) -> dict[str, Any]:
         return self.w.call("GET", f"/v1/projects/{PROJECT}/local-changes/{number}") or {}
@@ -893,16 +931,21 @@ class Chain:
             need("fails on the base commit too" in pr, "the PR does not say the failure is on the base")
             auto = [e for e in self.events(f2["start"], ("decision.auto_decided",))
                     if e["entity_id"] == b["decision_id"]]
+            seen = self.merge_timeline(f2, b)
             need(auto and (auto[0]["data"] or {}).get("agent") == "release_manager",
-                 "the merge card was not decided by the Release manager under dev autonomy")
-            landed = self.events(f2["start"], ("workflow.merge_landed",))
-            done = [e for e in self.events(f2["start"], ("workflow.step_succeeded",))
-                    if (e["data"] or {}).get("step_id") == "merge"]
-            need(landed and done, "the run never noticed its merge")
-            lag = (done[0]["created_at"] - landed[0]["created_at"]).total_seconds()
-            need(lag <= MERGE_NOTICE_S, f"the merge step moved {lag:.0f}s after the merge "
-                 f"(budget {MERGE_NOTICE_S:.0f}s)")
-            return f"ready, merged by the Release manager; the step moved {lag:.1f}s after"
+                 "the merge card was not decided by the Release manager under dev autonomy "
+                 f"({seen['words']})")
+            need(seen["merged_at"] and seen["merge_succeeded_at"],
+                 f"the run never noticed its merge ({seen['words']})")
+            # NOTICED = from the later of BOSS's merge and the step first running (a merge that
+            # landed while earlier steps still ran cannot be noticed before the step exists),
+            # to the merge step succeeding.
+            since = max(t for t in (seen["merged_at"], seen["first_leased_at"]) if t)
+            lag = max(0.0, (seen["merge_succeeded_at"] - since).total_seconds())
+            need(lag <= MERGE_NOTICE_S, f"the merge step moved {lag:.1f}s after the merge "
+                 f"(budget {MERGE_NOTICE_S:.0f}s; {seen['words']})")
+            return (f"ready, merged by the Release manager; the step moved {lag:.1f}s after "
+                    f"({seen['words']})")
 
         def card_of(env: str) -> dict[str, Any]:
             f2 = self.need_facts("2")
