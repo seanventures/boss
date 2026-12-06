@@ -20,6 +20,17 @@ def test_every_job_is_walked_within_one_press():
     assert "px-tab-runs" in jobs["run_history"][0]
 
 
+def test_the_preview_job_waits_for_what_the_page_draws():
+    """The new page's preview hero (preview-hero.tsx) draws Open as px-hero-open; the old Your
+    app card as px-ov-app-open; no app, px-ov-app-none. Each must end the preview job."""
+    web = Path(__file__).resolve().parents[2] / "apps" / "web" / "app" / "projects"
+    target = next(t for job, _p, t in nb.PROJECT_JOURNEYS if job == "preview")
+    for testid, source in (("px-hero-open", "preview-hero.tsx"), ("px-ov-app-open", "your-app.tsx"),
+                           ("px-ov-app-none", "tab-overview.tsx")):
+        assert f"[data-testid='{testid}']" in target
+        assert testid in (web / source).read_text()
+
+
 def test_a_breach_or_an_unreached_surface_fails_the_budget():
     ok = {"change": {"clicks": 1, "reached": True, "ms": 300.0}}
     assert nb.check_project(ok) == []

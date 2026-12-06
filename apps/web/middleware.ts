@@ -297,8 +297,12 @@ export function previewFrameSources(hostHeader: string | null | undefined, schem
   if (configured) {
     try {
       const u = new URL(configured);
-      if ((u.protocol === "http:" || u.protocol === "https:") && u.hostname && !u.username && !u.password) {
-        return labelled(u.protocol.slice(0, -1), u.hostname.replace(/^\[|\]$/g, ""), u.port ? `:${u.port}` : "");
+      // ONLY A PLAIN HOST NAME OR IP. WHATWG URL keeps `*` and `;` in a host (`http://*`,
+      // `http://a;script-src`), which would widen frame-src to any origin or end the directive.
+      const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      const plain = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(host) || (host.includes(":") && /^[0-9a-f:.]+$/.test(host));
+      if ((u.protocol === "http:" || u.protocol === "https:") && plain && !u.username && !u.password) {
+        return labelled(u.protocol.slice(0, -1), host, u.port ? `:${u.port}` : "");
       }
     } catch { /* invalid: as unset */ }
     return [];

@@ -308,6 +308,11 @@ describe("W1 the preview hero", () => {
     expect(previewFrameSources("192.0.2.10:3000", "http", { port: "4001" })).toEqual(["http://192.0.2.10:4001", "http://*.localhost:4001"]);
     expect(previewFrameSources("x:3000", "http", { port: "off" })).toEqual([]);
     expect(previewFrameSources("x", "http", { origin: "https://previews.example.test" })).toEqual(["https://previews.example.test", "https://*.previews.example.test"]);
+    // A configured origin whose host is not a plain name never widens frame-src or ends it early.
+    for (const bad of ["http://*", "http://*.example.test", "http://a;script-src", "http://a%3bb", "javascript:alert(1)", "data:text/html,x"]) {
+      expect(previewFrameSources("boss.example.test", "https", { origin: bad })).toEqual([]);
+    }
+    expect(previewFrameSources("x", "http", { origin: "http://[::1]:3001" })).toEqual(["http://[::1]:3001", "http://*.localhost:3001"]);
     const csp = contentSecurityPolicy("n", false, [], previewFrameSources("boss.example.test", "https", {}));
     expect(csp).toContain("frame-src 'self' https://boss.example.test:3001 https://*.boss.example.test:3001");
     expect(csp).toContain("frame-ancestors 'none'");

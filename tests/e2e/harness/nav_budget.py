@@ -382,7 +382,8 @@ PROJECT_CLICKS = 1
 #: (job, presses in order, what is on screen when the job's surface is reached). A press is a CSS
 #: selector; the Build chip opens the cockpit drawer, or the composer when nothing is built yet.
 PROJECT_JOURNEYS: list[tuple[str, list[str], str]] = [
-    ("preview", [], "[data-testid='px-ov-app-open'], [data-testid='px-ov-app-none']"),
+    # The preview hero's Open (the new page), the old Your app card's, or no app yet.
+    ("preview", [], "[data-testid='px-hero-open'], [data-testid='px-ov-app-open'], [data-testid='px-ov-app-none']"),
     ("last_good_run", ["[data-testid='px-ov-lastgood-open'], [data-testid='px-ov-lastgood-open-latest']"],
      "[data-testid='px-run-view']"),
     ("run_history", ["[data-testid='px-tab-runs']"], "[data-testid='px-runs'], [data-testid='px-runs-list']"),

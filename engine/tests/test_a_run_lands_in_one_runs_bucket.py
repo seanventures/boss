@@ -49,3 +49,19 @@ def test_an_unknown_bucket_is_refused_and_limit_zero_reads_nothing():
         runs.view(None, "p", status="exploded")  # type: ignore[arg-type]
     got = runs.view(None, "p", limit=0, enabled=False)  # type: ignore[arg-type]
     assert got["enabled"] is False and got["items"] == [] and got["last_good"] is None
+
+
+def test_a_run_on_a_work_item_the_viewer_may_not_read_is_left_out():
+    rows = [{"id": "r1", "work_item_id": "wi_secret"}, {"id": "r2", "work_item_id": "wi_open"},
+            {"id": "r3", "work_item_id": None}]
+    asked: list[list[str]] = []
+
+    def hidden(ids):
+        asked.append(list(ids))
+        return {"wi_secret"}
+
+    assert [r["id"] for r in runs._visible(rows, hidden)] == ["r2", "r3"]
+    assert asked == [["wi_secret", "wi_open"]]
+    # No linked work item: nothing to ask; no viewer filter: every row.
+    assert runs._visible([{"id": "r3", "work_item_id": None}], lambda ids: 1 / 0) == [{"id": "r3", "work_item_id": None}]
+    assert runs._visible(rows, None) == rows
