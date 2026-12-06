@@ -15,7 +15,7 @@ import { describe, expect, it, vi } from "vitest";
 // The lane and the editor are other tests' business; they get stand-ins here.
 vi.mock("../app/workflows/studio-parts", () => import("./_helpers/studio-parts-stub"));
 
-import { HOW_CHOSEN, NOT_AN_AGENT, RanAs, stepAgentChip } from "../app/step-agents-ui";
+import { HOW_CHOSEN, NOT_AN_AGENT, PlaybooksInContext, RanAs, stepAgentChip } from "../app/step-agents-ui";
 import { codeOnly } from "./_helpers/source";
 
 (globalThis as Record<string, unknown>).React = React;
@@ -41,6 +41,28 @@ describe("the run view says who ran each step, how they were chosen and why", ()
 
   it("draws nothing for a step that has not run", () => {
     expect(renderToStaticMarkup(<RanAs stepId="x" output={{}} />)).toBe("");
+  });
+
+  it("says which playbooks the step was handed and which the agent read (BOSSAPP-1566)", () => {
+    const html = renderToStaticMarkup(
+      <PlaybooksInContext stepId="build" output={{ ran_as: {
+        agent: "software_engineer", how: "named",
+        playbooks: ["agency_engineering_ai_engineer", "house_style"],
+        playbooks_read: ["agency_engineering_ai_engineer"] } }} />);
+    expect(html).toContain("Playbooks in context");
+    expect(html).toContain('data-testid="dw-playbooks-build"');
+    expect(html).toContain("agency_engineering_ai_engineer (read)");
+    expect(html).toContain(">house_style<");
+    expect(html).toContain("<svg");
+    // Nothing at all for a step that had none.
+    expect(renderToStaticMarkup(<PlaybooksInContext stepId="x" output={{ ran_as: { agent: "qa" } }} />)).toBe("");
+    // On the run view, whichever record (act or ran_as) draws the agent card.
+    expect(codeOnly("app/workflows/step-run.tsx"))
+      .toContain("<PlaybooksInContext output={output} stepId={stepId} />");
+    // And the engine records both lists under those names.
+    const engine = codeOnly("../../engine/boss_engine/services/agent_steps.py");
+    expect(engine).toContain('"playbooks": in_context');
+    expect(engine).toContain('"playbooks_read": read');
   });
 
   it("is drawn on every step of a run", () => {

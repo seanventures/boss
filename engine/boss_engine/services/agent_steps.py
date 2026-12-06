@@ -397,6 +397,26 @@ def held_skills(
     return specs
 
 
+def is_playbook(skill: dict[str, Any]) -> bool:
+    """A held skill that is a guide: a playbook the agent reads, which grants nothing."""
+    policy = skill.get("policy") if isinstance(skill.get("policy"), dict) else {}
+    return str(policy.get("behaviour_kind") or "") == "guide" or str(
+        skill.get("kind") or "") == "authored.guide"
+
+
+def playbooks_block(playbooks: list[dict[str, Any]]) -> str:
+    """The step's brief names the agent's playbooks and the tool that reads each, so the model
+    is pointed at them rather than left to notice one among its tools."""
+    if not playbooks:
+        return ""
+    from .agent_loop import _slug
+
+    lines = [f"  {s['id']} (read it with skill_{_slug(str(s['id']))}): "
+             f"{_one_line(s.get('description') or '', 200)}" for s in playbooks]
+    return ("\n\nYOUR PLAYBOOKS — read the one that fits this work before you start. They "
+            "explain how; they grant nothing:\n" + "\n".join(lines))
+
+
 def agent_brief(connection: Connection, project_id: str, role_key: str) -> str:
     """The agent's own spec as its system prompt.
 
@@ -657,13 +677,18 @@ def run(
     role = chosen["role_key"]
 
     held = held_skills(connection, settings, project_id, role)
+    # THE AGENT'S PLAYBOOKS TRAVEL WITH IT (BOSSAPP-1566). A guide (a template's SKILL.md
+    # playbook, an operator's how-to) explains how and grants nothing, so a step that scopes the
+    # agent's TOOLS still hands it its playbooks: installing a template's playbook on an agent
+    # must mean the agent's steps work from it, not only that a row exists.
+    playbooks = [s for s in held if is_playbook(s)]
     wanted = [str(s).strip() for s in (skills or []) if str(s).strip()]
     if wanted:
         problem = scope_problem(
             role, wanted, holdings(connection, settings, project_id, role).get(role) or {})
         if problem:
             raise AgentStepError(problem)
-        held = [s for s in held if str(s["id"]) in set(wanted)]
+        held = [s for s in held if str(s["id"]) in set(wanted) or is_playbook(s)]
 
     # MCP: WHAT THE AGENT HOLDS (role_mcp_servers), narrowed by the step. ONE ownership model
     # (integration of the agents and steps streams): the steps stream let a step name any
@@ -750,7 +775,7 @@ def run(
         settings,
         project_id,
         agent_brief(connection, project_id, role),
-        f"WHAT I WANT DONE\n{said}{facts}{asked_for}",
+        f"WHAT I WANT DONE\n{said}{facts}{playbooks_block(playbooks)}{asked_for}",
         max_steps=int(max_steps or DEFAULT_MAX_STEPS),
         # THE WHOLE BOUND, IN ONE PLACE. `agent_loop` reads this and offers these skills as the
         # only tools — no natives, no MCP servers the agent was not given.
@@ -778,6 +803,8 @@ def run(
     used = produced.pop("_used", []) if "_used" in produced else _used_skills(
         connection, str(result.get("run_id") or ""))
     mcp_offered = [str(s.get("name") or s.get("id")) for s in servers]
+    in_context = [str(s["id"]) for s in playbooks]
+    read = [p for p in in_context if p in set(used)]
     return {
         # EVERY FIELD THE SKILLS RETURNED, FLATTENED IN, so a later step can wire from this one
         # with {from_step: ..., field: media_artifact_id} exactly as it does from a fixed step.
@@ -795,7 +822,10 @@ def run(
         # THE SAME RECORD EVERY STEP KIND CARRIES, so the run view reads one shape.
         "ran_as": {"agent": role, "how": chosen["how"], "why": chosen["why"],
                    "skills_offered": offered, "skills_used": used,
-                   "mcp_offered": mcp_offered},
+                   "mcp_offered": mcp_offered,
+                   # "Playbooks in context" on the run view: what the step was handed, and
+                   # which of them the agent actually read.
+                   "playbooks": in_context, "playbooks_read": read},
         "status": result.get("status"),
         "summary": result.get("output_text") or "",
         # HOW THE AGENT SAYS IT ENDED — completed, blocked or failed — as a field, not prose.
