@@ -56,7 +56,7 @@ interactive console, and Git Bash's default mintty window does not count as one.
 
 ## How the Windows layer works
 
-Sourcing `scripts/install/windows/env.sh` (every host script does it) changes four things:
+Sourcing `scripts/install/windows/env.sh` (every host script does it) changes five things:
 
 1. **`python3`** runs the real Python, not the Microsoft Store stub. A `sitecustomize` makes its
    output and the files it writes use LF. Windows Python writes CRLF, and a `\r` caught by
@@ -67,6 +67,9 @@ Sourcing `scripts/install/windows/env.sh` (every host script does it) changes fo
 3. **`uname -s`** prints `Windows`, so the scripts can branch on it the way they do for `Darwin`.
 4. **`sudo`** refuses. BOSS never needs root with Docker Desktop, and Windows 11's own `sudo`
    would otherwise open an elevation prompt.
+5. **Host Python's own `bash` and `python3` calls** go to Git Bash and the same Python. Windows
+   searches `System32` before PATH when it starts a program, and `System32\bash.exe` is WSL's
+   launcher, not Git Bash.
 
 `.gitattributes` keeps every file LF on checkout. The scripts and config copied into Linux images
 would otherwise arrive as CRLF and fail, for example `/bin/sh^M: bad interpreter`.
