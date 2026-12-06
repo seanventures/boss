@@ -106,6 +106,10 @@ class Settings(BaseSettings):
     # AGENT TEMPLATE LINKS (BOSSAPP-1564, services/agent_templates.py): which Agency template each
     # agent relates to, and the mapper that links them at seed, boot and create. On by default.
     agent_template_links_enabled: bool = Field(default=True, alias="BOSS_AGENT_TEMPLATE_LINKS")
+    # STEP STAFFING (BOSSAPP-1567, services/step_staffing.py): when a run starts from a prompt,
+    # propose an agent for each step from the prompt, the project's agents and their templates,
+    # recorded on the run. Off: every run starts with the workflow's own agents. On by default.
+    step_staffing_enabled: bool = Field(default=True, alias="BOSS_STEP_STAFFING")
     backup_interval_minutes: int = Field(
         default=60, alias="BOSS_BACKUP_INTERVAL_MINUTES", ge=5, le=7 * 24 * 60
     )
