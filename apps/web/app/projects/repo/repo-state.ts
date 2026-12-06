@@ -1,0 +1,352 @@
+/**
+ * THE REPO TAB'S STATE AND READS (BOSSAPP-1577, T14; wireframes W3a-W3d). Pure functions and the
+ * T13 reads (/v1/projects/{id}/repo/*), so the views stay thin and every rule here is tested.
+ *
+ *   the link   every view is a shareable URL on the project page:
+ *                ?project_id=…&area=project&tab=repo&rv=<view>&repo=&ref=&path=&base=&head=&sha=
+ *              `rv` code (default) · blame · commits · branches · compare · pulls. `sha` alone on
+ *              compare is ONE commit: base = its parent (G4: the old /projects/<id>/commits/<sha>
+ *              page redirects here through repoCommitHref).
+ *   provider   nothing here knows GitHub from a local repo or Bitbucket (G5): the API names the
+ *              repository; the tab only ever says "the repository".
+ *   switch     the API's BOSS_REPO_BROWSE_ENABLED (default on). Off, the routes answer
+ *              `repo_browse_off` and the tab shows the old History list instead.
+ */
+import type {
+  RepoBlameResponse, RepoCommitsResponse, RepoCompareResponse, RepoFileResponse, RepoRef, RepoRefsResponse,
+  RepoSearchResponse, RepoTreeResponse,
+} from "@boss/api-client";
+
+import { formatDate } from "../../../lib/datetime";
+import { IdentityError, idGet } from "../../../lib/identity/api";
+import { TABS } from "../../../lib/project-experience";
+
+export type RepoView = "code" | "blame" | "commits" | "branches" | "compare" | "pulls" | "search";
+export const REPO_VIEWS: RepoView[] = ["code", "blame", "commits", "branches", "compare", "pulls", "search"];
+
+export type RepoState = {
+  view: RepoView; repo: string | null; ref: string | null; path: string;
+  base: string | null; head: string | null; sha: string | null;
+  /** Search code: the text (a regex) to find at the ref. */
+  q?: string | null;
+  /** Commits: "repo" for the whole repository when the project is one app of several. */
+  scope?: "repo" | null;
+};
+
+const PARAMS = { view: "rv", repo: "repo", ref: "ref", path: "path", base: "base", head: "head", sha: "sha", q: "q", scope: "rscope" } as const;
+export const REPO_PARAMS: string[] = Object.values(PARAMS);
+
+const str = (v: string | null): string | null => (v && v.trim() ? v.trim() : null);
+
+/** The tab that holds the Repo view: `repo` once the project page has one (T12), until then the
+ *  Repo & knowledge tab it is mounted in. */
+export function repoTabKey(): string {
+  return (TABS as readonly string[]).includes("repo") ? "repo" : "knowledge";
+}
+
+export function readRepoState(search: string): RepoState {
+  const p = new URLSearchParams(search);
+  const raw = p.get(PARAMS.view) ?? "";
+  const view = (REPO_VIEWS as string[]).includes(raw) ? raw as RepoView : "code";
+  return {
+    view, repo: str(p.get(PARAMS.repo)), ref: str(p.get(PARAMS.ref)), path: (p.get(PARAMS.path) ?? "").replace(/^\/+|\/+$/g, ""),
+    base: str(p.get(PARAMS.base)), head: str(p.get(PARAMS.head)), sha: str(p.get(PARAMS.sha)), q: str(p.get(PARAMS.q)),
+    scope: p.get(PARAMS.scope) === "repo" ? "repo" : null,
+  };
+}
+
+/** The URL patch for a state: everything the view does not use is dropped, so a link carries
+ *  only what it shows (and Back steps through views, not through stale params). */
+export function repoPatch(s: Partial<RepoState>): Record<string, string | null> {
+  const v = s.view ?? "code";
+  const keep = (k: keyof RepoState, used: boolean) => (used && s[k] ? String(s[k]) : null);
+  const fileish = v === "code" || v === "blame" || v === "commits";
+  const search = v === "search";
+  return {
+    [PARAMS.view]: v === "code" ? null : v,
+    [PARAMS.repo]: keep("repo", true),
+    [PARAMS.ref]: keep("ref", fileish || search || v === "branches"),
+    [PARAMS.path]: keep("path", fileish),
+    [PARAMS.base]: keep("base", v === "compare" && !s.sha),
+    [PARAMS.head]: keep("head", v === "compare" && !s.sha),
+    [PARAMS.sha]: keep("sha", v === "compare"),
+    [PARAMS.q]: keep("q", search),
+    [PARAMS.scope]: keep("scope", v === "commits"),
+  };
+}
+
+/** A shareable link to a Repo view of a project. */
+export function repoHref(projectId: string, s: Partial<RepoState> = {}, tab = repoTabKey()): string {
+  const q = new URLSearchParams({ project_id: projectId, area: "project", tab });
+  for (const [k, v] of Object.entries(repoPatch(s))) if (v) q.set(k, v);
+  return `/?${q.toString()}`;
+}
+
+/** ONE COMMIT (G4): Repo › Compare with base = its parent. The old commit page redirects here. */
+export function repoCommitHref(projectId: string, sha: string, repo?: string | null): string {
+  return repoHref(projectId, { view: "compare", sha, repo: repo ?? null });
+}
+
+// ── the reads ─────────────────────────────────────────────────────────────────────────────────
+
+const base = (projectId: string) => `/v1/projects/${encodeURIComponent(projectId)}/repo`;
+function qs(o: Record<string, string | number | boolean | null | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) if (v !== null && v !== undefined && v !== "") q.set(k, String(v));
+  const t = q.toString();
+  return t ? `?${t}` : "";
+}
+
+const inFlight = new Map<string, Promise<unknown>>();
+/** One request for the same read asked twice at once; forgotten once it settles. */
+function shared<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const had = inFlight.get(key) as Promise<T> | undefined;
+  if (had) return had;
+  const p = load();
+  inFlight.set(key, p);
+  const forget = () => { window.setTimeout(() => { if (inFlight.get(key) === p) inFlight.delete(key); }, 0); };
+  p.then(forget, forget);
+  return p;
+}
+
+export const repoApi = {
+  refs: (p: string, repo: string | null) => idGet<RepoRefsResponse>(`${base(p)}/refs${qs({ repo })}`),
+  tree: (p: string, repo: string | null, ref: string | null) =>
+    idGet<RepoTreeResponse>(`${base(p)}/tree${qs({ repo, ref, recursive: true })}`),
+  /** The file pane and About this file read the same file at once: one request. */
+  file: (p: string, repo: string | null, ref: string | null, path: string) => shared(`${base(p)}/file${qs({ repo, ref, path })}`,
+    () => idGet<RepoFileResponse>(`${base(p)}/file${qs({ repo, ref, path })}`)),
+  commits: (p: string, repo: string | null, ref: string | null, path: string, skip = 0, limit = 30) =>
+    idGet<RepoCommitsResponse>(`${base(p)}/commits${qs({ repo, ref, path, skip, limit })}`),
+  blame: (p: string, repo: string | null, ref: string | null, path: string) =>
+    idGet<RepoBlameResponse>(`${base(p)}/blame${qs({ repo, ref, path })}`),
+  compare: (p: string, repo: string | null, b: string, h: string) =>
+    idGet<RepoCompareResponse>(`${base(p)}/compare${qs({ repo, base: b, head: h })}`),
+  search: (p: string, repo: string | null, ref: string | null, q: string) =>
+    idGet<RepoSearchResponse>(`${base(p)}/search${qs({ repo, ref, q, limit: 100 })}`),
+};
+
+/** Search hits grouped by file, in the order the API found them. */
+export function byFile<T extends { file: string }>(hits: T[]): { file: string; items: T[] }[] {
+  const out = new Map<string, T[]>();
+  for (const h of hits) out.set(h.file, [...(out.get(h.file) ?? []), h]);
+  return [...out.entries()].map(([file, items]) => ({ file, items }));
+}
+
+/** The API's refusal, in its own words, and its code (`repo_browse_off`, `no_repository`, …). */
+export function repoRefusal(e: unknown): { code: string; sentence: string } {
+  if (e instanceof IdentityError) {
+    const b = e.body ?? {};
+    const code = typeof b.error === "string" ? b.error : String(e.code);
+    const sentence = typeof b.message === "string" && b.message ? b.message : e.message;
+    return { code, sentence };
+  }
+  return { code: "unknown", sentence: e instanceof Error && e.message ? e.message : "BOSS did not answer." };
+}
+
+// ── pure rules ────────────────────────────────────────────────────────────────────────────────
+
+/** Compare opens on something to compare: the default branch against the newest other branch
+ *  (one click from the tab to a diff). Null when the repository has one branch. */
+export function defaultCompare(refs: Pick<RepoRefsResponse, "branches" | "default_branch"> | null): { base: string; head: string } | null {
+  if (!refs) return null;
+  const main = refs.default_branch ?? refs.branches.find((b) => b.default)?.name ?? refs.branches[0]?.name ?? null;
+  if (!main) return null;
+  const others = refs.branches.filter((b) => b.name !== main);
+  if (!others.length) return null;
+  const newest = [...others].sort((x, y) => (y.date ?? "").localeCompare(x.date ?? ""))[0];
+  return { base: main, head: newest.name };
+}
+
+/** Filter branches or tags as the person types (find-as-you-type, like GitHub's picker). */
+export function filterRefs(refs: RepoRef[], q: string): RepoRef[] {
+  const t = q.trim().toLowerCase();
+  return t ? refs.filter((r) => r.name.toLowerCase().includes(t)) : refs;
+}
+
+/** The file a folder opens on: its README, as GitHub and Bitbucket do. */
+export function readmeOf(paths: string[], folder: string): string | null {
+  const prefix = folder ? `${folder}/` : "";
+  const here = paths.filter((p) => p.startsWith(prefix) && !p.slice(prefix.length).includes("/"));
+  return here.find((p) => /^readme(\.(md|markdown|txt|rst))?$/i.test(p.slice(prefix.length))) ?? null;
+}
+
+/** Commits grouped by their day ("Commits on Dec 6, 2026"), newest first, by the UTC day (one
+ *  text on the server and in the browser). */
+export function byDay<T extends { date: string | null }>(items: T[]): { day: string; items: T[] }[] {
+  const out: { day: string; items: T[] }[] = [];
+  for (const c of items) {
+    const day = formatDate(c.date, "Undated");
+    const last = out[out.length - 1];
+    if (last && last.day === day) last.items.push(c); else out.push({ day, items: [c] });
+  }
+  return out;
+}
+
+/** "2h", "3d", "5w", "4mo", "2y": a commit's age, short, for blame and lists. `now` is the
+ *  browser's clock after mount (0 before it: no age yet, so the server's text matches). */
+export function ageWords(iso: string | null | undefined, now: number): string {
+  const t = iso ? Date.parse(iso) : NaN;
+  if (Number.isNaN(t) || !now) return "";
+  const s = Math.max(0, (now - t) / 1000);
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
+  if (s < 86400) return `${Math.round(s / 3600)}h`;
+  if (s < 86400 * 14) return `${Math.round(s / 86400)}d`;
+  if (s < 86400 * 60) return `${Math.round(s / 86400 / 7)}w`;
+  if (s < 86400 * 365) return `${Math.round(s / 86400 / 30)}mo`;
+  return `${Math.round(s / 86400 / 365)}y`;
+}
+
+/** Blame's age edge: 0 (newest commit in the file) … 4 (oldest), so the left edge shades from
+ *  the accent to grey (W3b). Relative to the file's own commits, so an old repo still shows
+ *  which lines moved last. */
+export function ageBucket(date: string | null | undefined, dates: (string | null | undefined)[]): number {
+  const ts = dates.map((d) => (d ? Date.parse(d) : NaN)).filter((n) => !Number.isNaN(n));
+  const t = date ? Date.parse(date) : NaN;
+  if (!ts.length || Number.isNaN(t)) return 4;
+  const lo = Math.min(...ts); const hi = Math.max(...ts);
+  if (hi === lo) return 0;
+  return Math.min(4, Math.max(0, Math.round(((hi - t) / (hi - lo)) * 4)));
+}
+
+export function initials(name: string): string {
+  const parts = name.trim().split(/[\s._-]+/).filter(Boolean);
+  if (!parts.length) return "?";
+  return (parts.length === 1 ? parts[0].slice(0, 1) : parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+export function sizeWords(bytes: number | null | undefined): string {
+  if (bytes == null) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// ── pull requests and local changes, provider-neutral ────────────────────────────────────────
+
+export type RepoPr = {
+  number: number; title: string; state: "open" | "merged" | "closed" | string; href: string;
+  branch: string | null; base_branch: string | null; head_sha: string | null;
+};
+
+/** A local change set row (/v1/projects/{p}/local-changes) or a GitHub PR's change page view. */
+export function prFromRow(raw: unknown, href: string): RepoPr | null {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const n = Number(r.number);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const s = (v: unknown) => (typeof v === "string" && v ? v : null);
+  return { number: n, title: s(r.title) ?? `#${n}`, state: s(r.state) ?? "open", href,
+           branch: s(r.branch), base_branch: s(r.base_branch), head_sha: s(r.head_sha) };
+}
+
+/** The open PR that covers this compare: same head branch (or head sha) and the same base. */
+export function prForCompare(prs: RepoPr[], b: string, h: string, headSha?: string | null): RepoPr | null {
+  return prs.find((p) => p.state === "open" && (p.branch === h || (!!headSha && p.head_sha === headSha))
+                         && (!p.base_branch || p.base_branch === b)) ?? null;
+}
+
+export function prCounts(prs: RepoPr[]): { open: number; merged: number; closed: number } {
+  return {
+    open: prs.filter((p) => p.state === "open").length,
+    merged: prs.filter((p) => p.state === "merged").length,
+    closed: prs.filter((p) => p.state !== "open" && p.state !== "merged").length,
+  };
+}
+
+/** One commit as a compare: base = its first parent (a root commit has none). */
+export async function parentOf(projectId: string, repo: string | null, sha: string): Promise<string | null> {
+  const h = await repoApi.commits(projectId, repo, sha, "", 0, 1);
+  return h.items[0]?.parents?.[0] ?? null;
+}
+
+// ── provenance, clone and scope (GET /repo/links, /repo/about) ────────────────────────────────
+
+export type RepoChange = { source: string; number: number; state: string; title: string; href: string; pr_url: string | null };
+export type RepoBuild = { id: string; title: string; status: string; href: string };
+export type RepoLink = { change: RepoChange | null; run: RepoBuild | null };
+export type RepoLinks = { repository: string; commits: Record<string, RepoLink>; branches: Record<string, RepoLink> };
+export type RepoAbout = {
+  repository: string;
+  clone: { url: string; web_url: string | null; branch: string | null; command: string };
+  scope: { scoped: boolean; roots: string[]; label: string | null };
+};
+
+export const provenanceApi = {
+  links: (p: string, repo: string | null, shas: string[], branches: string[]) => {
+    const q = new URLSearchParams();
+    if (repo) q.set("repo", repo);
+    shas.slice(0, 100).forEach((s) => q.append("sha", s));
+    branches.slice(0, 100).forEach((b) => q.append("branch", b));
+    return idGet<RepoLinks>(`${base(p)}/links?${q.toString()}`);
+  },
+  about: (p: string, repo: string | null) => idGet<RepoAbout>(`${base(p)}/about${qs({ repo })}`),
+};
+
+const MERGED_PR = /Merge pull request #(\d+)/;
+
+/** A GitHub merge commit names its PR in its message ("Merge pull request #12 from …"). */
+export function prFromMessage(projectId: string, repository: string, message: string): RepoChange | null {
+  const m = MERGED_PR.exec(message);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return { source: "github", number: n, state: "merged", title: "", pr_url: null,
+           href: `/changes/${encodeURIComponent(projectId)}/${n}?repo=${encodeURIComponent(repository)}` };
+}
+
+/** Its words: "PR #12" when it is (or was published as) a pull request, else "Change #12". */
+export function changeLabel(c: RepoChange): string {
+  return c.source === "github" || c.pr_url ? `PR #${c.source === "github" ? c.number : (c.pr_url?.match(/\/pull\/(\d+)/)?.[1] ?? c.number)}` : `Change #${c.number}`;
+}
+
+/** The files that test this one, by the usual names: x_test.go, x.test.ts, test_x.py, XTest.java … */
+export function relatedTests(paths: string[], path: string): string[] {
+  const name = path.split("/").pop() ?? path;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  if (/(^test_|_test$|\.test$|\.spec$|Test$|Tests$)/.test(stem)) return [];
+  const want = new Set([`${stem}_test`, `${stem}.test`, `${stem}.spec`, `test_${stem}`, `${stem}Test`, `${stem}Tests`].map((s) => s.toLowerCase()));
+  const ext = dot > 0 ? name.slice(dot) : "";
+  return paths.filter((p) => {
+    if (p === path) return false;
+    const n = p.split("/").pop() ?? p;
+    const d = n.lastIndexOf(".");
+    // In the same language: a test of a .tsx is a .tsx (Cart.test.tsx, never test_cart.py).
+    return (d > 0 ? n.slice(d) : "") === ext && want.has((d > 0 ? n.slice(0, d) : n).toLowerCase());
+  }).slice(0, 5);
+}
+
+/** What the file says about itself: its leading comment or docstring, a few lines, plain. */
+export function headerComment(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const lines = text.replace(/\r/g, "").split("\n");
+  let i = 0;
+  while (i < lines.length && (/^\s*$/.test(lines[i]) || /^#!/.test(lines[i]) || /^\s*(package|"use (client|strict)"|'use strict')/.test(lines[i]))) i++;
+  const out: string[] = [];
+  const first = lines[i] ?? "";
+  if (/^\s*("""|''')/.test(first)) {
+    const q = first.trim().slice(0, 3);
+    const rest = first.trim().slice(3);
+    if (rest.includes(q)) return rest.slice(0, rest.indexOf(q)).trim() || null;
+    if (rest) out.push(rest);
+    for (i++; i < lines.length && !lines[i].includes(q); i++) out.push(lines[i].trim());
+    if (i < lines.length) out.push(lines[i].slice(0, lines[i].indexOf(q)).trim());
+  } else if (/^\s*\/\*/.test(first)) {
+    for (; i < lines.length; i++) {
+      out.push(lines[i].replace(/\*+\/\s*$/, "").replace(/^\s*\/\*+/, "").replace(/^\s*\*\s?/, "").trim());
+      if (lines[i].includes("*/")) break;
+    }
+  } else {
+    for (; i < lines.length && /^\s*(\/\/|#|--)/.test(lines[i]); i++) out.push(lines[i].replace(/^\s*(\/\/+|#+|--)\s?/, "").trim());
+    if (!out.length && /^#\s/.test(first)) return null;
+  }
+  const words = out.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  if (!words) return null;
+  return words.length > 280 ? `${words.slice(0, 277)}…` : words;
+}
+
+/** Commits read from several folders (an app with several roots), newest first, once each. */
+export function mergeCommits<T extends { sha: string; date: string | null }>(lists: T[][]): T[] {
+  const seen = new Set<string>();
+  return lists.flat().filter((c) => (seen.has(c.sha) ? false : (seen.add(c.sha), true)))
+    .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+}

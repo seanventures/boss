@@ -32,13 +32,7 @@ export function ProjectCommitView({ projectId, sha, repo, me = null, org = null,
   );
 }
 
-/** The commit's files and diff without the page's own identity wrapper: the project page's Repo
- *  tab draws it in place (`tab=repo&commit=<sha>`, G4), its way back being the tab's list. */
-export function ProjectCommitBody({ projectId, sha, repo, back }: { projectId: string; sha: string; repo: string | null; back: string }) {
-  return <ReviewLayoutProvider page="project-commit"><Inner projectId={projectId} sha={sha} repo={repo} back={back} /></ReviewLayoutProvider>;
-}
-
-function Inner({ projectId, sha, repo, back: backTo }: { projectId: string; sha: string; repo: string | null; back?: string }) {
+function Inner({ projectId, sha, repo }: { projectId: string; sha: string; repo: string | null }) {
   const [view, setView] = useState<View | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [layout, setLayout] = useLayoutPref();
@@ -58,7 +52,7 @@ function Inner({ projectId, sha, repo, back: backTo }: { projectId: string; sha:
   const cs = useMemo(() => parseChangeSet({ repository: view?.repository ?? "" }), [view?.repository]);
   const at = useMemo(() => ({ projectId, number: 0 }), [projectId]);
   const sum = totals(files);
-  const back = backTo ?? `/?project_id=${encodeURIComponent(projectId)}&area=project&tab=knowledge`;
+  const back = `/?project_id=${encodeURIComponent(projectId)}&area=project&tab=knowledge`;
   const head = view ? (
     <div className="gr-cmp gr-commit-h" data-testid="gr-project-commit-head">
       {view.merge ? <GitMerge size={14} aria-hidden /> : <GitCommit size={14} aria-hidden />}

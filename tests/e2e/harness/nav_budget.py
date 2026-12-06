@@ -26,6 +26,13 @@ in when "Confirm it's you" popped up on a plain refresh):
     IDLE_SECONDS; browser requests in that time must be <= IDLE_REQUESTS (areas off screen poll
     nothing; app/area-frame.tsx).
   * NO STEP-UP ON VIEW: at no point in any of the above may the step-up sheet appear.
+  * REPO CLICKS (BOSSAPP-1577, T14): on a project with a repository, files, a commit, blame for a
+    file (the README's, and ANY file's: Go to file, type its name, Blame), and a diff between two
+    refs are each <= REPO_CLICKS presses from the project page (the Repo tab is the first; typing
+    is not a press), and the journey "review a change from the repo tab" (Repo › Compare ›
+    Review PR, or Repo › Pull requests › Review) reaches the change page in <= REVIEW_CLICKS.
+    `--project` names the project; without it the first project whose repository reads is used.
+    A stack with no such project reports the journeys as skipped (named in the report).
 
   * PROJECT JOBS (BOSSAPP-1575, T10's journeys): from a project's page, Preview, the last good run,
     the run history, Change and Build each take <= PROJECT_CLICKS presses (`--project <id>`).
@@ -62,6 +69,11 @@ NAV_P95_MS = 1000.0
 CALLS_PER_LOAD = 35
 IDLE_SECONDS = 30
 IDLE_REQUESTS = 25
+
+#: The project page's repo jobs (T11 wireframes, T14 acceptance): each <= 2 presses from the
+#: project page; reviewing a change from the Repo tab <= 3 (tab, Compare, Review PR).
+REPO_CLICKS = 2
+REVIEW_CLICKS = 3
 
 #: Areas with a rail entry that render inside the console page (route areas such as Identity
 #: open their own page and are measured by perf.py).
@@ -141,8 +153,115 @@ def _wait(page: Any, js: str, limit_s: float, where: str) -> Optional[float]:
     return None
 
 
+def _repo_tab_selector(pg: Any) -> str:
+    """The Repo tab (T12), or until it exists the Repo & knowledge tab that holds the Repo view."""
+    for testid in ("px-tab-repo", "px-tab-knowledge"):
+        if pg.locator(f"[data-testid='{testid}']").count():
+            return f"[data-testid='{testid}']"
+    raise RuntimeError("the project page shows neither a Repo nor a Repo & knowledge tab")
+
+
+def _repo_project(pg: Any, wanted: Optional[str]) -> Optional[str]:
+    """The project to walk: `wanted`, or the first whose repository the Repo API can read."""
+    if wanted:
+        return wanted
+    return pg.evaluate("""async () => {
+      const r = await fetch('/v1/projects', {cache: 'no-store'}); if (!r.ok) return null;
+      const body = await r.json(); const items = Array.isArray(body) ? body : (body.items || body.projects || []);
+      for (const p of items) { const id = p.id || p.project_id; if (!id) continue;
+        const refs = await fetch(`/v1/projects/${encodeURIComponent(id)}/repo/refs`, {cache: 'no-store'});
+        if (refs.ok) { const b = await refs.json(); if ((b.branches || []).length > 1) return id; } }
+      return null; }""")
+
+
+#: (job, steps after opening the project page, what is on screen when it is done). A step is a
+#: press (a selector) or typing ("@type:<selector>", which types the job's file name; not a press).
+REPO_JOBS: list[tuple[str, list[str], str]] = [
+    ("files", ["@tab"], "[data-testid='rp-tree-file']"),
+    ("commit", ["@tab", "[data-testid='rp-latest-sha']"], "[data-testid='rp-compare'] [data-testid='change-set-diff']"),
+    ("blame", ["@tab", "[data-testid='rp-mode-blame']"], "[data-testid='rp-blame-body']"),
+    ("blame_any_file", ["@tab", "@type:[data-testid='rp-goto']", "[data-testid='rp-goto-blame']"], "[data-testid='rp-blame-body']"),
+    ("diff", ["@tab", "[data-testid='rp-view-compare']"], "[data-testid='rp-compare'] [data-testid='change-set-diff']"),
+]
+
+
+def presses(steps: list[str]) -> int:
+    """The clicks in a job's steps: typing is not one."""
+    return sum(1 for s in steps if not s.startswith("@type:"))
+
+
+def _deep_file(pg: Any, pid: str) -> Optional[str]:
+    """A file inside a folder (one the tree does not show until opened), by name: the any-file job."""
+    return pg.evaluate("""async (pid) => {
+      const r = await fetch(`/v1/projects/${encodeURIComponent(pid)}/repo/tree?recursive=true`, {cache: 'no-store'});
+      if (!r.ok) return null; const b = await r.json();
+      const deep = (b.items || []).filter(i => i.type === 'blob' && i.path.includes('/'));
+      return deep.length ? deep[deep.length - 1].path.split('/').pop() : null; }""", pid)
+
+
+def repo_journeys(fresh: Any, project: Optional[str]) -> dict[str, Any]:
+    """Count the presses for each repo job, and walk 'review a change from the repo tab'."""
+    out: dict[str, Any] = {"project": None, "jobs": {}, "review": None}
+    ctx, pg, _ = fresh(f"/?org={ORG}&area=overview")
+    pid = _repo_project(pg, project)
+    ctx.close()
+    if not pid:
+        out["skipped"] = "no project on this stack has a readable repository with two branches"
+        return out
+    out["project"] = pid
+    home = f"/?org={ORG}&project_id={pid}&area=project"
+
+    def press(pg: Any, sel: str) -> None:
+        sel = _repo_tab_selector(pg) if sel == "@tab" else sel
+        pg.wait_for_selector(sel, state="visible", timeout=30_000)
+        pg.click(sel)
+
+    for job, steps, done in REPO_JOBS:
+        ctx, pg, _ = fresh(home)
+        pg.wait_for_selector("[data-testid='px-tabs']", timeout=30_000)
+        name = _deep_file(pg, pid) if any(s.startswith("@type:") for s in steps) else None
+        if any(s.startswith("@type:") for s in steps) and not name:
+            out["jobs"][job] = {"clicks": presses(steps), "skipped": "the repository has no file inside a folder"}
+            ctx.close()
+            continue
+        t0 = time.perf_counter()
+        for sel in steps:
+            if sel.startswith("@type:"):
+                target = sel[len("@type:"):]
+                pg.wait_for_selector(target, state="visible", timeout=30_000)
+                pg.fill(target, name or "")
+                continue
+            press(pg, sel)
+        pg.wait_for_selector(done, state="visible", timeout=30_000)
+        _no_step_up(pg, f"repo job {job}")
+        out["jobs"][job] = {"clicks": presses(steps), "ms": round((time.perf_counter() - t0) * 1000, 1),
+                            "url": pg.url.replace(pg.url.split("/?")[0], "")}
+        ctx.close()
+
+    # REVIEW A CHANGE FROM THE REPO TAB: Compare names the PR that covers it; otherwise the Pull
+    # requests list does. Either way it ends on the existing change page (review is never rebuilt).
+    ctx, pg, _ = fresh(home)
+    pg.wait_for_selector("[data-testid='px-tabs']", timeout=30_000)
+    t0 = time.perf_counter()
+    route = ["@tab", "[data-testid='rp-view-compare']"]
+    for sel in route:
+        press(pg, sel)
+    pg.wait_for_selector("[data-testid='rp-review-pr'], [data-testid='rp-no-pr']", timeout=30_000)
+    if pg.locator("[data-testid='rp-review-pr']").count():
+        route.append("[data-testid='rp-review-pr']")
+    else:
+        route = ["@tab", "[data-testid='rp-view-pulls']", "[data-testid='rp-pr-review']"]
+        press(pg, route[1])
+    press(pg, route[-1])
+    pg.wait_for_selector("[data-testid='change-set']", timeout=30_000)
+    _no_step_up(pg, "review a change from the repo tab")
+    out["review"] = {"clicks": len(route), "route": route, "ms": round((time.perf_counter() - t0) * 1000, 1)}
+    ctx.close()
+    return out
+
+
 def walk(state: StackState, *, rounds: int = 3, headed: bool = False, seed: int = 7,
-         areas: Optional[list[str]] = None) -> dict[str, Any]:
+         areas: Optional[list[str]] = None, repo_project: Optional[str] = None) -> dict[str, Any]:
     from playwright.sync_api import sync_playwright
 
     from .identity import load_accounts, sign_in
@@ -247,6 +366,9 @@ def walk(state: StackState, *, rounds: int = 3, headed: bool = False, seed: int 
             report["idle"] = {"seconds": IDLE_SECONDS, "requests": len(idle),
                               "by_path": dict(sorted(by.items(), key=lambda kv: -kv[1]))}
             ctx.close()
+
+            # 4. REPO CLICKS (T14): each repo job from the project page, and reviewing a change.
+            report["repo"] = repo_journeys(fresh, repo_project)
         except StepUpSeen as seen_it:
             report["step_up"] = str(seen_it)
         finally:
@@ -285,12 +407,12 @@ def project_walk(state: StackState, project_id: str, *, headed: bool = False) ->
             ctx = browser.new_context(viewport={"width": 1600, "height": 1000})
             page = ctx.new_page()
             sign_in(page, origin, owner, next_path=page_path)
-            for job, presses, target in PROJECT_JOURNEYS:
+            for job, steps, target in PROJECT_JOURNEYS:
                 page.goto(origin + page_path, wait_until="domcontentloaded")
                 page.wait_for_selector("[data-testid='px-overview']", timeout=30_000)
                 t0 = time.perf_counter()
                 clicks = 0
-                for sel in presses:
+                for sel in steps:
                     page.wait_for_selector(sel, timeout=15_000)
                     page.locator(sel).first.click()
                     clicks += 1
@@ -329,11 +451,29 @@ def check(report: dict[str, Any]) -> list[str]:
     for area, got in report.get("calls", {}).items():
         if got["api"] > CALLS_PER_LOAD:
             failures.append(f"{area}: {got['api']} API calls for one page load > {CALLS_PER_LOAD}")
+    failures.extend(repo_failures(report.get("repo")))
     idle = report.get("idle", {})
     if idle.get("requests", 0) > IDLE_REQUESTS:
         failures.append(f"idle: {idle['requests']} requests in {idle['seconds']} s > {IDLE_REQUESTS} "
                         f"({list(idle.get('by_path', {}).items())[:6]})")
     return failures
+
+
+def repo_failures(repo: Optional[dict[str, Any]]) -> list[str]:
+    """The repo jobs over their click budget, and a review journey that took too many presses."""
+    if not repo or repo.get("skipped"):
+        return []
+    out = [f"repo {job}: {got['clicks']} clicks from the project > {REPO_CLICKS}"
+           for job, got in repo.get("jobs", {}).items() if got["clicks"] > REPO_CLICKS]
+    missing = {j for j, _, _ in REPO_JOBS} - set(repo.get("jobs", {}))
+    if missing:
+        out.append(f"repo jobs not measured: {sorted(missing)}")
+    review = repo.get("review")
+    if not review:
+        out.append("review a change from the repo tab: not walked")
+    elif review["clicks"] > REVIEW_CLICKS:
+        out.append(f"review a change from the repo tab: {review['clicks']} clicks > {REVIEW_CLICKS}")
+    return out
 
 
 def main(argv: list[str]) -> int:
@@ -347,7 +487,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--only", action="append", default=[], help="limit to these areas")
     parser.add_argument("--out", default="")
     parser.add_argument("--no-budget", action="store_true", help="report only")
-    parser.add_argument("--project", default="", help="also walk this project's jobs (BOSSAPP-1575)")
+    parser.add_argument("--project", default=None,
+                        help="the project for the repo journeys and the project jobs (BOSSAPP-1575)")
     parser.add_argument("--project-only", action="store_true", help="walk only the project's jobs")
     args = parser.parse_args(argv)
     state = StackState.load()
@@ -362,7 +503,8 @@ def main(argv: list[str]) -> int:
 
         restart_api(state, root=REPO_ROOT, log=log)
     report = ({} if args.project_only else
-              walk(state, rounds=args.rounds, headed=args.headed, areas=args.only or None))
+              walk(state, rounds=args.rounds, headed=args.headed, areas=args.only or None,
+                   repo_project=args.project))
     if args.project:
         report["project"] = project_walk(state, args.project, headed=args.headed)
     text = json.dumps(report, indent=2)

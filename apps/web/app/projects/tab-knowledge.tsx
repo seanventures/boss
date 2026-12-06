@@ -57,8 +57,9 @@ export function ScopeSwitch({ scope, onPick }: { scope: KnowledgeScope; onPick: 
   );
 }
 
-/** `withRepo` (the page before BOSSAPP-1575): the repositories and the history sit on top. On
- *  the new page they are the Repo tab's, and this tab is Knowledge only. */
+/** `withRepo` (the page before BOSSAPP-1575): the default branch's history sits under the
+ *  repositories. On the new page the history is the Repo tab's (T14); the repositories card
+ *  (Add repo, access, Re-check) stays here on both. */
 export function KnowledgeTab({ ctx, withRepo = true }: { ctx: PxCtx; withRepo?: boolean }) {
   const [fast, setFast] = useState(false);
   const [scope, setScope] = useState<"app" | "repo" | undefined>(() => knowledgeScopeFromUrl());
@@ -71,7 +72,7 @@ export function KnowledgeTab({ ctx, withRepo = true }: { ctx: PxCtx; withRepo?: 
     <div className="px-stack" data-testid="px-knowledge">
       <ReadGate read={read} what={withRepo ? "Repo & knowledge" : "Knowledge"} missing={
         <>
-          {withRepo ? <Repos ctx={ctx} repos={ctx.overview.project.repos.map((r) => ({ ...r, binding_id: "", checked: { ...r.access }, last_push: "", via: "", deploys_to: "" }))} /> : null}
+          <Repos ctx={ctx} repos={ctx.overview.project.repos.map((r) => ({ ...r, binding_id: "", checked: { ...r.access }, last_push: "", via: "", deploys_to: "" }))} />
           <div className="px-card"><Empty icon={Graph} tone="violet" title="The dossier didn't load"
                  line="Helm's read of the code (stack, commands, hotspots) shows here once BOSS answers. The Knowledge Graph holds what's mapped.">
             <a className="px-btn" href={pxHref(graphHref)} data-testid="px-kn-open-graph">Open Knowledge Graph</a></Empty></div>
@@ -79,10 +80,10 @@ export function KnowledgeTab({ ctx, withRepo = true }: { ctx: PxCtx; withRepo?: 
       }>
         {(k) => (
           <>
-            {withRepo ? <>
-              <Repos ctx={ctx} repos={k.repos.length ? k.repos : []} onChecked={read.refresh} />
-              <RepoHistory projectId={ctx.projectId} />
-            </> : null}
+            {/* The repositories (Add repo, access, Re-check) stay here on both pages; the history
+                was this tab's until the project page got its Repo tab (BOSSAPP-1575, T14). */}
+            <Repos ctx={ctx} repos={k.repos.length ? k.repos : []} onChecked={read.refresh} />
+            {withRepo ? <RepoHistory projectId={ctx.projectId} /> : null}
             <ScopeSwitch scope={k.scope} onPick={pick} />
             <div className="px-split px-kn-split">
               <div className="px-stack">

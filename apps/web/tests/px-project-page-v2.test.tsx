@@ -10,10 +10,10 @@
  *   Tabs       ten, in order (G2), each with an icon and a tooltip; arrow keys walk them
  *   Runs       filters in the address (status, workflow, words), a row opens the run in place,
  *              ← Runs keeps the filters, ‹ › step, Full run, Ask, You on a waiting row
- *   Repo       the placeholder until T14: repositories + history; `commit=` shows that commit
- *   Knowledge  no repo parts any more (they are Repo's)
+ *   Repo       T14's repo browser mounted under tab=repo; Knowledge keeps the repositories card
+ *   Knowledge  the repositories card only (the history is Repo's)
  *   Switch     BOSS_PROJECT_PAGE_V2 off (overview page.v2 false): eight tabs and "New work"
- *   G4         the old commit page address opens Repo on that commit
+ *   G4         the old commit page address opens Repo › Compare on that commit (T14 repoCommitHref)
  * The nav budget: Preview, last good run, run history, Change and Build are each one press.
  */
 import React, { act } from "react";
@@ -263,7 +263,7 @@ describe("G2 the tab row", () => {
     expect(params().get("tab")).toBe("runs");
     await press(tid("px-tab-repo"));
     expect(params().get("tab")).toBe("repo");
-    expect(tid("px-repo")).not.toBeNull();
+    expect(tid("px-panel-repo")).not.toBeNull();
   });
 
   it("the header's repo and History chips open Repo", async () => {
@@ -357,28 +357,25 @@ describe("W2 Runs", () => {
   });
 });
 
-describe("Repo and Knowledge (until T14)", () => {
-  it("Repo keeps the repositories (Add repo, Re-check) and the history; Knowledge no longer repeats them", async () => {
+describe("Repo (T14's browser, mounted here) and Knowledge", () => {
+  it("Repo is T14's repo tab; turned off on the install, the history list instead; Knowledge keeps the repositories only", async () => {
     engine();
     await openProject("&tab=repo");
-    expect(tid("px-kn-repos")).not.toBeNull();
-    expect(tid("px-kn-add-repo")).not.toBeNull();
-    expect(tid("px-history")).not.toBeNull();
     expect(tid("px-tab-repo")!.getAttribute("aria-selected")).toBe("true");
+    expect(tid("px-panel-repo")!.querySelector("[data-testid='rp'], [data-testid='rp-refused']")).not.toBeNull();
     await press(tid("px-tab-knowledge"));
     expect(tid("px-knowledge")).not.toBeNull();
-    expect(tid("px-kn-repos")).toBeNull();
+    expect(tid("px-kn-repos")).not.toBeNull();
+    expect(tid("px-kn-add-repo")).not.toBeNull();
     expect(tid("px-history")).toBeNull();
+    expect(tid("rp")).toBeNull();
   });
 
-  it("commit=<sha> shows that commit in the tab, with the way back to Repo", async () => {
-    engine({ over: (c) => (c.path === `/v1/projects/${P}/history/011527a9f00d`
-      ? { body: { sha: "011527a9f00d", parent: "aa11", parents: ["aa11"], merge: false, author: "Fern", date: ago(1000), message: "Add SLA timers", repository: "acme/helpdesk", files: [], diff: "" } }
-      : undefined) });
-    await openProject("&tab=repo&commit=011527a9f00d");
-    expect(tid("px-repo")!.getAttribute("data-view")).toBe("commit");
-    expect(tid("project-commit")).not.toBeNull();
-    expect(tid("project-commit-back")!.getAttribute("href")).toContain("tab=repo");
+  it("repo browsing off on the install: the Repo tab shows the old History list", async () => {
+    engine({ over: (c) => (c.path.startsWith(`/v1/projects/${P}/repo/`)
+      ? { status: 404, body: { error: "repo_browse_off", message: "Repository browsing is turned off on this install." } } : undefined) });
+    await openProject("&tab=repo");
+    expect(tid("px-history")).not.toBeNull();
   });
 });
 
@@ -410,13 +407,13 @@ describe("W5 phone and G4 the old commit address", () => {
   });
 
   it("opens Repo on that commit when the page is on; stays the commit page when off or unknown", async () => {
-    expect(repoCommitHref(P, "011527a", null)).toContain("tab=repo");
+    expect(repoCommitHref(P, "011527a", null)).toMatch(/tab=repo.*rv=compare.*sha=011527a|tab=repo.*sha=011527a.*rv=compare/);
     expect(repoCommitHref(P, "011527a", "acme/x")).toContain("repo=acme%2Fx");
     const go = vi.fn();
     engine();
     await mountAs(<CommitRedirect projectId={P} sha="011527a" repo={null} onGo={go}><div data-testid="old-commit" /></CommitRedirect>);
     await settle();
-    expect(go).toHaveBeenCalledWith(expect.stringContaining("commit=011527a"));
+    expect(go).toHaveBeenCalledWith(repoCommitHref(P, "011527a", null));
     unmount();
     const stay = vi.fn();
     engine({ over: (c) => (c.path === `/v1/projects/${P}/runs` ? { body: { enabled: false, items: [] } } : undefined) });

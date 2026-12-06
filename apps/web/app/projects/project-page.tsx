@@ -40,6 +40,7 @@ import { RoadmapTab } from "./tab-roadmap";
 import { KnowledgeTab } from "./tab-knowledge";
 import { RunsTab } from "./tab-runs";
 import { RepoTab } from "./repo/repo-tab";
+import { RepoHistory } from "./repo-history";
 import { BuildChip, ChangeButton } from "./run-cards";
 import { DeploymentsTab, p95Words } from "./tab-deployments";
 import { HealthTab } from "./tab-health";
@@ -288,7 +289,8 @@ export function ProjectPage({ projectId, actor, orgId, homeId }: { projectId: st
                      : <Loading rows={3} label="Loading onboarding" />)
           : shownTab === "overview" ? <OverviewTab ctx={ctx} />
           : shownTab === "runs" ? <RunsTab ctx={ctx} />
-          : shownTab === "repo" ? <RepoTab ctx={ctx} />
+          // T14's repo browser; the old History list only when the install turns repo browsing off.
+          : shownTab === "repo" ? <RepoTab ctx={ctx} fallback={<RepoHistory projectId={ctx.projectId} />} />
           : shownTab === "work" ? <WorkTab ctx={ctx} />
           : shownTab === "findings" ? <FindingsTab ctx={ctx} />
           : shownTab === "roadmap" ? <RoadmapTab ctx={ctx} />

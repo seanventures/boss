@@ -3,16 +3,15 @@
 /**
  * G4 (BOSSAPP-1575): the old commit page's address keeps working. With the new project page on
  * (BOSS_PROJECT_PAGE_V2, asked of the project's runs read with `limit=0`), it opens the
- * project's Repo tab on that commit compared with its parent (`tab=repo&commit=<sha>`); with it
+ * project's Repo tab on that commit compared with its parent (T14's repoCommitHref:
+ * `tab=repo&rv=compare&sha=<sha>`); with it
  * off, or when BOSS cannot say, the commit page shows as it always did.
  */
 import React, { useEffect, useState } from "react";
 
-import { projectHref } from "../../../../../lib/project-experience";
+import { repoCommitHref } from "../../../repo/repo-state";
 
-export function repoCommitHref(projectId: string, sha: string, repo: string | null): string {
-  return `/${projectHref(projectId, { tab: "repo", commit: sha, ...(repo ? { repo } : {}) })}`.replace(/^\/\//, "/");
-}
+export { repoCommitHref };
 
 export function CommitRedirect({ projectId, sha, repo, children, onGo = (href) => window.location.replace(href) }: {
   projectId: string; sha: string; repo: string | null; children: React.ReactNode;
