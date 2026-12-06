@@ -839,6 +839,20 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
                      "start_request": _start_request(body)}
             add_project.save_seed(db, pid, kind=kind, words=body.words, brief=brief, picks=picks,
                                   actor=actor)
+            # NO STANDARD FITS (BOSSAPP-1571): a fork or a design meeting starts in the
+            # background — DB writes only here, its model calls run as the meeting's own job,
+            # never in this transaction. The best standard still starts now; the designed
+            # workflow waits for a person. Never fails the create.
+            if isinstance(picks.get("fit"), dict):
+                from boss_engine.services import workflow_design
+
+                designing = workflow_design.begin_for_project(
+                    db, _settings, pid, fit=picks["fit"], actor=actor,
+                    brief=body.words.strip() or (add_project.render_brief(brief) if brief else ""))
+                if designing:
+                    steps.append({"key": "design", "ok": True,
+                                  "label": "Designing a workflow" if designing["mode"] ==
+                                  "design" else "Adding the missing steps to a copy"})
 
             if kind == "idea":
                 # EVERY CHECK THE START MAKES, before anything commits: its readiness gate on the

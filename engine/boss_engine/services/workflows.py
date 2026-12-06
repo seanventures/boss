@@ -1531,6 +1531,17 @@ def spec_problems(
             match = _PROBLEM_STEP.match(detail)
             step_id = match.group(1) if match else None
             binding.append(problem(step_id, "captain", detail))
+    # THE GATES A WORKFLOW BOSS DESIGNED OR FORKED CAN NEVER DROP (BOSSAPP-1571): review and
+    # tests on every code change, the quality bar, acceptance before release, a security review
+    # on a flagged brief, a person at production and the merge, and every gate of a fork's base.
+    # Here, in the one collector, so Check, publish and start (`start_run`) say the same words.
+    # Only a spec carrying BOSS's marker is judged (workflow_guardrails.MARKER).
+    from .workflow_guardrails import gate_context, mandatory_gate_problems, marker_of, project_bar
+
+    if marker_of(normalized) is not None:
+        shape = shape + mandatory_gate_problems(
+            normalized, project_bar=project_bar(connection, project_id),
+            context=gate_context(connection, project_id))
     return normalized, shape, binding
 
 
@@ -1833,8 +1844,13 @@ def create_definition(
     is_catalogue: bool = False,
     forked_from_version_id: Optional[str] = None,
     made_by_boss: bool = False,
+    status: str = "active",
 ) -> dict[str, Any]:
     """Create a workflow definition.
+
+    `status='draft'` (BOSSAPP-1571): a workflow BOSS designed, kept unpublished until a person
+    approves it. Hidden from the library (`list_definitions`, `_library_names`) and never
+    startable (`_version_row`); publishing a version to it makes it active.
 
     `made_by_boss` records that BOSS itself made it (its seeding, or the worker), so the
     startup adoption of operator-made flows (adopt_operator_made_workflows) never moves it to
@@ -1844,6 +1860,8 @@ def create_definition(
         raise WorkflowValidationError(
             f"namespace must be one of: {', '.join(sorted(NAMESPACES))}."
         )
+    if status not in ("active", "draft"):
+        raise WorkflowValidationError("a new workflow is active or a draft.")
     # A key or name another maker is choosing right now is not free yet: wait for it.
     hold_workflow_names(connection, project_id)
     definition_id = make_id("wfd")
@@ -1854,7 +1872,7 @@ def create_definition(
                 INSERT INTO workflow_definitions (
                     id, project_id, workflow_key, name, description, status, created_by,
                     namespace, is_catalogue, forked_from_version_id
-                ) VALUES (:id, :project_id, :workflow_key, :name, :description, 'active', :actor,
+                ) VALUES (:id, :project_id, :workflow_key, :name, :description, :status, :actor,
                           :namespace, :is_catalogue, :forked_from)
                 RETURNING *
                 """
@@ -1869,6 +1887,7 @@ def create_definition(
                 "namespace": namespace,
                 "is_catalogue": bool(is_catalogue),
                 "forked_from": forked_from_version_id,
+                "status": status,
             },
         ).mappings().one()
     except Exception as error:
@@ -1896,8 +1915,12 @@ def list_definitions(
     *,
     include_retired: bool = False,
     namespace: Optional[str] = None,
+    include_drafts: bool = False,
 ) -> list[dict[str, Any]]:
     clause = "" if include_retired else "AND d.status <> 'retired'"
+    # A DRAFT BOSS DESIGNED (BOSSAPP-1571) waits for a person's approval and is not in the
+    # library until then.
+    clause += "" if include_drafts else " AND d.status <> 'draft'"
     if namespace is not None:
         if namespace not in NAMESPACES:
             raise WorkflowValidationError(
@@ -2350,6 +2373,7 @@ def publish_version(
     spec: dict[str, Any],
     actor: str,
     activate: bool = True,
+    approved_draft: bool = False,
 ) -> dict[str, Any]:
     # Before the roster is read: a publish must not land between an agent delete's check and
     # its commit (hold_workflow_reach).
@@ -2360,6 +2384,21 @@ def publish_version(
     ).mappings().first()
     if not definition:
         raise WorkflowNotFoundError("Workflow definition not found.")
+    # A WORKFLOW BOSS DESIGNED WAITS FOR A PERSON (BOSSAPP-1571). Its draft definition is
+    # published only through `workflow_design.publish_approved_draft` (a person holding
+    # workflow:publish, T9's approval): never by an editor save, the versions route or a tool.
+    if definition["status"] == "draft" and not approved_draft:
+        raise WorkflowConflictError(
+            "This workflow BOSS designed waits for a person's approval; it is published only "
+            "by approving it.")
+    # MADE BY BOSS IS READ FROM PROVENANCE, NOT FROM THE SPEC: the marker is put back on every
+    # publish of a definition BOSS designed or forked (or a copy of one), so stripping it from
+    # the spec never skips the mandatory gates.
+    from .workflow_guardrails import MARKER as _BOSS_MARKER, provenance_marker
+
+    derived = provenance_marker(connection, project_id, definition_id)
+    if derived is not None:
+        spec = {**(spec if isinstance(spec, dict) else {}), _BOSS_MARKER: derived}
     # THE SAME COLLECTOR THE EDITOR'S CHECK RUNS (`spec_problems`), so check-ok is publish-ok.
     # A spec that is malformed is refused as such; one that is well formed but cannot run in
     # this project — a custom step over the risk floor, an agent that holds nothing it needs —
@@ -2598,7 +2637,7 @@ def _library_names(connection: Connection, project_id: str,
         text("SELECT name, COALESCE(is_catalogue, false) AS standard "
              "FROM workflow_definitions "
              "WHERE project_id = :p AND COALESCE(namespace, 'system') = 'product' "
-             "AND status <> 'retired' "
+             "AND status NOT IN ('retired', 'draft') "
              "AND (CAST(:exclude AS TEXT) IS NULL OR id <> :exclude)"),
         {"p": project_id, "exclude": exclude_id},
     ).mappings().all()
@@ -3639,6 +3678,23 @@ def start_run(
     # A run started now reaches its version's steps: not while an agent delete is deciding.
     hold_workflow_reach(connection, project_id)
     version = _version_row(connection, project_id, str(workflow_version_id))
+    # A WORKFLOW BOSS DESIGNED OR FORKED STARTS ONLY WITH EVERY MANDATORY GATE (BOSSAPP-1571):
+    # the same check, and the same words, as the editor's Check and the publish — read on the
+    # version as published (before the run adds its More tests pass), and first, so no other
+    # refusal speaks for it.
+    from .workflow_guardrails import (MARKER as _BOSS_MARKER, gate_context,
+                                      mandatory_gate_problems, marker_of, project_bar,
+                                      provenance_marker)
+
+    stored = _json(version["spec"], {})
+    derived = provenance_marker(connection, project_id, str(version["workflow_definition_id"]))
+    if derived is not None:
+        stored = {**stored, _BOSS_MARKER: derived}
+    if marker_of(stored) is not None:
+        guard = mandatory_gate_problems(stored, project_bar=project_bar(connection, project_id),
+                                        context=gate_context(connection, project_id))
+        if guard:
+            raise WorkflowValidationError(problems_sentence(guard), problems=guard)
     spec = _published_spec(version["spec"], project_roster(connection, project_id))
     _hold_new_typed_decision_work(spec)
     if quality_bar_override:

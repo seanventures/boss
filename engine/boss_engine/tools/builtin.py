@@ -2039,11 +2039,18 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                     return {"ok": False,
                             "error": "; ".join(_how_to_set(p) for p in problems[:4])}
                 existing = c.execute(
-                    _text("SELECT id, COALESCE(is_catalogue, false) AS is_catalogue "
+                    _text("SELECT id, COALESCE(is_catalogue, false) AS is_catalogue, status "
                           "FROM workflow_definitions "
                           "WHERE project_id=:p AND workflow_key=:k LIMIT 1"),
                     {"p": pid, "k": key},
                 ).mappings().first()
+                # A WORKFLOW BOSS DESIGNED (BOSSAPP-1571) is published only by a person
+                # approving it: never over a draft, nor over one BOSS made, from this tool.
+                if existing and (existing["status"] == "draft" or services_module(
+                        "workflow_guardrails").made_by_boss(c, pid, str(existing["id"]))):
+                    return {"ok": False,
+                            "error": f"{key} is a workflow BOSS designed; it is published "
+                                     "only when a person approves it. Draft under a new key."}
                 if existing:
                     # A DRAFT NEVER LANDS ON A STANDARD. People edit standards in place in the
                     # Workflow editor (where Changes from standard and Reset to standard are);
@@ -2800,11 +2807,15 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                                    "than stopping.",
                 },
                 "purpose": {
-                    "type": "string", "enum": ["prd", "security_review"],
+                    "type": "string", "enum": ["prd", "security_review", "workflow_design"],
                     "description": "what the panel's document is: a PRD (the default; "
-                                   "approving it publishes it) or a security review's "
+                                   "approving it publishes it), a security review's "
                                    "recommendations (read by the workflow, never published "
-                                   "as a PRD and never auto-built).",
+                                   "as a PRD and never auto-built), or a workflow_design: "
+                                   "agents (PM, chief architect, acceptance, security and up "
+                                   "to two specialists) agree a workflow for the directive and "
+                                   "BOSS stores it as an unpublished draft for a person to "
+                                   "approve; nothing is granted or published.",
                 },
             },
             ["directive"],
@@ -2856,6 +2867,20 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                 f"BOSS researched this before convening you. Argue from it: agree, disagree, "
                 f"or say what it missed — do not re-derive it from scratch.\n\n{research}"
             )
+        if args.get("purpose") == "workflow_design":
+            # A WORKFLOW DESIGN MEETING (BOSSAPP-1571): its own seats (agents, never the PRD
+            # panel), its caps, and a draft workflow at the end — never a PRD.
+            wd = services_module("workflow_design")
+            try:
+                with ctx.begin() as c:
+                    result = wd.convene(
+                        c, ctx.settings, pid, mode="design", brief=brief, actor=actor,
+                        jobs=ctx.jobs, budget=ctx.budget, intake=ctx.intake,
+                        origin=services_module("agent_acts").current_origin(actor))
+            except wd.DesignRefused as refused:
+                return {"ok": False, "error": str(refused), "purpose": "workflow_design"}
+            return {"status": "running", "meeting": _json_safe(result), "project_id": pid,
+                    "purpose": "workflow_design"}
         with ctx.begin() as c:
             result = ms.convene_prd_meeting_core(
                 c,

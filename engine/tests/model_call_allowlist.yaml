@@ -76,6 +76,9 @@ transport:
   engine/boss_engine/services/model_router/store.py:
     calls: [create_text_response]
     why: "the model router's reachability probe (one hello per model, no decision)"
+  engine/boss_engine/services/workflow_design.py:
+    calls: [create_text_response]
+    why: "_Capped: the design meeting's per-call max_tokens on the governed adapter it wraps; the call itself is made by meeting_service._ask through the kernel (BOSSAPP-1571)"
 
 legacy:
   engine/boss_engine/services/agent_loop.py:

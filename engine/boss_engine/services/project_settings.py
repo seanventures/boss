@@ -500,6 +500,39 @@ KNOBS: dict[str, dict[str, Any]] = {
                 "steps added, rather than a new one designed (default 55).",
         "kind": "int", "min": 0, "max": 100,
     },
+    # THE DESIGN MEETING'S CAPS (BOSSAPP-1571, services/workflow_design.py).
+    "workflow_design_cost_cap_cents": {
+        "attr": "workflow_design_cost_cap_cents",
+        "label": "Design meeting cost cap (cents)",
+        "help": "The most a workflow fork or design meeting may spend, in cents (default 100 "
+                "= $1.00). Past it, the best standard workflow runs.",
+        "kind": "int", "min": 0, "max": 10_000,
+    },
+    "workflow_design_wall_clock_s": {
+        "attr": "workflow_design_wall_clock_s",
+        "label": "Design meeting time limit (seconds)",
+        "help": "How long a workflow design may take (default 600). Past it, the best "
+                "standard workflow runs.",
+        "kind": "int", "min": 30, "max": 3600,
+    },
+    "workflow_design_max_steps": {
+        "attr": "workflow_design_max_steps",
+        "label": "Designed workflow steps at most",
+        "help": "The most steps a designed workflow may have (2-12, default 12).",
+        "kind": "int", "min": 2, "max": 12,
+    },
+    "workflow_design_max_rounds": {
+        "attr": "workflow_design_max_rounds",
+        "label": "Design meeting rounds",
+        "help": "1: proposals only. 2 (default): proposals, then critique.",
+        "kind": "int", "min": 1, "max": 2,
+    },
+    "workflow_design_max_seats": {
+        "attr": "workflow_design_max_seats",
+        "label": "Design meeting seats",
+        "help": "The four core seats plus up to two specialists (4-6, default 6).",
+        "kind": "int", "min": 4, "max": 6,
+    },
     "decision_model": {
         "attr": "decision_model",
         "label": "Claude model for decisions",
