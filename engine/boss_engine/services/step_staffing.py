@@ -44,7 +44,19 @@ small bonus or malus from its own finished and failed runs of this step on this 
 * Two or more within CLOSE_MARGIN of each other: those steps are put to the decision model in
   ONE batched call for the whole workflow (never one per step), bounded to MAX_MODEL_STEPS
   steps and MODEL_CHOICES agents each. With no model, the catalogue default is kept (`default`),
-  else the rule's best.
+  else the rule's best. NOTE: with a model connected, a CLEAR lead moves an agent by rule alone,
+  with no model call (a UI prompt's build goes to the Frontend Engineer).
+
+THE MODEL IS NEVER ASKED INSIDE A TRANSACTION. `start_run` holds the workflow_reach advisory
+lock, so inside it only the rule decides (`staff_run`); a close step keeps the rule's choice.
+A person's start door settles close calls BEFORE its transaction (`settle_for_start`: committed
+connection, every governed call checkpointed, refused when the caller holds a `db.begin`), passes
+the proposal to `start_run(staffing=...)` and caches it per (project, version, prompt) so a 409
+pressed again never pays twice. Child runs, schedules and retries decide by rule; webhooks and
+event triggers (`staffing=False`) record none — words from outside never steer who acts.
+
+SEPARATION OF DUTIES. An agent proposed or named on a build step (BUILDS) is never proposed for
+a check step (CHECKS), and the reverse — including a model's pick.
 
 AT RUN TIME NOTHING NEW DECIDES. `step_agents.with_run_agent` applies the recorded proposal as a
 soft captain (a paused or deleted proposed agent hands the step back to Auto) and
@@ -60,7 +72,8 @@ import logging
 import math
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -101,6 +114,16 @@ HOWS = ("gate", "named", "person_only", "run_actor", "at_run_time", "role_agent"
 FOLLOWS: dict[str, frozenset[str]] = {
     "preview": frozenset({"build", "retry_build", "security_fix"}),
 }
+
+#: SEPARATION OF DUTIES. The agent that builds a change never checks it, and the reverse: an
+#: agent proposed (or named) on one side is never proposed on the other, in the same run.
+BUILDS = frozenset({"build", "retry_build", "security_fix"})
+CHECKS = frozenset({"review", "security_rereview", "acceptance"})
+
+
+def _side(cap_key: str) -> str:
+    return "build" if cap_key in BUILDS else "check" if cap_key in CHECKS else ""
+
 
 #: Said on every soft step when no model is connected: the run starts exactly as before.
 NO_MODEL_WHY = ("the workflow's default; no model is connected, so the prompt does not change "
@@ -301,6 +324,11 @@ def _linked_templates(connection: Connection, settings: Any,
     out = {}
     for link in links:
         card = link.get("template")
+        # list_links gives each agent's PRIMARY link (agent_templates._primary: a person's, then
+        # an install's, then the rule's, by confidence and recency); the first one per agent is
+        # kept, never a later row in dict order.
+        if str(link["role_key"]) in out:
+            continue
         if link.get("state") == "linked" and isinstance(card, dict) and card.get("in_catalogue"):
             out[str(link["role_key"])] = {
                 "template_id": card.get("template_id"), "name": card.get("name") or "",
@@ -418,7 +446,7 @@ def _shipped_kin_spec(settings: Any, role_key: str) -> dict[str, Any]:
 def _kin(default: str, agents: list[dict[str, Any]], passport: Callable[[str], Any],
          settings: Any) -> list[dict[str, Any]]:
     """The agents that do the same KIND of work as the step's default: its team and Passport
-    preset, or a T1 template written for one of those roles."""
+    preset, or a T1 template written for one of those roles AND the same Passport preset."""
     by_key = {a["role_key"]: a for a in agents}
     anchor = by_key.get(default)
     if anchor is None:
@@ -437,7 +465,12 @@ def _kin(default: str, agents: list[dict[str, Any]], passport: Callable[[str], A
     out = []
     for agent in agents:
         template = agent.get("template") or {}
-        if agent["role_key"] in kin_roles or (template.get("role_key") in kin_roles):
+        if agent["role_key"] in kin_roles:
+            out.append(agent)
+        elif (preset and template.get("role_key") in kin_roles
+              and _preset_of(agent, passport(agent["role_key"])) == preset):
+            # A TEMPLATE LINK NEVER WIDENS WHAT AN AGENT MAY DO: one written for a builder's
+            # role admits an agent only when its own Passport preset is the builder's too.
             out.append(agent)
     return out
 
@@ -446,6 +479,7 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
                 passport: Callable[[str], Any], experience: dict[str, dict[str, tuple[int, int]]],
                 settings: Any, weights: tuple[dict[str, float], float], model_ready: bool = True,
                 leader: Optional[dict[str, Any]] = None,
+                exclude: frozenset[str] = frozenset(),
                 ) -> tuple[dict[str, Any], Optional[list[dict[str, Any]]]]:
     """(the entry, the ranked candidates when the rule cannot call it — else None).
 
@@ -517,7 +551,22 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
     if cap_key in FOLLOWS:
         return _follow(default, leader, active, passport, tuple(needs)), None
     pool = [a for a in _kin(default, active, passport, settings)
-            if _permitted(passport(a["role_key"]), tuple(needs))]
+            if _permitted(passport(a["role_key"]), tuple(needs))
+            and a["role_key"] not in exclude]
+    if default in exclude:
+        # The default itself is on the other side of this run (it builds and would check):
+        # the best of the rest takes the step, or nobody — Auto, as resolve sends it.
+        if not pool:
+            return _entry(None, "default", f"{default}, this step's default, is on the other "
+                          "side of this run (whoever builds never checks); it runs on Auto",
+                          default=default), None
+        ranked = rank(brief, step, pool, experience=exp, weights=weights)
+        top = ranked[0]
+        return _entry(top["role_key"], "ranked",
+                      f"{default}, the default, is on the other side of this run (whoever builds "
+                      f"never checks); {_ranked_why(top, ranked, '')}", default=default,
+                      alternatives=_alternatives(ranked, top["role_key"]),
+                      score=top["score"]), None
     if not brief.strip():
         return _entry(default, "default", "the workflow's default; the run has no prompt to "
                       "staff from", default=default), None
@@ -635,29 +684,24 @@ def propose(connection: Connection, settings: Any, project_id: str, spec: dict[s
     {"version", "enabled", "brief", "at", "steps": {step_id: {agent, how, why, default,
     alternatives, score?}}, "model": {"connected", "asked", "status", "steps", "reason"}}.
 
-    It reads the project's agents, their links, Passports and acts, and writes nothing.
-    `decide` replaces the one batched model call (tests). `model_ready` (read from Setup when
-    not given): with no model connected every step keeps what it has today, and says so — the
-    run starts exactly as before."""
+    It reads the project's agents, their links, Passports and acts, and writes nothing. IT NEVER
+    ASKS A MODEL BY ITSELF: a close step keeps the rule's choice unless `decide` is given — the
+    one batched call, which a caller makes only OUTSIDE any transaction (`settle_for_start`).
+    `model_ready` (read from Setup when not given): with no model connected every step keeps
+    what it has today, and says so — the run starts exactly as before."""
     if not enabled(settings):
         return plan(spec, brief, [], settings=settings, enabled_=False)
     if model_ready is None:
         model_ready = _model_ready(connection, settings, project_id)
-    ask = decide or (lambda c, s, p, b, close: _ask_nested(c, s, p, b, close))
-
-    def one_call(close: list[dict[str, Any]]) -> dict[str, Any]:
-        return ask(connection, settings, project_id, brief, close)
+    one_call = None
+    if decide is not None:
+        def one_call(close: list[dict[str, Any]]) -> dict[str, Any]:
+            return decide(connection, settings, project_id, brief, close)
 
     return plan(spec, brief, _profiles(connection, settings, project_id), settings=settings,
                 passport=_Passports(connection, project_id),
                 experience=_experience(connection, project_id) if brief.strip() else {},
                 model_ready=bool(model_ready), decide=one_call)
-
-
-def _ask_nested(connection: Connection, settings: Any, project_id: str, brief: str,
-                close: list[dict[str, Any]]) -> dict[str, Any]:
-    with connection.begin_nested():
-        return ask_model(connection, settings, project_id, brief, close)
 
 
 def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, settings: Any,
@@ -683,10 +727,23 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
     led: dict[str, dict[str, Any]] = {}
     followers: list[tuple[dict[str, Any], Optional[dict[str, Any]]]] = []
 
+    # Who is on each side already: every agent the workflow names on a build or check step.
+    sides: dict[str, set[str]] = {"build": set(), "check": set()}
+    for step in spec.get("steps") or []:
+        if isinstance(step, dict):
+            side = _side(_capability(step)[0])
+            if side and step_agents.named_agent(step) not in ("", step_agents.HUMAN):
+                sides[side].add(step_agents.named_agent(step))
+
+    def other(cap_key: str) -> frozenset[str]:
+        side = _side(cap_key)
+        return frozenset(sides["check" if side == "build" else "build"]) if side else frozenset()
+
     def staff(step: dict[str, Any], leader: Optional[dict[str, Any]] = None) -> tuple:
         return _staff_step(step, brief=brief, agents=agents, passport=passport,
                            experience=experience or {}, settings=settings, weights=weights,
-                           model_ready=model_ready, leader=leader)
+                           model_ready=model_ready, leader=leader,
+                           exclude=other(_capability(step)[0]))
 
     for step in spec.get("steps") or []:
         if not isinstance(step, dict) or not step.get("id"):
@@ -696,6 +753,8 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
         entry, ranked = staff(step, leader)
         _absent_default(entry, on_duty)
         sid = str(step["id"])
+        if _side(cap_key) and entry.get("agent"):
+            sides[_side(cap_key)].add(entry["agent"])
         out["steps"][sid] = entry
         if cap_key:
             led[cap_key] = entry
@@ -704,13 +763,14 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
         if ranked and len(close) < MAX_MODEL_STEPS:
             top = ranked[0]["score"]
             near = [r for r in ranked if top - r["score"] < CLOSE_MARGIN][:MODEL_CHOICES]
-            close.append({"step_id": sid, "label": _label(step), "candidates": [
+            close.append({"step_id": sid, "label": _label(step), "side": _side(cap_key),
+                          "candidates": [
                 {"role_key": r["role_key"], "name": by_key[r["role_key"]]["name"],
                  "mission": by_key[r["role_key"]]["mission"],
                  "template": (by_key[r["role_key"]].get("template") or {}).get("name") or ""}
                 for r in near]})
     if close:
-        _decide_close(close, out, decide)
+        _decide_close(close, out, decide, sides)
         # A step that follows another follows its FINAL agent, after the decision.
         for step, leader in followers:
             out["steps"][str(step["id"])] = _absent_default(staff(step, leader)[0], on_duty)
@@ -744,12 +804,19 @@ def _label(step: dict[str, Any]) -> str:
 
 
 def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
-                  decide: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]]) -> None:
+                  decide: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]],
+                  sides: Optional[dict[str, set[str]]] = None) -> None:
     out["model"].update({"asked": decide is not None, "status": "asked",
                          "steps": [c["step_id"] for c in close]})
+    if decide is None:
+        # NO MODEL IS ASKED HERE (a start inside a transaction, a schedule, a child run): the
+        # rule's choice stands, and says so.
+        out["model"]["status"] = "not_asked"
+        for item in close:
+            out["steps"][item["step_id"]]["why"] += " (settled by rule; no model is asked here)"
+        return
     try:
-        answer = decide(close) if decide is not None else {
-            "status": "no_model", "reason": "no model to ask"}
+        answer = decide(close)
     except Exception as exc:  # noqa: BLE001 — a failed decision keeps the rule's answer
         _log.info("step staffing: the decision failed: %s", exc)
         answer = {"status": "no_model", "reason": f"{type(exc).__name__}"}
@@ -771,12 +838,18 @@ def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
         picked = str(assignments.get(sid) or "").strip().lower()
         if picked not in allowed:
             continue  # outside the step's own list: never taken, the rule's choice stands
+        side = item.get("side") or ""
+        if side and sides and picked in sides["check" if side == "build" else "build"]:
+            continue  # it is on the other side of this run: whoever builds never checks
         entry = out["steps"][sid]
         previous = entry.get("agent")
         alternatives = [a for a in entry.get("alternatives") or [] if a["role_key"] != picked]
         if previous and previous != picked:
             alternatives.insert(0, {"role_key": previous, "score": None,
                                     "why": "the rule's choice"})
+        if side and sides:
+            sides[side].discard(previous or "")
+            sides[side].add(picked)
         entry.update({"agent": picked, "how": "model",
                       "why": str(reasons.get(sid) or "picked by the decision model for this "
                                  "prompt")[:300],
@@ -787,20 +860,158 @@ def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
 
 
 def staff_run(connection: Connection, settings: Any, project_id: str, spec: dict[str, Any],
-              run_input: dict[str, Any], *, decide: Optional[Decide] = None) -> dict[str, Any]:
+              run_input: dict[str, Any], *, given: Any = None,
+              version_id: Optional[str] = None) -> dict[str, Any]:
     """The run input with this run's proposal recorded under RUN_STAFFING (workflows.start_run).
+
+    INSIDE THE START'S TRANSACTION NO MODEL IS EVER ASKED: `given` is a proposal the start door
+    settled before its transaction (`settle_for_start`), used when it was made for this very
+    version and prompt; otherwise the deterministic rule decides, and a close step keeps the
+    rule's choice. `given=False` (a webhook, an event trigger: words from outside) records
+    nothing — the run starts with the workflow's own agents.
+
     Off, or a run without a prompt: the input unchanged, so the run starts exactly as before.
     Never raises: staffing that fails leaves the workflow's own agents."""
-    if not enabled(settings):
+    if not enabled(settings) or given is False:
         return run_input
     brief = brief_of(run_input)
     if not brief:
         return run_input
+    if isinstance(given, dict) and given.get("steps") is not None \
+            and given.get("workflow_version_id") == version_id \
+            and given.get("brief_hash") == _brief_hash(brief):
+        return {**run_input, RUN_STAFFING: given}
     try:
         with connection.begin_nested():
-            proposal = propose(connection, settings, project_id, spec, brief, decide=decide)
+            proposal = propose(connection, settings, project_id, spec, brief)
     except Exception:  # noqa: BLE001 — staffing is advice; the run starts as published
         _log.warning("step staffing failed for %s; the workflow's own agents stand", project_id,
                      exc_info=True)
         return run_input
+    proposal.update({"workflow_version_id": version_id, "brief_hash": _brief_hash(brief),
+                     "settled": "rule"})
     return {**run_input, RUN_STAFFING: proposal}
+
+
+def _brief_hash(brief: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(brief.encode("utf-8")).hexdigest()[:24]
+
+
+# ── At a person's start door: the one model call, OUTSIDE any transaction ────────────────────
+
+#: A settled proposal is reused for this long: a consent or readiness 409, answered and pressed
+#: again, is the same start and never pays for the model twice.
+CACHE_SECONDS = 600
+_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+
+
+def _cached(key: tuple[str, str, str]) -> Optional[dict[str, Any]]:
+    import time
+
+    hit = _CACHE.get(key)
+    if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    _CACHE.pop(key, None)
+    return None
+
+
+def _remember(key: tuple[str, str, str], proposal: dict[str, Any]) -> None:
+    import time
+
+    now = time.monotonic()
+    for stale in [k for k, (at, _) in _CACHE.items() if now - at >= CACHE_SECONDS]:
+        _CACHE.pop(stale, None)
+    _CACHE[key] = (now, proposal)
+
+
+def _start_version(connection: Connection, project_id: str, *, workflow_key: str,
+                   work_class: str) -> Optional[str]:
+    """The version a start door will run, read the way it reads it (or None: let it say why)."""
+    from . import workflows
+
+    if workflow_key:
+        running = workflows.running_version(connection, project_id, workflow_key)
+        return str(running["version_id"]) if running and running.get("version_id") else None
+    if work_class:
+        found = workflows.resolve_mapping(connection, project_id=project_id,
+                                          selector_kind="work_class", selector_value=work_class)
+        if found.get("status") == "selected":
+            return str(found["selected"]["workflow_version_id"])
+    return None
+
+
+@contextmanager
+def _committing_before_model_calls(connection: Connection) -> Iterator[None]:
+    """While the one decision runs, every governed model call commits this connection first
+    (chat_turns.checkpoint, the hook a durable chat turn uses), so a budget reservation or a
+    routing read is never held open while the model thinks."""
+    from . import chat_turns
+
+    def hook() -> None:
+        if connection.in_transaction() and not connection.in_nested_transaction():
+            connection.commit()
+
+    armed = chat_turns._CHECKPOINT.set(hook)  # noqa: SLF001 — the one checkpoint seam
+    try:
+        yield
+    finally:
+        chat_turns._CHECKPOINT.reset(armed)  # noqa: SLF001
+
+
+def settle_for_start(engine: Any, settings: Any, project_id: str, *, run_input: dict[str, Any],
+                     workflow_key: str = "", work_class: str = "",
+                     decide: Optional[Decide] = None) -> Optional[dict[str, Any]]:
+    """A person's start: the proposal, with its close steps settled by the ONE batched model
+    call, made BEFORE the start's transaction — never while a transaction, a row lock or the
+    `workflow_reach` advisory lock is held. Passed to `start_run(staffing=...)` as a server
+    argument. Cached per (project, version, prompt) for CACHE_SECONDS.
+
+    Refuses to ask a model when the caller holds a transaction (db.open_transactions): it then
+    returns the rule's proposal. None when off, with no prompt, or when the version is unknown
+    (start_run decides by rule, as for every other door). Never raises."""
+    from .. import db as _db
+
+    brief = brief_of(run_input)
+    if not enabled(settings) or not brief:
+        return None
+    try:
+        with engine.connect() as connection:
+            version_id = _start_version(connection, project_id, workflow_key=workflow_key,
+                                        work_class=work_class)
+            if not version_id:
+                return None
+            key = (project_id, version_id, _brief_hash(brief))
+            hit = _cached(key)
+            if hit is not None:
+                return hit
+            from . import workflows
+
+            version = workflows._version_row(connection, project_id, version_id)  # noqa: SLF001
+            spec = workflows._published_spec(  # noqa: SLF001
+                version["spec"], workflows.project_roster(connection, project_id))
+            free = not _db.open_transactions()
+
+            def outside(c: Connection, s: Any, p: str, b: str,
+                        close: list[dict[str, Any]]) -> dict[str, Any]:
+                # Everything this proposal read is committed first: the model is asked with no
+                # transaction open on this connection, and `chat_turns.checkpoint` (before every
+                # governed model call) finds nothing to hold.
+                if c.in_transaction():
+                    c.commit()
+                with _committing_before_model_calls(c):
+                    return (decide or ask_model)(c, s, p, b, close)
+
+            proposal = propose(connection, settings, project_id, spec, brief,
+                               decide=outside if free else None)
+            if connection.in_transaction():
+                connection.commit()  # a governed call's reservation and receipt are kept
+    except Exception:  # noqa: BLE001 — staffing is advice: start_run decides by rule instead
+        _log.warning("step staffing could not settle the start for %s", project_id,
+                     exc_info=True)
+        return None
+    proposal.update({"workflow_version_id": version_id, "brief_hash": _brief_hash(brief),
+                     "settled": "start_door"})
+    _remember(key, proposal)
+    return proposal

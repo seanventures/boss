@@ -470,7 +470,7 @@ def test_a_run_started_from_a_prompt_carries_its_proposal_and_grants_nothing(pro
                                                                              monkeypatch):
     conn, pid, version_id = project
     calls = Calls()
-    monkeypatch.setattr(ss, "_ask_nested", lambda *a, **k: calls(a[-1]))
+    monkeypatch.setattr(ss, "ask_model", lambda *a, **k: calls(a[-1]))
     before = _grants(conn, pid)
     forged = {"steps": {"build": {"agent": "docs_writer", "why": "forged"}}}
     stored = _start(conn, pid, version_id, {"directive": UI, "title": "Sales dashboard",
@@ -480,7 +480,8 @@ def test_a_run_started_from_a_prompt_carries_its_proposal_and_grants_nothing(pro
     assert staffing["steps"]["build"]["how"] == "ranked"
     assert staffing["steps"]["preview"]["agent"] == "frontend_engineer"
     assert staffing["steps"]["more_tests"]["agent"] == "qa"
-    assert staffing["model"]["connected"] and calls.calls == [], "clear: no model call"
+    assert staffing["model"]["connected"] and calls.calls == [], "start_run never asks a model"
+    assert staffing["settled"] == "rule"
     assert _grants(conn, pid) == before, "staffing grants nothing"
 
     spec = _spec("standard_product_delivery")
@@ -512,4 +513,195 @@ def test_the_switch_off_records_nothing(project, monkeypatch):
     conn, pid, version_id = project
     monkeypatch.setattr(get_settings(), "step_staffing_enabled", False)
     stored = _start(conn, pid, version_id, {"directive": UI, "title": "Dashboard", "repository": "acme/web"})
+    assert ss.RUN_STAFFING not in stored
+
+
+# ── Separation of duties ─────────────────────────────────────────────────────────────────────
+
+def test_a_template_link_never_admits_an_agent_of_another_preset():
+    """A reviewer linked to a builder's template is not a builder's kin."""
+    rook = next(a for a in AGENTS if a["role_key"] == "adversarial_reviewer")
+    fe = next(a for a in AGENTS if a["role_key"] == "frontend_engineer")
+    sneaky = dict(rook, role_key="ui_reviewer", template=dict(fe["template"]))
+    kin = {a["role_key"] for a in ss._kin("engineering_captain", AGENTS + [sneaky],  # noqa: SLF001
+                                          lambda _k: None, SETTINGS)}
+    assert "frontend_engineer" in kin and "ui_reviewer" not in kin
+    builder = dict(fe, role_key="ui_specialist", team="design")  # another team, the same preset
+    kin = {a["role_key"] for a in ss._kin("engineering_captain", AGENTS + [builder],  # noqa: SLF001
+                                          lambda _k: None, SETTINGS)}
+    assert "ui_specialist" in kin
+
+
+def _with_review(spec, captain):
+    review = {"id": "review", "kind": "capability", "binding": {"capability": "review",
+                                                                 "inputs": {}}, "next": []}
+    wc._set_default_captain(review, captain)  # noqa: SLF001
+    spec["steps"].append(review)
+    return spec
+
+
+def test_whoever_checks_a_change_is_never_proposed_to_build_it():
+    # The review step's own (default) agent is the frontend engineer: the UI build goes to
+    # somebody else, and the review keeps its agent.
+    spec = _with_review(_spec("standard_product_delivery"), "frontend_engineer")
+    plan = _plan(spec, UI)
+    assert plan["steps"]["build"]["agent"] not in (None, "frontend_engineer")
+    assert plan["steps"]["review"]["agent"] == "frontend_engineer"
+
+
+def test_whoever_builds_a_change_is_never_proposed_to_check_it():
+    agents, spec = _twins()
+    # ui_engineer_a reviews by default, so the build — a tie between the twins — goes to b with
+    # no model call, and a model pick of a for the build would be refused.
+    spec = _with_review(spec, "ui_engineer_a")
+    calls = Calls(lambda close: {"status": "decided",
+                                 "assignments": {"build": "ui_engineer_a"}, "reasons": {}})
+    plan = _plan(spec, UI, agents, decide=calls)
+    assert plan["steps"]["build"]["agent"] == "ui_engineer_b"
+    assert plan["steps"]["review"]["agent"] == "ui_engineer_a"
+    assert all(c["step_id"] != "build" for close in calls.calls for c in close)
+    # A model pick of an agent already on the other side of the run is refused too.
+    out = {"steps": {"build": {"agent": "ui_engineer_b", "how": "ranked", "why": "rule",
+                               "alternatives": []}}, "model": {}}
+    close = [{"step_id": "build", "side": "build", "candidates": [
+        {"role_key": "ui_engineer_a"}, {"role_key": "ui_engineer_b"}]}]
+    ss._decide_close(close, out, lambda c: {"status": "decided",  # noqa: SLF001
+                                            "assignments": {"build": "ui_engineer_a"}},
+                     {"build": {"ui_engineer_b"}, "check": {"ui_engineer_a"}})
+    assert out["steps"]["build"]["agent"] == "ui_engineer_b"
+
+
+def test_without_a_decide_a_close_step_keeps_the_rule_and_no_model_is_asked():
+    agents, spec = _twins()
+    plan = ss.plan(spec, UI, agents, settings=SETTINGS, decide=None)
+    assert plan["model"]["status"] == "not_asked" and not plan["model"]["asked"]
+    assert plan["steps"]["build"]["agent"] in ("ui_engineer_a", "ui_engineer_b")
+    assert "no model is asked here" in plan["steps"]["build"]["why"]
+
+
+# ── The one model call happens outside every transaction (Postgres, committed rows) ─────────
+
+@pytest.fixture()
+def committed(pg_engine, monkeypatch):
+    """A project committed to the database — settle_for_start reads on its own connection —
+    with twin frontend engineers (a close call) and the standard workflow; removed afterwards."""
+    from boss_engine.services import workflows
+
+    monkeypatch.setattr(ss, "_model_ready", lambda *a, **k: True)
+    ss._CACHE.clear()  # noqa: SLF001
+    suffix = uuid.uuid4().hex[:8]
+    org, ws, pid = f"org_sc_{suffix}", f"ws_sc_{suffix}", f"p_sc_{suffix}"
+    with pg_engine.begin() as conn:
+        conn.execute(text("INSERT INTO orgs (id, name) VALUES (:i, 'T')"), {"i": org})
+        conn.execute(text("INSERT INTO workspaces (id, org_id, name) VALUES (:i, :o, 'T')"),
+                     {"i": ws, "o": org})
+        conn.execute(text("INSERT INTO projects (id, workspace_id, name, slug) "
+                          "VALUES (:i, :w, 'T', :i)"), {"i": pid, "w": ws})
+        for key, spec in [(k, SHIPPED[k]) for k in CAST if k != "frontend_engineer"] + [
+                ("ui_engineer_a", SHIPPED["frontend_engineer"]),
+                ("ui_engineer_b", SHIPPED["frontend_engineer"])]:
+            conn.execute(text(
+                "INSERT INTO roles (id, project_id, role_key, display_name, spec) "
+                "VALUES (:id, :p, :k, :n, CAST(:s AS JSONB))"),
+                {"id": f"role_{uuid.uuid4().hex[:16]}", "p": pid, "k": key, "n": key,
+                 "s": json.dumps(spec, default=str)})
+        d = workflows.create_definition(conn, project_id=pid, workflow_key="spd", name="Standard",
+                                        description=None, actor="test", namespace="product")
+        v = workflows.publish_version(conn, project_id=pid, definition_id=d["id"], actor="test",
+                                      spec=_spec("standard_product_delivery"))
+    yield pid, v["id"]
+    with pg_engine.begin() as conn:
+        for table in ("workflow_step_runs", "workflow_runs", "workflow_mappings",
+                      "workflow_versions", "workflow_definitions", "events", "receipts",
+                      "roles"):
+            try:
+                with conn.begin_nested():
+                    conn.execute(text(f"DELETE FROM {table} WHERE project_id = :p"), {"p": pid})
+            except SQLAlchemyError:
+                pass
+
+
+def test_the_one_model_call_is_made_with_no_transaction_and_no_lock_held(pg_engine, committed):
+    from boss_engine import db as boss_db
+
+    pid, version_id = committed
+    seen = []
+
+    def decide(connection, settings, project_id, brief, close):
+        assert not connection.in_transaction(), "a model call inside a transaction"
+        assert boss_db.open_transactions() == (), "a model call while a begin() is open"
+        with pg_engine.connect() as probe:  # the reach lock is free: a start could take it now
+            assert probe.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
+                                      "AND granted AND pid <> pg_backend_pid()")).scalar() == 0
+        seen.append([c["step_id"] for c in close])
+        return {"status": "decided", "assignments": {"build": "ui_engineer_b"},
+                "reasons": {"build": "owns the dashboard"}}
+
+    run_input = {"directive": UI, "title": "Sales dashboard"}
+    proposal = ss.settle_for_start(pg_engine, SETTINGS, pid, run_input=run_input,
+                                   workflow_key="spd", decide=decide)
+    assert seen == [["build"]], "one batched call"
+    assert proposal["steps"]["build"]["agent"] == "ui_engineer_b"
+    assert proposal["workflow_version_id"] == version_id and proposal["settled"] == "start_door"
+    # A consent 409 pressed again: the same start, the cached proposal, no second model call.
+    again = ss.settle_for_start(pg_engine, SETTINGS, pid, run_input=run_input,
+                                workflow_key="spd", decide=decide)
+    assert again is proposal and len(seen) == 1
+    # start_run applies it as given, and asks no model of its own.
+    from boss_engine.services import workflows
+
+    with pg_engine.begin() as conn:
+        run = workflows.start_run(conn, project_id=pid, actor="ceo", input_data=dict(run_input),
+                                  dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",
+                                  workflow_version_id=version_id, staffing=proposal)
+        stored = conn.execute(text("SELECT input FROM workflow_runs WHERE id = :r"),
+                              {"r": run["id"]}).scalar()
+    assert stored[ss.RUN_STAFFING]["steps"]["build"]["agent"] == "ui_engineer_b"
+    assert len(seen) == 1
+
+
+def test_inside_a_transaction_the_model_is_never_asked(pg_engine, committed, monkeypatch):
+    from boss_engine import db as boss_db
+    from boss_engine.services import workflows
+
+    pid, version_id = committed
+    monkeypatch.setattr(ss, "ask_model", lambda *a, **k: pytest.fail("asked a model"))
+    with boss_db.begin(pg_engine):  # a caller holding a transaction
+        proposal = ss.settle_for_start(pg_engine, SETTINGS, pid, workflow_key="spd",
+                                       run_input={"directive": UI, "title": "Dashboard"},
+                                       decide=lambda *a: pytest.fail("asked a model"))
+    assert proposal["model"]["status"] == "not_asked"
+    # start_run, on a close call, decides by rule — the schedule, child-run and retry path.
+    with pg_engine.begin() as conn:
+        run = workflows.start_run(conn, project_id=pid, actor="ceo",
+                                  input_data={"directive": UI, "title": "Dashboard"},
+                                  dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",
+                                  workflow_version_id=version_id)
+        stored = conn.execute(text("SELECT input FROM workflow_runs WHERE id = :r"),
+                              {"r": run["id"]}).scalar()
+    staffing = stored[ss.RUN_STAFFING]
+    assert staffing["model"]["status"] == "not_asked"
+    assert staffing["steps"]["build"]["agent"] in ("ui_engineer_a", "ui_engineer_b")
+    # A proposal made for another version, or another prompt, is not taken as given.
+    with pg_engine.begin() as conn:
+        run = workflows.start_run(conn, project_id=pid, actor="ceo",
+                                  input_data={"directive": GENERIC, "title": "Tracker"},
+                                  dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",
+                                  workflow_version_id=version_id,
+                                  staffing={**staffing, "steps": {"build": {"agent": "qa"}}})
+        stored = conn.execute(text("SELECT input FROM workflow_runs WHERE id = :r"),
+                              {"r": run["id"]}).scalar()
+    assert stored[ss.RUN_STAFFING]["steps"]["build"]["agent"] != "qa"
+
+
+def test_a_webhook_or_event_start_records_no_staffing(project):
+    conn, pid, version_id = project
+    from boss_engine.services import workflows
+
+    run = workflows.start_run(conn, project_id=pid, actor="ceo",
+                              input_data={"directive": UI, "title": "From outside"},
+                              dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",
+                              workflow_version_id=version_id, staffing=False)
+    stored = conn.execute(text("SELECT input FROM workflow_runs WHERE id = :r"),
+                          {"r": run["id"]}).scalar()
     assert ss.RUN_STAFFING not in stored

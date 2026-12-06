@@ -1027,13 +1027,20 @@ def _start(request: Request, body: CreateAndStartBody, pid: str, org_id: str,
 
     who = identity_guard.request_actor() or None
     if not body.connectors:
+        # Settled before the transaction below: no model is asked while it is open.
+        from boss_engine.services.step_staffing import settle_for_start
+
+        staffing = settle_for_start(_engine, main.settings, pid, run_input=run_input,
+                                    workflow_key=body.workflow_key or "",
+                                    work_class="" if body.workflow_key else "project.new")
         with begin(_engine) as db:
             out = main.start_delivery_workflow(WorkflowStartBody(
                 project_id=pid, actor=who,
                 **({"workflow_key": body.workflow_key} if body.workflow_key
                    else {"work_class": "project.new"}),
                 input=run_input, start_anyway=body.start_anyway or None,
-                dedupe_key=body.dedupe_key or f"add-project:{pid}"), connection_in=db)
+                dedupe_key=body.dedupe_key or f"add-project:{pid}"), connection_in=db,
+                staffing=staffing)
         run = (out or {}).get("run") or {}
         return {"run_id": run.get("id"), **{k: out[k] for k in ("readiness", "precheck",
                                                                 "ignored_input") if out.get(k)}}

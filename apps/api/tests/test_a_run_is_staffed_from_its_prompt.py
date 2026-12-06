@@ -43,7 +43,7 @@ def project(world, client, engine, monkeypatch) -> str:
 
     monkeypatch.setattr(grants, "repo_guard_active", lambda *a, **k: False)
     monkeypatch.setattr(step_staffing, "_model_ready", lambda *a, **k: True)
-    monkeypatch.setattr(step_staffing, "_ask_nested", lambda *a, **k: pytest.fail(
+    monkeypatch.setattr(step_staffing, "ask_model", lambda *a, **k: pytest.fail(
         "a clear choice asks no model"))
     slug = f"staff-{uuid.uuid4().hex[:8]}"
     with world.acting_as(world.ctx(world.owner)):
@@ -114,3 +114,4 @@ def test_a_ui_prompt_puts_the_build_on_the_frontend_engineer(world, client, engi
     assert build["why"] and build["default"] == "engineering_captain"
     assert staffing["steps"]["preview"]["agent"] == "frontend_engineer"
     assert staffing["model"]["asked"] is False
+    assert staffing["settled"] == "start_door", "settled before the start's transaction"
