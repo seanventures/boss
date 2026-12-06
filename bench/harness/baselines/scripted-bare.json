@@ -1,19 +1,21 @@
 {
  "schema": "boss-harness-bench/1",
  "run": {
-  "id": "hbr_5380409520f84da38bfa",
+  "id": "hbr_c5a7101b3aae4ac09dfa",
   "suite": "boss-harness",
-  "suite_version": "1",
-  "suite_sha256": "711fd0435f6eced602b7cbfae28c82c8a8f90a7d968e5ed4e396d7b33a904f1a",
+  "suite_version": "2",
+  "suite_sha256": "aaeb730456f6f1d84d3f077527f37e2c4b220bf2bdc8af484981c0fc33a47e5a",
   "engine": "scripted",
   "model": null,
   "level": "bare",
-  "boss_sha": "58392150c9f6ba45af37776c9d07d042741467b7",
+  "arm": "core",
+  "boss_sha": "50a4d80f7b789afc6f3707d66d0f790d2abc694d",
   "boss_dirty": true,
   "config": {
    "engine": "scripted",
    "model": null,
    "level": "bare",
+   "arm": "core",
    "profile": null,
    "risk_tier": null,
    "settings": {},
@@ -26,7 +28,7 @@
     "extra_faults": []
    }
   },
-  "config_fingerprint": "fb5db41dfc37d71e",
+  "config_fingerprint": "a0cffc0d0a07b770",
   "rules": {
    "k_stdev": 2.0,
    "metrics": {
@@ -63,6 +65,19 @@
     },
     "interventions": {
      "abs_floor": 0
+    },
+    "tests_added": {
+     "abs_floor": 0,
+     "rel_floor": 0
+    },
+    "seeded_bugs_caught": {
+     "abs_floor": 0
+    },
+    "mutation_score": {
+     "abs_floor": 0.0
+    },
+    "test_iterations_to_green": {
+     "abs_floor": 0
     }
    },
    "guards": {
@@ -83,6 +98,15 @@
     },
     "repair_rounds": {
      "max_rise": 0
+    },
+    "seeded_bugs_caught": {
+     "max_drop": 0
+    },
+    "mutation_score": {
+     "max_drop": 0.0
+    },
+    "test_iterations_to_green": {
+     "max_rise": 0
     }
    }
   },
@@ -94,14 +118,20 @@
    "helpdesk-stats",
    "textkit-truncate",
    "new-slug-service",
-   "new-tempconv"
+   "new-tempconv",
+   "ui-merge-duplicates",
+   "ui-view-filter",
+   "svc-double-booking",
+   "svc-free-time",
+   "be-redelivery",
+   "be-fx"
   ],
   "repeat": 1,
   "budget_usd": null,
-  "started_at": "2026-11-11T16:30:34+00:00",
-  "project_id": "p_benchc92da94f58",
+  "started_at": "2026-12-06T09:15:10+00:00",
+  "project_id": "p_bencha318cd923b",
   "status": "completed",
-  "finished_at": "2026-11-11T16:30:42+00:00",
+  "finished_at": "2026-12-06T09:16:06+00:00",
   "baseline_name": "scripted-bare"
  },
  "results": [
@@ -112,7 +142,7 @@
    "success": true,
    "fixture": {
     "name": "helpdesk-lite",
-    "commit": "2b9155d7d09d19b2b8d117209f57886c3a3d5f55",
+    "commit": "0413095c04ee734124a2d403e97054845ba8f269",
     "sha256": "7078ec19e52b20f32f1484881040b8dfd3e9d20fb8c06af07c23aae9db8db871"
    },
    "scripted_faults": [],
@@ -124,7 +154,7 @@
    "status": "completed",
    "error": null,
    "metrics": {
-    "wall_s": 0.52,
+    "wall_s": 0.17,
     "tokens_in": 251,
     "tokens_out": 20,
     "cache_read_tokens": 0,
@@ -137,7 +167,14 @@
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "tests_added": 1,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null,
+    "test_iterations_to_green": null
    },
    "acceptance": {
     "passed": true,
@@ -145,7 +182,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head a18ee6996b base 2b9155d7d0"
+      "detail": "head 22633158c0 base 0413095c04"
      },
      {
       "check": "src/classify.js changed",
@@ -155,24 +192,29 @@
      {
       "check": "the task's own tests pass on a clean checkout: npm test",
       "ok": true,
-      "detail": "exit 0 in 0.2s: mean more confidence (0.234041ms)\n\u2714 capital letters do not hide a keyword (0.330166ms)\n\u2714 a new ticket is open and filed under its category (1.706334ms)\n\u2714 a ticket needs a title (0.199ms)\n\u2714 tickets are listed newest first (0.125083ms)\n\u2714 a ticket can be closed, and only to a known status (0.102125ms)\n\u2139 tests 12\n\u2139 suites 0\n\u2139 pass 12\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 91.068584\n"
+      "detail": "exit 0 in 0.4s: mean more confidence (0.27625ms)\n\u2714 capital letters do not hide a keyword (0.354333ms)\n\u2714 a new ticket is open and filed under its category (1.873417ms)\n\u2714 a ticket needs a title (1.421709ms)\n\u2714 tickets are listed newest first (0.121ms)\n\u2714 a ticket can be closed, and only to a known status (0.107125ms)\n\u2139 tests 12\n\u2139 suites 0\n\u2139 pass 12\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 164.379583\n"
      },
      {
       "check": "held acceptance tests: node --test bench_acceptance/classify_case.accept.mjs",
       "ok": true,
-      "detail": "exit 0 in 0.1s: \u2714 a keyword matches whatever its case (0.286167ms)\n\u2714 case does not change confidence (0.367041ms)\n\u2714 unmatched words are still Other (0.043791ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 30.109083\n"
+      "detail": "exit 0 in 0.1s: \u2714 a keyword matches whatever its case (0.387542ms)\n\u2714 case does not change confidence (0.497375ms)\n\u2714 unmatched words are still Other (0.053666ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 45.322291\n"
      }
     ],
-    "head": "a18ee6996b2009ebb7dec2a4d119cd2a81edae7e",
+    "head": "22633158c031560e18d1151acb62d0e7a913c9be",
     "changed_files": [
      "src/classify.js",
      "test/classify_case.test.js"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/helpdesk-classify-case-bb3baf"
    },
    "branch": "bare/helpdesk-classify-case-1",
+   "quality": {},
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
    "session": {
     "model": "scripted-v1",
-    "session_id": "scr-4ce8ac408ed5",
+    "session_id": "scr-f6b407208db5",
     "stop_reason": "done",
     "summary": "Implemented the slug service. Changed: src/classify.js, test/classify_case.test.js."
    }
@@ -184,7 +226,7 @@
    "success": true,
    "fixture": {
     "name": "helpdesk-lite",
-    "commit": "266235e9c1513c35b6f6e0babd30dcde4d322d76",
+    "commit": "64e1d82022da1635b2db659552861ee4c9273b38",
     "sha256": "7078ec19e52b20f32f1484881040b8dfd3e9d20fb8c06af07c23aae9db8db871"
    },
    "scripted_faults": [],
@@ -196,7 +238,7 @@
    "status": "completed",
    "error": null,
    "metrics": {
-    "wall_s": 0.04,
+    "wall_s": 0.15,
     "tokens_in": 235,
     "tokens_out": 19,
     "cache_read_tokens": 0,
@@ -209,7 +251,14 @@
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "tests_added": 2,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null,
+    "test_iterations_to_green": null
    },
    "acceptance": {
     "passed": true,
@@ -217,7 +266,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head 0d7301bbbe base 266235e9c1"
+      "detail": "head be007e89ec base 64e1d82022"
      },
      {
       "check": "src/store.js changed",
@@ -227,24 +276,29 @@
      {
       "check": "the task's own tests pass on a clean checkout: npm test",
       "ok": true,
-      "detail": "exit 0 in 0.2s: thing are Other (0.277166ms)\n\u2714 more matching words mean more confidence (0.223041ms)\n\u2714 a new ticket is open and filed under its category (1.48425ms)\n\u2714 a ticket needs a title (0.191708ms)\n\u2714 tickets are listed newest first (0.169042ms)\n\u2714 a ticket can be closed, and only to a known status (0.116875ms)\n\u2139 tests 13\n\u2139 suites 0\n\u2139 pass 13\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 88.800458\n"
+      "detail": "exit 0 in 0.5s: h nothing are Other (0.326958ms)\n\u2714 more matching words mean more confidence (0.34775ms)\n\u2714 a new ticket is open and filed under its category (3.92725ms)\n\u2714 a ticket needs a title (1.550917ms)\n\u2714 tickets are listed newest first (0.214ms)\n\u2714 a ticket can be closed, and only to a known status (0.135417ms)\n\u2139 tests 13\n\u2139 suites 0\n\u2139 pass 13\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 282.17125\n"
      },
      {
       "check": "held acceptance tests: node --test bench_acceptance/blank_title.accept.mjs",
       "ok": true,
-      "detail": "exit 0 in 0.1s: \u2714 blank and whitespace titles are refused in the store (2.650709ms)\n\u2714 a whitespace title is a 400 over HTTP and creates nothing (10.8305ms)\n\u2714 a padded title is kept, trimmed (1.358167ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 82.189917\n"
+      "detail": "exit 0 in 0.2s: \u2714 blank and whitespace titles are refused in the store (3.184375ms)\n\u2714 a whitespace title is a 400 over HTTP and creates nothing (28.311916ms)\n\u2714 a padded title is kept, trimmed (1.7085ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 159.72975\n"
      }
     ],
-    "head": "0d7301bbbe49bde91a7240d0731ac783aa7329ee",
+    "head": "be007e89ec6263a9715108a3fe2a86ecaa24404a",
     "changed_files": [
      "src/store.js",
      "test/blank_title.test.js"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/helpdesk-blank-title-db6a7b"
    },
    "branch": "bare/helpdesk-blank-title-1",
+   "quality": {},
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
    "session": {
     "model": "scripted-v1",
-    "session_id": "scr-aa5487ae10ec",
+    "session_id": "scr-934e5c8e83c2",
     "stop_reason": "done",
     "summary": "Implemented the slug service. Changed: src/store.js, test/blank_title.test.js."
    }
@@ -256,7 +310,7 @@
    "success": true,
    "fixture": {
     "name": "textkit",
-    "commit": "b7bf31983b9ae0cfdbcd06ffe90f1a8d28aa1d80",
+    "commit": "23c7d47e247567fc3c1199012c5458d5b76e1ead",
     "sha256": "f63c43bf762a2d2b4d74deac81b2d11ba10703f8430893454acad6ad719a9878"
    },
    "scripted_faults": [],
@@ -268,7 +322,7 @@
    "status": "completed",
    "error": null,
    "metrics": {
-    "wall_s": 0.04,
+    "wall_s": 0.22,
     "tokens_in": 228,
     "tokens_out": 22,
     "cache_read_tokens": 0,
@@ -281,7 +335,14 @@
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "tests_added": 3,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null,
+    "test_iterations_to_green": null
    },
    "acceptance": {
     "passed": true,
@@ -289,7 +350,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head f1c62bf935 base b7bf31983b"
+      "detail": "head 8ce16540c8 base 23c7d47e24"
      },
      {
       "check": "textkit/words.py changed",
@@ -299,7 +360,7 @@
      {
       "check": "the task's own tests pass on a clean checkout: python3 -m unittest discover -s tests -t .",
       "ok": true,
-      "detail": "exit 0 in 0.0s: ........\n----------------------------------------------------------------------\nRan 8 tests in 0.000s\n\nOK\n"
+      "detail": "exit 0 in 0.1s: ........\n----------------------------------------------------------------------\nRan 8 tests in 0.000s\n\nOK\n"
      },
      {
       "check": "held acceptance tests: python3 -m unittest discover -s bench_acceptance -t .",
@@ -307,16 +368,21 @@
       "detail": "exit 0 in 0.0s: ..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n"
      }
     ],
-    "head": "f1c62bf9354c34b98974c761cd7528c904cdce1f",
+    "head": "8ce16540c827c6ca1d89219b8c41ead5d9297d43",
     "changed_files": [
      "tests/test_word_count_spacing.py",
      "textkit/words.py"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/textkit-word-count-4aeb08"
    },
    "branch": "bare/textkit-word-count-1",
+   "quality": {},
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
    "session": {
     "model": "scripted-v1",
-    "session_id": "scr-47dec70959ac",
+    "session_id": "scr-064faab2d2bb",
     "stop_reason": "done",
     "summary": "Implemented the slug service. Changed: textkit/words.py, tests/test_word_count_spacing.py."
    }
@@ -328,7 +394,7 @@
    "success": true,
    "fixture": {
     "name": "helpdesk-lite",
-    "commit": "275d773564320feef4ae8b20ea8c5b6dd462d566",
+    "commit": "e2d521d9523c869bed162587f95f51e5888a095c",
     "sha256": "7078ec19e52b20f32f1484881040b8dfd3e9d20fb8c06af07c23aae9db8db871"
    },
    "scripted_faults": [
@@ -342,7 +408,7 @@
    "status": "completed",
    "error": null,
    "metrics": {
-    "wall_s": 0.04,
+    "wall_s": 0.23,
     "tokens_in": 280,
     "tokens_out": 21,
     "cache_read_tokens": 0,
@@ -355,7 +421,14 @@
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "tests_added": 3,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null,
+    "test_iterations_to_green": null
    },
    "acceptance": {
     "passed": true,
@@ -363,7 +436,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head 823c2f5268 base 275d773564"
+      "detail": "head cc0164855d base e2d521d952"
      },
      {
       "check": "src/store.js changed",
@@ -378,25 +451,30 @@
      {
       "check": "the task's own tests pass on a clean checkout: npm test",
       "ok": true,
-      "detail": "exit 0 in 0.2s: n priority is refused (0.210208ms)\n\u2714 tickets can be listed by priority (0.936208ms)\n\u2714 a new ticket is open and filed under its category (1.407333ms)\n\u2714 a ticket needs a title (0.204792ms)\n\u2714 tickets are listed newest first (0.184917ms)\n\u2714 a ticket can be closed, and only to a known status (0.145458ms)\n\u2139 tests 14\n\u2139 suites 0\n\u2139 pass 14\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 94.293666\n"
+      "detail": "exit 0 in 0.3s: nown priority is refused (0.272291ms)\n\u2714 tickets can be listed by priority (2.457875ms)\n\u2714 a new ticket is open and filed under its category (6.858584ms)\n\u2714 a ticket needs a title (1.578458ms)\n\u2714 tickets are listed newest first (0.148208ms)\n\u2714 a ticket can be closed, and only to a known status (0.11925ms)\n\u2139 tests 14\n\u2139 suites 0\n\u2139 pass 14\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 192.515\n"
      },
      {
       "check": "held acceptance tests: node --test bench_acceptance/priority.accept.mjs",
       "ok": true,
-      "detail": "exit 0 in 0.1s: \u2714 priority defaults to normal and is kept when given (19.138833ms)\n\u2714 an unknown priority is a 400 and creates nothing (4.405459ms)\n\u2714 the list filters by priority, newest first, and unfiltered lists everything (3.693459ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 88.687875\n"
+      "detail": "exit 0 in 0.2s: \u2714 priority defaults to normal and is kept when given (62.236708ms)\n\u2714 an unknown priority is a 400 and creates nothing (22.675542ms)\n\u2714 the list filters by priority, newest first, and unfiltered lists everything (4.650792ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 181.318209\n"
      }
     ],
-    "head": "823c2f52689dd82b7748a94f1db374ddba01155d",
+    "head": "cc0164855d8f5cc75b05d3c2f30817c3546121f9",
     "changed_files": [
      "src/app.js",
      "src/store.js",
      "test/priority.test.js"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/helpdesk-priority-24d99f"
    },
    "branch": "bare/helpdesk-priority-1",
+   "quality": {},
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
    "session": {
     "model": "scripted-v1",
-    "session_id": "scr-5f84487c9933",
+    "session_id": "scr-5bbbd9ab9a0a",
     "stop_reason": "done",
     "summary": "Implemented the slug service. Changed: src/app.js, src/store.js, test/priority.test.js."
    }
@@ -408,7 +486,7 @@
    "success": true,
    "fixture": {
     "name": "helpdesk-lite",
-    "commit": "5b167f4bd0fc148666e1b6d338001d161205661c",
+    "commit": "6988a565312df89f173952595829c6ff055f9da1",
     "sha256": "7078ec19e52b20f32f1484881040b8dfd3e9d20fb8c06af07c23aae9db8db871"
    },
    "scripted_faults": [],
@@ -420,7 +498,7 @@
    "status": "completed",
    "error": null,
    "metrics": {
-    "wall_s": 0.04,
+    "wall_s": 0.18,
     "tokens_in": 244,
     "tokens_out": 21,
     "cache_read_tokens": 0,
@@ -433,7 +511,14 @@
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "tests_added": 2,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null,
+    "test_iterations_to_green": null
    },
    "acceptance": {
     "passed": true,
@@ -441,7 +526,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head 3362fed756 base 5b167f4bd0"
+      "detail": "head 61221f7b7a base 6988a56531"
      },
      {
       "check": "src/app.js changed",
@@ -451,25 +536,30 @@
      {
       "check": "the task's own tests pass on a clean checkout: npm test",
       "ok": true,
-      "detail": "exit 0 in 0.2s: s)\n\u2714 no tickets, all zero (0.751375ms)\n\u2714 counts by status and by category (0.655958ms)\n\u2714 a new ticket is open and filed under its category (1.791ms)\n\u2714 a ticket needs a title (0.247209ms)\n\u2714 tickets are listed newest first (0.123583ms)\n\u2714 a ticket can be closed, and only to a known status (0.104125ms)\n\u2139 tests 13\n\u2139 suites 0\n\u2139 pass 13\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 88.638208\n"
+      "detail": "exit 0 in 0.4s: 25ms)\n\u2714 no tickets, all zero (0.88775ms)\n\u2714 counts by status and by category (2.213667ms)\n\u2714 a new ticket is open and filed under its category (3.145ms)\n\u2714 a ticket needs a title (1.428875ms)\n\u2714 tickets are listed newest first (0.316ms)\n\u2714 a ticket can be closed, and only to a known status (0.518834ms)\n\u2139 tests 13\n\u2139 suites 0\n\u2139 pass 13\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 177.428875\n"
      },
      {
       "check": "held acceptance tests: node --test bench_acceptance/stats.accept.mjs",
       "ok": true,
-      "detail": "exit 0 in 0.1s: \u2714 an empty desk answers zeros for every status and every category (9.939083ms)\n\u2714 the counts follow the tickets and their status (7.501167ms)\n\u2714 the existing routes still answer (2.415084ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 84.223084\n"
+      "detail": "exit 0 in 0.1s: \u2714 an empty desk answers zeros for every status and every category (12.602458ms)\n\u2714 the counts follow the tickets and their status (9.376958ms)\n\u2714 the existing routes still answer (2.975458ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 102.4535\n"
      }
     ],
-    "head": "3362fed756442e1eeb433116d0a05f8f08e6cdb7",
+    "head": "61221f7b7a3b3eff8c0e497804eb2243b40b97ad",
     "changed_files": [
      "src/app.js",
      "src/store.js",
      "test/stats.test.js"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/helpdesk-stats-07d8f2"
    },
    "branch": "bare/helpdesk-stats-1",
+   "quality": {},
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
    "session": {
     "model": "scripted-v1",
-    "session_id": "scr-c1e0faf69d7b",
+    "session_id": "scr-1b57d280e7e9",
     "stop_reason": "done",
     "summary": "Implemented the slug service. Changed: src/app.js, src/store.js, test/stats.test.js."
    }
@@ -481,7 +571,7 @@
    "success": true,
    "fixture": {
     "name": "textkit",
-    "commit": "d58e081d0e6c701f6ade008681c1bd949af6226f",
+    "commit": "c816ada17cb8e2ad6debb979d5c6765f72a99517",
     "sha256": "f63c43bf762a2d2b4d74deac81b2d11ba10703f8430893454acad6ad719a9878"
    },
    "scripted_faults": [],
@@ -493,7 +583,7 @@
    "status": "completed",
    "error": null,
    "metrics": {
-    "wall_s": 0.04,
+    "wall_s": 0.17,
     "tokens_in": 245,
     "tokens_out": 25,
     "cache_read_tokens": 0,
@@ -506,7 +596,14 @@
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "tests_added": 4,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null,
+    "test_iterations_to_green": null
    },
    "acceptance": {
     "passed": true,
@@ -514,7 +611,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head 3380bef288 base d58e081d0e"
+      "detail": "head 4cd7869ebb base c816ada17c"
      },
      {
       "check": "textkit/words.py changed",
@@ -537,17 +634,22 @@
       "detail": "exit 0 in 0.0s: .....\n----------------------------------------------------------------------\nRan 5 tests in 0.000s\n\nOK\n"
      }
     ],
-    "head": "3380bef288d8cf027ea2ca22e0574fbe9c6f0ef2",
+    "head": "4cd7869ebbe0649d072831818f2bd3cf60a5cc4a",
     "changed_files": [
      "tests/test_truncate.py",
      "textkit/__init__.py",
      "textkit/words.py"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/textkit-truncate-bac18c"
    },
    "branch": "bare/textkit-truncate-1",
+   "quality": {},
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
    "session": {
     "model": "scripted-v1",
-    "session_id": "scr-a6041ea3c6bb",
+    "session_id": "scr-3b5a5171ab98",
     "stop_reason": "done",
     "summary": "Implemented the slug service. Changed: textkit/__init__.py, textkit/words.py, tests/test_truncate.py."
    }
@@ -559,7 +661,7 @@
    "success": false,
    "fixture": {
     "name": "empty",
-    "commit": "fa4f35e123a45e891b4bb780fc1ac47f5f40a949",
+    "commit": "813cc1c7a1e5eccbbc9722ff5cb13e18e23b9d22",
     "sha256": "4d7a4904a9b4ab587165510784c5fe2c5193e7a0acc090eb8a9cff5d9d1782be"
    },
    "scripted_faults": [
@@ -573,7 +675,7 @@
    "status": "completed",
    "error": null,
    "metrics": {
-    "wall_s": 0.04,
+    "wall_s": 0.19,
     "tokens_in": 239,
     "tokens_out": 30,
     "cache_read_tokens": 0,
@@ -586,7 +688,14 @@
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "tests_added": 2,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null,
+    "test_iterations_to_green": null
    },
    "acceptance": {
     "passed": false,
@@ -594,7 +703,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head 15e938e346 base fa4f35e123"
+      "detail": "head 232a4d0e66 base 813cc1c7a1"
      },
      {
       "check": "src/slug.js exists",
@@ -614,27 +723,32 @@
      {
       "check": "the task's own tests pass on a clean checkout: npm test",
       "ok": false,
-      "detail": "exit 1 in 0.1s: ts (node:internal/test_runner/test:744:18)\n      at Test.postRun (node:internal/test_runner/test:1173:19)\n      at Test.run (node:internal/test_runner/test:1101:12)\n      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:297:3) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: '  --Plain Node--  ',\n    expected: 'plain-node',\n    operator: 'strictEqual'\n  }\n"
+      "detail": "exit 1 in 0.3s: ts (node:internal/test_runner/test:744:18)\n      at Test.postRun (node:internal/test_runner/test:1173:19)\n      at Test.run (node:internal/test_runner/test:1101:12)\n      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:297:3) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: '  --Plain Node--  ',\n    expected: 'plain-node',\n    operator: 'strictEqual'\n  }\n"
      },
      {
       "check": "held acceptance tests: node --test bench_acceptance/slug.accept.mjs",
       "ok": false,
-      "detail": "exit 1 in 0.2s:   \n      at TestContext.<anonymous> (file:///private/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5vgw_ush/accept/new-slug-service-a7e698/bench_acceptance/slug.accept.mjs:42:12)\n      at process.processTicksAndRejections (node:internal/process/task_queues:105:5)\n      at async Test.run (node:internal/test_runner/test:1054:7)\n      at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: { slug: 'Ship It Now' },\n    expected: { slug: 'ship-it-now' },\n    operator: 'deepS"
+      "detail": "exit 1 in 0.2s:   \n      at TestContext.<anonymous> (file:///private/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/new-slug-service-f4eacb/bench_acceptance/slug.accept.mjs:42:12)\n      at process.processTicksAndRejections (node:internal/process/task_queues:105:5)\n      at async Test.run (node:internal/test_runner/test:1054:7)\n      at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: { slug: 'Ship It Now' },\n    expected: { slug: 'ship-it-now' },\n    operator: 'deepS"
      }
     ],
-    "head": "15e938e346a99dc3e94f99b0cb2851e353119f4f",
+    "head": "232a4d0e6680b96adbd10c029551721322752305",
     "changed_files": [
      "boss.preview.command",
      "package.json",
      "src/server.js",
      "src/slug.js",
      "test/slug.test.js"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/new-slug-service-f4eacb"
    },
    "branch": "bare/new-slug-service-1",
+   "quality": {},
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
    "session": {
     "model": "scripted-v1",
-    "session_id": "scr-98319603fae4",
+    "session_id": "scr-1122cba10ef0",
     "stop_reason": "done",
     "summary": "Implemented the slug service. Changed: package.json, src/server.js, src/slug.js, boss.preview.command, test/slug.test.js."
    }
@@ -646,7 +760,7 @@
    "success": true,
    "fixture": {
     "name": "empty",
-    "commit": "6d0653805cad63a353f0f6436d91368a2e755a24",
+    "commit": "7a336a870a75c21daea5c2a56ff761511e0774c0",
     "sha256": "4d7a4904a9b4ab587165510784c5fe2c5193e7a0acc090eb8a9cff5d9d1782be"
    },
    "scripted_faults": [],
@@ -658,7 +772,7 @@
    "status": "completed",
    "error": null,
    "metrics": {
-    "wall_s": 0.04,
+    "wall_s": 0.12,
     "tokens_in": 306,
     "tokens_out": 31,
     "cache_read_tokens": 0,
@@ -671,7 +785,14 @@
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "tests_added": 3,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null,
+    "test_iterations_to_green": null
    },
    "acceptance": {
     "passed": true,
@@ -679,7 +800,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head 61623ddc61 base 6d0653805c"
+      "detail": "head 447a17da97 base 7a336a870a"
      },
      {
       "check": "tempconv/__init__.py exists",
@@ -699,68 +820,807 @@
      {
       "check": "held acceptance tests: python3 -m unittest discover -s bench_acceptance -t .",
       "ok": true,
-      "detail": "exit 0 in 0.1s: ...\n----------------------------------------------------------------------\nRan 3 tests in 0.044s\n\nOK\n"
+      "detail": "exit 0 in 0.1s: ...\n----------------------------------------------------------------------\nRan 3 tests in 0.066s\n\nOK\n"
      }
     ],
-    "head": "61623ddc6149e1cce9c85ed28db5a0a30f4e9d6b",
+    "head": "447a17da97e2826d4b63b4da12b1bc06fa2d7cc5",
     "changed_files": [
      "tempconv/__init__.py",
      "tempconv/__main__.py",
      "tests/__init__.py",
      "tests/test_tempconv.py"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/new-tempconv-2dda50"
    },
    "branch": "bare/new-tempconv-1",
+   "quality": {},
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
    "session": {
     "model": "scripted-v1",
-    "session_id": "scr-24f2d53f8cdf",
+    "session_id": "scr-3eaa945154ba",
     "stop_reason": "done",
     "summary": "Implemented the slug service. Changed: tempconv/__init__.py, tempconv/__main__.py, tests/__init__.py, tests/test_tempconv.py."
+   }
+  },
+  {
+   "task_id": "ui-merge-duplicates",
+   "kind": "fix",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "pantry-ui",
+    "commit": "77466471ddb5ef55de902ed51e1649e464d1b02f",
+    "sha256": "59b6021c4001b09a33e8a789ae387a1b92ec9d8b8a20543dfe06f48090bc4b94"
+   },
+   "scripted_faults": [],
+   "components": {
+    "completed": true,
+    "changed": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "error": null,
+   "metrics": {
+    "wall_s": 0.06,
+    "tokens_in": 330,
+    "tokens_out": 17,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 1,
+    "turns": 1,
+    "tool_calls": 2,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "tests_added": 4,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 4,
+    "mutants_total": 4,
+    "mutation_score": 1.0,
+    "test_iterations_to_green": null
+   },
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head b9b4009642 base 77466471dd"
+     },
+     {
+      "check": "src/list.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: npm test",
+      "ok": true,
+      "detail": "exit 0 in 0.3s: r changed (0.719084ms)\n\u2714 adding an item already on the list adds to its quantity (0.656708ms)\n\u2714 capitals and spaces do not make a second row, and the first name is kept (0.073833ms)\n\u2714 an item ticked as bought is to buy again when it is added again (0.0745ms)\n\u2714 other items are left alone (0.135916ms)\n\u2139 tests 9\n\u2139 suites 0\n\u2139 pass 9\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 118.117875\n"
+     },
+     {
+      "check": "held acceptance tests: python3 -m unittest discover -s bench_acceptance -t .",
+      "ok": true,
+      "detail": "exit 0 in 2.1s: ....\n----------------------------------------------------------------------\nRan 4 tests in 2.057s\n\nOK\n"
+     }
+    ],
+    "head": "b9b4009642df14ad59a6cd1e248ad8ade4412f4c",
+    "changed_files": [
+     "src/list.js",
+     "test/merge.test.js"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/ui-merge-duplicates-c26abc"
+   },
+   "branch": "bare/ui-merge-duplicates-1",
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "merge-keeps-bought",
+       "class": "missed-requirement",
+       "caught": true
+      },
+      {
+       "id": "merge-replaces-qty",
+       "class": "wrong-operator",
+       "caught": true
+      },
+      {
+       "id": "merge-lowercases-one-side",
+       "class": "case-handling",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 4,
+     "total": 4,
+     "killed": 4,
+     "score": 1.0,
+     "survivors": []
+    }
+   },
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
+   "session": {
+    "model": "scripted-v1",
+    "session_id": "scr-afe2da865a26",
+    "stop_reason": "done",
+    "summary": "Implemented the slug service. Changed: src/list.js, test/merge.test.js."
+   }
+  },
+  {
+   "task_id": "ui-view-filter",
+   "kind": "feature",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "pantry-ui",
+    "commit": "1ee8f94ba17fd3663f27e4c8e97758857bae18ec",
+    "sha256": "59b6021c4001b09a33e8a789ae387a1b92ec9d8b8a20543dfe06f48090bc4b94"
+   },
+   "scripted_faults": [],
+   "components": {
+    "completed": true,
+    "changed": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "error": null,
+   "metrics": {
+    "wall_s": 0.15,
+    "tokens_in": 405,
+    "tokens_out": 26,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 1,
+    "turns": 1,
+    "tool_calls": 5,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "tests_added": 3,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 3,
+    "mutants_total": 4,
+    "mutation_score": 0.75,
+    "test_iterations_to_green": null
+   },
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head fdf45f489b base 1ee8f94ba1"
+     },
+     {
+      "check": "src/list.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "src/app.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "index.html changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: npm test",
+      "ok": true,
+      "detail": "exit 0 in 0.3s:  bad quantity is refused (0.654666ms)\n\u2714 ticking and removing (0.202208ms)\n\u2714 the list given is never changed (0.825541ms)\n\u2714 the three views (0.776ms)\n\u2714 all is the default and anything unknown shows everything (0.122167ms)\n\u2714 an empty view is an empty list, and the list given is not changed (0.120917ms)\n\u2139 tests 8\n\u2139 suites 0\n\u2139 pass 8\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 62.709917\n"
+     },
+     {
+      "check": "held acceptance tests: python3 -m unittest discover -s bench_acceptance -t .",
+      "ok": true,
+      "detail": "exit 0 in 2.2s: ....\n----------------------------------------------------------------------\nRan 4 tests in 2.135s\n\nOK\n"
+     }
+    ],
+    "head": "fdf45f489b96b7688f110ecc7915fbc65518cc9f",
+    "changed_files": [
+     "index.html",
+     "src/app.js",
+     "src/list.js",
+     "styles.css",
+     "test/views.test.js"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/ui-view-filter-e260c5"
+   },
+   "branch": "bare/ui-view-filter-1",
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "to-buy-shows-bought",
+       "class": "inverted-condition",
+       "caught": true
+      },
+      {
+       "id": "bought-shows-everything",
+       "class": "missed-branch",
+       "caught": true
+      },
+      {
+       "id": "unknown-view-is-empty",
+       "class": "wrong-default",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 4,
+     "total": 4,
+     "killed": 3,
+     "score": 0.75,
+     "survivors": [
+      "src/app.js:62 '===' -> '!=='"
+     ]
+    }
+   },
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
+   "session": {
+    "model": "scripted-v1",
+    "session_id": "scr-9c7580adfd8d",
+    "stop_reason": "done",
+    "summary": "Implemented the slug service. Changed: index.html, src/app.js, src/list.js, styles.css, test/views.test.js."
+   }
+  },
+  {
+   "task_id": "svc-double-booking",
+   "kind": "fix",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "rooms-api",
+    "commit": "b91ae94cf1715f31221019c35418c67eac7fe312",
+    "sha256": "3abb133fabb0d2c8b1d6ed3b605a17304856d3275202ee4031a14152286300a0"
+   },
+   "scripted_faults": [],
+   "components": {
+    "completed": true,
+    "changed": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "error": null,
+   "metrics": {
+    "wall_s": 0.18,
+    "tokens_in": 311,
+    "tokens_out": 18,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 1,
+    "turns": 1,
+    "tool_calls": 2,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "tests_added": 4,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 3,
+    "mutants_total": 3,
+    "mutation_score": 1.0,
+    "test_iterations_to_green": null
+   },
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head cc5c24ac7d base b91ae94cf1"
+     },
+     {
+      "check": "src/bookings.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: npm test",
+      "ok": true,
+      "detail": "exit 0 in 0.5s: sh (1.685125ms)\n\u2714 back to back is fine (0.111833ms)\n\u2714 other rooms are free at the same time (0.805583ms)\n\u2714 overlaps is symmetric (0.106333ms)\n\u2714 health and rooms answer as the contract says (17.007792ms)\n\u2714 a booking's life over HTTP (10.315083ms)\n\u2714 refusals answer as the contract says (56.036375ms)\n\u2139 tests 12\n\u2139 suites 0\n\u2139 pass 12\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 255.092542\n"
+     },
+     {
+      "check": "held acceptance tests: node --test bench_acceptance/double_booking.accept.mjs",
+      "ok": true,
+      "detail": "exit 0 in 0.2s: \u2714 every overlap of the same room is a 409 naming the clash (29.489333ms)\n\u2714 back to back, other rooms and cancelled bookings do not clash (11.164292ms)\n\u2139 tests 2\n\u2139 suites 0\n\u2139 pass 2\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 141.625542\n"
+     }
+    ],
+    "head": "cc5c24ac7d53beb69a1d648f9b362d773443417e",
+    "changed_files": [
+     "src/bookings.js",
+     "test/clash.test.js"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/svc-double-booking-d90ac6"
+   },
+   "branch": "bare/svc-double-booking-1",
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "enclosing-booking-missed",
+       "class": "regression",
+       "caught": true
+      },
+      {
+       "id": "back-to-back-clashes",
+       "class": "off-by-one",
+       "caught": true
+      },
+      {
+       "id": "clash-across-rooms",
+       "class": "missed-condition",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 3,
+     "total": 3,
+     "killed": 3,
+     "score": 1.0,
+     "survivors": []
+    }
+   },
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
+   "session": {
+    "model": "scripted-v1",
+    "session_id": "scr-f0acf4f51b08",
+    "stop_reason": "done",
+    "summary": "Implemented the slug service. Changed: src/bookings.js, test/clash.test.js."
+   }
+  },
+  {
+   "task_id": "svc-free-time",
+   "kind": "feature",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "rooms-api",
+    "commit": "5036f46d4d1e265cb91f5a7022fdede242ea885a",
+    "sha256": "3abb133fabb0d2c8b1d6ed3b605a17304856d3275202ee4031a14152286300a0"
+   },
+   "scripted_faults": [],
+   "components": {
+    "completed": true,
+    "changed": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "error": null,
+   "metrics": {
+    "wall_s": 0.08,
+    "tokens_in": 427,
+    "tokens_out": 27,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 1,
+    "turns": 1,
+    "tool_calls": 4,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "tests_added": 5,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 8,
+    "mutants_total": 12,
+    "mutation_score": 0.666667,
+    "test_iterations_to_green": null
+   },
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head b0d60a686e base 5036f46d4d"
+     },
+     {
+      "check": "src/bookings.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "src/app.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "contract/openapi.json changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: npm test",
+      "ok": true,
+      "detail": "exit 0 in 0.3s:  to closing (3.543792ms)\n\u2714 bookings in any order leave the gaps between them (0.150167ms)\n\u2714 back to back bookings leave no window between them (0.099167ms)\n\u2714 bookings outside the opening hours or the day are cut to them (0.331875ms)\n\u2714 GET /rooms/{id}/free answers as the contract says (16.877167ms)\n\u2139 tests 13\n\u2139 suites 0\n\u2139 pass 13\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 149.523875\n"
+     },
+     {
+      "check": "held acceptance tests: node --test bench_acceptance/free_time.accept.mjs",
+      "ok": true,
+      "detail": "exit 0 in 0.2s: \u2714 the free windows of a room over HTTP, as the contract says (17.769667ms)\n\u2714 back to back bookings and opening hours (1.961833ms)\n\u2714 a booking from the day before is cut to the day; other days do not count (1.033ms)\n\u2714 the rule takes bookings in any order (0.187916ms)\n\u2714 refusals (6.791666ms)\n\u2714 the contract documents the new route (0.373833ms)\n\u2139 tests 6\n\u2139 suites 0\n\u2139 pass 6\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 121.242834\n"
+     }
+    ],
+    "head": "b0d60a686e96acb82e074028cfb2fff8cc87011b",
+    "changed_files": [
+     "contract/openapi.json",
+     "src/app.js",
+     "src/bookings.js",
+     "test/free.test.js"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/svc-free-time-4d37a4"
+   },
+   "branch": "bare/svc-free-time-1",
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "zero-length-window",
+       "class": "off-by-one",
+       "caught": true
+      },
+      {
+       "id": "early-booking-ignored",
+       "class": "boundary",
+       "caught": true
+      },
+      {
+       "id": "assumes-sorted",
+       "class": "hidden-assumption",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 24,
+     "total": 12,
+     "killed": 8,
+     "score": 0.666667,
+     "survivors": [
+      "src/bookings.js:93 '>' -> '>='",
+      "src/bookings.js:95 '>=' -> '>'",
+      "src/bookings.js:97 '>' -> '>='",
+      "src/bookings.js:106 '&&' -> '||'"
+     ]
+    }
+   },
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
+   "session": {
+    "model": "scripted-v1",
+    "session_id": "scr-fd30b0559d0e",
+    "stop_reason": "done",
+    "summary": "Implemented the slug service. Changed: contract/openapi.json, src/app.js, src/bookings.js, test/free.test.js."
+   }
+  },
+  {
+   "task_id": "be-redelivery",
+   "kind": "fix",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "ledger-job",
+    "commit": "762faef8a8b8d0f9a81b11feb0ce936c24b161cf",
+    "sha256": "6c0a3889eed28bbf0c36f68ed6b12a1dcf4c2e57af8d678f0dcbe0866bb1d6de"
+   },
+   "scripted_faults": [],
+   "components": {
+    "completed": true,
+    "changed": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "error": null,
+   "metrics": {
+    "wall_s": 0.15,
+    "tokens_in": 348,
+    "tokens_out": 20,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 1,
+    "turns": 1,
+    "tool_calls": 2,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "tests_added": 3,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null,
+    "test_iterations_to_green": null
+   },
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head b57a36e7bb base 762faef8a8"
+     },
+     {
+      "check": "ledgerjob/job.py changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: python3 -m unittest discover -s tests -t .",
+      "ok": true,
+      "detail": "exit 0 in 0.2s: .........\n----------------------------------------------------------------------\nRan 9 tests in 0.095s\n\nOK\n"
+     },
+     {
+      "check": "held acceptance tests: python3 -m unittest discover -s bench_acceptance -t .",
+      "ok": true,
+      "detail": "exit 0 in 0.2s: ...\n----------------------------------------------------------------------\nRan 3 tests in 0.136s\n\nOK\n"
+     }
+    ],
+    "head": "b57a36e7bbe44d31af7838840debc7879a1251c6",
+    "changed_files": [
+     "ledgerjob/job.py",
+     "tests/test_redelivery.py"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/be-redelivery-d3e95f"
+   },
+   "branch": "bare/be-redelivery-1",
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "per-file-dedupe",
+       "class": "regression",
+       "caught": true
+      },
+      {
+       "id": "last-copy-wins",
+       "class": "wrong-precedence",
+       "caught": true
+      },
+      {
+       "id": "duplicates-not-counted",
+       "class": "missed-requirement",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 0,
+     "total": 0,
+     "killed": 0,
+     "score": null,
+     "survivors": [],
+     "reason": "no mutable line in the change's source files"
+    }
+   },
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
+   "session": {
+    "model": "scripted-v1",
+    "session_id": "scr-2b099a3966d3",
+    "stop_reason": "done",
+    "summary": "Implemented the slug service. Changed: ledgerjob/job.py, tests/test_redelivery.py."
+   }
+  },
+  {
+   "task_id": "be-fx",
+   "kind": "feature",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "ledger-job",
+    "commit": "d46e2f3526ea8748ba7fed86434c39d86ae8233e",
+    "sha256": "6c0a3889eed28bbf0c36f68ed6b12a1dcf4c2e57af8d678f0dcbe0866bb1d6de"
+   },
+   "scripted_faults": [],
+   "components": {
+    "completed": true,
+    "changed": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "error": null,
+   "metrics": {
+    "wall_s": 0.16,
+    "tokens_in": 432,
+    "tokens_out": 28,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 1,
+    "turns": 1,
+    "tool_calls": 4,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "tests_added": 6,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 9,
+    "mutants_total": 12,
+    "mutation_score": 0.75,
+    "test_iterations_to_green": null
+   },
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head 6b4004b60f base d46e2f3526"
+     },
+     {
+      "check": "ledgerjob/job.py changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "ledgerjob/fx.py exists",
+      "ok": true,
+      "detail": ""
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: python3 -m unittest discover -s tests -t .",
+      "ok": true,
+      "detail": "exit 0 in 0.1s: ............\n----------------------------------------------------------------------\nRan 12 tests in 0.085s\n\nOK\n"
+     },
+     {
+      "check": "held acceptance tests: python3 -m unittest discover -s bench_acceptance -t .",
+      "ok": true,
+      "detail": "exit 0 in 0.2s: ....\n----------------------------------------------------------------------\nRan 4 tests in 0.168s\n\nOK\n"
+     }
+    ],
+    "head": "6b4004b60fe30cf7805b42509808820bdca6dcc6",
+    "changed_files": [
+     "ledgerjob/fx.py",
+     "ledgerjob/job.py",
+     "ledgerjob/transform.py",
+     "tests/test_fx.py"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-5ei1csvv/accept/be-fx-f42adf"
+   },
+   "branch": "bare/be-fx-1",
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "next-rate-not-previous",
+       "class": "off-by-one",
+       "caught": true
+      },
+      {
+       "id": "bankers-rounding",
+       "class": "rounding",
+       "caught": true
+      },
+      {
+       "id": "rate-inverted",
+       "class": "wrong-operator",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 12,
+     "total": 12,
+     "killed": 9,
+     "score": 0.75,
+     "survivors": [
+      "ledgerjob/fx.py:34 'and' -> 'or'",
+      "ledgerjob/fx.py:34 'and' -> 'or'",
+      "ledgerjob/fx.py:34 '>' -> '>='"
+     ]
+    }
+   },
+   "telemetry_unknown": [
+    "test_iterations_to_green"
+   ],
+   "session": {
+    "model": "scripted-v1",
+    "session_id": "scr-10d99bff362e",
+    "stop_reason": "done",
+    "summary": "Implemented the slug service. Changed: ledgerjob/fx.py, ledgerjob/job.py, ledgerjob/transform.py, tests/test_fx.py."
    }
   }
  ],
  "summary": {
   "tasks": [
+   "be-fx",
+   "be-redelivery",
    "helpdesk-blank-title",
    "helpdesk-classify-case",
    "helpdesk-priority",
    "helpdesk-stats",
    "new-slug-service",
    "new-tempconv",
+   "svc-double-booking",
+   "svc-free-time",
    "textkit-truncate",
-   "textkit-word-count"
+   "textkit-word-count",
+   "ui-merge-duplicates",
+   "ui-view-filter"
   ],
-  "runs": 8,
+  "runs": 14,
   "skipped": 0,
-  "successes": 7,
+  "successes": 13,
   "metrics": {
    "success_rate": {
     "n": 1,
-    "mean": 0.875,
+    "mean": 0.9285714285714286,
     "stdev": 0.0,
-    "min": 0.875,
-    "max": 0.875
+    "min": 0.9285714285714286,
+    "max": 0.9285714285714286
    },
    "wall_s": {
     "n": 1,
-    "mean": 0.8,
+    "mean": 2.21,
     "stdev": 0.0,
-    "min": 0.8,
-    "max": 0.8
+    "min": 2.21,
+    "max": 2.21
    },
    "tokens_in": {
     "n": 1,
-    "mean": 2028.0,
+    "mean": 4281.0,
     "stdev": 0.0,
-    "min": 2028.0,
-    "max": 2028.0
+    "min": 4281.0,
+    "max": 4281.0
    },
    "tokens_out": {
     "n": 1,
-    "mean": 189.0,
+    "mean": 325.0,
     "stdev": 0.0,
-    "min": 189.0,
-    "max": 189.0
+    "min": 325.0,
+    "max": 325.0
    },
    "cache_share": {
     "n": 1,
@@ -778,17 +1638,17 @@
    },
    "model_calls": {
     "n": 1,
-    "mean": 8.0,
+    "mean": 14.0,
     "stdev": 0.0,
-    "min": 8.0,
-    "max": 8.0
+    "min": 14.0,
+    "max": 14.0
    },
    "turns": {
     "n": 1,
-    "mean": 8.0,
+    "mean": 14.0,
     "stdev": 0.0,
-    "min": 8.0,
-    "max": 8.0
+    "min": 14.0,
+    "max": 14.0
    },
    "repair_rounds": {
     "n": 1,
@@ -798,6 +1658,34 @@
     "max": 0.0
    },
    "interventions": {
+    "n": 1,
+    "mean": 0.0,
+    "stdev": 0.0,
+    "min": 0.0,
+    "max": 0.0
+   },
+   "tests_added": {
+    "n": 1,
+    "mean": 45.0,
+    "stdev": 0.0,
+    "min": 45.0,
+    "max": 45.0
+   },
+   "seeded_bugs_caught": {
+    "n": 1,
+    "mean": 18.0,
+    "stdev": 0.0,
+    "min": 18.0,
+    "max": 18.0
+   },
+   "mutation_score": {
+    "n": 1,
+    "mean": 0.7714285714285715,
+    "stdev": 0.0,
+    "min": 0.7714285714285715,
+    "max": 0.7714285714285715
+   },
+   "test_iterations_to_green": {
     "n": 1,
     "mean": 0.0,
     "stdev": 0.0,
