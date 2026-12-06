@@ -600,6 +600,29 @@ def hold_run_for_admit(connection: Connection, workflow_run_id: str) -> None:
         raise AgentStepError(f"the workflow run is {status}; this agent was not started.")
 
 
+def offered_servers(connection: Connection, project_id: str, role: str,
+                    mcp: Optional[list[str]], *, only_named: bool = False
+                    ) -> list[dict[str, Any]]:
+    """The MCP servers an agent step offers its agent: the agent's own (role_mcp_servers),
+    narrowed to the step's `mcp` list when it has one. With `only_named` (a workflow BOSS
+    designed) and no list: none at all."""
+    if only_named and not mcp:
+        return []
+    from .agents import held_mcp_servers
+
+    servers = held_mcp_servers(connection, project_id, role)
+    if mcp:
+        problem = mcp_scope_problem(connection, project_id, role, [str(m) for m in mcp])
+        if problem:
+            raise AgentStepError(problem)
+        from .step_agents import resolve_mcp
+
+        named, _missing = resolve_mcp(connection, project_id, [str(m) for m in mcp])
+        named_ids = {str(n["id"]) for n in named}
+        servers = [s for s in servers if str(s["id"]) in named_ids]
+    return servers
+
+
 def run(
     connection: Connection,
     settings: Settings,
@@ -617,8 +640,14 @@ def run(
     chosen: Optional[dict[str, Any]] = None,
     route_ref: Optional[dict[str, str]] = None,
     on_worker: bool = False,
+    mcp_only_named: bool = False,
 ) -> dict[str, Any]:
     """Hand one instruction to one agent and let it work.
+
+    `mcp_only_named` (BOSSAPP-1571 review): a step of a workflow BOSS designed reaches ONLY the
+    MCP servers it names — with no `mcp` list, none. Otherwise an agent step scoped to
+    read-only skills would still reach every server its agent holds (a GitHub server that
+    writes code), and the designed workflow's "code only through builds" would be dodged.
 
     `on_worker` (AP-P2, D5): the run is ADMITTED to execute on a worker — its row and its
     `agent.run` job in this transaction, on the step's own thread — instead of being driven
@@ -671,18 +700,7 @@ def run(
     # the thing the skills half of the same stream forbids ("a step does not grant an agent
     # anything"). A step's `mcp` list now scopes the agent's own grants, exactly as `skills`
     # scopes its skills; with no list the agent reaches every server it holds.
-    from .agents import held_mcp_servers
-
-    servers = held_mcp_servers(connection, project_id, role)
-    if mcp:
-        problem = mcp_scope_problem(connection, project_id, role, [str(m) for m in mcp])
-        if problem:
-            raise AgentStepError(problem)
-        from .step_agents import resolve_mcp
-
-        named, _missing = resolve_mcp(connection, project_id, [str(m) for m in mcp])
-        named_ids = {str(n["id"]) for n in named}
-        servers = [s for s in servers if str(s["id"]) in named_ids]
+    servers = offered_servers(connection, project_id, role, mcp, only_named=mcp_only_named)
 
     skills_offered = held
     if not skills_offered and not servers:

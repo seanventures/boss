@@ -70,6 +70,8 @@ CONTROL_KINDS = frozenset({"decision", "timer", "condition", "parallel", "join",
                            "bounded_loop"})
 #: The most a skill an agent step (or a custom step) is scoped to may be: read-only.
 READ_ONLY_TIER = 0
+#: What a skill with no declared tier counts as: not read-only.
+UNKNOWN_TIER = 99
 #: What may follow the environment's policy (no person) — only on a non-production target.
 POLICY_CAPABILITIES = frozenset({"deploy", "config_deploy"})
 NON_PRODUCTION = frozenset({"staging", "preview", "dev", "development", "test", "qa",
@@ -429,7 +431,10 @@ def gate_context(connection: Any, project_id: Optional[str]) -> dict[str, Any]:
         with connection.begin_nested():
             for sid, e in skill_catalogue.entries(connection, project_id).items():
                 if e.get("usable") is not False and e.get("enabled", True) is not False:
-                    out["skills"][str(sid)] = int(e.get("risk_tier") or 0)
+                    # A MISSING TIER IS NOT READ-ONLY: it fails closed (review), as an
+                    # unknown one does everywhere else (skill_catalogue.UNKNOWN_RISK).
+                    tier = e.get("risk_tier")
+                    out["skills"][str(sid)] = int(tier) if tier is not None else UNKNOWN_TIER
             for s in workflow_custom_steps.list_steps(connection, project_id):
                 if s.get("enabled"):
                     out["custom_steps"][str(s["step_key"])] = {

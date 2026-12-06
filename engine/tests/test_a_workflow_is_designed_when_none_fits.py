@@ -136,12 +136,15 @@ class Scripted:
     """A scripted model behind every seat and the facilitator. Asserts on EVERY call that no
     transaction is open in this context and no advisory lock is held in this database."""
 
-    def __init__(self, engine, *, design=None, fork=None, cost=None, repair=None, boom=None):
+    def __init__(self, engine, *, design=None, fork=None, cost=None, repair=None, boom=None,
+                 writes=1500):
         self.engine, self.design, self.fork, self.cost = engine, design, fork, cost
-        self.repair, self.boom = repair, boom
+        self.repair, self.boom, self.writes = repair, boom, writes
         self.calls: list[str] = []
+        self.max_tokens: list = []
 
-    def create_text_response(self, prompt, system_prompt=None):
+    def create_text_response(self, prompt, system_prompt=None, max_tokens=None):
+        self.max_tokens.append(max_tokens)
         from boss_engine import db as boss_db
 
         assert boss_db.open_transactions() == (), "a model call inside a transaction"
@@ -155,8 +158,10 @@ class Scripted:
             raise RuntimeError(self.boom)
         # Priced from its tokens at the default list price, as an unknown model is: 1500 output
         # tokens, within what each call is reserved for (MAX_OUTPUT_TOKENS).
+        # An engine that takes max_tokens stops there, however much it would have written.
+        wrote = min(self.writes, max_tokens) if max_tokens else self.writes
         usage = {"model": "scripted", "prompt_tokens": len(prompt) // 4,
-                 "completion_tokens": 1500}
+                 "completion_tokens": wrote}
         if self.cost is not None:
             usage["cost_usd_micros"] = self.cost
         if "Copy the workflow below" in prompt:
@@ -514,7 +519,7 @@ def test_the_bound_of_a_call_never_prices_below_the_default(monkeypatch):
     class Free:
         model = "some-local-model-priced-at-zero"
 
-    bound = wd.call_bound(Free(), 3000, "seat")
+    bound = wd.call_bound(Free(), 3000, wd.MAX_OUTPUT_TOKENS["seat"])
     assert bound >= int(1001 * DEFAULT_PRICE[0] + wd.MAX_OUTPUT_TOKENS["seat"] * DEFAULT_PRICE[1])
 
 
@@ -966,3 +971,132 @@ def test_a_spec_with_the_marker_stripped_is_still_gated(pg_engine, settings, pro
                                 dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",
                                 workflow_version_id=version["id"])
     assert "nothing checks the build" in str(at_start.value)
+
+
+# ── re-review: a real per-call bound, MCP only by name, fail-closed tiers, a locked limit ─────
+
+def test_every_design_call_carries_its_max_tokens_and_an_over_long_reply_is_capped(
+        pg_engine, settings, project, monkeypatch):
+    model = script(monkeypatch, Scripted(pg_engine, design=DESIGNS[17], writes=50_000))
+    started = _start(pg_engine, settings, project, 17)
+    assert drive(pg_engine, settings, started["run_id"])["outcome"] == "awaiting_approval"
+    seats = [m for c, m in zip(model.calls, model.max_tokens) if c.startswith("round")]
+    facilitator = [m for c, m in zip(model.calls, model.max_tokens) if c == "synthesis"]
+    assert set(seats) == {wd.MAX_OUTPUT_TOKENS["seat"]}
+    assert facilitator == [wd.MAX_OUTPUT_TOKENS["facilitator"]]
+    design = _run(pg_engine, started["run_id"])["state"]["design"]
+    assert design["cost_usd_micros"] <= design["caps"]["cost_usd_micros"]
+
+
+def test_an_engine_that_cannot_be_capped_is_reserved_at_its_ceiling():
+    class Cli:
+        def create_text_response(self, prompt, system_prompt=None, model=None):
+            return "r", "x", {}
+
+    class OpenAiLike:
+        def create_text_response(self, prompt, system_prompt=None, model=None,
+                                 redact=False, max_tokens=None):
+            return "r", "x", {"max_tokens": max_tokens}
+
+    class Wrapper:  # a governed wrapper passes keywords on
+        def __init__(self, inner):
+            self._inner = inner
+
+        def create_text_response(self, *a, **k):
+            return self._inner.create_text_response(*a, **k)
+
+    adapter, limit = wd.capped(Wrapper(Cli()), "seat")
+    assert limit == wd.UNCAPPED_OUTPUT_CEILING
+    adapter, limit = wd.capped(Wrapper(OpenAiLike()), "facilitator")
+    assert limit == wd.MAX_OUTPUT_TOKENS["facilitator"]
+    assert adapter.create_text_response("p")[2]["max_tokens"] == limit
+    from boss_engine.services.meeting_service import Seat
+
+    seat, limit = wd.capped(Seat(OpenAiLike()), "seat")
+    assert limit == 2000 and seat.adapter.create_text_response("p")[2]["max_tokens"] == 2000
+    assert wd.call_bound(Cli(), 3000, wd.UNCAPPED_OUTPUT_CEILING) > \
+        wd.call_bound(Cli(), 3000, wd.MAX_OUTPUT_TOKENS["seat"]) * 10
+
+
+def test_a_designed_workflows_agent_step_reaches_no_mcp_server_it_does_not_name(monkeypatch):
+    from boss_engine.services import agent_steps, agents
+
+    github = {"id": "mcp_gh", "name": "github"}
+    monkeypatch.setattr(agents, "held_mcp_servers", lambda *a, **k: [github])
+    # The agent holds the read-only skill AND a GitHub server: a designed step offers none.
+    assert agent_steps.offered_servers(None, "p", "pm", None, only_named=True) == []
+    assert agent_steps.offered_servers(None, "p", "pm", [], only_named=True) == []
+    # Anyone else's workflow: as before, every server the agent holds.
+    assert agent_steps.offered_servers(None, "p", "pm", None) == [github]
+    import inspect
+
+    from boss_engine.services import workflow_capability_runner as runner
+
+    assert "mcp_only_named=_boss_made_run(connection, project_id, context)" in \
+        inspect.getsource(runner._execute_step)
+
+
+def test_a_run_of_a_designed_workflow_is_known_to_be_boss_made(pg_engine, settings, project,
+                                                              monkeypatch):
+    from boss_engine.services import workflow_capability_runner as runner
+    from boss_engine.services import workflows
+
+    row = _drafted(pg_engine, settings, project, monkeypatch)
+    with pg_engine.begin() as conn:
+        version = wd.publish_approved_draft(conn, project, row["workflow_definition_id"],
+                                            actor="ceo")
+        run = workflows.start_run(conn, project_id=project, actor="ceo",
+                                  input_data={"title": "t", "instructions": "i"},
+                                  dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",
+                                  workflow_version_id=version["id"])
+        standard = workflows.running_version(conn, project, "minor_feature")
+        other = workflows.start_run(conn, project_id=project, actor="ceo",
+                                    input_data={"title": "t", "instructions": "i",
+                                                "directive": "d"},
+                                    dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",
+                                    workflow_version_id=standard["version_id"])
+        assert runner._boss_made_run(conn, project, {"run_id": run["id"]}) is True
+        assert runner._boss_made_run(conn, project, {"run_id": other["id"]}) is False
+
+
+def test_a_skill_with_no_declared_tier_is_not_read_only(monkeypatch):
+    from boss_engine.services import skill_catalogue, workflow_custom_steps
+
+    class Conn:
+        def begin_nested(self):
+            import contextlib
+
+            return contextlib.nullcontext()
+
+    monkeypatch.setattr(skill_catalogue, "entries",
+                        lambda *a, **k: {"no-tier": {"risk_tier": None}, "reader": {"risk_tier": 0}})
+    monkeypatch.setattr(workflow_custom_steps, "list_steps", lambda *a, **k: [])
+    ctx = guard.gate_context(Conn(), "p")
+    assert ctx["skills"]["no-tier"] > guard.READ_ONLY_TIER and ctx["skills"]["reader"] == 0
+
+
+def test_concurrent_convenes_cannot_pass_the_running_limit(pg_engine, settings, project):
+    import threading
+
+    first = pg_engine.connect()
+    tx = first.begin()
+    for n in range(wd.MAX_RUNNING):
+        wd.convene(first, settings, project, mode="design", brief=f"pipeline lock {n}")
+    said: dict = {}
+
+    def other():
+        try:
+            with pg_engine.begin() as conn:
+                wd.convene(conn, settings, project, mode="design", brief="pipeline lock late")
+            said["ok"] = True
+        except wd.DesignRefused as refused:
+            said["refused"] = str(refused)
+
+    racer = threading.Thread(target=other)
+    racer.start()
+    racer.join(timeout=2)
+    assert racer.is_alive(), "the second convene waits for the first's lock"
+    tx.commit()
+    first.close()
+    racer.join(timeout=30)
+    assert "refused" in said, said

@@ -92,6 +92,9 @@ FORK_MAX_ADD = 4
 #: prompt plus this many output tokens, and the prompt asks for no more. A seat argues in
 #: bullets; the facilitator writes the step list.
 MAX_OUTPUT_TOKENS = {"seat": 2000, "facilitator": 4000}
+#: What an engine that cannot be capped per call may write (a CLI engine: Claude Code's own
+#: output ceiling). Its calls are reserved at this, so the cost cap still holds.
+UNCAPPED_OUTPUT_CEILING = 32_000
 #: A phase's reservation older than this belongs to a step that died mid-call (review M2): it is
 #: counted as spent, and the run goes on (and meets its wall clock). Longer than any phase may
 #: run, since the wall clock is at most an hour... and the default 10 minutes.
@@ -705,7 +708,12 @@ def convene(connection: Connection, settings: Any, project_id: str, *, mode: str
     if running:
         return {"run_id": running, "task_id": running_task, "job_id": None, "mode": mode,
                 "duplicate_of": running}
-    # THE SWITCH AND THE PROJECT'S LIMITS (review M3), here so every door obeys them.
+    # THE SWITCH AND THE PROJECT'S LIMITS (review M3), here so every door obeys them. Counted
+    # under a per-project lock held to the end of this transaction, so two convenes at once
+    # cannot both slip under the limit. No model is asked while it is held: convening only
+    # writes rows.
+    connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+                       {"k": f"workflow_design:{project_id}"})
     if not enabled(connection, project_id, settings):
         raise DesignRefused("Dynamic workflow design is off for this project (Setup › "
                             "Advanced › Each new project).")
@@ -859,20 +867,91 @@ def cap_reached(design: Mapping[str, Any], calls_next: int) -> Optional[tuple[st
 
 
 def _model_of(adapter: Any) -> str:
-    inner = getattr(adapter, "adapter", adapter)  # a governed Seat wraps the adapter
-    choice = getattr(inner, "_boss_choice", None)
-    return str(getattr(choice, "model", "") or getattr(inner, "model", "") or "")
+    for level in _chain(adapter):
+        choice = getattr(level, "_boss_choice", None)
+        found = str(getattr(choice, "model", "") or getattr(level, "model", "") or "")
+        if found:
+            return found
+    return ""
 
 
-def call_bound(adapter: Any, prompt_chars: int, role: str) -> int:
+_WRAPPED = ("adapter", "_inner", "inner", "_adapter")
+
+
+def _chain(adapter: Any) -> list[Any]:
+    out, seen = [], set()
+    while adapter is not None and id(adapter) not in seen:
+        seen.add(id(adapter))
+        out.append(adapter)
+        adapter = next((getattr(adapter, a) for a in _WRAPPED
+                        if getattr(adapter, a, None) is not None
+                        and hasattr(getattr(adapter, a), "create_text_response")), None)
+    return out
+
+
+def enforces_max_tokens(adapter: Any) -> bool:
+    """Whether a per-call `max_tokens` reaches the provider: every wrapper passes keywords on,
+    and the engine at the bottom takes `max_tokens` (the OpenAI-compatible adapter does; a CLI
+    engine does not)."""
+    import inspect
+
+    chain = _chain(adapter)
+    for depth, level in enumerate(chain):
+        fn = getattr(level, "create_text_response", None)
+        if fn is None:
+            return False
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return False
+        takes = "max_tokens" in params
+        passes = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if depth == len(chain) - 1:
+            return takes
+        if not (takes or passes):
+            return False
+    return False
+
+
+class _Capped:
+    """An adapter whose every text call carries `max_tokens` (the design meeting's per-call
+    ceiling), whoever calls it — the panel's own `_ask` or the kernel's text engine."""
+
+    def __init__(self, adapter: Any, max_tokens: int):
+        self._adapter, self._max_tokens = adapter, int(max_tokens)
+
+    def create_text_response(self, prompt, system_prompt=None, **kwargs):
+        kwargs.setdefault("max_tokens", self._max_tokens)
+        return self._adapter.create_text_response(prompt, system_prompt=system_prompt, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._adapter, name)
+
+
+def capped(adapter: Any, role: str) -> tuple[Any, int]:
+    """(the adapter to call, the most output it can write): capped at MAX_OUTPUT_TOKENS when
+    the engine enforces it, else as it is, with UNCAPPED_OUTPUT_CEILING to reserve for."""
+    limit = MAX_OUTPUT_TOKENS[role]
+    inner = getattr(adapter, "adapter", None) if type(adapter).__name__ == "Seat" else None
+    target = inner if inner is not None else adapter
+    if not enforces_max_tokens(target):
+        return adapter, UNCAPPED_OUTPUT_CEILING
+    if inner is not None:
+        seat = copy.copy(adapter)
+        seat.adapter = _Capped(inner, limit)
+        return seat, limit
+    return _Capped(adapter, limit), limit
+
+
+def call_bound(adapter: Any, prompt_chars: int, output_tokens: int) -> int:
     """The most one call may cost, in micro-dollars: its prompt (at ~3 characters a token) and
-    MAX_OUTPUT_TOKENS of output, at the routed model's list price and never below the default
-    price — so an unknown or included (subscription) model is still capped."""
+    its output ceiling, at the routed model's list price and never below the default price — so
+    an unknown or included (subscription) model is still capped."""
     from .openai_adapter import DEFAULT_PRICE, price_for_model
 
     inp, out, _known = price_for_model(_model_of(adapter))
     inp, out = max(float(inp), DEFAULT_PRICE[0]), max(float(out), DEFAULT_PRICE[1])
-    return int(round((int(prompt_chars) // 3 + 1) * inp + MAX_OUTPUT_TOKENS[role] * out))
+    return int(round((int(prompt_chars) // 3 + 1) * inp + int(output_tokens) * out))
 
 
 def _reserve(engine: Any, run: Mapping[str, Any], design: dict[str, Any],
@@ -1053,8 +1132,13 @@ def _round(engine, settings, run, design, state, personas, *, which: str) -> dic
 
         def prompt(p):
             return base + "\n" + ROUND2_ASK.format(blob=blob, title=p["title"]) + GIST_INSTRUCTION
+    adapter, limit = capped(adapter, "seat")
+    bounds = {}
+    for key, seat in list(seats.items()):
+        seats[key], bounds[key] = capped(seat, "seat")
     _reserve(engine, run, design, [
-        call_bound(seats.get(p.get("key"), adapter), len(prompt(p)), "seat") for p in personas])
+        call_bound(seats.get(p.get("key"), adapter), len(prompt(p)),
+                   bounds.get(p.get("key"), limit)) for p in personas])
     said, cost, model = _ask_panel(adapter, personas, prompt, seats=seats)
     state[which], state[f"{which}_gists"] = with_gists(said)
     _spent(design, len(personas), cost, model, which)
@@ -1077,8 +1161,9 @@ def _facilitate(engine, settings, run, design, user_prompt: str) -> tuple[str, i
     adapter, _ = _speakers(engine, settings, run, [], facilitating=True)
     user_prompt += (f"\n\nKeep the whole reply under {MAX_OUTPUT_TOKENS['facilitator']} "
                     "tokens.")
+    adapter, limit = capped(adapter, "facilitator")
     _reserve(engine, run, design,
-             [call_bound(adapter, len(user_prompt) + len(FACILITATOR_SYSTEM), "facilitator")])
+             [call_bound(adapter, len(user_prompt) + len(FACILITATOR_SYSTEM), limit)])
     return _ask(adapter, FACILITATOR_SYSTEM, user_prompt)
 
 
@@ -1412,7 +1497,12 @@ def publish_approved_draft(connection: Connection, project_id: str, definition_i
     never (quality_bar.is_person_actor), and under enforced identity the request's own principal
     must be that person with the permission (the PDP decides). Publishes the draft's stored spec
     (or the one given) with the mandatory gates re-applied from provenance, and marks the draft
-    row approved."""
+    row approved.
+
+    TODO(T9, epic BOSSAPP-1563): take the request's real principal rather than an `actor` string
+    (under legacy identity a person-shaped name is all that is checked), and when `spec`
+    differs from the draft a person reviewed, either refuse it or record the difference (the
+    diff against the reviewed spec, who changed it) on the provenance row before publishing."""
     from ..identity import lineage, viewer
     from . import workflows
     from .quality_bar import is_person_actor
