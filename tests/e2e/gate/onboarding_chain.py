@@ -98,7 +98,9 @@ ORG = "org_boss"
 #: Go checker and the gateway's own Go suite are what take time).
 RUN_TIMEOUT_S = float(os.environ.get("BOSS_ONBOARDING_RUN_TIMEOUT_S", "180"))
 #: The merge step must notice BOSS's own merge within this (PR #443: the run never noticed it).
-MERGE_NOTICE_S = float(os.environ.get("BOSS_ONBOARDING_MERGE_NOTICE_S", "45"))
+#: BELOW THE 30 s GITHUB LOOK (runner._MERGE_LOOK_SECONDS), or a notice that waited out that
+#: throttle (PR #471: ~30-40 s) passes: at 45 s this row could not catch the bug it guards.
+MERGE_NOTICE_S = float(os.environ.get("BOSS_ONBOARDING_MERGE_NOTICE_S", "20"))
 #: What a person types into "What should the fix do?" (not the form's example).
 DIRECTIVE = "Get Lumen Pay's tenant file through our checks so we can onboard them."
 #: A run that has not moved for this long, with no build running and no card pending, is stuck.
