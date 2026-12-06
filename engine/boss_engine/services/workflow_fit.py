@@ -12,10 +12,11 @@ poorly calibrated on their own scores and a verdict field invites them to agree 
           (a capability, a custom step or a skill this project has): one added step fixes it
   design  otherwise — "nothing fits"
 
-Fork and design (T8 the design meeting, T9 its approval; epic BOSSAPP-1563) are not built yet. Until they are, the
-verdict is recorded and BOSS runs the closest standard workflow, with a note saying so. With the
-`dynamic_workflow_design` switch off, the verdict is still recorded but nothing but the closest
-standard is ever offered. Nothing here can stop a project being created.
+Fork and design run in the background (services/workflow_design.py, T8): the project starts on
+the closest standard workflow at once, and the forked or designed one waits as an unpublished
+draft for a person's approval (T9). With the `dynamic_workflow_design` switch off, the verdict is
+still recorded but nothing but the closest standard is ever offered or started. Nothing here can
+stop a project being created.
 """
 from __future__ import annotations
 
@@ -214,10 +215,10 @@ def note_for(verdict: str, *, enabled: bool, runs: Optional[str], names: Mapping
     if not enabled:
         return (f"No standard workflow fits this well. Dynamic workflow design is off, so BOSS "
                 f"runs {name}, the closest standard workflow.")
-    what = ("Adding the missing steps to a copy" if verdict == FORK else
-            "Designing a workflow for this")
-    return (f"{what} is coming once the workflow design meeting lands. For now "
-            f"BOSS runs {name}, the closest standard workflow.")
+    what = ("BOSS is adding the missing steps to a copy of it" if verdict == FORK else
+            "A workflow design meeting is drafting one for this brief")
+    return (f"{what}; a person approves it before it runs. Meanwhile BOSS runs {name}, the "
+            f"closest standard workflow.")
 
 
 def record(fit: Sequence[Mapping[str, Any]], decided: Mapping[str, Any], *,
@@ -236,9 +237,13 @@ def record(fit: Sequence[Mapping[str, Any]], decided: Mapping[str, Any], *,
         "label": label_for(verdict) if decided.get("score") is not None else None,
         "missing": list(decided.get("missing") or []),
         "unaddable": list(decided.get("unaddable") or []),
-        # What starts. Fork and design are not built yet (T8/T9): the closest standard runs.
+        # What starts now: the closest standard, whatever the verdict.
         "runs": runs,
         "outcome": REUSE,
+        # What BOSS drafts in the background (workflow_design, T8): a fork or a design, only with
+        # the switch on. A person approves it before it ever runs (T9).
+        "designing": (verdict if verdict in (FORK, DESIGN) and thresholds.get("enabled")
+                      else None),
         "switch": bool(thresholds.get("enabled")),
         "thresholds": {"reuse": thresholds.get("reuse"), "fork": thresholds.get("fork")},
         "note": note_for(verdict, enabled=bool(thresholds.get("enabled")), runs=runs, names=names),

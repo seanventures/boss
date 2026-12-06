@@ -27,8 +27,8 @@ from .meeting_brief import panel_title, split_brief
 from . import prd_record
 from .meeting_gist import room_gists
 from .meeting_service import (
-    FACILITATOR_TITLE, load_role_map, meeting_title, meeting_type_of, normalize_meeting_type,
-    prd_state_of, resolve_roles,
+    FACILITATOR_TITLE, is_workflow_design, load_role_map, meeting_title, meeting_type_of,
+    normalize_meeting_type, prd_state_of, resolve_roles, run_personas,
 )
 
 _TYPED_PREFIX = {"go/no-go": "go_no_go", "go_no_go": "go_no_go", "standup": "standup",
@@ -113,6 +113,22 @@ def typed_result(meeting_type: str, state: dict) -> dict:
     return out
 
 
+def _design_summary(design: Any) -> Optional[dict]:
+    """What a workflow design meeting produced, for the existing meeting view: the steps with who
+    proposed each and why, the dissent, what needs a grant, and the outcome."""
+    if not isinstance(design, dict):
+        return None
+    draft = design.get("draft") if isinstance(design.get("draft"), dict) else {}
+    return {"mode": design.get("mode"), "outcome": design.get("outcome"),
+            "name": draft.get("name"), "steps_rationale": draft.get("rationale") or [],
+            "dissent": draft.get("dissent") or [],
+            "missing_grants": draft.get("missing_grants") or [],
+            "fallback": design.get("fallback"), "fallback_reason": design.get("fallback_reason"),
+            "caps_hit": design.get("caps_hit") or [], "model_calls": design.get("calls"),
+            "cost_usd_micros": design.get("cost_usd_micros"),
+            "definition_id": design.get("definition_id"), "draft_id": design.get("draft_id")}
+
+
 def _title(raw_title: Optional[str], directive: Optional[str], prefix: bool) -> str:
     """The record's title: a dossier-promoted panel renamed for its outcome, else meeting_title."""
     better = panel_title(raw_title, directive)
@@ -134,6 +150,8 @@ def meeting_room_items(connection, project_id: str, *, limit: int = 25, offset: 
         text("""SELECT id, task_id, status, phase, directive, url, role_keys, constraints, state, usage,
                        created_at, updated_at, title, decision_id, meeting_id, error, finalize_ctx
                 FROM meeting_runs WHERE project_id = :p
+                  -- A workflow FORK drafts with no meeting (BOSSAPP-1571): not a panel to list.
+                  AND COALESCE(constraints->>'design_mode', '') <> 'fork'
                   AND (CAST(:only AS text) IS NULL OR id = :only)
                   AND (CAST(:task AS text) IS NULL OR task_id = :task)
                 ORDER BY updated_at DESC LIMIT :limit OFFSET :offset"""),
@@ -144,7 +162,10 @@ def meeting_room_items(connection, project_id: str, *, limit: int = 25, offset: 
         state = _j(r["state"]) or {}
         usage = _j(r["usage"]) or {}
         constraints = _j(r["constraints"]) or {}
-        personas = resolve_roles(_j(r["role_keys"]) or [], role_map)
+        # A workflow design's seats are agents (run_personas), never the PRD panel's fallback.
+        personas = (run_personas(connection, project_id, _j(r["role_keys"]) or [], constraints)
+                    if is_workflow_design(constraints)
+                    else resolve_roles(_j(r["role_keys"]) or [], role_map))
         if r["task_id"]:
             covered_tasks.add(r["task_id"])
         if r["meeting_id"]:
@@ -183,6 +204,13 @@ def meeting_room_items(connection, project_id: str, *, limit: int = 25, offset: 
                                                    .get("workflow_run_id") or "") or None},
                 "prd_state": "not_a_prd", "prd_label": "Recommendations for the security review"}
                if constraints.get("purpose") == "security_review" else {}),
+            # A WORKFLOW DESIGN MEETING (BOSSAPP-1571) writes a workflow draft, not a PRD: who
+            # proposed each step, the dissent, what needs a grant, and how it ended.
+            **({"title": f"Workflow design: {meeting_title(r['title'], r['directive'])}",
+                "purpose": "Design a workflow for a brief no standard workflow fits",
+                "prd_state": "not_a_prd", "prd_label": "A workflow draft for a person to approve",
+                "workflow_design": _design_summary(state.get("design"))}
+               if is_workflow_design(constraints) else {}),
             # A vote is recorded against the meeting's minutes, which a run writes when it ends.
             "can_vote": bool(r["meeting_id"]),
             "participants": [p["title"] for p in personas] + [FACILITATOR_TITLE],

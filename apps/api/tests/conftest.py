@@ -288,6 +288,8 @@ def clean_tables(engine):
             "workflow_runs",
             "workflow_mappings",
             "workflow_versions",
+            # A designed workflow's draft row (BOSSAPP-1571) holds an FK onto its definition.
+            "workflow_design_drafts",
             "workflow_definitions",
             "a2a_acknowledgements",
             "a2a_transport_attempts",

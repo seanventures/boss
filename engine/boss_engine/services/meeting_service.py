@@ -330,6 +330,32 @@ def resolve_roles(role_keys: Optional[list[str]], role_map: Optional[dict] = Non
     return out2
 
 
+#: A panel convened to DESIGN A WORKFLOW (BOSSAPP-1571, services/workflow_design.py): its seats
+#: are agents (pm, chief_architect, ...), never meeting_roles rows, so it never falls back to the
+#: PRD panel; it writes a workflow draft, never a PRD.
+WORKFLOW_DESIGN_PURPOSE = "workflow_design"
+
+
+def is_workflow_design(run_or_constraints: Any) -> bool:
+    constraints = (run_or_constraints.get("constraints")
+                   if isinstance(run_or_constraints, dict) and "constraints" in run_or_constraints
+                   else run_or_constraints)
+    return isinstance(constraints, dict) and \
+        constraints.get("purpose") == WORKFLOW_DESIGN_PURPOSE
+
+
+def run_personas(connection, project_id: str, role_keys: Optional[list[str]],
+                 constraints: Optional[dict]) -> list[dict]:
+    """THE SEATS OF A RUN, for every phase, the minutes and the Meetings view. A workflow design
+    run seats its agents through `workflow_design.seat_personas` — `resolve_roles` would drop a
+    key it does not know and quietly convene the PRD panel instead."""
+    if is_workflow_design(constraints):
+        from .workflow_design import seat_personas
+
+        return seat_personas(connection, project_id, role_keys or [])
+    return resolve_roles(role_keys, load_role_map(connection, project_id))
+
+
 def _persona_system(p: dict) -> str:
     # THE SEAT IS AN AGENT. `agent_voice` (agent_persona.seat_voices) is the agent behind the
     # seat in its own voice — its callsign, that it is an AI, how it speaks, who else is in the
@@ -972,10 +998,11 @@ def spec_approval_of(constraints: Optional[dict]) -> str:
 
 
 def start_meeting_run(connection, *, project_id, task_id, directive, url, constraints, role_keys,
-                      finalize_ctx, title: Optional[str] = None) -> str:
+                      finalize_ctx, title: Optional[str] = None,
+                      first_phase: Optional[str] = None) -> str:
     run_id = make_id("mrun")
     title = meeting_subject(title or directive)
-    personas = resolve_roles(role_keys, load_role_map(connection, project_id))
+    personas = run_personas(connection, project_id, role_keys, constraints)
     constraints = dict(constraints or {})
     constraints.setdefault("meeting_type", DEFAULT_MEETING_TYPE)
     constraints["meeting_type"] = normalize_meeting_type(constraints.get("meeting_type"))
@@ -984,7 +1011,8 @@ def start_meeting_run(connection, *, project_id, task_id, directive, url, constr
     compact = is_compact(constraints)
     if compact:
         personas = personas[:COMPACT_SEATS]
-    first_phase = "round1" if compact and not str(url or "").strip() else "research"
+    first_phase = first_phase or (
+        "round1" if compact and not str(url or "").strip() else "research")
     connection.execute(
         text("""
             INSERT INTO meeting_runs (id, project_id, task_id, status, phase, directive, url,
@@ -1252,6 +1280,12 @@ def advance_meeting_run(engine, settings: Settings, jobs, run_id: str) -> dict:
         return {"status": run["status"], "done": True, "phase": run["phase"]}
 
     phase = run["phase"]
+    # A WORKFLOW DESIGN (BOSSAPP-1571) runs its own phases and writes a workflow draft, never a
+    # PRD; any cap or error falls back to the best standard instead of failing.
+    if is_workflow_design(run):
+        from .workflow_design import advance
+
+        return advance(engine, settings, jobs, run)
     if phase in ("finalize", "done"):
         with begin(engine) as c:
             res = _finalize_meeting(c, settings, run_id)
@@ -1407,7 +1441,7 @@ def _wait_for_model(engine, jobs, run: dict, run_id: str, wait: dict) -> dict:
 def _advance_phase(engine, settings: Settings, jobs, run: dict, run_id: str, phase: str) -> dict:
     """One real phase of a meeting (advance_meeting_run), persisted with its next step."""
     with begin(engine) as c:
-        personas = resolve_roles(run["role_keys"], load_role_map(c, run["project_id"]))
+        personas = run_personas(c, run["project_id"], run["role_keys"], run.get("constraints"))
         # Each seat in the voice of the agent behind it (agent_persona.seat_voices).
         from .agent_persona import seat_voices
 
@@ -1684,7 +1718,7 @@ def _finalize_meeting(connection, settings, run_id) -> dict:
     project_id = run["project_id"]
     task_id = run["task_id"]
     state = run["state"]
-    personas = resolve_roles(run["role_keys"], load_role_map(connection, project_id))
+    personas = run_personas(connection, project_id, run["role_keys"], run.get("constraints"))
     fctx = run["finalize_ctx"] or {}
     research = state.get("research") or {}
     minutes = {

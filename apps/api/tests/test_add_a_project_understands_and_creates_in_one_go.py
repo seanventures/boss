@@ -141,7 +141,7 @@ def test_the_fit_check_rides_the_same_one_turn_over_every_runnable_workflow(clie
     assert [f["key"] for f in fit["top"]] == ["standard_product_delivery"]
     assert fit["verdict"] == "fork" and fit["label"] == "Fits with changes" and fit["switch"]
     assert out["picks"]["workflow"]["key"] == "standard_product_delivery" == fit["runs"]
-    assert "Adding the missing steps" in fit["note"]
+    assert "adding the missing steps to a copy" in fit["note"]
 
 
 def test_a_rewrite_keeps_the_lines_the_person_edited(engine, world):

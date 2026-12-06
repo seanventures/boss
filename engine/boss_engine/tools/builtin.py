@@ -2800,11 +2800,15 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                                    "than stopping.",
                 },
                 "purpose": {
-                    "type": "string", "enum": ["prd", "security_review"],
+                    "type": "string", "enum": ["prd", "security_review", "workflow_design"],
                     "description": "what the panel's document is: a PRD (the default; "
-                                   "approving it publishes it) or a security review's "
+                                   "approving it publishes it), a security review's "
                                    "recommendations (read by the workflow, never published "
-                                   "as a PRD and never auto-built).",
+                                   "as a PRD and never auto-built), or a workflow_design: "
+                                   "agents (PM, chief architect, acceptance, security and up "
+                                   "to two specialists) agree a workflow for the directive and "
+                                   "BOSS stores it as an unpublished draft for a person to "
+                                   "approve; nothing is granted or published.",
                 },
             },
             ["directive"],
@@ -2856,6 +2860,16 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                 f"BOSS researched this before convening you. Argue from it: agree, disagree, "
                 f"or say what it missed — do not re-derive it from scratch.\n\n{research}"
             )
+        if args.get("purpose") == "workflow_design":
+            # A WORKFLOW DESIGN MEETING (BOSSAPP-1571): its own seats (agents, never the PRD
+            # panel), its caps, and a draft workflow at the end — never a PRD.
+            with ctx.begin() as c:
+                result = services_module("workflow_design").convene(
+                    c, ctx.settings, pid, mode="design", brief=brief, actor=actor,
+                    jobs=ctx.jobs, budget=ctx.budget, intake=ctx.intake,
+                    origin=services_module("agent_acts").current_origin(actor))
+            return {"status": "running", "meeting": _json_safe(result), "project_id": pid,
+                    "purpose": "workflow_design"}
         with ctx.begin() as c:
             result = ms.convene_prd_meeting_core(
                 c,

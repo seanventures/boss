@@ -1486,6 +1486,18 @@ class Settings(BaseSettings):
         default=80, alias="BOSS_WORKFLOW_FIT_REUSE_THRESHOLD", ge=0, le=100)
     workflow_fit_fork_threshold: int = Field(
         default=55, alias="BOSS_WORKFLOW_FIT_FORK_THRESHOLD", ge=0, le=100)
+    # THE DESIGN MEETING'S CAPS (BOSSAPP-1571, services/workflow_design.py): past any of them the
+    # fork or design stops and the best standard workflow runs, with the reason.
+    workflow_design_cost_cap_cents: int = Field(
+        default=100, alias="BOSS_WORKFLOW_DESIGN_COST_CAP_CENTS", ge=0, le=10_000)
+    workflow_design_wall_clock_s: int = Field(
+        default=600, alias="BOSS_WORKFLOW_DESIGN_WALL_CLOCK_S", ge=30, le=3600)
+    workflow_design_max_steps: int = Field(
+        default=12, alias="BOSS_WORKFLOW_DESIGN_MAX_STEPS", ge=2, le=12)
+    workflow_design_max_rounds: int = Field(
+        default=2, alias="BOSS_WORKFLOW_DESIGN_MAX_ROUNDS", ge=1, le=2)
+    workflow_design_max_seats: int = Field(
+        default=6, alias="BOSS_WORKFLOW_DESIGN_MAX_SEATS", ge=4, le=6)
     # Turn cap for the MICRO-VM GUEST agent (a separate limit from the host cap above). BOSS sends
     # this in the sandbox submit contract; the sandbox-service must honor it to take effect (else it
     # falls back to the service's own ~40 default). Higher lets app-scale tasks finish.
