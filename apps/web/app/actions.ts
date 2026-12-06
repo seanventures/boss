@@ -728,6 +728,9 @@ export async function resolveDecisionAction(formData: FormData): Promise<ActionR
     content_hash: action === "approve" && typeof contentHash === "string" && contentHash
       ? contentHash : undefined,
     force: forced || undefined,
+    // The card's "I've read the N open findings" tick plus the reason: the production bar honours
+    // exactly those findings once the required approvers have acknowledged them.
+    acknowledge_findings: forced && said ? true : undefined,
   };
   // NO CATCH HERE. This used to swallow every API error into console.error and then report
   // "Decision recorded" — a refused Approve read as success. act() turns the refusal into
