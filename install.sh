@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/scripts/install/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # =============================================================================
 # BOSS Community — one-line installer
 #
@@ -184,7 +187,8 @@ default_install_tier() {
       | https://localhost | https://localhost:* | https://localhost/* \
       | http://127.0.0.1 | http://127.0.0.1:* | http://127.0.0.1/* \
       | http://\[::1\] | http://\[::1\]:* | http://\[::1\]/*)
-      if [ "$2" = Darwin ]; then echo dev; else echo prod; fi ;;
+      # Windows is a desktop running Docker Desktop, like a Mac.
+      case "$2" in Darwin|Windows) echo dev ;; *) echo prod ;; esac ;;
     *) echo prod ;;
   esac
 }
@@ -529,6 +533,18 @@ install_vm_deps() {
     need_cmd openssl || ui_err "OpenSSL is missing. Install openssl before continuing."
     die "Install the missing tools and start your Docker runtime (Colima or Docker Desktop), then rerun. See docs/community/COLIMA.md."
   fi
+  if [[ "$OS" == Windows ]]; then
+    # Git Bash runs this script, so git, curl and OpenSSL come with Git for Windows.
+    need_cmd git || ui_err "git is missing. Install Git for Windows: winget install Git.Git"
+    need_cmd docker || ui_err "Docker CLI is missing. Install Docker Desktop: winget install Docker.DockerDesktop"
+    if need_cmd docker && ! docker compose version >/dev/null 2>&1; then
+      ui_err "Docker Compose v2 is missing. It ships with Docker Desktop; update Docker Desktop."
+    fi
+    need_cmd python3 || ui_err "Python 3 is missing. Install it from python.org or: winget install Python.Python.3.12 (the Microsoft Store alias does not count)."
+    need_cmd curl || ui_err "curl is missing. It ships with Git for Windows; reinstall Git for Windows."
+    need_cmd openssl || ui_err "OpenSSL is missing. It ships with Git for Windows; reinstall Git for Windows."
+    die "Install the missing tools and start Docker Desktop, then rerun. See docs/community/WINDOWS.md."
+  fi
   [[ "$INSTALL_DEPS" -eq 1 ]] || die "Missing dependencies. Remove --no-install-deps to install them."
   [[ "$OS" == Linux && -f /etc/os-release ]] || die "Automatic dependencies require Ubuntu or Debian Linux. Install git, curl, Docker Engine and Compose manually."
   # shellcheck disable=SC1091
@@ -628,11 +644,11 @@ boss_sudo_scope_safe() {
   _boss_docker_endpoint="$(docker context inspect default --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" || return 1
   [ "$_boss_docker_endpoint" = unix:///var/run/docker.sock ]
 }
-# A Mac has no sudo fallback: there, "Docker is unavailable" means Docker Desktop or the Colima
+# A Mac or Windows has no sudo fallback: there, "Docker is unavailable" means Docker Desktop or the Colima
 # profile is not running (or DOCKER_CONTEXT names another daemon). Say that, not the sudo text.
 # Prints the guidance and returns 0 on macOS; returns 1 elsewhere (the caller then goes on).
 boss_docker_unavailable_hint() {
-  [ "$(uname -s 2>/dev/null)" = Darwin ] || return 1
+  case "$(uname -s 2>/dev/null)" in Darwin|Windows) ;; *) return 1 ;; esac
   _boss_docker_context="$(docker context show 2>/dev/null || true)"
   echo "Docker is not running for the selected context${_boss_docker_context:+ ($_boss_docker_context)}. Start Docker Desktop, or your Colima profile (colima start <profile>), check 'docker context ls' and 'docker info', then run this again. See docs/community/COLIMA.md." >&2
   return 0
@@ -670,6 +686,8 @@ port_in_use() {
     lsof -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1
   elif need_cmd ss; then
     ss -lnt 2>/dev/null | grep -q ":$p "
+  elif [[ "$OS" == Windows ]] && need_cmd netstat; then
+    netstat -an -p TCP 2>/dev/null | tr -d '\r' | grep -E "LISTENING" | grep -q -E "[:.]$p[[:space:]]"
   else
     return 1
   fi
@@ -1682,7 +1700,7 @@ set_build_metadata() {
   BOSS_BUILT_AT=unknown
   if [[ -d "$INSTALL_DIR/.git" || -f "$INSTALL_DIR/.git" ]] &&
      source_root="$(git -C "$INSTALL_DIR" rev-parse --show-toplevel 2>/dev/null)" &&
-     [[ "$source_root" == "$(cd "$INSTALL_DIR" && pwd -P)" ]] &&
+     [[ "$(cd "$source_root" && pwd -P)" == "$(cd "$INSTALL_DIR" && pwd -P)" ]] &&
      source_head="$(git -C "$INSTALL_DIR" rev-parse --verify HEAD 2>/dev/null)" &&
      [[ "$source_head" =~ ^[0-9a-f]{40}$ ]] &&
      source_status="$(GIT_OPTIONAL_LOCKS=0 git -c core.fsmonitor=false -C "$INSTALL_DIR" status --porcelain --untracked-files=no 2>/dev/null)" &&
@@ -2288,6 +2306,21 @@ install_boss_command() {
   } > "$tmp" || { rm -f "$tmp"; ui_warn "Could not write $target; the boss command was not installed."; return 0; }
   chmod 755 "$tmp"
   mv -f "$tmp" "$target"
+  # WINDOWS: PowerShell and cmd.exe cannot run a bash script, so boss.cmd beside it runs the
+  # launcher with Git for Windows' bash. Same marker; rewritten on every run like the launcher.
+  if [[ "$OS" == Windows ]]; then
+    local cmd_target="$bin_dir/boss.cmd" git_bash
+    git_bash="${BOSS_WINDOWS_BASH:-C:\\Program Files\\Git\\bin\\bash.exe}"
+    if [[ -e "$cmd_target" ]] && ! grep -qsF "$BOSS_COMMAND_MARKER" "$cmd_target"; then
+      ui_warn "$cmd_target belongs to another program; left it alone."
+    else
+      printf '%s\r\n' '@echo off' \
+        "rem $BOSS_COMMAND_MARKER" \
+        'rem Runs the boss command from PowerShell or cmd.exe. Rerunning the installer rewrites this file.' \
+        "\"$git_bash\" \"$(cygpath -u "$target")\" %*" > "$cmd_target" ||
+        ui_warn "Could not write $cmd_target; run boss from Git Bash instead."
+    fi
+  fi
   if [[ -n "$previous" && "$previous" != "$(printf '%q' "$resolved")" &&
         "$previous" != "$(printf '%q' "$INSTALL_DIR")" ]]; then
     ui_info "boss now manages $INSTALL_DIR (it pointed at another install before)."
@@ -2306,6 +2339,9 @@ install_boss_command() {
     [[ -n "$other_boss" ]] || { [[ -f "$HOME/.local/bin/boss" ]] && other_boss="$HOME/.local/bin/boss"; }
     if [[ -n "$other_boss" && "$other_boss" != "$target" ]] && grep -qsF "$BOSS_COMMAND_MARKER" "$other_boss"; then
       ui_info "Run this install by its full path: $target. Plain boss ($other_boss) keeps running your other install."
+    elif [[ "$OS" == Windows ]]; then
+      BOSS_COMMAND="$(cygpath -w "$bin_dir/boss.cmd")"
+      ui_info "install.ps1 puts $(cygpath -w "$bin_dir") on your user PATH; until a new terminal opens, run $BOSS_COMMAND"
     else
       ui_info "Add it to PATH for new shells: echo 'export PATH=\"$bin_dir:\$PATH\"' >> ~/.profile"
     fi

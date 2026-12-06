@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # What a BOSS install actually costs this machine — for the sizing table in the docs.
 #
 # Measured rather than estimated, because the number that was in the README ("~5GB free disk")

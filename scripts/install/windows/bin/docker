@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# BOSS on Windows: the Docker CLI with Git Bash's path rewriting turned off. See ../env.sh.
+#
+# Container paths (/etc/hosts, /var/run/docker.sock, /run/secrets/...) reach Docker as written.
+# A host path is a Git Bash drive path, /c/Users/..., that exists on this machine (or whose
+# parent does, for a file about to be written). Each one becomes C:/Users/..., which Docker
+# Desktop reads, wherever it stands in an argument: alone (`-f /c/x.yml`), after `=`
+# (`--env-file=/c/x`, `source=/c/x`), after `,`, or before `:` (`-v /c/x:/data`). A drive path
+# never contains `:`, `,` or `=`, so splitting on them finds every one.
+if [ -z "${BOSS_WINDOWS_DOCKER:-}" ]; then
+  echo "docker: the Docker CLI is missing. Install Docker Desktop for Windows and start it." >&2
+  exit 127
+fi
+
+_bw_host_path() {  # is $1 a path under a drive (/c/...) on this machine? A bare /x is not.
+  case "$1" in /[a-zA-Z]/?*) ;; *) return 1 ;; esac
+  [ -e "$1" ] || [ -d "$(dirname "$1")" ]
+}
+
+_bw_convert() {
+  local rest="$1" out="" token sep
+  while [ -n "$rest" ]; do
+    if [[ "$rest" =~ ^([^:,=]*)([:,=])(.*)$ ]]; then
+      token="${BASH_REMATCH[1]}"; sep="${BASH_REMATCH[2]}"; rest="${BASH_REMATCH[3]}"
+    else
+      token="$rest"; sep=""; rest=""
+    fi
+    if _bw_host_path "$token"; then token="$(cygpath -m "$token")"; fi
+    out+="$token$sep"
+  done
+  printf '%s' "$out"
+}
+
+_bw_args=()
+for _bw_arg in "$@"; do
+  case "$_bw_arg" in
+    */*) _bw_args+=("$(_bw_convert "$_bw_arg")") ;;
+    *) _bw_args+=("$_bw_arg") ;;
+  esac
+done
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' exec "$BOSS_WINDOWS_DOCKER" "${_bw_args[@]}"

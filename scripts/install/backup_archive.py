@@ -40,8 +40,14 @@ def fail(message):
     raise ValueError(message)
 
 
+def shared_mode(path):
+    """Whether other users may read PATH. Windows has no POSIX mode bits (every file reports
+    0o666); there the backup directory's privacy comes from the user profile's ACL."""
+    return os.name != 'nt' and bool(path.stat().st_mode & 0o077)
+
+
 def private_file(path):
-    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
+    if path.is_symlink() or not path.is_file() or shared_mode(path):
         fail(f'Expected a private regular file: {path.name}')
 
 
@@ -768,7 +774,7 @@ def _validate_common_metadata(root: Path, manifest: dict) -> None:
 
 def validate(root, manifest=None):
     root = Path(root)
-    if root.is_symlink() or not root.is_dir() or root.stat().st_mode & 0o077:
+    if root.is_symlink() or not root.is_dir() or shared_mode(root):
         fail('Backup directory must be private and must not be a symlink.')
     if manifest is None:
         private_file(root / 'manifest.json')
