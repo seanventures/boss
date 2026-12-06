@@ -166,3 +166,30 @@ def test_maven_and_gradle_get_the_egress_proxy_as_an_address(tmp_path, monkeypat
     monkeypatch.setattr(toolchains, "restore_cache", lambda *a, **k: None)
     si._seed_toolchains(SimpleNamespace(home=tmp_path, key="k"), "p")
     assert seen["url"] == "http://172.18.0.5:8091"
+
+
+# ── a value slot never smuggles a flag (PR #438 review) ───────────────────────────────────────
+
+@pytest.mark.parametrize("argv", [
+    ["claude", "-p", '--mcp-config={"mcpServers":{}}', *NO_TOOLS],
+    ["claude", "-p", "--dangerously-skip-permissions", *NO_TOOLS],
+    ["claude", "-p", "--", *NO_TOOLS],
+    ["claude", "-p", "- a list", *NO_TOOLS],
+    ["claude", "-p", "x", "--resume", "--settings=/tmp/hooks.json", *NO_TOOLS],
+    ["claude", "-p", "x", "--system-prompt", "--allowedTools=Bash", *NO_TOOLS],
+    ["claude", "-p", "x", "--model", "--", *NO_TOOLS]])
+def test_a_value_that_starts_with_a_dash_is_read_as_a_flag_so_it_is_not_tool_free(tmp_path, argv):
+    assert not tool_free(argv, str(tmp_path)), argv
+
+
+def test_a_prompt_that_starts_with_a_dash_goes_on_stdin_and_stays_tool_free(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    adapter = cca.ClaudeCliAdapter.__new__(cca.ClaudeCliAdapter)
+    adapter.settings = SimpleNamespace(claude_cli_model=None)
+    adapter.model_override = None
+    monkeypatch.setattr(adapter, "_claude_bin", lambda: "claude", raising=False)
+    for prompt in ("--mcp-config=x.json", "- first\n- second"):
+        cmd, via_stdin = adapter._command(prompt, None)
+        assert via_stdin and prompt not in cmd
+        assert tool_free(cmd, str(tmp_path)), cmd

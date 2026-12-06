@@ -80,11 +80,18 @@ def _flags_allowed(own: Sequence[str]) -> bool:
         if rule == "prompt":
             # `-p <prompt>`, or a bare `-p` (the prompt on stdin) when an allowed flag follows.
             nxt = own[i + 1] if i + 1 < len(own) else None
+            if nxt is not None and nxt not in _ALLOWED and nxt.startswith("-"):
+                return False            # the CLI reads it as a flag, not as the prompt
             i += 1 if (nxt is None or nxt in _ALLOWED) else 2
             continue
         if i + 1 >= len(own):
             return False
         value = own[i + 1]
+        # A VALUE IS NEVER A FLAG. `-p` takes no value and `--resume`'s is optional, so the
+        # CLI parses `-p --mcp-config=x.json` or `--resume --settings=hooks.json` as the flag
+        # this check would have skipped as a value. Any value starting with `-` fails closed.
+        if value.startswith("-"):
+            return False
         if rule == "int" and not value.isdigit():
             return False
         if isinstance(rule, set) and value not in rule:
