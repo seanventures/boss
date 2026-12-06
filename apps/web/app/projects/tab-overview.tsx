@@ -559,10 +559,10 @@ function OverviewHome({ ctx, parts }: { ctx: PxCtx; parts: OverviewParts }) {
                 <ChangeButton ctx={ctx} testid="px-ov-app-change" size="s" />
               </section>
             )}
-          {/* Demo logins and the live URL, under the preview (W1). */}
-          {parts.tryItCard}
           {/* 2 THE LAST GOOD RUN, or honestly none. */}
           <LastGoodRunCard ctx={ctx} />
+          {/* Demo logins and the live URL, under the preview (W1). */}
+          {parts.tryItCard}
         </div>
         <div className="px-stack">
           {/* 3 CHANGE, the one primary action; 4 BUILD, the status chip. */}

@@ -64,7 +64,7 @@ export function PreviewHero({ ctx, app }: { ctx: PxCtx; app: YourApp }) {
     word: STATE_WORD[app.state], tone: app.state === "running" ? "green" : "grey",
   }) : null;
   return (
-    <section className="px-card px-hero" aria-labelledby="px-ov-app" data-testid="px-ov-app" data-state={app.state}>
+    <section className="px-card px-pv-hero" aria-labelledby="px-ov-app" data-testid="px-ov-app" data-state={app.state}>
       <div className="px-card-h">
         <Ico icon={AppWindow} c="teal" />
         <h2 id="px-ov-app">Your app</h2>
