@@ -394,6 +394,8 @@ KINDS: tuple[ObjectKind, ...] = (
     ObjectKind("app_alert_rule", "app_alert_rules"),
     ObjectKind("app_alert_silence", "app_alert_silences"),
     ObjectKind("architecture_review", "architecture_reviews"),
+    #: a workflow BOSS designed, waiting for a person (BOSSAPP-1572): one project's draft row
+    ObjectKind("workflow_design_draft", "workflow_design_drafts"),
     ObjectKind("ci_wait", "ci_waits"),
     ObjectKind("connection_credential", "connection_credentials"),
     ObjectKind("contact_point", "contact_points"),
@@ -667,6 +669,7 @@ ID_PARAM_KINDS: dict[str, tuple[str, ...]] = {
     "repo_id": ("github_repo", "github_repository_binding"), "repo_ids": ("github_repo",),
     "rerun_id": ("validation_rerun",),
     "review_id": ("architecture_review", "deliverable_review"),
+    "draft_id": ("workflow_design_draft",),
     "rule_id": ("app_alert_rule", "skill_policy_rule", "org_skill_policy_rule", "kg_node"),
     #: a security scan; the knowledge rules list's scan_id is a rule-scan label (attrs->>scan_id)
     #: that names no row and passes

@@ -280,6 +280,45 @@ def test_another_orgs_objects_are_not_found_by_id(client, engine, orgs):
     assert hijack.status_code == 404, hijack.text
 
 
+def test_the_design_draft_routes_are_in_the_generated_suite():
+    """draft_id (BOSSAPP-1572) had no class; the generated test above now proves another
+    project's design draft is 404 on the read and on both answers."""
+    named = {(path, name) for _m, path, _a, _w, name in NAMED}
+    for path in ("/v1/workflow-designs/{draft_id}", "/v1/workflow-designs/{draft_id}/approve",
+                 "/v1/workflow-designs/{draft_id}/reject"):
+        assert (path, "draft_id") in named, path
+    assert object_kinds.kinds_for_id("draft_id") == ("workflow_design_draft",)
+
+
+def test_another_projects_design_draft_is_not_found(client, engine, orgs):
+    """Live, through the real loader and handlers: a draft of project B, named with project A,
+    is 404 on the read, the approve and the reject — and nothing about it changes."""
+    a, _b, owner = orgs
+    ids = {}
+    for project, suffix in ((a.project_b, "b"), (a.project_a, "a")):
+        ids[suffix] = f"wdd_{uuid.uuid4().hex[:12]}{suffix}"
+        _seed(engine, "INSERT INTO workflow_design_drafts (id, project_id, origin, status, name, "
+                      "brief, brief_hash, prompt_version, created_by) VALUES (:i, :p, "
+                      "'designed', 'pending', 'Victim', 'a brief', 'bh', 'pv', 'boss')",
+              i=ids[suffix], p=project)
+    with a.acting_as(a.ctx(owner)):
+        theirs = client.get(f"/v1/workflow-designs/{ids['b']}",
+                            params={"project_id": a.project_a})
+        mine = client.get(f"/v1/workflow-designs/{ids['a']}",
+                          params={"project_id": a.project_a})
+        approve = client.post(f"/v1/workflow-designs/{ids['b']}/approve",
+                              json={"project_id": a.project_a})
+        reject = client.post(f"/v1/workflow-designs/{ids['b']}/reject",
+                             json={"project_id": a.project_a, "reason": "hijack"})
+    assert theirs.status_code == 404, theirs.text
+    assert mine.status_code == 200, mine.text
+    assert approve.status_code == 404, approve.text
+    assert reject.status_code == 404, reject.text
+    with engine.connect() as db:
+        assert db.execute(text("SELECT status FROM workflow_design_drafts WHERE id = :i"),
+                          {"i": ids["b"]}).scalar() == "pending"
+
+
 def test_an_org_level_list_cannot_name_another_orgs_project(client, engine, orgs):
     """M5, live: list_code_tasks is an org-level read; the client project_id was trusted."""
     a, b, owner = orgs
