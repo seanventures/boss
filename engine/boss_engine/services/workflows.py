@@ -6599,10 +6599,16 @@ def claim_step(
     worker_id: str,
     lease_seconds: int = 60,
     step_run_id: Optional[str] = None,
+    gate_owner: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Lease the run's next claimable step to `worker_id` — or, with `step_run_id`, that one step
     if it is claimable (the advancer claims every ready branch of a run in one pass, BOSSAPP-1508).
-    FOR UPDATE SKIP LOCKED: a step another transaction holds is never claimed twice."""
+    FOR UPDATE SKIP LOCKED: a step another transaction holds is never claimed twice.
+
+    A step that needs an approval gate and has no decision on it is never leased: the check
+    (`workflow_capability_runner.gate_holds_claim`) runs here, with the run's row held, so no
+    claim path can lease work ahead of its card. `gate_owner` is the GitHub owner the gate rule
+    resolves stack targets with — the runner passes its context's, as its gate scan does."""
     if lease_seconds < 5 or lease_seconds > 3600:
         raise WorkflowValidationError("lease_seconds must be between 5 and 3600.")
     run = _run_row(connection, run_id, lock=True)
@@ -6646,6 +6652,8 @@ def claim_step(
     wf_key_cache: Optional[str] = None
     step_conc_key: Optional[str] = None
     row: Any = None
+    # Steps this call found waiting for their approval card: left `ready`, never leased.
+    gated: list[str] = []
     while True:
         candidate = connection.execute(
             text(
@@ -6662,11 +6670,12 @@ def claim_step(
                     OR (status IN ('leased','running') AND lease_expires_at < now())
                   )
                   AND (CAST(:step_run_id AS TEXT) IS NULL OR id = CAST(:step_run_id AS TEXT))
+                  AND NOT (id = ANY(CAST(:gated AS TEXT[])))
                 ORDER BY run_after, created_at, iteration, step_id
                 FOR UPDATE SKIP LOCKED LIMIT 1
                 """
             ),
-            {"run_id": run_id, "step_run_id": step_run_id},
+            {"run_id": run_id, "step_run_id": step_run_id, "gated": gated},
         ).mappings().first()
         if not candidate:
             return None
@@ -6678,6 +6687,30 @@ def claim_step(
             if why:
                 workflow_test_runs.refuse(connection, run, candidate, why)
                 return None
+        # A GATED STEP IS NEVER LEASED BEFORE ITS APPROVAL CARD EXISTS. The gate scan and this
+        # claim are separate statements; a step an executor made ready between them reached
+        # here with no card (an e2e run leased a staging step 16 ms after it turned ready).
+        # Checked here, with the run's row held, so every claim path is covered: the step
+        # stays `ready`, and the run is asked to advance again, so its gate opens next pass.
+        from . import workflow_capability_runner as _runner
+
+        why_gated = _runner.gate_holds_claim(
+            connection, project_id=project_id, run_id=run_id, step_row=candidate,
+            spec_step=template, default_owner=gate_owner)
+        if why_gated:
+            gated.append(str(candidate["id"]))
+            if why_gated["decided"]:
+                # Its card opens on the next pass. A gate rule that FAILED is not re-asked in
+                # a loop: the gate scan reports that failure on every pass it makes anyway.
+                connection.execute(
+                    text("UPDATE workflow_runs SET advance_requested_at = clock_timestamp() "
+                         "WHERE id = :id"),
+                    {"id": run_id})
+            _emit_step_event(connection, run, "workflow.step_claim_gated", candidate,
+                             {"worker_id": worker_id, "reason": why_gated["reason"]})
+            if step_run_id is not None:
+                return None
+            continue
         # THE CODE IT STARTED ON (BOSSAPP-1518). Check before admitting a concurrency slot so a
         # held run never consumes a slot.
         stamp = run_code_pins.check_claim(connection, run, candidate, template, spec)

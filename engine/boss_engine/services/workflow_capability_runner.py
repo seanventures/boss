@@ -9358,6 +9358,52 @@ def _assignment_refusal(
             "assigned": verdict.get("assigned") or []}
 
 
+def gate_holds_claim(connection: Connection, *, project_id: str, run_id: str,
+                     step_row: Any, spec_step: dict[str, Any],
+                     default_owner: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Why this step may NOT be leased yet — its approval card has not been opened — or None.
+    `{"reason": words, "decided": bool}`: `decided` is False when the gate rule itself failed.
+
+    A GATED STEP IS NEVER CLAIMED BEFORE ITS CARD EXISTS. `_advance_one_run` opens gates in one
+    statement and claims ready work in another; a step that turned `ready` between the two (an
+    executor committing the next step of the run) was leased with no gate and nothing asked
+    again. `workflows.claim_step` calls this for every candidate, under the run's row lock, so
+    every claim path — the advancer, the tick, a worker's claim API — goes through one check.
+
+    The same rule as the gate scan, never a second one: a `ready` capability step with no
+    decision on it whose `_gate_subject` names something to approve is held, unless its
+    required inputs came through empty (the scan leaves that step for execute_step to fail,
+    BOSSAPP-1365). A gate rule that raises holds the step too: a gate that cannot be decided is
+    never treated as no gate."""
+    if str(step_row.get("status") or "") != "ready" \
+            or str(step_row.get("step_kind") or "") != "capability" \
+            or step_row.get("decision_id"):
+        return None
+    if default_owner is None:
+        try:
+            default_owner = str(getattr(get_settings(), "target_github_owner", "") or "")
+        except Exception:  # noqa: BLE001 — no settings: the rule decides without an owner
+            default_owner = ""
+    point = connection.begin_nested()
+    try:
+        context = _run_context(connection, run_id)
+        subject = _gate_subject(connection, project_id, spec_step, context,
+                                default_owner=default_owner, waived={})
+        held = (subject is not None
+                and not unfed_required_inputs(connection, project_id, spec_step, context))
+    except Exception as error:  # noqa: BLE001 — fail closed, and say why
+        release_failed_savepoint(point, error, connection=connection)
+        log.warning("held %s of run %s unclaimed: its gate could not be decided: %s: %s",
+                    step_row.get("step_id"), run_id, type(error).__name__, error)
+        return {"reason": f"its approval gate could not be decided ({type(error).__name__})",
+                "decided": False}
+    point.commit()
+    if not held:
+        return None
+    return {"reason": f"its approval card ({subject['key']}) has not been opened yet",
+            "decided": True}
+
+
 def _open_gate(
     connection: Connection, project_id: str, run: dict[str, Any], step_row: dict[str, Any]
 ) -> None:
@@ -10299,7 +10345,8 @@ def step_lane(spec_step: dict[str, Any]) -> str:
 
 
 def _claim_ready_steps(connection: Connection, run: Any, spec_steps: dict[str, Any], *,
-                       project_id: str, worker_id: str, dispatch: Any) -> None:
+                       project_id: str, worker_id: str, dispatch: Any,
+                       gate_owner: Optional[str] = None) -> None:
     """Claim every ready step of the run that `dispatch` has room for, each with the lease its
     work needs, into `dispatch.claimed` as (step, spec step, lane). The claim is
     `workflows.claim_step` for that one row (FOR UPDATE SKIP LOCKED): two advancers never claim
@@ -10325,7 +10372,7 @@ def _claim_ready_steps(connection: Connection, run: Any, spec_steps: dict[str, A
             continue
         claimed = workflows.claim_step(
             connection, project_id=project_id, run_id=run_id, worker_id=worker_id,
-            lease_seconds=LEASE_SECONDS, step_run_id=row["id"])
+            lease_seconds=LEASE_SECONDS, step_run_id=row["id"], gate_owner=gate_owner)
         if claimed is None:
             dispatch.release(lane)
             continue
@@ -10678,6 +10725,14 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
         ))
         phase = "open gates and claim work"
 
+        # THE RUN'S ROW, HELD FROM THE GATE SCAN TO THE CLAIM. A step's executor records its
+        # outcome — and makes the next step `ready` — only with this row held (`_hold_run`),
+        # and claim_step takes it anyway; taking it here, before the scan, means no step can
+        # turn ready between the scan and the claim, so the scan sees every step the claim
+        # can. Same order as before (run row, then step rows, SKIP LOCKED at the claim): the
+        # claim already held this row to the end of the transaction, it is only held sooner.
+        workflows._run_row(connection, run_id, lock=True)
+
         # Then gates to open: they are not claimable work, and leaving them until after the
         # claim would let the runner treat a waiting approval as an idle step forever.
         gates = connection.execute(
@@ -10772,12 +10827,14 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
         if dispatch is not None:
             phase = "claim the ready steps"
             _claim_ready_steps(connection, run, spec_steps, project_id=project_id,
-                               worker_id=worker_id, dispatch=dispatch)
+                               worker_id=worker_id, dispatch=dispatch,
+                               gate_owner=_github_owner(ctx))
             return
         phase = "claim a step to run"
         claimed = workflows.claim_step(
             connection, project_id=project_id, run_id=run_id,
             worker_id=worker_id, lease_seconds=LEASE_SECONDS,
+            gate_owner=_github_owner(ctx),
         )
         if claimed is None:
             return
