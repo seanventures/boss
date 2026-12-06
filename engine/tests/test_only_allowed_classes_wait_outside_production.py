@@ -72,7 +72,9 @@ PINNED_WAITS = {
         "reconcile_legacy_provider_exposure", "review_model_spend_and_host_effects_before_retry",
         "review_model_spend_and_receipts_before_retry", "typed_decision_lease_expired",
         "typed_decision_reconciliation", "verify_provider_outcome_before_retry"},
-    "explicit_stop": {"review_always_on_build"},
+    # A workflow BOSS designed: "Nothing designed runs or joins the library without a human
+    # approval" (T9 acceptance, BOSSAPP-1572; design doc §3.3 "BOSS never auto-approves").
+    "explicit_stop": {"review_always_on_build", "approve_designed_workflow"},
     # Decided per card, not per action (autonomy_gate._product_choice): no action waits for it.
     "ask_product_choice": set(),
 }
@@ -185,6 +187,8 @@ PINNED_PERSON_FORCING_WRITERS = {
     "engine/boss_engine/services/workflow_capabilities.py",
     "engine/boss_engine/services/workflow_capability_runner.py",
     "engine/boss_engine/services/workflow_custom_steps.py",
+    # A workflow BOSS designed waits for a person's approval (BOSSAPP-1572, T9).
+    "engine/boss_engine/services/workflow_design_review.py",
     "engine/boss_engine/services/workflows.py", "engine/boss_engine/tools/builtin.py",
 }
 

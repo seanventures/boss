@@ -245,6 +245,10 @@ ACTIONS: dict[str, Rule] = {
     "github.community.merge_authorization": _r(ASK_PROD_RELEASE, "revert_merge", _RM),
     # H. workflow control
     "change_sync_branch": _r(ACT, NONE_RECORD, _RM),
+    # A workflow BOSS designed joins the library only when a person approves it (BOSSAPP-1572;
+    # docs/design/DYNAMIC_WORKFLOW_DESIGN.md §3.3, approved: "BOSS never auto-approves"). Nothing
+    # waits on it — the project runs its standard meanwhile — so the stop costs no progress.
+    "approve_designed_workflow": _r(EXPLICIT_STOP, NONE_VERSION, _PM),
     # The incident squad's mitigation (ambient Needs-you): production incidents keep a person.
     "incident_squad.mitigate": _r(ASK_PROD_ONLY, NONE_RECORD, _SRE, "incident"),
 }

@@ -393,28 +393,41 @@ def mandatory_gate_problems(spec: Any, *, project_bar: Any = None,
 
     # fork: every gate of the base stays.
     if marker.get("origin") == "forked":
-        base = str(marker.get("base") or "its standard")
-        for gate in marker.get("base_gates") or []:
-            if not isinstance(gate, Mapping) or not gate.get("id"):
-                continue
-            gid = str(gate["id"])
-            now = by_id.get(gid)
-            name = f"the {gid} gate"
-            if now is None:
-                out.append(_problem(None, "steps", f"The fork removes {name} from {base}."))
-                continue
-            approval = _approval(now)
-            removed = (
-                (gate.get("kind") == "decision" and now.get("kind") != "decision")
-                or (gate.get("capability") and _cap(now) != gate.get("capability"))
-                or (gate.get("approver_role")
-                    and str(approval.get("approver_role") or "") != gate["approver_role"])
-                or (gate.get("approval_mode") != "auto"
-                    and str(approval.get("mode") or "").lower() == "auto")
-                or (not gate.get("follows_policy") and approval.get("follows_policy")))
-            if removed:
-                out.append(_problem(gid, "approval", f"step '{gid}': the fork removes {name} "
-                                                     f"from {base}."))
+        out += removed_gate_problems(marker.get("base_gates") or [], by_id,
+                                     who="the fork", base=str(marker.get("base") or
+                                                              "its standard"))
+    return out
+
+
+def removed_gate_problems(gates: Iterable[Any], by_id: Mapping[str, Mapping[str, Any]], *,
+                          who: str, base: str) -> list[dict[str, Any]]:
+    """THE ONE SUPERSET RULE: every gate of `gates` (`base_gates` of a base spec) must still be in
+    the spec `by_id` holds — the same step, still a decision, the same gate capability, the same
+    approver, never turned to `auto`, never handed to the environment's policy. A fork is held to
+    its standard by it, and a person's edit of a draft to the draft the meeting agreed (T9)."""
+    out: list[dict[str, Any]] = []
+    for gate in gates:
+        if not isinstance(gate, Mapping) or not gate.get("id"):
+            continue
+        gid = str(gate["id"])
+        now = by_id.get(gid)
+        name = f"the {gid} gate"
+        if now is None:
+            out.append(_problem(None, "steps", f"{who[:1].upper()}{who[1:]} removes {name} "
+                                               f"from {base}."))
+            continue
+        approval = _approval(now)
+        removed = (
+            (gate.get("kind") == "decision" and now.get("kind") != "decision")
+            or (gate.get("capability") and _cap(now) != gate.get("capability"))
+            or (gate.get("approver_role")
+                and str(approval.get("approver_role") or "") != gate["approver_role"])
+            or (gate.get("approval_mode") != "auto"
+                and str(approval.get("mode") or "").lower() == "auto")
+            or (not gate.get("follows_policy") and approval.get("follows_policy")))
+        if removed:
+            out.append(_problem(gid, "approval", f"step '{gid}': {who} removes {name} "
+                                                 f"from {base}."))
     return out
 
 

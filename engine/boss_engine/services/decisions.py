@@ -637,6 +637,14 @@ class DecisionService:
                 raise InvalidDecisionTransitionError(str(refused)) from refused
             # A BOSS SELF-FIX INSTALL IS APPROVED BY A PERSON (BOSSAPP-571 R5): never a policy,
             # an agent or a system account — refused before anything is recorded.
+            # A WORKFLOW BOSS DESIGNED IS APPROVED BY A PERSON (BOSSAPP-1572, T9): never an agent,
+            # a job, a policy or dev autonomy — refused before anything is recorded.
+            from .workflow_design_review import NotAPerson, require_a_person as _designed_by_person
+
+            try:
+                _designed_by_person(connection, row, actor, system_policy=system_policy)
+            except NotAPerson as refused:
+                raise InvalidDecisionTransitionError(str(refused)) from refused
             from .self_fix_install import InstallRefused, refuse_policy_approval
 
             try:
@@ -1380,6 +1388,17 @@ class DecisionService:
 
             storage_incidents.on_rule_decision(connection, row, verdict="approve", actor=actor)
             return
+        if action == "approve_designed_workflow":
+            # A WORKFLOW BOSS DESIGNED, APPROVED BY A PERSON (workflow_design_review, T9): the
+            # draft (or the person's checked edit) is published once into the library, with its
+            # provenance. Refused — and the approval not recorded — when it cannot be.
+            from . import workflow_design_review
+
+            try:
+                workflow_design_review.on_approved(connection, self.settings, row, actor)
+            except workflow_design_review.ReviewRefused as refused:
+                raise InvalidDecisionTransitionError(str(refused)) from refused
+            return
         if action == "resume_interrupt":
             # A KERNEL RUN'S INTERRUPT ANSWERED (AP-P2, services/interrupts.py): the run resumes
             # once EVERY interrupt it waits on is answered — one decision batch, matched by id.
@@ -2081,6 +2100,16 @@ class DecisionService:
 
             failure_owner.on_answered(connection, self.settings, self.jobs, row,
                                       verdict="reject", actor=actor)
+            return
+        if recommendation_action == "approve_designed_workflow" and action == "reject":
+            # A WORKFLOW BOSS DESIGNED, REJECTED (workflow_design_review, T9): the reason is kept
+            # on the draft and the project keeps running its standard. A reason is required.
+            from . import workflow_design_review
+
+            try:
+                workflow_design_review.on_rejected(connection, self.settings, row, actor, note)
+            except workflow_design_review.ReviewRefused as refused:
+                raise InvalidDecisionTransitionError(str(refused)) from refused
             return
         if recommendation_action == "storage_delete" and action == "reject":
             # "Not now" (BOSSAPP-1157): the step is re-asked in an hour or on a further fall.

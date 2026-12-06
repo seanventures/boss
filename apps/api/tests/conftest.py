@@ -287,6 +287,8 @@ def clean_tables(engine):
             "workflow_step_runs",
             "workflow_runs",
             "workflow_mappings",
+            # A version's provenance (BOSSAPP-1572) cascades from it; deleted first all the same.
+            "workflow_version_provenance",
             "workflow_versions",
             # A designed workflow's draft row (BOSSAPP-1571) holds an FK onto its definition.
             "workflow_design_drafts",
