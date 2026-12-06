@@ -355,6 +355,15 @@ def _seed_project_defaults(
         actor=actor,
     )
     AgentStudioService(settings).seed_catalog(connection, project_id, actor)
+    # EVERY AGENT KNOWS ITS TEMPLATE (BOSSAPP-1564): the rule's pass, no spend; the decision
+    # model settles the ambiguous ones at boot (agent_templates.decide_all).
+    try:
+        from .services import agent_templates
+
+        with connection.begin_nested():
+            agent_templates.map_agents(connection, settings, project_id, actor=actor)
+    except Exception:  # noqa: BLE001 — a fresh project must still come up
+        _log.warning("agent_template_mapping_failed", exc_info=True)
     WorkOrchestrationService(settings).seed_defaults(connection, project_id, actor)
     a2a = A2AService(settings)
     for channel in (

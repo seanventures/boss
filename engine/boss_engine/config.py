@@ -103,6 +103,9 @@ class Settings(BaseSettings):
     # TELEMETRY RETENTION (ST-8, services/telemetry_retention.py): hourly sweep of events,
     # receipts, anomaly signals, scrapes and health samples; on unless the install turns it off.
     telemetry_retention_enabled: bool = Field(default=True, alias="BOSS_TELEMETRY_RETENTION_ENABLED")
+    # AGENT TEMPLATE LINKS (BOSSAPP-1564, services/agent_templates.py): which Agency template each
+    # agent relates to, and the mapper that links them at seed, boot and create. On by default.
+    agent_template_links_enabled: bool = Field(default=True, alias="BOSS_AGENT_TEMPLATE_LINKS")
     backup_interval_minutes: int = Field(
         default=60, alias="BOSS_BACKUP_INTERVAL_MINUTES", ge=5, le=7 * 24 * 60
     )

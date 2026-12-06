@@ -1404,6 +1404,40 @@ def _install_shipped_cast() -> dict:
         return {}
 
 
+def _map_agent_templates() -> dict:
+    """EVERY AGENT KNOWS ITS TEMPLATE (BOSSAPP-1564), in every project: the mapper's rule pass
+    (agent_templates.map_all) links what one template clearly fits and marks the rest
+    `suggested`. No spend; idempotent; an operator's unlink is never undone. Never blocks boot."""
+    from boss_engine.services import agent_templates
+
+    try:
+        results = agent_templates.map_all(engine, settings, actor="boss")
+        linked = sum(len(r["linked"]) for r in results.values())
+        suggested = sum(len(r["suggested"]) for r in results.values())
+        if linked or suggested:
+            print(f"[lifespan] agent templates: {linked} linked, {suggested} suggested")
+        return results
+    except Exception as exc:  # noqa: BLE001
+        print(f"[lifespan] agent template mapping skipped: {exc}")
+        return {}
+
+
+def _decide_agent_templates() -> dict:
+    """The mapper's second pass, off the boot path: one bounded decision per suggested agent
+    (agent_templates.decide_all). No model: nothing is written and the suggestions stay."""
+    from boss_engine.services import agent_templates
+
+    try:
+        results = agent_templates.decide_all(engine, settings, actor="boss")
+        decided = sum(len(r["decided"]) for r in results.values())
+        if decided:
+            print(f"[lifespan] agent templates: the decision model linked {decided}")
+        return results
+    except Exception as exc:  # noqa: BLE001
+        print(f"[lifespan] agent template decisions skipped: {exc}")
+        return {}
+
+
 def _sync_connector_catalog() -> dict:
     """THE CONNECTOR CATALOG INTO EVERY PROJECT (BOSSAPP-849): each definition upserted into
     integration_definitions as `connector:<key>`. Idempotent by content hash: an unchanged
@@ -1559,6 +1593,13 @@ async def lifespan(_: FastAPI):
     except Exception as exc:  # noqa: BLE001
         print(f"[lifespan] ensure_schema skipped — DB not ready or migration error: {exc}")
     _install_shipped_cast()
+    _map_agent_templates()
+    try:
+        import asyncio as _asyncio
+
+        _template_task = _asyncio.create_task(_asyncio.to_thread(_decide_agent_templates))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[lifespan] agent template decisions not scheduled: {exc}")
     _sync_connector_catalog()
     _sync_builtin_templates()
     _seed_work_tracker_defaults()
@@ -33423,6 +33464,15 @@ app.include_router(build_agents_router(
     require_write_actor=require_project_write_actor,
     require_reader=require_project_reader,
     actor_can=project_actor_can,
+))
+# Which Agency template each agent is (BOSSAPP-1564): read, confirm, change, unlink, re-map.
+from .routers.agent_templates import build_agent_templates_router  # noqa: E402
+
+app.include_router(build_agent_templates_router(
+    engine=engine,
+    settings=settings,
+    require_write_actor=require_project_write_actor,
+    require_reader=require_project_reader,
 ))
 # boss.agent/v1: versioned agent specs — create, save, publish, roll back, diff, YAML in/out.
 from .routers.agent_specs import build_agent_specs_router
