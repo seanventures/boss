@@ -13,6 +13,7 @@
  * (work-panel.tsx), with the full Workflows run page one press away.
  */
 import React, { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   ArrowLeft, ArrowSquareOut, CaretLeft, CaretRight, ChatCircleDots, ClockCounterClockwise, HandPalm, MagnifyingGlass, TreeStructure,
 } from "@phosphor-icons/react";
@@ -40,9 +41,13 @@ export function readRunsUrl(search = typeof window === "undefined" ? "" : window
            flow: p.get("flow") ?? "", q: p.get("rq") ?? "", run: p.get("run") ?? "" };
 }
 function useRunsUrl(): RunsUrl {
-  const [u, setU] = useState<RunsUrl>(() => readRunsUrl());
+  // The first render reads the URL the server rendered (Next's search params), as usePxUrl does,
+  // so hydration draws the same view; then the window, on every move.
+  const sp = useSearchParams();
+  const [u, setU] = useState<RunsUrl>(() => readRunsUrl(sp ? `?${sp.toString()}` : undefined));
   useEffect(() => {
     const on = () => setU(readRunsUrl());
+    on();
     window.addEventListener("popstate", on);
     return () => window.removeEventListener("popstate", on);
   }, []);

@@ -143,6 +143,7 @@ describe("W1 Overview: the app first", () => {
     expect(tid("px-ov-lastgood-pr")!.getAttribute("href")).toBe("https://github.com/acme/helpdesk/pull/3");
     expect(tid("px-ov-change")!.textContent).toContain("Change");
     expect(tid("px-ov-build")!.textContent).toBe("Build · waiting for you");
+    expect(document.getElementById("px-ov-rw")!.textContent).toBe("Latest activity");
     // Folded by default (G3): their cards are not drawn until opened.
     expect(tid("px-tiles")).toBeNull();
     expect(tid("px-ov-captain")).toBeNull();

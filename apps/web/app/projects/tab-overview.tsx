@@ -265,7 +265,7 @@ export function OverviewTab({ ctx }: { ctx: PxCtx }) {
   </>);
   const recentCard = (<>
           <section className="px-card" aria-labelledby="px-ov-rw">
-            <div className="px-card-h"><Ico icon={Kanban} c="blue" /><h2 id="px-ov-rw">Recent work</h2>
+            <div className="px-card-h"><Ico icon={Kanban} c="blue" /><h2 id="px-ov-rw">{pageV2(ov) ? "Latest activity" : "Recent work"}</h2>
               <a className="px-more" href="#" onClick={(e) => { e.preventDefault(); ctx.tab("work"); }} data-testid="px-ov-all-work">All work <ArrowRight size={11} /></a></div>
             {failed("recent_work") ?? (ov.recent_work.length ? <div>{ov.recent_work.map((w) => <MiniRow key={w.id} w={w} ctx={ctx} />)}</div>
               : <Empty icon={Kanban} title="No work yet" line="Describe a feature or a bug and the crew takes it from there.">
@@ -525,9 +525,9 @@ export function Fold({ id, icon, title, summary, children, testid, c = "blue" }:
   const [open, setOpen] = useState(false);
   return (
     <section className="px-card px-fold" data-testid={testid} data-open={open ? "" : undefined} style={{ padding: open ? undefined : "10px 14px" }}>
-      <button type="button" className="px-row px-linkbtn" aria-expanded={open} aria-controls={`px-fold-${id}`} data-testid={`${testid}-toggle`}
+      <button type="button" className="px-row px-fold-t" aria-expanded={open} aria-controls={`px-fold-${id}`} data-testid={`${testid}-toggle`}
               title={open ? `Fold ${title}` : `Show ${title}`} onClick={() => setOpen((v) => !v)}
-              style={{ width: "100%", textAlign: "left", font: "inherit", color: "inherit", background: "transparent", border: 0, padding: 0, cursor: "pointer" }}>
+>
         <Ico icon={icon} c={c} /><b style={{ fontFamily: "var(--display)" }}>{title}</b>
         {summary ? <span className="px-faint px-ell" style={{ minWidth: 0, flex: 1, fontSize: "var(--fs-meta)" }}>{summary}</span> : <span className="px-spacer" />}
         <span className="px-faint" style={{ fontSize: "var(--fs-meta)", display: "inline-flex", gap: 4, alignItems: "center" }}>
@@ -554,7 +554,7 @@ function OverviewHome({ ctx, parts }: { ctx: PxCtx; parts: OverviewParts }) {
             : (
               <section className="px-card" data-testid="px-ov-app-none">
                 <div className="px-card-h"><Ico icon={AppWindow} c="teal" /><h2>Your app</h2><Tag tone="idle">Not built yet</Tag></div>
-                <p className="px-faint" style={{ margin: "0 0 10px" }}>Nothing to preview yet. Describe what to build and the crew builds it; its preview shows here.</p>
+                <p className="px-faint" style={{ margin: "0 0 10px", fontSize: "var(--fs-ui)" }}>Nothing to preview yet. Describe what to build and the crew builds it; its preview shows here.</p>
                 <ChangeButton ctx={ctx} testid="px-ov-app-change" size="s" />
               </section>
             )}

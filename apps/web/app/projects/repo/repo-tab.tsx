@@ -16,6 +16,7 @@
  * Compare with base = its parent.
  */
 import React, { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 
 import { Repos, useKnowledge } from "../tab-knowledge";
 import { RepoHistory } from "../repo-history";
@@ -24,16 +25,17 @@ import { projectHref } from "../../../lib/project-experience";
 import type { PxCtx } from "../project-page";
 
 /** `commit` and `repo` from the page's address, followed on Back/Forward. */
+function readCommit(search: string): { commit: string; repo: string | null } {
+  const q = new URLSearchParams(search);
+  return { commit: q.get("commit")?.trim() ?? "", repo: q.get("repo")?.trim() || null };
+}
 function useCommitParam(): { commit: string; repo: string | null } {
-  const read = () => {
-    try {
-      const q = new URLSearchParams(window.location.search);
-      return { commit: q.get("commit")?.trim() ?? "", repo: q.get("repo")?.trim() || null };
-    } catch { return { commit: "", repo: null }; }
-  };
-  const [v, setV] = useState(read);
+  // The server's search params first (hydration draws the same view), then the window.
+  const sp = useSearchParams();
+  const [v, setV] = useState(() => readCommit(sp ? sp.toString() : typeof window === "undefined" ? "" : window.location.search));
   useEffect(() => {
-    const on = () => setV(read());
+    const on = () => setV(readCommit(window.location.search));
+    on();
     window.addEventListener("popstate", on);
     return () => window.removeEventListener("popstate", on);
   }, []);
