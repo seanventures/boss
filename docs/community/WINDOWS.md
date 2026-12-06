@@ -80,6 +80,10 @@ through its NTFS permissions instead.
 
 ## Differences from Linux and macOS
 
+- **The sandbox network fence** works as on Linux: the containers' iptables owner rules run
+  inside Docker Desktop's VM. That VM's kernel has no `CONNMARK`, so the Acceptance Agent's sealed
+  loopback sandbox keeps its per-uid connection marks in a native nftables table
+  (`inet boss_sealed`) instead. The API log says so at start.
 - **Install tier.** As on a Mac, a local Windows install is the `dev` tier: BOSS acts on its own
   approval cards. Pass `--install-tier prod` to have it ask you instead.
 - **The self-fix watcher** is a script in your Startup folder
