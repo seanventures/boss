@@ -356,7 +356,8 @@ def test_locating_a_github_repository_fetches_nothing_until_it_is_opened(monkeyp
     monkeypatch.setattr(local_repo, "root", lambda settings=None: tmp_path)
     fetches = []
     monkeypatch.setattr(repo_browse, "github_mirror_access",
-                        lambda *a: ("file:///nowhere.git", {}, "https://api.github.com"))
+                        lambda *a: ("file:///nowhere.git", {}, "https://api.github.com",
+                                    "connection"))
     monkeypatch.setattr(repo_browse, "fetch_mirror",
                         lambda *a: fetches.append(a) or (False, "network", "Could not resolve"))
 
@@ -469,3 +470,47 @@ def test_the_tools_refuse_gits_own_directory(checkout):
     assert _tool("git_history", {"repo": "boss", "file": ".git/config"})["ok"] is False
     assert _tool("read_code", {"repo": "boss", "file": "/app.py"})["content"].startswith("one")
     assert _tool("read_code", {"repo": "boss", "file": "./app.py"})["content"].startswith("one")
+
+
+def test_a_committed_symlink_into_git_is_never_read_or_listed(tmp_path):
+    """Re-review minor: `foo -> .git/config` resolves into git's directory; refused like `.git`."""
+    work = tmp_path / "w"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "a.txt").write_text("plain\n")
+    os.symlink(".git/config", work / "foo")
+    os.symlink(".git", work / "gitdir")
+    snap = repo_browse.WorkTreeSnapshot(str(work))
+    assert snap.read("foo") is None and snap.size("foo") is None
+    assert snap.read("gitdir/config") is None and not snap.is_dir("gitdir")
+    assert [f["file"] for f in repo_browse.list_files(snap)[0]] == ["a.txt"]
+    hits, _, _ = repo_browse.search(snap, repo_browse.compile_pattern("bare|core"))
+    assert hits == []
+
+
+def test_the_mirror_key_names_the_credential_that_fetched_it(tmp_path, monkeypatch):
+    from boss_engine.services import local_repo
+
+    monkeypatch.setattr(local_repo, "root", lambda settings=None: tmp_path)
+    own = repo_browse.browse_mirror_path(None, "https://api.github.com", "ghc_a", "b1")
+    install = repo_browse.browse_mirror_path(None, "https://api.github.com", "ghc_a", "b1",
+                                             "install")
+    assert own != install and "connection" in str(own) and "install" in str(install)
+
+
+class _Orgs:
+    def __init__(self, n):
+        self.n = n
+
+    @contextmanager
+    def begin_nested(self):
+        yield
+
+    def execute(self, *a, **k):
+        return type("R", (), {"scalar": lambda _s: self.n})()
+
+
+def test_only_a_single_organisation_install_counts_as_single_tenant():
+    assert repo_browse.single_org_install(_Orgs(1)) is True
+    assert repo_browse.single_org_install(_Orgs(2)) is False
+    assert repo_browse.single_org_install(_Orgs(0)) is False

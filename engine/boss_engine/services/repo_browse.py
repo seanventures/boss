@@ -201,7 +201,11 @@ class WorkTreeSnapshot:
         """The resolved path of `rel`, or None when it escapes or is git's own directory."""
         if ".git" in (rel or "").replace(os.sep, "/").split("/"):
             return None
-        return safe_path(rel, self.root)
+        full = safe_path(rel, self.root)
+        # A committed symlink (`foo -> .git/config`) resolves INTO git's directory: refused too.
+        if full is not None and ".git" in os.path.relpath(full, self.root).split(os.sep):
+            return None
+        return full
 
     def is_dir(self, rel: str) -> bool:
         full = self._inside(rel)
@@ -215,9 +219,8 @@ class WorkTreeSnapshot:
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
             for name in sorted(filenames):
                 full = os.path.join(dirpath, name)
-                if os.path.islink(full) and safe_path(os.path.relpath(full, self.root),
-                                                      self.root) is None:
-                    continue                                  # a symlink out of the checkout
+                if os.path.islink(full) and self._inside(os.path.relpath(full, self.root)) is None:
+                    continue                      # a symlink out of the checkout, or into .git
                 try:
                     size = os.path.getsize(full)
                 except OSError:
@@ -886,13 +889,15 @@ def _slug(value: Any) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or "none")).strip("._") or "none"
 
 
-def browse_mirror_path(settings: Any, api_base: str, connection_id: Any, binding_id: Any) -> Path:
-    """Where one binding's mirror lives: keyed by credential host, connection and binding."""
+def browse_mirror_path(settings: Any, api_base: str, connection_id: Any, binding_id: Any,
+                       credential: str = "connection") -> Path:
+    """Where one binding's mirror lives: keyed by the credential that fetches it (its host, its
+    connection, which kind of credential) and the binding."""
     from urllib.parse import urlparse
 
     host = urlparse(str(api_base or "")).hostname or "github"
     return (local_repo.root(settings) / "_browse" / _slug(host) / _slug(connection_id)
-            / f"{_slug(binding_id)}.git")
+            / _slug(credential) / f"{_slug(binding_id)}.git")
 
 
 def _state(path: Path) -> dict[str, Any]:
@@ -922,17 +927,105 @@ def _now() -> float:
     return time.time()
 
 
-def github_mirror_access(c: Any, settings: Any, project_id: str, owner: str,
-                         name: str) -> tuple[str, dict[str, str], str]:
-    """(url, env, api base) to fetch the repository with the binding's own credential (the token
-    rides in git's environment, never in the URL or on disk). Tests replace this function."""
+def single_org_install(c: Any) -> bool:
+    """True when this install holds exactly one organisation: the only case in which the
+    install's own credentials (BOSS_GITHUB_TOKEN, the Setup App) belong to the same tenant as
+    every project, so a repo read may use them."""
+    try:
+        with c.begin_nested():
+            return int(c.execute(text("SELECT count(*) FROM orgs")).scalar() or 0) == 1
+    except Exception:  # noqa: BLE001 — unknown is not single-tenant
+        return False
+
+
+def _install_tokens(settings: Any) -> set[str]:
+    values = {str(getattr(settings, "github_token", "") or "").strip(),
+              str(os.environ.get("BOSS_GITHUB_TOKEN") or "").strip(),
+              str(os.environ.get("GITHUB_TOKEN") or "").strip()}
+    return {v for v in values if v}
+
+
+def binding_credential(c: Any, settings: Any, project_id: str,
+                       row: dict[str, Any]) -> tuple[str, str, str]:
+    """(token, api base, kind) a repo read fetches with: ONLY the binding's own connection's
+    credential (review of #455). The resolver the builds use (github_access_for) tries the
+    install's BOSS_GITHUB_TOKEN first, so a project binding someone else's private repository
+    would have been fetched with the install's token and served. Here:
+
+      * the connection must be the binding's own, belong to this project, and be healthy;
+      * a credential that IS the install's (an env reference to BOSS_GITHUB_TOKEN, or the Setup
+        App's `identity_github:app`) is used only on a single-organisation install
+        (single_org_install), where install and tenant are the same party;
+      * anything else — no connection, no resolvable secret — is refused (403), never a fallback.
+    `kind` ("connection" | "install" | "app") keys the mirror with the credential it used."""
     from ..identity import github_urls
-    from .github_connections import github_access_for
+    from .github_connections import (
+        GitHubConnectionNotFoundError, GitHubConnectionService, GitHubConnectionStateError,
+    )
+
+    def refuse(why: str) -> RepoBrowseError:
+        return RepoBrowseError(f"BOSS cannot read {row['full_name']} with this project's "
+                               f"connection: {why}", 403, "repository_access_refused")
+
+    connection_id = str(row.get("connection_id") or "").strip()
+    if not connection_id:
+        raise refuse("the binding has no GitHub connection.")
+    service = GitHubConnectionService(settings)
+    try:
+        conn = service.get_connection(c, project_id, connection_id)
+    except GitHubConnectionNotFoundError:
+        raise refuse("its connection is not this project's.") from None
+    if str(conn.get("status") or "") not in ("configured", "active"):
+        raise refuse(f"the connection is {conn.get('status')}.")
+    api_base = github_urls.api_base(conn.get("api_base_url"))
+    ref = str(conn.get("credential_ref") or "")
+    single = None
+    if ref == "identity_github:app":
+        single = single_org_install(c)
+        if not single:
+            raise refuse("the install's GitHub App is not used for repo reads on a "
+                         "multi-organisation install; connect a token for this repository.")
+        from ..identity import github_setup
+
+        with c.begin_nested():
+            token = github_setup.control_plane_token(c, row["owner"], row["name"]) or ""
+        kind = "app"
+    else:
+        try:
+            token = service.token_for_connection(c, project_id=project_id,
+                                                 connection_id=connection_id) or ""
+        except (GitHubConnectionStateError, GitHubConnectionNotFoundError, ValueError,
+                LookupError):
+            token = ""                                    # unreadable: refused below, fail closed
+        kind = "connection"
+        if token and str(token).strip() in _install_tokens(settings):
+            single = single_org_install(c) if single is None else single
+            if not single:
+                raise refuse("its credential is the install's own token, which is not used for "
+                             "repo reads on a multi-organisation install.")
+            kind = "install"
+    if not token:
+        raise refuse("its credential could not be read here.")
+    return str(token), api_base, kind
+
+
+def github_mirror_access(c: Any, settings: Any, project_id: str,
+                         row: dict[str, Any]) -> tuple[str, dict[str, str], str, str]:
+    """(url, env, api base, credential kind) to fetch the binding's repository with ITS OWN
+    connection's credential (binding_credential); the token rides in git's environment, never
+    in the URL or on disk. Tests replace this function."""
+    from ..identity import github_urls
     from .github_outage import access_for
 
-    token, api_base = github_access_for(c, settings, project_id, owner, name)
-    url, env = access_for(None, owner, name, token, web_base=github_urls.web_base_for(api_base))
-    return url, env, api_base
+    token, api_base, kind = binding_credential(c, settings, project_id, row)
+    try:
+        url, env = access_for(None, row["owner"], row["name"], token,
+                              web_base=github_urls.web_base_for(api_base))
+    except Exception:  # noqa: BLE001 — a token never sent to another host (BOSSAPP-1286)
+        raise RepoBrowseError(f"BOSS cannot read {row['full_name']} with this project's "
+                              "connection: its credential belongs to another GitHub host.", 403,
+                              "repository_access_refused") from None
+    return url, env, api_base, kind
 
 
 def fetch_mirror(path: Path, owner: str, name: str, url: str, env: dict[str, str],
@@ -995,8 +1088,8 @@ def _open_mirror(path: Path, row: dict[str, Any], url: str, env: dict[str, str])
 
 def _github_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any]) -> Opener:
     """The binding's own mirror (every branch and tag); see the rules above."""
-    url, env, api_base = github_mirror_access(c, settings, project_id, row["owner"], row["name"])
-    path = browse_mirror_path(settings, api_base, row.get("connection_id"), row["id"])
+    url, env, api_base, kind = github_mirror_access(c, settings, project_id, row)
+    path = browse_mirror_path(settings, api_base, row.get("connection_id"), row["id"], kind)
     return lambda: _open_mirror(path, row, url, env)
 
 
@@ -1034,6 +1127,18 @@ def locate(c: Any, settings: Any, project_id: str, repo: Optional[str] = None) -
 def open_repo(c: Any, settings: Any, project_id: str, repo: Optional[str] = None) -> GitRepo:
     """locate + open in one call (callers that hold no transaction across a fetch)."""
     return locate(c, settings, project_id, repo)()
+
+
+def foreign_local_bindings(c: Any) -> list[dict[str, Any]]:
+    """Active binding rows whose owner is ANOTHER project's local repository (`local_<other>`):
+    written before create_repository_binding refused them. Reported, never deleted; the repo
+    API and the source tools already refuse to read them."""
+    rows = c.execute(text(
+        "SELECT id, project_id, full_name FROM github_repository_bindings WHERE status = 'active' "
+        "AND owner LIKE :prefix AND owner <> :prefix_concat || project_id"),
+        {"prefix": local_repo.OWNER_PREFIX + "%", "prefix_concat": local_repo.OWNER_PREFIX}
+    ).mappings()
+    return [dict(r) for r in rows]
 
 
 def described(repo: GitRepo, body: dict[str, Any]) -> dict[str, Any]:

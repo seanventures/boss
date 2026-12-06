@@ -219,7 +219,8 @@ def fetches(monkeypatch):
 def _access(monkeypatch, urls):
     """The binding credential's view of the remote: project id → clone URL."""
     monkeypatch.setattr(repo_browse, "github_mirror_access",
-                        lambda c, s, pid, o, n: (urls[pid], {}, "https://api.github.com"))
+                        lambda c, s, pid, row: (urls[pid], {}, "https://api.github.com",
+                                                "connection"))
 
 
 def test_a_multi_repo_project_reads_a_github_binding_through_its_own_mirror(
@@ -339,6 +340,64 @@ def test_a_local_repository_of_another_project_can_be_neither_bound_nor_read(
                                                      "path": "key.txt"})
     assert r.status_code == 404 and r.json()["error"] == "repository_not_bound", r.text
     assert "theirs" not in r.text
+
+
+@pytest.mark.parametrize("credential_ref", ["secret:none", "env:BOSS_GITHUB_TOKEN"])
+def test_the_install_token_is_never_used_to_read_a_bound_repository(
+        client, world, project, engine, tmp_path, monkeypatch, fetches, credential_ref):
+    """Re-review blocker: with BOSS_GITHUB_TOKEN set, a binding whose own connection cannot read
+    the repository (no resolvable secret, or a reference to the install's token itself) is
+    refused on this multi-organisation install — never fetched with the install's token."""
+    p = project
+    install_token = "ghp_" + "Zz9" * 12
+    monkeypatch.setattr(get_settings(), "github_token", install_token)
+    monkeypatch.setenv("BOSS_GITHUB_TOKEN", install_token)
+    bid = _bind_github(engine, p["pid"], "victim-org/private-repo")
+    with engine.begin() as db:
+        db.execute(text("UPDATE github_connections SET credential_ref = :r WHERE id = :c"),
+                   {"r": credential_ref, "c": f"ghc_{p['pid']}"})
+        orgs = db.execute(text("SELECT count(*) FROM orgs")).scalar()
+    assert orgs > 1
+    with _as(world, "viewer"):
+        r = client.get(f"{p['base']}/file", params={"repo": bid, "path": "README.md"})
+        refs = client.get(f"{p['base']}/refs", params={"repo": "victim-org/private-repo"})
+    assert r.status_code == 403 and r.json()["error"] == "repository_access_refused", r.text
+    assert refs.status_code == 403
+    assert fetches == []                                          # nothing was even fetched
+    assert install_token not in r.text
+
+
+def test_the_bindings_own_connection_credential_is_what_a_read_fetches_with(
+        world, project, engine, monkeypatch):
+    p = project
+    own_token = "ghp_" + "Own" * 12
+    monkeypatch.setenv("RB_TEST_OWN_GITHUB_TOKEN", own_token)
+    monkeypatch.setattr(get_settings(), "github_token", "ghp_" + "Zz9" * 12)
+    _bind_github(engine, p["pid"], "acme/web")
+    with engine.begin() as db:
+        db.execute(text("UPDATE github_connections SET credential_ref = :r WHERE id = :c"),
+                   {"r": "env:RB_TEST_OWN_GITHUB_TOKEN", "c": f"ghc_{p['pid']}"})
+        row = repo_browse.binding_for(db, p["pid"], "acme/web")
+        token, api_base, kind = repo_browse.binding_credential(db, get_settings(), p["pid"], row)
+    assert token == own_token and kind == "connection" and "api.github.com" in api_base
+
+
+def test_the_boot_audit_names_bindings_of_another_projects_local_repository(engine, world,
+                                                                            project):
+    from boss_engine.services.repo_browse import foreign_local_bindings
+
+    p = project
+    bid = f"ghb_{uuid.uuid4().hex[:10]}"
+    _bind_github(engine, p["pid"], "acme/placeholder")            # its GitHub connection
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO github_repository_bindings (id, project_id, connection_id, "
+                        "owner, name, full_name, role, default_branch, created_by) VALUES "
+                        "(:i, :p, :c, 'local_someone-else', 'app', 'local_someone-else/app', "
+                        "'source', 'main', 'test')"),
+                   {"i": bid, "p": p["pid"], "c": f"ghc_{p['pid']}"})
+        found = {r["id"] for r in foreign_local_bindings(db)}
+    assert bid in found
+    assert not any(r == p["bound"].get("binding_id") for r in found)   # its own local repo is fine
 
 
 def test_the_switch_turns_the_routes_off(client, world, project, monkeypatch):
