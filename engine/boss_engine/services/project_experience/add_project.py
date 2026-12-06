@@ -487,22 +487,26 @@ def _understand_words(connection: Optional[Connection], settings: Any, project_i
                 "picks": _picks({}, catalogue=(), stacks=(), workflows=(), words=words,
                                 pinned=pinned),
                 "message": "Say what it should do."}
+    # BOUNDED FIRST, UNBOUNDED LAST (BOSSAPP-1570): the context is cut from its END at the turn's
+    # cap, so the offered lists (bounded: every runnable workflow, compact) come before the
+    # person's words and the previous brief (up to MAX_TEXT and MAX_DIRECTIVE). A long brief can
+    # never silently drop the palette or a workflow from what Helm scores.
     context = {
-        "words": words,
-        "rewrite_hint": _clean(hint, 300) or None,
-        "previous_brief": {k: (previous or {}).get(k) for k in BRIEF_FIELDS} if previous else None,
-        "keep_as_written": {k: v for k, v in (pinned or {}).items() if k in BRIEF_FIELDS} or None,
         "offered_stacks": [{"key": s.get("id") or s.get("key"), "label": s.get("label"),
                             "ready": s.get("ready", True)} for s in stacks][:16],
         "offered_connectors": [{"key": c.get("key"), "name": c.get("name"),
                                 "what": c.get("summary"), "stacks": c.get("stacks")}
                                for c in catalogue][:24],
+        # What a single added step could be (missing items are named from it where they can be).
+        "offered_palette": _palette_keys(),
         # EVERY RUNNABLE WORKFLOW IS OFFERED (BOSSAPP-1570): a [:16] cut hid the last four by
         # name from the model. Each is compact — its objective and its steps as capability keys —
         # so the fit check can see what a workflow lacks, not only its name.
         "offered_workflows": [_offered(w) for w in workflows],
-        # What a single added step could be (missing items are named from it where they can be).
-        "offered_palette": _palette_keys(),
+        "words": words,
+        "rewrite_hint": _clean(hint, 300) or None,
+        "previous_brief": {k: (previous or {}).get(k) for k in BRIEF_FIELDS} if previous else None,
+        "keep_as_written": {k: v for k, v in (pinned or {}).items() if k in BRIEF_FIELDS} or None,
     }
     situation = "A person is adding a project to BOSS and typed what they want."
     if isinstance(ticket, Mapping) and ticket.get("key"):
@@ -595,16 +599,45 @@ def fit_of(connection: Optional[Connection], settings: Any, project_id: str, raw
     fit = workflow_fit.shape_fit(raw, [str(w.get("key")) for w in workflows])
     if not fit:
         return None
+    if not picks.get("workflow"):
+        picks["workflow"] = {"key": fit[0]["key"], "because": fit[0]["because"]}
+    names = {str(w.get("key")): str(w.get("name") or w.get("key")) for w in workflows}
+    return _decided(connection, settings, project_id, fit,
+                    runs=(picks.get("workflow") or {}).get("key"), names=names)
+
+
+def _decided(connection: Optional[Connection], settings: Any, project_id: str,
+             fit: Sequence[Mapping[str, Any]], *, runs: Optional[str],
+             names: Mapping[str, str]) -> dict[str, Any]:
+    """THE ONE PLACE a fit becomes a verdict and a record: this project's switch and thresholds
+    (project settings), its palette, and code's verdict — never a caller's."""
     thresholds = workflow_fit.thresholds_for(connection, project_id, settings)
     decided = workflow_fit.fit_verdict(
         fit, reuse_threshold=thresholds["reuse"], fork_threshold=thresholds["fork"],
         in_palette=workflow_fit.palette_matcher(
             workflow_fit.palette_keys(connection, project_id, settings)))
-    if not picks.get("workflow"):
-        picks["workflow"] = {"key": fit[0]["key"], "because": fit[0]["because"]}
-    runs = (picks.get("workflow") or {}).get("key")
-    names = {str(w.get("key")): str(w.get("name") or w.get("key")) for w in workflows}
     return workflow_fit.record(fit, decided, thresholds=thresholds, runs=runs, names=names)
+
+
+def fit_from_hint(connection: Optional[Connection], settings: Any, project_id: str, hint: Any,
+                  *, workflow_key: Optional[str]) -> Optional[dict[str, Any]]:
+    """THE FIT CREATE KEEPS (BOSSAPP-1570), from what the console sent back — a HINT only. Only
+    its scored entries are read (`top`, or a bare list), filtered to the workflows a new project
+    can run and bounded (workflow_fit.shape_fit); the verdict, the word, what is unaddable, the
+    note, the switch and the thresholds are all decided HERE, from this project's settings and
+    palette. A forged verdict, switch or note is never stored. `runs` is what Create runs: the
+    person's workflow, or None for the default."""
+    from ..workflow_catalogue import CATALOGUE
+
+    runnable = new_project_workflow_keys()
+    names = {str(e["key"]): str(e.get("name") or e["key"]) for e in CATALOGUE
+             if e["key"] in runnable}
+    raw = hint.get("top") if isinstance(hint, Mapping) else hint
+    fit = workflow_fit.shape_fit(raw, names)
+    if not fit:
+        return None
+    runs = workflow_key if workflow_key in names else None
+    return _decided(connection, settings, project_id, fit, runs=runs, names=names)
 
 
 # ── a repository: what Helm found ───────────────────────────────────────────────────────────

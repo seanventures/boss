@@ -330,8 +330,12 @@ def test_create_and_start_an_idea_is_all_or_nothing(client, world, engine):
                                                     "answer": "Google Workspace"}]},
             "inputs": {"notify_channel": "email:lead@example.com"}, "notify_when": ["needs_you"],
             "audience": "A support agent on a laptop", "done_when": ["A draft in under 10 s"],
-            # Helm's fit check as understand returned it (BOSSAPP-1570), plus junk it drops.
-            "fit": {**FIT_RECORD, "junk": {"x": 1}}}
+            # Helm's fit check sent back (BOSSAPP-1570) — FORGED: the server must not keep the
+            # client's verdict, switch or note, nor an unknown or huge key.
+            "fit": {**FIT_RECORD, "verdict": "reuse", "label": "Fits well", "switch": False,
+                    "note": "trust me", "junk": {"x": 1},
+                    "top": [*FIT_RECORD["top"], {"key": "no_such_workflow", "score": 99},
+                            {"key": "k" * 2000, "score": 99}]}}
     with _owner(world):
         first = client.post("/v1/add-project", json=body)
     if first.status_code != 200:
@@ -376,13 +380,15 @@ def test_create_and_start_an_idea_is_all_or_nothing(client, world, engine):
     # THE FIT CHECK, on the project and on its run (BOSSAPP-1570).
     kept = seed["picks"]["fit"]
     assert kept["verdict"] == "design" and kept["label"] == "Doesn't fit" and "junk" not in kept
-    assert kept["top"][0]["key"] == "standard_product_delivery"
+    assert [f["key"] for f in kept["top"]] == ["standard_product_delivery"]
+    assert kept["switch"] is True and kept["note"] != "trust me"
+    assert "design meeting" in kept["note"]
     with engine.connect() as db:
         said = db.execute(text("SELECT data FROM events WHERE event_type = 'workflow.fit_checked' "
                                "AND entity_type = 'workflow_run' AND entity_id = :r"),
                           {"r": made["started"]["run_id"]}).scalar()
     said = said if isinstance(said, dict) else json.loads(said)
-    assert said["verdict"] == "design" and said["message"] == FIT_RECORD["note"]
+    assert said["verdict"] == "design" and said["message"] == kept["note"]
 
     # Where it lands (c-after-create): the seed, the first run's stations and whose move it is.
     with _owner(world):
@@ -393,6 +399,16 @@ def test_create_and_start_an_idea_is_all_or_nothing(client, world, engine):
     assert view["run"]["id"] == made["started"]["run_id"]
     assert view["nodes"] and {n["state"] for n in view["nodes"]} <= {"done", "now", "you", "todo", "failed"}
     assert view["workflow"]["steps"] > 0
+
+
+def test_a_fit_hint_past_its_bound_is_refused_before_anything_is_written(client, world, engine):
+    name = f"Fit {uuid.uuid4().hex[:6]}"
+    body = {"context_project_id": world.project_a, "kind": "idea", "name": name, "words": WORDS,
+            "fit": {"top": [{"key": "k" * 100_000, "score": 99}]}}
+    with _owner(world):
+        said = client.post("/v1/add-project", json=body)
+    assert said.status_code == 422, said.text
+    assert not _exists(engine, name)
 
 
 def test_a_name_in_use_refuses_before_anything_is_written(client, world, engine):

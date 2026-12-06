@@ -142,15 +142,46 @@ def test_shape_fit_keeps_offered_keys_best_first_top_three_bounded():
     assert got[2]["missing"] == ["x", "y"] and got[2]["because"] == "why"
 
 
-def test_a_record_sent_back_by_a_client_is_reshaped_never_stored_as_given():
-    sent = {"top": [{"key": "a", "score": 70, "missing": ["document"], "because": "b"}],
-            "verdict": "fork", "best": "a", "score": 70, "label": "Fits with changes",
-            "missing": ["document"], "runs": "a", "outcome": "design", "note": "x" * 5000,
-            "evil": {"nested": "blob"}, "thresholds": {"reuse": 80, "fork": 55}}
-    kept = workflow_fit.clean_record(sent)
-    assert "evil" not in kept and len(kept["note"]) == 300 and kept["outcome"] == "reuse"
-    assert workflow_fit.clean_record({**sent, "verdict": "anything"}) is None
-    assert workflow_fit.clean_record("nope") is None
+FORGED = {"top": [{"key": "fast_fix", "score": 40, "missing": ["quantum_annealing"],
+                   "because": "b"},
+                  {"key": "k" * 100_000, "score": 99, "missing": [], "because": "huge"},
+                  {"key": "helpdesk_delivery_d1", "score": 98, "missing": [], "because": "not runnable"}],
+          "verdict": "reuse", "label": "Fits well", "switch": False, "note": "trust me",
+          "thresholds": {"reuse": 1, "fork": 0}, "unaddable": [], "runs": "evil",
+          "evil": {"nested": "blob"}}
+
+
+def test_create_keeps_only_what_the_server_decides_from_a_client_hint():
+    """A forged verdict, word, switch, note or thresholds is never kept: the server reads only the
+    scored entries, filtered to runnable workflows, and decides again from its own settings."""
+    kept = add_project.fit_from_hint(None, SETTINGS, "p1", FORGED, workflow_key="fast_fix")
+    assert [f["key"] for f in kept["top"]] == ["fast_fix"]          # huge and unknown keys dropped
+    assert kept["verdict"] == "design" and kept["label"] == "Doesn't fit"
+    assert kept["unaddable"] == ["quantum_annealing"]
+    assert kept["switch"] is True and kept["thresholds"] == {"reuse": 80, "fork": 55}
+    assert kept["note"] != "trust me" and "design meeting" in kept["note"]
+    assert kept["runs"] == "fast_fix" and "evil" not in kept and "evil" not in json.dumps(kept)
+    # The switch is the PROJECT's, never the hint's.
+    off = SimpleNamespace(dynamic_workflow_design=0, workflow_fit_reuse_threshold=80,
+                          workflow_fit_fork_threshold=55)
+    hint_on = {**FORGED, "switch": True}
+    assert add_project.fit_from_hint(None, off, "p1", hint_on, workflow_key=None)["switch"] is False
+
+
+def test_a_hint_with_no_usable_entry_keeps_nothing_and_runs_is_only_a_runnable_key():
+    assert add_project.fit_from_hint(None, SETTINGS, "p1", {"verdict": "reuse"},
+                                     workflow_key="fast_fix") is None
+    assert add_project.fit_from_hint(None, SETTINGS, "p1", "junk", workflow_key=None) is None
+    only_unknown = {"top": [{"key": "no_such", "score": 99}]}
+    assert add_project.fit_from_hint(None, SETTINGS, "p1", only_unknown, workflow_key=None) is None
+    kept = add_project.fit_from_hint(None, SETTINGS, "p1", FORGED, workflow_key="not_runnable")
+    assert kept["runs"] is None and "the default workflow" in kept["note"]
+
+
+def test_a_huge_key_is_never_read():
+    assert workflow_fit.shape_fit([{"key": "k" * 100_000, "score": 90}], ["k" * 100_000]) == []
+    many = [{"key": "a", "score": 1}] * 10_000
+    assert len(workflow_fit.shape_fit(many, ["a"])) == 1
 
 
 # ── what Helm is asked ──────────────────────────────────────────────────────────────────────
@@ -189,11 +220,33 @@ def test_every_runnable_workflow_is_offered_whole_with_objective_and_capabilitie
         assert w["objective"] and w["capabilities"], w["key"]
         assert len(w["objective"]) <= 120
     assert "security_review" in seen[0]["context"]["offered_palette"]
-    # The turn's context cap never cuts a workflow off, even after the longest words.
-    shown = agent_decision._context_block(seen[0]["context"], seen[0]["context_limit"])  # noqa: SLF001
-    assert "(truncated)" not in shown
+
+
+def test_the_longest_brief_never_cuts_the_palette_or_a_workflow(monkeypatch):
+    """The context is cut from its END: the bounded offered lists come first, so the longest
+    words plus the largest previous brief can only cut their own tail."""
+    flows = _flows()
+    seen: list = []
+    _scripted(monkeypatch, {"title": "T", "must_haves": ["m"], "done_when": "d"}, seen)
+    previous = {"title": "t" * 90, "problem": "p" * 400,
+                "must_haves": ["m" * add_project.MAX_MUST_HAVE_CHARS] * add_project.MAX_MUST_HAVES,
+                "done_when": "d" * add_project.MAX_DONE_WHEN_CHARS}
+    add_project._understand_words(  # noqa: SLF001
+        None, SETTINGS, "p1", words="w " * (add_project.MAX_TEXT // 2), hint="h" * 300,
+        previous=previous, pinned=previous, catalogue=[], stacks=[], workflows=flows, actor="t",
+        adapter=None, decider=None, seconds=5, ticket=None)
+    context = seen[0]["context"]
+    keys = list(context)
+    assert keys.index("offered_palette") < keys.index("words")
+    assert keys.index("offered_workflows") < keys.index("words")
+    shown = agent_decision._context_block(context, seen[0]["context_limit"])  # noqa: SLF001
+    assert "(truncated)" in shown, "the case really is past the cap"
+    kept = shown[:shown.index("(truncated)")]
+    assert f'"offered_palette": "{context["offered_palette"]}"' in kept
     for w in flows:
-        assert f'"key": "{w["key"]}"' in shown, w["key"]
+        assert f'"key": "{w["key"]}"' in kept, w["key"]
+    # And the person's words come right after, whole.
+    assert json.dumps(context["words"]) in kept
 
 
 def test_understand_with_a_fit_list_is_one_turn_and_records_the_verdict(monkeypatch):

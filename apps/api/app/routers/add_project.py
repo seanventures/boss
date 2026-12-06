@@ -39,7 +39,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from boss_engine.config import get_settings
 from boss_engine.db import begin, get_engine
@@ -302,6 +302,11 @@ class StagingIn(BaseModel):
     port: Optional[int] = Field(default=None, ge=1, le=65535)
 
 
+#: The most a fit hint may weigh (3 entries of key, score, 4 missing names and a sentence fit in
+#: well under it). Past it, Create answers 422 rather than read it.
+MAX_FIT_CHARS = 8000
+
+
 class CreateAndStartBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     #: The project open now: its registry, hosts and workflows were read for the picks.
@@ -338,9 +343,17 @@ class CreateAndStartBody(BaseModel):
     accept_egress: list[str] = Field(default_factory=list, max_length=40)
     workflow_key: Optional[str] = Field(default=None, max_length=120)
     #: THE FIT CHECK HELM MADE (BOSSAPP-1570): understand's `picks.fit`, sent back so the project's
-    #: seed and its first run record it. Re-shaped server side (workflow_fit.clean_record): a
-    #: client can never write an arbitrary blob. Optional: an older console sends none.
+    #: seed and its first run record it. A HINT ONLY (add_project.fit_from_hint): its scored
+    #: entries are filtered to runnable workflows and the verdict is decided again server side;
+    #: nothing else in it is stored. Bounded (_fit_bounded). Optional: an older console sends none.
     fit: Optional[dict[str, Any]] = None
+
+    @field_validator("fit")
+    @classmethod
+    def _fit_bounded(cls, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        if value is not None and len(json.dumps(value, default=str)) > MAX_FIT_CHARS:
+            raise ValueError(f"fit is longer than {MAX_FIT_CHARS} characters")
+        return value
     #: THE PROFILE THE PERSON PICKED (BOSSAPP-1334): lean | balanced | strict, carried in the run
     #: input to the build step. Empty: the project's default.
     profile: Optional[str] = Field(default=None, max_length=20)
@@ -818,7 +831,7 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
                      "read_first": body.read_first, "map_rules": body.map_rules,
                      "note": (body.note or "").strip() or None,
                      # THE FIT CHECK (BOSSAPP-1570): reuse / fork / design, for the metrics.
-                     "fit": _fit_record(body),
+                     "fit": _fit_record(db, pid, body),
                      # THE START, KEPT (BOSSAPP-946): the start only follows the commit (a
                      # consent names the project it is for), so an unanswered consent or a
                      # reload must not strand the project — the project page's Start sends
@@ -902,32 +915,35 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
             "publish": published}
 
 
-def _fit_record(body: CreateAndStartBody) -> Optional[dict[str, Any]]:
-    """The fit check as the person confirmed it, or None. Its `runs` is what the create runs:
-    the person may have changed Helm's pick on the confirm screen."""
-    from boss_engine.services import workflow_fit
+def _fit_record(db, pid: str, body: CreateAndStartBody) -> Optional[dict[str, Any]]:
+    """The fit check Create keeps, decided again on the server from the console's hint (never
+    the hint's own verdict), or None. Never fails the create."""
+    from boss_engine.services.project_experience import add_project
 
     try:
-        record = workflow_fit.clean_record(body.fit)
+        with db.begin_nested():
+            return add_project.fit_from_hint(db, _settings, pid, body.fit,
+                                             workflow_key=body.workflow_key)
     except Exception:  # noqa: BLE001 — a record is a help; Create never depends on it
         return None
-    if record is not None and body.workflow_key and record.get("runs") != body.workflow_key:
-        record["runs"], record["changed_by_person"] = body.workflow_key, True
-    return record
 
 
 def _record_fit_on_run(pid: str, run_id: Optional[str], body: CreateAndStartBody,
                        actor: str) -> None:
-    """THE FIT ON THE RUN (BOSSAPP-1570): `workflow.fit_checked` on the first run's history, with
-    the verdict, the word, what runs and the note (why a closest standard runs). Never fails the
-    create."""
-    record = _fit_record(body)
-    if not record or not run_id:
+    """THE FIT ON THE RUN (BOSSAPP-1570): `workflow.fit_checked` on the first run's history — the
+    record the seed holds (decided server side) with the verdict, the word, what runs and the
+    note (why a closest standard runs). Never fails the create."""
+    if not run_id:
         return
     try:
         from boss_engine.services.core import emit_event
+        from boss_engine.services.project_experience import add_project
 
         with begin(_engine) as db:
+            # What the SERVER kept on the seed, never the request body.
+            record = ((add_project.seed_of(db, pid) or {}).get("picks") or {}).get("fit")
+            if not isinstance(record, dict):
+                return
             emit_event(db, pid, "workflow.fit_checked", actor, "workflow_run", str(run_id),
                        {"message": record.get("note") or
                         f"{record.get('label') or 'Fit checked'}: {record.get('runs')}",

@@ -34,6 +34,10 @@ FORK_MAX_MISSING = 2
 #: How many candidates Helm scores, and how many missing items each may name.
 TOP = 3
 MAX_MISSING = 4
+#: The longest workflow key a fit entry may name (workflow keys are short identifiers).
+MAX_KEY = 120
+#: The most entries read from a fit list (the model's, or a hint a client sent back).
+MAX_ENTRIES = 12
 
 #: The settings keys (project_settings.KNOBS) this module reads.
 SWITCH_KEY = "dynamic_workflow_design"
@@ -82,12 +86,12 @@ def shape_fit(raw: Any, offered: Iterable[str]) -> list[dict[str, Any]]:
     known = {str(k) for k in offered}
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for item in raw if isinstance(raw, list) else []:
+    for item in raw[:MAX_ENTRIES] if isinstance(raw, list) else []:
         if not isinstance(item, Mapping):
             continue
         key = str(item.get("key") or "").strip()
         score = _score(item.get("score"))
-        if key not in known or key in seen or score is None:
+        if len(key) > MAX_KEY or key not in known or key in seen or score is None:
             continue
         seen.add(key)
         missing_raw = item.get("missing")
@@ -241,36 +245,6 @@ def record(fit: Sequence[Mapping[str, Any]], decided: Mapping[str, Any], *,
     }
 
 
-def clean_record(value: Any, offered: Optional[Iterable[str]] = None) -> Optional[dict[str, Any]]:
-    """A fit record that came back from the console (Create and start): bounded and typed, so
-    a client can never write an arbitrary blob onto the seed or the run. None when unusable."""
-    if not isinstance(value, Mapping):
-        return None
-    keys = set(offered) if offered is not None else None
-    top_raw = value.get("top") if isinstance(value.get("top"), list) else []
-    top = shape_fit(top_raw, keys if keys is not None else
-                    [str(t.get("key")) for t in top_raw if isinstance(t, Mapping)])
-    verdict = str(value.get("verdict") or "")
-    if verdict not in VERDICTS:
-        return None
-
-    def words(v: Any, n: int) -> Optional[str]:
-        said = " ".join(str(v or "").split())[:n]
-        return said or None
-
-    def names(v: Any) -> list[str]:
-        return [w for w in (words(x, 80) for x in (v if isinstance(v, list) else [])) if w][:MAX_MISSING]
-
-    th = value.get("thresholds") if isinstance(value.get("thresholds"), Mapping) else {}
-    return {"top": top, "verdict": verdict, "best": words(value.get("best"), 120),
-            "score": _score(value.get("score")), "label": words(value.get("label"), 40),
-            "missing": names(value.get("missing")), "unaddable": names(value.get("unaddable")),
-            "runs": words(value.get("runs"), 120), "outcome": REUSE,
-            "switch": bool(value.get("switch")),
-            "thresholds": {"reuse": _score(th.get("reuse")), "fork": _score(th.get("fork"))},
-            "note": words(value.get("note"), 300)}
-
-
 def step_capabilities(spec: Mapping[str, Any]) -> list[str]:
     """A workflow's steps as capability keys, in order (what the fit check scores against): a
     capability step's capability, a custom step's key, an agent step's skills; any other step
@@ -292,6 +266,6 @@ def step_capabilities(spec: Mapping[str, Any]) -> list[str]:
     return out
 
 
-__all__ = ["DESIGN", "FIT_ARGUMENT", "FORK", "REUSE", "RUBRIC", "clean_record", "fit_verdict",
+__all__ = ["DESIGN", "FIT_ARGUMENT", "FORK", "REUSE", "RUBRIC", "fit_verdict",
            "label_for", "note_for", "palette_keys", "palette_matcher", "record", "shape_fit",
            "step_capabilities", "thresholds_for"]
