@@ -653,6 +653,78 @@ def raw_internals(texts: dict[str, str]) -> list[str]:
     return found
 
 
+# ── the cards a run raised ─────────────────────────────────────────────────────────────────────
+#
+# A ROW JUDGES THE RECORD, NEVER WHAT A POLLER HAPPENED TO CATCH. The driver answers cards by
+# polling for PENDING ones about once a second. Dev autonomy (services/autonomy_gate.py) decides
+# a non-production card itself about half a second after it is written
+# (`_decide_after_commit`): the staging card of "Onboard a config file" is one. Whether the poller
+# saw it pending was a race the poller won on an idle machine (the merge gate's fresh worktree)
+# and lost on a busy one (the installed laptop straight after an upgrade, 3 of 4 runs:
+# "no staging card was raised" while staging deployed and every other row passed). So every card
+# a row reads comes from `cards_of_run`: the run's decisions as recorded once it ended, each with
+# what the poller did on it if it caught it.
+
+def cards_of_run(rows: list[dict[str, Any]], answers: dict[str, dict[str, Any]],
+                 fetch: Callable[[str], Any]) -> list[dict[str, Any]]:
+    """Every card in `rows` (the run's decisions, read after it ended), oldest first: its
+    question, environment, status and who decided it; the card as the poller read it when it
+    answered it (`answered`, `got`), else as the API shows it now (`fetch`)."""
+    out: list[dict[str, Any]] = []
+    for d in rows:
+        rec = d.get("recommendation")
+        rec = rec if isinstance(rec, dict) else {}
+        seen = answers.get(str(d["id"])) or {}
+        card = seen.get("card")
+        if card is None:
+            try:
+                card = fetch(str(d["id"]))
+            except Exception:  # noqa: BLE001 — the rows then judge the card's words as missing
+                card = None
+        out.append({"id": str(d["id"]), "question": str(d.get("question") or ""),
+                    "env": rec.get("environment"), "status": d.get("status"),
+                    "approved_by": d.get("approved_by"), "answered": bool(seen),
+                    "got": list(seen.get("got") or []),
+                    "card": card if isinstance(card, dict) else {}})
+    return out
+
+
+def card_for(cards: list[dict[str, Any]], env: str) -> dict[str, Any]:
+    """The run's card for `env` (a withdrawn card is no one's question)."""
+    for a in cards:
+        if a.get("status") == "withdrawn":
+            continue
+        if a["env"] == env or (env == "production" and a["question"].startswith("Production")):
+            return a
+    raise CheckFailed(f"no {env} card was raised")
+
+
+def judge_staging_card(a: dict[str, Any], requester_refusal: Callable[[], Optional[str]]) -> str:
+    """The staging card says staging: its question, its rule, and what the person who asked for
+    the run is told when they approve it. When the driver asked in time, that is the API's 409;
+    when dev autonomy decided the card first, it is the refusal BOSS gives the requester on that
+    card (`requester_refusal`: separation_of_duties.refusal, which decisions.transition raises on
+    every surface)."""
+    card = a["card"] or {}
+    rule = str((card.get("separation") or {}).get("rule") or "")
+    need("production" not in a["question"].lower(), f"the staging card asks: {a['question'][:120]}")
+    need("staging" in rule and "production" not in rule, f"the staging card's rule reads {rule!r}")
+    refused = [g for g in a["got"] if g[0] == "owner"]
+    if refused:
+        need(refused[0][1] == 409, "the requester was not refused on the staging card")
+        said, how = str(refused[0][2]), "the requester refused"
+    else:
+        need(a.get("status") not in ("pending", "delegated"),
+             "the staging card is still waiting and the requester was never asked")
+        said = str(requester_refusal() or "")
+        need(said, f"the requester could approve their own staging card (decided by "
+                   f"{a.get('approved_by') or a.get('status')})")
+        how = f"decided by {a.get('approved_by') or a.get('status')}; the requester would be refused"
+    need("production" not in said,
+         f"the requester's refusal on the staging card says production: {said[:160]}")
+    return f"{rule} · {how}"
+
+
 class Chain:
     """The four steps, each a few rows. Facts a step gathers feed its rows; a step that stopped
     early leaves its later rows `not reached` with the reason."""
@@ -664,9 +736,33 @@ class Chain:
     # -- helpers -------------------------------------------------------------------------------
     def decisions_between(self, start: Any, end: Any) -> list[dict[str, Any]]:
         return self.w.q("SELECT id, question, status, recommendation->>'reason' AS reason, risk_tier, "
-                        "recommendation, created_at "
+                        "recommendation, created_at, approved_by "
                         "FROM decisions WHERE project_id = :p AND created_at >= :a AND created_at <= :b "
                         "ORDER BY created_at", p=PROJECT, a=start, b=end)
+
+    def run_cards(self, f: dict[str, Any]) -> list[dict[str, Any]]:
+        """Every card the step's run raised, from the record once it ended (`cards_of_run`)."""
+        return cards_of_run(
+            self.decisions_between(f["start"], f["end"]), f.get("answers") or {},
+            lambda did: self.w.call("GET", f"/v1/decisions/{did}", project_id=PROJECT))
+
+    def requester_refusal(self, decision_id: str, role: str = "owner") -> Optional[str]:
+        """What BOSS tells `role` (who started the run) when they approve this card: the
+        separation-of-duties refusal decisions.transition raises on every surface, read on the
+        card as recorded, in a transaction that is rolled back (nothing it would record stays)."""
+        from boss_engine.services import separation_of_duties
+
+        who = self.w.people.principal(role)
+        with self.w.db.connect() as c:
+            tx = c.begin()
+            try:
+                row = c.execute(self.w.text("SELECT * FROM decisions WHERE id = :d"),
+                                {"d": decision_id}).mappings().first()
+                if row is None:
+                    return None
+                return separation_of_duties.refusal(c, dict(row), [who], actor=who, identity=True)
+            finally:
+                tx.rollback()
 
     def events(self, start: Any, types: tuple[str, ...]) -> list[dict[str, Any]]:
         return self.w.q("SELECT event_type, entity_id, data, created_at FROM events WHERE "
@@ -812,6 +908,10 @@ class Chain:
             f["stopped"] = f"step 2 stopped: {exc}"[:400]
         if f.get("run"):
             self.gather(f, f["run"])
+            try:
+                f["cards"] = self.run_cards(f)
+            except Exception as exc:  # noqa: BLE001 — the card rows say why
+                f["cards_error"] = f"the run's cards could not be read: {exc}"[:300]
 
         def build() -> dict[str, Any]:
             f2 = self.need_facts("2")
@@ -904,24 +1004,17 @@ class Chain:
                  f"(budget {MERGE_NOTICE_S:.0f}s)")
             return f"ready, merged by the Release manager; the step moved {lag:.1f}s after"
 
-        def card_of(env: str) -> dict[str, Any]:
+        def cards() -> list[dict[str, Any]]:
             f2 = self.need_facts("2")
-            for a in f2["answers"].values():
-                if a["env"] == env or (env == "production" and a["question"].startswith("Production")):
-                    return a
-            raise CheckFailed(f"no {env} card was raised")
+            need("cards" in f2, f2.get("cards_error") or "the run's cards were never read")
+            return f2["cards"]
+
+        def card_of(env: str) -> dict[str, Any]:
+            return card_for(cards(), env)
 
         def staging_words() -> str:
             a = card_of("staging")
-            card = a["card"] or {}
-            rule = str((card.get("separation") or {}).get("rule") or "")
-            need("production" not in a["question"].lower(), f"the staging card asks: {a['question'][:120]}")
-            need("staging" in rule and "production" not in rule, f"the staging card's rule reads {rule!r}")
-            refused = [g for g in a["got"] if g[0] == "owner"]
-            need(refused and refused[0][1] == 409, "the requester was not refused on the staging card")
-            need("production" not in str(refused[0][2]),
-                 f"the requester's refusal on the staging card says production: {refused[0][2][:160]}")
-            return f"{rule}"
+            return judge_staging_card(a, lambda: self.requester_refusal(a["id"]))
 
         def contract_tests() -> str:
             f2 = self.need_facts("2")
@@ -1008,7 +1101,11 @@ class Chain:
                         texts[f"panel {st.get('step_id')}.{key}"] = out[key]
                 if st.get("last_error"):
                     texts[f"panel {st.get('step_id')}.error"] = str(st["last_error"])
-            for a in f2["answers"].values():
+            # The cards a person is asked (merge cards are the Release manager's; a withdrawn card
+            # is asked of nobody), whoever ended up deciding them.
+            for a in cards():
+                if a["question"].startswith("Approve code change") or a["status"] == "withdrawn":
+                    continue
                 card = a["card"] or {}
                 rec = card.get("recommendation") or {}
                 sep = card.get("separation") or {}
