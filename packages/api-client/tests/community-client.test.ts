@@ -20,7 +20,7 @@ describe("Community client", () => {
     // live and project-archive routes (KNOWLEDGE_GRAPH_PRODUCT_SPEC.md §3, BOSSAPP-768 P0).
     // 399 on main (two more than this line said), +7: a project's repository at any ref —
     // refs, tree, file, commits, blame, compare and search (BOSSAPP-1576).
-    expect(Object.keys(client)).toHaveLength(406);
+    expect(Object.keys(client)).toHaveLength(410);
     await client.listProjects();
     await client.getCloudCatalog("p1");
     expect(fetchImpl).toHaveBeenCalledWith("https://boss.test/v1/cloud/catalog?project_id=p1", expect.objectContaining({ method: "GET" }));
@@ -143,5 +143,41 @@ describe("Community client", () => {
     expect(fetchImpl).toHaveBeenCalledWith(
       "https://boss.test/v1/delivery-workflows/webhooks/wht_1/deliveries?project_id=p1&limit=50",
       expect.objectContaining({ method: "GET" }));
+  });
+
+  it("reviews a workflow BOSS designed on its project-scoped routes (T9)", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ items: [], enabled: true }), {
+      headers: { "content-type": "application/json" },
+    }));
+    const client = createBossApiClient({ baseUrl: "https://boss.test", fetchImpl });
+    await client.listWorkflowDesigns("p1", { status: "pending" });
+    await client.getWorkflowDesign("p1", "wdd 1");
+    await client.approveWorkflowDesign("wdd 1", { project_id: "p1", start_run: true });
+    await client.rejectWorkflowDesign("wdd 1", { project_id: "p1", reason: "too slow" });
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://boss.test/v1/workflow-designs?project_id=p1&status=pending",
+      expect.objectContaining({ method: "GET" }));
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://boss.test/v1/workflow-designs/wdd%201?project_id=p1",
+      expect.objectContaining({ method: "GET" }));
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://boss.test/v1/workflow-designs/wdd%201/approve",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ project_id: "p1", start_run: true }) }));
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://boss.test/v1/workflow-designs/wdd%201/reject",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ project_id: "p1", reason: "too slow" }) }));
+  });
+
+  it("a refused approval keeps the server's words and problems (T9)", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      detail: "Your edit cannot be approved.",
+      problems: [{ step_id: "release_approval", field: "steps", detail: "Your edit removes the release_approval gate." }],
+    }), { status: 422, headers: { "content-type": "application/json" } }));
+    const client = createBossApiClient({ baseUrl: "https://boss.test", fetchImpl });
+    const refused = await client.approveWorkflowDesign("d1", { project_id: "p1", spec: { steps: [] } })
+      .then(() => null, (e: unknown) => e as { status: number; message: string; body: { problems: unknown[] } });
+    expect(refused?.status).toBe(422);
+    expect(refused?.message).toBe("Your edit cannot be approved.");
+    expect(refused?.body.problems).toHaveLength(1);
   });
 });

@@ -1,0 +1,166 @@
+/* A WORKFLOW BOSS DESIGNED, WAITING FOR A PERSON (app/workflows/design-review.tsx; T9 wireframe in
+   PR #466). Layout only: the buttons, chips, tags, fields and cards are the existing wf-* and
+   gv-card classes. Tokens only.
+     ≥ 1440 px  three columns: steps · how the panel agreed · the rail (facts, then the answer)
+     1024–1439  two columns: steps over the meeting · the rail
+     < 1024     one column: facts, steps, meeting, and the answer as a sticky footer
+     < 560      phone: the answer's buttons full width */
+
+.wd { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wd-back { align-self: flex-start; }
+.wd svg { width: 15px; height: 15px; flex: none; vertical-align: -2px; }
+
+.wd-head { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wd-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.wd-title h2 { margin: 0; font: 700 1.18rem/1.3 var(--display); color: var(--ink); overflow-wrap: anywhere; }
+.wd .wd-title-icon { width: 20px; height: 20px; color: var(--accent); }
+.wd-meeting-link { margin-left: auto; }
+.wd-brief { margin: 0; overflow-wrap: anywhere; }
+.wd-head p { margin: 0; }
+
+.wd [data-tone="green"] { color: var(--green); border-color: var(--green); }
+.wd [data-tone="red"] { color: var(--red); border-color: var(--red); }
+.wd [data-tone="amber"] { color: var(--amber); border-color: var(--amber); }
+
+/* ── the grid ── */
+.wd-grid {
+  display: grid; gap: 16px; align-items: start; min-width: 0;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(14rem, 17rem);
+  grid-template-areas: "steps meet rail";
+}
+.wd-steps { grid-area: steps; }
+.wd-meet { grid-area: meet; }
+.wd-rail { grid-area: rail; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wd-steps, .wd-meet {
+  min-width: 0; padding: 14px; border: 1px solid var(--border);
+  border-radius: var(--r-lg); background: var(--surface);
+}
+.wd-section-head { justify-content: space-between; margin-bottom: 8px; }
+
+@media (max-width: 1439px) {
+  .wd-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(13rem, 16rem);
+    grid-template-areas: "steps rail" "meet rail";
+    grid-template-rows: auto 1fr;
+  }
+  .wd-rail { grid-row: 1 / span 2; }
+}
+
+/* ── steps ── */
+.wd-step-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.wd-step { display: flex; gap: 10px; padding: 7px 4px; border-top: 1px solid var(--border); min-width: 0; }
+.wd-step:first-child { border-top: 0; }
+.wd-step[data-invalid] { background: var(--red-soft); border-radius: var(--r-lg); }
+.wd-step-no {
+  flex: none; width: 22px; height: 22px; border-radius: 999px; display: grid; place-items: center;
+  font-size: 0.72rem; font-weight: 700; color: var(--muted); background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.wd-step-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.wd-step-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.wd-step-name { font: 600 0.86rem var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+.wd-step-name-input {
+  font: 600 0.84rem var(--mono); color: var(--ink); background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; min-width: 0; max-width: 100%;
+}
+.wd-step-what { font-size: 0.78rem; }
+.wd-step-why { margin: 0; overflow-wrap: anywhere; }
+.wd-step-remove { margin-left: auto; }
+.wd-icon { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-size: 0.74rem; cursor: help; }
+.wd-gate { color: var(--accent); }
+.wd-problem { display: flex; gap: 6px; align-items: flex-start; white-space: normal; margin: 2px 0 0; }
+.wd-diff { margin-bottom: 8px; padding: 8px 10px; border-radius: var(--r-lg); background: var(--surface-2); }
+.wd-diff p { margin: 2px 0; }
+.wd-edit-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.wd-json { margin-top: 10px; }
+.wd-json textarea {
+  width: 100%; min-height: 220px; font: 0.78rem/1.45 var(--mono); color: var(--ink);
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 8px;
+}
+.wd-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+/* ── how the panel agreed ── */
+.wd-meet > summary { cursor: pointer; list-style: none; justify-content: flex-start; }
+.wd-meet > summary::-webkit-details-marker { display: none; }
+.wd-meet[open] .wd-caret { transform: rotate(90deg); }
+.wd-meet:not([open]) > summary { margin-bottom: 0; }
+.wd-flow { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.wd-flow-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.84rem; min-width: 0; }
+.wd-flow-gist { color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+.wd-yes, .wd-no { display: inline-flex; align-items: center; gap: 3px; font-size: 0.74rem; cursor: help; }
+.wd-yes { color: var(--green); }
+.wd-no { color: var(--red); }
+.wd-transcript > summary { cursor: pointer; font-size: 0.82rem; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.wd-round { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.wd-round p { margin: 0; }
+.wd-dissent { margin-top: 8px; }
+.wd-dissent p { margin: 2px 0; }
+
+/* ── the rail ── */
+.wd-facts { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wd-facts p { margin: 0; }
+.wd-fit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.86rem; }
+.wd-fit-because { overflow-wrap: anywhere; }
+.wd-grants { border-color: var(--amber); }
+.wd-grants .gv-card-title { color: var(--amber); display: flex; align-items: center; gap: 6px; }
+.wd-grants > a { align-self: flex-start; }
+.wd-decide {
+  display: flex; flex-direction: column; gap: 8px; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface);
+}
+.wd-decide > .wf-btn { justify-content: center; }
+.wd-decide .wf-btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.wd-start { display: flex; align-items: center; gap: 6px; font-size: 0.84rem; color: var(--ink); cursor: pointer; }
+.wd-reject-form textarea {
+  width: 100%; font: inherit; color: var(--ink); background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: var(--r-lg); padding: 6px 8px;
+}
+.wd-outcome { display: flex; flex-direction: column; gap: 6px; }
+.wd-outcome p { margin: 0; display: flex; align-items: center; gap: 6px; }
+.wd-outcome > a { align-self: flex-start; }
+.wd-refusal { white-space: normal; overflow: visible; display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; }
+.wd-refusal p { margin: 0; font-size: inherit; }
+.wd-refusal-line { display: flex; align-items: flex-start; gap: 6px; }
+
+/* Library › Designed by BOSS */
+.wd-waiting {
+  margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--amber);
+  border-radius: var(--r-lg); background: var(--amber-soft);
+}
+.wd-waiting p { margin: 0 0 6px; }
+.wd-waiting ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.wd-waiting a { color: var(--ink); font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
+
+/* ── one column: the rail splits; the answer is a sticky footer ── */
+@media (max-width: 1023px) {
+  .wd-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "facts" "steps" "meet" "decide";
+    grid-template-rows: none;
+  }
+  .wd-rail { display: contents; }
+  /* The facts sit in one row (Fit · Cost · Missing grants) and wrap when there is no room. */
+  .wd-facts { grid-area: facts; flex-direction: row; flex-wrap: wrap; }
+  .wd-facts > .gv-card { flex: 1 1 13rem; min-width: 0; }
+  .wd-decide {
+    grid-area: decide; position: sticky; bottom: 0; z-index: 4;
+    flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end;
+    box-shadow: var(--shadow-sm);
+  }
+  .wd-start { margin-right: auto; }
+  /* The footer reads Start a run · Reject… · Approve to library: the primary action last. */
+  .wd-decide > .wd-reject, .wd-decide > .wd-reject-form { order: 1; }
+  .wd-decide > .wd-approve { order: 2; }
+  .wd-decide > .wd-refusal { order: 3; }
+  .wd-reject-form, .wd-refusal { flex-basis: 100%; }
+}
+
+@media (max-width: 559px) {
+  .wd-decide { flex-direction: column; align-items: stretch; }
+  /* A phone stacks Approve first, then Reject (full width). */
+  .wd-decide > .wd-approve { order: 0; }
+  .wd-decide > .wf-btn { width: 100%; }
+  .wd-meeting-link { margin-left: 0; }
+  .wd-steps, .wd-meet { padding: 12px; }
+  .wd-fit-more { display: none; }
+}

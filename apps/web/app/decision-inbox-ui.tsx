@@ -20,6 +20,7 @@ import { automatedChecksLine, ChecksFailing, checksFailingOf, failingGateLabels,
 import { architectureDocOf } from "../lib/architecture";
 import { AreaLink } from "./area-link";
 import { linkTo, navigate } from "./agents/live-util";
+import { designHref } from "./workflows/design-review";
 import { reviewPatch } from "./agents/presence-pill";
 import { useAttention } from "../lib/agents-live";
 import { PX_PATHS, approvalCountsOf, parseSummary, usePxRead, type ProjectsSummary } from "../lib/project-experience";
@@ -1507,6 +1508,11 @@ export function decisionCardLines(decision: DecisionFeedItem, projectId: string,
   const occurrences = typeof rec.occurrences === "number" ? rec.occurrences : 0;
   if (occurrences > 1) phrases.push(`same cause re-raised ${occurrences}×`);
 
+  // A WORKFLOW BOSS DESIGNED (T9): the card opens its review screen — the steps, the meeting,
+  // the fit — where it can also be edited before it is approved.
+  if (action === "approve_designed_workflow" && recText(rec, "draft_id")) {
+    addLink({ label: "Review the workflow", href: designHref(recText(rec, "draft_id"), orgId), testid: "decision-link-design" });
+  }
   // WHERE THE WORK IS: the run, the change (or PR), the meeting.
   if (runId) addLink({ label: `Workflow${runNo != null ? ` #${runNo}` : ""}`, href: linkTo({ area: "delivery_workflows", wfr: runId }, orgId), testid: "decision-link-run" });
   if (prUrl && !links.some((l) => l.testid === "decision-link-change")) {
