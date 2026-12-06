@@ -87,6 +87,11 @@ if [ -n "${TEMP:-}" ]; then
   unset _bw_tmp
 fi
 
+# Compose's stand-in for "no file" is /dev/null, which Docker on Windows cannot stat. An empty
+# file in Windows form (Compose reads environment values as written).
+BOSS_EMPTY_FILE="$(cygpath -m "$_bw_dir/empty")"
+export BOSS_EMPTY_FILE
+
 # The Docker CLI: no "What's next" hints in scripted output.
 export DOCKER_CLI_HINTS=false
 

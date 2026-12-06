@@ -1700,7 +1700,7 @@ set_build_metadata() {
   BOSS_BUILT_AT=unknown
   if [[ -d "$INSTALL_DIR/.git" || -f "$INSTALL_DIR/.git" ]] &&
      source_root="$(git -C "$INSTALL_DIR" rev-parse --show-toplevel 2>/dev/null)" &&
-     [[ "$source_root" == "$(cd "$INSTALL_DIR" && pwd -P)" ]] &&
+     [[ "$(cd "$source_root" && pwd -P)" == "$(cd "$INSTALL_DIR" && pwd -P)" ]] &&
      source_head="$(git -C "$INSTALL_DIR" rev-parse --verify HEAD 2>/dev/null)" &&
      [[ "$source_head" =~ ^[0-9a-f]{40}$ ]] &&
      source_status="$(GIT_OPTIONAL_LOCKS=0 git -c core.fsmonitor=false -C "$INSTALL_DIR" status --porcelain --untracked-files=no 2>/dev/null)" &&
