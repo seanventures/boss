@@ -712,6 +712,10 @@ def judge_staging_card(a: dict[str, Any], requester_refusal: Callable[[], Option
     refused = [g for g in a["got"] if g[0] == "owner"]
     if refused:
         need(refused[0][1] == 409, "the requester was not refused on the staging card")
+    # A 409 that is not the separation refusal (dev autonomy decided the card between the
+    # poller's read and the requester's Approve: "not pending") proves nothing about who may
+    # approve it, so the refusal is then read on the recorded card, as when nobody was asked.
+    if refused and "Separation of duties" in str(refused[0][2]):
         said, how = str(refused[0][2]), "the requester refused"
     else:
         need(a.get("status") not in ("pending", "delegated"),

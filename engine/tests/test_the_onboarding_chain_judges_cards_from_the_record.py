@@ -119,6 +119,17 @@ def test_a_card_the_poller_answered_is_judged_on_the_apis_refusal(chain):
         chain.judge_staging_card(staging, lambda: STAGING_REFUSAL)
 
 
+def test_a_409_that_is_not_the_separation_refusal_is_judged_on_the_record(chain):
+    """Dev autonomy decided the card between the poller's read and the requester's Approve: the
+    API's 409 says the card is no longer pending, which is not a refusal of the requester."""
+    answers = {"dec_staging": {"card": _fetch("dec_staging"),
+                               "got": [("owner", 409, "Decision is not pending (approved)")]}}
+    staging = chain.card_for(chain.cards_of_run(_rows(), answers, _fetch), "staging")
+    with pytest.raises(chain.CheckFailed, match="could approve their own"):
+        chain.judge_staging_card(staging, lambda: None)
+    assert "would be refused" in chain.judge_staging_card(staging, lambda: STAGING_REFUSAL)
+
+
 def test_a_withdrawn_card_is_no_ones_question_and_a_missing_one_says_so(chain):
     rows = [r for r in _rows() if r["id"] != "dec_staging"]
     rows.append({"id": "dec_old", "question": "Staging — x", "status": "withdrawn",
