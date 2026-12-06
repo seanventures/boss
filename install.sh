@@ -2317,7 +2317,7 @@ install_boss_command() {
       printf '%s\r\n' '@echo off' \
         "rem $BOSS_COMMAND_MARKER" \
         'rem Runs the boss command from PowerShell or cmd.exe. Rerunning the installer rewrites this file.' \
-        "\"$git_bash\" \"$(cygpath -m "$target")\" %*" > "$cmd_target" ||
+        "\"$git_bash\" \"$(cygpath -u "$target")\" %*" > "$cmd_target" ||
         ui_warn "Could not write $cmd_target; run boss from Git Bash instead."
     fi
   fi

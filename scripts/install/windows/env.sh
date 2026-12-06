@@ -23,9 +23,18 @@ case "$(command uname -s 2>/dev/null)" in
   MINGW*|MSYS*|CYGWIN*|Windows) ;;
   *) return 0 2>/dev/null || exit 0 ;;
 esac
-[ -z "${BOSS_WINDOWS_ENV:-}" ] || return 0
-
 _bw_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Loaded already (exported by a parent): only the PATH can be lost, because Git for Windows'
+# bin\bash.exe, which Windows programs start, puts its own directories first again.
+if [ -n "${BOSS_WINDOWS_ENV:-}" ]; then
+  case ":$PATH:" in
+    ":$_bw_dir/bin:"*) ;;
+    *) export PATH="$_bw_dir/bin:$PATH" ;;
+  esac
+  unset _bw_dir
+  return 0
+fi
 
 # The real Python: the first python.exe on PATH that runs (the Store stub does not), else the
 # py launcher's. An explicit BOSS_WINDOWS_PYTHON wins.

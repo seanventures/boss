@@ -32,3 +32,22 @@ if os.name == "nt":
 
     builtins.open = _lf_open
     io.open = _lf_open
+
+    # THE HELPERS RUN `bash` AND `python3` BY NAME. Windows looks in System32 before PATH, and
+    # System32\bash.exe is WSL's launcher, not Git Bash; `python3` on PATH is often the
+    # Microsoft Store stub. A command whose first word is exactly one of those runs Git for
+    # Windows' bash (BOSS_WINDOWS_BASH, set by scripts/install/windows/env.sh) or this Python.
+    import subprocess
+
+    _bash = os.environ.get("BOSS_WINDOWS_BASH")
+    _programs = {"python3": sys.executable, "python": sys.executable}
+    if _bash and os.path.isfile(_bash):
+        _programs.update(bash=_bash, sh=_bash)
+
+    class _BossPopen(subprocess.Popen):
+        def __init__(self, args, *rest, **kwargs):
+            if isinstance(args, (list, tuple)) and args and args[0] in _programs:
+                args = [_programs[args[0]], *args[1:]]
+            super().__init__(args, *rest, **kwargs)
+
+    subprocess.Popen = _BossPopen
