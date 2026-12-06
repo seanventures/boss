@@ -9,23 +9,24 @@
  *
  * The filters live in the address (`status=`, `flow=`, `rq=`), so Back from a run keeps them. A
  * row opens the run in place (`run=<id>`): ← Runs back to the list with its filters, ‹ › to the
- * neighbouring runs, and the run itself drawn by the Work panel the run drawer has always used
- * (work-panel.tsx), with the full Workflows run page one press away.
+ * neighbouring runs, and the run itself drawn by the Workflows area's own run page (embedded:
+ * the step map, who did each step, Retry step), with the full Workflows page one press away.
  */
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
-  ArrowLeft, ArrowSquareOut, CaretLeft, CaretRight, ChatCircleDots, ClockCounterClockwise, HandPalm, MagnifyingGlass, TreeStructure,
+  ArrowClockwise, ArrowCounterClockwise, ArrowLeft, ArrowSquareOut, CaretLeft, CaretRight, ChatCircleDots, ClockCounterClockwise, HandPalm, MagnifyingGlass, TreeStructure,
 } from "@phosphor-icons/react";
 
 import {
   PX_PATHS, RUN_BUCKETS, RUN_BUCKET_WORDS, parseRuns, pxHref, tookWords, usePxRead, workWhen, writePxUrl,
-  type RunBucket, type RunRow, type Runs,
+  type RunBucket, type RunRow, type RunRowAction, type Runs,
 } from "../../lib/project-experience";
-import { groupTasks, taskOf } from "../../lib/work-tasks";
 import { FX_RUNS } from "../../lib/project-experience-fixtures";
 import { Cost, Empty, Face, Flow, Ico, Loading, Failed, Tag } from "./kit";
-import { WorkPanel } from "./work-panel";
+import { DeliveryWorkflows, inputForRerun } from "../delivery-workflows-ui";
+import { get as dwGet, post as dwPost } from "../workflows/delivery-api";
+import { GatedButton } from "../../components/gated";
 import type { PxCtx } from "./project-page";
 
 export const BUCKET_TONE: Record<RunBucket, "green" | "amber" | "red" | "teal" | "idle"> = {
@@ -131,7 +132,7 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
         : runs.items.length ? (
           <section className="px-card" aria-label="Runs" style={{ padding: 0 }}>
             <div role="list" data-testid="px-runs-list">
-              {runs.items.map((r) => <RunListRow key={r.id} r={r} ctx={ctx} onOpen={() => set({ run: r.id })} />)}
+              {runs.items.map((r) => <RunListRow key={r.id} r={r} ctx={ctx} onOpen={() => set({ run: r.id })} onActed={read.refresh} />)}
             </div>
           </section>
         ) : (
@@ -152,10 +153,57 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
   );
 }
 
-function RunListRow({ r, ctx, onOpen }: { r: RunRow; ctx: PxCtx; onOpen: () => void }) {
+function say(message: string, type: "success" | "error"): void {
+  try { window.dispatchEvent(new CustomEvent("boss:toast", { detail: { type, message } })); } catch { /* non-browser */ }
+}
+
+/** RERUN a finished run (the Workflows area's own: the same workflow, the same input, `rerun_of`)
+ *  and RETRY its stopped step (`retry_step`), each only as the run itself offers it — disabled
+ *  with the run's own reason otherwise — behind the same gates as in Workflows. */
+export function RunRowActions({ r, ctx, onActed }: { r: RunRow; ctx: PxCtx; onActed?: () => void }) {
+  const [busy, setBusy] = useState<RunRowAction["key"] | null>(null);
+  const act = async (a: RunRowAction) => {
+    if (busy || !a.enabled) return;
+    setBusy(a.key);
+    try {
+      let result: { ok: boolean; error?: string; data?: unknown };
+      if (a.key === "rerun") {
+        const run = await dwGet<{ workflow_key?: string; input?: Record<string, unknown> }>("run_detail", ctx.projectId, { run_id: r.id });
+        if ("error" in run) { say(`Rerun: ${run.error}`, "error"); return; }
+        result = await dwPost("start", { project_id: ctx.projectId, actor: ctx.actor, workflow_key: run.workflow_key ?? r.workflow_key,
+          input: inputForRerun(run.input), rerun_of: r.id, dedupe_key: `again:${r.id}:${globalThis.crypto?.randomUUID?.() ?? Date.now()}` });
+      } else {
+        result = await dwPost("retry_step", { project_id: ctx.projectId, actor: ctx.actor, run_id: r.id, step_id: a.step_id });
+      }
+      say(result.ok ? (a.key === "rerun" ? `Rerun started: ${r.label}` : `Retrying ${r.stopped_at?.name ?? "the step"}`) : `${a.label}: ${result.error ?? "refused"}`,
+          result.ok ? "success" : "error");
+      if (result.ok) { onActed?.(); ctx.refreshWork(); }
+    } finally { setBusy(null); }
+  };
+  if (!r.actions.length) return null;
+  return (
+    <span className="px-row" style={{ gap: 4 }} onClick={(e) => e.stopPropagation()}>
+      {r.actions.map((a) => {
+        const I = a.key === "rerun" ? ArrowCounterClockwise : ArrowClockwise;
+        const tip = a.enabled ? (a.key === "rerun" ? "Rerun: the same workflow again, from the start" : (a.title || "Retry the step it stopped at"))
+          : `Not available: ${a.reason || "the run does not offer it now"}`;
+        return (
+          <GatedButton key={a.key} permission={a.key === "rerun" ? "workflow_run:start" : "workflow_run:control"} projectId={ctx.projectId}
+                       className="px-icon-btn" data-testid={`px-runs-${a.key === "rerun" ? "rerun" : "retry"}-${r.id}`} data-enabled={a.enabled ? "true" : "false"}
+                       disabled={!a.enabled || busy !== null} title={tip} aria-label={a.key === "rerun" ? "Rerun" : "Retry step"}
+                       onClick={(e: React.MouseEvent) => { e.stopPropagation(); void act(a); }}>
+            <I size={14} aria-hidden />
+          </GatedButton>
+        );
+      })}
+    </span>
+  );
+}
+
+function RunListRow({ r, ctx, onOpen, onActed }: { r: RunRow; ctx: PxCtx; onOpen: () => void; onActed?: () => void }) {
   return (
     <div role="listitem" className="px-wk" data-s={r.state} data-testid={`px-runs-row-${r.id}`} onClick={onOpen}
-         style={{ cursor: "pointer", gridTemplateColumns: "auto minmax(0, 1fr) auto auto" }}>
+         style={{ cursor: "pointer", gridTemplateColumns: "auto minmax(0, 1fr) auto auto auto" }}>
       <Tag tone={BUCKET_TONE[r.bucket]}>{RUN_BUCKET_WORDS[r.bucket]}</Tag>
       <span style={{ minWidth: 0 }}>
         <button type="button" className="px-wk-t px-ell" style={{ display: "block", maxWidth: "100%" }} data-testid={`px-runs-open-${r.id}`}
@@ -172,6 +220,7 @@ function RunListRow({ r, ctx, onOpen }: { r: RunRow; ctx: PxCtx; onOpen: () => v
         <span className="px-mono px-faint" style={{ fontSize: "var(--fs-meta)" }} title="Started · took">{[workWhen(r), tookWords(r.took_s)].filter(Boolean).join(" · ")}</span>
         <Cost usd={r.cost_usd} list={r.list_usd} />
       </span>
+      <RunRowActions r={r} ctx={ctx} onActed={onActed} />
       {r.bucket === "waiting" ? (
         <button type="button" className="px-btn" data-kind="amber" data-size="s" data-testid={`px-runs-you-${r.id}`}
                 title="It waits on you: open what it asks" onClick={(e) => { e.stopPropagation(); ctx.open("work", r.id); }}>
@@ -192,7 +241,6 @@ function RunView({ ctx, runId, list }: { ctx: PxCtx; runId: string; list: RunRow
   const i = list.findIndex((x) => x.id === runId);
   const prev = i > 0 ? list[i - 1] : null;
   const next = i >= 0 && i < list.length - 1 ? list[i + 1] : null;
-  const task = useMemo(() => taskOf(groupTasks((ctx.work?.items ?? []).filter((x) => x.origin !== "ticket_import")), runId), [ctx.work, runId]);
   const go = (id: string | null) => writePxUrl({ run: id, drawer: null });
   const w = fromWork ?? shown;
   return (
@@ -212,10 +260,12 @@ function RunView({ ctx, runId, list }: { ctx: PxCtx; runId: string; list: RunRow
         <a className="px-btn" data-size="s" href={pxHref(fullRunHref(ctx.projectId, runId))} data-testid="px-run-full"
            title="The run's own page in Workflows: every step, its log, Rerun and Retry step"><ArrowSquareOut size={13} aria-hidden /> Full run</a>
       </div>
-      {w ? (
-        <section className="px-card" data-testid="px-run-panel">
-          {shown ? <div style={{ marginBottom: 10 }}><RunLane r={shown} testid="px-run-lane" /></div> : null}
-          <WorkPanel ctx={ctx} w={w} task={task} testid="px-run-wp" />
+      {/* THE RUN ITSELF, AS WORKFLOWS DRAWS IT (W2b): the step map, who did each step and the
+          step's own actions (Retry step, Skip, Rerun from here), from the Workflows area's own
+          run page, embedded — the project page keeps its address and its way back. */}
+      {w || inList || alone.data ? (
+        <section className="px-card px-run-map" data-testid="px-run-panel" aria-label="The run, step by step">
+          <DeliveryWorkflows key={runId} projectId={ctx.projectId} actor={ctx.actor} embed={{ runId, back: <></> }} />
         </section>
       ) : alone.state === "loading" || (!ctx.work && !inList) ? <Loading rows={3} label="Loading the run" />
         : <Empty icon={ClockCounterClockwise} tone="amber" title="This run isn't here" testid="px-run-missing"

@@ -947,3 +947,17 @@ button.px-h-num:focus-visible { outline: 2px solid var(--accent-text); outline-o
     background: var(--base); border-top: 1px solid var(--border); justify-content: flex-end; }
   .px-phone-bar > * { flex: 1; justify-content: center; }
 }
+/* The preview hero (W1): the running app framed, its actions on the frame. */
+.px-hero-frame { position: relative; border: 1px solid var(--border-strong); border-radius: 10px; overflow: hidden; background: var(--surface-2);
+  aspect-ratio: 16 / 10; max-height: 34rem; margin-bottom: 8px; }
+.px-hero-frame > iframe { width: 100%; height: 100%; border: 0; display: block; background: var(--base); }
+.px-hero-empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 16px; }
+.px-hero-foot { gap: 10px; }
+@media (max-width: 760px) { .px-hero-frame { aspect-ratio: 4 / 5; } }
+/* The header keeps Ask, Build and Change on the title's row from 1000px up (W1 at 1280): the
+   title shrinks and its chips wrap under the name instead. */
+@media (min-width: 1000px) {
+  .px[data-v2] .px-head { flex-wrap: nowrap; }
+  .px[data-v2] .px-head > .px-title { flex: 1 1 auto; }
+  .px[data-v2] .px-head > :not(.px-title) { flex: none; }
+}

@@ -998,8 +998,12 @@ export const RUN_BUCKET_WORDS: Record<RunBucket | "all", string> = {
   all: "All", running: "Running", waiting: "Waiting", done: "Done", failed: "Failed", stopped: "Stopped",
 };
 /** One run: the Work tab's own row for it, plus its filter bucket, how long it took and where it stopped. */
+/** One of a run's own actions (workflow_run_actions): Rerun, or Retry on its stopped step. */
+export type RunRowAction = { key: "rerun" | "retry_step"; label: string; enabled: boolean; reason: string; step_id: string; title: string };
 export type RunRow = WorkItem & {
   bucket: RunBucket; took_s: number | null; workflow_key: string; completed_at: string;
+  /** The row's quiet actions, as the run offers them (enabled or not, and why). */
+  actions: RunRowAction[];
   stopped_at: { step_id: string; name: string; state: string; sub: string; index: number; of: number } | null;
 };
 export type Runs = {
@@ -1012,6 +1016,8 @@ export const parseRunRow = (v: unknown): RunRow => {
   return {
     ...parseWorkItem(v), bucket: oneOf(x.bucket, RUN_BUCKETS, "failed"), took_s: nn(x.took_s),
     workflow_key: s(x.workflow_key), completed_at: s(x.completed_at),
+    actions: a(x.actions).map((y) => o(y)).filter((y) => y.key === "rerun" || y.key === "retry_step")
+      .map((y) => ({ key: y.key as RunRowAction["key"], label: s(y.label), enabled: y.enabled === true, reason: s(y.reason), step_id: s(y.step_id), title: s(y.title) })),
     stopped_at: s(st.name) || s(st.step_id) ? { step_id: s(st.step_id), name: s(st.name, s(st.step_id)), state: s(st.state), sub: s(st.sub), index: n(st.index), of: n(st.of) } : null,
   };
 };

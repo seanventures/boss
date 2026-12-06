@@ -271,12 +271,45 @@ async function passThrough(request: NextRequest) {
   const page = !request.nextUrl.pathname.startsWith("/v1/") && !request.nextUrl.pathname.startsWith("/api/");
   // The GitHub App manifest hand-off is the one page that may post a form to GitHub.
   const formTargets = request.nextUrl.pathname === HANDOFF_PATH ? githubWebOrigins() : [];
-  const policy = page ? contentSecurityPolicy(btoa(crypto.randomUUID()), undefined, formTargets) : null;
+  const policy = page ? contentSecurityPolicy(btoa(crypto.randomUUID()), undefined, formTargets,
+    previewFrameSources(request.headers.get("host"), request.nextUrl.protocol === "https:" ? "https" : "http")) : null;
   if (policy) forwarded.set("content-security-policy", policy);
   const response = NextResponse.next({ request: { headers: forwarded } });
   if (policy) response.headers.set("Content-Security-Policy", policy);
   response.headers.set("Cache-Control", "private, no-store");
   return response;
+}
+
+/**
+ * THE APP'S PREVIEW, FRAMED ON ITS PROJECT PAGE (BOSSAPP-1575, W1). A preview is served on its own
+ * origin, never the console's (apps/api/app/preview_origin.py): BOSS_PREVIEW_ORIGIN, else this
+ * host on BOSS_PREVIEW_PORT (3001), each preview on its own label host (`prev-x.<host>`, an IP's
+ * parent being localhost) — the engine's preview_origin_for / per_preview_origin. Only those
+ * origins may be framed here; the page itself still may not be framed by anyone (frame-ancestors).
+ */
+export function previewFrameSources(hostHeader: string | null | undefined, scheme: "http" | "https",
+  env: { origin?: string; port?: string } = { origin: process.env.BOSS_PREVIEW_ORIGIN, port: process.env.BOSS_PREVIEW_PORT }): string[] {
+  const labelled = (sch: string, host: string, port: string) => {
+    const parent = host.includes(":") || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ? "localhost" : host;
+    return [`${sch}://${host.includes(":") ? `[${host}]` : host}${port}`, `${sch}://*.${parent}${port}`];
+  };
+  const configured = (env.origin ?? "").trim();
+  if (configured) {
+    try {
+      const u = new URL(configured);
+      if ((u.protocol === "http:" || u.protocol === "https:") && u.hostname && !u.username && !u.password) {
+        return labelled(u.protocol.slice(0, -1), u.hostname.replace(/^\[|\]$/g, ""), u.port ? `:${u.port}` : "");
+      }
+    } catch { /* invalid: as unset */ }
+    return [];
+  }
+  const raw = (env.port ?? "").trim().toLowerCase();
+  if (["0", "off", "false", "no", "none"].includes(raw)) return [];
+  const n = raw ? Number(raw) : 3001;
+  const port = Number.isInteger(n) && n > 0 && n < 65536 ? n : 3001;
+  const found = /^(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::\d{1,5})?$/i.exec((hostHeader ?? "").trim());
+  if (!found) return [];
+  return labelled(scheme, found[1].replace(/^\[|\]$/g, "").toLowerCase(), `:${port}`);
 }
 
 /**
@@ -286,7 +319,7 @@ async function passThrough(request: NextRequest) {
  * adds what Next's dev server needs (eval for fast refresh, ws for HMR).
  */
 export function contentSecurityPolicy(nonce: string, dev = process.env.NODE_ENV === "development",
-  formTargets: readonly string[] = []): string {
+  formTargets: readonly string[] = [], frameSources: readonly string[] = []): string {
   return [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
@@ -294,7 +327,7 @@ export function contentSecurityPolicy(nonce: string, dev = process.env.NODE_ENV 
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https:",
     `connect-src 'self'${dev ? " ws: wss:" : ""}`,
-    "frame-src 'self'",
+    `frame-src 'self'${frameSources.map((o) => ` ${o}`).join("")}`,
     "frame-ancestors 'none'",
     "base-uri 'self'",
     `form-action 'self'${formTargets.map((o) => ` ${o}`).join("")}`,

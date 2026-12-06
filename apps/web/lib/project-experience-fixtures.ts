@@ -131,15 +131,16 @@ export const FX_WORK = { items: WORK };
 /** GET /v1/projects/{id}/runs (BOSSAPP-1575): the Runs tab and Last good run in sample mode, made
  *  of the Work rows above that are workflow runs (one waiting, one running, two done). */
 const RUN_STEP = (id: string, name: string, state: string, sub = "") => ({ id, name, kind: "capability", capability: id, stage: "build", state, started_at: "", completed_at: "", sub, refs: {} });
-const RUN_ROW = (w: (typeof WORK)[number], over: Record<string, unknown>) => ({ ...w, workflow: "Minor Feature", workflow_key: "minor_feature", took_s: null, stopped_at: null, ...over });
+const RERUN = { key: "rerun", label: "Run this workflow again", enabled: true, reason: "", step_id: "", title: "" };
+const RUN_ROW = (w: (typeof WORK)[number], over: Record<string, unknown>) => ({ ...w, workflow: "Minor Feature", workflow_key: "minor_feature", took_s: null, stopped_at: null, actions: [] as unknown[], ...over });
 const RUN_ROWS = [
   RUN_ROW(WORK[0], { id: "wfr_43", run_number: 7, bucket: "waiting", stopped_at: { step_id: "ship", name: "Deploy", state: "waiting", sub: "", index: 6, of: 6 },
     steps: [RUN_STEP("plan", "Plan", "done"), RUN_STEP("build", "Build", "done"), RUN_STEP("review", "Review", "done"), RUN_STEP("test", "Test", "done"), RUN_STEP("pr", "PR", "done"), RUN_STEP("ship", "Deploy", "waiting")] }),
   RUN_ROW(WORK[1], { id: "wfr_44", run_number: 8, bucket: "running", stopped_at: { step_id: "build", name: "Build", state: "now", sub: "", index: 2, of: 6 },
     steps: [RUN_STEP("plan", "Plan", "done"), RUN_STEP("build", "Build", "now"), RUN_STEP("review", "Review", "todo"), RUN_STEP("test", "Test", "todo"), RUN_STEP("pr", "PR", "todo"), RUN_STEP("ship", "Deploy", "todo")] }),
-  RUN_ROW(WORK[7], { id: "wfr_41", run_number: 6, bucket: "done", status: "completed", took_s: 12_720,
+  RUN_ROW(WORK[7], { id: "wfr_41", run_number: 6, bucket: "done", status: "completed", took_s: 12_720, actions: [RERUN],
     steps: [RUN_STEP("plan", "Plan", "done"), RUN_STEP("build", "Build", "done"), RUN_STEP("review", "Review", "done"), RUN_STEP("test", "Test", "done"), RUN_STEP("pr", "PR", "done"), RUN_STEP("ship", "Deploy", "done")] }),
-  RUN_ROW(WORK[8], { id: "wfr_38", run_number: 5, bucket: "done", status: "completed", took_s: 9_000,
+  RUN_ROW(WORK[8], { id: "wfr_38", run_number: 5, bucket: "done", status: "completed", took_s: 9_000, actions: [RERUN],
     steps: [RUN_STEP("plan", "Plan", "done"), RUN_STEP("build", "Build", "done"), RUN_STEP("review", "Review", "done"), RUN_STEP("pr", "PR", "done")] }),
 ];
 export const FX_RUNS = {

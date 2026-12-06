@@ -12,6 +12,9 @@ cost and faces), plus the bucket the Runs filters use:
     failed    failed, timed out, halted
     stopped   cancelled by a person
 
+Each row carries `actions`: its Rerun and Retry step as the run itself offers them (enabled or
+not, and why), so the row's buttons and the server's refusal are one decision.
+
 `last_good` is the newest run whose status is completed or merged, even when it is older than
 the page listed; None when no run has succeeded (the card says so, never an empty filter).
 Test runs are never listed. A run on a work item the viewer may not read is left out (`hidden`).
@@ -101,6 +104,27 @@ def _items(connection: Connection, project_id: str, limit: int,
     return found
 
 
+#: The quiet row actions the Runs tab offers (W2a): Rerun a finished run, Retry its stopped step.
+ROW_ACTIONS = ("rerun", "retry_step")
+
+
+def _with_actions(connection: Connection, project_id: str, rows: list[dict[str, Any]]) -> None:
+    """Each row's Rerun and Retry step, as the run's own actions say them (workflow_run_actions:
+    the one decision every operation on a run enforces; batched, a few queries per page). A
+    Retry is the enabled one on its stopped step, else the first offered."""
+    if not rows:
+        return
+    from ..workflow_run_actions import actions_for
+
+    offered = actions_for(connection, project_id, [str(r["id"]) for r in rows])
+    for r in rows:
+        mine = [a for a in offered.get(str(r["id"]), []) if a.get("key") in ROW_ACTIONS]
+        rerun = next((a for a in mine if a["key"] == "rerun"), None)
+        retries = [a for a in mine if a["key"] == "retry_step"]
+        retry = next((a for a in retries if a.get("enabled")), retries[0] if retries else None)
+        r["actions"] = [a for a in (rerun, retry) if a is not None]
+
+
 def _newest_good_id(connection: Connection, project_id: str) -> Optional[str]:
     row = connection.execute(text(
         "SELECT r.id FROM workflow_runs r JOIN workflow_definitions d "
@@ -154,12 +178,14 @@ def view(connection: Connection, project_id: str, *, status: Optional[str] = Non
         if key:
             f = flows.setdefault(key, {"key": key, "name": r.get("workflow") or key, "count": 0})
             f["count"] += 1
+    _with_actions(connection, project_id, rows)
     good = next((r for r in rows if r["bucket"] == "done"), None)
     if good is None:
         gid = _newest_good_id(connection, project_id)
         if gid:
             older = _visible([_row(i) for i in _items(connection, project_id, 1, only=[gid])],
                              hidden)
+            _with_actions(connection, project_id, older)
             good = older[0] if older else None
     listed = matching(rows, status=status, wf=wf, q=q)
     return {**base, "items": listed, "counts": counts,

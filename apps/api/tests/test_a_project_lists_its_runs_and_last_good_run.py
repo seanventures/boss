@@ -186,3 +186,14 @@ def test_limit_zero_says_only_whether_the_page_is_on(world, client, story, monke
     with world.acting_as(world.ctx(world.owner)):
         ov = client.get(f"/v1/projects/{story['id']}/overview").json()
     assert ov["page"] == {"v2": False}
+
+
+def test_each_row_carries_its_own_rerun_and_retry_as_the_run_offers_them(world, client, story):
+    rows = {i["id"]: i for i in _runs(world, client, story["id"])["items"]}
+    for r in rows.values():
+        assert {a["key"] for a in r["actions"]} <= {"rerun", "retry_step"}
+        assert all("enabled" in a and "label" in a for a in r["actions"])
+    # A finished run offers Rerun; a failed one's stopped step offers Retry (the run's own verdicts).
+    assert any(a["key"] == "rerun" for a in rows[story["new_good"]]["actions"])
+    retry = next((a for a in rows[story["failed"]]["actions"] if a["key"] == "retry_step"), None)
+    assert retry is not None and retry.get("step_id")

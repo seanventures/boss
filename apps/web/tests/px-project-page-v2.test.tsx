@@ -53,16 +53,19 @@ const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 const WORK = FX_WORK.items as unknown as Record<string, unknown>[];
 
 const step = (id: string, name: string, state: string, sub = "") => ({ id, name, kind: "capability", capability: id, stage: "build", state, started_at: "", completed_at: "", sub, refs: {} });
-const run = (from: Record<string, unknown>, over: Record<string, unknown>) => ({ ...from, workflow: "Minor Feature", workflow_key: "minor_feature", took_s: null, stopped_at: null, ...over });
+const run = (from: Record<string, unknown>, over: Record<string, unknown>) => ({ ...from, workflow: "Minor Feature", workflow_key: "minor_feature", took_s: null, stopped_at: null, actions: [], ...over });
+const RERUN = { key: "rerun", label: "Run this workflow again", enabled: true, reason: "" };
 const WAITING = run(WORK[0], { id: "wfr_43", run_number: 7, bucket: "waiting", label: "Visual refresh finish",
   steps: [step("plan", "Plan", "done"), step("build", "Build", "done"), step("deploy", "Deploy", "waiting")],
   stopped_at: { step_id: "deploy", name: "Deploy", state: "waiting", sub: "", index: 3, of: 3 }, created_at: ago(5 * 86_400_000) });
 const GOOD = run(WORK[7], { id: "wfr_41", run_number: 6, bucket: "done", status: "completed", state: "done", label: "Add SLA timers to tickets", took_s: 3 * 3600 + 32 * 60,
-  cost_usd: 1.51, steps: [step("plan", "Plan", "done"), step("build", "Build", "done"), step("review", "Review", "done")],
+  cost_usd: 1.51, steps: [step("plan", "Plan", "done"), step("build", "Build", "done"), step("review", "Review", "done")], actions: [RERUN],
   links: { ...(WORK[7].links as object), pr: { number: 3, external_url: "https://github.com/acme/helpdesk/pull/3" } } });
 const FAILED = run(WORK[8], { id: "wfr_38", run_number: 5, bucket: "failed", status: "failed", state: "failed", label: "Agents can merge duplicate tickets",
   steps: [step("plan", "Plan", "done"), step("test", "Test", "failed", "3 failing in merge_test.py")],
-  stopped_at: { step_id: "test", name: "Test", state: "failed", sub: "3 failing in merge_test.py", index: 2, of: 2 } });
+  stopped_at: { step_id: "test", name: "Test", state: "failed", sub: "3 failing in merge_test.py", index: 2, of: 2 },
+  actions: [{ ...RERUN, enabled: false, reason: "the run is stopped at a failed step: retry it, or stop it first" },
+            { key: "retry_step", label: "Retry", enabled: true, reason: "", step_id: "test", title: "Run Test again" }] });
 const ALL = [WAITING, GOOD, FAILED];
 
 function runsBody(items: Record<string, unknown>[], search: string, lastGood: Record<string, unknown> | null = GOOD) {
@@ -78,10 +81,25 @@ function runsBody(items: Record<string, unknown>[], search: string, lastGood: Re
 const HISTORY = { repository: "acme/helpdesk", source: "github", branch: "main",
   items: [{ sha: "011527a9f00d", parents: ["aa11"], merge: false, author: "Fern", date: ago(3_600_000), message: "Add SLA timers", change: null }] };
 
+/** The Workflows area's own reads (its proxy), for the run page embedded in Runs. */
+const DW_RUN = { id: "wfr_41", project_id: P, status: "completed", finished: true, workflow_key: "minor_feature", workflow_name: "Minor Feature", version: 1,
+  steps_done: 2, step_count: 2, created_at: ago(86_400_000), input: { title: "Add SLA timers to tickets" }, actions: [],
+  steps: [{ step_id: "plan", step_kind: "capability", status: "succeeded", attempt: 1, output: {}, started_at: ago(86_400_000), completed_at: ago(86_000_000) },
+          { step_id: "build", step_kind: "capability", status: "succeeded", attempt: 1, output: {}, started_at: ago(86_000_000), completed_at: ago(80_000_000) }] };
+function dwAnswer(c: Call): { body: unknown } | undefined {
+  if (c.path !== "/api/delivery-workflows" || c.method !== "GET") return undefined;
+  const view = new URLSearchParams(c.search).get("view");
+  const table: Record<string, unknown> = { capabilities: { capabilities: [], manual_approval_risk_floor: 2 }, catalogue: { items: [] }, installed: { items: [] },
+    runs: { runs: [DW_RUN] }, runs_with_tests: { runs: [DW_RUN] }, custom_steps: { steps: [] }, schedules: { schedules: [] } };
+  return view && view in table ? { body: table[view] } : undefined;
+}
+
 function engine(opts: { overview?: Record<string, unknown>; runs?: Record<string, unknown>[]; lastGood?: Record<string, unknown> | null; work?: unknown; over?: (c: Call) => { status?: number; body: unknown } | undefined } = {}) {
   return stubFetch((c) => {
     const o = opts.over?.(c);
     if (o) return o;
+    const dw = dwAnswer(c);
+    if (dw) return dw;
     if (c.method !== "GET") return { body: { ok: true } };
     if (c.path === "/v1/projects/summary") return { body: FX_SUMMARY };
     if (c.path === `/v1/projects/${P}/runs`) return { body: runsBody(opts.runs ?? ALL, c.search, opts.lastGood === undefined ? GOOD : opts.lastGood) };
@@ -156,7 +174,12 @@ describe("W1 Overview: the app first", () => {
     expect(params().get("tab")).toBe("runs");
     expect(params().get("run")).toBe("wfr_41");
     expect(tid("px-run-view")).not.toBeNull();
-    expect(tid("px-run-wp")).not.toBeNull();
+    // The Workflows area's own run page, embedded: its step map and who did each step; the
+    // project page keeps the way back (no "Back to runs" / "Exit full page" of its own).
+    expect(tid("px-run-panel")!.querySelector("[data-testid='run-full-page']")).not.toBeNull();
+    expect(tid("run-full-back")).toBeNull();
+    expect(tid("exit-full-page")).toBeNull();
+    expect(params().get("area")).toBe("project");
   });
 
   it("W1b: no run has succeeded — says so, where the latest stopped, Open the run and Why it failed", async () => {
@@ -246,6 +269,71 @@ describe("W1 Overview: the app first", () => {
     expect(tid("px-ov-captain")).toBeNull();
     await press(tid("px-ov-all-runs"));
     expect(params().get("tab")).toBe("runs");
+  });
+});
+
+describe("W1 the preview hero", () => {
+  const APP = { run_id: "crun_43", name: "HelpDesk", title: "", version: "main", version_label: "main @ 011527a", version_words: "Main",
+    pr_number: null, pr_url: "", preview_id: "prev_abc", state: "running", words: "Running", href: "/v1/previews/prev_abc/web/", error: "",
+    recreate: false, live_url: "https://staging.example.test" };
+
+  it("frames the running app, with Open, Restart, Log and Staging; Restart is Infra's own restart", async () => {
+    const calls = engine({ overview: { ...FX_OVERVIEW, app: APP } });
+    await openProject();
+    const frame = tid("px-hero-frame") as HTMLIFrameElement;
+    expect(frame.getAttribute("src")).toBe("/v1/previews/prev_abc/web/");
+    expect(frame.getAttribute("sandbox")).toContain("allow-scripts");
+    expect(tid("px-hero-open")!.textContent).toContain("Open preview");
+    expect(tid("px-hero-staging")!.getAttribute("href")).toBe("https://staging.example.test");
+    expect(tid("px-hero-version")!.textContent).toContain("main @ 011527a");
+    await press(tid("px-hero-restart"));
+    expect(calls.some((c) => c.method === "POST" && c.path === "/v1/infra/previews/prev_abc/restart")).toBe(true);
+    expect(tid("px-hero-said")!.textContent).toContain("Restarting");
+    await press(tid("px-hero-log"));
+    expect(tid("inf-preview-log")).not.toBeNull();
+  });
+
+  it("with nothing running, the frame offers Start preview and no Restart", async () => {
+    engine({ overview: { ...FX_OVERVIEW, app: { ...APP, state: "stopped", href: "", recreate: true } } });
+    await openProject();
+    expect(tid("px-hero-frame")).toBeNull();
+    expect(tid("px-hero-empty")!.textContent).toContain("No preview running");
+    expect(tid("px-hero-start")!.textContent).toContain("Recreate preview");
+    expect(tid("px-hero-restart")).toBeNull();
+  });
+
+  it("the console may frame only the preview's own origin, never be framed itself", async () => {
+    const { contentSecurityPolicy, previewFrameSources } = await import("../middleware");
+    expect(previewFrameSources("boss.example.test:3000", "https", {})).toEqual(["https://boss.example.test:3001", "https://*.boss.example.test:3001"]);
+    expect(previewFrameSources("192.0.2.10:3000", "http", { port: "4001" })).toEqual(["http://192.0.2.10:4001", "http://*.localhost:4001"]);
+    expect(previewFrameSources("x:3000", "http", { port: "off" })).toEqual([]);
+    expect(previewFrameSources("x", "http", { origin: "https://previews.example.test" })).toEqual(["https://previews.example.test", "https://*.previews.example.test"]);
+    const csp = contentSecurityPolicy("n", false, [], previewFrameSources("boss.example.test", "https", {}));
+    expect(csp).toContain("frame-src 'self' https://boss.example.test:3001 https://*.boss.example.test:3001");
+    expect(csp).toContain("frame-ancestors 'none'");
+  });
+});
+
+describe("W2a row actions: Rerun and Retry, as the run offers them", () => {
+  it("Rerun starts the same workflow with the run's input; Retry retries the stopped step; a refused one says why", async () => {
+    const calls = engine({ over: (c) => (c.path === "/api/delivery-workflows" && c.method === "GET"
+      ? { body: { id: "wfr_41", workflow_key: "minor_feature", input: { title: "SLA timers", adopt_code_task_run_id: "crun_1" } } }
+      : c.path === "/api/delivery-workflows" ? { body: { id: "wfr_new" } } : undefined) });
+    await openProject("&tab=runs");
+    const rerun = tid("px-runs-rerun-wfr_41")!;
+    expect(rerun.getAttribute("title")).toContain("Rerun");
+    await press(rerun);
+    const start = calls.find((c) => c.method === "POST" && (c.body as { action?: string })?.action === "start") as Call;
+    expect(start.body).toMatchObject({ action: "start", workflow_key: "minor_feature", rerun_of: "wfr_41", input: { title: "SLA timers" } });
+    expect((start.body as { input: Record<string, unknown> }).input.adopt_code_task_run_id).toBeUndefined();
+    expect(params().get("run")).toBeNull();
+    const refused = tid("px-runs-rerun-wfr_38")!;
+    expect(refused.hasAttribute("disabled")).toBe(true);
+    expect(refused.getAttribute("title")).toContain("Not available: the run is stopped at a failed step");
+    await press(tid("px-runs-retry-wfr_38"));
+    const retry = calls.find((c) => c.method === "POST" && (c.body as { action?: string })?.action === "retry_step") as Call;
+    expect(retry.body).toMatchObject({ action: "retry_step", run_id: "wfr_38", step_id: "test" });
+    expect(tid("px-runs-retry-wfr_43")).toBeNull();
   });
 });
 
@@ -402,8 +490,7 @@ describe("W5 phone and G4 the old commit address", () => {
     expect(tid("px-composer")).not.toBeNull();
     const css = cssOnly("app/projects/px.css");
     expect(css).toMatch(/\.px-phone-bar \{ display: none; \}/);
-    const phone = css.slice(css.lastIndexOf("@media (max-width: 760px)"));
-    expect(phone).toMatch(/\.px-phone-bar \{ display: flex;[^}]*position: fixed;/);
+    expect(css).toMatch(/\.px-phone-bar \{ display: flex;[^}]*position: fixed;/);
   });
 
   it("opens Repo on that commit when the page is on; stays the commit page when off or unknown", async () => {

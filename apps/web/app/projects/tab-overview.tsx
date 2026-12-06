@@ -32,6 +32,7 @@ import { addFeaturePatch } from "../../lib/compose-links";
 import { YourAppCard } from "./your-app";
 import { AboutCard } from "./about-app";
 import { BuildChip, ChangeButton, LastGoodRunCard } from "./run-cards";
+import { PreviewHero } from "./preview-hero";
 
 /** Each Needs-you card's icon, by what it asks. */
 /** Where a What's-next item came from, in words and an icon. */
@@ -550,7 +551,7 @@ function OverviewHome({ ctx, parts }: { ctx: PxCtx; parts: OverviewParts }) {
       <div className="px-split px-ov-hero" data-testid="px-ov-hero">
         <div className="px-stack">
           {/* 1 THE PREVIEW HERO: the app first (Your app: Open, Recreate, Try it live). */}
-          {ov.app ? <YourAppCard app={ov.app} projectId={ctx.projectId} actor={ctx.actor} onStarted={ctx.refreshOverview} />
+          {ov.app ? <PreviewHero ctx={ctx} app={ov.app} />
             : (
               <section className="px-card" data-testid="px-ov-app-none">
                 <div className="px-card-h"><Ico icon={AppWindow} c="teal" /><h2>Your app</h2><Tag tone="idle">Not built yet</Tag></div>
@@ -558,6 +559,8 @@ function OverviewHome({ ctx, parts }: { ctx: PxCtx; parts: OverviewParts }) {
                 <ChangeButton ctx={ctx} testid="px-ov-app-change" size="s" />
               </section>
             )}
+          {/* Demo logins and the live URL, under the preview (W1). */}
+          {parts.tryItCard}
           {/* 2 THE LAST GOOD RUN, or honestly none. */}
           <LastGoodRunCard ctx={ctx} />
         </div>
@@ -594,7 +597,6 @@ function OverviewHome({ ctx, parts }: { ctx: PxCtx; parts: OverviewParts }) {
                       cost ? `Cost this week $${(cost.on_subscription ? 0 : cost.usd).toFixed(2)}` : ""].filter(Boolean).join(" · ")}>
         <CaptainCard ctx={ctx} />
         <NextCard ctx={ctx} />
-        {parts.tryItCard}
       </Fold>
     </div>
   );

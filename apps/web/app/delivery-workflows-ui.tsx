@@ -771,12 +771,22 @@ function setAreaUrl(patch: Record<string, string | null>, mode: "push" | "replac
  *  leaving the editor, or switching tab, leaves the full page too. */
 const EDITOR_PARAMS = { wf: null, step: null, view: null, v: null, from: null, [PAGE_PARAM]: null } as const;
 
-export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { projectId: string; actor: string; homeProjectId?: string | null }) {
+/** ONE RUN, DRAWN INSIDE ANOTHER SCREEN (BOSSAPP-1575: the project page's Runs tab): the run's
+ *  full page — its step map, who did each step, the step's own actions — with the host's own
+ *  way back. The host owns the address: this area reads and writes none of its own (`tab`,
+ *  `wfr`, `page`, `wf`), so it never moves the project page. */
+export type EmbeddedRun = { runId: string; back: React.ReactNode };
+
+export function DeliveryWorkflows({ projectId, actor, homeProjectId, embed = null }: {
+  projectId: string; actor: string; homeProjectId?: string | null; embed?: EmbeddedRun | null;
+}) {
   const [tab, setTabState] = useState<AreaTab>("runs");
   const [editing, setEditing] = useState<string | null>(null);
   /** `page=full`: the workflow, or the run, the URL names, with the whole window. */
-  const [fullPage, setFullPage] = useState(false);
+  const [fullPageUrl, setFullPage] = useState(false);
+  const fullPage = embed ? true : fullPageUrl;
   useEffect(() => {
+    if (embed) return;
     const read = () => {
       const now = readAreaUrl(window.location.search);
       setFullPage(readFullPage(window.location.search) !== null);
@@ -1074,6 +1084,7 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
   // app's branch; `?new=1` / `?compose=new|template` open the one Add-project wizard. Each is a
   // one-shot command, consumed on read so a later navigation cannot re-deliver it.
   useEffect(() => {
+    if (embed) return;
     const read = () => {
       const intent = readComposeIntent(window.location.search);
       if (!intent.open) return;
@@ -1097,6 +1108,7 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
   // PREFILLED FROM WHERE IT CAME. An old "Build it" link carries its brief (`?brief=&title=`):
   // the Add-project wizard opens with it written in (start-host reads both), never started unseen.
   useEffect(() => {
+    if (embed) return;
     const read = () => {
       const pre = readComposerPrefill(window.location.search);
       if (!pre) return;
@@ -1107,8 +1119,9 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
     return () => window.removeEventListener("popstate", read);
   }, []);
 
-  // OPEN THE RUN THE OPERATOR WAS SENT HERE TO SEE (`?wfr=<id>`).
+  // OPEN THE RUN THE OPERATOR WAS SENT HERE TO SEE (`?wfr=<id>`), or the one the host embeds.
   useEffect(() => {
+    if (embed) { setOpenRun(embed.runId); return; }
     const read = () => {
       const wanted = new URLSearchParams(window.location.search).get("wfr");
       if (wanted) setOpenRun(wanted);
@@ -1116,7 +1129,7 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
     read();
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
-  }, []);
+  }, [embed?.runId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // While a preview is coming up, its URL appears on its own: the preview's events and the
   // step's state on the live stream read the runs again (BOSSAPP-1510; it polled every 5 s).
@@ -1453,8 +1466,9 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
             actor={actor} roles={roles}
             // FROM A RUN, THE WORKFLOW OPENS FULL PAGE: a run is read at the whole flow's scale.
             onOpenWorkflow={(key) => openWorkflow(key, {}, true)}
-            fullPageRun={fullPage ? openRun : null}
-            onFullPage={openRunFullPage}
+            fullPageRun={fullPage ? (embed ? embed.runId : openRun) : null}
+            onFullPage={embed ? undefined : openRunFullPage}
+            embedBack={embed ? embed.back : undefined}
             // NOT THE WORKER'S PUMP. What an operator means by "Advance" is "is anything stuck
             // that could move now?", which is a re-check of each unfinished run: the console key
             // may do that, and it says what it put back.
@@ -1814,7 +1828,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
                    onBound, projectId, actor, roles,
                    previewStarting, onOpenWorkflow,
                    targets, hosts, highlightRun, onNewProject,
-                   onRerunFrom, showTests, onShowTests, fullPageRun, onFullPage,
+                   onRerunFrom, showTests, onShowTests, fullPageRun, onFullPage, embedBack,
                    tagFilter, onTagFilter }: {
   projectId: string;
   /** The tag chips the list is filtered by, and how to change them (BOSSAPP-1519). Absent: no
@@ -1823,6 +1837,8 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
   onTagFilter?: (terms: string[]) => void;
   /** The run shown with the whole window (`wfr=<id>&page=full`), or null for the list. */
   fullPageRun?: string | null;
+  /** Drawn inside another screen (EmbeddedRun): its way back, in place of "Back to runs". */
+  embedBack?: React.ReactNode;
   /** Open one run full page, or (null) leave it for the list. Absent: no full page offered. */
   onFullPage?: (runId: string | null) => void;
   /** Start a NEW run from one step of a finished run, earlier steps pinned to this run's. */
@@ -2010,7 +2026,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
   if (fullPageRun) {
     // OPENED FROM A WORK ROW (`from=work`, design #287): the way back is to Work.
     const fromWork = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("from") === "work";
-    const back = fromWork ? (
+    const back = embedBack ? embedBack : fromWork ? (
       <a className="wf-btn wf-btn-ghost wf-back" data-testid="run-full-back-work"
          href={projectHref(projectId, { tab: "work" })}>
         <ArrowLeft size={14} weight="bold" aria-hidden />Work
@@ -2054,11 +2070,12 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
           ) : null}
           {/* THE HEADER LINE: Change #N · Preview · Staging · Prod · "Your move: <button>". */}
           <div className="dw-full-work"><RunWorkLine projectId={runProject(fullRun, projectId)} runId={fullRun.id} actor={actor} /></div>
+          {embedBack ? null : (
           <button type="button" className="wf-btn wf-btn-ghost dw-full-exit" data-testid="exit-full-page"
                   title="Back to the list, with this run open"
                   onClick={() => onFullPage?.(null)}>
             <CornersIn size={14} weight="bold" aria-hidden /> Exit full page
-          </button>
+          </button>)}
         </header>
         {noticeFor(fullRun)}
         <LearnedStrip people projectId={runProject(fullRun, projectId)} actor={actor} runId={fullRun.id}
