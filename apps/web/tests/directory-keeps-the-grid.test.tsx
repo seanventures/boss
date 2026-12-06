@@ -80,7 +80,7 @@ describe("Directory", () => {
                                 retired={[agent("old")]} live={new Map([["qa", { state: "needs_you", line: "x" }]])}
                                 search="" onCreate={() => {}} />);
     expect($$("[data-testid^='wf-filter-']").map((b) => b.textContent))
-      .toEqual(["All 3", "On duty", "Has done work 2", "Retired 1"]);
+      .toEqual(["All 3", "On duty", "Has done work 2", "Retired 1", "Crews"]);
     expect($('[data-testid="wf-filter-needs_you"]')).toBeNull();
     expect($('[data-testid="roster-ungoverned"]')!.textContent).toBe("1 unregistered");
     await act(async () => { $('[data-testid="wf-filter-retired"]')!.click(); });
@@ -101,5 +101,24 @@ describe("Directory", () => {
                                 live={new Map()} search="pm" onCreate={() => {}} />);
     expect($('[data-testid="wf-agent-pm"]')).not.toBeNull();
     expect($('[data-testid="wf-agent-qa"]')).toBeNull();
+  });
+
+  it("installs a crew from the Directory: Crews opens the crew catalogue (BOSSAPP-1566)", async () => {
+    await render(<DirectoryView projectId="p1" actor="ceo" everyone={[agent("qa")]} retired={[]}
+                                live={new Map()} search="" onCreate={() => {}} />);
+    expect($('[data-testid="agency-crew-bundles-card"]')).toBeNull();
+    const crews = $('[data-testid="wf-filter-crews"]')!;
+    expect(crews.getAttribute("title")).toMatch(/crew/i);
+    expect(crews.querySelector("svg")).not.toBeNull();
+    await act(async () => { crews.click(); });
+    for (let i = 0; i < 4; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect($('[data-testid="ag-dir-crews"] [data-testid="agency-crew-bundles-card"]')).not.toBeNull();
+    expect(crews.getAttribute("aria-pressed")).toBe("true");
+    // The card asked the catalogue for its crews.
+    expect((fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      .some(([url]) => String(url).includes("/v1/agency-crews"))).toBe(true);
+    // Pressed again, back to the grid.
+    await act(async () => { crews.click(); });
+    expect($('[data-testid="agency-crew-bundles-card"]')).toBeNull();
   });
 });

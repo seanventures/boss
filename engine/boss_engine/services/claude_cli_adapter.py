@@ -675,6 +675,10 @@ class ClaudeCliAdapter(CliChatBrain):
         # could not answer that". The prompt goes on stdin once it is large; small ones keep the
         # argv form so nothing changes for the common case.
         via_stdin = len(prompt.encode("utf-8", "ignore")) > 96_000
+        # A PROMPT IS NEVER A FLAG (tool_free_spawn): `-p` takes no value, so a prompt starting
+        # with `-` ("--mcp-config=…", or a "- " list) would be parsed by the CLI as an option.
+        # It goes on stdin, where it can only be text.
+        via_stdin = via_stdin or prompt.startswith("-")
         cmd = [
             self._claude_bin(),
             *(("-p",) if via_stdin else ("-p", prompt)),

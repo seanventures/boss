@@ -57,6 +57,9 @@ def pass_values(results: list[dict[str, Any]], tasks: list[str]) -> dict[str, li
         tin = sum(float(m.get("tokens_in") or 0) for m in ms)
         cread = sum(float(m.get("cache_read_tokens") or 0) for m in ms)
         out["cache_share"].append(cread / tin if tin else 0.0)
+        made = sum(float(m.get("mutants_total") or 0) for m in ms)
+        killed = sum(float(m.get("mutants_killed") or 0) for m in ms)
+        out["mutation_score"].append(killed / made if made else 0.0)
         for metric in METRICS:
             if metric.aggregate == "sum":
                 out[metric.name].append(sum(float(m.get(metric.name) or 0) for m in ms))
@@ -77,8 +80,14 @@ def config_diff(base: dict[str, Any], cand: dict[str, Any]) -> dict[str, list[An
     return {k: [a.get(k), b.get(k)] for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)}
 
 
+def arm_of(report: dict[str, Any]) -> str:
+    """The run's arm (`--arm`); a report from before arms existed is the core arm."""
+    return str((report.get("run") or {}).get("arm") or "core")
+
+
 def comparable(base: dict[str, Any], cand: dict[str, Any], *, allow_suite_change: bool = False,
-               allow_cross_engine: bool = False, allow_cross_level: bool = False) -> list[str]:
+               allow_cross_engine: bool = False, allow_cross_level: bool = False,
+               allow_cross_arm: bool = False) -> list[str]:
     """Why these two reports cannot be compared (an empty list: they can)."""
     b, c = base.get("run") or {}, cand.get("run") or {}
     why = []
@@ -94,16 +103,19 @@ def comparable(base: dict[str, Any], cand: dict[str, Any], *, allow_suite_change
     if b.get("level") != c.get("level") and not allow_cross_level:
         why.append(f"different scaffold levels ({b.get('level')} vs {c.get('level')}): pass "
                    "--cross-level to compare BOSS's pipeline with the bare baseline on purpose")
+    if arm_of(base) != arm_of(cand) and not allow_cross_arm:
+        why.append(f"different arms ({arm_of(base)} vs {arm_of(cand)}): pass --cross-arm to "
+                   "compare the arms on purpose (the A/B of BOSSAPP-1579)")
     return why
 
 
 def compare(base: dict[str, Any], cand: dict[str, Any], rules: dict[str, Any], *,
             allow_suite_change: bool = False, allow_cross_engine: bool = False,
-            allow_cross_level: bool = False) -> dict[str, Any]:
+            allow_cross_level: bool = False, allow_cross_arm: bool = False) -> dict[str, Any]:
     """The comparison of two reports under `rules` (suite.rules_for). See the module docstring."""
     reasons = comparable(base, cand, allow_suite_change=allow_suite_change,
                          allow_cross_engine=allow_cross_engine,
-                         allow_cross_level=allow_cross_level)
+                         allow_cross_level=allow_cross_level, allow_cross_arm=allow_cross_arm)
     base_tasks = {r["task_id"] for r in base.get("results") or [] if not r.get("skipped")}
     cand_tasks = {r["task_id"] for r in cand.get("results") or [] if not r.get("skipped")}
     common = sorted(base_tasks & cand_tasks)
@@ -111,10 +123,10 @@ def compare(base: dict[str, Any], cand: dict[str, Any], rules: dict[str, Any], *
         reasons.append("the two runs share no measured task")
     out: dict[str, Any] = {
         "baseline": {k: (base.get("run") or {}).get(k) for k in
-                     ("id", "baseline_name", "engine", "model", "level", "suite_version",
+                     ("id", "baseline_name", "engine", "model", "level", "arm", "suite_version",
                       "suite_sha256", "boss_sha", "config_fingerprint", "repeat")},
         "candidate": {k: (cand.get("run") or {}).get(k) for k in
-                      ("id", "engine", "model", "level", "suite_version", "suite_sha256",
+                      ("id", "engine", "model", "level", "arm", "suite_version", "suite_sha256",
                        "boss_sha", "config_fingerprint", "repeat")},
         "tasks": common,
         "only_in_baseline": sorted(base_tasks - cand_tasks),
@@ -143,6 +155,8 @@ def compare(base: dict[str, Any], cand: dict[str, Any], rules: dict[str, Any], *
         worsening = delta if metric.better == "lower" else -delta
         if abs(delta) <= band + _EPS:
             verdict = "same"
+        elif metric.informational:
+            verdict = "info"     # reported, never a verdict on its own
         elif worsening > 0:
             verdict = "worse"
             worse.append(metric.name)
@@ -184,6 +198,9 @@ def compare(base: dict[str, Any], cand: dict[str, Any], rules: dict[str, Any], *
         out["notes"].append("compared on the tasks both runs measured only")
     if (base.get("run") or {}).get("level") != (cand.get("run") or {}).get("level"):
         out["notes"].append("different scaffold levels compared on purpose (--cross-level)")
+    if arm_of(base) != arm_of(cand):
+        out["notes"].append(f"different arms compared on purpose (--cross-arm): "
+                            f"{arm_of(base)} vs {arm_of(cand)}")
     unknown = sorted({name for r in (base.get("results") or []) + (cand.get("results") or [])
                       for name in (r.get("telemetry_unknown") or [])})
     if unknown:
@@ -210,7 +227,8 @@ def _per_task(base: list[dict], cand: list[dict], tasks: list[str]) -> dict[str,
             "success": [sum(1 for r in b if r.get("success")), len(b),
                         sum(1 for r in c if r.get("success")), len(c)],
         }
-        for name in ("wall_s", "cost_usd", "model_calls", "repair_rounds", "interventions"):
+        for name in ("wall_s", "cost_usd", "model_calls", "repair_rounds", "interventions",
+                     "seeded_bugs_caught", "test_iterations_to_green"):
             bm = stats([float((r.get("metrics") or {}).get(name) or 0) for r in b])["mean"]
             cm = stats([float((r.get("metrics") or {}).get(name) or 0) for r in c])["mean"]
             entry[name] = [bm, cm]
@@ -227,7 +245,7 @@ def _fmt(name: str, v: Optional[float]) -> str:
         return "-"
     if abs(v) < _EPS:
         v = 0.0     # never "-0.0%"
-    if name in ("success_rate", "cache_share"):
+    if name in ("success_rate", "cache_share", "mutation_score"):
         return f"{v * 100:.1f}%"
     if name == "cost_usd":
         return f"${v:.4f}"
@@ -241,9 +259,10 @@ def render(cmp: dict[str, Any]) -> str:
     lines = []
     b, c = cmp["baseline"], cmp["candidate"]
     lines.append(f"baseline  {b.get('baseline_name') or b.get('id')}  engine={b.get('engine')} "
-                 f"level={b.get('level')} boss={str(b.get('boss_sha') or '')[:10]} "
+                 f"level={b.get('level')} arm={b.get('arm') or 'core'} boss={str(b.get('boss_sha') or '')[:10]} "
                  f"config={b.get('config_fingerprint')} passes={b.get('repeat')}")
     lines.append(f"candidate {c.get('id')}  engine={c.get('engine')} level={c.get('level')} "
+                 f"arm={c.get('arm') or 'core'} "
                  f"boss={str(c.get('boss_sha') or '')[:10]} config={c.get('config_fingerprint')} "
                  f"passes={c.get('repeat')}")
     if cmp["verdict"] == "not_comparable":
@@ -254,17 +273,17 @@ def render(cmp: dict[str, Any]) -> str:
         lines.append(f"config changed: {changed}")
     lines.append(f"tasks: {len(cmp['tasks'])} ({', '.join(cmp['tasks'])})")
     lines.append("")
-    lines.append(f"{'metric':<14} {'baseline':>14} {'candidate':>14} {'delta':>12} "
+    lines.append(f"{'metric':<24} {'baseline':>14} {'candidate':>14} {'delta':>12} "
                  f"{'noise band':>11} {'spread b/c':>21}  verdict")
     for name, m in cmp["metrics"].items():
         spread = (f"{_fmt(name, m['baseline']['stdev'])}/{_fmt(name, m['candidate']['stdev'])}")
-        lines.append(f"{name:<14} {_fmt(name, m['baseline']['mean']):>14} "
+        lines.append(f"{name:<24} {_fmt(name, m['baseline']['mean']):>14} "
                      f"{_fmt(name, m['candidate']['mean']):>14} "
                      f"{('+' if m['delta'] > 0 else '') + _fmt(name, m['delta']):>12} "
                      f"{_fmt(name, m['noise_band']):>11} {spread:>21}  {m['verdict']}")
     lines.append("")
     for g in cmp["guards"]:
-        lines.append(f"guard {g['metric']:<14} {g['rule']:<18} worsening "
+        lines.append(f"guard {g['metric']:<24} {g['rule']:<18} worsening "
                      f"{_fmt(g['metric'], g['worsening'])} (allowed {_fmt(g['metric'], g['allowed_worsening'])}, "
                      f"noise {_fmt(g['metric'], g['noise_band'])})  {g['status'].upper()}")
     regressed = [t for t, e in cmp.get("per_task", {}).items()

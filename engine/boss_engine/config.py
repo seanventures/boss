@@ -106,6 +106,9 @@ class Settings(BaseSettings):
     # AGENT TEMPLATE LINKS (BOSSAPP-1564, services/agent_templates.py): which Agency template each
     # agent relates to, and the mapper that links them at seed, boot and create. On by default.
     agent_template_links_enabled: bool = Field(default=True, alias="BOSS_AGENT_TEMPLATE_LINKS")
+    # REPO BROWSE (BOSSAPP-1576, routers/repo_browse.py): a project's repository at any ref —
+    # tree, file, history, blame, compare. On unless the install turns it off.
+    repo_browse_enabled: bool = Field(default=True, alias="BOSS_REPO_BROWSE_ENABLED")
     backup_interval_minutes: int = Field(
         default=60, alias="BOSS_BACKUP_INTERVAL_MINUTES", ge=5, le=7 * 24 * 60
     )
@@ -1474,6 +1477,14 @@ class Settings(BaseSettings):
     # How long, in all, it waits for the per-minute (burst) budget to free before giving up.
     workflow_precheck_agent_max_wait_seconds: int = Field(
         default=180, alias="BOSS_WORKFLOW_PRECHECK_AGENT_MAX_WAIT_SECONDS", ge=0)
+    # THE FIT CHECK (BOSSAPP-1570, services/workflow_fit.py): Helm's Add project turn scores the
+    # offered workflows against the brief; code turns the best score into reuse, fork or design.
+    # Off: only the closest standard workflow is ever offered (the verdict is still recorded).
+    dynamic_workflow_design: int = Field(default=1, alias="BOSS_DYNAMIC_WORKFLOW_DESIGN")
+    workflow_fit_reuse_threshold: int = Field(
+        default=80, alias="BOSS_WORKFLOW_FIT_REUSE_THRESHOLD", ge=0, le=100)
+    workflow_fit_fork_threshold: int = Field(
+        default=55, alias="BOSS_WORKFLOW_FIT_FORK_THRESHOLD", ge=0, le=100)
     # Turn cap for the MICRO-VM GUEST agent (a separate limit from the host cap above). BOSS sends
     # this in the sandbox submit contract; the sandbox-service must honor it to take effect (else it
     # falls back to the service's own ~40 default). Higher lets app-scale tasks finish.

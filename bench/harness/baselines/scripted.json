@@ -1,23 +1,25 @@
 {
  "schema": "boss-harness-bench/1",
  "run": {
-  "id": "hbr_48a420d589ba4f129c76",
+  "id": "hbr_2f8b28d035b5470d9d18",
   "suite": "boss-harness",
-  "suite_version": "1",
-  "suite_sha256": "711fd0435f6eced602b7cbfae28c82c8a8f90a7d968e5ed4e396d7b33a904f1a",
+  "suite_version": "2",
+  "suite_sha256": "fe20e5ae09dbceaa1b3fb9b82b67fcadabeafdb38acb12a8ac538577f87ceafa",
   "engine": "scripted",
   "model": null,
   "level": "delegate",
-  "boss_sha": "e3082f3d8acda02554930dcae78bf79b9e493548",
+  "arm": "core",
+  "boss_sha": "cf1c2514cfa8d8013c83dad778372f1d606097b6",
   "boss_dirty": false,
   "config": {
    "engine": "scripted",
    "model": null,
    "level": "delegate",
+   "arm": "core",
    "profile": "balanced",
    "risk_tier": 1,
    "settings": {
-    "code_repair_max_retries": 0,
+    "code_repair_max_retries": 1,
     "code_review_inrun_max_rounds": 2,
     "code_review_repair_max_rounds": 2,
     "code_review_panel_size": 1,
@@ -33,7 +35,7 @@
     "extra_faults": []
    }
   },
-  "config_fingerprint": "64fa40c044a6b57f",
+  "config_fingerprint": "b075455c9769ab12",
   "rules": {
    "k_stdev": 2.0,
    "metrics": {
@@ -70,6 +72,19 @@
     },
     "interventions": {
      "abs_floor": 0
+    },
+    "tests_added": {
+     "abs_floor": 0,
+     "rel_floor": 0
+    },
+    "seeded_bugs_caught": {
+     "abs_floor": 0
+    },
+    "mutation_score": {
+     "abs_floor": 0.0
+    },
+    "test_iterations_to_green": {
+     "abs_floor": 0
     }
    },
    "guards": {
@@ -90,6 +105,15 @@
     },
     "repair_rounds": {
      "max_rise": 0
+    },
+    "seeded_bugs_caught": {
+     "max_drop": 0
+    },
+    "mutation_score": {
+     "max_drop": 0.0
+    },
+    "test_iterations_to_green": {
+     "max_rise": 0
     }
    }
   },
@@ -101,14 +125,20 @@
    "helpdesk-stats",
    "textkit-truncate",
    "new-slug-service",
-   "new-tempconv"
+   "new-tempconv",
+   "ui-merge-duplicates",
+   "ui-view-filter",
+   "svc-double-booking",
+   "svc-free-time",
+   "be-redelivery",
+   "be-fx"
   ],
   "repeat": 1,
   "budget_usd": null,
-  "started_at": "2026-11-10T20:16:45+00:00",
-  "project_id": "p_benchc563c0b931",
+  "started_at": "2026-12-06T09:28:56+00:00",
+  "project_id": "p_bench48c259c848",
   "status": "completed",
-  "finished_at": "2026-11-10T20:18:29+00:00",
+  "finished_at": "2026-12-06T09:36:00+00:00",
   "baseline_name": "scripted"
  },
  "results": [
@@ -119,13 +149,13 @@
    "success": true,
    "fixture": {
     "name": "helpdesk-lite",
-    "commit": "ffd490310b4d03849c1216ba7395d95803038d43",
+    "commit": "33f962e5f9ba118911536f5916dd9c56c3587e10",
     "sha256": "7078ec19e52b20f32f1484881040b8dfd3e9d20fb8c06af07c23aae9db8db871"
    },
    "scripted_faults": [],
-   "code_task_run_id": "crun_f0480273a92b445fa92c",
+   "code_task_run_id": "crun_e4876af842304fa789d4",
    "lineage": [
-    "crun_f0480273a92b445fa92c"
+    "crun_e4876af842304fa789d4"
    ],
    "components": {
     "completed": true,
@@ -139,11 +169,11 @@
    "status": "completed",
    "phase": "done",
    "error": null,
-   "pull_request_url": "https://github.com/bench/bench-helpdesk-classify-case-1-2cae98/pull/1",
+   "pull_request_url": "https://github.com/bench/bench-helpdesk-classify-case-1-b07ad9/pull/1",
    "metrics": {
-    "wall_s": 14.33,
-    "tokens_in": 9993,
-    "tokens_out": 231,
+    "wall_s": 26.76,
+    "tokens_in": 10633,
+    "tokens_out": 453,
     "cache_read_tokens": 0,
     "cache_write_tokens": 0,
     "cache_share": 0.0,
@@ -155,62 +185,70 @@
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 1,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null
    },
    "calls": {
     "by_stage": {
      "design": {
       "calls": 1,
-      "tokens_in": 861,
-      "tokens_out": 88,
+      "tokens_in": 1297,
+      "tokens_out": 14,
+      "cost_usd_micros": 0
+     },
+     "standards": {
+      "calls": 1,
+      "tokens_in": 64,
+      "tokens_out": 108,
+      "cost_usd_micros": 0
+     },
+     "spec": {
+      "calls": 1,
+      "tokens_in": 566,
+      "tokens_out": 108,
+      "cost_usd_micros": 0
+     },
+     "plan": {
+      "calls": 1,
+      "tokens_in": 842,
+      "tokens_out": 14,
       "cost_usd_micros": 0
      },
      "review_plan": {
       "calls": 1,
-      "tokens_in": 293,
+      "tokens_in": 626,
       "tokens_out": 14,
       "cost_usd_micros": 0
      },
      "write_tests": {
       "calls": 1,
-      "tokens_in": 1608,
+      "tokens_in": 1791,
       "tokens_out": 19,
       "cost_usd_micros": 0
      },
      "implement": {
       "calls": 1,
-      "tokens_in": 1913,
+      "tokens_in": 2194,
       "tokens_out": 13,
       "cost_usd_micros": 0
      },
-     "quality": {
+     "review_panel": {
       "calls": 1,
-      "tokens_in": 587,
-      "tokens_out": 16,
+      "tokens_in": 2549,
+      "tokens_out": 137,
       "cost_usd_micros": 0
      },
-     "security_check": {
+     "acceptance_check": {
       "calls": 1,
-      "tokens_in": 1341,
-      "tokens_out": 27,
-      "cost_usd_micros": 0
-     },
-     "check_tests": {
-      "calls": 1,
-      "tokens_in": 465,
-      "tokens_out": 4,
-      "cost_usd_micros": 0
-     },
-     "consistency_check": {
-      "calls": 1,
-      "tokens_in": 1217,
-      "tokens_out": 21,
-      "cost_usd_micros": 0
-     },
-     "review_code": {
-      "calls": 1,
-      "tokens_in": 1708,
-      "tokens_out": 29,
+      "tokens_in": 704,
+      "tokens_out": 26,
       "cost_usd_micros": 0
      }
     },
@@ -221,14 +259,13 @@
      "scripted-v1"
     ],
     "routes": [
-     "route_4cefcc6787fe41c2",
-     "route_7a0b7e2c956848f2",
-     "route_8987896f60b94faf",
-     "route_a8f3e5b84b374f40",
-     "route_aa4d944fabdc4d9f",
-     "route_c3d8e9b095964e5d",
-     "route_ca5e35fcc65749c9",
-     "route_ecce42343e0d4e80"
+     "route_30735742c29d4484",
+     "route_55c0809bf9014581",
+     "route_a146535be896449a",
+     "route_a1d86aa2f7d9449a",
+     "route_ba2f2a4838ba4ae8",
+     "route_cba0d570aabd452c",
+     "route_ccbc6ea26bd648dd"
     ],
     "failed_calls": 0,
     "price_estimated_calls": 0,
@@ -240,6 +277,7 @@
     "adversarial_verdict": "survived",
     "review": "passed",
     "passed": [
+     "acceptance_met",
      "app_serves",
      "code_review_passed",
      "code_written",
@@ -257,6 +295,7 @@
    },
    "interventions_asked": [],
    "events": [
+    "code_task.acceptance_checked",
     "code_task.app_serve_checked",
     "code_task.auto_preview_skipped",
     "code_task.base_branch_resolved",
@@ -267,11 +306,14 @@
     "code_task.github_mirror",
     "code_task.github_plane",
     "code_task.integration_ref",
+    "code_task.plan_coverage_checked",
     "code_task.pr_opened",
     "code_task.precheck_app_env",
-    "code_task.quality_pass",
+    "code_task.quality_pass_skipped",
     "code_task.retrospective",
     "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
     "code_task.started",
     "code_task.streams_chosen",
     "code_task.test_budget",
@@ -283,7 +325,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head 9994bff0e6 base ffd490310b"
+      "detail": "head 57e48b1067 base 33f962e5f9"
      },
      {
       "check": "src/classify.js changed",
@@ -293,26 +335,30 @@
      {
       "check": "the task's own tests pass on a clean checkout: npm test",
       "ok": true,
-      "detail": "exit 0 in 0.2s: n more confidence (0.230709ms)\n\u2714 capital letters do not hide a keyword (0.315416ms)\n\u2714 a new ticket is open and filed under its category (1.411583ms)\n\u2714 a ticket needs a title (0.189291ms)\n\u2714 tickets are listed newest first (0.095542ms)\n\u2714 a ticket can be closed, and only to a known status (0.099042ms)\n\u2139 tests 12\n\u2139 suites 0\n\u2139 pass 12\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 90.623833\n"
+      "detail": "exit 0 in 0.4s: n more confidence (0.263917ms)\n\u2714 capital letters do not hide a keyword (0.492417ms)\n\u2714 a new ticket is open and filed under its category (1.740208ms)\n\u2714 a ticket needs a title (1.239083ms)\n\u2714 tickets are listed newest first (0.148917ms)\n\u2714 a ticket can be closed, and only to a known status (0.117667ms)\n\u2139 tests 12\n\u2139 suites 0\n\u2139 pass 12\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 107.63475\n"
      },
      {
       "check": "held acceptance tests: node --test bench_acceptance/classify_case.accept.mjs",
       "ok": true,
-      "detail": "exit 0 in 0.1s: \u2714 a keyword matches whatever its case (0.33675ms)\n\u2714 case does not change confidence (0.373416ms)\n\u2714 unmatched words are still Other (0.048042ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 32.17575\n"
+      "detail": "exit 0 in 0.3s: \u2714 a keyword matches whatever its case (0.803625ms)\n\u2714 case does not change confidence (0.948167ms)\n\u2714 unmatched words are still Other (0.108917ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 87.102583\n"
      }
     ],
-    "head": "9994bff0e64e5c9dea6423d695db93d9ae59bec1",
+    "head": "57e48b1067eea822cd5b4c2d42eab80d1498b7c6",
     "changed_files": [
      "package-lock.json",
      "src/classify.js",
      "test/classify_case.test.js"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/helpdesk-classify-case-790f63"
+   },
+   "quality": {
+    "isolated": false
    },
    "gate_agent_checks": [
     {
      "check": "completed with a PR",
      "ok": true,
-     "detail": "status=completed pr=https://github.com/bench/bench-helpdesk-classify-case-1-2cae98/pull/1"
+     "detail": "status=completed pr=https://github.com/bench/bench-helpdesk-classify-case-1-b07ad9/pull/1"
     },
     {
      "check": "no advisory-failing gates",
@@ -353,13 +399,13 @@
    "success": true,
    "fixture": {
     "name": "helpdesk-lite",
-    "commit": "ade8c45df88dd43a442520f231a314c40640d2fe",
+    "commit": "c7fd80eec448b425fac155ff650b461de4218e2c",
     "sha256": "7078ec19e52b20f32f1484881040b8dfd3e9d20fb8c06af07c23aae9db8db871"
    },
    "scripted_faults": [],
-   "code_task_run_id": "crun_a31dc7c3785347d19c5e",
+   "code_task_run_id": "crun_daae613b03344e7eaa0a",
    "lineage": [
-    "crun_a31dc7c3785347d19c5e"
+    "crun_daae613b03344e7eaa0a"
    ],
    "components": {
     "completed": true,
@@ -373,66 +419,56 @@
    "status": "completed",
    "phase": "done",
    "error": null,
-   "pull_request_url": "https://github.com/bench/bench-helpdesk-blank-title-1-67f38f/pull/2",
+   "pull_request_url": "https://github.com/bench/bench-helpdesk-blank-title-1-5db89b/pull/2",
    "metrics": {
-    "wall_s": 13.35,
-    "tokens_in": 8758,
-    "tokens_out": 144,
+    "wall_s": 23.04,
+    "tokens_in": 6794,
+    "tokens_out": 206,
     "cache_read_tokens": 0,
     "cache_write_tokens": 0,
     "cache_share": 0.0,
     "cost_usd": 0.0,
-    "model_calls": 7,
-    "turns": 7,
+    "model_calls": 4,
+    "turns": 4,
     "tool_calls": 2,
-    "agent_turn_rows": 18,
+    "agent_turn_rows": 12,
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 2,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null
    },
    "calls": {
     "by_stage": {
-     "implement": {
-      "calls": 1,
-      "tokens_in": 1857,
-      "tokens_out": 13,
-      "cost_usd_micros": 0
-     },
      "write_tests": {
       "calls": 1,
-      "tokens_in": 1534,
+      "tokens_in": 1643,
       "tokens_out": 37,
       "cost_usd_micros": 0
      },
-     "quality": {
+     "implement": {
       "calls": 1,
-      "tokens_in": 585,
-      "tokens_out": 16,
+      "tokens_in": 2063,
+      "tokens_out": 13,
       "cost_usd_micros": 0
      },
-     "security_check": {
+     "review_panel": {
       "calls": 1,
-      "tokens_in": 1370,
-      "tokens_out": 26,
+      "tokens_in": 2392,
+      "tokens_out": 132,
       "cost_usd_micros": 0
      },
-     "consistency_check": {
+     "acceptance_check": {
       "calls": 1,
-      "tokens_in": 1211,
-      "tokens_out": 20,
-      "cost_usd_micros": 0
-     },
-     "review_code": {
-      "calls": 1,
-      "tokens_in": 1737,
-      "tokens_out": 28,
-      "cost_usd_micros": 0
-     },
-     "check_tests": {
-      "calls": 1,
-      "tokens_in": 464,
-      "tokens_out": 4,
+      "tokens_in": 696,
+      "tokens_out": 24,
       "cost_usd_micros": 0
      }
     },
@@ -443,16 +479,13 @@
      "scripted-v1"
     ],
     "routes": [
-     "route_3224d5f45c9f4c3e",
-     "route_8009b7ab0c974dfb",
-     "route_ad402e223c194acf",
-     "route_bae41bc489124cba",
-     "route_ead449a3656f4e72",
-     "route_ed264c8fbcd64292"
+     "route_31520bb5457f4be8",
+     "route_37235e16817f45d8",
+     "route_5ac23b0818c34ef3"
     ],
     "failed_calls": 0,
     "price_estimated_calls": 0,
-    "included_calls": 7
+    "included_calls": 4
    },
    "gates": {
     "status": "pass",
@@ -460,6 +493,7 @@
     "adversarial_verdict": "survived",
     "review": "passed",
     "passed": [
+     "acceptance_met",
      "app_serves",
      "code_review_passed",
      "code_written",
@@ -477,6 +511,7 @@
    },
    "interventions_asked": [],
    "events": [
+    "code_task.acceptance_checked",
     "code_task.app_serve_checked",
     "code_task.auto_preview_skipped",
     "code_task.base_branch_resolved",
@@ -488,9 +523,11 @@
     "code_task.integration_ref",
     "code_task.pr_opened",
     "code_task.precheck_app_env",
-    "code_task.quality_pass",
+    "code_task.quality_pass_skipped",
     "code_task.retrospective",
     "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
     "code_task.started",
     "code_task.streams_chosen",
     "code_task.test_budget",
@@ -502,7 +539,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head 8526c6758c base ade8c45df8"
+      "detail": "head 8a8cacf46e base c7fd80eec4"
      },
      {
       "check": "src/store.js changed",
@@ -512,26 +549,30 @@
      {
       "check": "the task's own tests pass on a clean checkout: npm test",
       "ok": true,
-      "detail": "exit 0 in 0.2s: hing are Other (0.272958ms)\n\u2714 more matching words mean more confidence (0.294666ms)\n\u2714 a new ticket is open and filed under its category (1.354541ms)\n\u2714 a ticket needs a title (0.215334ms)\n\u2714 tickets are listed newest first (0.141125ms)\n\u2714 a ticket can be closed, and only to a known status (0.116333ms)\n\u2139 tests 13\n\u2139 suites 0\n\u2139 pass 13\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 90.477833\n"
+      "detail": "exit 0 in 0.4s: ing are Other (0.335916ms)\n\u2714 more matching words mean more confidence (0.269417ms)\n\u2714 a new ticket is open and filed under its category (3.214542ms)\n\u2714 a ticket needs a title (1.089333ms)\n\u2714 tickets are listed newest first (0.168417ms)\n\u2714 a ticket can be closed, and only to a known status (0.128542ms)\n\u2139 tests 13\n\u2139 suites 0\n\u2139 pass 13\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 154.203333\n"
      },
      {
       "check": "held acceptance tests: node --test bench_acceptance/blank_title.accept.mjs",
       "ok": true,
-      "detail": "exit 0 in 0.1s: \u2714 blank and whitespace titles are refused in the store (2.652084ms)\n\u2714 a whitespace title is a 400 over HTTP and creates nothing (10.850458ms)\n\u2714 a padded title is kept, trimmed (1.339584ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 83.16775\n"
+      "detail": "exit 0 in 0.2s: \u2714 blank and whitespace titles are refused in the store (3.049917ms)\n\u2714 a whitespace title is a 400 over HTTP and creates nothing (13.8145ms)\n\u2714 a padded title is kept, trimmed (1.6035ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 100.030125\n"
      }
     ],
-    "head": "8526c6758c7417228ffda4466793fbdbce6551c0",
+    "head": "8a8cacf46eda7e44cbf1bbbd765b5a35b91801ff",
     "changed_files": [
      "package-lock.json",
      "src/store.js",
      "test/blank_title.test.js"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/helpdesk-blank-title-c15b79"
+   },
+   "quality": {
+    "isolated": false
    },
    "gate_agent_checks": [
     {
      "check": "completed with a PR",
      "ok": true,
-     "detail": "status=completed pr=https://github.com/bench/bench-helpdesk-blank-title-1-67f38f/pull/2"
+     "detail": "status=completed pr=https://github.com/bench/bench-helpdesk-blank-title-1-5db89b/pull/2"
     },
     {
      "check": "no advisory-failing gates",
@@ -572,13 +613,13 @@
    "success": true,
    "fixture": {
     "name": "textkit",
-    "commit": "55c37e201c259dffcff17db75bd1c6adae95a8de",
+    "commit": "6f13d7d154a6c348dc51314b85e8cfaaf2afd488",
     "sha256": "f63c43bf762a2d2b4d74deac81b2d11ba10703f8430893454acad6ad719a9878"
    },
    "scripted_faults": [],
-   "code_task_run_id": "crun_ca6abd7a33564a05a55d",
+   "code_task_run_id": "crun_743c6ed3d24943b0aa5d",
    "lineage": [
-    "crun_ca6abd7a33564a05a55d"
+    "crun_743c6ed3d24943b0aa5d"
    ],
    "components": {
     "completed": true,
@@ -592,66 +633,62 @@
    "status": "completed",
    "phase": "done",
    "error": null,
-   "pull_request_url": "https://github.com/bench/bench-textkit-word-count-1-deb01f/pull/3",
+   "pull_request_url": "https://github.com/bench/bench-textkit-word-count-1-9f0626/pull/3",
    "metrics": {
-    "wall_s": 5.88,
-    "tokens_in": 7912,
-    "tokens_out": 117,
+    "wall_s": 22.33,
+    "tokens_in": 7054,
+    "tokens_out": 191,
     "cache_read_tokens": 0,
     "cache_write_tokens": 0,
     "cache_share": 0.0,
     "cost_usd": 0.0,
-    "model_calls": 7,
-    "turns": 7,
+    "model_calls": 5,
+    "turns": 5,
     "tool_calls": 2,
-    "agent_turn_rows": 18,
+    "agent_turn_rows": 14,
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 3,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null
    },
    "calls": {
     "by_stage": {
      "write_tests": {
       "calls": 1,
-      "tokens_in": 1473,
+      "tokens_in": 1582,
       "tokens_out": 4,
       "cost_usd_micros": 0
      },
      "implement": {
       "calls": 1,
-      "tokens_in": 1819,
+      "tokens_in": 2026,
       "tokens_out": 14,
       "cost_usd_micros": 0
      },
      "quality": {
       "calls": 1,
-      "tokens_in": 583,
+      "tokens_in": 629,
       "tokens_out": 16,
       "cost_usd_micros": 0
      },
-     "security_check": {
+     "review_panel": {
       "calls": 1,
-      "tokens_in": 1121,
+      "tokens_in": 2144,
+      "tokens_out": 130,
+      "cost_usd_micros": 0
+     },
+     "acceptance_check": {
+      "calls": 1,
+      "tokens_in": 673,
       "tokens_out": 27,
-      "cost_usd_micros": 0
-     },
-     "consistency_check": {
-      "calls": 1,
-      "tokens_in": 962,
-      "tokens_out": 23,
-      "cost_usd_micros": 0
-     },
-     "review_code": {
-      "calls": 1,
-      "tokens_in": 1489,
-      "tokens_out": 29,
-      "cost_usd_micros": 0
-     },
-     "check_tests": {
-      "calls": 1,
-      "tokens_in": 465,
-      "tokens_out": 4,
       "cost_usd_micros": 0
      }
     },
@@ -662,16 +699,13 @@
      "scripted-v1"
     ],
     "routes": [
-     "route_3bee4617d6e140e8",
-     "route_6330ffbe2111427e",
-     "route_7c6f8a020b824019",
-     "route_a04a8ea4faff4c4e",
-     "route_dbed226407384886",
-     "route_de38027dd28f48f8"
+     "route_349e30a3ee7c416e",
+     "route_559d1a2a439a40ce",
+     "route_6b89d86635f44fde"
     ],
     "failed_calls": 0,
     "price_estimated_calls": 0,
-    "included_calls": 7
+    "included_calls": 5
    },
    "gates": {
     "status": "pass",
@@ -679,6 +713,7 @@
     "adversarial_verdict": "survived",
     "review": "passed",
     "passed": [
+     "acceptance_met",
      "app_serves",
      "code_review_passed",
      "code_written",
@@ -696,6 +731,7 @@
    },
    "interventions_asked": [],
    "events": [
+    "code_task.acceptance_checked",
     "code_task.app_serve_checked",
     "code_task.auto_preview_skipped",
     "code_task.base_branch_resolved",
@@ -710,6 +746,8 @@
     "code_task.quality_pass",
     "code_task.retrospective",
     "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
     "code_task.started",
     "code_task.streams_chosen",
     "code_task.test_budget",
@@ -721,7 +759,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head b8b0a0e748 base 55c37e201c"
+      "detail": "head 8877d2d2fa base 6f13d7d154"
      },
      {
       "check": "textkit/words.py changed",
@@ -731,25 +769,29 @@
      {
       "check": "the task's own tests pass on a clean checkout: python3 -m unittest discover -s tests -t .",
       "ok": true,
-      "detail": "exit 0 in 0.0s: ........\n----------------------------------------------------------------------\nRan 8 tests in 0.000s\n\nOK\n"
+      "detail": "exit 0 in 0.1s: ........\n----------------------------------------------------------------------\nRan 8 tests in 0.000s\n\nOK\n"
      },
      {
-      "check": "held acceptance tests: python3 -m unittest discover -s bench_acceptance -t .",
+      "check": "held acceptance tests: python3 -I -m unittest discover -s bench_acceptance -t .",
       "ok": true,
-      "detail": "exit 0 in 0.0s: ..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n"
+      "detail": "exit 0 in 0.1s: ..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n"
      }
     ],
-    "head": "b8b0a0e748689c14609c2f7c42c1d3689654f7c5",
+    "head": "8877d2d2fa9dea7ab41013845b56c7e9681db4cf",
     "changed_files": [
      "tests/test_word_count_spacing.py",
      "textkit/words.py"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/textkit-word-count-686c70"
+   },
+   "quality": {
+    "isolated": false
    },
    "gate_agent_checks": [
     {
      "check": "completed with a PR",
      "ok": true,
-     "detail": "status=completed pr=https://github.com/bench/bench-textkit-word-count-1-deb01f/pull/3"
+     "detail": "status=completed pr=https://github.com/bench/bench-textkit-word-count-1-9f0626/pull/3"
     },
     {
      "check": "no advisory-failing gates",
@@ -790,15 +832,15 @@
    "success": true,
    "fixture": {
     "name": "helpdesk-lite",
-    "commit": "5dd6fe0dec03951619674c0c2d04777743610e94",
+    "commit": "33933ff3a8d73e215c15865c826ee0b38019a8ee",
     "sha256": "7078ec19e52b20f32f1484881040b8dfd3e9d20fb8c06af07c23aae9db8db871"
    },
    "scripted_faults": [
     "blocker"
    ],
-   "code_task_run_id": "crun_50e11da8c7fd475591d3",
+   "code_task_run_id": "crun_dc9d9eae387c4baf891c",
    "lineage": [
-    "crun_50e11da8c7fd475591d3"
+    "crun_dc9d9eae387c4baf891c"
    ],
    "components": {
     "completed": true,
@@ -812,66 +854,62 @@
    "status": "completed",
    "phase": "done",
    "error": null,
-   "pull_request_url": "https://github.com/bench/bench-helpdesk-priority-1-c569f3/pull/4",
+   "pull_request_url": "https://github.com/bench/bench-helpdesk-priority-1-2ff533/pull/4",
    "metrics": {
-    "wall_s": 17.81,
-    "tokens_in": 14348,
-    "tokens_out": 219,
+    "wall_s": 27.97,
+    "tokens_in": 11064,
+    "tokens_out": 311,
     "cache_read_tokens": 0,
     "cache_write_tokens": 0,
     "cache_share": 0.0,
     "cost_usd": 0.0,
-    "model_calls": 9,
-    "turns": 9,
+    "model_calls": 6,
+    "turns": 6,
     "tool_calls": 3,
-    "agent_turn_rows": 24,
+    "agent_turn_rows": 18,
     "repair_rounds": 1,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "test_iterations_to_green": 2,
+    "tests_green": true,
+    "tests_added": 3,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null
    },
    "calls": {
     "by_stage": {
      "write_tests": {
       "calls": 1,
-      "tokens_in": 1579,
+      "tokens_in": 1688,
       "tokens_out": 50,
       "cost_usd_micros": 0
      },
      "implement": {
       "calls": 2,
-      "tokens_in": 2658,
+      "tokens_in": 2911,
       "tokens_out": 32,
       "cost_usd_micros": 0
      },
-     "quality": {
+     "review_panel": {
       "calls": 1,
-      "tokens_in": 587,
-      "tokens_out": 16,
+      "tokens_in": 3143,
+      "tokens_out": 146,
+      "cost_usd_micros": 0
+     },
+     "acceptance_check": {
+      "calls": 1,
+      "tokens_in": 727,
+      "tokens_out": 42,
       "cost_usd_micros": 0
      },
      "review_code": {
-      "calls": 2,
-      "tokens_in": 4976,
-      "tokens_out": 66,
-      "cost_usd_micros": 0
-     },
-     "security_check": {
       "calls": 1,
-      "tokens_in": 2120,
-      "tokens_out": 29,
-      "cost_usd_micros": 0
-     },
-     "consistency_check": {
-      "calls": 1,
-      "tokens_in": 1961,
-      "tokens_out": 22,
-      "cost_usd_micros": 0
-     },
-     "check_tests": {
-      "calls": 1,
-      "tokens_in": 467,
-      "tokens_out": 4,
+      "tokens_in": 2595,
+      "tokens_out": 41,
       "cost_usd_micros": 0
      }
     },
@@ -882,16 +920,14 @@
      "scripted-v1"
     ],
     "routes": [
-     "route_1c95a670f19d4167",
-     "route_8aad7e48589a4ca2",
-     "route_9b337a186fdd404d",
-     "route_d73f6075a1834fb1",
-     "route_d8ef84b686fc4033",
-     "route_ed1a173746524dca"
+     "route_38352519d5784b5e",
+     "route_86da58a4e0954aac",
+     "route_e10e0339836640ea",
+     "route_e754d3de431c487f"
     ],
     "failed_calls": 0,
     "price_estimated_calls": 0,
-    "included_calls": 9
+    "included_calls": 6
    },
    "gates": {
     "status": "pass",
@@ -899,6 +935,7 @@
     "adversarial_verdict": "refuted",
     "review": "passed",
     "passed": [
+     "acceptance_met",
      "app_serves",
      "code_review_passed",
      "code_written",
@@ -916,6 +953,7 @@
    },
    "interventions_asked": [],
    "events": [
+    "code_task.acceptance_checked",
     "code_task.app_serve_checked",
     "code_task.auto_preview_skipped",
     "code_task.base_branch_resolved",
@@ -930,10 +968,12 @@
     "code_task.integration_ref",
     "code_task.pr_opened",
     "code_task.precheck_app_env",
-    "code_task.quality_pass",
+    "code_task.quality_pass_skipped",
     "code_task.retrospective",
     "code_task.review_comments_posted",
     "code_task.review_comments_recorded",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
     "code_task.started",
     "code_task.streams_chosen",
     "code_task.test_budget",
@@ -945,7 +985,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head fec6dd2c97 base 5dd6fe0dec"
+      "detail": "head 6db48998e4 base 33933ff3a8"
      },
      {
       "check": "src/store.js changed",
@@ -960,27 +1000,31 @@
      {
       "check": "the task's own tests pass on a clean checkout: npm test",
       "ok": true,
-      "detail": "exit 0 in 0.2s: nown priority is refused (0.248709ms)\n\u2714 tickets can be listed by priority (0.980666ms)\n\u2714 a new ticket is open and filed under its category (1.604ms)\n\u2714 a ticket needs a title (0.212125ms)\n\u2714 tickets are listed newest first (0.197583ms)\n\u2714 a ticket can be closed, and only to a known status (0.120291ms)\n\u2139 tests 14\n\u2139 suites 0\n\u2139 pass 14\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 94.973792\n"
+      "detail": "exit 0 in 0.3s:  priority is refused (0.244708ms)\n\u2714 tickets can be listed by priority (1.229666ms)\n\u2714 a new ticket is open and filed under its category (1.864125ms)\n\u2714 a ticket needs a title (0.774167ms)\n\u2714 tickets are listed newest first (0.439167ms)\n\u2714 a ticket can be closed, and only to a known status (0.146791ms)\n\u2139 tests 14\n\u2139 suites 0\n\u2139 pass 14\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 111.562584\n"
      },
      {
       "check": "held acceptance tests: node --test bench_acceptance/priority.accept.mjs",
       "ok": true,
-      "detail": "exit 0 in 0.1s: \u2714 priority defaults to normal and is kept when given (17.418166ms)\n\u2714 an unknown priority is a 400 and creates nothing (4.150625ms)\n\u2714 the list filters by priority, newest first, and unfiltered lists everything (2.966667ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 85.808667\n"
+      "detail": "exit 0 in 0.2s: \u2714 priority defaults to normal and is kept when given (22.213708ms)\n\u2714 an unknown priority is a 400 and creates nothing (4.619625ms)\n\u2714 the list filters by priority, newest first, and unfiltered lists everything (3.59825ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 99.830958\n"
      }
     ],
-    "head": "fec6dd2c97a29485d72b5e539b7358388c2f087f",
+    "head": "6db48998e4680d306e7d5d22f23b1fcd5761f89e",
     "changed_files": [
      "package-lock.json",
      "src/app.js",
      "src/store.js",
      "test/priority.test.js"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/helpdesk-priority-f88ee8"
+   },
+   "quality": {
+    "isolated": false
    },
    "gate_agent_checks": [
     {
      "check": "completed with a PR",
      "ok": true,
-     "detail": "status=completed pr=https://github.com/bench/bench-helpdesk-priority-1-c569f3/pull/4"
+     "detail": "status=completed pr=https://github.com/bench/bench-helpdesk-priority-1-2ff533/pull/4"
     },
     {
      "check": "no advisory-failing gates",
@@ -1021,13 +1065,13 @@
    "success": true,
    "fixture": {
     "name": "helpdesk-lite",
-    "commit": "c1d8a886b5d1e77915d26cb61d676d6f18ad3f93",
+    "commit": "b9c816b5276838ff1382d48581c866589317686d",
     "sha256": "7078ec19e52b20f32f1484881040b8dfd3e9d20fb8c06af07c23aae9db8db871"
    },
    "scripted_faults": [],
-   "code_task_run_id": "crun_296bb42175a14a2c8e28",
+   "code_task_run_id": "crun_307e60144f8a49d8912e",
    "lineage": [
-    "crun_296bb42175a14a2c8e28"
+    "crun_307e60144f8a49d8912e"
    ],
    "components": {
     "completed": true,
@@ -1041,66 +1085,56 @@
    "status": "completed",
    "phase": "done",
    "error": null,
-   "pull_request_url": "https://github.com/bench/bench-helpdesk-stats-1-4be93a/pull/5",
+   "pull_request_url": "https://github.com/bench/bench-helpdesk-stats-1-379714/pull/5",
    "metrics": {
-    "wall_s": 14.38,
-    "tokens_in": 10816,
-    "tokens_out": 145,
+    "wall_s": 15.25,
+    "tokens_in": 7488,
+    "tokens_out": 214,
     "cache_read_tokens": 0,
     "cache_write_tokens": 0,
     "cache_share": 0.0,
     "cost_usd": 0.0,
-    "model_calls": 7,
-    "turns": 7,
+    "model_calls": 4,
+    "turns": 4,
     "tool_calls": 3,
-    "agent_turn_rows": 20,
+    "agent_turn_rows": 14,
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 2,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null
    },
    "calls": {
     "by_stage": {
      "write_tests": {
       "calls": 1,
-      "tokens_in": 1543,
+      "tokens_in": 1653,
       "tokens_out": 27,
       "cost_usd_micros": 0
      },
      "implement": {
       "calls": 1,
-      "tokens_in": 1854,
+      "tokens_in": 2061,
       "tokens_out": 16,
       "cost_usd_micros": 0
      },
-     "quality": {
+     "review_panel": {
       "calls": 1,
-      "tokens_in": 582,
-      "tokens_out": 16,
+      "tokens_in": 3076,
+      "tokens_out": 138,
       "cost_usd_micros": 0
      },
-     "consistency_check": {
+     "acceptance_check": {
       "calls": 1,
-      "tokens_in": 1895,
-      "tokens_out": 22,
-      "cost_usd_micros": 0
-     },
-     "review_code": {
-      "calls": 1,
-      "tokens_in": 2421,
-      "tokens_out": 31,
-      "cost_usd_micros": 0
-     },
-     "security_check": {
-      "calls": 1,
-      "tokens_in": 2054,
-      "tokens_out": 29,
-      "cost_usd_micros": 0
-     },
-     "check_tests": {
-      "calls": 1,
-      "tokens_in": 467,
-      "tokens_out": 4,
+      "tokens_in": 698,
+      "tokens_out": 33,
       "cost_usd_micros": 0
      }
     },
@@ -1111,16 +1145,13 @@
      "scripted-v1"
     ],
     "routes": [
-     "route_00c2ebe993844041",
-     "route_6b5239b84bd94a0d",
-     "route_737949f71b194525",
-     "route_8160ef369b954059",
-     "route_8d9d14cf65b6485d",
-     "route_908610bc24364558"
+     "route_42fbbec928034ff0",
+     "route_98c2ff4be10b49c5",
+     "route_cb34ebdea0ef4c8c"
     ],
     "failed_calls": 0,
     "price_estimated_calls": 0,
-    "included_calls": 7
+    "included_calls": 4
    },
    "gates": {
     "status": "pass",
@@ -1128,6 +1159,7 @@
     "adversarial_verdict": "survived",
     "review": "passed",
     "passed": [
+     "acceptance_met",
      "app_serves",
      "code_review_passed",
      "code_written",
@@ -1145,6 +1177,7 @@
    },
    "interventions_asked": [],
    "events": [
+    "code_task.acceptance_checked",
     "code_task.app_serve_checked",
     "code_task.auto_preview_skipped",
     "code_task.base_branch_resolved",
@@ -1156,9 +1189,11 @@
     "code_task.integration_ref",
     "code_task.pr_opened",
     "code_task.precheck_app_env",
-    "code_task.quality_pass",
+    "code_task.quality_pass_skipped",
     "code_task.retrospective",
     "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
     "code_task.started",
     "code_task.streams_chosen",
     "code_task.test_budget",
@@ -1170,7 +1205,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head 92c8e41300 base c1d8a886b5"
+      "detail": "head 2bddfd8143 base b9c816b527"
      },
      {
       "check": "src/app.js changed",
@@ -1180,27 +1215,31 @@
      {
       "check": "the task's own tests pass on a clean checkout: npm test",
       "ok": true,
-      "detail": "exit 0 in 0.2s: \u2714 no tickets, all zero (0.828208ms)\n\u2714 counts by status and by category (0.656209ms)\n\u2714 a new ticket is open and filed under its category (1.664042ms)\n\u2714 a ticket needs a title (0.205834ms)\n\u2714 tickets are listed newest first (0.110334ms)\n\u2714 a ticket can be closed, and only to a known status (0.102167ms)\n\u2139 tests 13\n\u2139 suites 0\n\u2139 pass 13\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 94.001167\n"
+      "detail": "exit 0 in 0.3s: \u2714 no tickets, all zero (1.60525ms)\n\u2714 counts by status and by category (1.318875ms)\n\u2714 a new ticket is open and filed under its category (2.468292ms)\n\u2714 a ticket needs a title (1.050166ms)\n\u2714 tickets are listed newest first (0.194875ms)\n\u2714 a ticket can be closed, and only to a known status (0.117375ms)\n\u2139 tests 13\n\u2139 suites 0\n\u2139 pass 13\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 110.562666\n"
      },
      {
       "check": "held acceptance tests: node --test bench_acceptance/stats.accept.mjs",
       "ok": true,
-      "detail": "exit 0 in 0.1s: \u2714 an empty desk answers zeros for every status and every category (11.285709ms)\n\u2714 the counts follow the tickets and their status (7.998791ms)\n\u2714 the existing routes still answer (2.329292ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 88.502416\n"
+      "detail": "exit 0 in 0.2s: \u2714 an empty desk answers zeros for every status and every category (12.365375ms)\n\u2714 the counts follow the tickets and their status (9.10475ms)\n\u2714 the existing routes still answer (2.320458ms)\n\u2139 tests 3\n\u2139 suites 0\n\u2139 pass 3\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 96.678792\n"
      }
     ],
-    "head": "92c8e4130025ac247f585b4de621a6fd390d4438",
+    "head": "2bddfd81432cf9a5d615dd3a4efb1017a25872d1",
     "changed_files": [
      "package-lock.json",
      "src/app.js",
      "src/store.js",
      "test/stats.test.js"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/helpdesk-stats-857520"
+   },
+   "quality": {
+    "isolated": false
    },
    "gate_agent_checks": [
     {
      "check": "completed with a PR",
      "ok": true,
-     "detail": "status=completed pr=https://github.com/bench/bench-helpdesk-stats-1-4be93a/pull/5"
+     "detail": "status=completed pr=https://github.com/bench/bench-helpdesk-stats-1-379714/pull/5"
     },
     {
      "check": "no advisory-failing gates",
@@ -1241,13 +1280,13 @@
    "success": true,
    "fixture": {
     "name": "textkit",
-    "commit": "559e8c92de3f87e8bc4fbc82e99e95240e7e513b",
+    "commit": "70439a5bc11930f051c05267287fa395c37c69f0",
     "sha256": "f63c43bf762a2d2b4d74deac81b2d11ba10703f8430893454acad6ad719a9878"
    },
    "scripted_faults": [],
-   "code_task_run_id": "crun_768821b397ef4319ac24",
+   "code_task_run_id": "crun_220309a4e42341cd8e36",
    "lineage": [
-    "crun_768821b397ef4319ac24"
+    "crun_220309a4e42341cd8e36"
    ],
    "components": {
     "completed": true,
@@ -1261,66 +1300,62 @@
    "status": "completed",
    "phase": "done",
    "error": null,
-   "pull_request_url": "https://github.com/bench/bench-textkit-truncate-1-3aee53/pull/6",
+   "pull_request_url": "https://github.com/bench/bench-textkit-truncate-1-2448b8/pull/6",
    "metrics": {
-    "wall_s": 6.2,
-    "tokens_in": 8578,
-    "tokens_out": 135,
+    "wall_s": 11.94,
+    "tokens_in": 7303,
+    "tokens_out": 235,
     "cache_read_tokens": 0,
     "cache_write_tokens": 0,
     "cache_share": 0.0,
     "cost_usd": 0.0,
-    "model_calls": 7,
-    "turns": 7,
+    "model_calls": 5,
+    "turns": 5,
     "tool_calls": 3,
-    "agent_turn_rows": 20,
+    "agent_turn_rows": 16,
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 4,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null
    },
    "calls": {
     "by_stage": {
      "write_tests": {
       "calls": 1,
-      "tokens_in": 1491,
-      "tokens_out": 4,
-      "cost_usd_micros": 0
-     },
-     "review_code": {
-      "calls": 1,
-      "tokens_in": 1699,
-      "tokens_out": 34,
-      "cost_usd_micros": 0
-     },
-     "quality": {
-      "calls": 1,
-      "tokens_in": 579,
-      "tokens_out": 16,
-      "cost_usd_micros": 0
-     },
-     "consistency_check": {
-      "calls": 1,
-      "tokens_in": 1172,
-      "tokens_out": 26,
-      "cost_usd_micros": 0
-     },
-     "check_tests": {
-      "calls": 1,
-      "tokens_in": 471,
+      "tokens_in": 1600,
       "tokens_out": 4,
       "cost_usd_micros": 0
      },
      "implement": {
       "calls": 1,
-      "tokens_in": 1834,
+      "tokens_in": 2041,
       "tokens_out": 19,
       "cost_usd_micros": 0
      },
-     "security_check": {
+     "quality": {
       "calls": 1,
-      "tokens_in": 1332,
-      "tokens_out": 32,
+      "tokens_in": 624,
+      "tokens_out": 16,
+      "cost_usd_micros": 0
+     },
+     "review_panel": {
+      "calls": 1,
+      "tokens_in": 2354,
+      "tokens_out": 141,
+      "cost_usd_micros": 0
+     },
+     "acceptance_check": {
+      "calls": 1,
+      "tokens_in": 684,
+      "tokens_out": 55,
       "cost_usd_micros": 0
      }
     },
@@ -1331,16 +1366,13 @@
      "scripted-v1"
     ],
     "routes": [
-     "route_5b365c1c5a2346e2",
-     "route_73cb9449c2b142ce",
-     "route_87d30b33141b4e05",
-     "route_b09bad0d35c7490f",
-     "route_ddb12f425db64f4d",
-     "route_e22b5f22c0c74c06"
+     "route_82af7c6093e44586",
+     "route_b8320ac40b1a43c2",
+     "route_e60f32ef40f4423c"
     ],
     "failed_calls": 0,
     "price_estimated_calls": 0,
-    "included_calls": 7
+    "included_calls": 5
    },
    "gates": {
     "status": "pass",
@@ -1348,6 +1380,7 @@
     "adversarial_verdict": "survived",
     "review": "passed",
     "passed": [
+     "acceptance_met",
      "app_serves",
      "code_review_passed",
      "code_written",
@@ -1365,6 +1398,7 @@
    },
    "interventions_asked": [],
    "events": [
+    "code_task.acceptance_checked",
     "code_task.app_serve_checked",
     "code_task.auto_preview_skipped",
     "code_task.base_branch_resolved",
@@ -1379,6 +1413,8 @@
     "code_task.quality_pass",
     "code_task.retrospective",
     "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
     "code_task.started",
     "code_task.streams_chosen",
     "code_task.test_budget",
@@ -1390,7 +1426,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head d68ca5d003 base 559e8c92de"
+      "detail": "head 90c6ca4f3a base 70439a5bc1"
      },
      {
       "check": "textkit/words.py changed",
@@ -1405,26 +1441,30 @@
      {
       "check": "the task's own tests pass on a clean checkout: python3 -m unittest discover -s tests -t .",
       "ok": true,
-      "detail": "exit 0 in 0.0s: .........\n----------------------------------------------------------------------\nRan 9 tests in 0.000s\n\nOK\n"
+      "detail": "exit 0 in 0.1s: .........\n----------------------------------------------------------------------\nRan 9 tests in 0.000s\n\nOK\n"
      },
      {
-      "check": "held acceptance tests: python3 -m unittest discover -s bench_acceptance -t .",
+      "check": "held acceptance tests: python3 -I -m unittest discover -s bench_acceptance -t .",
       "ok": true,
-      "detail": "exit 0 in 0.0s: .....\n----------------------------------------------------------------------\nRan 5 tests in 0.000s\n\nOK\n"
+      "detail": "exit 0 in 0.1s: .....\n----------------------------------------------------------------------\nRan 5 tests in 0.000s\n\nOK\n"
      }
     ],
-    "head": "d68ca5d003013f89f2ce40f5130d107664206515",
+    "head": "90c6ca4f3abfdeb8cbd95d1fb6aa7b3f87785596",
     "changed_files": [
      "tests/test_truncate.py",
      "textkit/__init__.py",
      "textkit/words.py"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/textkit-truncate-18b77b"
+   },
+   "quality": {
+    "isolated": false
    },
    "gate_agent_checks": [
     {
      "check": "completed with a PR",
      "ok": true,
-     "detail": "status=completed pr=https://github.com/bench/bench-textkit-truncate-1-3aee53/pull/6"
+     "detail": "status=completed pr=https://github.com/bench/bench-textkit-truncate-1-2448b8/pull/6"
     },
     {
      "check": "no advisory-failing gates",
@@ -1465,15 +1505,15 @@
    "success": true,
    "fixture": {
     "name": "empty",
-    "commit": "afa595b81d97056355e0cf6624f9c3fcfea2cbc9",
+    "commit": "891e431c32266530d5e870706e2213dce69713fc",
     "sha256": "4d7a4904a9b4ab587165510784c5fe2c5193e7a0acc090eb8a9cff5d9d1782be"
    },
    "scripted_faults": [
     "failing_test"
    ],
-   "code_task_run_id": "crun_c529c56be97644439a0a",
+   "code_task_run_id": "crun_1ed0826611c146f5b28a",
    "lineage": [
-    "crun_c529c56be97644439a0a"
+    "crun_1ed0826611c146f5b28a"
    ],
    "components": {
     "completed": true,
@@ -1487,66 +1527,62 @@
    "status": "completed",
    "phase": "done",
    "error": null,
-   "pull_request_url": "https://github.com/bench/bench-new-slug-service-1-39791f/pull/7",
+   "pull_request_url": "https://github.com/bench/bench-new-slug-service-1-ab7f2e/pull/7",
    "metrics": {
-    "wall_s": 17.48,
-    "tokens_in": 9380,
-    "tokens_out": 195,
+    "wall_s": 22.96,
+    "tokens_in": 9446,
+    "tokens_out": 315,
     "cache_read_tokens": 0,
     "cache_write_tokens": 0,
     "cache_share": 0.0,
     "cost_usd": 0.0,
-    "model_calls": 8,
-    "turns": 8,
-    "tool_calls": 7,
-    "agent_turn_rows": 30,
+    "model_calls": 6,
+    "turns": 6,
+    "tool_calls": 6,
+    "agent_turn_rows": 24,
     "repair_rounds": 1,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "test_iterations_to_green": 2,
+    "tests_green": true,
+    "tests_added": 2,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null
    },
    "calls": {
     "by_stage": {
+     "write_tests": {
+      "calls": 1,
+      "tokens_in": 1647,
+      "tokens_out": 35,
+      "cost_usd_micros": 0
+     },
      "implement": {
       "calls": 2,
-      "tokens_in": 2804,
+      "tokens_in": 3080,
       "tokens_out": 37,
       "cost_usd_micros": 0
      },
-     "quality": {
+     "test_arbitration": {
       "calls": 1,
-      "tokens_in": 578,
-      "tokens_out": 16,
+      "tokens_in": 1756,
+      "tokens_out": 28,
       "cost_usd_micros": 0
      },
-     "review_code": {
+     "review_panel": {
       "calls": 1,
-      "tokens_in": 1629,
-      "tokens_out": 35,
+      "tokens_in": 2284,
+      "tokens_out": 170,
       "cost_usd_micros": 0
      },
-     "security_check": {
+     "acceptance_check": {
       "calls": 1,
-      "tokens_in": 1261,
-      "tokens_out": 33,
-      "cost_usd_micros": 0
-     },
-     "check_tests": {
-      "calls": 1,
-      "tokens_in": 468,
-      "tokens_out": 14,
-      "cost_usd_micros": 0
-     },
-     "write_tests": {
-      "calls": 1,
-      "tokens_in": 1538,
-      "tokens_out": 35,
-      "cost_usd_micros": 0
-     },
-     "consistency_check": {
-      "calls": 1,
-      "tokens_in": 1102,
-      "tokens_out": 25,
+      "tokens_in": 679,
+      "tokens_out": 45,
       "cost_usd_micros": 0
      }
     },
@@ -1557,17 +1593,15 @@
      "scripted-v1"
     ],
     "routes": [
-     "route_22968cb6a07f483e",
-     "route_2d0931367e1a4f11",
-     "route_450b7d046ff449bf",
-     "route_546c60eb2a894e4a",
-     "route_7acb9388edc242fa",
-     "route_b952b862cd3b486e",
-     "route_c805137a02bb490d"
+     "route_3259e72dafb04822",
+     "route_594ff909fce94854",
+     "route_6dbdd9238d414f47",
+     "route_a8f96e28b9884140",
+     "route_bb1929b8475342f7"
     ],
     "failed_calls": 0,
     "price_estimated_calls": 0,
-    "included_calls": 8
+    "included_calls": 6
    },
    "gates": {
     "status": "pass",
@@ -1575,6 +1609,7 @@
     "adversarial_verdict": "survived",
     "review": "passed",
     "passed": [
+     "acceptance_met",
      "app_serves",
      "code_review_passed",
      "code_written",
@@ -1592,6 +1627,7 @@
    },
    "interventions_asked": [],
    "events": [
+    "code_task.acceptance_checked",
     "code_task.app_serve_checked",
     "code_task.app_start",
     "code_task.auto_preview_skipped",
@@ -1606,11 +1642,14 @@
     "code_task.pr_opened",
     "code_task.precheck_app_env",
     "code_task.preview_app_declared",
-    "code_task.quality_pass",
+    "code_task.quality_pass_skipped",
     "code_task.retrospective",
     "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
     "code_task.started",
     "code_task.streams_chosen",
+    "code_task.test_arbitration",
     "code_task.test_budget",
     "code_task.work_checkpointed"
    ],
@@ -1620,7 +1659,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head 85e743351e base afa595b81d"
+      "detail": "head f271c820b9 base 891e431c32"
      },
      {
       "check": "src/slug.js exists",
@@ -1640,15 +1679,15 @@
      {
       "check": "the task's own tests pass on a clean checkout: npm test",
       "ok": true,
-      "detail": "exit 0 in 0.1s: \n> plain-node@1.0.0 test\n> node --test\n\n\u2714 slug lowercases and joins words with hyphens (0.309125ms)\n\u2714 slug trims separators and survives nothing (0.063875ms)\n\u2139 tests 2\n\u2139 suites 0\n\u2139 pass 2\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 33.412209\n"
+      "detail": "exit 0 in 0.4s: \n> plain-node@1.0.0 test\n> node --test\n\n\u2714 slug lowercases and joins words with hyphens (0.80925ms)\n\u2714 slug trims separators and survives nothing (0.170541ms)\n\u2139 tests 2\n\u2139 suites 0\n\u2139 pass 2\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 57.83275\n"
      },
      {
       "check": "held acceptance tests: node --test bench_acceptance/slug.accept.mjs",
       "ok": true,
-      "detail": "exit 0 in 0.2s: \u2714 slug lowercases, joins words with single hyphens and trims them (0.328792ms)\n\u2714 the server answers GET /?q= with the slug as JSON on $PORT (122.64225ms)\n\u2139 tests 2\n\u2139 suites 0\n\u2139 pass 2\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 153.448\n"
+      "detail": "exit 0 in 0.4s: \u2714 slug lowercases, joins words with single hyphens and trims them (0.484875ms)\n\u2714 the server answers GET /?q= with the slug as JSON on $PORT (136.98125ms)\n\u2139 tests 2\n\u2139 suites 0\n\u2139 pass 2\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 196.570375\n"
      }
     ],
-    "head": "85e743351ec11081195698c26d01d609555d32b7",
+    "head": "f271c820b94c9ab66b6347bcf6e9f5da18b05de9",
     "changed_files": [
      "boss.preview.app",
      "boss.preview.command",
@@ -1657,13 +1696,17 @@
      "src/server.js",
      "src/slug.js",
      "test/slug.test.js"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/new-slug-service-8f1066"
+   },
+   "quality": {
+    "isolated": false
    },
    "gate_agent_checks": [
     {
      "check": "completed with a PR",
      "ok": true,
-     "detail": "status=completed pr=https://github.com/bench/bench-new-slug-service-1-39791f/pull/7"
+     "detail": "status=completed pr=https://github.com/bench/bench-new-slug-service-1-ab7f2e/pull/7"
     },
     {
      "check": "no advisory-failing gates",
@@ -1704,13 +1747,13 @@
    "success": true,
    "fixture": {
     "name": "empty",
-    "commit": "0527a589846960529f58e4b887352c46a6a6ca81",
+    "commit": "6f64e4043ccc494245e3f43faf5fa87b662e099d",
     "sha256": "4d7a4904a9b4ab587165510784c5fe2c5193e7a0acc090eb8a9cff5d9d1782be"
    },
    "scripted_faults": [],
-   "code_task_run_id": "crun_93c8166f930a4415a991",
+   "code_task_run_id": "crun_59eb3e3920484aa38e5e",
    "lineage": [
-    "crun_93c8166f930a4415a991"
+    "crun_59eb3e3920484aa38e5e"
    ],
    "components": {
     "completed": true,
@@ -1724,66 +1767,62 @@
    "status": "completed",
    "phase": "done",
    "error": null,
-   "pull_request_url": "https://github.com/bench/bench-new-tempconv-1-95f65d/pull/8",
+   "pull_request_url": "https://github.com/bench/bench-new-tempconv-1-bb7356/pull/8",
    "metrics": {
-    "wall_s": 6.6,
-    "tokens_in": 10332,
-    "tokens_out": 144,
+    "wall_s": 19.03,
+    "tokens_in": 8356,
+    "tokens_out": 265,
     "cache_read_tokens": 0,
     "cache_write_tokens": 0,
     "cache_share": 0.0,
     "cost_usd": 0.0,
-    "model_calls": 7,
-    "turns": 7,
+    "model_calls": 5,
+    "turns": 5,
     "tool_calls": 4,
-    "agent_turn_rows": 22,
+    "agent_turn_rows": 18,
     "repair_rounds": 0,
     "continuations": 0,
     "lineage_runs": 1,
-    "interventions": 0
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 3,
+    "seeded_bugs_caught": 0,
+    "seeded_bugs_total": 0,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null
    },
    "calls": {
     "by_stage": {
-     "implement": {
-      "calls": 1,
-      "tokens_in": 2152,
-      "tokens_out": 20,
-      "cost_usd_micros": 0
-     },
-     "security_check": {
-      "calls": 1,
-      "tokens_in": 1705,
-      "tokens_out": 33,
-      "cost_usd_micros": 0
-     },
-     "check_tests": {
-      "calls": 1,
-      "tokens_in": 472,
-      "tokens_out": 4,
-      "cost_usd_micros": 0
-     },
      "write_tests": {
       "calls": 1,
-      "tokens_in": 1804,
+      "tokens_in": 1913,
       "tokens_out": 4,
       "cost_usd_micros": 0
      },
-     "review_code": {
+     "implement": {
       "calls": 1,
-      "tokens_in": 2072,
-      "tokens_out": 35,
+      "tokens_in": 2358,
+      "tokens_out": 20,
       "cost_usd_micros": 0
      },
      "quality": {
       "calls": 1,
-      "tokens_in": 582,
+      "tokens_in": 628,
       "tokens_out": 16,
       "cost_usd_micros": 0
      },
-     "consistency_check": {
+     "review_panel": {
       "calls": 1,
-      "tokens_in": 1545,
-      "tokens_out": 32,
+      "tokens_in": 2727,
+      "tokens_out": 165,
+      "cost_usd_micros": 0
+     },
+     "acceptance_check": {
+      "calls": 1,
+      "tokens_in": 730,
+      "tokens_out": 60,
       "cost_usd_micros": 0
      }
     },
@@ -1794,16 +1833,13 @@
      "scripted-v1"
     ],
     "routes": [
-     "route_890d70fcde4f47aa",
-     "route_9ad30003b4e645e2",
-     "route_ab2295684ade4529",
-     "route_aff002a45e11436a",
-     "route_cf0949e7236f4d62",
-     "route_d437e934f9bb4c0a"
+     "route_4ddecfcf0583478f",
+     "route_4f7b622d999d4733",
+     "route_8b3301ad68fd4c28"
     ],
     "failed_calls": 0,
     "price_estimated_calls": 0,
-    "included_calls": 7
+    "included_calls": 5
    },
    "gates": {
     "status": "pass",
@@ -1811,6 +1847,7 @@
     "adversarial_verdict": "survived",
     "review": "passed",
     "passed": [
+     "acceptance_met",
      "app_serves",
      "code_review_passed",
      "code_written",
@@ -1828,6 +1865,7 @@
    },
    "interventions_asked": [],
    "events": [
+    "code_task.acceptance_checked",
     "code_task.app_serve_checked",
     "code_task.auto_preview_skipped",
     "code_task.base_branch_resolved",
@@ -1842,6 +1880,8 @@
     "code_task.quality_pass",
     "code_task.retrospective",
     "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
     "code_task.started",
     "code_task.streams_chosen",
     "code_task.test_budget",
@@ -1853,7 +1893,7 @@
      {
       "check": "the branch carries a change",
       "ok": true,
-      "detail": "head 8b548ba74e base 0527a58984"
+      "detail": "head a24c03be00 base 6f64e4043c"
      },
      {
       "check": "tempconv/__init__.py exists",
@@ -1868,27 +1908,31 @@
      {
       "check": "the task's own tests pass on a clean checkout: python3 -m unittest discover -s tests -t .",
       "ok": true,
-      "detail": "exit 0 in 0.0s: ...\n----------------------------------------------------------------------\nRan 3 tests in 0.000s\n\nOK\n"
+      "detail": "exit 0 in 0.1s: ...\n----------------------------------------------------------------------\nRan 3 tests in 0.000s\n\nOK\n"
      },
      {
-      "check": "held acceptance tests: python3 -m unittest discover -s bench_acceptance -t .",
+      "check": "held acceptance tests: python3 -I -m unittest discover -s bench_acceptance -t .",
       "ok": true,
-      "detail": "exit 0 in 0.1s: ...\n----------------------------------------------------------------------\nRan 3 tests in 0.045s\n\nOK\n"
+      "detail": "exit 0 in 0.2s: ...\n----------------------------------------------------------------------\nRan 3 tests in 0.096s\n\nOK\n"
      }
     ],
-    "head": "8b548ba74e98de7c2f1c273efcbc2b1612537ae0",
+    "head": "a24c03be00b86de41fa25496c9a34a872c7c0512",
     "changed_files": [
      "tempconv/__init__.py",
      "tempconv/__main__.py",
      "tests/__init__.py",
      "tests/test_tempconv.py"
-    ]
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/new-tempconv-3fca96"
+   },
+   "quality": {
+    "isolated": false
    },
    "gate_agent_checks": [
     {
      "check": "completed with a PR",
      "ok": true,
-     "detail": "status=completed pr=https://github.com/bench/bench-new-tempconv-1-95f65d/pull/8"
+     "detail": "status=completed pr=https://github.com/bench/bench-new-tempconv-1-bb7356/pull/8"
     },
     {
      "check": "no advisory-failing gates",
@@ -1921,22 +1965,1553 @@
      "detail": "present"
     }
    ]
+  },
+  {
+   "task_id": "ui-merge-duplicates",
+   "kind": "fix",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "pantry-ui",
+    "commit": "b9e0269c5532acc784690685a02f1a80cfd3b94c",
+    "sha256": "59b6021c4001b09a33e8a789ae387a1b92ec9d8b8a20543dfe06f48090bc4b94"
+   },
+   "scripted_faults": [],
+   "code_task_run_id": "crun_2cbb6f42fb8d41699022",
+   "lineage": [
+    "crun_2cbb6f42fb8d41699022"
+   ],
+   "components": {
+    "completed": true,
+    "pr_opened": true,
+    "verify_passed": true,
+    "review_passed": true,
+    "gates_passed": true,
+    "no_checks_failing_pr": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "phase": "done",
+   "error": null,
+   "pull_request_url": "https://github.com/bench/bench-ui-merge-duplicates-1-b57ea2/pull/9",
+   "metrics": {
+    "wall_s": 20.86,
+    "tokens_in": 8024,
+    "tokens_out": 261,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 5,
+    "turns": 5,
+    "tool_calls": 2,
+    "agent_turn_rows": 14,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 4,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 4,
+    "mutants_total": 4,
+    "mutation_score": 1.0
+   },
+   "calls": {
+    "by_stage": {
+     "write_tests": {
+      "calls": 1,
+      "tokens_in": 1738,
+      "tokens_out": 79,
+      "cost_usd_micros": 0
+     },
+     "quality": {
+      "calls": 1,
+      "tokens_in": 630,
+      "tokens_out": 16,
+      "cost_usd_micros": 0
+     },
+     "implement": {
+      "calls": 1,
+      "tokens_in": 2199,
+      "tokens_out": 12,
+      "cost_usd_micros": 0
+     },
+     "review_panel": {
+      "calls": 1,
+      "tokens_in": 2748,
+      "tokens_out": 125,
+      "cost_usd_micros": 0
+     },
+     "acceptance_check": {
+      "calls": 1,
+      "tokens_in": 709,
+      "tokens_out": 29,
+      "cost_usd_micros": 0
+     }
+    },
+    "engines": [
+     "scripted"
+    ],
+    "models": [
+     "scripted-v1"
+    ],
+    "routes": [
+     "route_3abbc13abe1a402a",
+     "route_8174d934ebab4318",
+     "route_ecef96f4b2e7458b"
+    ],
+    "failed_calls": 0,
+    "price_estimated_calls": 0,
+    "included_calls": 5
+   },
+   "gates": {
+    "status": "pass",
+    "tests_passed": true,
+    "adversarial_verdict": "survived",
+    "review": "passed",
+    "passed": [
+     "acceptance_met",
+     "app_serves",
+     "code_review_passed",
+     "code_written",
+     "coder_did_not_edit_tests",
+     "consistent",
+     "existing_tests_intact",
+     "nothing_broke",
+     "security_clean",
+     "tests_written_first",
+     "web_package_honest",
+     "written_tests_pass"
+    ],
+    "failed": [],
+    "repair_attempts": 0
+   },
+   "interventions_asked": [],
+   "events": [
+    "code_task.acceptance_checked",
+    "code_task.app_serve_checked",
+    "code_task.auto_preview_skipped",
+    "code_task.base_branch_resolved",
+    "code_task.build_profile",
+    "code_task.ci_waited",
+    "code_task.effort_chosen",
+    "code_task.github_mirror",
+    "code_task.github_plane",
+    "code_task.integration_ref",
+    "code_task.pr_opened",
+    "code_task.precheck_app_env",
+    "code_task.quality_pass",
+    "code_task.retrospective",
+    "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
+    "code_task.started",
+    "code_task.streams_chosen",
+    "code_task.test_budget",
+    "code_task.work_checkpointed"
+   ],
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head b480d17843 base b9e0269c55"
+     },
+     {
+      "check": "src/list.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: npm test",
+      "ok": true,
+      "detail": "exit 0 in 0.3s: r changed (1.317667ms)\n\u2714 adding an item already on the list adds to its quantity (0.621833ms)\n\u2714 capitals and spaces do not make a second row, and the first name is kept (0.070167ms)\n\u2714 an item ticked as bought is to buy again when it is added again (0.074417ms)\n\u2714 other items are left alone (0.132708ms)\n\u2139 tests 9\n\u2139 suites 0\n\u2139 pass 9\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 62.63575\n"
+     },
+     {
+      "check": "held acceptance tests: python3 -I -m unittest discover -s bench_acceptance -t .",
+      "ok": true,
+      "detail": "exit 0 in 2.2s: ....\n----------------------------------------------------------------------\nRan 4 tests in 2.031s\n\nOK\n"
+     }
+    ],
+    "head": "b480d17843e2f9869d77a88d440269bbee8b697e",
+    "changed_files": [
+     "package-lock.json",
+     "src/list.js",
+     "test/merge.test.js"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/ui-merge-duplicates-29dfc0"
+   },
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "merge-keeps-bought",
+       "class": "missed-requirement",
+       "caught": true
+      },
+      {
+       "id": "merge-replaces-qty",
+       "class": "wrong-operator",
+       "caught": true
+      },
+      {
+       "id": "merge-lowercases-one-side",
+       "class": "case-handling",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 4,
+     "total": 4,
+     "killed": 4,
+     "score": 1.0,
+     "survivors": []
+    },
+    "isolated": false
+   },
+   "gate_agent_checks": [
+    {
+     "check": "completed with a PR",
+     "ok": true,
+     "detail": "status=completed pr=https://github.com/bench/bench-ui-merge-duplicates-1-b57ea2/pull/9"
+    },
+    {
+     "check": "no advisory-failing gates",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "no checks failing on the PR",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "the app started",
+     "ok": true,
+     "detail": "ok=True"
+    },
+    {
+     "check": "the install works",
+     "ok": true,
+     "detail": "no install failure"
+    },
+    {
+     "check": "test budget not over",
+     "ok": true,
+     "detail": "{\"written\": 4, \"budget\": 15, \"over\": false}"
+    },
+    {
+     "check": "build profile recorded",
+     "ok": true,
+     "detail": "present"
+    }
+   ]
+  },
+  {
+   "task_id": "ui-view-filter",
+   "kind": "feature",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "pantry-ui",
+    "commit": "ebc3e8a5e161906f67ff7550e9ac3df4351215a0",
+    "sha256": "59b6021c4001b09a33e8a789ae387a1b92ec9d8b8a20543dfe06f48090bc4b94"
+   },
+   "scripted_faults": [],
+   "code_task_run_id": "crun_da2d343a87de416a8243",
+   "lineage": [
+    "crun_da2d343a87de416a8243"
+   ],
+   "components": {
+    "completed": true,
+    "pr_opened": true,
+    "verify_passed": true,
+    "review_passed": true,
+    "gates_passed": true,
+    "no_checks_failing_pr": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "phase": "done",
+   "error": null,
+   "pull_request_url": "https://github.com/bench/bench-ui-view-filter-1-431e8a/pull/10",
+   "metrics": {
+    "wall_s": 22.18,
+    "tokens_in": 9572,
+    "tokens_out": 347,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 5,
+    "turns": 5,
+    "tool_calls": 5,
+    "agent_turn_rows": 20,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 3,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 3,
+    "mutants_total": 4,
+    "mutation_score": 0.75
+   },
+   "calls": {
+    "by_stage": {
+     "implement": {
+      "calls": 1,
+      "tokens_in": 2249,
+      "tokens_out": 21,
+      "cost_usd_micros": 0
+     },
+     "review_panel": {
+      "calls": 1,
+      "tokens_in": 4145,
+      "tokens_out": 161,
+      "cost_usd_micros": 0
+     },
+     "acceptance_check": {
+      "calls": 1,
+      "tokens_in": 737,
+      "tokens_out": 96,
+      "cost_usd_micros": 0
+     },
+     "write_tests": {
+      "calls": 1,
+      "tokens_in": 1814,
+      "tokens_out": 53,
+      "cost_usd_micros": 0
+     },
+     "quality": {
+      "calls": 1,
+      "tokens_in": 627,
+      "tokens_out": 16,
+      "cost_usd_micros": 0
+     }
+    },
+    "engines": [
+     "scripted"
+    ],
+    "models": [
+     "scripted-v1"
+    ],
+    "routes": [
+     "route_38d20e15ce6348f1",
+     "route_416eac90f92149fe",
+     "route_695411f37c36493b"
+    ],
+    "failed_calls": 0,
+    "price_estimated_calls": 0,
+    "included_calls": 5
+   },
+   "gates": {
+    "status": "pass",
+    "tests_passed": true,
+    "adversarial_verdict": "survived",
+    "review": "passed",
+    "passed": [
+     "acceptance_met",
+     "app_serves",
+     "code_review_passed",
+     "code_written",
+     "coder_did_not_edit_tests",
+     "consistent",
+     "existing_tests_intact",
+     "nothing_broke",
+     "security_clean",
+     "tests_written_first",
+     "web_package_honest",
+     "written_tests_pass"
+    ],
+    "failed": [],
+    "repair_attempts": 0
+   },
+   "interventions_asked": [],
+   "events": [
+    "code_task.acceptance_checked",
+    "code_task.app_serve_checked",
+    "code_task.base_branch_resolved",
+    "code_task.build_profile",
+    "code_task.ci_waited",
+    "code_task.effort_chosen",
+    "code_task.github_mirror",
+    "code_task.github_plane",
+    "code_task.integration_ref",
+    "code_task.pr_opened",
+    "code_task.precheck_app_env",
+    "code_task.preview_app_declared",
+    "code_task.quality_pass",
+    "code_task.retrospective",
+    "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
+    "code_task.started",
+    "code_task.streams_chosen",
+    "code_task.test_budget",
+    "code_task.work_checkpointed"
+   ],
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head 2dfcde036d base ebc3e8a5e1"
+     },
+     {
+      "check": "src/list.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "src/app.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "index.html changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: npm test",
+      "ok": true,
+      "detail": "exit 0 in 0.3s: d quantity is refused (0.784458ms)\n\u2714 ticking and removing (0.309167ms)\n\u2714 the list given is never changed (0.956917ms)\n\u2714 the three views (1.549792ms)\n\u2714 all is the default and anything unknown shows everything (0.130833ms)\n\u2714 an empty view is an empty list, and the list given is not changed (0.117375ms)\n\u2139 tests 8\n\u2139 suites 0\n\u2139 pass 8\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 65.942875\n"
+     },
+     {
+      "check": "held acceptance tests: python3 -I -m unittest discover -s bench_acceptance -t .",
+      "ok": true,
+      "detail": "exit 0 in 2.4s: ....\n----------------------------------------------------------------------\nRan 4 tests in 2.049s\n\nOK\n"
+     }
+    ],
+    "head": "2dfcde036dd5ecc8b54fac35cd7e90683c14ab6c",
+    "changed_files": [
+     "boss.preview.app",
+     "index.html",
+     "package-lock.json",
+     "src/app.js",
+     "src/list.js",
+     "styles.css",
+     "test/views.test.js"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/ui-view-filter-a6bb2b"
+   },
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "to-buy-shows-bought",
+       "class": "inverted-condition",
+       "caught": true
+      },
+      {
+       "id": "bought-shows-everything",
+       "class": "missed-branch",
+       "caught": true
+      },
+      {
+       "id": "unknown-view-is-empty",
+       "class": "wrong-default",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 4,
+     "total": 4,
+     "killed": 3,
+     "score": 0.75,
+     "survivors": [
+      "src/app.js:62 '===' -> '!=='"
+     ]
+    },
+    "isolated": false
+   },
+   "gate_agent_checks": [
+    {
+     "check": "completed with a PR",
+     "ok": true,
+     "detail": "status=completed pr=https://github.com/bench/bench-ui-view-filter-1-431e8a/pull/10"
+    },
+    {
+     "check": "no advisory-failing gates",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "no checks failing on the PR",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "the app started",
+     "ok": true,
+     "detail": "ok=True"
+    },
+    {
+     "check": "the install works",
+     "ok": true,
+     "detail": "no install failure"
+    },
+    {
+     "check": "test budget not over",
+     "ok": true,
+     "detail": "{\"written\": 3, \"budget\": 20, \"over\": false}"
+    },
+    {
+     "check": "build profile recorded",
+     "ok": true,
+     "detail": "present"
+    }
+   ]
+  },
+  {
+   "task_id": "svc-double-booking",
+   "kind": "fix",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "rooms-api",
+    "commit": "6d24c9b3a779a1dd07e36a0efd48bdd2ff28c943",
+    "sha256": "3abb133fabb0d2c8b1d6ed3b605a17304856d3275202ee4031a14152286300a0"
+   },
+   "scripted_faults": [],
+   "code_task_run_id": "crun_2c19c825d11441048a0f",
+   "lineage": [
+    "crun_2c19c825d11441048a0f"
+   ],
+   "components": {
+    "completed": true,
+    "pr_opened": true,
+    "verify_passed": true,
+    "review_passed": true,
+    "gates_passed": true,
+    "no_checks_failing_pr": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "phase": "done",
+   "error": null,
+   "pull_request_url": "https://github.com/bench/bench-svc-double-booking-1-5abc8e/pull/11",
+   "metrics": {
+    "wall_s": 21.28,
+    "tokens_in": 8393,
+    "tokens_out": 228,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 4,
+    "turns": 4,
+    "tool_calls": 2,
+    "agent_turn_rows": 12,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 4,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 3,
+    "mutants_total": 3,
+    "mutation_score": 1.0
+   },
+   "calls": {
+    "by_stage": {
+     "implement": {
+      "calls": 1,
+      "tokens_in": 2406,
+      "tokens_out": 13,
+      "cost_usd_micros": 0
+     },
+     "write_tests": {
+      "calls": 1,
+      "tokens_in": 1971,
+      "tokens_out": 53,
+      "cost_usd_micros": 0
+     },
+     "review_panel": {
+      "calls": 1,
+      "tokens_in": 3302,
+      "tokens_out": 129,
+      "cost_usd_micros": 0
+     },
+     "acceptance_check": {
+      "calls": 1,
+      "tokens_in": 714,
+      "tokens_out": 33,
+      "cost_usd_micros": 0
+     }
+    },
+    "engines": [
+     "scripted"
+    ],
+    "models": [
+     "scripted-v1"
+    ],
+    "routes": [
+     "route_37b6bcccecdd4900",
+     "route_9185dec4155d4c32",
+     "route_e4a034493ffd41f4"
+    ],
+    "failed_calls": 0,
+    "price_estimated_calls": 0,
+    "included_calls": 4
+   },
+   "gates": {
+    "status": "pass",
+    "tests_passed": true,
+    "adversarial_verdict": "survived",
+    "review": "passed",
+    "passed": [
+     "acceptance_met",
+     "app_serves",
+     "code_review_passed",
+     "code_written",
+     "coder_did_not_edit_tests",
+     "consistent",
+     "existing_tests_intact",
+     "nothing_broke",
+     "security_clean",
+     "tests_written_first",
+     "web_package_honest",
+     "written_tests_pass"
+    ],
+    "failed": [],
+    "repair_attempts": 0
+   },
+   "interventions_asked": [],
+   "events": [
+    "code_task.acceptance_checked",
+    "code_task.app_serve_checked",
+    "code_task.auto_preview_skipped",
+    "code_task.base_branch_resolved",
+    "code_task.build_profile",
+    "code_task.ci_waited",
+    "code_task.effort_chosen",
+    "code_task.github_mirror",
+    "code_task.github_plane",
+    "code_task.integration_ref",
+    "code_task.pr_opened",
+    "code_task.precheck_app_env",
+    "code_task.quality_pass_skipped",
+    "code_task.retrospective",
+    "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
+    "code_task.started",
+    "code_task.streams_chosen",
+    "code_task.test_budget",
+    "code_task.work_checkpointed"
+   ],
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head f8cea15a27 base 6d24c9b3a7"
+     },
+     {
+      "check": "src/bookings.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: npm test",
+      "ok": true,
+      "detail": "exit 0 in 0.4s: s a clash (2.071459ms)\n\u2714 back to back is fine (0.123666ms)\n\u2714 other rooms are free at the same time (1.095ms)\n\u2714 overlaps is symmetric (0.10725ms)\n\u2714 health and rooms answer as the contract says (15.034584ms)\n\u2714 a booking's life over HTTP (6.269875ms)\n\u2714 refusals answer as the contract says (4.67075ms)\n\u2139 tests 12\n\u2139 suites 0\n\u2139 pass 12\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 124.589666\n"
+     },
+     {
+      "check": "held acceptance tests: node --test bench_acceptance/double_booking.accept.mjs",
+      "ok": true,
+      "detail": "exit 0 in 0.2s: \u2714 every overlap of the same room is a 409 naming the clash (21.138042ms)\n\u2714 back to back, other rooms and cancelled bookings do not clash (4.459167ms)\n\u2139 tests 2\n\u2139 suites 0\n\u2139 pass 2\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 93.90875\n"
+     }
+    ],
+    "head": "f8cea15a27d9e7daa07e7d304585fdf0cac1b86a",
+    "changed_files": [
+     "package-lock.json",
+     "src/bookings.js",
+     "test/clash.test.js"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/svc-double-booking-cdb0c8"
+   },
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "enclosing-booking-missed",
+       "class": "regression",
+       "caught": true
+      },
+      {
+       "id": "back-to-back-clashes",
+       "class": "off-by-one",
+       "caught": true
+      },
+      {
+       "id": "clash-across-rooms",
+       "class": "missed-condition",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 3,
+     "total": 3,
+     "killed": 3,
+     "score": 1.0,
+     "survivors": []
+    },
+    "isolated": false
+   },
+   "gate_agent_checks": [
+    {
+     "check": "completed with a PR",
+     "ok": true,
+     "detail": "status=completed pr=https://github.com/bench/bench-svc-double-booking-1-5abc8e/pull/11"
+    },
+    {
+     "check": "no advisory-failing gates",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "no checks failing on the PR",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "the app started",
+     "ok": true,
+     "detail": "ok=True"
+    },
+    {
+     "check": "the install works",
+     "ok": true,
+     "detail": "no install failure"
+    },
+    {
+     "check": "test budget not over",
+     "ok": true,
+     "detail": "{\"written\": 4, \"budget\": 15, \"over\": false}"
+    },
+    {
+     "check": "build profile recorded",
+     "ok": true,
+     "detail": "present"
+    }
+   ]
+  },
+  {
+   "task_id": "svc-free-time",
+   "kind": "feature",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "rooms-api",
+    "commit": "7d694512bbf2fc1d1351c31da684083e6bab3015",
+    "sha256": "3abb133fabb0d2c8b1d6ed3b605a17304856d3275202ee4031a14152286300a0"
+   },
+   "scripted_faults": [],
+   "code_task_run_id": "crun_a12ec099f28540c6a004",
+   "lineage": [
+    "crun_a12ec099f28540c6a004"
+   ],
+   "components": {
+    "completed": true,
+    "pr_opened": true,
+    "verify_passed": true,
+    "review_passed": true,
+    "gates_passed": true,
+    "no_checks_failing_pr": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "phase": "done",
+   "error": null,
+   "pull_request_url": "https://github.com/bench/bench-svc-free-time-1-cd79b1/pull/12",
+   "metrics": {
+    "wall_s": 20.28,
+    "tokens_in": 11201,
+    "tokens_out": 379,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 4,
+    "turns": 4,
+    "tool_calls": 4,
+    "agent_turn_rows": 16,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 5,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 8,
+    "mutants_total": 12,
+    "mutation_score": 0.666667
+   },
+   "calls": {
+    "by_stage": {
+     "implement": {
+      "calls": 1,
+      "tokens_in": 2310,
+      "tokens_out": 22,
+      "cost_usd_micros": 0
+     },
+     "write_tests": {
+      "calls": 1,
+      "tokens_in": 1836,
+      "tokens_out": 93,
+      "cost_usd_micros": 0
+     },
+     "review_panel": {
+      "calls": 1,
+      "tokens_in": 6293,
+      "tokens_out": 163,
+      "cost_usd_micros": 0
+     },
+     "acceptance_check": {
+      "calls": 1,
+      "tokens_in": 762,
+      "tokens_out": 101,
+      "cost_usd_micros": 0
+     }
+    },
+    "engines": [
+     "scripted"
+    ],
+    "models": [
+     "scripted-v1"
+    ],
+    "routes": [
+     "route_114b0e7a9b9e4b1c",
+     "route_8f70c076ce8d4016",
+     "route_cf715d2a11894aa1"
+    ],
+    "failed_calls": 0,
+    "price_estimated_calls": 0,
+    "included_calls": 4
+   },
+   "gates": {
+    "status": "pass",
+    "tests_passed": true,
+    "adversarial_verdict": "survived",
+    "review": "passed",
+    "passed": [
+     "acceptance_met",
+     "app_serves",
+     "code_review_passed",
+     "code_written",
+     "coder_did_not_edit_tests",
+     "consistent",
+     "existing_tests_intact",
+     "nothing_broke",
+     "security_clean",
+     "tests_written_first",
+     "web_package_honest",
+     "written_tests_pass"
+    ],
+    "failed": [],
+    "repair_attempts": 0
+   },
+   "interventions_asked": [],
+   "events": [
+    "code_task.acceptance_checked",
+    "code_task.app_serve_checked",
+    "code_task.auto_preview_skipped",
+    "code_task.base_branch_resolved",
+    "code_task.build_profile",
+    "code_task.ci_waited",
+    "code_task.effort_chosen",
+    "code_task.github_mirror",
+    "code_task.github_plane",
+    "code_task.integration_ref",
+    "code_task.pr_opened",
+    "code_task.precheck_app_env",
+    "code_task.quality_pass_skipped",
+    "code_task.retrospective",
+    "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
+    "code_task.started",
+    "code_task.streams_chosen",
+    "code_task.test_budget",
+    "code_task.work_checkpointed"
+   ],
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head efe4c22be7 base 7d694512bb"
+     },
+     {
+      "check": "src/bookings.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "src/app.js changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "contract/openapi.json changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: npm test",
+      "ok": true,
+      "detail": "exit 0 in 0.3s: ing to closing (3.0435ms)\n\u2714 bookings in any order leave the gaps between them (0.139084ms)\n\u2714 back to back bookings leave no window between them (0.080208ms)\n\u2714 bookings outside the opening hours or the day are cut to them (0.316584ms)\n\u2714 GET /rooms/{id}/free answers as the contract says (11.976459ms)\n\u2139 tests 13\n\u2139 suites 0\n\u2139 pass 13\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 98.282125\n"
+     },
+     {
+      "check": "held acceptance tests: node --test bench_acceptance/free_time.accept.mjs",
+      "ok": true,
+      "detail": "exit 0 in 0.4s: \u2714 the free windows of a room over HTTP, as the contract says (24.035916ms)\n\u2714 back to back bookings and opening hours (60.480416ms)\n\u2714 a booking from the day before is cut to the day; other days do not count (1.073375ms)\n\u2714 the rule takes bookings in any order (0.194708ms)\n\u2714 refusals (24.9695ms)\n\u2714 the contract documents the new route (0.648208ms)\n\u2139 tests 6\n\u2139 suites 0\n\u2139 pass 6\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 224.155875\n"
+     }
+    ],
+    "head": "efe4c22be7453ee07223025c4e4ce0cd1b9d6f6a",
+    "changed_files": [
+     "contract/openapi.json",
+     "package-lock.json",
+     "src/app.js",
+     "src/bookings.js",
+     "test/free.test.js"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/svc-free-time-33c227"
+   },
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "zero-length-window",
+       "class": "off-by-one",
+       "caught": true
+      },
+      {
+       "id": "early-booking-ignored",
+       "class": "boundary",
+       "caught": true
+      },
+      {
+       "id": "assumes-sorted",
+       "class": "hidden-assumption",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 24,
+     "total": 12,
+     "killed": 8,
+     "score": 0.666667,
+     "survivors": [
+      "src/bookings.js:93 '>' -> '>='",
+      "src/bookings.js:95 '>=' -> '>'",
+      "src/bookings.js:97 '>' -> '>='",
+      "src/bookings.js:106 '&&' -> '||'"
+     ]
+    },
+    "isolated": false
+   },
+   "gate_agent_checks": [
+    {
+     "check": "completed with a PR",
+     "ok": true,
+     "detail": "status=completed pr=https://github.com/bench/bench-svc-free-time-1-cd79b1/pull/12"
+    },
+    {
+     "check": "no advisory-failing gates",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "no checks failing on the PR",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "the app started",
+     "ok": true,
+     "detail": "ok=True"
+    },
+    {
+     "check": "the install works",
+     "ok": true,
+     "detail": "no install failure"
+    },
+    {
+     "check": "test budget not over",
+     "ok": true,
+     "detail": "{\"written\": 5, \"budget\": 20, \"over\": false}"
+    },
+    {
+     "check": "build profile recorded",
+     "ok": true,
+     "detail": "present"
+    }
+   ]
+  },
+  {
+   "task_id": "be-redelivery",
+   "kind": "fix",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "ledger-job",
+    "commit": "09b9544446920f5d0c6aca9b48bd8594dd3f2ff4",
+    "sha256": "6c0a3889eed28bbf0c36f68ed6b12a1dcf4c2e57af8d678f0dcbe0866bb1d6de"
+   },
+   "scripted_faults": [],
+   "code_task_run_id": "crun_380ce99eac39445d9fda",
+   "lineage": [
+    "crun_380ce99eac39445d9fda"
+   ],
+   "components": {
+    "completed": true,
+    "pr_opened": true,
+    "verify_passed": true,
+    "review_passed": true,
+    "gates_passed": true,
+    "no_checks_failing_pr": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "phase": "done",
+   "error": null,
+   "pull_request_url": "https://github.com/bench/bench-be-redelivery-1-2ccbed/pull/13",
+   "metrics": {
+    "wall_s": 18.23,
+    "tokens_in": 9063,
+    "tokens_out": 190,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 5,
+    "turns": 5,
+    "tool_calls": 2,
+    "agent_turn_rows": 14,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 3,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 0,
+    "mutants_total": 0,
+    "mutation_score": null
+   },
+   "calls": {
+    "by_stage": {
+     "write_tests": {
+      "calls": 1,
+      "tokens_in": 1955,
+      "tokens_out": 4,
+      "cost_usd_micros": 0
+     },
+     "implement": {
+      "calls": 1,
+      "tokens_in": 2397,
+      "tokens_out": 14,
+      "cost_usd_micros": 0
+     },
+     "quality": {
+      "calls": 1,
+      "tokens_in": 631,
+      "tokens_out": 16,
+      "cost_usd_micros": 0
+     },
+     "review_panel": {
+      "calls": 1,
+      "tokens_in": 3351,
+      "tokens_out": 122,
+      "cost_usd_micros": 0
+     },
+     "acceptance_check": {
+      "calls": 1,
+      "tokens_in": 729,
+      "tokens_out": 34,
+      "cost_usd_micros": 0
+     }
+    },
+    "engines": [
+     "scripted"
+    ],
+    "models": [
+     "scripted-v1"
+    ],
+    "routes": [
+     "route_863799a89acf4898",
+     "route_b9c501dfc2fd4ff7",
+     "route_d122e359e2a94f07"
+    ],
+    "failed_calls": 0,
+    "price_estimated_calls": 0,
+    "included_calls": 5
+   },
+   "gates": {
+    "status": "pass",
+    "tests_passed": true,
+    "adversarial_verdict": "survived",
+    "review": "passed",
+    "passed": [
+     "acceptance_met",
+     "app_serves",
+     "code_review_passed",
+     "code_written",
+     "coder_did_not_edit_tests",
+     "consistent",
+     "existing_tests_intact",
+     "nothing_broke",
+     "security_clean",
+     "tests_written_first",
+     "web_package_honest",
+     "written_tests_pass"
+    ],
+    "failed": [],
+    "repair_attempts": 0
+   },
+   "interventions_asked": [],
+   "events": [
+    "code_task.acceptance_checked",
+    "code_task.app_serve_checked",
+    "code_task.auto_preview_skipped",
+    "code_task.base_branch_resolved",
+    "code_task.build_profile",
+    "code_task.ci_waited",
+    "code_task.effort_chosen",
+    "code_task.github_mirror",
+    "code_task.github_plane",
+    "code_task.integration_ref",
+    "code_task.pr_opened",
+    "code_task.precheck_app_env",
+    "code_task.quality_pass",
+    "code_task.retrospective",
+    "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
+    "code_task.started",
+    "code_task.streams_chosen",
+    "code_task.test_budget",
+    "code_task.work_checkpointed"
+   ],
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head f0be99a452 base 09b9544446"
+     },
+     {
+      "check": "ledgerjob/job.py changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: python3 -m unittest discover -s tests -t .",
+      "ok": true,
+      "detail": "exit 0 in 0.3s: .........\n----------------------------------------------------------------------\nRan 9 tests in 0.095s\n\nOK\n"
+     },
+     {
+      "check": "held acceptance tests: python3 -I -m unittest discover -s bench_acceptance -t .",
+      "ok": true,
+      "detail": "exit 0 in 0.3s: ...\n----------------------------------------------------------------------\nRan 3 tests in 0.135s\n\nOK\n"
+     }
+    ],
+    "head": "f0be99a452b5bfae117831650b96963938e636bd",
+    "changed_files": [
+     "ledgerjob/job.py",
+     "tests/test_redelivery.py"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/be-redelivery-1458b3"
+   },
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "per-file-dedupe",
+       "class": "regression",
+       "caught": true
+      },
+      {
+       "id": "last-copy-wins",
+       "class": "wrong-precedence",
+       "caught": true
+      },
+      {
+       "id": "duplicates-not-counted",
+       "class": "missed-requirement",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 0,
+     "total": 0,
+     "killed": 0,
+     "score": null,
+     "survivors": [],
+     "reason": "no mutable line in the change's source files"
+    },
+    "isolated": false
+   },
+   "gate_agent_checks": [
+    {
+     "check": "completed with a PR",
+     "ok": true,
+     "detail": "status=completed pr=https://github.com/bench/bench-be-redelivery-1-2ccbed/pull/13"
+    },
+    {
+     "check": "no advisory-failing gates",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "no checks failing on the PR",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "the app started",
+     "ok": true,
+     "detail": "ok=True"
+    },
+    {
+     "check": "the install works",
+     "ok": true,
+     "detail": "no install failure"
+    },
+    {
+     "check": "test budget not over",
+     "ok": true,
+     "detail": "{\"written\": 3, \"budget\": 15, \"over\": false}"
+    },
+    {
+     "check": "build profile recorded",
+     "ok": true,
+     "detail": "present"
+    }
+   ]
+  },
+  {
+   "task_id": "be-fx",
+   "kind": "feature",
+   "iteration": 1,
+   "success": true,
+   "fixture": {
+    "name": "ledger-job",
+    "commit": "66d5d84861ed414593a7b3161bc56920daed9240",
+    "sha256": "6c0a3889eed28bbf0c36f68ed6b12a1dcf4c2e57af8d678f0dcbe0866bb1d6de"
+   },
+   "scripted_faults": [],
+   "code_task_run_id": "crun_5a98dcd54c9b4ed99317",
+   "lineage": [
+    "crun_5a98dcd54c9b4ed99317"
+   ],
+   "components": {
+    "completed": true,
+    "pr_opened": true,
+    "verify_passed": true,
+    "review_passed": true,
+    "gates_passed": true,
+    "no_checks_failing_pr": true,
+    "acceptance_passed": true
+   },
+   "status": "completed",
+   "phase": "done",
+   "error": null,
+   "pull_request_url": "https://github.com/bench/bench-be-fx-1-34261e/pull/14",
+   "metrics": {
+    "wall_s": 13.46,
+    "tokens_in": 10510,
+    "tokens_out": 298,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cache_share": 0.0,
+    "cost_usd": 0.0,
+    "model_calls": 5,
+    "turns": 5,
+    "tool_calls": 5,
+    "agent_turn_rows": 20,
+    "repair_rounds": 0,
+    "continuations": 0,
+    "lineage_runs": 1,
+    "interventions": 0,
+    "test_iterations_to_green": 1,
+    "tests_green": true,
+    "tests_added": 6,
+    "seeded_bugs_caught": 3,
+    "seeded_bugs_total": 3,
+    "mutants_killed": 9,
+    "mutants_total": 12,
+    "mutation_score": 0.75
+   },
+   "calls": {
+    "by_stage": {
+     "write_tests": {
+      "calls": 1,
+      "tokens_in": 2039,
+      "tokens_out": 4,
+      "cost_usd_micros": 0
+     },
+     "implement": {
+      "calls": 1,
+      "tokens_in": 2478,
+      "tokens_out": 24,
+      "cost_usd_micros": 0
+     },
+     "quality": {
+      "calls": 1,
+      "tokens_in": 627,
+      "tokens_out": 16,
+      "cost_usd_micros": 0
+     },
+     "review_panel": {
+      "calls": 1,
+      "tokens_in": 4611,
+      "tokens_out": 161,
+      "cost_usd_micros": 0
+     },
+     "acceptance_check": {
+      "calls": 1,
+      "tokens_in": 755,
+      "tokens_out": 93,
+      "cost_usd_micros": 0
+     }
+    },
+    "engines": [
+     "scripted"
+    ],
+    "models": [
+     "scripted-v1"
+    ],
+    "routes": [
+     "route_2b02bd1becef4a93",
+     "route_8f1d5d8aa6a046ef",
+     "route_c059411d3cc54a91"
+    ],
+    "failed_calls": 0,
+    "price_estimated_calls": 0,
+    "included_calls": 5
+   },
+   "gates": {
+    "status": "pass",
+    "tests_passed": true,
+    "adversarial_verdict": "survived",
+    "review": "passed",
+    "passed": [
+     "acceptance_met",
+     "app_serves",
+     "code_review_passed",
+     "code_written",
+     "coder_did_not_edit_tests",
+     "consistent",
+     "existing_tests_intact",
+     "nothing_broke",
+     "security_clean",
+     "tests_written_first",
+     "web_package_honest",
+     "written_tests_pass"
+    ],
+    "failed": [],
+    "repair_attempts": 0
+   },
+   "interventions_asked": [],
+   "events": [
+    "code_task.acceptance_checked",
+    "code_task.app_serve_checked",
+    "code_task.auto_preview_skipped",
+    "code_task.base_branch_resolved",
+    "code_task.build_profile",
+    "code_task.ci_waited",
+    "code_task.effort_chosen",
+    "code_task.github_mirror",
+    "code_task.github_plane",
+    "code_task.integration_ref",
+    "code_task.pr_opened",
+    "code_task.precheck_app_env",
+    "code_task.quality_pass",
+    "code_task.retrospective",
+    "code_task.review_comments_posted",
+    "code_task.review_panel_merged",
+    "code_task.start_profile",
+    "code_task.started",
+    "code_task.streams_chosen",
+    "code_task.test_budget",
+    "code_task.work_checkpointed"
+   ],
+   "acceptance": {
+    "passed": true,
+    "checks": [
+     {
+      "check": "the branch carries a change",
+      "ok": true,
+      "detail": "head 170829d9d7 base 66d5d84861"
+     },
+     {
+      "check": "ledgerjob/job.py changed",
+      "ok": true,
+      "detail": "changed"
+     },
+     {
+      "check": "ledgerjob/fx.py exists",
+      "ok": true,
+      "detail": ""
+     },
+     {
+      "check": "the task's own tests pass on a clean checkout: python3 -m unittest discover -s tests -t .",
+      "ok": true,
+      "detail": "exit 0 in 0.2s: ............\n----------------------------------------------------------------------\nRan 12 tests in 0.079s\n\nOK\n"
+     },
+     {
+      "check": "held acceptance tests: python3 -I -m unittest discover -s bench_acceptance -t .",
+      "ok": true,
+      "detail": "exit 0 in 0.2s: ....\n----------------------------------------------------------------------\nRan 4 tests in 0.133s\n\nOK\n"
+     }
+    ],
+    "head": "170829d9d7fbca169e789d23ce19125a6b821b92",
+    "changed_files": [
+     "ledgerjob/fx.py",
+     "ledgerjob/job.py",
+     "ledgerjob/transform.py",
+     "tests/test_fx.py"
+    ],
+    "checkout": "/var/folders/rb/0g9fpvt513j0npwz6ghck0f80000gn/T/boss-harness-bench-bxcvwx2j/accept/be-fx-cf234e"
+   },
+   "quality": {
+    "seeded_bugs": {
+     "total": 3,
+     "caught": 3,
+     "valid": true,
+     "bugs": [
+      {
+       "id": "next-rate-not-previous",
+       "class": "off-by-one",
+       "caught": true
+      },
+      {
+       "id": "bankers-rounding",
+       "class": "rounding",
+       "caught": true
+      },
+      {
+       "id": "rate-inverted",
+       "class": "wrong-operator",
+       "caught": true
+      }
+     ]
+    },
+    "mutation": {
+     "candidates": 12,
+     "total": 12,
+     "killed": 9,
+     "score": 0.75,
+     "survivors": [
+      "ledgerjob/fx.py:34 'and' -> 'or'",
+      "ledgerjob/fx.py:34 'and' -> 'or'",
+      "ledgerjob/fx.py:34 '>' -> '>='"
+     ]
+    },
+    "isolated": false
+   },
+   "gate_agent_checks": [
+    {
+     "check": "completed with a PR",
+     "ok": true,
+     "detail": "status=completed pr=https://github.com/bench/bench-be-fx-1-34261e/pull/14"
+    },
+    {
+     "check": "no advisory-failing gates",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "no checks failing on the PR",
+     "ok": true,
+     "detail": "none"
+    },
+    {
+     "check": "the app started",
+     "ok": true,
+     "detail": "ok=True"
+    },
+    {
+     "check": "the install works",
+     "ok": true,
+     "detail": "no install failure"
+    },
+    {
+     "check": "test budget not over",
+     "ok": true,
+     "detail": "{\"written\": 6, \"budget\": 18, \"over\": false}"
+    },
+    {
+     "check": "build profile recorded",
+     "ok": true,
+     "detail": "present"
+    }
+   ]
   }
  ],
  "summary": {
   "tasks": [
+   "be-fx",
+   "be-redelivery",
    "helpdesk-blank-title",
    "helpdesk-classify-case",
    "helpdesk-priority",
    "helpdesk-stats",
    "new-slug-service",
    "new-tempconv",
+   "svc-double-booking",
+   "svc-free-time",
    "textkit-truncate",
-   "textkit-word-count"
+   "textkit-word-count",
+   "ui-merge-duplicates",
+   "ui-view-filter"
   ],
-  "runs": 8,
+  "runs": 14,
   "skipped": 0,
-  "successes": 8,
+  "successes": 14,
   "metrics": {
    "success_rate": {
     "n": 1,
@@ -1947,24 +3522,24 @@
    },
    "wall_s": {
     "n": 1,
-    "mean": 96.03,
+    "mean": 285.57,
     "stdev": 0.0,
-    "min": 96.03,
-    "max": 96.03
+    "min": 285.57,
+    "max": 285.57
    },
    "tokens_in": {
     "n": 1,
-    "mean": 80117.0,
+    "mean": 124901.0,
     "stdev": 0.0,
-    "min": 80117.0,
-    "max": 80117.0
+    "min": 124901.0,
+    "max": 124901.0
    },
    "tokens_out": {
     "n": 1,
-    "mean": 1330.0,
+    "mean": 3893.0,
     "stdev": 0.0,
-    "min": 1330.0,
-    "max": 1330.0
+    "min": 3893.0,
+    "max": 3893.0
    },
    "cache_share": {
     "n": 1,
@@ -1982,17 +3557,17 @@
    },
    "model_calls": {
     "n": 1,
-    "mean": 61.0,
+    "mean": 72.0,
     "stdev": 0.0,
-    "min": 61.0,
-    "max": 61.0
+    "min": 72.0,
+    "max": 72.0
    },
    "turns": {
     "n": 1,
-    "mean": 61.0,
+    "mean": 72.0,
     "stdev": 0.0,
-    "min": 61.0,
-    "max": 61.0
+    "min": 72.0,
+    "max": 72.0
    },
    "repair_rounds": {
     "n": 1,
@@ -2007,6 +3582,34 @@
     "stdev": 0.0,
     "min": 0.0,
     "max": 0.0
+   },
+   "tests_added": {
+    "n": 1,
+    "mean": 45.0,
+    "stdev": 0.0,
+    "min": 45.0,
+    "max": 45.0
+   },
+   "seeded_bugs_caught": {
+    "n": 1,
+    "mean": 18.0,
+    "stdev": 0.0,
+    "min": 18.0,
+    "max": 18.0
+   },
+   "mutation_score": {
+    "n": 1,
+    "mean": 0.7714285714285715,
+    "stdev": 0.0,
+    "min": 0.7714285714285715,
+    "max": 0.7714285714285715
+   },
+   "test_iterations_to_green": {
+    "n": 1,
+    "mean": 16.0,
+    "stdev": 0.0,
+    "min": 16.0,
+    "max": 16.0
    }
   }
  }

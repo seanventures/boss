@@ -38,7 +38,7 @@ import { humanDuration } from "../../lib/datetime";
 import { INCLUDED_TIP, laneAgentOf, spendLabel, type LaneAgent } from "../agents/chain-model";
 import { nameOf, RunFace } from "../agents/run-face";
 import { StepSignedBy } from "../agents/step-signed-by";
-import { RanAs } from "../step-agents-ui";
+import { PlaybooksInContext, RanAs } from "../step-agents-ui";
 import { useIdentityVersion } from "../../lib/use-agent-identities";
 
 /** Rows shown in the panel; the rest are one click away in the step log. */
@@ -658,6 +658,7 @@ export function StepDoneBy({ act, approval, output, phase, status, planned, view
           ) : (
             <RanAs output={output} stepId={stepId} />
           )}
+          <PlaybooksInContext output={output} stepId={stepId} />
         </div>
       ) : null}
     </div>

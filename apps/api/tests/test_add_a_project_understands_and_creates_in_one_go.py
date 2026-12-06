@@ -56,6 +56,15 @@ class StubModel:
                            "arguments": self.answer})
 
 
+FIT_RECORD = {"top": [{"key": "standard_product_delivery", "score": 41,
+                       "missing": ["pii_scan", "drift_monitor"], "because": "not an app"}],
+              "verdict": "design", "best": "standard_product_delivery", "score": 41,
+              "label": "Doesn't fit", "missing": ["pii_scan", "drift_monitor"], "unaddable": [],
+              "runs": "standard_product_delivery", "outcome": "reuse", "switch": True,
+              "thresholds": {"reuse": 80, "fork": 55},
+              "note": "Designing a workflow for this is coming once the workflow design meeting "
+                      "lands. For now BOSS runs Standard, the closest standard workflow."}
+
 CATALOGUE = [{"key": "login-oauth", "name": "Login", "summary": "sign in", "stacks": ["python"]},
              {"key": "transactional-email", "name": "Email", "summary": "send", "stacks": ["python"]}]
 STACKS = [{"id": "react-vite+fastapi+postgres", "label": "React + FastAPI", "ready": True}]
@@ -106,6 +115,33 @@ def test_helm_rewrites_the_words_through_the_one_pipeline_with_its_additions_mar
     assert picks["workflow"]["key"] == "standard_product_delivery"
     system, prompt = model.prompts[0]
     assert "Helm" in system and "support@" in prompt and "login-oauth" in prompt
+
+
+def test_the_fit_check_rides_the_same_one_turn_over_every_runnable_workflow(client, engine, world):
+    """BOSSAPP-1570: the real pipeline, the new project's real workflows (all of them, no [:16]
+    cut), ONE model call, and the verdict code decides recorded on the picks."""
+    with _owner(world):
+        home = client.post("/v1/projects", json={"name": f"Fit {uuid.uuid4().hex[:6]}"}).json()["id"]
+    with engine.begin() as db:
+        flows = add_project.workflows(db, home, for_a_new_project=True)
+    assert len(flows) >= 17, [w["key"] for w in flows]
+    model = StubModel({**ANSWER, "fit": [
+        {"key": "standard_product_delivery", "score": 84, "missing": ["document"],
+         "because": "a new app"},
+        {"key": "no_such_workflow", "score": 99, "missing": [], "because": "made up"}]})
+    with engine.begin() as db:
+        out = add_project.understand(db, get_settings(), home, words=WORDS, catalogue=CATALOGUE,
+                                     stacks=STACKS, workflows=flows, adapter=model)
+    assert out["status"] == "ok", out
+    assert len(model.prompts) == 1, "the fit check adds no model call"
+    prompt = model.prompts[0][1]
+    for w in flows:
+        assert f'"key": "{w["key"]}"' in prompt, w["key"]
+    fit = out["picks"]["fit"]
+    assert [f["key"] for f in fit["top"]] == ["standard_product_delivery"]
+    assert fit["verdict"] == "fork" and fit["label"] == "Fits with changes" and fit["switch"]
+    assert out["picks"]["workflow"]["key"] == "standard_product_delivery" == fit["runs"]
+    assert "Adding the missing steps" in fit["note"]
 
 
 def test_a_rewrite_keeps_the_lines_the_person_edited(engine, world):
@@ -293,7 +329,13 @@ def test_create_and_start_an_idea_is_all_or_nothing(client, world, engine):
             "brief": {**ANSWER, "open_questions": [{**ANSWER["open_questions"][0],
                                                     "answer": "Google Workspace"}]},
             "inputs": {"notify_channel": "email:lead@example.com"}, "notify_when": ["needs_you"],
-            "audience": "A support agent on a laptop", "done_when": ["A draft in under 10 s"]}
+            "audience": "A support agent on a laptop", "done_when": ["A draft in under 10 s"],
+            # Helm's fit check sent back (BOSSAPP-1570) — FORGED: the server must not keep the
+            # client's verdict, switch or note, nor an unknown or huge key.
+            "fit": {**FIT_RECORD, "verdict": "reuse", "label": "Fits well", "switch": False,
+                    "note": "trust me", "junk": {"x": 1},
+                    "top": [*FIT_RECORD["top"], {"key": "no_such_workflow", "score": 99},
+                            {"key": "k" * 2000, "score": 99}]}}
     with _owner(world):
         first = client.post("/v1/add-project", json=body)
     if first.status_code != 200:
@@ -335,6 +377,18 @@ def test_create_and_start_an_idea_is_all_or_nothing(client, world, engine):
     assert "Decided:\n- Which mailbox does support@ live in? Google Workspace" in run["directive"]
     assert "Who it is for: A support agent on a laptop" in run["directive"]
     assert run["acceptance_criteria"][0] == ANSWER["done_when"]
+    # THE FIT CHECK, on the project and on its run (BOSSAPP-1570).
+    kept = seed["picks"]["fit"]
+    assert kept["verdict"] == "design" and kept["label"] == "Doesn't fit" and "junk" not in kept
+    assert [f["key"] for f in kept["top"]] == ["standard_product_delivery"]
+    assert kept["switch"] is True and kept["note"] != "trust me"
+    assert "design meeting" in kept["note"]
+    with engine.connect() as db:
+        said = db.execute(text("SELECT data FROM events WHERE event_type = 'workflow.fit_checked' "
+                               "AND entity_type = 'workflow_run' AND entity_id = :r"),
+                          {"r": made["started"]["run_id"]}).scalar()
+    said = said if isinstance(said, dict) else json.loads(said)
+    assert said["verdict"] == "design" and said["message"] == kept["note"]
 
     # Where it lands (c-after-create): the seed, the first run's stations and whose move it is.
     with _owner(world):
@@ -345,6 +399,16 @@ def test_create_and_start_an_idea_is_all_or_nothing(client, world, engine):
     assert view["run"]["id"] == made["started"]["run_id"]
     assert view["nodes"] and {n["state"] for n in view["nodes"]} <= {"done", "now", "you", "todo", "failed"}
     assert view["workflow"]["steps"] > 0
+
+
+def test_a_fit_hint_past_its_bound_is_refused_before_anything_is_written(client, world, engine):
+    name = f"Fit {uuid.uuid4().hex[:6]}"
+    body = {"context_project_id": world.project_a, "kind": "idea", "name": name, "words": WORDS,
+            "fit": {"top": [{"key": "k" * 100_000, "score": 99}]}}
+    with _owner(world):
+        said = client.post("/v1/add-project", json=body)
+    assert said.status_code == 422, said.text
+    assert not _exists(engine, name)
 
 
 def test_a_name_in_use_refuses_before_anything_is_written(client, world, engine):
