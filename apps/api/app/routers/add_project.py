@@ -337,6 +337,10 @@ class CreateAndStartBody(BaseModel):
     #: consent: apply / compose refuse `egress_not_accepted` without it).
     accept_egress: list[str] = Field(default_factory=list, max_length=40)
     workflow_key: Optional[str] = Field(default=None, max_length=120)
+    #: THE FIT CHECK HELM MADE (BOSSAPP-1570): understand's `picks.fit`, sent back so the project's
+    #: seed and its first run record it. Re-shaped server side (workflow_fit.clean_record): a
+    #: client can never write an arbitrary blob. Optional: an older console sends none.
+    fit: Optional[dict[str, Any]] = None
     #: THE PROFILE THE PERSON PICKED (BOSSAPP-1334): lean | balanced | strict, carried in the run
     #: input to the build step. Empty: the project's default.
     profile: Optional[str] = Field(default=None, max_length=20)
@@ -813,6 +817,8 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
                      "audience": body.audience, "done_when": body.done_when,
                      "read_first": body.read_first, "map_rules": body.map_rules,
                      "note": (body.note or "").strip() or None,
+                     # THE FIT CHECK (BOSSAPP-1570): reuse / fork / design, for the metrics.
+                     "fit": _fit_record(body),
                      # THE START, KEPT (BOSSAPP-946): the start only follows the commit (a
                      # consent names the project it is for), so an unanswered consent or a
                      # reload must not strand the project — the project page's Start sends
@@ -888,11 +894,48 @@ def _create_and_start(request: Request, body: CreateAndStartBody) -> dict[str, A
                                  "project_id": pid, "retry": {"project_id": pid},
                                  "steps": steps}, status_code=refused.status)
         _note_refused_start(pid, None)
+        _record_fit_on_run(pid, started.get("run_id"), body, actor)
         steps.append({"key": "start", "ok": True, "label": "Planning started"})
         href = project_href(pid, tab="overview")
     return {"created": True, "project_id": pid, "name": body.name.strip(), "kind": kind,
             "href": href, "steps": steps, "started": started, "staging": staged,
             "publish": published}
+
+
+def _fit_record(body: CreateAndStartBody) -> Optional[dict[str, Any]]:
+    """The fit check as the person confirmed it, or None. Its `runs` is what the create runs:
+    the person may have changed Helm's pick on the confirm screen."""
+    from boss_engine.services import workflow_fit
+
+    try:
+        record = workflow_fit.clean_record(body.fit)
+    except Exception:  # noqa: BLE001 — a record is a help; Create never depends on it
+        return None
+    if record is not None and body.workflow_key and record.get("runs") != body.workflow_key:
+        record["runs"], record["changed_by_person"] = body.workflow_key, True
+    return record
+
+
+def _record_fit_on_run(pid: str, run_id: Optional[str], body: CreateAndStartBody,
+                       actor: str) -> None:
+    """THE FIT ON THE RUN (BOSSAPP-1570): `workflow.fit_checked` on the first run's history, with
+    the verdict, the word, what runs and the note (why a closest standard runs). Never fails the
+    create."""
+    record = _fit_record(body)
+    if not record or not run_id:
+        return
+    try:
+        from boss_engine.services.core import emit_event
+
+        with begin(_engine) as db:
+            emit_event(db, pid, "workflow.fit_checked", actor, "workflow_run", str(run_id),
+                       {"message": record.get("note") or
+                        f"{record.get('label') or 'Fit checked'}: {record.get('runs')}",
+                        **record})
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).warning("could not record the fit check on run %s", run_id)
 
 
 #: What a kept start leaves out: what made the project (phase 1 ran it), and every secret.
