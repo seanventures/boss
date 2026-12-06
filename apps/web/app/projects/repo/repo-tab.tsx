@@ -418,7 +418,7 @@ function CodeView({ ctx, st, go, refName, tree, paths, onCommit }: {
                       <button type="button" className="lr-icon rp-row-act" aria-label={`Blame ${p}`} title="Blame: who changed each line"
                               data-testid="rp-tree-blame" onClick={() => { picked("tree"); go({ repo: st.repo, ref: st.ref, view: "blame", path: p }); }}>
                         <UserList size={12} aria-hidden /></button>)} />
-          {tree.data?.truncated ? <p className="cs-faint cs-small" data-testid="rp-tree-cut">The first {files.length} files; Go to file finds the rest by name.</p> : null}
+          {tree.data?.truncated ? <p className="cs-faint cs-small" data-testid="rp-tree-cut">The first {files.length} files; Search code reaches the rest.</p> : null}
           {tree.data && !files.length ? <p className="cs-empty">No files at this ref.</p> : null}
         </nav>
       </DockPane>

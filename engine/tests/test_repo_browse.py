@@ -527,3 +527,15 @@ def test_a_recursive_tree_lists_every_file_by_path_and_no_folders(repo, fixture_
     assert [i["path"] for i in under["items"]] == ["lib/old.py"]
     # Without it, still one folder: the folder row, not its files.
     assert "lib" in [i["path"] for i in repo.tree("main")["items"]]
+
+
+def test_a_recursive_tree_of_a_huge_repository_stops_at_its_byte_bound(repo, monkeypatch):
+    """A monorepo's `ls-tree -r` is read up to TREE_BYTES and no further (git is stopped);
+    the entry the bound split is dropped and the listing says it is cut (BOSSAPP-1577)."""
+    whole = [i["path"] for i in repo.tree("main", recursive=True)["items"]]
+    assert len(whole) >= 2
+    monkeypatch.setattr(repo_browse, "TREE_BYTES", 70)
+    out = repo.tree("main", recursive=True)
+    assert out["truncated"] is True
+    got = [i["path"] for i in out["items"]]
+    assert got and len(got) < len(whole) and set(got) <= set(whole)

@@ -54,6 +54,9 @@ SKIP_DIRS = frozenset({".git", "node_modules", "__pycache__", ".next", ".venv", 
 SEARCH_FILE_BYTES = 400_000
 #: Entries one directory listing returns.
 TREE_CAP = 2000
+#: Bytes of `ls-tree -r` a recursive tree reads: TREE_CAP entries of ordinary path length, and
+#: the bound on a monorepo's whole listing (the rest is "truncated"; Go to file says so).
+TREE_BYTES = 1_000_000
 #: Commits one history page returns.
 HISTORY_CAP = 100
 #: Commits a compare lists, files it lists, and characters of unified diff it returns.
@@ -584,8 +587,17 @@ class GitRepo:
             raise RepoBrowseError(f"There is no {rel} at {name}.", 404, "no_path")
         if found["type"] != "tree":
             raise RepoBrowseError(f"{rel} is a file, not a folder.", 422, "not_a_directory")
-        out = self.git(["ls-tree", "--full-tree", "-l", "-z"] + (["-r"] if recursive else []) + [sha]
-                       + (["--", rel + "/"] if rel else []), raw=True)
+        args = ["ls-tree", "--full-tree", "-l", "-z"] + (["-r"] if recursive else []) + [sha] \
+            + (["--", rel + "/"] if rel else [])
+        cut = False
+        if recursive:
+            # A monorepo's whole tree can be millions of entries: read at most what TREE_CAP
+            # entries need (git is stopped there), and drop the entry the cap split.
+            out, cut = self.capped(args, TREE_BYTES)
+            if cut:
+                out = out[: out.rfind(b"\x00") + 1]
+        else:
+            out = self.git(args, raw=True)
         items = []
         for item in out.split(b"\x00"):
             meta, _, raw_name = item.partition(b"\t")
@@ -604,7 +616,7 @@ class GitRepo:
             items.sort(key=lambda i: i["path"])
         else:
             items.sort(key=lambda i: (i["type"] != "tree", i["name"].lower()))
-        truncated = len(items) > TREE_CAP
+        truncated = cut or len(items) > TREE_CAP
         return {"ref": name, "sha": sha, "path": rel, "items": items[:TREE_CAP],
                 "truncated": truncated}
 

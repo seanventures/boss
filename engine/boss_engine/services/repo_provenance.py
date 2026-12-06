@@ -14,7 +14,9 @@ Provider-neutral: a host without change sets simply has none to name.
 from __future__ import annotations
 
 import re
+import shlex
 from typing import Any, Iterable, Mapping, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import text
 
@@ -111,8 +113,21 @@ def scope_words(scope: Mapping[str, Any], full_name: str) -> dict[str, Any]:
     return {"scoped": bool(roots), "roots": roots, "label": ", ".join(f"{r}/" for r in roots) or None}
 
 
+def no_credentials(url: str) -> str:
+    """The URL without any `user:secret@` part: a clone URL a person copies never carries one
+    (an `x-access-token@` remote, or a connection base someone stored with userinfo)."""
+    parts = urlsplit(url)
+    if "@" not in parts.netloc:
+        return url
+    return urlunsplit(parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]))
+
+
 def clone_words(url: str, branch: Optional[str]) -> dict[str, Any]:
-    return {"url": url, "branch": branch, "command": f"git clone {url}" + (f" --branch {branch}" if branch else "")}
+    """The URL and the command a person pastes into a shell: each part quoted when it needs it
+    (a branch is any git ref name, and `;`, `$` and `|` are legal in one)."""
+    url = no_credentials(url)
+    command = f"git clone {shlex.quote(url)}" + (f" --branch {shlex.quote(branch)}" if branch else "")
+    return {"url": url, "branch": branch, "command": command}
 
 
 def about(c: Any, project_id: str, binding: Mapping[str, Any]) -> dict[str, Any]:
@@ -129,7 +144,13 @@ def about(c: Any, project_id: str, binding: Mapping[str, Any]) -> dict[str, Any]
         url = console_origin(c).rstrip("/") + remote_path(project_id, full, binding.get("role") in (None, "primary"))
         web = None
     else:
-        url, web = github_urls.clone_url(full), github_urls.repo(full)
+        # The host the binding's own connection names (a GHES connection is not github.com):
+        # the base the change page's Clone uses (change_review), never the install's default.
+        from .github_connections import api_base_for_repository
+
+        owner, _, name = full.partition("/")
+        api = api_base_for_repository(c, project_id, owner, name)
+        url, web = github_urls.clone_url(full, api), no_credentials(github_urls.repo(full, api))
     try:
         scope = project_scope.of(c, project_id)
     except Exception:  # noqa: BLE001 — nothing recorded about the app: the whole repository
