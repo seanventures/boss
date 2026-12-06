@@ -9358,6 +9358,21 @@ def _assignment_refusal(
             "assigned": verdict.get("assigned") or []}
 
 
+def _pin_stack_waiver(connection: Connection, step_run_id: Any, spec_step: dict[str, Any],
+                      waived: dict[str, Any]) -> None:
+    """WHAT THE GATE WAS WAIVED FOR, written where execution reads it: a deploy step that runs
+    with no gate may ship to this stack target, and nowhere else. Cleared when no gate was
+    waived, so a stale pin cannot linger. The gate scan and the claim guard both write it."""
+    if (spec_step.get("binding") or {}).get("capability") != "deploy":
+        return
+    connection.execute(
+        text("UPDATE workflow_step_runs SET binding_snapshot = "
+             "(COALESCE(binding_snapshot, '{}'::jsonb) - :k) "
+             "|| CAST(:patch AS JSONB), updated_at = now() WHERE id = :i"),
+        {"i": step_run_id, "k": STACK_GATE_TARGET, "patch": json.dumps(waived)},
+    )
+
+
 def gate_holds_claim(connection: Connection, *, project_id: str, run_id: str,
                      step_row: Any, spec_step: dict[str, Any],
                      default_owner: Optional[str] = None) -> Optional[dict[str, Any]]:
@@ -9387,8 +9402,13 @@ def gate_holds_claim(connection: Connection, *, project_id: str, run_id: str,
     point = connection.begin_nested()
     try:
         context = _run_context(connection, run_id)
+        waived: dict[str, Any] = {}
         subject = _gate_subject(connection, project_id, spec_step, context,
-                                default_owner=default_owner, waived={})
+                                default_owner=default_owner, waived=waived)
+        if subject is None:
+            # A step that turned ready after the scan never got the scan's waiver pin; without
+            # it, a stack target gone by execution fell through to an ungated per-app deploy.
+            _pin_stack_waiver(connection, step_row.get("id"), spec_step, waived)
         held = (subject is not None
                 and not unfed_required_inputs(connection, project_id, spec_step, context))
     except Exception as error:  # noqa: BLE001 — fail closed, and say why
@@ -10346,7 +10366,8 @@ def step_lane(spec_step: dict[str, Any]) -> str:
 
 def _claim_ready_steps(connection: Connection, run: Any, spec_steps: dict[str, Any], *,
                        project_id: str, worker_id: str, dispatch: Any,
-                       gate_owner: Optional[str] = None) -> None:
+                       gate_owner: Optional[str] = None,
+                       gate_scanned: Any = ()) -> None:
     """Claim every ready step of the run that `dispatch` has room for, each with the lease its
     work needs, into `dispatch.claimed` as (step, spec step, lane). The claim is
     `workflows.claim_step` for that one row (FOR UPDATE SKIP LOCKED): two advancers never claim
@@ -10372,7 +10393,8 @@ def _claim_ready_steps(connection: Connection, run: Any, spec_steps: dict[str, A
             continue
         claimed = workflows.claim_step(
             connection, project_id=project_id, run_id=run_id, worker_id=worker_id,
-            lease_seconds=LEASE_SECONDS, step_run_id=row["id"], gate_owner=gate_owner)
+            lease_seconds=LEASE_SECONDS, step_run_id=row["id"], gate_owner=gate_owner,
+            gate_scanned=gate_scanned)
         if claimed is None:
             dispatch.release(lane)
             continue
@@ -10732,6 +10754,12 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
         # can. Same order as before (run row, then step rows, SKIP LOCKED at the claim): the
         # claim already held this row to the end of the transaction, it is only held sooner.
         workflows._run_row(connection, run_id, lock=True)
+        # A hold this run reported last pass is decided afresh by the scan below; a step still
+        # held is said again by its claim, in this same transaction.
+        connection.execute(
+            text("UPDATE workflow_runs SET blocked_reason = NULL WHERE id = :id "
+                 "AND blocked_reason LIKE :held"),
+            {"id": run_id, "held": workflows.GATE_HELD_PREFIX + "%"})
 
         # Then gates to open: they are not claimable work, and leaving them until after the
         # claim would let the runner treat a waiting approval as an idle step forever.
@@ -10745,6 +10773,9 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
             ),
             {"run_id": run_id},
         ).mappings().all()
+        # What this scan decided, under the run's lock: a step of these the claim still holds
+        # is a card the scan could not open, said on the run rather than re-asked at once.
+        scanned = [str(row["id"]) for row in gates]
         for row in gates:
             spec_step = spec_steps.get(row["step_id"]) or {}
             # PER GATE, so the one that breaks is named and the others still open. Deciding
@@ -10774,18 +10805,8 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
                     connection, project_id, spec_step, _run_context(connection, run_id),
                     default_owner=_github_owner(ctx), waived=waived,
                 )
-                if subject is None and (
-                        (spec_step.get("binding") or {}).get("capability") == "deploy"):
-                    # WHAT THE GATE WAS WAIVED FOR, written where execution reads it: the
-                    # step may ship to this stack target without a gate, and nowhere else.
-                    # Cleared when no gate was waived, so a stale pin cannot linger.
-                    connection.execute(
-                        text("UPDATE workflow_step_runs SET binding_snapshot = "
-                             "(COALESCE(binding_snapshot, '{}'::jsonb) - :k) "
-                             "|| CAST(:patch AS JSONB), updated_at = now() WHERE id = :i"),
-                        {"i": row["id"], "k": STACK_GATE_TARGET,
-                         "patch": json.dumps(waived)},
-                    )
+                if subject is None:
+                    _pin_stack_waiver(connection, row["id"], spec_step, waived)
                 unfed = (unfed_required_inputs(connection, project_id, spec_step,
                                                _run_context(connection, run_id))
                          if subject is not None else [])
@@ -10828,13 +10849,13 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
             phase = "claim the ready steps"
             _claim_ready_steps(connection, run, spec_steps, project_id=project_id,
                                worker_id=worker_id, dispatch=dispatch,
-                               gate_owner=_github_owner(ctx))
+                               gate_owner=_github_owner(ctx), gate_scanned=scanned)
             return
         phase = "claim a step to run"
         claimed = workflows.claim_step(
             connection, project_id=project_id, run_id=run_id,
             worker_id=worker_id, lease_seconds=LEASE_SECONDS,
-            gate_owner=_github_owner(ctx),
+            gate_owner=_github_owner(ctx), gate_scanned=scanned,
         )
         if claimed is None:
             return

@@ -7,7 +7,7 @@ records its outcome, and makes the NEXT step `ready`, in a transaction of its ow
 committed between the two statements was invisible to the gate scan and visible to the claim,
 so it was leased with no card and nothing asked again.
 
-Two locks close it, and both are tested here:
+Two locks close it, and each is tested here:
 
 * `workflows.claim_step` re-checks the gate rule (`runner.gate_holds_claim`) for every
   candidate, with the run's row held — every claim path, whoever calls it.
@@ -198,3 +198,79 @@ def test_a_step_with_no_gate_is_claimed_as_before(eng, project, monkeypatch):
         claimed = workflows.claim_step(c, project_id=project, run_id=run["id"],
                                        worker_id=WORKER)
     assert claimed is not None and claimed["step_id"] == "plain"
+
+
+def test_the_pass_holds_the_run_row_between_scan_and_claim(eng, project, monkeypatch):
+    """The second lock: at the point between scan and claim, the run's row is already held, so
+    an executor recording its outcome under it (`_hold_run`) waits for the pass to end."""
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([]))
+    run = _two_step_run(eng, project)
+    real = agent_acts.quietly
+    seen: list[str] = []
+
+    def quietly(connection, label, *a, **k):
+        if label == "sign a run's work" and not seen:
+            with eng.connect() as other:
+                try:
+                    with other.begin():
+                        other.execute(text(
+                            "SELECT 1 FROM workflow_runs WHERE id=:r FOR UPDATE NOWAIT"),
+                            {"r": run["id"]})
+                    seen.append("free")
+                except Exception as error:  # noqa: BLE001 — lock_not_available is the pass
+                    seen.append(str(getattr(getattr(error, "orig", None), "sqlstate", "")))
+        return real(connection, label, *a, **k)
+
+    monkeypatch.setattr(agent_acts, "quietly", quietly)
+    with eng.begin() as c:
+        runner.tick(c, Ctx(eng), project_id=project, worker_id=WORKER)
+    assert seen == ["55P03"], f"the run's row was not held between gate scan and claim: {seen}"
+
+
+def test_a_card_that_cannot_open_holds_the_step_says_why_and_does_not_spin(eng, project,
+                                                                          monkeypatch):
+    """The scan tries to open the card and fails. The claim holds the step (never runs it
+    ungated), says why on the run, and does NOT ask for another pass at once — the advancer
+    re-woke itself on that request with no pause, failing the same way every time."""
+    meeting = RecordingTool("request_meeting", {"meeting_run_id": "mrun_s", "task_id": "tsk_s"})
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([meeting]))
+
+    def broken_open_gate(*_a, **_k):
+        raise RuntimeError("the card store is down")
+
+    monkeypatch.setattr(runner, "_open_gate", broken_open_gate)
+    with eng.begin() as c:
+        _, version = _publish(c, project, f"spin_{uuid.uuid4().hex[:6]}",
+                              [dict(MANUAL_STEP)], "stage")
+        run = _start(c, project, version["id"])
+        c.execute(text("UPDATE workflow_runs SET advance_requested_at = NULL WHERE id=:r"),
+                  {"r": run["id"]})
+
+    with eng.begin() as c:
+        runner.tick(c, Ctx(eng), project_id=project, worker_id=WORKER)
+    with eng.begin() as c:
+        stage = _stage(c, run["id"])
+        after = c.execute(text(
+            "SELECT advance_requested_at, blocked_reason FROM workflow_runs WHERE id=:r"),
+            {"r": run["id"]}).mappings().one()
+        rescan = c.execute(text(
+            "SELECT data->>'rescan' FROM events WHERE project_id=:p "
+            "AND event_type='workflow.step_claim_gated' ORDER BY created_at DESC LIMIT 1"),
+            {"p": project}).scalar()
+    assert not meeting.calls, "a step whose card could not open ran with nobody asked"
+    assert stage["status"] == "ready" and stage["lease_owner"] is None, dict(stage)
+    assert after["advance_requested_at"] is None, "the held step asked for a pass at once: a spin"
+    assert str(after["blocked_reason"] or "").startswith(workflows.GATE_HELD_PREFIX), dict(after)
+    assert rescan == "false"
+
+    # Once the card can open, the next pass clears the sentence and opens it.
+    monkeypatch.undo()
+    monkeypatch.setattr(runner, "_tool_registry", lambda: RecordingRegistry([meeting]))
+    with eng.begin() as c:
+        runner.tick(c, Ctx(eng), project_id=project, worker_id=WORKER)
+        stage = _stage(c, run["id"])
+        reason = c.execute(text("SELECT blocked_reason FROM workflow_runs WHERE id=:r"),
+                           {"r": run["id"]}).scalar()
+    assert stage["status"] == "waiting" and stage["decision_id"], dict(stage)
+    assert not str(reason or "").startswith(workflows.GATE_HELD_PREFIX), reason
+    assert not meeting.calls

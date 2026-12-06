@@ -122,8 +122,14 @@ class _Point:
 
 
 class _Conn:
+    def __init__(self):
+        self.writes = []
+
     def begin_nested(self):
         return _Point()
+
+    def execute(self, statement, params=None):
+        self.writes.append((str(statement), params))
 
 
 def _ready(**over):
@@ -131,19 +137,23 @@ def _ready(**over):
             "decision_id": None, **over}
 
 
-def _guard(monkeypatch, subject, unfed=(), raises=None, row=None):
+def _guard(monkeypatch, subject, unfed=(), raises=None, row=None, spec_step=None, conn=None,
+           waive=None):
     monkeypatch.setattr(runner, "_run_context", lambda c, r: {"run_id": r})
 
-    def gate_subject(*_a, **_k):
+    def gate_subject(*_a, waived=None, **_k):
         if raises:
             raise raises
+        if waive and waived is not None:
+            waived.update(waive)
         return subject
 
     monkeypatch.setattr(runner, "_gate_subject", gate_subject)
     monkeypatch.setattr(runner, "unfed_required_inputs", lambda *a, **k: list(unfed))
     monkeypatch.setattr(runner, "release_failed_savepoint", lambda *a, **k: None)
-    return runner.gate_holds_claim(_Conn(), project_id="p", run_id="r",
-                                   step_row=row or _ready(), spec_step={}, default_owner="o")
+    return runner.gate_holds_claim(conn or _Conn(), project_id="p", run_id="r",
+                                   step_row=row or _ready(), spec_step=spec_step or {},
+                                   default_owner="o")
 
 
 def test_a_ready_step_that_needs_a_gate_is_held(monkeypatch):
@@ -168,3 +178,31 @@ def test_a_step_with_a_decision_or_not_ready_or_not_a_capability_is_not_rechecke
     for row in (_ready(decision_id="dec_1"), _ready(status="leased"),
                 _ready(step_kind="deterministic")):
         assert _guard(monkeypatch, {"key": "meeting"}, row=row) is None
+
+
+def test_a_deploy_let_through_by_the_guard_carries_the_scans_waiver_pin(monkeypatch):
+    """A deploy that turned ready after the scan never got the stack-target pin the scan writes;
+    without it, a target gone by execution fell through to a per-app deploy nobody approved."""
+    conn = _Conn()
+    deploy = {"binding": {"capability": "deploy"}}
+    assert _guard(monkeypatch, None, spec_step=deploy, conn=conn,
+                  waive={runner.STACK_GATE_TARGET: "stk_1"}) is None
+    assert any(runner.STACK_GATE_TARGET == (p or {}).get("k") and "stk_1" in (p or {})["patch"]
+               for _s, p in conn.writes), conn.writes
+
+
+def test_the_pass_tells_the_claim_which_steps_its_scan_decided():
+    """A held step the scan already tried is said on the run, never re-asked at once: both
+    claims in the pass carry the scan's steps, and the pass clears last pass's sentence first."""
+    body = inspect.getsource(runner._advance_one_run)
+    calls = list(re.finditer(r"claim_ready_steps\((.*?)\)\n|claim_step\((.*?)\)\n", body, re.S))
+    assert len(calls) == 2, [c.group(0) for c in calls]
+    for call in calls:
+        assert "gate_scanned=scanned" in (call.group(1) or call.group(2)), call.group(0)
+    lock = body.index("workflows._run_row(connection, run_id, lock=True)")
+    clear = body.index("workflows.GATE_HELD_PREFIX")
+    scan = body.index("AND decision_id IS NULL")
+    assert lock < clear < scan
+    assert "gate_scanned=gate_scanned" in inspect.getsource(runner._claim_ready_steps)
+    claim = inspect.getsource(workflows.claim_step)
+    assert "not in scanned" in claim and "GATE_HELD_PREFIX" in claim
