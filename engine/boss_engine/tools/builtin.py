@@ -2039,11 +2039,18 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                     return {"ok": False,
                             "error": "; ".join(_how_to_set(p) for p in problems[:4])}
                 existing = c.execute(
-                    _text("SELECT id, COALESCE(is_catalogue, false) AS is_catalogue "
+                    _text("SELECT id, COALESCE(is_catalogue, false) AS is_catalogue, status "
                           "FROM workflow_definitions "
                           "WHERE project_id=:p AND workflow_key=:k LIMIT 1"),
                     {"p": pid, "k": key},
                 ).mappings().first()
+                # A WORKFLOW BOSS DESIGNED (BOSSAPP-1571) is published only by a person
+                # approving it: never over a draft, nor over one BOSS made, from this tool.
+                if existing and (existing["status"] == "draft" or services_module(
+                        "workflow_guardrails").made_by_boss(c, pid, str(existing["id"]))):
+                    return {"ok": False,
+                            "error": f"{key} is a workflow BOSS designed; it is published "
+                                     "only when a person approves it. Draft under a new key."}
                 if existing:
                     # A DRAFT NEVER LANDS ON A STANDARD. People edit standards in place in the
                     # Workflow editor (where Changes from standard and Reset to standard are);
@@ -2863,11 +2870,15 @@ def _register_write_tools(reg: ToolRegistry) -> None:
         if args.get("purpose") == "workflow_design":
             # A WORKFLOW DESIGN MEETING (BOSSAPP-1571): its own seats (agents, never the PRD
             # panel), its caps, and a draft workflow at the end — never a PRD.
-            with ctx.begin() as c:
-                result = services_module("workflow_design").convene(
-                    c, ctx.settings, pid, mode="design", brief=brief, actor=actor,
-                    jobs=ctx.jobs, budget=ctx.budget, intake=ctx.intake,
-                    origin=services_module("agent_acts").current_origin(actor))
+            wd = services_module("workflow_design")
+            try:
+                with ctx.begin() as c:
+                    result = wd.convene(
+                        c, ctx.settings, pid, mode="design", brief=brief, actor=actor,
+                        jobs=ctx.jobs, budget=ctx.budget, intake=ctx.intake,
+                        origin=services_module("agent_acts").current_origin(actor))
+            except wd.DesignRefused as refused:
+                return {"ok": False, "error": str(refused), "purpose": "workflow_design"}
             return {"status": "running", "meeting": _json_safe(result), "project_id": pid,
                     "purpose": "workflow_design"}
         with ctx.begin() as c:

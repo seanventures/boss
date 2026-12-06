@@ -1536,11 +1536,12 @@ def spec_problems(
     # on a flagged brief, a person at production and the merge, and every gate of a fork's base.
     # Here, in the one collector, so Check, publish and start (`start_run`) say the same words.
     # Only a spec carrying BOSS's marker is judged (workflow_guardrails.MARKER).
-    from .workflow_guardrails import mandatory_gate_problems, marker_of, project_bar
+    from .workflow_guardrails import gate_context, mandatory_gate_problems, marker_of, project_bar
 
     if marker_of(normalized) is not None:
         shape = shape + mandatory_gate_problems(
-            normalized, project_bar=project_bar(connection, project_id))
+            normalized, project_bar=project_bar(connection, project_id),
+            context=gate_context(connection, project_id))
     return normalized, shape, binding
 
 
@@ -2372,6 +2373,7 @@ def publish_version(
     spec: dict[str, Any],
     actor: str,
     activate: bool = True,
+    approved_draft: bool = False,
 ) -> dict[str, Any]:
     # Before the roster is read: a publish must not land between an agent delete's check and
     # its commit (hold_workflow_reach).
@@ -2382,6 +2384,21 @@ def publish_version(
     ).mappings().first()
     if not definition:
         raise WorkflowNotFoundError("Workflow definition not found.")
+    # A WORKFLOW BOSS DESIGNED WAITS FOR A PERSON (BOSSAPP-1571). Its draft definition is
+    # published only through `workflow_design.publish_approved_draft` (a person holding
+    # workflow:publish, T9's approval): never by an editor save, the versions route or a tool.
+    if definition["status"] == "draft" and not approved_draft:
+        raise WorkflowConflictError(
+            "This workflow BOSS designed waits for a person's approval; it is published only "
+            "by approving it.")
+    # MADE BY BOSS IS READ FROM PROVENANCE, NOT FROM THE SPEC: the marker is put back on every
+    # publish of a definition BOSS designed or forked (or a copy of one), so stripping it from
+    # the spec never skips the mandatory gates.
+    from .workflow_guardrails import MARKER as _BOSS_MARKER, provenance_marker
+
+    derived = provenance_marker(connection, project_id, definition_id)
+    if derived is not None:
+        spec = {**(spec if isinstance(spec, dict) else {}), _BOSS_MARKER: derived}
     # THE SAME COLLECTOR THE EDITOR'S CHECK RUNS (`spec_problems`), so check-ok is publish-ok.
     # A spec that is malformed is refused as such; one that is well formed but cannot run in
     # this project — a custom step over the risk floor, an agent that holds nothing it needs —
@@ -3665,11 +3682,17 @@ def start_run(
     # the same check, and the same words, as the editor's Check and the publish — read on the
     # version as published (before the run adds its More tests pass), and first, so no other
     # refusal speaks for it.
-    from .workflow_guardrails import mandatory_gate_problems, marker_of, project_bar
+    from .workflow_guardrails import (MARKER as _BOSS_MARKER, gate_context,
+                                      mandatory_gate_problems, marker_of, project_bar,
+                                      provenance_marker)
 
     stored = _json(version["spec"], {})
+    derived = provenance_marker(connection, project_id, str(version["workflow_definition_id"]))
+    if derived is not None:
+        stored = {**stored, _BOSS_MARKER: derived}
     if marker_of(stored) is not None:
-        guard = mandatory_gate_problems(stored, project_bar=project_bar(connection, project_id))
+        guard = mandatory_gate_problems(stored, project_bar=project_bar(connection, project_id),
+                                        context=gate_context(connection, project_id))
         if guard:
             raise WorkflowValidationError(problems_sentence(guard), problems=guard)
     spec = _published_spec(version["spec"], project_roster(connection, project_id))

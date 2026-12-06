@@ -4420,7 +4420,8 @@ CREATE INDEX IF NOT EXISTS idx_workflow_versions_project
 CREATE TABLE IF NOT EXISTS workflow_design_drafts (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  workflow_definition_id TEXT REFERENCES workflow_definitions(id) ON DELETE CASCADE,
+  -- SET NULL, not CASCADE: provenance outlives a deleted definition.
+  workflow_definition_id TEXT REFERENCES workflow_definitions(id) ON DELETE SET NULL,
   origin TEXT NOT NULL CHECK (origin IN ('designed', 'forked')),
   status TEXT NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending', 'approved', 'run_once', 'rejected', 'fell_back')),
@@ -4447,6 +4448,8 @@ CREATE TABLE IF NOT EXISTS workflow_design_drafts (
 );
 CREATE INDEX IF NOT EXISTS idx_workflow_design_drafts_project
   ON workflow_design_drafts(project_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_workflow_design_drafts_definition
+  ON workflow_design_drafts(workflow_definition_id);
 
 -- A STANDARD'S BASELINE (workflow_standards.py). `standard_version_id` is the version holding
 -- the spec BOSS last shipped for this standard and `standard_content_hash` that version's hash:

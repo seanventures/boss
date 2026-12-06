@@ -53,6 +53,9 @@ def _brief(n: int) -> dict:
 
 
 def _agent(step_id, why, by, **more):
+    """An agent step scoped to its own skill (an unscoped agent step is refused: its agent's
+    whole holding cannot be proved read-only). The skill is one nobody holds: a missing grant."""
+    more.setdefault("skills", [f"{step_id.replace('_', '-')}-skill"])
     return {"id": step_id, "agent": True, "instructions": f"{step_id.replace('_', ' ')}.",
             "proposed_by": by, "why": why, **more}
 
@@ -133,7 +136,7 @@ class Scripted:
     """A scripted model behind every seat and the facilitator. Asserts on EVERY call that no
     transaction is open in this context and no advisory lock is held in this database."""
 
-    def __init__(self, engine, *, design=None, fork=None, cost=1000, repair=None, boom=None):
+    def __init__(self, engine, *, design=None, fork=None, cost=None, repair=None, boom=None):
         self.engine, self.design, self.fork, self.cost = engine, design, fork, cost
         self.repair, self.boom = repair, boom
         self.calls: list[str] = []
@@ -150,7 +153,12 @@ class Scripted:
         assert held == 0, "a model call while an advisory lock is held"
         if self.boom:
             raise RuntimeError(self.boom)
-        usage = {"model": "scripted", "cost_usd_micros": self.cost}
+        # Priced from its tokens at the default list price, as an unknown model is: 1500 output
+        # tokens, within what each call is reserved for (MAX_OUTPUT_TOKENS).
+        usage = {"model": "scripted", "prompt_tokens": len(prompt) // 4,
+                 "completion_tokens": 1500}
+        if self.cost is not None:
+            usage["cost_usd_micros"] = self.cost
         if "Copy the workflow below" in prompt:
             self.calls.append("fork")
             return "r", json.dumps(self.fork), usage
@@ -270,6 +278,12 @@ def _draft_row(pg_engine, run_or_draft_id):
             {"i": run_or_draft_id}).mappings().one())
 
 
+def _refusals(spec):
+    """The mandatory-gate problems a draft may not have: every one but a missing grant (a skill
+    nobody holds is listed on the draft; publish and start refuse it until it is granted)."""
+    return [p for p in guard.mandatory_gate_problems(spec) if p["field"] != "grant"]
+
+
 def _grants(pg_engine, pid):
     with pg_engine.connect() as conn:
         return tuple(conn.execute(text(sql), {"p": pid}).scalar() for sql in (
@@ -310,7 +324,7 @@ def test_caps_stop_the_next_phase_on_time_calls_and_cost():
     assert wd.cap_reached(design, 6) is None
     assert wd.cap_reached({**design, "calls": 12}, 6)[0] == "model_calls"
     assert wd.cap_reached({**design, "calls": 13}, 1) is None, "14 calls are allowed"
-    assert wd.cap_reached({**design, "calls": 6, "cost_usd_micros": 600_000}, 6)[0] == "cost"
+    assert wd.cap_reached({**design, "calls": 6, "cost_usd_micros": 1_000_000}, 1)[0] == "cost"
     assert wd.cap_reached({**design, "started_at": "2000-01-01T00:00:00+00:00"}, 1)[0] == \
         "wall_clock"
     # 4 seats x 2 rounds + 2 specialists x 2 + 1 synthesis + 1 repair.
@@ -397,7 +411,7 @@ def test_a_design_meeting_drafts_a_checked_unpublished_workflow(pg_engine, setti
     spec = row["spec"]
     ids = [s["id"] for s in spec["steps"]]
     assert set(_brief(17)["design_must_hold"]) <= set(ids) and len(ids) <= 12
-    assert guard.mandatory_gate_problems(spec) == []
+    assert _refusals(spec) == []
     assert spec[guard.MARKER]["origin"] == "designed" and spec[guard.MARKER]["risk"]
     # Every step: who proposed it and why; the dissent; what needs a grant (never granted).
     draft = design["draft"]
@@ -446,30 +460,62 @@ def test_the_same_brief_twice_while_it_runs_is_one_design(pg_engine, settings, p
 
 def test_one_round_when_the_rounds_cap_is_one(pg_engine, settings, project, monkeypatch):
     model = script(monkeypatch, Scripted(pg_engine, design=DESIGNS[18]))
-    monkeypatch.setattr(wd, "caps_for", lambda *a, **k: {
-        **{"cost_usd_micros": 1_000_000, "wall_clock_s": 600, "max_steps": 12,
-           "max_seats": 6, "max_model_calls": 14, "repairs": 1}, "max_rounds": 1})
+    monkeypatch.setattr(wd, "caps_for", lambda *a, **k: _caps(max_rounds=1))
     out = drive(pg_engine, settings, _start(pg_engine, settings, project, 18)["run_id"])
     assert out["outcome"] == "awaiting_approval" and "round2" not in model.calls
 
 
 # ── caps and fallbacks ──────────────────────────────────────────────────────────────────────
 
-def test_the_cost_cap_stops_at_the_next_phase_and_the_best_standard_runs(pg_engine, settings,
-                                                                         project, monkeypatch):
-    model = script(monkeypatch, Scripted(pg_engine, design=DESIGNS[17], cost=300_000))
+def _caps(**over):
+    return {"cost_usd_micros": 1_000_000, "wall_clock_s": 600, "max_steps": 12, "max_rounds": 2,
+            "max_seats": 6, "max_model_calls": 14, "repairs": 1, **over}
+
+
+def test_each_call_is_reserved_before_it_is_made_and_spend_stays_under_the_cap(
+        pg_engine, settings, project, monkeypatch):
+    """Review M1: round 1 cannot overspend — the phase's calls are reserved at their bound
+    (prompt + MAX_OUTPUT_TOKENS at list price) before any is made."""
+    model = script(monkeypatch, Scripted(pg_engine, design=DESIGNS[17]))
+    monkeypatch.setattr(wd, "caps_for", lambda *a, **k: _caps(cost_usd_micros=120_000))
     started = _start(pg_engine, settings, project, 17)
     out = drive(pg_engine, settings, started["run_id"])
     assert out["outcome"] == "fell_back"
-    assert model.calls and set(model.calls) == {"round1"}, "stopped before round 2"
     design = _run(pg_engine, started["run_id"])["state"]["design"]
     assert design["caps_hit"] == ["cost"] and "cost cap" in design["fallback_reason"]
+    assert design["cost_usd_micros"] <= 120_000, design["cost_usd_micros"]
+    assert "synthesis" not in model.calls and len(model.calls) <= len(design["seats"])
     row = _draft_row(pg_engine, design["draft_id"])
     assert row["status"] == "fell_back" and row["spec"] is None
+    assert row["cost_usd_micros"] <= 120_000
     assert row["workflow_definition_id"] is None and row["fallback_workflow"] == "data_migration"
     status = _seed_status(pg_engine, project)
     assert status["status"] == "fell_back" and "data_migration" in status["message"]
     assert _run(pg_engine, started["run_id"])["status"] == "completed", "never a failed project"
+    # A cap too small for even the first phase spends nothing at all.
+    model2 = script(monkeypatch, Scripted(pg_engine, design=DESIGNS[18]))
+    monkeypatch.setattr(wd, "caps_for", lambda *a, **k: _caps(cost_usd_micros=1_000))
+    out = drive(pg_engine, settings, _start(pg_engine, settings, project, 18)["run_id"])
+    assert out["outcome"] == "fell_back" and model2.calls == []
+
+
+def test_a_full_meeting_at_the_default_cap_spends_under_it(pg_engine, settings, project,
+                                                           monkeypatch):
+    script(monkeypatch, Scripted(pg_engine, design=DESIGNS[17]))
+    started = _start(pg_engine, settings, project, 17)
+    assert drive(pg_engine, settings, started["run_id"])["outcome"] == "awaiting_approval"
+    design = _run(pg_engine, started["run_id"])["state"]["design"]
+    assert design["cost_usd_micros"] <= design["caps"]["cost_usd_micros"] == 1_000_000
+
+
+def test_the_bound_of_a_call_never_prices_below_the_default(monkeypatch):
+    from boss_engine.services.openai_adapter import DEFAULT_PRICE
+
+    class Free:
+        model = "some-local-model-priced-at-zero"
+
+    bound = wd.call_bound(Free(), 3000, "seat")
+    assert bound >= int(1001 * DEFAULT_PRICE[0] + wd.MAX_OUTPUT_TOKENS["seat"] * DEFAULT_PRICE[1])
 
 
 def test_the_wall_clock_cap_falls_back(pg_engine, settings, project, monkeypatch):
@@ -555,7 +601,7 @@ def test_a_fork_keeps_every_base_step_and_gate_and_adds_the_missing_one(pg_engin
         assert by_id[step["id"]].get("approval") == step.get("approval"), step["id"]
     assert row["origin"] == "forked" and row["forked_from_version_id"] == \
         design["nearest"]["version_id"] and row["meeting_run_id"] is None
-    assert spec[guard.MARKER]["base_gates"] and guard.mandatory_gate_problems(spec) == []
+    assert spec[guard.MARKER]["base_gates"] and _refusals(spec) == []
     if n == 16:
         assert {m.get("skill") for m in design["draft"]["missing_grants"]} == {"load_test"}
     # A fork is not a meeting: the Meetings view does not list it.
@@ -571,7 +617,7 @@ def test_a_fork_that_removes_a_base_gate_is_refused(pg_engine, settings, project
         design = {"mode": "fork", "brief": "b", "risk": [], "caps": {"max_steps": 12},
                   "nearest": wd._nearest(conn, project, "standard_product_delivery")}
     out = wd.compile_fork(pg_engine, settings, project, FORKS[15], design)
-    assert out["ok"], out
+    assert out["ok"], out["problems"]
     spec = out["spec"]
     spec["steps"] = [s for s in spec["steps"] if s["id"] != "spec_review"]
     for s in spec["steps"]:
@@ -678,7 +724,7 @@ def test_each_eval_brief_gets_its_expected_outcome(pg_engine, settings, project,
     design = _run(pg_engine, started["run_id"])["state"]["design"]
     spec = _draft_row(pg_engine, design["draft_id"])["spec"]
     ids = {s["id"] for s in spec["steps"]}
-    assert guard.mandatory_gate_problems(spec) == [], n
+    assert _refusals(spec) == [], n
     assert len(model.calls) <= wd.MAX_MODEL_CALLS
     if brief["expected"] == "design":
         assert set(brief["design_must_hold"]) <= ids, n
@@ -690,3 +736,233 @@ def test_each_eval_brief_gets_its_expected_outcome(pg_engine, settings, project,
             cap = (step.get("binding") or {}).get("capability")
             if cap in guard.RELEASE_CAPABILITIES:
                 assert (step.get("approval") or {}).get("mode") != "auto", step["id"]
+
+
+# ── review M2: a duplicate job, a crash between the call and the save, one finalize ──────────
+
+def test_a_duplicate_job_never_makes_the_same_calls(pg_engine, settings, project, monkeypatch):
+    model = script(monkeypatch, Scripted(pg_engine, design=DESIGNS[18]))
+    started = _start(pg_engine, settings, project, 18)
+    run = _run(pg_engine, started["run_id"])
+    design = dict(run["state"]["design"])
+    wd._reserve(pg_engine, run, design, [10])      # the other job holds round 1
+    with pytest.raises(wd._Busy):
+        wd._reserve(pg_engine, run, dict(run["state"]["design"]), [10])
+    out = meeting_service.advance_meeting_run(pg_engine, settings,
+                                              __import__("boss_engine.services.jobs", fromlist=[
+                                                  "JobLeaseService"]).JobLeaseService(settings),
+                                              started["run_id"])
+    assert out.get("waiting") and model.calls == [], "the duplicate waits, it does not call"
+    with pg_engine.connect() as conn:
+        later = conn.execute(text(
+            "SELECT count(*) FROM jobs WHERE kind = 'meeting.step' AND payload->>'run_id' = :r "
+            "AND run_after > now() + interval '10 minutes'"), {"r": started["run_id"]}).scalar()
+    assert later == 1, "it looks again once the claim could be stale"
+
+
+def test_a_crash_between_the_call_and_the_save_counts_the_calls_and_finalizes_once(
+        pg_engine, settings, project, monkeypatch):
+    model = script(monkeypatch, Scripted(pg_engine, design=DESIGNS[18]))
+    started = _start(pg_engine, settings, project, 18)
+    real_save = wd._save
+
+    def crash(*_a, **_k):
+        raise RuntimeError("worker died after the calls")
+
+    monkeypatch.setattr(wd, "_save", crash)
+    with pytest.raises(RuntimeError):
+        drive(pg_engine, settings, started["run_id"], limit=1)
+    made = len(model.calls)
+    assert made > 0
+    monkeypatch.setattr(wd, "_save", real_save)
+    # The job is retried at once: the claim is fresh, so it waits rather than calling again.
+    out = drive(pg_engine, settings, started["run_id"], limit=1)
+    assert out.get("waiting") and len(model.calls) == made
+    # Once the claim is stale, its calls are counted as spent and the run goes on.
+    with pg_engine.begin() as conn:
+        conn.execute(text(
+            "UPDATE meeting_runs SET state = jsonb_set(state, '{design,pending,at}', "
+            "to_jsonb('2000-01-01T00:00:00+00:00'::text)) WHERE id = :i"),
+            {"i": started["run_id"]})
+    out = drive(pg_engine, settings, started["run_id"])
+    assert out["done"]
+    design = _run(pg_engine, started["run_id"])["state"]["design"]
+    assert design["calls"] >= len(model.calls), "every call made is counted"
+    # Finalizing again (a duplicate finalize job) makes nothing new.
+    with pg_engine.begin() as conn:
+        again = wd.finalize(conn, settings, started["run_id"])
+    assert again.get("already")
+    with pg_engine.connect() as conn:
+        rows = conn.execute(text("SELECT count(*) FROM workflow_design_drafts WHERE id = :d "
+                                 "OR meeting_run_id = :r"),
+                            {"d": design["draft_id"], "r": started["run_id"]}).scalar()
+    assert rows == 1
+
+
+def test_a_save_from_a_phase_that_already_moved_on_is_refused(pg_engine, settings, project,
+                                                              monkeypatch):
+    script(monkeypatch, Scripted(pg_engine, design=DESIGNS[18]))
+    started = _start(pg_engine, settings, project, 18)
+    run = _run(pg_engine, started["run_id"])
+    design = dict(run["state"]["design"])
+    wd._reserve(pg_engine, run, design, [10])
+    stale = dict(design, pending={**design["pending"], "token": "someone-else"})
+    assert wd._save(pg_engine, run, stale, dict(run["state"]), {"next": "round2"}) is False
+    assert wd._save(pg_engine, run, design, dict(run["state"]), {"next": "round2"}) is True
+    assert wd._save(pg_engine, run, dict(design, pending={"token": "x"}), dict(run["state"]),
+                    {"next": "synthesis"}) is False, "the phase already moved on"
+
+
+def test_a_fallback_that_cannot_finalize_still_leaves_designing(pg_engine, settings, project,
+                                                                 monkeypatch):
+    script(monkeypatch, Scripted(pg_engine, design=DESIGNS[17], boom="provider exploded"))
+
+    def broken(*_a, **_k):
+        raise RuntimeError("finalize broke")
+
+    monkeypatch.setattr(wd, "finalize", broken)
+    started = _start(pg_engine, settings, project, 17)
+    out = drive(pg_engine, settings, started["run_id"])
+    assert out["done"] and out["outcome"] == "fell_back"
+    assert _seed_status(pg_engine, project)["status"] == "fell_back"
+    assert _run(pg_engine, started["run_id"])["status"] == "failed"
+
+
+# ── review M3: the switch and the project's limits ──────────────────────────────────────────
+
+def test_the_switch_off_refuses_a_design_at_every_door(pg_engine, settings, project,
+                                                       monkeypatch):
+    monkeypatch.setattr(wd, "enabled", lambda *a, **k: False)
+    with pg_engine.begin() as conn:
+        with pytest.raises(wd.DesignRefused):
+            wd.convene(conn, settings, project, mode="design", brief="a pipeline")
+    from contextlib import contextmanager
+
+    from boss_engine.tools.builtin import build_default_registry
+
+    @contextmanager
+    def begin():
+        with pg_engine.begin() as conn:
+            yield conn
+
+    ctx = types.SimpleNamespace(begin=begin, settings=settings, jobs=None, budget=None,
+                                intake=None)
+    out = build_default_registry().get("request_meeting").handler(
+        ctx, project_id=project, actor="ceo",
+        args={"directive": "a pipeline", "purpose": "workflow_design"})
+    assert out["ok"] is False and "off" in out["error"]
+
+
+def test_the_project_limits_design_meetings_running_at_once(pg_engine, settings, project,
+                                                            monkeypatch):
+    script(monkeypatch, Scripted(pg_engine, design=DESIGNS[18]))
+    with pg_engine.begin() as conn:
+        for n in range(wd.MAX_RUNNING):
+            wd.convene(conn, settings, project, mode="design", brief=f"pipeline number {n}")
+        with pytest.raises(wd.DesignRefused):
+            wd.convene(conn, settings, project, mode="design", brief="one more pipeline")
+
+
+# ── review B1: a draft is published only by a person approving it ──────────────────────────
+
+#: A design with nothing that needs a grant, so a person can approve it as it is.
+PLAIN = {"name": "Plain release", "description": "Build, check, release.",
+         "inputs": ["title", "instructions"],
+         "steps": [{"id": "build", "capability": "build", "proposed_by": "chief_architect",
+                    "why": "the app"},
+                   {"id": "acceptance", "capability": "acceptance",
+                    "proposed_by": "acceptance_agent", "why": "against the brief"},
+                   {"id": "report", "capability": "report", "proposed_by": "pm", "why": "x"},
+                   {"id": "release_approval", "capability": "release_approval",
+                    "proposed_by": "pm", "why": "a person releases"}]}
+
+
+def _drafted(pg_engine, settings, project, monkeypatch, n=19):
+    script(monkeypatch, Scripted(pg_engine, design=PLAIN))
+    started = _start(pg_engine, settings, project, n)
+    assert drive(pg_engine, settings, started["run_id"])["outcome"] == "awaiting_approval"
+    design = _run(pg_engine, started["run_id"])["state"]["design"]
+    return _draft_row(pg_engine, design["draft_id"])
+
+
+def test_a_draft_is_refused_by_every_publish_but_the_approval(pg_engine, settings, project,
+                                                             monkeypatch):
+    from boss_engine.services import workflows
+    from boss_engine.tools.builtin import build_default_registry
+
+    row = _drafted(pg_engine, settings, project, monkeypatch)
+    definition_id = row["workflow_definition_id"]
+    with pg_engine.connect() as conn:
+        key = conn.execute(text("SELECT workflow_key FROM workflow_definitions WHERE id = :d"),
+                           {"d": definition_id}).scalar()
+    assert key.startswith("boss_draft_") and len(key) >= len("boss_draft_") + 16
+    # The versions route's call, and the editor's: refused.
+    with pg_engine.begin() as conn:
+        with pytest.raises(workflows.WorkflowConflictError):
+            workflows.publish_version(conn, project_id=project, definition_id=definition_id,
+                                      spec=row["spec"], actor="ceo")
+    # The chat agent's draft_workflow, naming the draft's key: refused.
+    from contextlib import contextmanager
+
+    @contextmanager
+    def begin():
+        with pg_engine.begin() as conn:
+            yield conn
+
+    ctx = types.SimpleNamespace(begin=begin, settings=settings)
+    said = build_default_registry().get("draft_workflow").handler(
+        ctx, project_id=project, actor="agent:pm",
+        args={"workflow_key": key, "name": "x", "steps": [{"id": "r", "capability": "report"}]})
+    assert said["ok"] is False and "approves" in said["error"]
+    # An agent cannot approve it; a person can.
+    with pg_engine.begin() as conn:
+        with pytest.raises(wd.ApprovalRefused):
+            wd.publish_approved_draft(conn, project, definition_id, actor="agent:pm")
+        with pytest.raises(wd.ApprovalRefused):
+            wd.publish_approved_draft(conn, project, definition_id, actor="boss")
+        version = wd.publish_approved_draft(conn, project, definition_id, actor="ceo")
+    assert version["version"] == 1
+    with pg_engine.connect() as conn:
+        status = conn.execute(text("SELECT status FROM workflow_definitions WHERE id = :d"),
+                              {"d": definition_id}).scalar()
+    assert status == "active" and _draft_row(pg_engine, row["id"])["status"] == "approved"
+
+
+def test_a_spec_with_the_marker_stripped_is_still_gated(pg_engine, settings, project,
+                                                        monkeypatch):
+    from boss_engine.services import workflows
+
+    row = _drafted(pg_engine, settings, project, monkeypatch)
+    definition_id = row["workflow_definition_id"]
+    with pg_engine.begin() as conn:
+        version = wd.publish_approved_draft(conn, project, definition_id, actor="ceo")
+    stripped = {k: v for k, v in row["spec"].items() if k != guard.MARKER}
+    stripped["steps"] = [s for s in stripped["steps"] if s["id"] != "acceptance"]
+    for s in stripped["steps"]:
+        if s.get("next") == ["acceptance"]:
+            s["next"] = ["report"]
+    # A later publish of BOSS's workflow, by anyone, without the marker: still gated.
+    with pg_engine.begin() as conn:
+        with pytest.raises(workflows.WorkflowValidationError) as refused:
+            workflows.publish_version(conn, project_id=project, definition_id=definition_id,
+                                      spec=stripped, actor="ceo")
+    assert "nothing checks the build" in str(refused.value)
+    # A person's copy of it (forked_from) is still BOSS's: gated too.
+    with pg_engine.begin() as conn:
+        copy_def = workflows.create_definition(
+            conn, project_id=project, workflow_key=f"copy_{uuid.uuid4().hex[:6]}",
+            name=f"Copy {uuid.uuid4().hex[:6]}", description=None, actor="ceo",
+            namespace="product", forked_from_version_id=version["id"])
+        with pytest.raises(workflows.WorkflowValidationError):
+            workflows.publish_version(conn, project_id=project, definition_id=copy_def["id"],
+                                      spec=stripped, actor="ceo")
+    # And at start: the stored version's marker stripped in place, the start still refuses.
+    with pg_engine.begin() as conn:
+        conn.execute(text("UPDATE workflow_versions SET spec = CAST(:s AS JSONB) WHERE id = :v"),
+                     {"s": json.dumps(stripped), "v": version["id"]})
+        with pytest.raises(workflows.WorkflowValidationError) as at_start:
+            workflows.start_run(conn, project_id=project, actor="ceo",
+                                input_data={"title": "t", "instructions": "i"},
+                                dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",
+                                workflow_version_id=version["id"])
+    assert "nothing checks the build" in str(at_start.value)

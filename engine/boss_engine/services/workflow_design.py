@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import secrets
 import json
 import logging
 import re
@@ -86,6 +87,32 @@ MAX_MODEL_CALLS = 14
 REPAIRS = 1
 #: A fork adds at most this many steps: more is a design, not a fork.
 FORK_MAX_ADD = 4
+#: THE MOST OUTPUT A CALL IS PRICED FOR (review M1): each call is reserved against the cost cap
+#: BEFORE it is made, at the routed model's list price (never below the default price) for its
+#: prompt plus this many output tokens, and the prompt asks for no more. A seat argues in
+#: bullets; the facilitator writes the step list.
+MAX_OUTPUT_TOKENS = {"seat": 2000, "facilitator": 4000}
+#: A phase's reservation older than this belongs to a step that died mid-call (review M2): it is
+#: counted as spent, and the run goes on (and meets its wall clock). Longer than any phase may
+#: run, since the wall clock is at most an hour... and the default 10 minutes.
+STALE_S = 900
+#: Per project (review M3): design meetings running at once, and started in a day.
+MAX_RUNNING = 2
+MAX_PER_DAY = 10
+
+
+class DesignRefused(ValueError):
+    """A design that may not start: the switch is off, or the project's limits are reached."""
+
+
+class _Stop(Exception):
+    def __init__(self, cap: str, words: str):
+        super().__init__(words)
+        self.cap, self.words = cap, words
+
+
+class _Busy(Exception):
+    """Another step of this run holds the phase."""
 
 #: The phases, in order. A fork has no meeting: its first phase drafts.
 DESIGN_PHASES = ("round1", "round2", "synthesis", "repair", "finalize")
@@ -276,12 +303,12 @@ GATES_TEXT = (
     "`merge` step must have approval 'manual' (a person merges).")
 
 ROUND1_ASK = (
-    "As the {title}, propose from your lens the steps this workflow needs: what to add, remove "
+    "Keep your reply under 1500 tokens. As the {title}, propose from your lens the steps this workflow needs: what to add, remove "
     "or reorder against the nearest standard. Name each step by a palette key (a capability, "
     "one of this project's own steps, or an agent step scoped to a held skill) and give a "
     "one-line reason. Keep it to tight bullet points.")
 ROUND2_ASK = (
-    "Here is what the whole panel proposed in round 1:\n\n{blob}\n\nAs the {title}, say which "
+    "Keep your reply under 1500 tokens. Here is what the whole panel proposed in round 1:\n\n{blob}\n\nAs the {title}, say which "
     "proposals you ACCEPT and which you REJECT, and why, in one line each. The security and "
     "quality seats must say explicitly whether any mandatory gate is missing.")
 FACILITATOR_SYSTEM = (
@@ -434,11 +461,14 @@ def check_draft(connection: Connection, settings: Any, project_id: str, spec: di
     spec = workflow_guardrails.mark(
         spec, origin=origin, risk=design.get("risk") or [], base_key=nearest.get("key"),
         base_version_id=nearest.get("version_id"),
-        base_spec=nearest.get("spec") if origin == "forked" else None,
-        brief_hash=design.get("brief_hash"))
+        base_spec=nearest.get("spec") if origin == "forked" else None)
     _normal, shape, binding = workflows.spec_problems(connection, project_id, spec)
-    return {"ok": not shape, "spec": spec, "problems": [p["detail"] for p in shape],
-            "binding_problems": [p["detail"] for p in binding]}
+    # A skill nobody holds is a MISSING GRANT on a draft (listed, never granted); publish and
+    # start refuse it until a person grants it.
+    refused = [p for p in shape if p.get("field") != "grant"]
+    return {"ok": not refused, "spec": spec, "problems": [p["detail"] for p in refused],
+            "binding_problems": [p["detail"] for p in binding + [
+                p for p in shape if p.get("field") == "grant"]]}
 
 
 def compile_design(engine: Any, settings: Any, project_id: str, answer: Any,
@@ -675,6 +705,21 @@ def convene(connection: Connection, settings: Any, project_id: str, *, mode: str
     if running:
         return {"run_id": running, "task_id": running_task, "job_id": None, "mode": mode,
                 "duplicate_of": running}
+    # THE SWITCH AND THE PROJECT'S LIMITS (review M3), here so every door obeys them.
+    if not enabled(connection, project_id, settings):
+        raise DesignRefused("Dynamic workflow design is off for this project (Setup › "
+                            "Advanced › Each new project).")
+    counts = connection.execute(text(
+        "SELECT count(*) FILTER (WHERE status = 'running') AS running, "
+        "count(*) FILTER (WHERE created_at > now() - interval '1 day') AS today "
+        "FROM meeting_runs WHERE project_id = :p AND constraints->>'purpose' = :purpose"),
+        {"p": project_id, "purpose": PURPOSE}).mappings().one()
+    if int(counts["running"] or 0) >= MAX_RUNNING:
+        raise DesignRefused(f"{MAX_RUNNING} workflow designs are already running for this "
+                            "project; wait for one to finish.")
+    if int(counts["today"] or 0) >= MAX_PER_DAY:
+        raise DesignRefused(f"This project has started {MAX_PER_DAY} workflow designs today, "
+                            "the most a day allows.")
     if intake is None:
         from .intake import CommandIntakeService
 
@@ -807,10 +852,72 @@ def cap_reached(design: Mapping[str, Any], calls_next: int) -> Optional[tuple[st
         return "model_calls", f"the {most}-model-call limit was reached"
     spent = int(design.get("cost_usd_micros") or 0)
     cap = int(caps.get("cost_usd_micros") or 0)
-    per_call = spent / calls if calls else 0
-    if cap and spent + per_call * calls_next > cap:
+    if cap and spent >= cap:
         return "cost", f"the ${cap / 1_000_000:.2f} cost cap was reached"
+    # Each call's own bound is reserved against the cap before it is made (`_reserve`).
     return None
+
+
+def _model_of(adapter: Any) -> str:
+    inner = getattr(adapter, "adapter", adapter)  # a governed Seat wraps the adapter
+    choice = getattr(inner, "_boss_choice", None)
+    return str(getattr(choice, "model", "") or getattr(inner, "model", "") or "")
+
+
+def call_bound(adapter: Any, prompt_chars: int, role: str) -> int:
+    """The most one call may cost, in micro-dollars: its prompt (at ~3 characters a token) and
+    MAX_OUTPUT_TOKENS of output, at the routed model's list price and never below the default
+    price — so an unknown or included (subscription) model is still capped."""
+    from .openai_adapter import DEFAULT_PRICE, price_for_model
+
+    inp, out, _known = price_for_model(_model_of(adapter))
+    inp, out = max(float(inp), DEFAULT_PRICE[0]), max(float(out), DEFAULT_PRICE[1])
+    return int(round((int(prompt_chars) // 3 + 1) * inp + MAX_OUTPUT_TOKENS[role] * out))
+
+
+def _reserve(engine: Any, run: Mapping[str, Any], design: dict[str, Any],
+             bounds: list[int]) -> None:
+    """RESERVE THE PHASE'S CALLS BEFORE THEY ARE MADE (review M1, M2): refuse when what is spent
+    plus these calls' bounds would pass the cost cap; else claim the phase in the database
+    (compare-and-set: this phase, still running, nobody else holding it), so a duplicate job never
+    makes the same calls and a crash leaves the reservation to be counted as spent."""
+    import uuid
+
+    caps = design.get("caps") or {}
+    cap = int(caps.get("cost_usd_micros") or 0)
+    spent = int(design.get("cost_usd_micros") or 0)
+    if cap and spent + sum(bounds) > cap:
+        raise _Stop("cost", f"the ${cap / 1_000_000:.2f} cost cap was reached")
+    pending = {"token": uuid.uuid4().hex, "calls": len(bounds), "bound": int(sum(bounds)),
+               "at": datetime.now(timezone.utc).isoformat()}
+    with begin(engine) as c:
+        claimed = c.execute(text(
+            "UPDATE meeting_runs SET state = jsonb_set(state, '{design,pending}', "
+            "CAST(:p AS JSONB)), updated_at = now() WHERE id = :id AND phase = :phase "
+            "AND status = 'running' AND (state->'design'->'pending') IS NULL RETURNING id"),
+            {"p": json.dumps(pending), "id": run["id"], "phase": run["phase"]}).first()
+    if claimed is None:
+        raise _Busy()
+    design["pending"] = pending
+
+
+def _counted(design: dict[str, Any]) -> dict[str, Any]:
+    """The design with a left-over reservation counted as spent (its calls may have been made
+    and billed: never assume they were free)."""
+    pending = design.pop("pending", None)
+    if isinstance(pending, Mapping):
+        design["calls"] = int(design.get("calls") or 0) + int(pending.get("calls") or 0)
+        design["cost_usd_micros"] = (int(design.get("cost_usd_micros") or 0)
+                                     + int(pending.get("bound") or 0))
+    return design
+
+
+def _age(pending: Mapping[str, Any]) -> float:
+    try:
+        at = datetime.fromisoformat(str(pending.get("at")))
+    except (TypeError, ValueError):
+        return float(STALE_S)
+    return (datetime.now(timezone.utc) - at).total_seconds()
 
 
 def _calls_for(phase: str, personas: list[dict]) -> int:
@@ -828,39 +935,100 @@ def _json_of(reply: str) -> Any:
 
 def advance(engine: Any, settings: Any, jobs: Any, run: Mapping[str, Any]) -> dict[str, Any]:
     """ONE phase of a workflow_design run (meeting_service.advance_meeting_run dispatches here),
-    persisted with its next `meeting.step`. Any cap or error falls back to the best standard."""
+    persisted with its next `meeting.step`. Any cap or error falls back to the best standard.
+
+    Safe to run twice (review M2): the phase is claimed before any call (`_reserve`), saved only
+    by the claim's holder and only from the phase it ran (compare-and-set), and finalized once
+    (`finalize` locks the run). A claim left by a step that died is counted as spent."""
+    from .jobs import JOB_PRIORITY_INTERACTIVE
+
     run_id = str(run["id"])
     phase = str(run["phase"])
     state = dict(run.get("state") or {})
     design = dict(state.get("design") or {})
     if phase in ("finalize", "done"):
+        try:
+            with begin(engine) as c:
+                return {"status": "completed", "done": True, **finalize(c, settings, run_id)}
+        except Exception:  # noqa: BLE001
+            _log.warning("workflow design %s could not finalize", run_id, exc_info=True)
+            return _stop_without_finalize(engine, settings, run, "the design could not be saved")
+    held = design.get("pending")
+    if isinstance(held, Mapping):
+        age = _age(held)
+        if age < STALE_S:
+            # Another step of this run holds the phase: look again once its claim could be stale.
+            with begin(engine) as c:
+                jobs.create_job(c, project_id=run["project_id"], task_id=run.get("task_id"),
+                                kind="meeting.step", priority=JOB_PRIORITY_INTERACTIVE,
+                                payload={"run_id": run_id},
+                                run_after_seconds=int(STALE_S - age) + 5)
+            return {"status": "running", "done": False, "phase": phase,
+                    "waiting": "another step of this design is running"}
+        design = _counted(design)
+        state["design"] = design
         with begin(engine) as c:
-            return {"status": "completed", "done": True, **finalize(c, settings, run_id)}
+            c.execute(text(
+                "UPDATE meeting_runs SET state = CAST(:s AS JSONB), updated_at = now() "
+                "WHERE id = :id AND status = 'running' "
+                "AND state->'design'->'pending'->>'token' = :t"),
+                {"s": json.dumps(state, default=str), "id": run_id, "t": held.get("token")})
     try:
         personas = _personas(engine, run) if design.get("mode") == DESIGN else []
         if phase == "round2" and int((design.get("caps") or {}).get("max_rounds") or 2) < 2:
             phase = "synthesis"
         stop = cap_reached(design, _calls_for(phase, personas))
         if stop:
-            return fall_back(engine, settings, run, stop[1], cap=stop[0])
+            return fall_back(engine, settings, run, stop[1], cap=stop[0], design=design)
         out = _PHASES[phase](engine, settings, run, design, state, personas)
+    except _Busy:
+        return {"status": "running", "done": False, "phase": phase,
+                "waiting": "another step of this design is running"}
+    except _Stop as stop:
+        return fall_back(engine, settings, run, stop.words, cap=stop.cap, design=design)
     except Exception as error:  # noqa: BLE001 — anything wrong: the best standard runs
         _log.warning("workflow design %s failed in %s", run_id, phase, exc_info=True)
         return fall_back(engine, settings, run,
                          f"the design stopped on an error ({type(error).__name__})",
-                         cap="error")
+                         cap="error", design=design if "pending" not in design else None)
     if out.get("fall_back"):
-        return fall_back(engine, settings, run, out["fall_back"], cap=out.get("cap"))
-    state["design"] = design
-    from .jobs import JOB_PRIORITY_INTERACTIVE
-    from .meeting_service import _save_phase  # noqa: PLC2701 — the panel's own persist
-
+        return fall_back(engine, settings, run, out["fall_back"], cap=out.get("cap"),
+                         design=design)
+    if not _save(engine, run, design, state, out):
+        return {"status": "running", "done": False, "phase": phase, "duplicate": True}
     with begin(engine) as c:
-        _save_phase(c, run_id, state, out.get("cost", 0), out.get("model"), out["next"])
         jobs.create_job(c, project_id=run["project_id"], task_id=run.get("task_id"),
                         kind="meeting.step", priority=JOB_PRIORITY_INTERACTIVE,
                         payload={"run_id": run_id})
     return {"status": "running", "done": False, "phase": out["next"]}
+
+
+def _save(engine: Any, run: Mapping[str, Any], design: dict[str, Any], state: dict[str, Any],
+          out: Mapping[str, Any]) -> bool:
+    """Persist the phase and move to the next, ONLY from the phase this step ran and only while
+    it holds the claim (compare-and-set). False: another step already did."""
+    pending = design.pop("pending", None) or {}
+    state["design"] = design
+    with begin(engine) as c:
+        saved = c.execute(text("""
+            UPDATE meeting_runs SET
+              state = CAST(:state AS JSONB), phase = :next,
+              usage = jsonb_strip_nulls(jsonb_build_object(
+                        'cost_usd_micros', COALESCE((usage->>'cost_usd_micros')::bigint, 0)
+                                           + CAST(:addc AS bigint),
+                        'model', CAST(:model AS text), 'billing', usage->>'billing')),
+              updated_at = now()
+            WHERE id = :id AND phase = :phase AND status = 'running'
+              AND state->'design'->'pending'->>'token' = :token
+            RETURNING id"""),
+            {"state": json.dumps(state, default=str), "next": out["next"],
+             "addc": int(out.get("cost") or 0), "model": out.get("model"), "id": run["id"],
+             "phase": run["phase"], "token": str(pending.get("token") or "")}).first()
+        if saved is not None:
+            from .meeting_service import _sign_seats  # noqa: PLC2701
+
+            _sign_seats(c, str(run["id"]))
+    return saved is not None
 
 
 def _spent(design: dict[str, Any], calls: int, cost: int, model: Optional[str],
@@ -885,6 +1053,8 @@ def _round(engine, settings, run, design, state, personas, *, which: str) -> dic
 
         def prompt(p):
             return base + "\n" + ROUND2_ASK.format(blob=blob, title=p["title"]) + GIST_INSTRUCTION
+    _reserve(engine, run, design, [
+        call_bound(seats.get(p.get("key"), adapter), len(prompt(p)), "seat") for p in personas])
     said, cost, model = _ask_panel(adapter, personas, prompt, seats=seats)
     state[which], state[f"{which}_gists"] = with_gists(said)
     _spent(design, len(personas), cost, model, which)
@@ -905,6 +1075,10 @@ def _facilitate(engine, settings, run, design, user_prompt: str) -> tuple[str, i
     from .meeting_service import _ask  # noqa: PLC2701
 
     adapter, _ = _speakers(engine, settings, run, [], facilitating=True)
+    user_prompt += (f"\n\nKeep the whole reply under {MAX_OUTPUT_TOKENS['facilitator']} "
+                    "tokens.")
+    _reserve(engine, run, design,
+             [call_bound(adapter, len(user_prompt) + len(FACILITATOR_SYSTEM), "facilitator")])
     return _ask(adapter, FACILITATOR_SYSTEM, user_prompt)
 
 
@@ -1007,21 +1181,59 @@ def _readable(reply: str) -> str:
 # ── ending one ──────────────────────────────────────────────────────────────────────────────
 
 def fall_back(engine: Any, settings: Any, run: Mapping[str, Any], why: str, *,
-              cap: Optional[str] = None) -> dict[str, Any]:
-    """Stop here: the best standard keeps running, with the reason on the project and the run."""
-    with begin(engine) as c:
-        fresh = c.execute(text("SELECT state FROM meeting_runs WHERE id = :id"),
-                          {"id": run["id"]}).scalar()
-        state = fresh if isinstance(fresh, dict) else json.loads(fresh or "{}")
-        design = dict(state.get("design") or {})
-        design.update({"outcome": FELL_BACK, "fallback_reason": str(why)[:500]})
-        if cap and cap not in design.setdefault("caps_hit", []):
-            design["caps_hit"].append(cap)
-        state["design"] = design
-        c.execute(text("UPDATE meeting_runs SET state = CAST(:s AS JSONB), phase = 'finalize', "
-                       "updated_at = now() WHERE id = :id"),
-                  {"s": json.dumps(state, default=str), "id": run["id"]})
-        return {"status": "completed", "done": True, **finalize(c, settings, str(run["id"]))}
+              cap: Optional[str] = None,
+              design: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Stop here: the best standard keeps running, with the reason on the project and the run.
+    `design` is this step's own view (its spend, its claim released); without it the stored one,
+    with any left-over claim counted as spent. If even that cannot be saved, the run still ends
+    and the project's seed still leaves `designing` (`_stop_without_finalize`)."""
+    try:
+        with begin(engine) as c:
+            row = c.execute(text("SELECT status, state FROM meeting_runs WHERE id = :id "
+                                 "FOR UPDATE"), {"id": run["id"]}).mappings().first()
+            if row is None or row["status"] != "running":
+                return {"status": "completed", "done": True, "already": True}
+            state = row["state"] if isinstance(row["state"], dict) else json.loads(
+                row["state"] or "{}")
+            if design is not None:
+                kept = dict(design)
+                kept.pop("pending", None)
+            else:
+                kept = _counted(dict(state.get("design") or {}))
+            kept.update({"outcome": FELL_BACK, "fallback_reason": str(why)[:500]})
+            if cap and cap not in kept.setdefault("caps_hit", []):
+                kept["caps_hit"].append(cap)
+            state["design"] = kept
+            c.execute(text("UPDATE meeting_runs SET state = CAST(:s AS JSONB), "
+                           "phase = 'finalize', updated_at = now() WHERE id = :id"),
+                      {"s": json.dumps(state, default=str), "id": run["id"]})
+            return {"status": "completed", "done": True, **finalize(c, settings, str(run["id"]))}
+    except Exception:  # noqa: BLE001
+        _log.warning("workflow design %s could not fall back cleanly", run["id"], exc_info=True)
+        return _stop_without_finalize(engine, settings, run, str(why))
+
+
+def _stop_without_finalize(engine: Any, settings: Any, run: Mapping[str, Any],
+                           why: str) -> dict[str, Any]:
+    """The last resort: the run ends as failed, its hold is released and the project's seed
+    says it fell back — never left `designing`."""
+    from . import meeting_service
+
+    try:
+        with begin(engine) as c:
+            c.execute(text("UPDATE meeting_runs SET status = 'failed', error = :e, "
+                           "updated_at = now() WHERE id = :id AND status = 'running'"),
+                      {"e": f"fell back: {why}"[:500], "id": run["id"]})
+            meeting_service.release_meeting_hold(c, settings, str(run["id"]),
+                                                 "workflow design stopped")
+            fallback = ((run.get("state") or {}).get("design") or {}).get("fallback")
+            set_status(c, str(run["project_id"]), {
+                "status": FELL_BACK, "run_id": str(run["id"]), "fallback": fallback,
+                "reason": why, "message": f"Fell back to {fallback or 'the default workflow'}: "
+                                          f"{why}."})
+    except Exception:  # noqa: BLE001
+        _log.error("workflow design %s could not be stopped", run["id"], exc_info=True)
+    return {"status": "failed", "done": True, "outcome": FELL_BACK}
 
 
 def finalize(connection: Connection, settings: Any, run_id: str) -> dict[str, Any]:
@@ -1032,10 +1244,13 @@ def finalize(connection: Connection, settings: Any, run_id: str) -> dict[str, An
     from . import meeting_service
     from .core import create_artifact, emit_event, make_id
 
+    # ONCE (review M2): the run is locked, and only a running run is finalized.
+    locked = connection.execute(text("SELECT status FROM meeting_runs WHERE id = :id FOR UPDATE"),
+                                {"id": run_id}).scalar()
     run = meeting_service.load_meeting_run(connection, run_id)
-    if run is None:
+    if run is None or locked is None:
         return {"status": "not_found"}
-    if run["status"] != "running":
+    if locked != "running":
         return {"already": True, "outcome": ((run["state"] or {}).get("design") or {})
                 .get("outcome")}
     project_id = str(run["project_id"])
@@ -1114,7 +1329,9 @@ def finalize(connection: Connection, settings: Any, run_id: str) -> dict[str, An
         name = str(draft.get("name") or "Designed workflow")[:80]
         definition = workflows.create_definition(
             connection, project_id=project_id,
-            workflow_key=workflows.free_workflow_key(connection, project_id, name),
+            # NOT GUESSABLE (review B1): a tool that names a key never lands on this draft.
+            workflow_key=workflows.free_workflow_key(
+                connection, project_id, f"boss draft {secrets.token_hex(8)}"),
             name=name, description=draft.get("description"), actor="boss",
             namespace=workflows.PRODUCT_NAMESPACE, made_by_boss=True, status="draft",
             forked_from_version_id=(nearest.get("version_id")
@@ -1150,7 +1367,7 @@ def finalize(connection: Connection, settings: Any, run_id: str) -> dict[str, An
     connection.execute(text(
         "UPDATE meeting_runs SET status = 'completed', phase = 'done', meeting_id = :m, "
         "minutes_artifact_id = :min, state = CAST(:s AS JSONB), updated_at = now() "
-        "WHERE id = :id"),
+        "WHERE id = :id AND status = 'running'"),
         {"m": meeting_id, "min": minutes_id, "s": json.dumps(state, default=str), "id": run_id})
     meeting_service.release_meeting_hold(connection, settings, run_id, f"workflow design {outcome}")
     if outcome == AWAITING_APPROVAL:
@@ -1178,6 +1395,50 @@ def finalize(connection: Connection, settings: Any, run_id: str) -> dict[str, An
     return {"outcome": outcome, "draft_id": draft_id, "definition_id": definition_id,
             "design_artifact_id": design_artifact_id, "minutes_artifact_id": minutes_id,
             "meeting_id": meeting_id}
+
+
+class ApprovalRefused(PermissionError):
+    """Only a person holding workflow:publish publishes a workflow BOSS designed."""
+
+
+PUBLISH_PERMISSION = "workflow:publish"
+
+
+def publish_approved_draft(connection: Connection, project_id: str, definition_id: str, *,
+                           actor: str, spec: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """THE ONE DOOR A DESIGNED WORKFLOW IS PUBLISHED THROUGH (review B1; T9's approval calls it).
+
+    Only a PERSON who holds `workflow:publish` at this project may: an agent, a job or `boss`
+    never (quality_bar.is_person_actor), and under enforced identity the request's own principal
+    must be that person with the permission (the PDP decides). Publishes the draft's stored spec
+    (or the one given) with the mandatory gates re-applied from provenance, and marks the draft
+    row approved."""
+    from ..identity import lineage, viewer
+    from . import workflows
+    from .quality_bar import is_person_actor
+
+    who = str(actor or "").strip()
+    if not is_person_actor(who):
+        raise ApprovalRefused("only a person may approve a workflow BOSS designed")
+    allowed = viewer.decide(project_id, PUBLISH_PERMISSION, db=connection)
+    if allowed is not None:
+        principal = getattr(lineage.current_context(), "principal", None)
+        if (not allowed or principal is None or not principal.is_person
+                or str(principal.id) != who):
+            raise ApprovalRefused(f"approving it needs {PUBLISH_PERMISSION} at this project")
+    row = connection.execute(text(
+        "SELECT id, spec FROM workflow_design_drafts WHERE project_id = :p "
+        "AND workflow_definition_id = :d AND status = 'pending' "
+        "ORDER BY created_at DESC LIMIT 1 FOR UPDATE"),
+        {"p": project_id, "d": definition_id}).mappings().first()
+    if row is None:
+        raise workflows.WorkflowNotFoundError("No designed workflow waits for approval here.")
+    version = workflows.publish_version(
+        connection, project_id=project_id, definition_id=definition_id,
+        spec=dict(spec if spec is not None else row["spec"]), actor=who, approved_draft=True)
+    connection.execute(text("UPDATE workflow_design_drafts SET status = 'approved', "
+                            "updated_at = now() WHERE id = :i"), {"i": row["id"]})
+    return version
 
 
 __all__ = ["AWAITING_APPROVAL", "DESIGNING", "FELL_BACK", "PURPOSE", "advance", "agent_seat",

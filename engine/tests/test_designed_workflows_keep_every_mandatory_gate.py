@@ -93,14 +93,33 @@ BREAKS = {
         lambda: _marked({**_good(), "steps": [_good()["steps"][0] | {"next": ["hotfix"]}] + [
             _step("hotfix", "fix_pr", ["acceptance"], inputs={"title": "x"})]
             + _good()["steps"][1:]}),
-        "step 'hotfix' changes code outside a build step, so it would skip review and tests."),
+        "step 'hotfix' is not known to be read-only or governed, so it could change code "
+        "outside a build step and skip review and tests."),
     "an agent writing to the repository": (
         lambda: _marked({**_good(), "steps": _good()["steps"][:3] + [
             _good()["steps"][3] | {"next": ["patch"]},
             {"id": "patch", "kind": "capability", "next": [],
              "binding": {"agent_work": True, "mcp": ["github"],
                          "inputs": {"instructions": "patch it"}}}]}),
-        "step 'patch' changes code outside a build step, so it would skip review and tests."),
+        "step 'patch' is not known to be read-only or governed"),
+    "an agent step scoped to nothing (its agent's whole holding)": (
+        lambda: _marked({**_good(), "steps": _good()["steps"][:3] + [
+            _good()["steps"][3] | {"next": ["think"]},
+            {"id": "think", "kind": "capability", "next": [],
+             "binding": {"agent_work": True, "inputs": {"instructions": "think"}}}]}),
+        "step 'think' is not known to be read-only or governed"),
+    "a step kind that is not allowlisted (a subworkflow)": (
+        lambda: _marked({**_good(), "steps": _good()["steps"][:3] + [
+            _good()["steps"][3] | {"next": ["sub"]},
+            {"id": "sub", "kind": "subworkflow", "next": [],
+             "binding": {"workflow_version_id": "wfv_x"}}]}),
+        "step 'sub' is not known to be read-only or governed"),
+    "a built-in that writes outside a build (monitoring pack)": (
+        lambda: _marked({**_good(), "steps": _good()["steps"][:3] + [
+            _good()["steps"][3] | {"next": ["pack"]},
+            _step("pack", "monitoring_pack", [], inputs={
+                "run_id": {"from_step": "build", "field": "code_task_run_id"}})]}),
+        "step 'pack' is not known to be read-only or governed"),
     "dropping review (the review gate set to follow up)": (
         lambda: _marked({**_good(), "quality_bar_gates": {"code_review_passed": "follow_up"}}),
         "A designed workflow cannot lower the quality bar."),
@@ -271,3 +290,77 @@ def test_a_draft_definition_is_hidden_from_the_library_and_cannot_start(project)
         conn, pid, namespace="product", include_drafts=True)}
     # Its name does not block a person's own workflow of the same name.
     workflows.refuse_name_in_use(conn, pid, "Designed one")
+
+
+# ── review M4: an allowlist, not a denylist ─────────────────────────────────────────────────
+
+CTX = {"skills": {"read-docs": 0, "post-chat": 1, "edit-code": 2},
+       "custom_steps": {"lookup": {"binding_kind": "skill", "skill_id": "read-docs"},
+                        "poster": {"binding_kind": "skill", "skill_id": "post-chat"},
+                        "via_mcp": {"binding_kind": "mcp_tool", "skill_id": None}}}
+
+
+def _with_step(step):
+    good = _good()
+    return _marked({**good, "steps": good["steps"][:3] + [
+        good["steps"][3] | {"next": [step["id"]]}, {**step, "next": []}]}, risk=[])
+
+
+def _agent_step(step_id, skills=(), mcp=()):
+    return {"id": step_id, "kind": "capability",
+            "binding": {"agent_work": True, "skills": list(skills), "mcp": list(mcp),
+                        "inputs": {"instructions": "x"}}}
+
+
+@pytest.mark.parametrize("step,field", [
+    (_agent_step("a", ["edit-code"]), "binding"),          # a skill that can change things
+    (_agent_step("a", ["post-chat"]), "binding"),          # tier 1: not provably read-only
+    (_agent_step("a", ["read-docs"], ["github"]), "binding"),   # any MCP server
+    (_agent_step("a", [], ["docs-reader"]), "binding"),
+    ({"id": "a", "kind": "capability", "binding": {"custom_step": "via_mcp"}}, "binding"),
+    ({"id": "a", "kind": "capability", "binding": {"custom_step": "poster"}}, "binding"),
+    ({"id": "a", "kind": "capability", "binding": {"custom_step": "nobody_knows"}}, "binding"),
+    ({"id": "a", "kind": "skill", "binding": {}}, "binding"),
+    ({"id": "a", "kind": "external_agent", "binding": {}}, "binding"),
+    ({"id": "a", "kind": "capability", "binding": {"capability": "fix_pr"}}, "binding"),
+    ({"id": "a", "kind": "capability", "binding": {"capability": "github_comment"}}, "binding"),
+    (_agent_step("a", ["nobody-holds-this"]), "grant"),
+])
+def test_anything_not_known_to_be_read_only_or_governed_is_refused(step, field):
+    found = [p for p in guard.mandatory_gate_problems(_with_step(step), context=CTX)
+             if p["step_id"] == "a"]
+    assert [p["field"] for p in found] == [field], found
+
+
+@pytest.mark.parametrize("step", [
+    _agent_step("a", ["read-docs"]),
+    {"id": "a", "kind": "capability", "binding": {"custom_step": "lookup"}},
+    {"id": "a", "kind": "timer", "wait_seconds": 60, "binding": {}},
+    _step("a", "notify", inputs={"message": "done"}),
+])
+def test_read_only_and_control_steps_are_allowed(step):
+    assert [p for p in guard.mandatory_gate_problems(_with_step(step), context=CTX)
+            if p["step_id"] == "a"] == []
+
+
+def test_a_release_is_found_by_what_it_does_whatever_the_step_kind():
+    # A deploy hidden behind another kind is refused as not governed; one as a capability is
+    # held to the release rules (a person approves it).
+    hidden = _with_step({"id": "a", "kind": "integration", "binding": {"capability": "deploy"}})
+    assert [p["field"] for p in guard.mandatory_gate_problems(hidden, context=CTX)
+            if p["step_id"] == "a"] == ["binding"]
+    redeploy = _with_step(_step("a", "redeploy", approval={"mode": "auto"}))
+    assert any(p["detail"] == "step 'a' would ship to production without a person."
+               for p in guard.mandatory_gate_problems(redeploy, context=CTX))
+
+
+def test_a_forks_unchanged_base_steps_are_its_standards_own_but_a_changed_one_is_judged():
+    base = {"steps": [_step("pack", "monitoring_pack", ["acceptance"]),
+                      _step("acceptance", "acceptance", [])]}
+    kept = guard.mark(copy.deepcopy(base), origin="forked", base_key="std", base_spec=base)
+    assert guard.mandatory_gate_problems(kept, context=CTX) == []
+    changed = copy.deepcopy(base)
+    changed["steps"][0]["binding"]["capability"] = "fix_pr"
+    changed = guard.mark(changed, origin="forked", base_key="std", base_spec=base)
+    assert any(p["step_id"] == "pack" and p["field"] == "binding"
+               for p in guard.mandatory_gate_problems(changed, context=CTX))

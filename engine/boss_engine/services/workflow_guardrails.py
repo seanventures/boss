@@ -10,8 +10,12 @@ all three say the same words.
 
 The rules, each a problem when broken:
 
-  code         Code changes only through build steps (build, retry_build, security_fix), each of
-               which runs review and the tests. No other step may write to the repository.
+  code         An ALLOWLIST: code changes only through governed build steps (build,
+               retry_build, security_fix, plrr), which run review and the tests; every other
+               step must be a control step, an allowlisted read-only or governed built-in, a
+               release, the merge, or an agent / custom step scoped only to read-only skills
+               (no MCP, no unscoped agent). Unknown is refused. A skill nobody holds is a
+               `grant` problem: listed on a draft, refused at publish and start.
   quality_bar  The workflow may not carry a quality bar (or per-gate map) that lowers the
                project's. Stricter is allowed.
   acceptance   Every build is followed by an acceptance step, and that acceptance comes before
@@ -26,8 +30,10 @@ The rules, each a problem when broken:
   fork         A fork keeps every gate of its base: each decision step, each approval block and
                each approver_role.
 
-A spec with no marker (a standard, a workflow a person wrote) is not judged here: this is the
-floor for what BOSS writes by itself, not a new rule for people's own workflows.
+WHO IS JUDGED is read from PROVENANCE, not the spec: `provenance_marker` rebuilds the marker
+from the definition's `workflow_design_drafts` row (or a copy's `forked_from`), and
+`publish_version` and `start_run` put it back, so stripping it never skips these gates. A spec
+nobody designed (a standard, a person's own workflow) is not judged here.
 """
 from __future__ import annotations
 
@@ -39,15 +45,31 @@ from typing import Any, Iterable, Mapping, Optional
 MARKER = "designed_by_boss"
 ORIGINS = ("designed", "forked")
 
-#: The only steps that may change code: each runs review and the tests (quality_bar's floor).
-BUILD_CAPABILITIES = frozenset({"build", "retry_build", "security_fix"})
-#: Built-in steps that write to the repository WITHOUT a build (no review, no tests).
-CODE_WRITING_OUTSIDE_BUILD = frozenset({"fix_pr"})
-#: MCP servers whose tools write to a repository. An agent step scoped to one would change code
-#: outside a build.
-REPO_WRITING_MCP = frozenset({"github", "gitlab", "bitbucket", "git"})
+#: The only steps that may change code: each runs as a governed build (review and the tests,
+#: quality_bar's floor). Acceptance must follow each one.
+BUILD_CAPABILITIES = frozenset({"build", "retry_build", "security_fix", "plrr"})
+#: A build's own governed second pass: it adds tests on the same branch under the same gates
+#: (two_pass), after the first pass was accepted. Allowed, and needs no acceptance of its own.
+GOVERNED_PASSES = frozenset({"more_tests"})
 #: Steps that put work in front of people or production. Each one is a person's decision.
-RELEASE_CAPABILITIES = frozenset({"deploy", "config_deploy", "promote_config", "social_publish"})
+RELEASE_CAPABILITIES = frozenset({"deploy", "config_deploy", "promote_config", "redeploy",
+                                  "social_publish"})
+#: THE ALLOWLIST: built-in steps a designed workflow may add because they only read, report,
+#: ask a person or run under BOSS's own governance. Anything not here (and not a build, a
+#: release or the merge) is refused — unknown is refused, never assumed safe.
+READ_OR_GOVERNED = frozenset({
+    "research", "meeting", "spec_review", "architecture", "review", "test", "report", "preview",
+    "ux_review", "release_approval", "security_review", "security_scan", "security_panel",
+    "security_decide", "security_rereview", "security_report", "acceptance", "monitor",
+    "notify", "document", "smoke_test", "contract_test", "wait_for_ci", "cost_check",
+    "teardown_preview", "investigate_incident", "verify_recovery", "incident_report",
+    # Puts back the last good config after a failed promote: recovery, not a release.
+    "rollback_config"})
+#: Step kinds that only route, wait or ask: no effect of their own.
+CONTROL_KINDS = frozenset({"decision", "timer", "condition", "parallel", "join", "for_each",
+                           "bounded_loop"})
+#: The most a skill an agent step (or a custom step) is scoped to may be: read-only.
+READ_ONLY_TIER = 0
 #: What may follow the environment's policy (no person) — only on a non-production target.
 POLICY_CAPABILITIES = frozenset({"deploy", "config_deploy"})
 NON_PRODUCTION = frozenset({"staging", "preview", "dev", "development", "test", "qa",
@@ -125,6 +147,21 @@ def base_gates(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def step_shape(step: Mapping[str, Any]) -> str:
+    """What a step IS (its kind and binding, not its edges or wiring): a base step a fork keeps
+    unchanged has the same shape, and is the standard's own, so the allowlist does not judge it."""
+    import hashlib
+    import json
+
+    binding = step.get("binding") if isinstance(step.get("binding"), Mapping) else {}
+    what = {"kind": step.get("kind") or "capability",
+            "capability": binding.get("capability"), "custom_step": binding.get("custom_step"),
+            "agent_work": bool(binding.get("agent_work")),
+            "skills": sorted(str(x) for x in binding.get("skills") or []),
+            "mcp": sorted(str(x) for x in binding.get("mcp") or [])}
+    return hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def mark(spec: dict[str, Any], *, origin: str, risk: Iterable[str] = (),
          base_key: Optional[str] = None, base_version_id: Optional[str] = None,
          base_spec: Optional[Mapping[str, Any]] = None, brief_hash: Optional[str] = None
@@ -141,6 +178,7 @@ def mark(spec: dict[str, Any], *, origin: str, risk: Iterable[str] = (),
         marker["base_version_id"] = str(base_version_id)
     if origin == "forked" and base_spec is not None:
         marker["base_gates"] = base_gates(base_spec)
+        marker["base_steps"] = {str(s["id"]): step_shape(s) for s in _steps(base_spec)}
     if brief_hash:
         marker["brief_hash"] = str(brief_hash)
     return {**spec, MARKER: marker}
@@ -197,26 +235,87 @@ def _agent_scope(step: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     return skills, mcp
 
 
-def mandatory_gate_problems(spec: Any, *, project_bar: Any = None) -> list[dict[str, Any]]:
+def _not_governed(step_id: str) -> dict[str, Any]:
+    return _problem(step_id, "binding",
+                    f"step '{step_id}' is not known to be read-only or governed, so it could "
+                    "change code outside a build step and skip review and tests.")
+
+
+def _allowlist_problems(steps: list[dict[str, Any]], marker: Mapping[str, Any],
+                        context: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """THE ALLOWLIST (code only through builds): every step a designed workflow adds is a
+    control step, an allowlisted built-in, a build, a release, a merge, or an agent / custom
+    step scoped ONLY to skills known to be read-only. A fork's unchanged base steps are its
+    standard's own and are not judged here. Unknown is refused."""
+    skills = dict((context or {}).get("skills") or {})
+    custom = dict((context or {}).get("custom_steps") or {})
+    base = dict(marker.get("base_steps") or {}) if marker.get("origin") == "forked" else {}
+    out: list[dict[str, Any]] = []
+    for step in steps:
+        sid = str(step["id"])
+        if base.get(sid) and base[sid] == step_shape(step):
+            continue
+        kind = str(step.get("kind") or "capability")
+        if kind in CONTROL_KINDS:
+            continue
+        if kind != "capability":
+            out.append(_not_governed(sid))
+            continue
+        binding = step.get("binding") if isinstance(step.get("binding"), Mapping) else {}
+        cap = str(binding.get("capability") or "")
+        if cap:
+            if cap not in (READ_OR_GOVERNED | BUILD_CAPABILITIES | GOVERNED_PASSES
+                           | RELEASE_CAPABILITIES | {MERGE}):
+                out.append(_not_governed(sid))
+            continue
+        named: list[str] = []
+        if binding.get("custom_step"):
+            own = custom.get(str(binding["custom_step"]))
+            if not own or own.get("binding_kind") == "mcp_tool" or not own.get("skill_id"):
+                out.append(_not_governed(sid))
+                continue
+            named = [str(own["skill_id"])]
+        elif binding.get("agent_work"):
+            scoped, mcp = _agent_scope(step)
+            if mcp or not scoped:
+                # An MCP server's tools, or an unscoped agent's whole holding, cannot be
+                # proved read-only.
+                out.append(_not_governed(sid))
+                continue
+            named = scoped
+        else:
+            out.append(_not_governed(sid))
+            continue
+        for skill in named:
+            tier = skills.get(skill)
+            if tier is None:
+                out.append(_problem(sid, "grant",
+                                    f"step '{sid}' uses the skill '{skill}', which nobody "
+                                    "holds; a person grants it in Agent Studio before it "
+                                    "runs."))
+            elif int(tier) > READ_ONLY_TIER:
+                out.append(_not_governed(sid))
+                break
+    return out
+
+
+def mandatory_gate_problems(spec: Any, *, project_bar: Any = None,
+                            context: Optional[Mapping[str, Any]] = None
+                            ) -> list[dict[str, Any]]:
     """Every mandatory gate a BOSS-designed or forked spec breaks, one problem each, in the
-    words every door shows (Check, publish, start). [] for a spec BOSS did not draft."""
+    words every door shows (Check, publish, start). [] for a spec BOSS did not draft.
+
+    `context` (`gate_context`): this project's skills by risk tier and its custom steps, which
+    the allowlist reads; without it every skill is one nobody holds and every custom step is
+    refused. A problem on field `grant` is a skill nobody holds: a draft lists it as a missing
+    grant, and publish and start refuse it until a person grants it."""
     marker = marker_of(spec)
     if marker is None:
         return []
     steps = _steps(spec)
     by_id = {str(s["id"]): s for s in steps}
     reach = _reach(steps)
-    out: list[dict[str, Any]] = []
-
-    # code: only build steps write code, and each of them runs review and the tests.
-    for step in steps:
-        cap = _cap(step)
-        _skills, mcp = _agent_scope(step)
-        writes = cap in CODE_WRITING_OUTSIDE_BUILD or any(m in REPO_WRITING_MCP for m in mcp)
-        if writes:
-            out.append(_problem(step["id"], "binding",
-                                f"step '{step['id']}' changes code outside a build step, so it "
-                                "would skip review and tests."))
+    out: list[dict[str, Any]] = _allowlist_problems(steps, marker, context)
 
     # quality_bar: never lower the project's bar.
     from . import quality_bar as qb
@@ -315,6 +414,91 @@ def mandatory_gate_problems(spec: Any, *, project_bar: Any = None) -> list[dict[
                 out.append(_problem(gid, "approval", f"step '{gid}': the fork removes {name} "
                                                      f"from {base}."))
     return out
+
+
+def gate_context(connection: Any, project_id: Optional[str]) -> dict[str, Any]:
+    """What the allowlist reads from the project: {skills: {skill_id: risk_tier}} for skills an
+    agent can run, and {custom_steps: {step_key: {binding_kind, skill_id}}}. Unreadable: empty,
+    which only refuses more."""
+    out: dict[str, Any] = {"skills": {}, "custom_steps": {}}
+    if connection is None or not project_id:
+        return out
+    try:
+        from . import skill_catalogue, workflow_custom_steps
+
+        with connection.begin_nested():
+            for sid, e in skill_catalogue.entries(connection, project_id).items():
+                if e.get("usable") is not False and e.get("enabled", True) is not False:
+                    out["skills"][str(sid)] = int(e.get("risk_tier") or 0)
+            for s in workflow_custom_steps.list_steps(connection, project_id):
+                if s.get("enabled"):
+                    out["custom_steps"][str(s["step_key"])] = {
+                        "binding_kind": s.get("binding_kind"), "skill_id": s.get("skill_id")}
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _definition_row(connection: Any, project_id: str, definition_id: str) -> Optional[dict]:
+    from sqlalchemy import text
+
+    row = connection.execute(text(
+        "SELECT id, forked_from_version_id FROM workflow_definitions "
+        "WHERE id = :d AND project_id = :p"), {"d": definition_id, "p": project_id}
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+def provenance_marker(connection: Any, project_id: str, definition_id: Optional[str]
+                      ) -> Optional[dict[str, Any]]:
+    """THE MARKER FROM PROVENANCE, never from the spec (BOSSAPP-1571 review B1): a definition
+    BOSS designed or forked has a `workflow_design_drafts` row; a person's copy of one is
+    reached through `forked_from_version_id`. Rebuilt from those rows — origin, base, the base's
+    gates and steps, the brief's risk — so a caller who strips the marker from a spec is held
+    to it all the same. None for a definition BOSS never designed."""
+    from sqlalchemy import text
+
+    seen: set[str] = set()
+    current = str(definition_id or "")
+    for _ in range(6):
+        if not current or current in seen:
+            return None
+        seen.add(current)
+        row = connection.execute(text(
+            "SELECT origin, brief, fit, nearest_standard, forked_from_version_id "
+            "FROM workflow_design_drafts WHERE workflow_definition_id = :d "
+            "ORDER BY created_at DESC LIMIT 1"), {"d": current}).mappings().first()
+        if row:
+            fit = row["fit"] if isinstance(row["fit"], list) else []
+            missing = [m for f in fit[:1] if isinstance(f, Mapping) for m in f.get("missing") or []]
+            base_spec = None
+            if row["forked_from_version_id"]:
+                raw = connection.execute(text(
+                    "SELECT spec FROM workflow_versions WHERE id = :v AND project_id = :p"),
+                    {"v": row["forked_from_version_id"], "p": project_id}).scalar()
+                base_spec = raw if isinstance(raw, Mapping) else None
+            origin = row["origin"] if row["origin"] in ORIGINS else "designed"
+            marked = mark({}, origin=origin, risk=risk_flags(row["brief"], missing),
+                          base_key=row["nearest_standard"],
+                          base_version_id=row["forked_from_version_id"],
+                          base_spec=base_spec if origin == "forked" else None)
+            return marked[MARKER]
+        definition = _definition_row(connection, project_id, current)
+        source = (definition or {}).get("forked_from_version_id")
+        if not source:
+            return None
+        current = str(connection.execute(text(
+            "SELECT workflow_definition_id FROM workflow_versions WHERE id = :v"),
+            {"v": source}).scalar() or "")
+    return None
+
+
+def made_by_boss(connection: Any, project_id: str, definition_id: Optional[str]) -> bool:
+    try:
+        with connection.begin_nested():
+            return provenance_marker(connection, project_id, definition_id) is not None
+    except Exception:  # noqa: BLE001 — unreadable provenance: treat it as BOSS's (stricter)
+        return True
 
 
 def project_bar(connection: Any, project_id: Optional[str]) -> Any:
