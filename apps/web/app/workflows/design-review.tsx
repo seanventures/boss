@@ -100,9 +100,15 @@ function useWide(): boolean {
   return wide;
 }
 
-export function DesignReview({ projectId, draftId, onBack }: {
-  projectId: string; draftId: string; onBack: () => void;
-}) {
+type ReviewProps = { projectId: string; draftId: string; onBack: () => void };
+
+/** One draft's review. Keyed by the draft: Back/Forward between two drafts mounts a fresh screen,
+ *  so an edit (or a reject reason) made on one is never shown on, or approved as, the other. */
+export function DesignReview(props: ReviewProps) {
+  return <DesignReviewScreen key={`${props.projectId}:${props.draftId}`} {...props} />;
+}
+
+function DesignReviewScreen({ projectId, draftId, onBack }: ReviewProps) {
   useTips();
   const wide = useWide();
   // Both answers need workflow:publish (the API's check; workflow_manage without enforced identity).
@@ -196,8 +202,15 @@ export function DesignReview({ projectId, draftId, onBack }: {
   const applyJson = () => {
     try {
       const parsed = JSON.parse(jsonText) as Spec;
-      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.steps)) {
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray(parsed.steps)) {
         setJsonError("The spec needs a steps list.");
+        return;
+      }
+      // Each step is an object with an id: a null or a bare value would break the step list (the
+      // API refuses such a spec too; this keeps the screen standing while you fix it).
+      const bad = parsed.steps.findIndex((s) => !s || typeof s !== "object" || Array.isArray(s) || !String((s as { id?: unknown }).id ?? "").trim());
+      if (bad >= 0) {
+        setJsonError(`Step ${bad + 1} needs to be an object with an id.`);
         return;
       }
       setEdited(parsed); setJsonError(null); setJsonOpen(false);

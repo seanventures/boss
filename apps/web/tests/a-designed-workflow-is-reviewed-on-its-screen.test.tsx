@@ -82,6 +82,7 @@ beforeEach(() => {
                                                    best_fit: { words: "Doesn't fit" } }] });
     }
     if (url.startsWith("/v1/workflow-designs/wdd_1")) return json(draft);
+    if (url.startsWith("/v1/workflow-designs/wdd_2")) return json({ ...draft, id: "wdd_2", name: "Weekly vendor ETL" });
     return json({}, 404);
   }));
 });
@@ -249,6 +250,40 @@ describe("edit before approving", () => {
     await click($("design-json-apply"));
     expect($("design-json")).toBeNull();
     expect($("design-step-report")).not.toBeNull();
+  });
+});
+
+describe("an edit stays with its draft (review fixes)", () => {
+  it("JSON whose steps are not objects with ids is refused in words, and the screen stays up", async () => {
+    await open();
+    await click($("design-edit"));
+    for (const steps of [[null, ...SPEC.steps], [...SPEC.steps, 7], [{ kind: "capability" }]]) {
+      await click($("design-edit-json"));
+      await type($("design-json-text"), JSON.stringify({ steps }));
+      await click($("design-json-apply"));
+      expect($("design-json-error")!.textContent).toMatch(/^Step \d+ needs to be an object with an id\.$/);
+      expect($("design-steps")).not.toBeNull();
+      await click($("design-json-cancel"));
+    }
+    await type($("design-step-name-reconciliation"), "Reconcile");
+    expect($("design-step-name-reconciliation")).not.toBeNull();
+  });
+
+  it("moving to another draft (Back/Forward) drops the edit: it is never approved as the other draft", async () => {
+    await open();
+    await click($("design-edit"));
+    await click($("design-step-remove-scheduled_ingest"));
+    expect($("design-edited")!.textContent).toBe("Edited: you approve your version");
+    await act(async () => root!.render(<DesignReview projectId="p1" draftId="wdd_2" onBack={vi.fn()} />));
+    await settle();
+    expect($("design-name")!.textContent).toBe("Weekly vendor ETL");
+    expect($("design-edited")).toBeNull();
+    expect($("design-step-scheduled_ingest")).not.toBeNull();
+    answers.push([200, { already: false, decision_id: "dec_2" }]);
+    await click($("design-approve"));
+    expect(posts).toHaveLength(1);
+    expect(posts[0].url).toBe("/v1/workflow-designs/wdd_2/approve");
+    expect(posts[0].body).not.toHaveProperty("spec");
   });
 });
 
