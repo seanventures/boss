@@ -3,6 +3,7 @@
 GET  /v1/projects/summary                         §1  the Projects list (cards)
 GET  /v1/projects/{id}/overview                   §2  the Overview tab
 GET  /v1/projects/{id}/work?state=&q=             §3  the Work tab
+GET  /v1/projects/{id}/runs?status=&wf=&q=        the Runs tab: run history and the last good run
 GET  /v1/projects/{id}/work/{work}/story          §3  one piece of work, step by step (drawer 05b)
 POST /v1/projects/{id}/work                       §3  new work, through THE start door
 GET  /v1/projects/{id}/work/plan?kind=&workflow_key=&detail=  §3  Helm's plan: strip, estimates, options
@@ -135,6 +136,36 @@ def project_work(project_id: str, state: Optional[str] = None, q: Optional[str] 
     with begin(_engine) as connection:
         _require_project(connection, project_id)
         return work.view(connection, project_id, state=state or None, q=q or None)
+
+
+@router.get("/v1/projects/{project_id}/runs")
+@permit(P.WORKFLOW_RUN_READ, scope=Scope.project(path="project_id"))
+def project_runs(project_id: str, status: Optional[str] = Query(default=None, max_length=20),
+                 wf: Optional[str] = Query(default=None, max_length=200),
+                 q: Optional[str] = Query(default=None, max_length=200),
+                 limit: int = Query(default=60, ge=0, le=200)) -> dict[str, Any]:
+    """THE PROJECT'S RUNS (BOSSAPP-1575): run history newest first, filtered by bucket
+    (running · waiting · done · failed · stopped), workflow and words, with counts and the
+    last good run. A run on a work item the viewer may not read is left out. `limit=0` answers
+    only whether the project page's switch is on (`enabled`)."""
+    from boss_engine.services.project_experience import overview, runs
+
+    with begin(_engine) as connection:
+        _require_project(connection, project_id)
+        if limit == 0:
+            return runs.view(connection, project_id, limit=0, enabled=overview.page_v2())
+
+        def hidden(ids):
+            from apps.api.app.main import _hidden_work_items
+
+            return _hidden_work_items(connection, project_id, list(ids))
+
+        try:
+            return runs.view(connection, project_id, status=status or None, wf=wf or None,
+                             q=q or None, limit=limit, hidden=hidden,
+                             enabled=overview.page_v2())
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
 
 
 @router.get("/v1/projects/{project_id}/work/plan")

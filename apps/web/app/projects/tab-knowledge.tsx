@@ -38,7 +38,7 @@ export const knowledgeScopeFromUrl = (search = typeof window === "undefined" ? "
   return v === "repo" ? "repo" : v === "app" ? "app" : undefined;
 };
 
-const useKnowledge = (projectId: string, fast = false, scope?: "app" | "repo") =>
+export const useKnowledge = (projectId: string, fast = false, scope?: "app" | "repo") =>
   usePxRead<Knowledge>(PX_PATHS.knowledge(projectId, scope), parseKnowledge, { everyMs: fast ? 5_000 : 60_000, demo: () => parseKnowledge(FX_KNOWLEDGE) });
 
 /** The switch: "This app · Whole repo". Shown only when the repository holds other apps. */
@@ -57,7 +57,9 @@ export function ScopeSwitch({ scope, onPick }: { scope: KnowledgeScope; onPick: 
   );
 }
 
-export function KnowledgeTab({ ctx }: { ctx: PxCtx }) {
+/** `withRepo` (the page before BOSSAPP-1575): the repositories and the history sit on top. On
+ *  the new page they are the Repo tab's, and this tab is Knowledge only. */
+export function KnowledgeTab({ ctx, withRepo = true }: { ctx: PxCtx; withRepo?: boolean }) {
   const [fast, setFast] = useState(false);
   const [scope, setScope] = useState<"app" | "repo" | undefined>(() => knowledgeScopeFromUrl());
   const read = useKnowledge(ctx.projectId, fast, scope);
@@ -67,9 +69,9 @@ export function KnowledgeTab({ ctx }: { ctx: PxCtx }) {
   const graphHref = `?area=knowledge&project_id=${encodeURIComponent(ctx.projectId)}`;
   return (
     <div className="px-stack" data-testid="px-knowledge">
-      <ReadGate read={read} what="Repo & knowledge" missing={
+      <ReadGate read={read} what={withRepo ? "Repo & knowledge" : "Knowledge"} missing={
         <>
-          <Repos ctx={ctx} repos={ctx.overview.project.repos.map((r) => ({ ...r, binding_id: "", checked: { ...r.access }, last_push: "", via: "", deploys_to: "" }))} />
+          {withRepo ? <Repos ctx={ctx} repos={ctx.overview.project.repos.map((r) => ({ ...r, binding_id: "", checked: { ...r.access }, last_push: "", via: "", deploys_to: "" }))} /> : null}
           <div className="px-card"><Empty icon={Graph} tone="violet" title="The dossier didn't load"
                  line="Helm's read of the code (stack, commands, hotspots) shows here once BOSS answers. The Knowledge Graph holds what's mapped.">
             <a className="px-btn" href={pxHref(graphHref)} data-testid="px-kn-open-graph">Open Knowledge Graph</a></Empty></div>
@@ -77,8 +79,10 @@ export function KnowledgeTab({ ctx }: { ctx: PxCtx }) {
       }>
         {(k) => (
           <>
-            <Repos ctx={ctx} repos={k.repos.length ? k.repos : []} onChecked={read.refresh} />
-            <RepoHistory projectId={ctx.projectId} />
+            {withRepo ? <>
+              <Repos ctx={ctx} repos={k.repos.length ? k.repos : []} onChecked={read.refresh} />
+              <RepoHistory projectId={ctx.projectId} />
+            </> : null}
             <ScopeSwitch scope={k.scope} onPick={pick} />
             <div className="px-split px-kn-split">
               <div className="px-stack">
@@ -102,7 +106,7 @@ export function KnowledgeTab({ ctx }: { ctx: PxCtx }) {
 const accessState = (v: boolean | null): StepState => (v === true ? "done" : v === false ? "failed" : "todo");
 const accessWord = (v: boolean | null, what: string) => (v === true ? `${what}: checked, OK` : v === false ? `${what}: the last check failed` : `${what}: not checked yet`);
 
-function Repos({ ctx, repos, onChecked }: { ctx: PxCtx; repos: KnowledgeRepo[]; onChecked?: () => void }) {
+export function Repos({ ctx, repos, onChecked }: { ctx: PxCtx; repos: KnowledgeRepo[]; onChecked?: () => void }) {
   const [busy, setBusy] = useState("");
   const [said, setSaid] = useState<{ text: string; tone?: "red" | "green" }>({ text: "" });
   // 06-01: Add repo opens today's Import-a-repo picker on this page (add-repo.tsx).

@@ -931,3 +931,17 @@ button.px-h-num:focus-visible { outline: 2px solid var(--accent-text); outline-o
 [data-testid="px-work-rows"] .px-wk-card .px-fl { padding: 2px 0 0; }
 [data-testid="px-work-rows"] .px-wk-card .px-fl-n { font-size: var(--fs-tag); padding: 1px 0.4375rem; border-width: 1px; }
 [data-testid="px-work-rows"] .px-fl-n[data-t="waiting"] { background: var(--surface-3); border-color: var(--ink); color: var(--ink); }
+
+/* THE NEW PROJECT PAGE (BOSSAPP-1575). Change and Build in a bar at the bottom on a phone (W5);
+   the cockpit drawer's body is the cockpit's own layout; the hero's split folds to one column. */
+.px-phone-bar { display: none; }
+.px-cockpit-body { padding: 0; }
+.px-fold > .px-linkbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.px-ov-hero { align-items: stretch; }
+@media (max-width: 760px) {
+  .px[data-v2] { padding-bottom: 64px; }
+  .px[data-v2] .px-head [data-testid="px-head-new-work"] { display: none; }
+  .px-phone-bar { display: flex; gap: 8px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; padding: 8px 16px;
+    background: var(--base); border-top: 1px solid var(--border); justify-content: flex-end; }
+  .px-phone-bar > * { flex: 1; justify-content: center; }
+}

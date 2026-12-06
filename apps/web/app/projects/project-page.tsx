@@ -14,7 +14,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowSquareOut, ChatCircleDots, CircleNotch, WarningCircle, Compass, GearSix, GitBranch, Globe, Heartbeat, House, Kanban, MapTrifold,
+  ArrowSquareOut, ChatCircleDots, CircleNotch, ClockCounterClockwise, WarningCircle, Compass, GearSix, GitBranch, Globe, Heartbeat, House, Kanban, MapTrifold,
   Plus, RocketLaunch, ShieldCheck, TreeStructure, GitCommit, GithubLogo, HardDrives, type Icon,
 } from "@phosphor-icons/react";
 
@@ -27,7 +27,7 @@ import { notifyChanged } from "../changed";
 import { LocalPublishChip } from "./publish-sheet";
 import { openDockAbout } from "../../lib/dock-subject";
 import {
-  PX_PATHS, TAB_WORDS, isMissingStatus, navigateTo, needsYouCards, overviewFromStart, parseOnboarding, parseOverview, parseWork, projectHref, pxHref, readPxUrl, usePxRead,
+  PX_PATHS, isMissingStatus, pageV2, tabWord, tabsFor, navigateTo, needsYouCards, overviewFromStart, parseOnboarding, parseOverview, parseWork, projectHref, pxHref, readPxUrl, usePxRead,
   workFromStartRow, writePxUrl, type Overview, type Onboarding, type PxUrl, type Tab, type WorkList, a, o,
 } from "../../lib/project-experience";
 import { groupTasks, needsYouCount } from "../../lib/work-tasks";
@@ -38,6 +38,9 @@ import { OverviewTab } from "./tab-overview";
 import { WorkTab } from "./tab-work";
 import { RoadmapTab } from "./tab-roadmap";
 import { KnowledgeTab } from "./tab-knowledge";
+import { RunsTab } from "./tab-runs";
+import { RepoTab } from "./repo/repo-tab";
+import { BuildChip, ChangeButton } from "./run-cards";
 import { DeploymentsTab, p95Words } from "./tab-deployments";
 import { HealthTab } from "./tab-health";
 import { SettingsTab } from "./tab-settings";
@@ -48,8 +51,17 @@ import { NewWorkModal, type Prefill } from "./new-work";
 import { ProjectMoreMenu } from "../project-delete";
 import "./px.css";
 
+/** Each tab's tooltip: what it holds. */
+export const TAB_TIPS: Record<Tab, string> = {
+  overview: "The app, the last good run, Change and Build", runs: "Every run of this project, with filters",
+  repo: "The repository: files, commits and diffs", work: "Every piece of work, and what needs you",
+  findings: "What the checks and reviews found", roadmap: "What's next: now, next, later",
+  knowledge: "The dossier, docs and decisions, the knowledge graph and what agents learned",
+  deployments: "Environments, deploys and servers", health: "Health, incidents and alerts", settings: "This project's settings",
+};
+
 export const TAB_ICONS: Record<Tab, Icon> = {
-  overview: House, work: Kanban, findings: ShieldCheck, roadmap: MapTrifold, knowledge: TreeStructure, deployments: RocketLaunch, health: Heartbeat, settings: GearSix,
+  overview: House, runs: ClockCounterClockwise, repo: GitBranch, work: Kanban, findings: ShieldCheck, roadmap: MapTrifold, knowledge: TreeStructure, deployments: RocketLaunch, health: Heartbeat, settings: GearSix,
 };
 
 
@@ -215,6 +227,11 @@ export function ProjectPage({ projectId, actor, orgId, homeId }: { projectId: st
     newWork, freshWork: fresh, workSaid,
   };
   const ob = onboarding.data;
+  // THE NEW PAGE (BOSSAPP-1575, BOSS_PROJECT_PAGE_V2): ten tabs; off, the eight it had — and a
+  // Runs or Repo link lands where those things were (Overview; Repo & knowledge).
+  const v2 = pageV2(overview);
+  const tabs = tabsFor(v2);
+  const shownTab: Tab = v2 ? url.tab : url.tab === "runs" ? "overview" : url.tab === "repo" ? "knowledge" : url.tab;
   // PX-15: "Onboarding" (with the working face and the timer) only once a run has started —
   // a project whose onboarding never started says so on its page, not "Onboarding" up here.
   const onboardingStage = overview.project.stage === "onboarding" && ob !== null;
@@ -231,32 +248,32 @@ export function ProjectPage({ projectId, actor, orgId, homeId }: { projectId: st
     : Object.values(overview.tiles.open_work?.by_state ?? {}).reduce((x, y) => x + y, 0) || undefined;
 
   return (
-    <div className="px" data-testid="px-project" data-tab={url.tab}>
+    <div className="px" data-testid="px-project" data-tab={shownTab} data-v2={v2 ? "" : undefined}>
       {ov.demo ? <DemoBanner /> : null}
       {ov.state === "missing" ? <div className="px-note" role="note" data-testid="px-project-note">BOSS didn&apos;t answer with this project&apos;s overview, so journey, health and cost are missing here; work and repo are live.</div> : null}
       <div className="px-sticky" data-sticky="" data-testid="px-sticky" ref={stickyRef}>
         {/* The top bar carries the breadcrumb (Projects / <project> / <tab>); the page draws none (04). */}
-        <Header ctx={ctx} onboarding={onboardingNow || (obView && ob?.state === "running")} />
+        <Header ctx={ctx} onboarding={onboardingNow || (obView && ob?.state === "running")} v2={v2} />
         {/* NEEDS YOU ONCE PER SCREEN (operator 2026-11-21: "Needs you in lots of places … all
             showing yellow"): no bar above the tabs — the Work tab carries the one amber count
             and its Needs-you group holds the list. Screen 10 draws no tabs. */}
         {!obView ? <div className="px-tabs" role="tablist" aria-label="Project" data-testid="px-tabs"
              onKeyDown={(e) => {
                if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-               const order = Object.keys(TAB_WORDS) as Tab[];
-               const next = order[(order.indexOf(url.tab) + (e.key === "ArrowRight" ? 1 : order.length - 1)) % order.length];
+               const order = tabs;
+               const next = order[(order.indexOf(shownTab) + (e.key === "ArrowRight" ? 1 : order.length - 1)) % order.length];
                tab(next, {});
                requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-testid="px-tab-${next}"]`)?.focus());
              }}>
-          {(Object.keys(TAB_WORDS) as Tab[]).map((t) => {
+          {tabs.map((t) => {
             const I = TAB_ICONS[t];
             const count = t === "work" ? openCount : t === "roadmap" ? (ctx.overview.roadmap_count ?? undefined) : undefined;
             const needs = t === "work" ? needsCount : 0;
             return (
-              <button key={t} type="button" role="tab" className="px-tab" aria-selected={url.tab === t} tabIndex={url.tab === t ? 0 : -1}
-                      ref={url.tab === t ? (el) => { el?.scrollIntoView?.({ block: "nearest", inline: "nearest" }); } : undefined}
-                      aria-controls="px-tabpanel" data-testid={`px-tab-${t}`} onClick={() => tab(t)}>
-                <I size={14} weight={url.tab === t ? "fill" : "regular"} aria-hidden />{TAB_WORDS[t]}
+              <button key={t} type="button" role="tab" className="px-tab" aria-selected={shownTab === t} tabIndex={shownTab === t ? 0 : -1}
+                      ref={shownTab === t ? (el) => { el?.scrollIntoView?.({ block: "nearest", inline: "nearest" }); } : undefined}
+                      aria-controls="px-tabpanel" data-testid={`px-tab-${t}`} onClick={() => tab(t)} title={TAB_TIPS[t]}>
+                <I size={14} weight={shownTab === t ? "fill" : "regular"} aria-hidden />{tabWord(t, v2)}
                 {count ? <span className="px-nbadge">{count}</span> : null}
                 {needs ? <span className="px-nbadge" data-tone="amber" data-testid="px-tab-work-needs" title={`${needs} need${needs === 1 ? "s" : ""} you — the Needs-you group in Work`}
                                aria-label={`${needs} need${needs === 1 ? "s" : ""} you`}>{needs}</span> : null}
@@ -265,19 +282,28 @@ export function ProjectPage({ projectId, actor, orgId, homeId }: { projectId: st
           })}
         </div> : null}
       </div>
-      <div id="px-tabpanel" role="tabpanel" aria-label={obView ? "Onboarding" : TAB_WORDS[url.tab]} data-testid={`px-panel-${obView ? "onboarding" : url.tab}`}>
+      <div id="px-tabpanel" role="tabpanel" aria-label={obView ? "Onboarding" : tabWord(shownTab, v2)} data-testid={`px-panel-${obView ? "onboarding" : shownTab}`}>
         {obView ? (ob ? <OnboardingView projectId={projectId} ob={ob} onRefresh={() => { setObLive(true); onboarding.refresh(); }} />
                      : onboarding.state === "error" ? <Failed what="Onboarding" error={onboarding.error} onRetry={onboarding.refresh} />
                      : <Loading rows={3} label="Loading onboarding" />)
-          : url.tab === "overview" ? <OverviewTab ctx={ctx} />
-          : url.tab === "work" ? <WorkTab ctx={ctx} />
-          : url.tab === "findings" ? <FindingsTab ctx={ctx} />
-          : url.tab === "roadmap" ? <RoadmapTab ctx={ctx} />
-          : url.tab === "knowledge" ? <KnowledgeTab ctx={ctx} />
-          : url.tab === "deployments" ? <DeploymentsTab ctx={ctx} />
-          : url.tab === "health" ? <HealthTab ctx={ctx} />
+          : shownTab === "overview" ? <OverviewTab ctx={ctx} />
+          : shownTab === "runs" ? <RunsTab ctx={ctx} />
+          : shownTab === "repo" ? <RepoTab ctx={ctx} />
+          : shownTab === "work" ? <WorkTab ctx={ctx} />
+          : shownTab === "findings" ? <FindingsTab ctx={ctx} />
+          : shownTab === "roadmap" ? <RoadmapTab ctx={ctx} />
+          : shownTab === "knowledge" ? <KnowledgeTab ctx={ctx} withRepo={!v2} />
+          : shownTab === "deployments" ? <DeploymentsTab ctx={ctx} />
+          : shownTab === "health" ? <HealthTab ctx={ctx} />
           : <SettingsTab ctx={ctx} />}
       </div>
+      {/* W5: on a phone, Change and Build sit in a bar at the bottom, in reach. */}
+      {v2 && !obView && !onboardingNow ? (
+        <div className="px-phone-bar" data-testid="px-phone-bar">
+          <BuildChip ctx={ctx} testid="px-phone-build" />
+          <ChangeButton ctx={ctx} testid="px-phone-change" size="s" />
+        </div>
+      ) : null}
       {url.drawer ? <DrawerHost ctx={ctx} drawer={url.drawer} onClose={closeDrawer} /> : null}
       {nw.open ? (
         <NewWorkModal ctx={ctx} prefill={nw.prefill}
@@ -360,7 +386,7 @@ export function statusHint(label: string | null | undefined): string {
   return words.length > 6 ? `${cut}…` : cut;
 }
 
-export function Header({ ctx, onboarding }: { ctx: PxCtx; onboarding: boolean }) {
+export function Header({ ctx, onboarding, v2 = false }: { ctx: PxCtx; onboarding: boolean; v2?: boolean }) {
   const p = ctx.overview.project;
   const repo = p.repos[0];
   const staging = ctx.overview.tiles.staging;
@@ -372,6 +398,7 @@ export function Header({ ctx, onboarding }: { ctx: PxCtx; onboarding: boolean })
   const healthWhy = p.health_reason || staging?.health_reason || "";
   const captain = ctx.overview.captain;
   const url = usePxUrl();
+  const repoTab: Tab = v2 ? "repo" : "knowledge";
   // Which status's reason is open below the chips (one at a time).
   const [why, setWhy] = useState<"deploy" | "health" | "failed" | null>(null);
   const flip = (k: "deploy" | "health" | "failed") => () => setWhy((cur) => (cur === k ? null : k));
@@ -391,9 +418,9 @@ export function Header({ ctx, onboarding }: { ctx: PxCtx; onboarding: boolean })
         <h1>{p.name}</h1>
         <div className="px-row" data-testid="px-head-statusline">
           {repo ? (
-            <a className="px-hchip" href={pxHref(`?project_id=${encodeURIComponent(ctx.projectId)}&area=project&tab=knowledge`)} data-testid="px-head-repo"
-               title={`${repo.full_name} — opens Repo & knowledge`}
-               onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); ctx.tab("knowledge"); }}>
+            <a className="px-hchip" href={pxHref(`?project_id=${encodeURIComponent(ctx.projectId)}&area=project&tab=${repoTab}`)} data-testid="px-head-repo"
+               title={`${repo.full_name} — opens ${v2 ? "Repo" : "Repo & knowledge"}`}
+               onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); ctx.tab(repoTab); }}>
               {isLocalRepo(repo.full_name) ? <><HardDrives size={11} aria-label="Local repo" />{localName(repo.full_name)}</> : <><GithubLogo size={11} aria-hidden />{repo.full_name}</>}</a>
           ) : (
             <a className="px-hchip" href="#" data-testid="px-head-norepo" onClick={(e) => { e.preventDefault(); ctx.tab("settings", { section: "repos" }); }}>
@@ -402,9 +429,9 @@ export function Header({ ctx, onboarding }: { ctx: PxCtx; onboarding: boolean })
           {/* GIT HISTORY, ONE PRESS AWAY (BOSSAPP-993): the default branch's log lives on
               Repo & knowledge; this chip names it so nobody reaches for the CLI to see it. */}
           {repo ? (
-            <a className="px-hchip" href={pxHref(`?project_id=${encodeURIComponent(ctx.projectId)}&area=project&tab=knowledge`)} data-testid="px-head-history"
-               title="Commit history — opens Repo & knowledge"
-               onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); ctx.tab("knowledge"); }}>
+            <a className="px-hchip" href={pxHref(`?project_id=${encodeURIComponent(ctx.projectId)}&area=project&tab=${repoTab}`)} data-testid="px-head-history"
+               title={`Commit history — opens ${v2 ? "Repo" : "Repo & knowledge"}`}
+               onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); ctx.tab(repoTab); }}>
               <GitCommit size={11} aria-hidden />History</a>
           ) : null}
           {/* LOCAL FIRST (BOSSAPP-921): a project whose code is on this machine says so, quietly,
@@ -480,7 +507,11 @@ export function Header({ ctx, onboarding }: { ctx: PxCtx; onboarding: boolean })
       ) : (
         <button type="button" className="px-btn" data-testid="px-head-ask" onClick={() => ctx.ask()}><ChatCircleDots size={13} aria-hidden /> Ask BOSS</button>
       )}
-      {!onboarding ? (
+      {/* BUILD, ONE PRESS (W1 ④): the latest build's cockpit as a drawer here. */}
+      {!onboarding && v2 ? <span className="px-hide-phone"><BuildChip ctx={ctx} testid="px-head-build" /></span> : null}
+      {/* CHANGE (G1): the New work composer, renamed; the same N. */}
+      {!onboarding && v2 ? <ChangeButton ctx={ctx} testid="px-head-new-work" /> : null}
+      {!onboarding && !v2 ? (
         <GatedButton permission="workflow_run:start" projectId={ctx.projectId} className="px-btn" data-kind="primary" data-size="l" data-testid="px-head-new-work"
                      title="Describe a feature, a bug or paste a ticket (N)" onClick={() => ctx.newWork?.()}>
           <Plus size={14} weight="bold" aria-hidden /> New work

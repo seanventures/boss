@@ -524,6 +524,14 @@ def _chip(told: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
             "deployment_id": (told.get("attempt") or {}).get("id")}
 
 
+def page_v2() -> bool:
+    """BOSS_PROJECT_PAGE_V2 (on by default): the project page with the preview hero, Runs and
+    Repo tabs, and one-click Change/Build."""
+    from ...config import get_settings
+
+    return bool(getattr(get_settings(), "project_page_v2_enabled", True))
+
+
 def view(connection: Connection, project_id: str, *, now: Optional[datetime] = None
          ) -> dict[str, Any]:
     """The Overview's one read — but EACH CARD LOADS OR FAILS ON ITS OWN (screen 04 states): a
@@ -659,6 +667,9 @@ def view(connection: Connection, project_id: str, *, now: Optional[datetime] = N
         "backlog": part(("journey",), lambda: onboarding_service.backlog_items(
             connection, project_id), []),
         "tiles": the_tiles,
+        # THE PAGE'S SHAPE (BOSS_PROJECT_PAGE_V2): the console draws the preview hero, Runs and
+        # Repo tabs and one-click Change/Build only when on.
+        "page": {"v2": page_v2()},
         "captain": part(("captain",), lambda: captain_service.view(
             connection, project_id, roster=roster, with_last_said=False), None),
         # Recent WORK (screen 04): what moved — running, waiting on you, done — before roadmap

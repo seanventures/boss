@@ -110,6 +110,10 @@ class Settings(BaseSettings):
     # propose an agent for each step from the prompt, the project's agents and their templates,
     # recorded on the run. Off: every run starts with the workflow's own agents. On by default.
     step_staffing_enabled: bool = Field(default=True, alias="BOSS_STEP_STAFFING")
+    # THE PROJECT PAGE (BOSSAPP-1575, project_experience/runs.py): the Overview's preview hero,
+    # last good run, Runs and Repo tabs, one-click Change and Build. Off: the page as it was
+    # (8 tabs, "+ New work", the old Overview; the commit page stays its own page). On by default.
+    project_page_v2_enabled: bool = Field(default=True, alias="BOSS_PROJECT_PAGE_V2")
     # REPO BROWSE (BOSSAPP-1576, routers/repo_browse.py): a project's repository at any ref —
     # tree, file, history, blame, compare. On unless the install turns it off.
     repo_browse_enabled: bool = Field(default=True, alias="BOSS_REPO_BROWSE_ENABLED")

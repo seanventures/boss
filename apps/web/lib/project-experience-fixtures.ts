@@ -128,6 +128,25 @@ export const FX_WORK_PLAN = {
 
 export const FX_WORK = { items: WORK };
 
+/** GET /v1/projects/{id}/runs (BOSSAPP-1575): the Runs tab and Last good run in sample mode, made
+ *  of the Work rows above that are workflow runs (one waiting, one running, two done). */
+const RUN_STEP = (id: string, name: string, state: string, sub = "") => ({ id, name, kind: "capability", capability: id, stage: "build", state, started_at: "", completed_at: "", sub, refs: {} });
+const RUN_ROW = (w: (typeof WORK)[number], over: Record<string, unknown>) => ({ ...w, workflow: "Minor Feature", workflow_key: "minor_feature", took_s: null, stopped_at: null, ...over });
+const RUN_ROWS = [
+  RUN_ROW(WORK[0], { id: "wfr_43", run_number: 7, bucket: "waiting", stopped_at: { step_id: "ship", name: "Deploy", state: "waiting", sub: "", index: 6, of: 6 },
+    steps: [RUN_STEP("plan", "Plan", "done"), RUN_STEP("build", "Build", "done"), RUN_STEP("review", "Review", "done"), RUN_STEP("test", "Test", "done"), RUN_STEP("pr", "PR", "done"), RUN_STEP("ship", "Deploy", "waiting")] }),
+  RUN_ROW(WORK[1], { id: "wfr_44", run_number: 8, bucket: "running", stopped_at: { step_id: "build", name: "Build", state: "now", sub: "", index: 2, of: 6 },
+    steps: [RUN_STEP("plan", "Plan", "done"), RUN_STEP("build", "Build", "now"), RUN_STEP("review", "Review", "todo"), RUN_STEP("test", "Test", "todo"), RUN_STEP("pr", "PR", "todo"), RUN_STEP("ship", "Deploy", "todo")] }),
+  RUN_ROW(WORK[7], { id: "wfr_41", run_number: 6, bucket: "done", status: "completed", took_s: 12_720,
+    steps: [RUN_STEP("plan", "Plan", "done"), RUN_STEP("build", "Build", "done"), RUN_STEP("review", "Review", "done"), RUN_STEP("test", "Test", "done"), RUN_STEP("pr", "PR", "done"), RUN_STEP("ship", "Deploy", "done")] }),
+  RUN_ROW(WORK[8], { id: "wfr_38", run_number: 5, bucket: "done", status: "completed", took_s: 9_000,
+    steps: [RUN_STEP("plan", "Plan", "done"), RUN_STEP("build", "Build", "done"), RUN_STEP("review", "Review", "done"), RUN_STEP("pr", "PR", "done")] }),
+];
+export const FX_RUNS = {
+  enabled: true, items: RUN_ROWS, counts: { all: 4, running: 1, waiting: 1, done: 2, failed: 0, stopped: 0 },
+  workflows: [{ key: "minor_feature", name: "Minor Feature", count: 4 }], last_good: RUN_ROWS[2], latest: RUN_ROWS[0], total: 4, cost_usd: 4.29,
+};
+
 export const FX_OVERVIEW = {
   project: { id: P, name: "HelpDesk AI Demo", initials: "HD", stage: "working", status_label: "Working", health: "healthy",
              repos: [{ full_name: "paramg/helpdesk-ai-demo", branch: "main", access: { read: true, write: true, pr: true },

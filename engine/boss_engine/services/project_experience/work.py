@@ -932,7 +932,10 @@ def _input_file(run_input: Mapping[str, Any]) -> Optional[str]:
 
 def _run_items(connection: Connection, project_id: str, limit: int,
                roster: Mapping[str, Mapping[str, Any]], now: datetime,
-               standalone: dict[str, dict[str, Any]], horizon: float) -> list[dict[str, Any]]:
+               standalone: dict[str, dict[str, Any]], horizon: float,
+               only: Optional[list[str]] = None) -> list[dict[str, Any]]:
+    """The project's workflow runs as Work rows, newest first (`only`: just these run ids —
+    the Runs tab's last good run when it is older than the page it lists)."""
     from ..command_center import step_agent
     from ..run_liveness import HANDED_OFF_GRACE_SECONDS
 
@@ -948,8 +951,11 @@ def _run_items(connection: Connection, project_id: str, limit: int,
         "AND n.created_at <= r.created_at) AS run_number "
         "FROM workflow_runs r JOIN workflow_definitions d ON "
         "d.id = r.workflow_definition_id WHERE r.project_id = :p AND d.namespace = 'product' "
-        "AND COALESCE(r.mode, 'normal') <> 'test' ORDER BY r.created_at DESC LIMIT :n"),
-        {"p": project_id, "n": limit}).mappings().all()]
+        "AND COALESCE(r.mode, 'normal') <> 'test' "
+        + ("AND r.id = ANY(:only) " if only is not None else "")
+        + "ORDER BY r.created_at DESC LIMIT :n"),
+        {"p": project_id, "n": limit, **({"only": list(only)} if only is not None else {})}
+    ).mappings().all()]
     if not runs:
         return []
     ids = [str(r["id"]) for r in runs]
@@ -1125,7 +1131,8 @@ def _run_items(connection: Connection, project_id: str, limit: int,
                        if waiting_step is not None and gate is None and merge is None
                        else (r["directive"] or halt_words(r["error"])
                              or halt_words(r["blocked_reason"]) or r["workflow"])),
-            "workflow": r["workflow"],
+            "workflow": r["workflow"], "workflow_key": r["workflow_key"],
+            "completed_at": iso(r.get("completed_at")),
             "work_item_id": str(r["work_item_id"]) if r.get("work_item_id") else None,
             "build_id": str(build["id"]) if build else None,
             "href": project_href(project_id, tab="work", drawer=f"run:{rid}"),

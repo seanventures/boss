@@ -24,10 +24,13 @@ import { projectHealthHref } from "../app/observability/pulse";
 import { MovedToProjectSettings } from "../app/projects/moved";
 import { revealedPassword } from "../app/projects/tab-settings";
 import {
-  FX_DEPLOYMENTS, FX_HEALTH, FX_JUMP, FX_KNOWLEDGE, FX_ONBOARDING, FX_OVERVIEW, FX_ROADMAP, FX_SETTINGS, FX_SUMMARY, FX_WORK,
+  FX_DEPLOYMENTS, FX_HEALTH, FX_JUMP, FX_KNOWLEDGE, FX_ONBOARDING, FX_OVERVIEW as FX_OVERVIEW_V2, FX_ROADMAP, FX_SETTINGS, FX_SUMMARY, FX_WORK,
 } from "../lib/project-experience-fixtures";
+// The page before BOSSAPP-1575 (BOSS_PROJECT_PAGE_V2 off): its layout stays tested here; the new
+// page (preview hero, Runs, Repo, Change, Build, folds) is tests/px-project-page-v2.test.tsx.
+const FX_OVERVIEW = { ...FX_OVERVIEW_V2, page: { v2: false } };
 import {
-  attemptsPill, label4, parseOverview, parseStillAnswerable, parseSummary, parseWork, pxHref, readPxUrl, TABS,
+  attemptsPill, label4, parseOverview, parseStillAnswerable, parseSummary, parseWork, pxHref, readPxUrl, TABS, LEGACY_TABS,
   waitingSinceWords,
 } from "../lib/project-experience";
 import { parseResident } from "../lib/infra-view";
@@ -119,7 +122,10 @@ describe("the contract client", () => {
   });
 
   it("reads tabs and drawers from the URL (§10)", () => {
-    expect(TABS).toEqual(["overview", "work", "findings", "roadmap", "knowledge", "deployments", "health", "settings"]);
+    // G2 (BOSSAPP-1575): Runs and Repo second and third; the old eight stay with the switch off.
+    expect(TABS).toEqual(["overview", "runs", "repo", "work", "findings", "roadmap", "knowledge", "deployments", "health", "settings"]);
+    expect(LEGACY_TABS).toEqual(["overview", "work", "findings", "roadmap", "knowledge", "deployments", "health", "settings"]);
+    expect(readPxUrl("?area=project&tab=runs").tab).toBe("runs");
     expect(readPxUrl("?area=project&tab=work&drawer=work:wi_1")).toEqual({ tab: "work", firstRun: false, view: null, drawer: { kind: "work", id: "wi_1" } });
     expect(readPxUrl("?tab=nonsense").tab).toBe("overview");
   });

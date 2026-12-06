@@ -27,6 +27,12 @@ in when "Confirm it's you" popped up on a plain refresh):
     nothing; app/area-frame.tsx).
   * NO STEP-UP ON VIEW: at no point in any of the above may the step-up sheet appear.
 
+  * PROJECT JOBS (BOSSAPP-1575, T10's journeys): from a project's page, Preview, the last good run,
+    the run history, Change and Build each take <= PROJECT_CLICKS presses (`--project <id>`).
+    Each journey starts on a freshly loaded project page and counts presses until the job's
+    surface is on screen (the Your app card, the run view, the Runs list, the composer, the
+    build cockpit drawer). Read only: it presses no Start, Open app, Approve or Merge.
+
 The tab must be visible (a hidden automation tab never finishes streaming the console — a
 harness artefact, not the product); the walk checks `document.visibilityState` and fails loudly
 if it is not "visible".
@@ -248,6 +254,69 @@ def walk(state: StackState, *, rounds: int = 3, headed: bool = False, seed: int 
     return report
 
 
+#: T10's nav budget after T12 (CLICK_AUDIT.md): each job one press from the project page.
+PROJECT_CLICKS = 1
+
+#: (job, presses in order, what is on screen when the job's surface is reached). A press is a CSS
+#: selector; the Build chip opens the cockpit drawer, or the composer when nothing is built yet.
+PROJECT_JOURNEYS: list[tuple[str, list[str], str]] = [
+    ("preview", [], "[data-testid='px-ov-app-open'], [data-testid='px-ov-app-none']"),
+    ("last_good_run", ["[data-testid='px-ov-lastgood-open'], [data-testid='px-ov-lastgood-open-latest']"],
+     "[data-testid='px-run-view']"),
+    ("run_history", ["[data-testid='px-tab-runs']"], "[data-testid='px-runs'], [data-testid='px-runs-list']"),
+    ("change", ["[data-testid='px-head-new-work']"], "[data-testid='px-composer']"),
+    ("build", ["[data-testid='px-head-build']"], "[data-testid='px-drawer-cockpit'], [data-testid='px-composer']"),
+]
+
+
+def project_walk(state: StackState, project_id: str, *, headed: bool = False) -> dict[str, Any]:
+    """Presses and time for each project job, from a loaded project page (read only)."""
+    from playwright.sync_api import sync_playwright
+
+    from .identity import load_accounts, sign_in
+
+    origin = f"http://127.0.0.1:{state.web_port}"
+    owner = load_accounts(Path(state.accounts_file))["owner"]
+    page_path = f"/?org={ORG}&project_id={project_id}&area=project"
+    out: dict[str, Any] = {}
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=not headed)
+        try:
+            ctx = browser.new_context(viewport={"width": 1600, "height": 1000})
+            page = ctx.new_page()
+            sign_in(page, origin, owner, next_path=page_path)
+            for job, presses, target in PROJECT_JOURNEYS:
+                page.goto(origin + page_path, wait_until="domcontentloaded")
+                page.wait_for_selector("[data-testid='px-overview']", timeout=30_000)
+                t0 = time.perf_counter()
+                clicks = 0
+                for sel in presses:
+                    page.wait_for_selector(sel, timeout=15_000)
+                    page.locator(sel).first.click()
+                    clicks += 1
+                try:
+                    page.wait_for_selector(target, timeout=15_000)
+                    reached = True
+                except Exception:  # noqa: BLE001 — reported as not reached, never a crash
+                    reached = False
+                out[job] = {"clicks": clicks, "reached": reached,
+                            "ms": round((time.perf_counter() - t0) * 1000, 1)}
+            ctx.close()
+        finally:
+            browser.close()
+    return out
+
+
+def check_project(jobs: dict[str, Any]) -> list[str]:
+    failures = []
+    for job, got in jobs.items():
+        if not got.get("reached"):
+            failures.append(f"project job {job}: never reached its surface")
+        elif got.get("clicks", 0) > PROJECT_CLICKS:
+            failures.append(f"project job {job}: {got['clicks']} presses > {PROJECT_CLICKS}")
+    return failures
+
+
 def check(report: dict[str, Any]) -> list[str]:
     failures = []
     if report.get("step_up"):
@@ -256,6 +325,7 @@ def check(report: dict[str, Any]) -> list[str]:
     if report.get("nav_p95_ms", 0) > NAV_P95_MS:
         slow = {a: v for a, v in report["nav"].items() if max(v) > NAV_P95_MS}
         failures.append(f"navigation p95 {report['nav_p95_ms']} ms > {NAV_P95_MS} ms (slow: {slow})")
+    failures.extend(check_project(report.get("project", {})))
     for area, got in report.get("calls", {}).items():
         if got["api"] > CALLS_PER_LOAD:
             failures.append(f"{area}: {got['api']} API calls for one page load > {CALLS_PER_LOAD}")
@@ -277,6 +347,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--only", action="append", default=[], help="limit to these areas")
     parser.add_argument("--out", default="")
     parser.add_argument("--no-budget", action="store_true", help="report only")
+    parser.add_argument("--project", default="", help="also walk this project's jobs (BOSSAPP-1575)")
+    parser.add_argument("--project-only", action="store_true", help="walk only the project's jobs")
     args = parser.parse_args(argv)
     state = StackState.load()
     if args.seed:
@@ -289,7 +361,10 @@ def main(argv: list[str]) -> int:
         from .perf import restart_api
 
         restart_api(state, root=REPO_ROOT, log=log)
-    report = walk(state, rounds=args.rounds, headed=args.headed, areas=args.only or None)
+    report = ({} if args.project_only else
+              walk(state, rounds=args.rounds, headed=args.headed, areas=args.only or None))
+    if args.project:
+        report["project"] = project_walk(state, args.project, headed=args.headed)
     text = json.dumps(report, indent=2)
     print(text)
     if args.out:

@@ -8,7 +8,7 @@
 import { needsYouCount } from "../../lib/work-tasks";
 import React, { useState } from "react";
 import {
-  ArrowRight, CaretRight, ChatCircleDots, ClockCounterClockwise, Coins, Globe, HandWaving, Heartbeat, Key, Kanban, Lightbulb,
+  AppWindow, ArrowRight, BookOpen, CaretDown, CaretRight, ChatCircleDots, ClockCounterClockwise, Coins, Globe, HandWaving, Heartbeat, Key, Kanban, Lightbulb,
   Lightning, MapTrifold, Path, SteeringWheel, Info, GearSix, Bug, Ticket, Sparkle, Warning,
   type Icon,
 } from "@phosphor-icons/react";
@@ -17,7 +17,7 @@ import { GatedButton } from "../../components/gated";
 import { useGuardedCall } from "../../components/identity/identity-provider";
 import { enc, idPost, IdentityError, refusalSentence } from "../../lib/identity/api";
 import { withConsent } from "../../lib/identity/consent";
-import { KIND_WORDS, WORK_ORDER, WORK_WORDS, navigateTo, needsYouCards, pxHref, waitingSinceWords, runAccept, startOnboarding, workWhen, writePxUrl, type NextItem, type WorkItem } from "../../lib/project-experience";
+import { KIND_WORDS, WORK_ORDER, WORK_WORDS, navigateTo, needsYouCards, pageV2, pxHref, waitingSinceWords, runAccept, startOnboarding, workWhen, writePxUrl, type NextItem, type WorkItem } from "../../lib/project-experience";
 import { Empty, Face, Flow, HEALTH_WORD, Ico, Journey, PxLink, REC_KIND_WORDS, Ring, Said, Spark, Stations, Tag, Timeline, Cost, CardFailed } from "./kit";
 import { notifyChanged } from "../changed";
 import { DemoLoginRow } from "./tab-settings";
@@ -31,6 +31,7 @@ import { ExtensionSlots } from "../extension-frame";
 import { addFeaturePatch } from "../../lib/compose-links";
 import { YourAppCard } from "./your-app";
 import { AboutCard } from "./about-app";
+import { BuildChip, ChangeButton, LastGoodRunCard } from "./run-cards";
 
 /** Each Needs-you card's icon, by what it asks. */
 /** Where a What's-next item came from, in words and an icon. */
@@ -146,11 +147,8 @@ export function OverviewTab({ ctx }: { ctx: PxCtx }) {
   // "Couldn't load · Retry" inside itself; every other card still shows.
   const failed = (card: string) => (ov.errors?.[card]
     ? <CardFailed card={card} why={ov.errors[card]} onRetry={ctx.refreshOverview} /> : null);
-  return (
-    <div className="px-stack" data-testid="px-overview">
-      {/* Right after Create and start (Add a project v2): the first stage, the PRD first. */}
-      <StartedCards ctx={ctx} />
-      {ov.project.awaiting_consent ? <AwaitingConsentCard ctx={ctx} accept={ov.project.awaiting_consent} /> : null}
+  // EACH PART ONCE (BOSSAPP-1575): the old page and the new one arrange the same cards.
+  const journeyCard = (<>
       {ov.journey.length || ov.errors?.journey ? (
         <section className="px-card" aria-labelledby="px-ov-j">
           <div className="px-card-h"><Ico icon={Path} c="teal" /><h2 id="px-ov-j">Journey</h2>
@@ -158,13 +156,11 @@ export function OverviewTab({ ctx }: { ctx: PxCtx }) {
           {failed("journey") ?? <Journey nodes={ov.journey} onOpen={(n) => goHref(ctx, n.href, () => ctx.open("stage", n.key))} />}
         </section>
       ) : null}
-
-      {/* ABOUT THIS APP: what the project is — its spec's summary, criteria and approval. */}
+  </>);
+  const aboutCard = (<>
       {failed("about") ?? (ov.about ? <AboutCard about={ov.about} /> : null)}
-
-      {/* YOUR APP: the app, always one press away (asleep wakes on Open app). */}
-      {ov.app ? <YourAppCard app={ov.app} projectId={ctx.projectId} actor={ctx.actor} onStarted={ctx.refreshOverview} /> : null}
-
+  </>);
+  const tilesGrid = (<>
       <div className="px-grid px-g4" data-testid="px-tiles">
         <Tile label="Open work" icon={Kanban} c="blue" testid="px-tile-work" onClick={() => goHref(ctx, t.open_work?.href ?? "", () => ctx.tab("work"))}>
           {failed("tile_work") ?? <>
@@ -233,12 +229,11 @@ export function OverviewTab({ ctx }: { ctx: PxCtx }) {
           ) : <span className="px-faint">No spend yet</span>)}
         </Tile>
       </div>
-
-      {/* Extensions' project panels (boss.extension/v1 ui.slot.register), each in a sandboxed frame. */}
+  </>);
+  const extensions = (<>
       <ExtensionSlots type="project_panel" projectId={ctx.projectId} cardClass="px-card" titleClass="px-card-h" />
-
-      <div className="px-split">
-        <div className="px-stack">
+  </>);
+  const needsCard = (<>
           <section className="px-card" aria-labelledby="px-ov-ny" data-testid="px-ov-needs">
             {/* NEEDS YOU ONCE PER SCREEN (operator 2026-11-21): the list lives in Work's Needs-you
                 group; the Overview says how many and links there — it never repeats the items. */}
@@ -267,7 +262,8 @@ export function OverviewTab({ ctx }: { ctx: PxCtx }) {
               </div>
             ))}
           </section>
-
+  </>);
+  const recentCard = (<>
           <section className="px-card" aria-labelledby="px-ov-rw">
             <div className="px-card-h"><Ico icon={Kanban} c="blue" /><h2 id="px-ov-rw">Recent work</h2>
               <a className="px-more" href="#" onClick={(e) => { e.preventDefault(); ctx.tab("work"); }} data-testid="px-ov-all-work">All work <ArrowRight size={11} /></a></div>
@@ -275,18 +271,16 @@ export function OverviewTab({ ctx }: { ctx: PxCtx }) {
               : <Empty icon={Kanban} title="No work yet" line="Describe a feature or a bug and the crew takes it from there.">
                   <button type="button" className="px-btn" data-kind="primary" onClick={() => ctx.newWork ? ctx.newWork() : ctx.tab("work", addFeaturePatch({ projectId: ctx.projectId }))}>New work</button></Empty>)}
           </section>
-
+  </>);
+  const weekCard = (<>
           {ov.week.length || ov.errors?.week ? (
             <section className="px-card px-hide-phone" aria-labelledby="px-ov-wk">
               <div className="px-card-h"><Ico icon={ClockCounterClockwise} c="blue" /><h2 id="px-ov-wk">This week</h2></div>
               {failed("week") ?? <Timeline points={ov.week} testid="px-ov-week" onOpen={(i) => goHref(ctx, ov.week[i].href, () => undefined)} />}
             </section>
           ) : null}
-        </div>
-
-        <div className="px-stack">
-          <CaptainCard ctx={ctx} />
-          <NextCard ctx={ctx} />
+  </>);
+  const tryItCard = (<>
           {ov.try_it && (ov.try_it.url || ov.try_it.demo_logins.length || ov.errors?.try_it) ? (
             <section className="px-card" aria-labelledby="px-ov-try" data-testid="px-ov-try">
               <div className="px-card-h"><Ico icon={Key} c="green" /><h2 id="px-ov-try">Try it</h2>
@@ -299,6 +293,41 @@ export function OverviewTab({ ctx }: { ctx: PxCtx }) {
               {ov.try_it.demo_logins.map((d) => <DemoLoginRow key={d.user} projectId={ctx.projectId} login={{ label: d.label, value: d.user, sub: "", reveal: d.reveal, href: "" }} compact />)}
             </section>
           ) : null}
+  </>);
+  if (pageV2(ov)) {
+    return <OverviewHome ctx={ctx} parts={{ journeyCard, aboutCard, tilesGrid, extensions, needsCard, recentCard, weekCard, tryItCard }} />;
+  }
+  return (
+    <div className="px-stack" data-testid="px-overview">
+      {/* Right after Create and start (Add a project v2): the first stage, the PRD first. */}
+      <StartedCards ctx={ctx} />
+      {ov.project.awaiting_consent ? <AwaitingConsentCard ctx={ctx} accept={ov.project.awaiting_consent} /> : null}
+      {journeyCard}
+
+      {/* ABOUT THIS APP: what the project is — its spec's summary, criteria and approval. */}
+      {aboutCard}
+
+      {/* YOUR APP: the app, always one press away (asleep wakes on Open app). */}
+      {ov.app ? <YourAppCard app={ov.app} projectId={ctx.projectId} actor={ctx.actor} onStarted={ctx.refreshOverview} /> : null}
+
+      {tilesGrid}
+
+      {/* Extensions' project panels (boss.extension/v1 ui.slot.register), each in a sandboxed frame. */}
+      {extensions}
+
+      <div className="px-split">
+        <div className="px-stack">
+          {needsCard}
+
+          {recentCard}
+
+          {weekCard}
+        </div>
+
+        <div className="px-stack">
+          <CaptainCard ctx={ctx} />
+          <NextCard ctx={ctx} />
+          {tryItCard}
         </div>
       </div>
     </div>
@@ -482,4 +511,91 @@ export function openNeedsGroup(ctx: PxCtx) {
     else if (n > 0) setTimeout(() => go(n - 1), 80);
   };
   setTimeout(() => go(20), 0);
+}
+
+// ── THE NEW OVERVIEW (BOSSAPP-1575, W1/W1b; behind BOSS_PROJECT_PAGE_V2) ──────────────────────
+
+type OverviewParts = Record<"journeyCard" | "aboutCard" | "tilesGrid" | "extensions" | "needsCard" | "recentCard" | "weekCard" | "tryItCard", React.ReactNode>;
+
+/** A folded section below the hero (G3): one line with what it holds, one press opens it. Nothing
+ *  inside is removed; every card keeps its actions. */
+export function Fold({ id, icon, title, summary, children, testid, c = "blue" }: {
+  id: string; icon: Icon; title: string; summary?: React.ReactNode; children: React.ReactNode; testid: string; c?: "blue" | "teal" | "violet" | "green";
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="px-card px-fold" data-testid={testid} data-open={open ? "" : undefined} style={{ padding: open ? undefined : "10px 14px" }}>
+      <button type="button" className="px-row px-linkbtn" aria-expanded={open} aria-controls={`px-fold-${id}`} data-testid={`${testid}-toggle`}
+              title={open ? `Fold ${title}` : `Show ${title}`} onClick={() => setOpen((v) => !v)}
+              style={{ width: "100%", textAlign: "left", font: "inherit", color: "inherit", background: "transparent", border: 0, padding: 0, cursor: "pointer" }}>
+        <Ico icon={icon} c={c} /><b style={{ fontFamily: "var(--display)" }}>{title}</b>
+        {summary ? <span className="px-faint px-ell" style={{ minWidth: 0, flex: 1, fontSize: "var(--fs-meta)" }}>{summary}</span> : <span className="px-spacer" />}
+        <span className="px-faint" style={{ fontSize: "var(--fs-meta)", display: "inline-flex", gap: 4, alignItems: "center" }}>
+          {open ? "Fold" : "Show"} <CaretDown size={11} aria-hidden style={{ transform: open ? "rotate(180deg)" : undefined }} /></span>
+      </button>
+      {open ? <div id={`px-fold-${id}`} className="px-stack" style={{ marginTop: 12 }}>{children}</div> : null}
+    </section>
+  );
+}
+
+function OverviewHome({ ctx, parts }: { ctx: PxCtx; parts: OverviewParts }) {
+  const ov = ctx.overview;
+  const journeyWords = ov.journey.map((n) => `${n.label}${n.state === "done" ? " ✓" : n.state === "waiting" ? " needs you" : n.sub ? ` ${n.sub}` : ""}`).join(" · ");
+  const cap = ov.captain;
+  const cost = ov.tiles.cost_week;
+  return (
+    <div className="px-stack" data-testid="px-overview" data-v2="">
+      <StartedCards ctx={ctx} />
+      {ov.project.awaiting_consent ? <AwaitingConsentCard ctx={ctx} accept={ov.project.awaiting_consent} /> : null}
+      <div className="px-split px-ov-hero" data-testid="px-ov-hero">
+        <div className="px-stack">
+          {/* 1 THE PREVIEW HERO: the app first (Your app: Open, Recreate, Try it live). */}
+          {ov.app ? <YourAppCard app={ov.app} projectId={ctx.projectId} actor={ctx.actor} onStarted={ctx.refreshOverview} />
+            : (
+              <section className="px-card" data-testid="px-ov-app-none">
+                <div className="px-card-h"><Ico icon={AppWindow} c="teal" /><h2>Your app</h2><Tag tone="idle">Not built yet</Tag></div>
+                <p className="px-faint" style={{ margin: "0 0 10px" }}>Nothing to preview yet. Describe what to build and the crew builds it; its preview shows here.</p>
+                <ChangeButton ctx={ctx} testid="px-ov-app-change" size="s" />
+              </section>
+            )}
+          {/* 2 THE LAST GOOD RUN, or honestly none. */}
+          <LastGoodRunCard ctx={ctx} />
+        </div>
+        <div className="px-stack">
+          {/* 3 CHANGE, the one primary action; 4 BUILD, the status chip. */}
+          <section className="px-card" aria-label="Change and build" data-testid="px-ov-act">
+            <div className="px-row px-wrap" style={{ gap: 10 }}>
+              <ChangeButton ctx={ctx} testid="px-ov-change" />
+              <BuildChip ctx={ctx} testid="px-ov-build" size="l" />
+            </div>
+            <small className="px-faint" style={{ display: "block", marginTop: 8 }}>Describe it, BOSS builds it. Press <kbd>N</kbd> anywhere.</small>
+          </section>
+          {/* 5 LATEST ACTIVITY: the newest work, each row opening its drawer; all runs in Runs. */}
+          {parts.recentCard}
+          <button type="button" className="px-more px-linkbtn" style={{ alignSelf: "flex-end" }} data-testid="px-ov-all-runs"
+                  title="Every run of this project" onClick={() => ctx.tab("runs")}>All runs <ArrowRight size={11} aria-hidden /></button>
+        </div>
+      </div>
+      {parts.extensions}
+      {/* 6 BELOW THE FOLD (G3): the journey with the tiles and Needs you; about; the captain. */}
+      <Fold id="journey" icon={Path} c="teal" title="Journey" testid="px-ov-fold-journey" summary={journeyWords}>
+        {parts.journeyCard}
+        {parts.tilesGrid}
+        {parts.needsCard}
+        {parts.weekCard}
+      </Fold>
+      {ov.about || ov.errors?.about ? (
+        <Fold id="about" icon={BookOpen} c="violet" title="About this app" testid="px-ov-fold-about" summary={ov.about?.summary ?? ""}>
+          {parts.aboutCard}
+        </Fold>
+      ) : null}
+      <Fold id="captain" icon={SteeringWheel} title={cap ? `Captain · ${cap.name}` : "Captain"} testid="px-ov-fold-captain"
+            summary={[ov.next.length ? `What's next: ${ov.next.length} idea${ov.next.length === 1 ? "" : "s"}` : "",
+                      cost ? `Cost this week $${(cost.on_subscription ? 0 : cost.usd).toFixed(2)}` : ""].filter(Boolean).join(" · ")}>
+        <CaptainCard ctx={ctx} />
+        <NextCard ctx={ctx} />
+        {parts.tryItCard}
+      </Fold>
+    </div>
+  );
 }

@@ -52,6 +52,8 @@ const ROW = {
 };
 const OVERVIEW = {
   ...FX_OVERVIEW,
+  // The page before BOSSAPP-1575 (switch off); the new page: tests/px-project-page-v2.test.tsx.
+  page: { v2: false },
   project: { ...FX_OVERVIEW.project, id: P, name: "Recipe box", initials: "RB", status_label: "Build failed", live_url: "", health: "unknown", build_failed: FAILED },
   journey: FX_OVERVIEW.journey.map((n) => (n.key === "working" ? { ...n, state: "failed", sub: "Build failed", detail: `Build failed: ${REASON}` } : n)),
   needs_you: [
