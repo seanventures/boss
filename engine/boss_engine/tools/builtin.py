@@ -6781,6 +6781,12 @@ def _project_repository_bound(ctx: Any, project_id: str, repo: str) -> bool:
     """Only a current project binding can authorize an explicit repository read."""
     if repo.count("/") != 1:
         return False
+    from ..services import local_repo
+
+    # A local owner names the project whose directory it reads: only that project's own.
+    owner = repo.split("/", 1)[0]
+    if local_repo.is_local_owner(owner) and local_repo.project_of(owner) != project_id:
+        return False
     try:
         with ctx.begin() as connection:
             row = connection.execute(
@@ -7179,6 +7185,20 @@ def _source_refusal(ctx: Any, args: dict, project_id: str, err: str) -> dict:
 
 #: The largest file read_code reads whole (it hands back a line range of it).
 _READ_CODE_CAP_BYTES = 8_000_000
+
+
+def _tool_path(raw: Any, *, allow_root: bool = False) -> tuple[str, _Optional[dict]]:
+    """A source tool's path, held to the repo API's rule (repo_browse.check_path: no `..`, no
+    `.git`, no NUL). A leading "/" or "./" is the root an agent means and is dropped first."""
+    from ..services import repo_browse
+
+    text_ = str(raw or "").strip()
+    while text_.startswith(("/", "./")):
+        text_ = text_[1:] if text_.startswith("/") else text_[2:]
+    try:
+        return repo_browse.check_path(text_, allow_root=allow_root), None
+    except repo_browse.RepoBrowseError as exc:
+        return "", {"ok": False, "error": f"{exc} ({str(raw)[:120]!r})"}
 
 
 def _rel_under(path: str, root: str) -> str:
@@ -9727,9 +9747,13 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
         from ..services import repo_browse
 
         try:
-            rx = re.compile(args["pattern"])
-        except re.error as exc:
+            # The `regex` engine, with a time budget: a backtracking pattern cannot hang a turn.
+            rx = repo_browse.compile_pattern(args["pattern"])
+        except repo_browse.RepoBrowseError as exc:
             return {"ok": False, "error": f"bad regex: {exc}"}
+        sub, refused = _tool_path(args.get("path"), allow_root=True)
+        if refused:
+            return refused
         repo, ref, err = _resolve_source(ctx, args, project_id=project_id)
         if err:
             return _source_refusal(ctx, args, project_id, err)
@@ -9737,11 +9761,11 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
                                credential=_github_access_for(ctx, project_id, repo))
         if root is None:
             return {"ok": False, "error": err}
-        base = _safe_path(args.get("path") or "", root)
+        base = _safe_path(sub, root)
         if base is None:
             return {"ok": False, "error": "path escapes the source root"}
         # ONE IMPLEMENTATION (BOSSAPP-1576): the same search the repo API runs, on this checkout.
-        hits, truncated = repo_browse.search(
+        hits, truncated, _stopped = repo_browse.search(
             repo_browse.WorkTreeSnapshot(root), rx, _rel_under(base, root), args.get("glob"),
             int(args.get("limit") or 40), max_bytes=_MAX_FILE_BYTES)
         if truncated:
@@ -9775,6 +9799,9 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
         """
         from ..services import repo_browse
 
+        sub, refused = _tool_path(args.get("path"), allow_root=True)
+        if refused:
+            return refused
         repo, ref, err = _resolve_source(ctx, args, project_id=project_id)
         if err:
             return _source_refusal(ctx, args, project_id, err)
@@ -9782,7 +9809,7 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
                                credential=_github_access_for(ctx, project_id, repo))
         if root is None:
             return {"ok": False, "error": err}
-        base = _safe_path(args.get("path") or "", root)
+        base = _safe_path(sub, root)
         if base is None or not _os.path.isdir(base):
             return {"ok": False, "error": f"no such directory: {args.get('path') or '/'}"}
         # ONE IMPLEMENTATION (BOSSAPP-1576): the listing the repo API makes, on this checkout.
@@ -9808,6 +9835,9 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
              ["file"]), permission="repository:read",
         exposure=Exposure(tags=("code",), core_for=("chat",)))
     def read_code(ctx, *, project_id, actor, args):
+        rel, refused = _tool_path(args.get("file"))
+        if refused:
+            return refused
         repo, ref, err = _resolve_source(ctx, args, project_id=project_id)
         if err:
             return _source_refusal(ctx, args, project_id, err)
@@ -9817,7 +9847,7 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
             return {"ok": False, "error": err}
         from ..services import repo_browse
 
-        path = _safe_path(args["file"], root)
+        path = _safe_path(rel, root)
         if path is None or not _os.path.isfile(path):
             return {"ok": False, "error": f"no such file under the source root: {args['file']}"}
         # ONE IMPLEMENTATION (BOSSAPP-1576): the file read the repo API makes, on this checkout.
@@ -9831,7 +9861,8 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
                     "binary": view["binary"], "too_large": view["too_large"],
                     "error": view.get("message") or "this file cannot be shown as text"}
         part = repo_browse.read_lines(view, args.get("start"), args.get("end"))
-        return {"file": args["file"], **part, "content": part["content"][:_MAX_FILE_BYTES],
+        content, _cut = repo_browse.cut_at_line(part["content"], _MAX_FILE_BYTES)
+        return {"file": args["file"], **part, "content": content,
                 **_source_origin(repo, ref, root)}
 
     @reg.tool(
@@ -10884,7 +10915,10 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
         _deepen(root)
         rel = ""
         if args.get("file"):
-            safe = _safe_path(str(args["file"]), root)
+            checked, refused = _tool_path(args.get("file"))
+            if refused:
+                return refused
+            safe = _safe_path(checked, root)
             if safe is None:
                 return {"ok": False, "error": "path escapes the repo root"}
             rel = _rel_under(safe, root)

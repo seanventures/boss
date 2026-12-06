@@ -191,6 +191,7 @@ class RepoSearchResponse(RepoRead):
     path: str
     matches: list[RepoSearchMatch]
     truncated: bool
+    stopped: Optional[str] = None
 
 
 class RepoRefusal(_Open):
@@ -201,7 +202,9 @@ class RepoRefusal(_Open):
 def _doc(model: type) -> dict[Any, Any]:
     return {200: {"model": model},
             404: {"model": RepoRefusal, "description": "No such repository, ref or path"},
-            422: {"model": RepoRefusal, "description": "A refused ref or path, or a binary"}}
+            403: {"model": RepoRefusal, "description": "The project's connection cannot read it"},
+            422: {"model": RepoRefusal, "description": "A refused ref or path, or a binary"},
+            503: {"model": RepoRefusal, "description": "Unreachable, with no recent verified copy"}}
 
 
 def _read(project_id: str, repo: Optional[str], fn: Callable[[Any], dict[str, Any]],
@@ -212,18 +215,27 @@ def _read(project_id: str, repo: Optional[str], fn: Callable[[Any], dict[str, An
         return JSONResponse({"error": "repo_browse_off",
                              "message": "Repository browsing is turned off on this install."},
                             status_code=404)
+    # Two phases: the transaction only looks things up (the binding, its credential); opening
+    # the repository may fetch over the network, so it runs after the connection is returned.
+    repositories: list[dict[str, Any]] = []
     with begin(_engine) as connection:
         _require(connection, project_id)
         try:
-            found = repo_browse.open_repo(connection, _settings, project_id, repo)
-            body = repo_browse.described(found, fn(found))
+            opener = repo_browse.locate(connection, _settings, project_id, repo)
             if with_repositories:
-                body["repositories"] = [
+                repositories = [
                     {"id": r["id"], "full_name": r["full_name"], "host": r["host"],
                      "role": r["role"], "default_branch": r["default_branch"]}
                     for r in repo_browse.bindings(connection, project_id)]
         except repo_browse.RepoBrowseError as error:
             return JSONResponse(error.body(), status_code=error.status)
+    try:
+        found = opener()
+        body = repo_browse.described(found, fn(found))
+    except repo_browse.RepoBrowseError as error:
+        return JSONResponse(error.body(), status_code=error.status)
+    if with_repositories:
+        body["repositories"] = repositories
     return mask_content(body)
 
 

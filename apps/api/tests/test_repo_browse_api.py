@@ -181,24 +181,53 @@ def _origin(tmp_path):
     return bare
 
 
-def test_a_multi_repo_project_reads_a_github_binding_through_its_mirror(
-        client, world, project, engine, tmp_path, monkeypatch):
-    p = project
-    origin = _origin(tmp_path)
+def _new_project(engine, world):
+    pid = f"rb-{uuid.uuid4().hex[:8]}"
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO projects (id, workspace_id, name, slug) SELECT :id, "
+                        "workspace_id, :id, :id FROM projects WHERE id = :p"),
+                   {"id": pid, "p": world.project_a})
+    return pid
+
+
+def _bind_github(engine, pid, full_name="acme/web", branch="trunk"):
     bid = f"ghb_{uuid.uuid4().hex[:10]}"
+    owner, name = full_name.split("/")
     with engine.begin() as db:
         db.execute(text("INSERT INTO github_connections (id, project_id, connection_label, "
                         "auth_method, credential_ref, status, created_by) VALUES (:c, :p, 'token', "
                         "'personal_access_token', 'secret:none', 'active', 'test') "
-                        "ON CONFLICT DO NOTHING"), {"c": f"ghc_{p['pid']}", "p": p["pid"]})
+                        "ON CONFLICT DO NOTHING"), {"c": f"ghc_{pid}", "p": pid})
         db.execute(text("INSERT INTO github_repository_bindings (id, project_id, connection_id, "
                         "owner, name, full_name, role, default_branch, created_by) VALUES "
-                        "(:i, :p, :c, 'acme', 'web', 'acme/web', 'source', 'trunk', 'test')"),
-                   {"i": bid, "p": p["pid"], "c": f"ghc_{p['pid']}"})
-    fetched = []
+                        "(:i, :p, :c, :o, :n, :f, 'source', :b, 'test')"),
+                   {"i": bid, "p": pid, "c": f"ghc_{pid}", "o": owner, "n": name,
+                    "f": full_name, "b": branch})
+    return bid
+
+
+@pytest.fixture
+def fetches(monkeypatch):
+    """Every real fetch of a binding's mirror, counted (the fetch itself still runs)."""
+    seen = []
+    real = repo_browse.fetch_mirror
+    monkeypatch.setattr(repo_browse, "fetch_mirror",
+                        lambda path, *a: seen.append(str(path)) or real(path, *a))
+    return seen
+
+
+def _access(monkeypatch, urls):
+    """The binding credential's view of the remote: project id → clone URL."""
     monkeypatch.setattr(repo_browse, "github_mirror_access",
-                        lambda c, s, pid, o, n: fetched.append((pid, o, n)) or
-                        (local_repo.file_url(origin), {}))
+                        lambda c, s, pid, o, n: (urls[pid], {}, "https://api.github.com"))
+
+
+def test_a_multi_repo_project_reads_a_github_binding_through_its_own_mirror(
+        client, world, project, engine, tmp_path, monkeypatch, fetches):
+    p = project
+    origin = _origin(tmp_path)
+    bid = _bind_github(engine, p["pid"])
+    _access(monkeypatch, {p["pid"]: local_repo.file_url(origin)})
     with _as(world, "viewer"):
         refs = client.get(f"{p['base']}/refs", params={"repo": "acme/web"})
         readme = client.get(f"{p['base']}/file", params={"repo": bid, "path": "README.md"})
@@ -212,15 +241,104 @@ def test_a_multi_repo_project_reads_a_github_binding_through_its_mirror(
     assert readme.json()["repository"] == {"id": bid, "full_name": "acme/web", "host": "github",
                                            "role": "source"}
     assert primary.json()["repository"]["host"] == "local"
-    assert fetched == [(p["pid"], "acme", "web")]                # fresh mirror: fetched once
+    assert len(fetches) == 1                                  # verified once, then fresh
+    assert bid in fetches[0] and "_mirrors" not in fetches[0]   # its own mirror, not the builds'
 
-    # GitHub unreachable: the mirror answers as it was, and says so.
-    monkeypatch.setattr(repo_browse, "MIRROR_TTL_SECONDS", 0)
-    monkeypatch.setattr(repo_browse, "github_mirror_access",
-                        lambda *a: (local_repo.file_url(tmp_path / "gone.git"), {}))
+
+def test_another_tenants_mirror_is_never_served_to_a_binding_that_cannot_read_it(
+        client, world, project, engine, tmp_path, monkeypatch, fetches):
+    """Blocker 2: B binds the same repository A just fetched, with a credential that cannot
+    read it: B is refused, never handed A's copy (fresh or stale)."""
+    p = project
+    origin = _origin(tmp_path)
+    other = _new_project(engine, world)
+    a, b = _bind_github(engine, p["pid"]), _bind_github(engine, other)
+    _access(monkeypatch, {p["pid"]: local_repo.file_url(origin),
+                          other: local_repo.file_url(tmp_path / "no-access.git")})
     with _as(world, "viewer"):
-        stale = client.get(f"{p['base']}/file", params={"repo": bid, "path": "README.md"})
+        ok = client.get(f"{p['base']}/file", params={"repo": a, "path": "README.md"})
+        refused = client.get(f"/v1/projects/{other}/repo/file",
+                             params={"repo": b, "path": "README.md"})
+        again = client.get(f"/v1/projects/{other}/repo/refs", params={"repo": "acme/web"})
+    assert ok.status_code == 200 and ok.json()["text"] == "hello from github\n"
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["error"] == "repository_access_refused"
+    assert "hello" not in refused.text and again.status_code == 403
+
+
+def test_revoked_access_refuses_and_only_a_network_failure_serves_a_capped_stale_copy(
+        client, world, project, engine, tmp_path, monkeypatch):
+    """Major 1: 401/403/404 refuse even with a copy; a network failure serves it, marked stale,
+    only within STALE_MAX_SECONDS of the binding last proving access."""
+    p = project
+    origin = _origin(tmp_path)
+    bid = _bind_github(engine, p["pid"])
+    _access(monkeypatch, {p["pid"]: local_repo.file_url(origin)})
+    read = lambda: client.get(f"{p['base']}/file", params={"repo": bid, "path": "README.md"})  # noqa: E731
+    with _as(world, "viewer"):
+        assert read().status_code == 200
+        monkeypatch.setattr(repo_browse, "MIRROR_TTL_SECONDS", 0)
+        monkeypatch.setattr(repo_browse, "_backoff", lambda failures: 0.0)
+        monkeypatch.setattr(repo_browse, "fetch_mirror",
+                            lambda *a: (False, "network", "Could not resolve host: github.com"))
+        stale = read()
+        monkeypatch.setattr(repo_browse, "STALE_MAX_SECONDS", 0)
+        too_old = read()
+        monkeypatch.setattr(repo_browse, "STALE_MAX_SECONDS", 3600)
+        monkeypatch.setattr(repo_browse, "fetch_mirror",
+                            lambda *a: (False, "auth", "The requested URL returned error: 403"))
+        revoked = read()
     assert stale.status_code == 200 and stale.json()["stale"] is True
+    assert too_old.status_code == 503 and too_old.json()["error"] == "repository_unreachable"
+    assert revoked.status_code == 403 and "hello" not in revoked.text
+
+
+def test_a_failed_fetch_backs_off_instead_of_retrying_every_read(
+        client, world, project, engine, tmp_path, monkeypatch):
+    """Major 2: attempted_at and failures are recorded; reads inside the backoff do not fetch."""
+    p = project
+    bid = _bind_github(engine, p["pid"])
+    _access(monkeypatch, {p["pid"]: "file:///unused.git"})
+    calls = []
+    monkeypatch.setattr(repo_browse, "fetch_mirror",
+                        lambda *a: calls.append(1) or (False, "network", "Could not resolve"))
+    with _as(world, "viewer"):
+        first = client.get(f"{p['base']}/refs", params={"repo": bid})
+        second = client.get(f"{p['base']}/refs", params={"repo": bid})
+    assert first.status_code == 503 and second.status_code == 503       # never verified: no copy
+    assert calls == [1]
+
+
+def test_a_local_repository_of_another_project_can_be_neither_bound_nor_read(
+        client, world, project, engine):
+    """Blocker 1: project A naming `local_<B>/app` — the bind is refused, and a row that names
+    it anyway (written before this fix) is not read."""
+    from boss_engine.services.github_connections import GitHubConnectionService
+
+    p = project
+    victim = _new_project(engine, world)
+    with engine.begin() as db:
+        theirs = local_projects.create_for_project(db, get_settings(), victim, name="secret",
+                                                   actor="t")
+    local_repo.commit_files(local_repo.bare_path(theirs["owner"], theirs["repo"]), "main",
+                            {"key.txt": "theirs\n"}, "theirs")
+    _bind_github(engine, p["pid"], "acme/placeholder")             # A has a GitHub connection
+    with engine.begin() as db, pytest.raises(ValueError, match="local repository"):
+        GitHubConnectionService(get_settings()).create_repository_binding(
+            db, project_id=p["pid"], connection_id=f"ghc_{p['pid']}",
+            repository=theirs["full_name"], role="source", default_branch=None, metadata={},
+            actor="t")
+    with engine.begin() as db:                                      # an old row, written anyway
+        db.execute(text("INSERT INTO github_repository_bindings (id, project_id, connection_id, "
+                        "owner, name, full_name, role, default_branch, created_by) VALUES "
+                        "(:i, :p, :c, :o, :n, :f, 'source', 'main', 'test')"),
+                   {"i": f"ghb_{uuid.uuid4().hex[:10]}", "p": p["pid"], "c": f"ghc_{p['pid']}",
+                    "o": theirs["owner"], "n": theirs["repo"], "f": theirs["full_name"]})
+    with _as(world, "viewer"):
+        r = client.get(f"{p['base']}/file", params={"repo": theirs["full_name"],
+                                                     "path": "key.txt"})
+    assert r.status_code == 404 and r.json()["error"] == "repository_not_bound", r.text
+    assert "theirs" not in r.text
 
 
 def test_the_switch_turns_the_routes_off(client, world, project, monkeypatch):

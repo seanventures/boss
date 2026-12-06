@@ -7880,8 +7880,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepoRefusal'
+        '403':
+          description: The project's connection cannot read it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
         '422':
           description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '503':
+          description: Unreachable, with no recent verified copy
           content:
             application/json:
               schema:
@@ -7947,8 +7959,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepoRefusal'
+        '403':
+          description: The project's connection cannot read it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
         '422':
           description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '503':
+          description: Unreachable, with no recent verified copy
           content:
             application/json:
               schema:
@@ -8015,8 +8039,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepoRefusal'
+        '403':
+          description: The project's connection cannot read it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
         '422':
           description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '503':
+          description: Unreachable, with no recent verified copy
           content:
             application/json:
               schema:
@@ -8111,8 +8147,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepoRefusal'
+        '403':
+          description: The project's connection cannot read it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
         '422':
           description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '503':
+          description: Unreachable, with no recent verified copy
           content:
             application/json:
               schema:
@@ -8180,8 +8228,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepoRefusal'
+        '403':
+          description: The project's connection cannot read it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
         '422':
           description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '503':
+          description: Unreachable, with no recent verified copy
           content:
             application/json:
               schema:
@@ -8244,8 +8304,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepoRefusal'
+        '403':
+          description: The project's connection cannot read it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
         '422':
           description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '503':
+          description: Unreachable, with no recent verified copy
           content:
             application/json:
               schema:
@@ -8337,8 +8409,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RepoRefusal'
+        '403':
+          description: The project's connection cannot read it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
         '422':
           description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '503':
+          description: Unreachable, with no recent verified copy
           content:
             application/json:
               schema:
@@ -58265,6 +58349,11 @@ components:
         truncated:
           type: boolean
           title: Truncated
+        stopped:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Stopped
       additionalProperties: true
       type: object
       required:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import time
 from contextlib import contextmanager
 
 import pytest
@@ -166,7 +167,7 @@ def test_a_checkout_symlink_out_of_the_repository_is_never_read(fixture_repo):
     snap = repo_browse.WorkTreeSnapshot(str(fixture_repo["work"]))
     assert snap.read("escape") is None
     assert "escape" not in {f["file"] for f in repo_browse.list_files(snap)[0]}
-    hits, _ = repo_browse.search(snap, re.compile("root"))
+    hits, _, _ = repo_browse.search(snap, re.compile("root"))
     assert hits == []
 
 
@@ -317,6 +318,154 @@ def test_a_host_without_a_provider_is_refused_in_words_and_one_registers_like_th
     with pytest.raises(RepoBrowseError) as refused:
         repo_browse.open_repo(c, None, "p1", "acme/api")
     assert refused.value.status == 501 and refused.value.error == "host_not_supported"
-    monkeypatch.setitem(repo_browse.PROVIDERS, "bitbucket", lambda c, s, p, row: repo)
+    monkeypatch.setitem(repo_browse.PROVIDERS, "bitbucket", lambda c, s, p, row: lambda: repo)
     opened = repo_browse.open_repo(c, None, "p1", "acme/api")
     assert opened.binding["host"] == "bitbucket" and opened.refs()["default_branch"] == "main"
+
+
+# ── review fixes (PR #455): tenancy, revoked access, DB-free fetches, DoS budgets, masking ─────
+
+def test_a_local_owner_naming_another_project_never_opens_its_repository(monkeypatch):
+    """Blocker 1: a binding row in p1 naming `local_p2/app` must not read p2's directory."""
+    class Rows(_Bindings):
+        rows = [{"id": "b-x", "full_name": "local_p2/app", "owner": "local_p2", "name": "app",
+                 "host": "local", "role": "primary", "default_branch": "main"}]
+    with pytest.raises(RepoBrowseError) as refused:
+        repo_browse.locate(Rows(), None, "p1")
+    assert refused.value.status == 404 and refused.value.error == "repository_not_bound"
+
+
+def test_the_source_tools_refuse_another_projects_local_repository():
+    """Blocker 1 for the MCP tools: even with a binding row, local_<other> is not bound here."""
+    class Conn:
+        def execute(self, *a, **k):
+            return type("R", (), {"first": lambda self: ("b1",)})()
+
+    class Ctx:
+        @contextmanager
+        def begin(self):
+            yield Conn()
+    assert builtin._project_repository_bound(Ctx(), "p1", "local_p2/app") is False
+    assert builtin._project_repository_bound(Ctx(), "p1", "local_p1/app") is True
+
+
+def test_locating_a_github_repository_fetches_nothing_until_it_is_opened(monkeypatch, tmp_path):
+    """Major 2: the transaction phase (locate) never touches the network."""
+    from boss_engine.services import local_repo
+
+    monkeypatch.setattr(local_repo, "root", lambda settings=None: tmp_path)
+    fetches = []
+    monkeypatch.setattr(repo_browse, "github_mirror_access",
+                        lambda *a: ("file:///nowhere.git", {}, "https://api.github.com"))
+    monkeypatch.setattr(repo_browse, "fetch_mirror",
+                        lambda *a: fetches.append(a) or (False, "network", "Could not resolve"))
+
+    class Rows(_Bindings):
+        rows = [{"id": "b-gh", "full_name": "acme/web", "owner": "acme", "name": "web",
+                 "host": "github", "role": "primary", "default_branch": "main",
+                 "connection_id": "ghc_1"}]
+    opener = repo_browse.locate(Rows(), None, "p1")
+    assert fetches == []
+    with pytest.raises(RepoBrowseError) as never_verified:
+        opener()
+    assert len(fetches) == 1
+    assert never_verified.value.status == 503            # a network failure, no verified copy
+    with pytest.raises(RepoBrowseError):
+        repo_browse.locate(Rows(), None, "p1")()         # within the backoff: no second fetch
+    assert len(fetches) == 1
+
+
+def test_each_binding_has_its_own_mirror_keyed_by_host_and_connection(tmp_path, monkeypatch):
+    from boss_engine.services import local_repo
+
+    monkeypatch.setattr(local_repo, "root", lambda settings=None: tmp_path)
+    a = repo_browse.browse_mirror_path(None, "https://api.github.com", "ghc_a", "b1")
+    b = repo_browse.browse_mirror_path(None, "https://api.github.com", "ghc_b", "b2")
+    ghes = repo_browse.browse_mirror_path(None, "https://ghes.example.com/api/v3", "ghc_a", "b1")
+    assert len({a, b, ghes, local_repo.mirror_path("acme", "web")}) == 4
+    assert "ghes.example.com" in str(ghes)
+
+
+@pytest.mark.parametrize("said,kind", [
+    ("fatal: Authentication failed for 'https://github.com/a/b/'", "auth"),
+    ("The requested URL returned error: 403", "auth"),
+    ("remote: Repository not found.", "not_found"),
+    ("fatal: '/x.git' does not appear to be a git repository", "not_found"),
+    ("Could not resolve host: github.com", "network"),
+    ("git fetch took longer than 45s", "network"),
+    ("something nobody has seen", "unknown"),
+])
+def test_a_fetch_failure_is_classified_and_only_the_network_may_serve_stale(said, kind):
+    assert repo_browse.classify_fetch_error(said) == kind
+
+
+def test_a_held_mirror_lock_is_shared_with_builds(tmp_path):
+    """Major 2: the read path and a build's refresh (ensure_mirror) take the same lock."""
+    from boss_engine.services import local_repo
+
+    path = tmp_path / "m.git"
+    with local_repo.mirror_lock(path, wait=0) as held:
+        assert held
+        with local_repo.mirror_lock(path, wait=0.2) as again:
+            assert again is False
+        with pytest.raises(local_repo.LocalRepoError):
+            local_repo.ensure_mirror("acme", "web", "file:///nowhere.git", path=path, timeout=1)
+    with local_repo.mirror_lock(path, wait=0) as free:
+        assert free
+
+
+def test_a_backtracking_pattern_spends_the_time_budget_not_the_worker(tmp_path):
+    """Major 3: `(x+x+)+y` against a long line stops at the budget."""
+    (tmp_path / "a.txt").write_text("x" * 5000 + "\n")
+    snap = repo_browse.WorkTreeSnapshot(str(tmp_path))
+    started = time.monotonic()
+    hits, truncated, stopped = repo_browse.search(
+        snap, repo_browse.compile_pattern(r"(x+x+)+y"), time_budget=0.5)
+    assert time.monotonic() - started < 6
+    assert hits == [] and truncated is True and stopped == "time_budget"
+    with pytest.raises(RepoBrowseError) as bad:
+        repo_browse.compile_pattern("(")
+    assert bad.value.error == "bad_pattern"
+    with pytest.raises(RepoBrowseError):
+        repo_browse.compile_pattern("x" * 301)
+
+
+def test_a_search_reads_at_most_its_byte_budget(tmp_path):
+    for i in range(5):
+        (tmp_path / f"f{i}.txt").write_text("needle\n" * 10)
+    snap = repo_browse.WorkTreeSnapshot(str(tmp_path))
+    hits, truncated, stopped = repo_browse.search(snap, repo_browse.compile_pattern("needle"),
+                                                  limit=1000, byte_budget=150)
+    assert truncated is True and stopped == "byte_budget" and len(hits) == 20
+
+
+def test_compare_streams_the_diff_and_stops_git_at_the_cap(repo, fixture_repo, monkeypatch):
+    out, cut = repo.capped(["log", "-p", "--all"], 40)
+    assert cut is True and len(out) <= 40
+    monkeypatch.setattr(repo_browse, "DIFF_CAP", 60)
+    small = repo.compare(fixture_repo["first"], "feature")
+    assert small["diff_truncated"] is True and len(small["diff"]) <= 60
+    assert small["diff"] == "" or small["diff"].endswith("\n")       # whole lines only
+
+
+def test_a_secret_is_masked_before_it_is_cut(tmp_path, monkeypatch):
+    """Minor: a cut through a credential never shows the prefix the masker could not read."""
+    token = "ghp_" + "Ab1" * 12
+    (tmp_path / "a.txt").write_text("x" * 289 + " " + token + "\n")
+    snap = repo_browse.WorkTreeSnapshot(str(tmp_path))
+    hits, _, _ = repo_browse.search(snap, repo_browse.compile_pattern("x"))
+    assert "ghp_" not in hits[0]["text"]
+    body = "line one\n" + "y" * 20 + token + "\n"
+    cut, was_cut = repo_browse._masked_head(body, 40)
+    assert was_cut and "ghp_" not in cut and cut == "line one\n"
+
+
+def test_the_tools_refuse_gits_own_directory(checkout):
+    """Minor: read_code / list_source / search_code / git_history hold check_path's rule."""
+    assert _tool("read_code", {"repo": "boss", "file": ".git/config"})["ok"] is False
+    assert _tool("read_code", {"repo": "boss", "file": "lib/../.git/HEAD"})["ok"] is False
+    assert _tool("list_source", {"repo": "boss", "path": ".git"})["ok"] is False
+    assert _tool("search_code", {"repo": "boss", "pattern": "x", "path": ".git"})["ok"] is False
+    assert _tool("git_history", {"repo": "boss", "file": ".git/config"})["ok"] is False
+    assert _tool("read_code", {"repo": "boss", "file": "/app.py"})["content"].startswith("one")
+    assert _tool("read_code", {"repo": "boss", "file": "./app.py"})["content"].startswith("one")

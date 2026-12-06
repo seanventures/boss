@@ -60,6 +60,11 @@ HISTORY_CAP = 100
 COMPARE_COMMITS_CAP = 250
 COMPARE_FILES_CAP = 1000
 DIFF_CAP = 400_000
+#: The whole of one search: seconds, and bytes of file content read.
+SEARCH_TIME_BUDGET = 5.0
+SEARCH_BYTE_BUDGET = 50_000_000
+#: Bytes of name-status / numstat output a compare reads.
+COMPARE_LIST_BYTES = 4_000_000
 #: Seconds a GitHub mirror is trusted before the next read fetches it again.
 MIRROR_TTL_SECONDS = 60
 #: Bytes git reads to decide "binary" (git's own heuristic: a NUL in the first 8000).
@@ -158,6 +163,26 @@ def _is_binary(data: bytes) -> bool:
     return b"\x00" in data[:_BINARY_PROBE]
 
 
+#: Extra bytes read past a cap so a credential straddling it is still whole when masked.
+_MASK_MARGIN = 8192
+
+
+def cut_at_line(body: str, cap: int) -> tuple[str, bool]:
+    """`body` cut at the last line end within `cap` characters (a line is shown whole or not at
+    all, so a credential on it is never shown by its prefix)."""
+    if len(body) <= cap:
+        return body, False
+    head = body[:cap]
+    end = head.rfind("\n")
+    return (head[:end + 1] if end >= 0 else ""), True
+
+
+def _masked_head(body: str, cap: int) -> tuple[str, bool]:
+    """MASK, THEN CUT: the text masked whole, then cut at the last line end within `cap`, so a
+    credential is never shown by a prefix the masker could not recognise."""
+    return cut_at_line(_masked(body), cap)
+
+
 def _lines_in(body: str) -> int:
     return body.count("\n") + (0 if body.endswith("\n") or not body else 1)
 
@@ -172,8 +197,14 @@ class WorkTreeSnapshot:
     def __init__(self, root: str):
         self.root = os.path.realpath(root)
 
+    def _inside(self, rel: str) -> Optional[str]:
+        """The resolved path of `rel`, or None when it escapes or is git's own directory."""
+        if ".git" in (rel or "").replace(os.sep, "/").split("/"):
+            return None
+        return safe_path(rel, self.root)
+
     def is_dir(self, rel: str) -> bool:
-        full = safe_path(rel, self.root)
+        full = self._inside(rel)
         return full is not None and os.path.isdir(full)
 
     def files(self, rel: str = "") -> Iterator[tuple[str, int]]:
@@ -194,7 +225,7 @@ class WorkTreeSnapshot:
                 yield os.path.relpath(full, self.root), size
 
     def size(self, rel: str) -> Optional[int]:
-        full = safe_path(rel, self.root)
+        full = self._inside(rel)
         if full is None or not os.path.isfile(full):
             return None
         try:
@@ -204,7 +235,7 @@ class WorkTreeSnapshot:
 
     def read(self, rel: str) -> Optional[bytes]:
         # A symlink inside the checkout pointing out of it resolves outside: never opened.
-        full = safe_path(rel, self.root)
+        full = self._inside(rel)
         if full is None or not os.path.isfile(full):
             return None
         try:
@@ -312,24 +343,69 @@ def list_files(snap: Snapshot, path: str = "", glob: Optional[str] = None,
     return files, False
 
 
-def search(snap: Snapshot, rx: "re.Pattern[str]", path: str = "", glob: Optional[str] = None,
-           limit: int = 40, max_bytes: int = SEARCH_FILE_BYTES) -> tuple[list[dict[str, Any]], bool]:
-    """Lines matching `rx`: [{file, line, text}], truncated. Binaries and big files are skipped."""
+def compile_pattern(pattern: Any) -> Any:
+    """A caller's regex, compiled by the `regex` engine, whose every match takes a timeout: a
+    backtracking pattern (`(a+)+$`) costs at most the search's time budget, never the worker."""
+    import regex
+
+    raw = str(pattern or "")
+    if not raw or len(raw) > 300:
+        raise RepoBrowseError("Give a pattern of 1 to 300 characters.", 422, "bad_pattern")
+    try:
+        return regex.compile(raw)
+    except (regex.error, ValueError, OverflowError) as error:
+        raise RepoBrowseError(f"That is not a valid pattern: {error}.", 422,
+                              "bad_pattern") from None
+
+
+def _masked(value: str) -> str:
+    from .redaction import mask_display
+
+    return mask_display(value)
+
+
+def search(snap: Snapshot, rx: Any, path: str = "", glob: Optional[str] = None,
+           limit: int = 40, max_bytes: int = SEARCH_FILE_BYTES, *,
+           time_budget: Optional[float] = None, byte_budget: Optional[int] = None,
+           ) -> tuple[list[dict[str, Any]], bool, Optional[str]]:
+    """Lines matching `rx` (compile_pattern): ([{file, line, text}], truncated, why it stopped
+    early — "limit", "time_budget" or "byte_budget", else None). Binaries and files over
+    `max_bytes` are skipped; the whole search reads at most `byte_budget` bytes and runs at most
+    `time_budget` seconds, each match bounded by what is left. A line is masked BEFORE it is
+    cut to 300 characters, so a credential is never shown by its prefix."""
+    import time
+
+    deadline = time.monotonic() + (SEARCH_TIME_BUDGET if time_budget is None else time_budget)
+    budget = SEARCH_BYTE_BUDGET if byte_budget is None else byte_budget
+    import regex
+
+    timed = isinstance(rx, regex.Pattern)
     hits: list[dict[str, Any]] = []
+    read = 0
     for rel, size in snap.files(path):
         if _skipped(rel, path) or size > max_bytes:
             continue
         if glob and not fnmatch.fnmatch(rel.rsplit("/", 1)[-1], glob):
             continue
+        if read + size > budget:
+            return hits, True, "byte_budget"
         data = snap.read(rel)
         if data is None or _is_binary(data):
             continue
+        read += len(data)
         for n, line in enumerate(data.decode("utf-8", "ignore").splitlines(), 1):
-            if rx.search(line):
-                hits.append({"file": rel, "line": n, "text": line.rstrip()[:300]})
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return hits, True, "time_budget"
+            try:
+                found = rx.search(line, timeout=min(left, 1.0)) if timed else rx.search(line)
+            except TimeoutError:
+                return hits, True, "time_budget"
+            if found:
+                hits.append({"file": rel, "line": n, "text": _masked(line.rstrip())[:300]})
                 if len(hits) >= limit:
-                    return hits, True
-    return hits, False
+                    return hits, True, "limit"
+    return hits, False, None
 
 
 def read_file(snap: Snapshot, rel: str, *, cap: Optional[int] = None) -> dict[str, Any]:
@@ -391,6 +467,42 @@ class GitRepo:
         except local_repo.LocalRepoError as error:
             raise RepoBrowseError(f"git could not read {self.label or 'the repository'}: "
                                   f"{str(error)[-200:]}", 422, "git_failed") from None
+
+    def capped(self, args: list[str], cap: int, *, timeout: int = 60) -> tuple[bytes, bool]:
+        """(stdout, cut): at most `cap` bytes of a git command's output, streamed; git is killed
+        the moment the cap (or `timeout`) is reached, never buffered whole first."""
+        import threading
+
+        proc = subprocess.Popen(["git", "--git-dir", str(self.git_dir), *args],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env=local_repo._env({"GIT_LITERAL_PATHSPECS": "1"}))  # noqa: SLF001
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        chunks: list[bytes] = []
+        got = 0
+        cut = False
+        try:
+            while True:
+                chunk = proc.stdout.read(65536)  # type: ignore[union-attr]
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                got += len(chunk)
+                if got > cap:
+                    cut = True
+                    proc.kill()
+                    break
+        finally:
+            timer.cancel()
+            proc.stdout.close()  # type: ignore[union-attr]
+            proc.wait()
+        if not cut and proc.returncode not in (0, None):
+            if proc.returncode < 0:                       # killed by the timer
+                raise RepoBrowseError(f"git took longer than {timeout}s reading "
+                                      f"{self.label or 'the repository'}.", 503, "git_timeout")
+            raise RepoBrowseError(f"git could not read {self.label or 'the repository'}.", 422,
+                                  "git_failed")
+        return b"".join(chunks)[:cap], cut
 
     # refs ------------------------------------------------------------------------------------
 
@@ -615,7 +727,9 @@ class GitRepo:
                 commits.append({"sha": parts[0], "short": parts[0][:7], "author": parts[1],
                                 "date": parts[2], "message": parts[3]})
         status: dict[str, dict[str, Any]] = {}
-        tokens = self.git(["diff", "--name-status", "-z", "-M", since, head_sha]).split("\x00")
+        names, names_cut = self.capped(["diff", "--name-status", "-z", "-M", since, head_sha],
+                                       COMPARE_LIST_BYTES)
+        tokens = names.decode("utf-8", "surrogateescape").split("\x00")
         i = 0
         while i < len(tokens):
             code = tokens[i][:1]
@@ -630,7 +744,10 @@ class GitRepo:
                                                                                   "modified")
             status[new] = {"status": kind, "previous_path": old}
         files = []
-        tokens = self.git(["diff", "--numstat", "-z", "-M", since, head_sha]).split("\x00")
+        stats, stats_cut = self.capped(["diff", "--numstat", "-z", "-M", since, head_sha],
+                                       COMPARE_LIST_BYTES)
+        lists_cut = names_cut or stats_cut
+        tokens = stats.decode("utf-8", "surrogateescape").split("\x00")
         i = 0
         while i < len(tokens):
             parts = tokens[i].split("\t")
@@ -646,26 +763,25 @@ class GitRepo:
             files.append({"path": path, **info, "binary": add == "-" and rem == "-",
                           "additions": int(add) if add.isdigit() else 0,
                           "deletions": int(rem) if rem.isdigit() else 0})
-        diff = self.git(["diff", "--no-color", "-M", since, head_sha], timeout=120)
+        raw, cut = self.capped(["diff", "--no-color", "-M", since, head_sha],
+                               DIFF_CAP + _MASK_MARGIN, timeout=120)
+        diff, diff_cut = _masked_head(raw.decode("utf-8", "replace"), DIFF_CAP)
         return {"base": str(base), "head": str(head), "base_sha": base_sha, "head_sha": head_sha,
                 "merge_base": merge_base, "ahead": ahead, "behind": behind,
                 "commits": commits, "commits_truncated": ahead > len(commits),
-                "files": files[:COMPARE_FILES_CAP], "files_truncated": len(files) > COMPARE_FILES_CAP,
-                "diff": diff[:DIFF_CAP], "diff_truncated": len(diff) > DIFF_CAP}
+                "files": files[:COMPARE_FILES_CAP],
+                "files_truncated": len(files) > COMPARE_FILES_CAP or lists_cut,
+                "diff": diff, "diff_truncated": cut or diff_cut}
 
     def search(self, ref: Optional[str], pattern: str, path: Any = "", glob: Optional[str] = None,
                limit: int = 40) -> dict[str, Any]:
-        try:
-            rx = re.compile(pattern)
-        except re.error as error:
-            raise RepoBrowseError(f"That is not a valid pattern: {error}.", 422,
-                                  "bad_pattern") from None
+        rx = compile_pattern(pattern)
         rel = check_path(path, allow_root=True)
         limit = max(1, min(int(limit or 40), 200))
         with self.snapshot(ref) as snap:
-            hits, truncated = search(snap, rx, rel, glob, limit)
+            hits, truncated, stopped = search(snap, rx, rel, glob, limit)
         return {"ref": self._ref_or_default(ref), "sha": snap.sha, "path": rel,
-                "matches": hits, "truncated": truncated}
+                "matches": hits, "truncated": truncated, "stopped": stopped}
 
 
 # ── which repository: the project's bindings, one provider per host ──────────────────────────
@@ -674,8 +790,8 @@ def bindings(c: Any, project_id: str) -> list[dict[str, Any]]:
     """The project's active repository bindings, the primary first."""
     return [dict(r) for r in c.execute(text(
         "SELECT id, full_name, owner, name, COALESCE(host, 'github') AS host, role, "
-        "default_branch FROM github_repository_bindings WHERE project_id = :p AND "
-        "status = 'active' ORDER BY (role = 'primary') DESC, created_at"),
+        "default_branch, connection_id FROM github_repository_bindings WHERE project_id = :p "
+        "AND status = 'active' ORDER BY (role = 'primary') DESC, created_at"),
         {"p": project_id}).mappings()]
 
 
@@ -695,69 +811,207 @@ def binding_for(c: Any, project_id: str, repo: Optional[str] = None) -> dict[str
     return rows[0]
 
 
-def _local_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any]) -> GitRepo:
+#: Opens the repository: returned by a provider INSIDE the database transaction (which only
+#: looks things up), called AFTER it (which may fetch over the network).
+Opener = Callable[[], GitRepo]
+
+
+def _local_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any]) -> Opener:
+    """BOSS's own bare repository — only the CALLING project's. A local owner names the project
+    whose directory it reads (`local_<project>`), so a binding row naming another project's
+    owner must never open that project's repository (BOSSAPP-1576 review, blocker 1)."""
+    try:
+        owner_project = local_repo.project_of(str(row.get("owner") or ""))
+    except local_repo.LocalRepoError:
+        owner_project = None
+    if owner_project != project_id:
+        raise RepoBrowseError("That repository is not bound to this project.", 404,
+                              "repository_not_bound")
     git_dir = local_repo.bare_path(row["owner"], row["name"], settings)
-    if not (git_dir / "HEAD").is_file():
-        raise RepoBrowseError(f"{row['full_name']} has no repository on this machine yet.", 404,
-                              "no_repository")
-    return GitRepo(git_dir, label=row["full_name"], host="local")
+
+    def opener() -> GitRepo:
+        if not (git_dir / "HEAD").is_file():
+            raise RepoBrowseError(f"{row['full_name']} has no repository on this machine yet.",
+                                  404, "no_repository")
+        return GitRepo(git_dir, label=row["full_name"], host="local")
+    return opener
+
+
+# ── the GitHub provider: a mirror per binding, served only after its own credential proved it ─
+#
+# THE MIRROR IS THE BINDING'S, not the install's (review blocker 2). One mirror per (credential
+# host, connection, binding): what another project fetched with another credential is never
+# what this one serves. A copy is served only while THIS binding's credential has proven access
+# (a fetch that succeeded within MIRROR_TTL_SECONDS); otherwise it is fetched first, under a
+# lock shared with builds (local_repo.mirror_lock), with a short read-path timeout, outside any
+# database transaction. A failure is recorded with backoff, so a dead remote is not re-fetched
+# on every read. An auth or not-found failure refuses (access revoked means no content, stale
+# or not); only a network failure may serve the copy, marked stale, for STALE_MAX_SECONDS after
+# the binding last proved access — and never for a binding that has never proved it.
+
+#: Seconds a fetch on the read path may take (a build's own refresh keeps its 300).
+READ_FETCH_TIMEOUT = 45
+#: Seconds a read waits for another fetch of the same mirror before deciding without it.
+LOCK_WAIT_SECONDS = 20
+#: Seconds a network outage may serve the last verified copy (marked stale).
+STALE_MAX_SECONDS = 2 * 3600
+#: The longest wait between fetch attempts after failures (10 s, doubling).
+BACKOFF_MAX_SECONDS = 300
+_STATE = "boss-browse.json"
+
+_AUTH_FAIL = re.compile(r"authentication failed|could not read (username|password)|terminal "
+                        r"prompts disabled|permission denied|error: 40[13]\b|\b40[13]\b|"
+                        r"invalid username or password|bad credentials|access denied", re.I)
+_NOT_FOUND = re.compile(r"repository not found|not found|does not appear to be a git repository"
+                        r"|error: 404\b|no such file or directory|does not exist", re.I)
+_NETWORK = re.compile(r"could not resolve host|failed to connect|connection (timed out|refused|"
+                      r"reset)|timed out|took longer than|network is unreachable|no route to host"
+                      r"|early eof|ssl|tls|gnutls|another fetch of this mirror", re.I)
+
+
+def classify_fetch_error(message: str) -> str:
+    """auth | not_found | network | unknown. An unknown failure is refused like auth: only a
+    failure known to be the network's may ever serve an older copy."""
+    said = str(message or "")
+    if _AUTH_FAIL.search(said):
+        return "auth"
+    if _NOT_FOUND.search(said):
+        return "not_found"
+    if _NETWORK.search(said):
+        return "network"
+    return "unknown"
+
+
+def _slug(value: Any) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or "none")).strip("._") or "none"
+
+
+def browse_mirror_path(settings: Any, api_base: str, connection_id: Any, binding_id: Any) -> Path:
+    """Where one binding's mirror lives: keyed by credential host, connection and binding."""
+    from urllib.parse import urlparse
+
+    host = urlparse(str(api_base or "")).hostname or "github"
+    return (local_repo.root(settings) / "_browse" / _slug(host) / _slug(connection_id)
+            / f"{_slug(binding_id)}.git")
+
+
+def _state(path: Path) -> dict[str, Any]:
+    import json
+
+    try:
+        return json.loads(Path(f"{path}.{_STATE}").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(path: Path, **fields: Any) -> dict[str, Any]:
+    import json
+
+    data = {**_state(path), **fields}
+    target = Path(f"{path}.{_STATE}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, target)
+    return data
+
+
+def _now() -> float:
+    import time
+
+    return time.time()
 
 
 def github_mirror_access(c: Any, settings: Any, project_id: str, owner: str,
-                         name: str) -> tuple[str, dict[str, str]]:
-    """(url, env) to fetch the repository with the binding's own credential (the token rides in
-    git's environment, never in the URL or on disk). Tests replace this function."""
+                         name: str) -> tuple[str, dict[str, str], str]:
+    """(url, env, api base) to fetch the repository with the binding's own credential (the token
+    rides in git's environment, never in the URL or on disk). Tests replace this function."""
     from ..identity import github_urls
     from .github_connections import github_access_for
     from .github_outage import access_for
 
     token, api_base = github_access_for(c, settings, project_id, owner, name)
-    return access_for(None, owner, name, token, web_base=github_urls.web_base_for(api_base))
+    url, env = access_for(None, owner, name, token, web_base=github_urls.web_base_for(api_base))
+    return url, env, api_base
 
 
-def _mirror_fresh(git_dir: Path) -> bool:
-    fetched = local_repo.marker_of(git_dir).get("fetched_at") if (git_dir / "HEAD").is_file() \
-        else None
-    if not fetched:
-        return False
+def fetch_mirror(path: Path, owner: str, name: str, url: str, env: dict[str, str],
+                 timeout: int) -> tuple[bool, str, str]:
+    """(ok, kind, message): one fetch of the binding's mirror (the caller holds its lock)."""
     try:
-        at = datetime.fromisoformat(str(fetched).replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc) - at < timedelta(seconds=MIRROR_TTL_SECONDS)
+        local_repo.ensure_mirror(owner, name, url, env=env, timeout=timeout, path=path,
+                                 lock=False)
+        return True, "ok", ""
+    except Exception as error:  # noqa: BLE001 — classified, recorded and answered in words
+        said = str(error)[-300:]
+        return False, classify_fetch_error(said), said
 
 
-def _github_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any]) -> GitRepo:
-    """The repository's bare mirror (every branch and tag), fetched when older than
-    MIRROR_TTL_SECONDS. GitHub down: the mirror answers as it was, marked `stale`."""
-    from .github_outage import refresh_mirror
-
-    owner, name = row["owner"], row["name"]
-    git_dir = local_repo.mirror_path(owner, name, settings)
-    stale = False
-    if not _mirror_fresh(git_dir):
-        url, env = github_mirror_access(c, settings, project_id, owner, name)
-        got = refresh_mirror(settings, owner, name, url=url, env=env, timeout=300)
-        if not got.get("ok"):
-            if not (git_dir / "HEAD").is_file():
-                raise RepoBrowseError(f"{row['full_name']} could not be fetched, and there is no "
-                                      "copy here yet.", 503, "repository_unreachable")
-            stale = True
-    return GitRepo(git_dir, label=row["full_name"], host="github", stale=stale)
+def _backoff(failures: int) -> float:
+    return float(min(BACKOFF_MAX_SECONDS, 10 * 2 ** max(0, failures - 1)))
 
 
-#: How each host's repository is opened. A Bitbucket (or GitLab) binding is one more entry: a
-#: function that returns a GitRepo over its mirror; every read above works on it unchanged.
-PROVIDERS: dict[str, Callable[[Any, Any, str, dict[str, Any]], GitRepo]] = {
+def _open_mirror(path: Path, row: dict[str, Any], url: str, env: dict[str, str]) -> GitRepo:
+    label = row["full_name"]
+
+    def serve(stale: bool) -> GitRepo:
+        return GitRepo(path, label=label, host="github", stale=stale)
+
+    def verified_recently(state: dict[str, Any], within: float) -> bool:
+        at = state.get("verified_at")
+        return bool(at) and (_now() - float(at)) < within and (path / "HEAD").is_file()
+
+    state = _state(path)
+    if verified_recently(state, MIRROR_TTL_SECONDS):
+        return serve(False)
+    kind = state.get("last_error_kind")
+    waiting = (state.get("failures") and state.get("attempted_at")
+               and _now() - float(state["attempted_at"]) < _backoff(int(state["failures"])))
+    if not waiting:
+        with local_repo.mirror_lock(path, wait=LOCK_WAIT_SECONDS) as held:
+            if not held:
+                kind = "network"                     # another fetch is running: do not wait on it
+            else:
+                state = _state(path)                 # it may have just finished one
+                if verified_recently(state, MIRROR_TTL_SECONDS):
+                    return serve(False)
+                _save_state(path, attempted_at=_now())
+                ok, kind, said = fetch_mirror(path, row["owner"], row["name"], url, env,
+                                              READ_FETCH_TIMEOUT)
+                if ok:
+                    _save_state(path, verified_at=_now(), failures=0, last_error_kind=None,
+                                last_error=None)
+                    return serve(False)
+                state = _save_state(path, failures=int(state.get("failures") or 0) + 1,
+                                    last_error_kind=kind, last_error=said)
+    if kind == "network" and verified_recently(state, STALE_MAX_SECONDS):
+        return serve(True)
+    if kind in ("auth", "not_found", "unknown"):
+        raise RepoBrowseError(f"BOSS cannot read {label} with this project's connection (GitHub "
+                              "refused it or it does not exist).", 403, "repository_access_refused")
+    raise RepoBrowseError(f"{label} could not be reached, and this project has no recent copy "
+                          "of it.", 503, "repository_unreachable")
+
+
+def _github_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any]) -> Opener:
+    """The binding's own mirror (every branch and tag); see the rules above."""
+    url, env, api_base = github_mirror_access(c, settings, project_id, row["owner"], row["name"])
+    path = browse_mirror_path(settings, api_base, row.get("connection_id"), row["id"])
+    return lambda: _open_mirror(path, row, url, env)
+
+
+#: How each host's repository is opened: a function, called inside the transaction, returning
+#: an Opener called after it. A Bitbucket (or GitLab) binding is one more entry over its own
+#: mirror (repo_host.git_access speaks those hosts); every read above works on it unchanged.
+PROVIDERS: dict[str, Callable[[Any, Any, str, dict[str, Any]], Opener]] = {
     "local": _local_provider,
     "github": _github_provider,
 }
 
 
-def open_repo(c: Any, settings: Any, project_id: str, repo: Optional[str] = None) -> GitRepo:
-    """The project's repository (`repo`: a binding id or owner/name; default its primary)."""
+def locate(c: Any, settings: Any, project_id: str, repo: Optional[str] = None) -> Opener:
+    """The project's repository (`repo`: a binding id or owner/name; default its primary), as an
+    Opener: everything that needs the database happens here, the network after."""
     row = binding_for(c, project_id, repo)
     host = str(row.get("host") or "github").lower()
     if local_repo.is_local_owner(row.get("owner")):
@@ -766,10 +1020,20 @@ def open_repo(c: Any, settings: Any, project_id: str, repo: Optional[str] = None
     if provider is None:
         raise RepoBrowseError(f"Browsing a {host} repository is not supported yet.", 501,
                               "host_not_supported")
-    found = provider(c, settings, project_id, row)
-    found.binding = {"id": row["id"], "full_name": row["full_name"], "host": host,
-                     "role": row.get("role")}
-    return found
+    opener = provider(c, settings, project_id, row)
+    binding = {"id": row["id"], "full_name": row["full_name"], "host": host,
+               "role": row.get("role")}
+
+    def opened() -> GitRepo:
+        found = opener()
+        found.binding = binding
+        return found
+    return opened
+
+
+def open_repo(c: Any, settings: Any, project_id: str, repo: Optional[str] = None) -> GitRepo:
+    """locate + open in one call (callers that hold no transaction across a fetch)."""
+    return locate(c, settings, project_id, repo)()
 
 
 def described(repo: GitRepo, body: dict[str, Any]) -> dict[str, Any]:
@@ -781,6 +1045,8 @@ def described(repo: GitRepo, body: dict[str, Any]) -> dict[str, Any]:
 __all__ = [
     "COMPARE_COMMITS_CAP", "DIFF_CAP", "FILE_CAP_BYTES", "GitRepo", "GitSnapshot", "HISTORY_CAP",
     "PROVIDERS", "RepoBrowseError", "SKIP_DIRS", "TREE_CAP", "WorkTreeSnapshot", "binding_for",
-    "bindings", "check_path", "check_ref", "deepen", "described", "list_files", "open_repo",
+    "bindings", "browse_mirror_path", "check_path", "check_ref", "classify_fetch_error",
+    "compile_pattern", "cut_at_line", "deepen",
+    "described", "list_files", "locate", "open_repo",
     "read_file", "read_lines", "safe_path", "search",
 ]

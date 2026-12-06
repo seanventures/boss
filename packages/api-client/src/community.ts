@@ -6113,6 +6113,8 @@ export type RepoSearchResponse = RepoRead & {
   path: string;
   matches: { file: string; line: number; text: string }[];
   truncated: boolean;
+  /** Why it stopped early: the hit limit, or its time or byte budget. */
+  stopped?: "limit" | "time_budget" | "byte_budget" | null;
 };
 
 /** `repo`: a binding id or owner/name (default: the primary); `ref`: default the default branch. */
