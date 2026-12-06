@@ -9,6 +9,7 @@
  * preserved: wf-filter-*, roster-ungoverned, workforce-empty, and RosterZones' own.
  */
 import React, { useEffect, useMemo, useState } from "react";
+import { UsersThree } from "@phosphor-icons/react";
 
 import type { V2Agent } from "../../lib/v2/workforce";
 import type { LiveMap, LivePresence } from "../../lib/agents-live";
@@ -16,6 +17,7 @@ import { askAgent as talkTo, identityOf, openAgent } from "../../lib/agent-world
 import { openDockAbout } from "../../lib/dock-subject";
 import { useIdentityVersion } from "../../lib/use-agent-identities";
 import { FocusedAgents } from "../focused-agents-ui";
+import { CrewBundlesCard } from "./crew-bundles-card";
 import { OutsideAgentsPanel } from "./outside-agents-panel";
 import { RosterZones } from "./roster-zones";
 
@@ -47,7 +49,10 @@ function askAgent(agent: Pick<V2Agent, "id" | "name" | "registered">): void {
 }
 
 /** `Needs you` left Directory for Live, which owns what is waiting (agents-home spec §3.3). */
-export type DirectoryFilter = "all" | "worked" | "duty" | "retired" | "unregistered";
+export type DirectoryFilter = "all" | "worked" | "duty" | "retired" | "unregistered" | "crews";
+
+/** What the Crews filter is for (BOSSAPP-1566): the crew catalogue was built and never mounted. */
+export const CREWS_TIP = "Install a ready-made crew: its agents' playbooks, a handoff workflow and its approval gates";
 
 export type DirectoryViewProps = {
   projectId: string;
@@ -102,6 +107,11 @@ export function DirectoryView({ projectId, actor, everyone, retired, live, searc
         {/* Governance gap, said once: an agent running work without a registered role has
             no trust score, no autonomy level and no violation tracking. Pressed, it shows
             those agents, each with Register. */}
+        <button type="button" className="cap-btn ag-dir-crews-btn" data-active={filter === "crews"}
+                data-testid="wf-filter-crews" title={CREWS_TIP} aria-pressed={filter === "crews"}
+                onClick={() => setFilter(filter === "crews" ? "all" : "crews")}>
+          <UsersThree size={12} weight="bold" aria-hidden />Crews
+        </button>
         {unregisteredCount > 0 ? (
           <button type="button" className="cap-btn roster-ungoverned" data-testid="roster-ungoverned"
                   data-active={filter === "unregistered"} title={UNREGISTERED_TIP}
@@ -113,7 +123,11 @@ export function DirectoryView({ projectId, actor, everyone, retired, live, searc
 
       {filter === "all" ? <OutsideAgentsPanel projectId={projectId} actor={actor} /> : null}
 
-      {filter === "duty" ? (
+      {filter === "crews" ? (
+        <div data-testid="ag-dir-crews">
+          <CrewBundlesCard projectId={projectId} actor={actor} />
+        </div>
+      ) : filter === "duty" ? (
         <FocusedAgents projectId={projectId} actor={actor} />
       ) : agents.length === 0 ? (
         everyone.length === 0 && filter === "all" && !search.trim() ? (
