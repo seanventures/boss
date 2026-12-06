@@ -25231,6 +25231,8 @@ def approve_decision_in(connection, decision_id: str, payload: DecisionActionReq
             always_allow=payload.always_allow,
             # The chosen option of a decision with signed effects (BOSSAPP-879).
             choose=payload.choose,
+            # "I've read the N open findings" on a production card (quality_bar).
+            acknowledge_findings=payload.acknowledge_findings,
         )
     except DecisionNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
