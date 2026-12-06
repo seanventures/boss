@@ -572,6 +572,8 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
       connectors: idea ? plan.connectors : [], connector_secrets: plan.secrets,
       accept_egress: plan.egressOk ? egress : [],
       workflow_key: idea ? (workflow?.key ?? null) : null, inputs, notify_when: plan.when,
+      // Helm's fit check (BOSSAPP-1570), kept on the project and its first run.
+      fit: idea ? (u?.picks.fit ?? null) : null,
       audience: plan.audience || null, done_when: plan.doneWhen, read_first: plan.readFirst,
       talks_to: plan.talksTo.map((t) => ({ name: t })),
       staging: plan.staging, map_rules: !idea && plan.mapRules, start_anyway: startAnyway,
