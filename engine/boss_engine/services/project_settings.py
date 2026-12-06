@@ -477,6 +477,29 @@ KNOBS: dict[str, dict[str, Any]] = {
                 "(0 = 1: the split is off; 2 or more opts in).",
         "kind": "int", "min": 0, "max": 8,
     },
+    # THE FIT CHECK (BOSSAPP-1570, services/workflow_fit.py), read by Add project's Helm turn.
+    "dynamic_workflow_design": {
+        "attr": "dynamic_workflow_design",
+        "label": "Dynamic workflow design",
+        "help": "On: when no standard workflow fits a new project's brief, BOSS may change or "
+                "design one (each designed workflow waits for your approval). Off: BOSS always "
+                "runs the closest standard workflow. 1 on, 0 off.",
+        "kind": "int", "min": 0, "max": 1,
+    },
+    "workflow_fit_reuse_threshold": {
+        "attr": "workflow_fit_reuse_threshold",
+        "label": "Fits well from",
+        "help": "The fit score (0-100) from which a standard workflow is used as it is, when "
+                "nothing the brief needs is missing (default 80).",
+        "kind": "int", "min": 0, "max": 100,
+    },
+    "workflow_fit_fork_threshold": {
+        "attr": "workflow_fit_fork_threshold",
+        "label": "Fits with changes from",
+        "help": "The fit score (0-100) from which a standard workflow is copied with one or two "
+                "steps added, rather than a new one designed (default 55).",
+        "kind": "int", "min": 0, "max": 100,
+    },
     "decision_model": {
         "attr": "decision_model",
         "label": "Claude model for decisions",

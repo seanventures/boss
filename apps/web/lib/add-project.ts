@@ -41,7 +41,14 @@ export type Brief = {
   done_when: string; open_questions: Question[]; added: string[]; pinned: string[]; raw?: boolean;
 };
 export type Pick = { key: string; because: string };
-export type Picks = { stack: Pick | null; connectors: Pick[]; workflow: Pick | null };
+/** Helm's fit check (BOSSAPP-1570): the top 3 it scored, and what code decided from them. */
+export type FitEntry = { key: string; score: number; missing: string[]; because: string };
+export type Fit = {
+  top: FitEntry[]; verdict: "reuse" | "fork" | "design"; best: string | null; score: number | null;
+  label: string | null; missing: string[]; unaddable: string[]; runs: string | null; outcome: "reuse";
+  switch: boolean; thresholds: { reuse: number | null; fork: number | null }; note: string | null;
+};
+export type Picks = { stack: Pick | null; connectors: Pick[]; workflow: Pick | null; fit?: Fit | null };
 export type Understanding = {
   status: "ok" | "no_model" | "timeout" | "empty"; brief: Brief; picks: Picks; message?: string;
   by?: { engine?: string; model?: string };
@@ -159,6 +166,8 @@ export type CreateBody = {
   captain?: string | null; crew?: string[] | null;
   stack?: string | null; stack_language?: string | null; connectors?: string[]; connector_secrets?: Record<string, string>; accept_egress?: string[];
   workflow_key?: string | null; inputs?: Record<string, unknown>; notify_when?: string[]; audience?: string | null;
+  /** Helm's fit check, sent back so the project's seed and its first run record it. */
+  fit?: Fit | null;
   done_when?: string[]; read_first?: string[]; talks_to?: Record<string, unknown>[];
   staging?: { host_id: string; port: number | null } | null; map_rules?: boolean; start_anyway?: string[];
   dedupe_key?: string | null; project_id?: string | null;

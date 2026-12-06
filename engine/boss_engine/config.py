@@ -1478,6 +1478,14 @@ class Settings(BaseSettings):
     # How long, in all, it waits for the per-minute (burst) budget to free before giving up.
     workflow_precheck_agent_max_wait_seconds: int = Field(
         default=180, alias="BOSS_WORKFLOW_PRECHECK_AGENT_MAX_WAIT_SECONDS", ge=0)
+    # THE FIT CHECK (BOSSAPP-1570, services/workflow_fit.py): Helm's Add project turn scores the
+    # offered workflows against the brief; code turns the best score into reuse, fork or design.
+    # Off: only the closest standard workflow is ever offered (the verdict is still recorded).
+    dynamic_workflow_design: int = Field(default=1, alias="BOSS_DYNAMIC_WORKFLOW_DESIGN")
+    workflow_fit_reuse_threshold: int = Field(
+        default=80, alias="BOSS_WORKFLOW_FIT_REUSE_THRESHOLD", ge=0, le=100)
+    workflow_fit_fork_threshold: int = Field(
+        default=55, alias="BOSS_WORKFLOW_FIT_FORK_THRESHOLD", ge=0, le=100)
     # Turn cap for the MICRO-VM GUEST agent (a separate limit from the host cap above). BOSS sends
     # this in the sandbox submit contract; the sandbox-service must honor it to take effect (else it
     # falls back to the service's own ~40 default). Higher lets app-scale tasks finish.
