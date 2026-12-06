@@ -203,6 +203,8 @@ def test_the_card_says_who_can_approve_before_anyone_tries(monkeypatch):
     monkeypatch.setattr(approvals, "recorded", lambda db, d: [])
     monkeypatch.setattr(approvals, "holders", lambda db, org: {"ceo": ["usr_a"], "cao": ["usr_b"]})
     monkeypatch.setattr(approvals, "_names", lambda db, ids: {"usr_a": "Ana Diaz", "usr_b": "Raj Patel"})
+    monkeypatch.setattr(approvals, "_identities", lambda db, ids: {})
+    monkeypatch.setattr(sod, "_requester_keys", lambda c, o, d: set())
     card = {"id": "dec_1", "project_id": "p", "status": "pending", "risk_tier": 3,
             "recommendation": {"capability": "promote_config", "environment": "production"}}
     got = sod.with_progress(_Conn(), sod.card_rule(card), card)
@@ -225,3 +227,17 @@ def test_seat_rows_carry_the_email():
 def test_a_config_step_names_the_environment_it_needs(capability):
     step = {"id": "s", "kind": "capability", "binding": {"capability": capability, "inputs": {}}}
     assert capability in dtp.CHECKED and step["binding"]["capability"] in dtp.CHECKED
+
+
+def test_who_can_approve_is_eligible_people_once_never_the_requester(monkeypatch):
+    """Video 2: the list held the requester's alternate account and the same person twice."""
+    from boss_engine.identity import approvals
+
+    people = {"usr_req": ("req@example.com", "pat lee"), "usr_alt": ("req@example.com", "pat (alt)"),
+              "usr_alt2": ("", "pat lee"), "usr_a": ("ana@example.com", "ana diaz"),
+              "usr_a2": ("ana@example.com", "ana d."), "usr_b": ("", "raj patel")}
+    monkeypatch.setattr(approvals, "_identities", lambda db, ids: {i: people[i] for i in ids if i in people})
+    got = approvals.eligible_people(None, ["usr_req", "usr_alt", "usr_alt2", "usr_a", "usr_a2", "usr_b"],
+                                    exclude={"usr_req"})
+    assert got == ["usr_a", "usr_b"]
+    assert approvals.eligible_people(None, ["usr_a", "usr_a"]) == ["usr_a"]

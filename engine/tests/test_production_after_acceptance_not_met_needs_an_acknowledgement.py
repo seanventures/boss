@@ -133,3 +133,16 @@ def test_every_later_gate_and_the_config_deploy_card_carry_it():
         runner._open_gate)
     assert "_acceptance_notice.for_run(connection, workflow_run_id" in inspect.getsource(
         config_deploy)
+
+
+def test_the_card_counts_the_open_findings_its_words_say():
+    """Video 2: "I've read the 0 gaps" beside "Not accepted · 1 open finding"."""
+    row = {"status": "open", "kind": "acceptance_gap", "severity": "major"}
+    got = an.notice("met", {"met": 11}, workflow_run_id="w",
+                    items=[{"id": f"AC-{i}", "status": "met"} for i in range(11)], open_rows=[row])
+    assert got["needs_ack"] is True
+    assert "1 open finding" in got["words"]
+    assert got["open"] == 1 and got["gaps"] == 0 and got["findings"] == 1
+    assert got["must_haves"] == {"met": 11, "total": 11}
+    gaps = an.notice("not_met", {"met": 5, "partial": 1, "unjudged": 1}, workflow_run_id="w")
+    assert gaps["open"] == 2 and gaps["must_haves"] == {"met": 5, "total": 7}
