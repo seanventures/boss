@@ -101,8 +101,10 @@ def _not_a_person_why(connection: Connection, project_id: str, actor: str, *,
         with connection.begin_nested():
             if _is_agent(connection, project_id, lowered):
                 return f"'{who}' is an agent of this project"
-    except Exception:  # noqa: BLE001 — unreadable: decided by the name and the lineage alone
-        pass
+    except Exception:  # noqa: BLE001 — unreadable: refused, never assumed to be a person
+        _log.warning("designed-workflow approval: could not tell whether %r is an agent", who,
+                     exc_info=True)
+        return f"BOSS could not confirm that '{who}' is a person"
     try:
         from ..identity import lineage
 
@@ -111,6 +113,9 @@ def _not_a_person_why(connection: Connection, project_id: str, actor: str, *,
         acting = None
     if acting is not None and (getattr(acting, "run_id", None) or getattr(acting, "chain", None)):
         return "this approval comes from an agent's run, not from a person"
+    if acting is not None and getattr(acting, "system", False) is True:
+        # BOSS's own background work (lineage.SYSTEM_ACTING): a job authorizes nothing.
+        return "this approval comes from BOSS's own background work, not from a person"
     return ""
 
 

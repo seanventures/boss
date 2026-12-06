@@ -372,7 +372,8 @@ def test_person_only_actions_ask_and_are_one_list_with_the_settings_list(monkeyp
     _dev_world(monkeypatch, prod=False)
     assert autonomy_gate.PERSON_ONLY_ACTIONS == frozenset()
     assert autonomy_gate.PERSON_ONLY_ACTIONS <= autonomy_gate.SETTING_NEVER_APPROVES
-    assert autonomy_gate.SETTING_NEVER_APPROVES == {"review_architecture"}
+    assert autonomy_gate.SETTING_NEVER_APPROVES == {"review_architecture",
+                                                    "approve_designed_workflow"}
     # BOSS-side agent/skill/prompt/role/self-fix actions now act autonomously in dev, while
     # customer resource delegation (`grant_builder_authority`) still asks.
     for action in ("activate_authored_skill", "apply_agent_prompt_diff", "role.hire",

@@ -107,6 +107,34 @@ def test_a_person_inside_an_agents_run_is_refused(agents, monkeypatch):
         review.require_a_person(_NoDb(), CARD, "ceo")
 
 
+def test_boss_background_work_is_refused_whatever_name_it_carries(agents, monkeypatch):
+    """A job runs as lineage.SYSTEM_ACTING: no run id, no chain, but never a person."""
+    from boss_engine.identity import lineage
+
+    monkeypatch.setattr(lineage, "current", lambda: lineage.SYSTEM_ACTING)
+    with pytest.raises(review.NotAPerson):
+        review.require_a_person(_NoDb(), CARD, "ceo")
+
+
+def test_an_unreadable_agent_check_refuses_rather_than_assumes_a_person(monkeypatch):
+    from boss_engine.services import architecture_docs
+
+    def broken(*_a):
+        raise RuntimeError("roles table unreadable")
+
+    monkeypatch.setattr(architecture_docs, "_is_agent", broken)
+    with pytest.raises(review.NotAPerson):
+        review.require_a_person(_NoDb(), CARD, "ceo")
+
+
+def test_a_setting_and_a_delegate_key_never_approve_it():
+    from boss_engine.identity import approval_delegations
+
+    assert review.ACTION in autonomy_gate.SETTING_NEVER_APPROVES
+    limit = approval_delegations.hard_limit(None, CARD)
+    assert limit is not None and limit[0] == "governance_never_delegated"
+
+
 def test_a_person_may_and_other_cards_are_not_judged(agents):
     review.require_a_person(_NoDb(), CARD, "ceo")
     review.require_a_person(_NoDb(), {"recommendation": {"action": "decide"}}, "agent:pm")
@@ -230,6 +258,31 @@ def test_an_edit_that_drops_a_gate_is_refused(change):
     problems = _gates_dropped(edited)
     assert problems and all("your edit removes" in p["detail"].lower() for p in problems)
     assert all("the draft the meeting agreed" in p["detail"] for p in problems)
+
+
+def test_an_edit_that_drops_separation_of_duties_is_refused():
+    """A gate answered by somebody other than whoever approved an earlier gate stays so."""
+    import copy
+
+    reviewed = copy.deepcopy(REVIEWED)
+    deploy = reviewed["steps"][4]
+    deploy["approval"]["distinct_from"] = ["spec_review"]
+    gates = guard.base_gates(reviewed)
+    assert [g.get("distinct_from") for g in gates if g["id"] == "deploy"] == [["spec_review"]]
+    # Without distinct_from, the gate's record is what it always was (forks' markers unchanged).
+    assert all("distinct_from" not in g for g in guard.base_gates(REVIEWED))
+    for dropped in ({}, {"distinct_from": []}, {"distinct_from": ["research"]}):
+        edited = copy.deepcopy(reviewed)
+        approval = edited["steps"][4]["approval"]
+        approval.pop("distinct_from")
+        approval.update(dropped)
+        problems = guard.removed_gate_problems(
+            gates, {s["id"]: s for s in edited["steps"]}, who="your edit", base="the draft")
+        assert problems and problems[0]["step_id"] == "deploy", dropped
+    kept = copy.deepcopy(reviewed)
+    kept["steps"][4]["approval"]["distinct_from"] = ["spec_review", "research"]
+    assert guard.removed_gate_problems(
+        gates, {s["id"]: s for s in kept["steps"]}, who="your edit", base="the draft") == []
 
 
 def test_the_fork_superset_words_are_unchanged():

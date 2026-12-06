@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
 
 from boss_engine.db import begin
 from boss_engine.identity import P, Scope, permit
@@ -63,7 +64,15 @@ def build_workflow_design_review_router(
     router = APIRouter(tags=["workflows"])
 
     def _waiting(connection, project_id: str, draft_id: str) -> dict:
-        """The draft, locked for this answer (a second answer waits here, then finds it done)."""
+        """The draft, locked for this answer (a second answer waits here, then finds it done).
+
+        ONE LOCK ORDER: the card's decision row first, then the draft — the order the card's own
+        Approve on the Approvals screen takes (DecisionService.transition locks the decision,
+        then on_approved the draft). Locking the draft first here deadlocked against it."""
+        peek = review.draft_row(connection, project_id, draft_id)
+        if peek is not None and peek.get("decision_id"):
+            connection.execute(text("SELECT 1 FROM decisions WHERE id = :d FOR UPDATE"),
+                               {"d": str(peek["decision_id"])})
         row = review.draft_row(connection, project_id, draft_id, for_update=True)
         if row is None:
             raise HTTPException(status_code=404, detail="Design draft not found.")
@@ -158,8 +167,9 @@ def build_workflow_design_review_router(
             if row["status"] != review.PENDING:
                 raise HTTPException(status_code=409, detail=(
                     f"This draft is {row['status']}; it can no longer be rejected."))
-            decision_id = row.get("decision_id") or review.raise_card(
-                connection, settings(), project_id, draft_id)
+            # The draft's LIVE card (raise_card returns the open one, or raises a new one when the
+            # last was withdrawn): a stale card id would refuse the rejection and wedge the draft.
+            decision_id = review.raise_card(connection, settings(), project_id, draft_id)
             if decision_id:
                 try:
                     decision_service.transition(connection, str(decision_id), action="reject",

@@ -141,12 +141,27 @@ def base_gates(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
         cap = _cap(step)
         if step.get("kind") != "decision" and not approval and not _is_gate_capability(cap):
             continue
-        out.append({"id": str(step["id"]), "kind": str(step.get("kind") or "capability"),
-                    "capability": cap or None,
-                    "approval_mode": str(approval.get("mode") or "").lower() or None,
-                    "approver_role": str(approval.get("approver_role") or "") or None,
-                    "follows_policy": bool(approval.get("follows_policy"))})
+        gate = {"id": str(step["id"]), "kind": str(step.get("kind") or "capability"),
+                "capability": cap or None,
+                "approval_mode": str(approval.get("mode") or "").lower() or None,
+                "approver_role": str(approval.get("approver_role") or "") or None,
+                "follows_policy": bool(approval.get("follows_policy"))}
+        # SEPARATION OF DUTIES is part of the gate (workflows.separation_of_duties_refusal): a
+        # gate answered by somebody other than whoever approved `distinct_from` stays so. Only
+        # recorded when present, so a gate without it keeps the marker it always had.
+        distinct = _distinct_from(approval)
+        if distinct:
+            gate["distinct_from"] = distinct
+        out.append(gate)
     return out
+
+
+def _distinct_from(approval: Mapping[str, Any]) -> list[str]:
+    raw = approval.get("distinct_from") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    return sorted({str(d).strip() for d in raw if isinstance(d, str) and d.strip()}) \
+        if isinstance(raw, (list, tuple)) else []
 
 
 def step_shape(step: Mapping[str, Any]) -> str:
@@ -403,7 +418,8 @@ def removed_gate_problems(gates: Iterable[Any], by_id: Mapping[str, Mapping[str,
                           who: str, base: str) -> list[dict[str, Any]]:
     """THE ONE SUPERSET RULE: every gate of `gates` (`base_gates` of a base spec) must still be in
     the spec `by_id` holds — the same step, still a decision, the same gate capability, the same
-    approver, never turned to `auto`, never handed to the environment's policy. A fork is held to
+    approver, never turned to `auto`, never handed to the environment's policy, and still
+    answered by a different person than every gate its `distinct_from` names. A fork is held to
     its standard by it, and a person's edit of a draft to the draft the meeting agreed (T9)."""
     out: list[dict[str, Any]] = []
     for gate in gates:
@@ -424,7 +440,8 @@ def removed_gate_problems(gates: Iterable[Any], by_id: Mapping[str, Mapping[str,
                 and str(approval.get("approver_role") or "") != gate["approver_role"])
             or (gate.get("approval_mode") != "auto"
                 and str(approval.get("mode") or "").lower() == "auto")
-            or (not gate.get("follows_policy") and approval.get("follows_policy")))
+            or (not gate.get("follows_policy") and approval.get("follows_policy"))
+            or not set(gate.get("distinct_from") or ()) <= set(_distinct_from(approval)))
         if removed:
             out.append(_problem(gid, "approval", f"step '{gid}': {who} removes {name} "
                                                  f"from {base}."))

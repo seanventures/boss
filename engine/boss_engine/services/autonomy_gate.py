@@ -273,7 +273,9 @@ PREFIXES: dict[str, Rule] = {
 #: production releases, credentials, two-person tiers, and explicit stops still ask.
 PERSON_ONLY_ACTIONS: frozenset[str] = frozenset()
 #: What a SETTING (the autonomy policy's approve_by_policy) never approves.
-SETTING_NEVER_APPROVES = PERSON_ONLY_ACTIONS | frozenset({"review_architecture"})
+#: A workflow BOSS designed (BOSSAPP-1572) is never approved by a setting: BOSS designed it.
+SETTING_NEVER_APPROVES = PERSON_ONLY_ACTIONS | frozenset({"review_architecture",
+                                                         "approve_designed_workflow"})
 
 #: Workflow gates, by capability (a gate card carries `capability`, not an action).
 _DEPLOY_GATES = ("deploy", "redeploy", "config_deploy")
