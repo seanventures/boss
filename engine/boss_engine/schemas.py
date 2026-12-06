@@ -2916,10 +2916,11 @@ class DecisionActionRequest(BaseModel):
     # services/decision_options): its id. Verified (exists, signature holds) before the
     # approval is recorded; refused on a decision without options.
     choose: Optional[str] = None
-    # "I've read the N open findings" on a production card (quality_bar.record_acknowledgement):
-    # the approver acknowledges the "a person decides" findings open on its build, with their
-    # reason in `note` (required: true without a reason is refused). Omitted (older surfaces), a
-    # reason in `note` alone acknowledges; false never does.
+    # "I've read the N open findings" on a production deploy card
+    # (quality_bar.record_acknowledgement): true acknowledges the "a person decides" findings
+    # open on the card's build, with the approver's reason in `note` (true without a reason is
+    # refused). Omitted or false never acknowledges, whatever the note says. The acknowledgement
+    # is bound to this card and this build: no other card or rebuild carries it.
     acknowledge_findings: Optional[bool] = None
 
 

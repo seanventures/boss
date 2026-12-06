@@ -1110,7 +1110,11 @@ def promote(engine: Any, settings: Settings, *, project_id: str, actor: str,
 
                 refused = _quality_bar.production_refusal(
                     c, deployment_run_id=str(src["id"]),
-                    workflow_run_id=workflow_run_id or None)
+                    workflow_run_id=workflow_run_id or None,
+                    # The card that gates THIS promotion (the runner's trusted released gate):
+                    # only an acknowledgement made on it answers the bar.
+                    approval_decision_id=str((released_gate or {}).get("decision_id") or "")
+                    or None)
                 if refused:
                     raise ConfigDeployError(refused, "Fix what is listed, then promote again.")
             run = plan_config_deployment(

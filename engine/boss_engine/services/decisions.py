@@ -936,9 +936,10 @@ class DecisionService:
                                                           "pressed_by": actor})
                     return self.get_row(connection, decision_id)
             # A PERSON DECIDES (quality_bar.record_acknowledgement): an approver of a production
-            # card who acknowledges its open "a person decides" findings with a reason has it
-            # recorded — who, when, why and which findings — before the approval (the first of
-            # two commits with it), so the production bar honours exactly that decision.
+            # deploy card who EXPLICITLY acknowledges (acknowledge_findings true) its open "a
+            # person decides" findings with a reason has it recorded on this card, for this
+            # build — who, when, why and which findings — before the approval (the first of two
+            # commits with it), so the production bar honours exactly that decision.
             if not system_policy:
                 from . import quality_bar as _quality_bar
 
