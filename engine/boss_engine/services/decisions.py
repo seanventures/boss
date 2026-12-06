@@ -571,6 +571,7 @@ class DecisionService:
         answer: Optional[dict] = None,
         always_allow: Optional[dict] = None,
         choose: Optional[str] = None,
+        acknowledge_findings: Optional[bool] = None,
     ) -> dict:
         stack_choice = None
         answered = stack_answer(action)
@@ -934,6 +935,24 @@ class DecisionService:
                                         actor=actor, why={"refused": stale,
                                                           "pressed_by": actor})
                     return self.get_row(connection, decision_id)
+            # A PERSON DECIDES (quality_bar.record_acknowledgement): an approver of a production
+            # deploy card who EXPLICITLY acknowledges (acknowledge_findings true) its open "a
+            # person decides" findings with a reason has it recorded on this card, for this
+            # build — who, when, why and which findings — before the approval (the first of two
+            # commits with it), so the production bar honours exactly that decision.
+            if not system_policy:
+                from . import quality_bar as _quality_bar
+
+                try:
+                    _quality_bar.record_acknowledgement(
+                        connection, row, actor=actor,
+                        principal_id=(getattr(delegated, "person_principal_id", None)
+                                      if delegated is not None else
+                                      identity_ctx.principal.id if identity_ctx is not None
+                                      else None),
+                        note=note, acknowledge=acknowledge_findings)
+                except ValueError as refused:
+                    raise InvalidDecisionTransitionError(str(refused)) from refused
             if identity_ctx is not None:
                 from ..identity import approvals as _approvals
 

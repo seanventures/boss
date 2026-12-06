@@ -166,9 +166,13 @@ describe("W2: the decision card's section", () => {
     expect(q("acc-card-verdict")!.textContent).toBe("Accepted");
     expect(q("acc-card-line")!.textContent).toContain("All 14 must-haves met");
     expect(q("acc-send-back")).toBeNull();
-    const lean = { acceptance: CARD_REC.acceptance };
+    // "A follow-up is queued; the run did not wait" only when a follow-up really exists.
+    const lean = { acceptance: CARD_REC.acceptance, followup_run_id: "crun_fu1" };
     await act(async () => { root.render(<AcceptanceCardSection recommendation={lean} projectId={PROJECT_ID} />); });
     expect(q("acc-card-lean")!.textContent).toContain("acceptance: not met");
+    const noFollowUp = { acceptance: { ...CARD_REC.acceptance, open_tickets: [] } };
+    await act(async () => { root.render(<AcceptanceCardSection recommendation={noFollowUp} projectId={PROJECT_ID} />); });
+    expect(q("acc-card-lean")).toBeNull();
     expect(q("acc-send-back")).toBeNull();
   });
 });

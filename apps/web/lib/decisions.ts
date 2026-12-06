@@ -83,7 +83,28 @@ export type DecisionSeparation = {
    *  approve: the CEO or CAO seat (Ana Diaz, Raj Patel), not the requester". A new Admin outside
    *  those seats used to learn it only from the refusal after pressing Approve. */
   approversWords?: string | null;
+  /** The people behind approversWords (engine approvals.eligible_people: seat holders, one per
+   *  person, never the requester) and the seat in words, so the card can show three and "+N more". */
+  approvers?: { holders: string[]; seatWords: string } | null;
 };
+
+/** WHO CAN APPROVE, SHORT (video 2: a long list with the requester's other account and
+ *  duplicates): eligible people once each (deduped by name, case-insensitively), at most `max`
+ *  shown, the rest counted and named in the tooltip. */
+export function approverList(holders: string[], max = 3): { shown: string[]; more: number; rest: string[] } {
+  const seen = new Set<string>();
+  const people: string[] = [];
+  for (const raw of holders) {
+    const name = String(raw ?? "").trim();
+    const key = name.toLowerCase();
+    if (!name || seen.has(key)) continue;
+    seen.add(key);
+    people.push(name);
+  }
+  const shown = people.slice(0, max);
+  const rest = people.slice(max);
+  return { shown, more: rest.length, rest };
+}
 
 /** The separation-of-duties rule a card carries, read defensively (the generated type predates it). */
 export function parseSeparation(raw: unknown): DecisionSeparation | null {
@@ -96,7 +117,16 @@ export function parseSeparation(raw: unknown): DecisionSeparation | null {
            waivedWords: typeof value.waived_words === "string" && value.waived_words ? value.waived_words : null,
            progressWords: typeof value.progress_words === "string" && value.progress_words ? value.progress_words : null,
            why: typeof value.why === "string" && value.why ? value.why : null,
-           approversWords: typeof value.approvers_words === "string" && value.approvers_words ? value.approvers_words : null };
+           approversWords: typeof value.approvers_words === "string" && value.approvers_words ? value.approvers_words : null,
+           approvers: parseApprovers(value.approvers) };
+}
+
+function parseApprovers(raw: unknown): DecisionSeparation["approvers"] {
+  if (!raw || typeof raw !== "object") return null;
+  const v = raw as Record<string, unknown>;
+  const holders = Array.isArray(v.holders) ? v.holders.filter((h): h is string => typeof h === "string" && !!h.trim()) : [];
+  const seatWords = typeof v.seat_words === "string" ? v.seat_words : "";
+  return holders.length && seatWords ? { holders, seatWords } : null;
 }
 
 export type DecisionAttention = "needs_action" | "expired" | "resolved";

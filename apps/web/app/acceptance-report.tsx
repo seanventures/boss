@@ -536,7 +536,12 @@ export function AcceptanceCardSection({ recommendation, decisionId, projectId, o
   const rounds = typeof recommendation.auto_rounds_done === "number" ? recommendation.auto_rounds_done : 0;
   const profile = typeof recommendation.profile === "string" ? recommendation.profile : "";
   const reportHref = runHref || (c.workflowRunId ? linkTo({ area: "delivery_workflows", wfr: c.workflowRunId }) : "");
-  const labelled = !c.accepted && !options.length && c.verdict !== "not_run";
+  // "A FOLLOW-UP IS QUEUED; THE RUN DID NOT WAIT" only when both are true (video 2: it was said
+  // on a production card that was itself the run waiting, with no follow-up anywhere).
+  const followUp = c.openTickets.find((t) => t.followupRunId)?.followupRunId
+    || (typeof recommendation.followup_run_id === "string" ? recommendation.followup_run_id : "");
+  const labelled = !c.accepted && !options.length && c.verdict !== "not_run" && Boolean(followUp)
+    && !c.summary.needsAck;
   const asCheck = { id: c.checkId, items: c.items, commands: [] as AccCommand[] };
   return (
     <section className="acc acc-cardsec" aria-label="Acceptance" data-testid="acc-card">
@@ -549,7 +554,7 @@ export function AcceptanceCardSection({ recommendation, decisionId, projectId, o
         <p className="acc-lean" data-testid="acc-card-lean">
           <span className="acc-st" data-tone="amber"><Warning size={11} weight="bold" aria-hidden />acceptance: not met</span>
           <span className="acc-st" data-tone="idle">draft</span>
-          <span>The PR opened{c.openTickets.length ? `, ${c.openTickets.length} ticket${c.openTickets.length === 1 ? " was" : "s were"} filed` : ""} and a follow-up is queued. Nothing was lost; the run did not wait.</span>
+          <span>{c.prUrl ? "The PR opened" : "The work went on"}{c.openTickets.length ? `, ${c.openTickets.length} ticket${c.openTickets.length === 1 ? " was" : "s were"} filed` : ""} and a follow-up is queued. Nothing was lost; the run did not wait.</span>
         </p>
       ) : null}
       {c.accepted ? (

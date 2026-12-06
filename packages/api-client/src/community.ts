@@ -2049,6 +2049,8 @@ export type DecisionActionRequest = {
   content_hash?: string;
   /** A person overriding BOSS's merge gate (e.g. merging with checks failing); needs a note. */
   force?: boolean;
+  /** The person read the open "a person decides" findings and approves with them; needs a note. */
+  acknowledge_findings?: boolean;
 };
 
 export type LegacyExposureSettleRequest = {

@@ -218,6 +218,42 @@ def _names(db: Any, ids: list[str]) -> dict[str, str]:
     return out
 
 
+def _identities(db: Any, ids: list[str]) -> dict[str, tuple[str, str]]:
+    """Each principal's (lowercased email, lowercased display name), to tell one PERSON from one
+    account: the requester's alternate account and a person seated twice read as one."""
+    if not ids:
+        return {}
+    rows = db.execute(text(
+        "SELECT p.id, p.display_name, u.email FROM identity_principals p "
+        "LEFT JOIN identity_users u ON u.principal_id = p.id WHERE p.id = ANY(:i)"),
+        {"i": ids}).mappings().all()
+    return {r["id"]: (str(r["email"] or "").strip().lower(),
+                      str(r["display_name"] or "").strip().lower()) for r in rows}
+
+
+def eligible_people(db: Any, ids: list[str], exclude: Any = ()) -> list[str]:
+    """`ids` as PEOPLE who may approve: one entry per person (deduped by email, else by name), and
+    never the requester — neither the requester's own principal nor another account of theirs
+    (same email or same name). Video 2: the card listed the requester's alternate account and the
+    same person twice."""
+    excluded = {str(x).strip().lower() for x in exclude or () if str(x or "").strip()}
+    known = _identities(db, list(dict.fromkeys([*ids, *(x for x in exclude or () if x)])))
+    theirs = {v for pid, (email, name) in known.items() if str(pid).lower() in excluded
+              for v in (email, name) if v}
+    out: list[str] = []
+    seen: set[str] = set()
+    for pid in dict.fromkeys(ids):
+        email, name = known.get(pid, ("", ""))
+        if str(pid).lower() in excluded or (email and email in theirs) or (name and name in theirs):
+            continue
+        key = email or name or str(pid)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(pid)
+    return out
+
+
 def recorded(db: Any, decision_id: str) -> list[dict[str, Any]]:
     rows = db.execute(text(
         "SELECT principal_id, seat_key, approved_at FROM identity_decision_approvals "
@@ -239,7 +275,7 @@ def seat_refusal(db: Any, org_id: str, tier: int, wanted: tuple[str, ...]) -> Ap
     """Who to ask, not just "ask an Admin": the refusal names the people who hold the seat(s) now
     and where seats are changed (Identity › Approval seats). A vacant seat says an Owner stands in."""
     held = holders(db, org_id)
-    ids = list(dict.fromkeys(pid for seat in wanted for pid in held.get(seat, ())))
+    ids = eligible_people(db, list(dict.fromkeys(pid for seat in wanted for pid in held.get(seat, ()))), ())
     names = _names(db, ids)
     listed = [{"principal_id": pid, "display_name": names.get(pid, pid)} for pid in ids]
     seat_words = " or ".join(wanted)
@@ -265,19 +301,21 @@ def seat_label(key: str) -> str:
                                             str(key).replace("-", "_").split("_") if w)
 
 
-def who_may_approve(db: Any, org_id: str, tier: Any) -> Optional[dict[str, Any]]:
+def who_may_approve(db: Any, org_id: str, tier: Any, exclude: Any = ()) -> Optional[dict[str, Any]]:
     """WHO CAN APPROVE, SAID ON THE CARD BEFORE ANYONE TRIES (video 2 practice run: a new Admin
     outside the CEO/CAO seats learned it only from the refusal after pressing Approve).
     {seats, holders: [names], words}: "Who can approve: the CEO or CAO seat (Ana Diaz, Raj
     Patel), not the requester". A vacant seat says an Owner stands in, as seat_refusal does.
-    None when the tier needs no seat, or one person approves every tier (the waiver)."""
+    None when the tier needs no seat, or one person approves every tier (the waiver). `exclude`:
+    the requester's ids (eligible_people drops them and their other accounts, and dedupes)."""
     wanted = seats_for_tier(tier)
     if not wanted:
         return None
     if waiver(db, org_id)["effective"]:
         return None
     held = holders(db, org_id)
-    ids = list(dict.fromkeys(pid for seat in wanted for pid in held.get(seat, ())))
+    ids = eligible_people(db, list(dict.fromkeys(pid for seat in wanted for pid in held.get(seat, ()))),
+                          exclude)
     names = _names(db, ids)
     people = [names.get(pid) or "someone" for pid in ids]
     seat_words = " or ".join(seat_label(s) for s in wanted)
@@ -288,7 +326,7 @@ def who_may_approve(db: Any, org_id: str, tier: Any) -> Optional[dict[str, Any]]
             who += f"; an Owner stands in for the vacant {' or '.join(seat_label(s) for s in vacant)}"
     else:
         who = f"an Owner (the {seat_words} seat is vacant)"
-    return {"seats": list(wanted), "holders": people, "vacant": vacant,
+    return {"seats": list(wanted), "holders": people, "vacant": vacant, "seat_words": f"the {seat_words} seat",
             "words": f"Who can approve: {who}, not the requester", "href": SEATS_SCREEN}
 
 

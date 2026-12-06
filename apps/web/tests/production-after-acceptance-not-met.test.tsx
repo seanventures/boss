@@ -32,10 +32,10 @@ const card = (acceptance: Record<string, unknown>, offers: unknown[]) => ({
 }) as unknown as DecisionFeedItem;
 
 describe("the production card carries the run's Acceptance verdict", () => {
-  it("says Not met · 2 gaps, in red, with the run report one press away", () => {
+  it("says Not met · 2 gaps, amber (a person decides, not a failure), with the run report one press away", () => {
     const lines = decisionCardLines(card(notMet, []), "p1");
     expect(lines.phrases).toContain("Acceptance: Not met · 2 gaps");
-    expect(lines.tone).toBe("bad");
+    expect(lines.tone).toBe("warn");
     const link = lines.links.find((l) => l.testid === "decision-link-acceptance-report");
     expect(link?.label).toBe("Run report");
     expect(link?.href).toContain("wfr=wfr_live2");
@@ -48,7 +48,7 @@ describe("the production card carries the run's Acceptance verdict", () => {
     expect(lines.tone).not.toBe("bad");
   });
 
-  it("Approve stays disabled until the person ticks that they read the gaps", async () => {
+  it("Approve stays disabled until the person ticks that they read the gaps and says why", async () => {
     const d = card(notMet, [
       { action: "approve", label: "Approve with the gaps", tone: "reject", effect: "…", needs: "note" },
       { action: "reject", label: "Reject", tone: "reject", effect: "" }]);
@@ -61,6 +61,14 @@ describe("the production card carries the run's Acceptance verdict", () => {
     const box = ack.querySelector("input[type=checkbox]") as HTMLInputElement;
     const { act } = await import("react");
     await act(async () => { box.click(); });
+    // The reason is required too: ticked alone, Approve still waits.
+    expect(($('[data-testid="decision-approve"]') as HTMLButtonElement).disabled).toBe(true);
+    const note = $('[data-testid="decision-reason"]') as HTMLTextAreaElement;
+    expect(note.required).toBe(true);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(note, "Known gap, tracked");
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     expect(($('[data-testid="decision-approve"]') as HTMLButtonElement).disabled).toBe(false);
   });
 });

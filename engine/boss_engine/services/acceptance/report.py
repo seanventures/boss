@@ -220,13 +220,13 @@ def verdict_banner(check: Mapping[str, Any], *,
         bits.append(f"{unjudged_n} not judged")
     if human_n:
         bits.append(f"{human_n} need a person")
+    open_major = sum(
+        1 for r in open_list
+        if str(r.get("status") or "open") in _ledger.LIVE
+        and (r.get("kind") == "acceptance_gap"
+             or str(r.get("severity") or "").lower() in _BLOCKING_SEVERITIES)
+    ) if blocking else 0
     if blocking and verdict in ("met", "no_items"):
-        open_major = sum(
-            1 for r in open_list
-            if str(r.get("status") or "open") in _ledger.LIVE
-            and (r.get("kind") == "acceptance_gap"
-                 or str(r.get("severity") or "").lower() in _BLOCKING_SEVERITIES)
-        )
         bits.append(f"{open_major} open finding{'s' if open_major != 1 else ''}")
 
     counts_text = " · ".join(bits) if bits else (check.get("why") or verdict)
@@ -272,6 +272,8 @@ def verdict_banner(check: Mapping[str, Any], *,
         "headline": headline,
         "detail": " · ".join(detail_parts),
         "diff_line": diff_line,
+        # The open findings the headline counts (0 when none block): the card's one number.
+        "open_findings": open_major if verdict in ("met", "no_items") else 0,
         "counts": {
             "met": met_n, "partial": partial_n, "missing": missing_n,
             "human": human_n, "unjudged": unjudged_n,

@@ -47,6 +47,9 @@ THE STEPS (each assertion is one row, one line of reason when it fails):
      …" blocker when it starts, its Production step waits on it BEFORE any production card (no
      card, plain words, no tool name), and once the target is added the blocker clears, the
      card opens and the run completes with the file in production.
+  6. A PERSON DECIDES: a partner-line "a person decides" MAJOR open on the production card;
+     acknowledging it without a reason is refused; both people approve, one acknowledging it with
+     a reason; the run completes with the file in production, the acknowledgement audited.
 
 KNOWN FAILURES are never hidden: --known <check> (or BOSS_ONBOARDING_KNOWN=a,b) reports such a
 check as KNOWN-FAIL (and says so loudly the day it passes); the check itself is never relaxed.
@@ -1278,6 +1281,118 @@ def _step5(self: "Chain") -> None:
     row("5.no_target.resumes_once_added", resumes_once_added)
 
 
+#: The finding step 6 puts on the build's review: a MAJOR on the partner's own unchanged line,
+#: in the words remediation_review gives it (the scripted engine's review names none).
+PARTNER_FINDING = ("FINDING: MAJOR {target}:1 — [in the partner's file, not introduced by the fix "
+                   "— a person decides] the partner's tenant header predates the fix and should "
+                   "be reviewed by the partner")
+
+
+def _step6(self: "Chain") -> None:
+    """6. A PERSON DECIDES (Demo video 2: both approvers approved the production card, one with a
+    note acknowledging an open "[in the partner's file ... a person decides]" MAJOR, and the
+    production bar still refused and the run deadlettered): the review holds such a finding when
+    the production card opens; approving without a reason while acknowledging is refused; both
+    people approve, one with `acknowledge_findings` and a reason; the run completes with the file
+    in production and the acknowledgement on the card and in the audit trail."""
+    from e2e.harness.client import ApiError
+
+    f: dict[str, Any] = {"answers": [], "no_reason": [], "injected": None}
+    self.facts["6"] = f
+
+    def inject(rid: str) -> None:
+        run_id = self.w.one(
+            "SELECT id FROM code_task_runs WHERE finalize_ctx->>'workflow_run_id' = :w OR "
+            "finalize_ctx->'origin'->>'workflow_run_id' = :w ORDER BY created_at DESC LIMIT 1", w=rid)
+        need(run_id, "the run has no build to hold the partner's finding")
+        line = PARTNER_FINDING.format(target=TARGET)
+        with self.w.db.begin() as c:
+            c.execute(self.w.text(
+                "UPDATE quality_gates SET evidence = jsonb_set(COALESCE(evidence, '{}'::jsonb), "
+                "'{review_summary}', to_jsonb(COALESCE(evidence->>'review_summary', '') || "
+                "E'\\n' || CAST(:l AS TEXT))) WHERE id = (SELECT id FROM quality_gates WHERE "
+                "code_task_run_id = :r ORDER BY created_at DESC LIMIT 1)"), {"l": line, "r": run_id})
+        f["injected"] = run_id
+
+    def answer(d: dict) -> None:
+        q = str(d["question"])
+        if q.startswith("Approve code change"):
+            return
+        if q.startswith("Production") and f["injected"] is None:
+            inject(f["run"])
+        f["answers"].append(q)
+        acked = False
+        for role in ("owner", "admin", "operator"):
+            if q.startswith("Production") and not acked:
+                try:
+                    self.w.call("POST", f"/v1/decisions/{d['id']}/approve",
+                                {"note": "", "acknowledge_findings": True}, role=role)
+                    f["no_reason"].append((role, "approved"))
+                except ApiError as exc:
+                    f["no_reason"].append((role, exc.status, str(exc)[:300]))
+            body = ({"note": "Read the partner's open finding; the partner owns that line and "
+                             "fixes it in their next revision.", "acknowledge_findings": True}
+                    if q.startswith("Production") and not acked else {"note": "onboarding chain"})
+            try:
+                out = self.w.call("POST", f"/v1/decisions/{d['id']}/approve", body, role=role)
+            except ApiError:
+                continue
+            acked = acked or q.startswith("Production")
+            if (out or {}).get("status") != "awaiting_second_approval":
+                break
+
+    try:
+        f["start"] = self.w.one("SELECT now()")
+        f["content"] = (PARTNER / "lumen-pay.corrected.yaml").read_text().rstrip("\n") + \
+            "\n# revision 3: a person decides the partner's finding\n"
+        f["run"] = rid = self.w.start(f["content"], TITLE + " (a person decides)")
+        status, _steps = self.run_until_end(rid, answer=answer)
+        f["status"] = status
+        f["cards"] = self.w.q(
+            "SELECT id, status, recommendation->'open_findings_acknowledged' AS acks FROM decisions "
+            "WHERE project_id = :p AND created_at >= :t AND question ILIKE 'Production%'",
+            p=PROJECT, t=f["start"])
+        f["events"] = self.w.q(
+            "SELECT actor, data FROM events WHERE event_type = 'decision.open_findings_acknowledged' "
+            "AND created_at >= :t", t=f["start"])
+    except Exception as exc:  # noqa: BLE001
+        f["stopped"] = f"step 6 stopped: {exc}"[:400]
+
+    def no_reason_refused() -> str:
+        f6 = self.need_facts("6", "no_reason")
+        said = [x for x in f6["no_reason"] if len(x) > 2 and x[1] == 409 and "needs your reason" in x[2]]
+        approved = [x for x in f6["no_reason"] if x[1] == "approved"]
+        need(not approved, f"an acknowledgement without a reason was accepted: {approved}")
+        need(said, f"acknowledging without a reason was not refused in words: {f6['no_reason']}")
+        return "acknowledging without a reason: 409, " + said[0][2][:80]
+
+    def acknowledged_proceeds() -> str:
+        f6 = self.need_facts("6", "status")
+        need(f6["injected"], "no production card opened to hold the partner's finding")
+        need(f6["status"] == "completed",
+             f"the run ended {f6['status']} after both approved with the finding acknowledged")
+        shipped = self.w.gateways["production"].directory / "lumen-pay.yaml"
+        need(shipped.exists() and shipped.read_text() == f6["content"],
+             "the revision did not reach production")
+        return "approved with the finding acknowledged: run completed, file in production"
+
+    def acknowledgement_audited() -> str:
+        f6 = self.need_facts("6", "cards", "events")
+        acks = [a for c in f6["cards"] for a in (c["acks"] or [])]
+        need(acks, "no acknowledgement on the production card")
+        a = acks[0]
+        need(a.get("reason") and a.get("at") and a.get("actor") and a.get("findings"),
+             f"the acknowledgement lacks who/when/why/which: {sorted(a)}")
+        need(any("a person decides" in x for x in a["findings"]),
+             f"the acknowledgement does not list the partner's finding: {a['findings']}")
+        need(f6["events"], "no decision.open_findings_acknowledged event in the audit trail")
+        return f"{len(acks)} acknowledgement(s), {len(f6['events'])} audit event(s)"
+
+    row("6.person_decides.ack_without_reason_refused", no_reason_refused)
+    row("6.person_decides.acknowledged_deploy_proceeds", acknowledged_proceeds)
+    row("6.person_decides.acknowledgement_audited", acknowledgement_audited)
+
+
 def journey(args: argparse.Namespace, work: Path, out: Path) -> int:
     started = time.monotonic()
     stack: Optional[Stack] = None
@@ -1297,8 +1412,12 @@ def journey(args: argparse.Namespace, work: Path, out: Path) -> int:
         if ok and w is not None:
             chain = Chain(w)
             Chain.step5 = _step5  # type: ignore[attr-defined]
+            Chain.step6 = _step6  # type: ignore[attr-defined]
             steps = {s.strip() for s in args.steps.split(",") if s.strip()}
-            for n in ("1", "2", "3", "4", "5"):
+            # Step 6 rides with step 5 (the gate script's default step list predates it).
+            if "5" in steps:
+                steps.add("6")
+            for n in ("1", "2", "3", "4", "5", "6"):
                 if n in steps:
                     getattr(chain, f"step{n}")()
     finally:
@@ -1317,7 +1436,7 @@ def main() -> int:
     global LOG
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
-    ap.add_argument("--steps", default=os.environ.get("BOSS_ONBOARDING_STEPS") or "1,2,3,4,5")
+    ap.add_argument("--steps", default=os.environ.get("BOSS_ONBOARDING_STEPS") or "1,2,3,4,5,6")
     ap.add_argument("--known", action="append", default=[])
     ap.add_argument("--faults", default="unrequested_edit,loosen_cors")
     args = ap.parse_args()

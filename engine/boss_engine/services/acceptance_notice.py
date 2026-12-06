@@ -55,7 +55,14 @@ def notice(verdict: Any, counts: Mapping[str, Any], *, workflow_run_id: str,
     v = str(banner["verdict"])
     met = v == "met"
     gaps = 0 if met else gaps_of(counts)
+    # ONE NUMBER ON THE CARD (video 2): "I've read the 0 gaps" beside "Not accepted · 1 open
+    # finding". `open` is what the words count — the gaps, else the open findings — and `must`
+    # is the must-haves met of those checked, so no surface recounts.
+    findings = 0 if met or gaps else int(banner.get("open_findings") or 0)
+    bc = dict(banner.get("counts") or {})
+    must = {"met": int(bc.get("met") or 0), "total": sum(int(bc.get(k) or 0) for k in bc)}
     return {"verdict": v, "met": met, "gaps": gaps, "words": _report.verdict_words(banner),
+            "open": gaps or findings, "findings": findings, "must_haves": must,
             "needs_ack": v == "not_met", "workflow_run_id": workflow_run_id,
             **({"check_id": check_id} if check_id else {})}
 

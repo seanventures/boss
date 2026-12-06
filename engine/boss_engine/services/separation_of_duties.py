@@ -311,7 +311,9 @@ def with_progress(connection: Any, rule: Optional[dict[str, Any]],
             if org and waiver(connection, org)["effective"]:
                 point.commit()
                 return rule
-            who = _who_may_approve(connection, org, tier, who_may_approve) if org else None
+            asked = _requester_keys(connection, org, decision) if org else set()
+            who = _who_may_approve(connection, org, tier,
+                                   lambda db, o, t: who_may_approve(db, o, t, exclude=asked)) if org else None
             approvals = (recorded(connection, str(decision["id"]))
                          if tier in TWO_PERSON_TIERS else None)
         except Exception as error:  # noqa: BLE001 — an install without identity tables
@@ -323,7 +325,7 @@ def with_progress(connection: Any, rule: Optional[dict[str, Any]],
     out = dict(rule)
     if who:
         out.update(approvers_words=who["words"],
-                   approvers={k: who[k] for k in ("seats", "holders", "vacant", "href")})
+                   approvers={k: who.get(k) for k in ("seats", "holders", "vacant", "href", "seat_words")})
     if approvals is None:
         return out
     names = [str(a.get("display_name") or "someone") for a in approvals]
@@ -384,6 +386,15 @@ def requesters(connection: Connection, decision: Mapping[str, Any]) -> list[str]
         if is_person(who, connection, project_id or None):
             people.append(who)
     return people
+
+
+def _requester_keys(connection: Any, org_id: str, decision: Mapping[str, Any]) -> set[str]:
+    """The requester's every spelling, for "who can approve": they are never listed. Empty when
+    nobody can be read — the line then lists the seat holders, and the engine still refuses."""
+    try:
+        return _same_person_keys(connection, org_id, requesters(connection, decision))
+    except Exception:  # noqa: BLE001 — a courtesy line; the refusal still applies
+        return set()
 
 
 def _org_of(connection: Connection, project_id: str) -> Optional[str]:
