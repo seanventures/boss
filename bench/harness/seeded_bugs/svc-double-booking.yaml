@@ -1,0 +1,27 @@
+# Seeded bugs for the harness benchmark task svc-double-booking (BOSSAPP-1578). Held by the benchmark,
+# never shown to an agent. Each bug is a set of exact text edits on the task's REFERENCE
+# (the fixture overlaid with the scripted solution's non-test files); every `find` occurs
+# exactly once there. A test suite catches a bug when it passes on the reference and fails
+# with the bug applied (boss_engine/harness_bench/quality.py).
+bugs:
+- id: enclosing-booking-missed
+  class: regression
+  about: 'the original bug: a booking that encloses an existing one is accepted'
+  edits:
+  - file: src/bookings.js
+    find: "  return a.start < b.end && b.start < a.end;"
+    replace: "  return b.start >= a.start && b.start < a.end;"
+- id: back-to-back-clashes
+  class: off-by-one
+  about: a booking starting when another ends is refused as a clash
+  edits:
+  - file: src/bookings.js
+    find: "  return a.start < b.end && b.start < a.end;"
+    replace: "  return a.start <= b.end && b.start <= a.end;"
+- id: clash-across-rooms
+  class: missed-condition
+  about: a booking clashes with bookings of OTHER rooms at the same time
+  edits:
+  - file: src/bookings.js
+    find: "bookings.find((b) => b.room === booking.room && overlaps(b, booking))"
+    replace: "bookings.find((b) => overlaps(b, booking))"

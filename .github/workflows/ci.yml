@@ -145,6 +145,8 @@ jobs:
         run: |
           git config --global user.name "BOSS CI"
           git config --global user.email "ci@boss.invalid"
+      - name: Chromium for the UI tasks' held browser tests (Playwright is in apps/api/requirements.txt)
+        run: python -m playwright install --with-deps chromium
       - name: Harness benchmark on the scripted engine, against the committed baseline
         timeout-minutes: 10
         run: >

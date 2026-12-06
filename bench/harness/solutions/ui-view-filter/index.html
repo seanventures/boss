@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pantry</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Pantry</h1>
+      <form id="add" autocomplete="off">
+        <label for="name">Item</label>
+        <input id="name" name="name" placeholder="e.g. Oat milk" />
+        <label for="qty">How many</label>
+        <input id="qty" name="qty" type="number" min="1" step="1" value="1" />
+        <button type="submit">Add</button>
+      </form>
+      <p id="error" role="alert"></p>
+      <nav id="views" aria-label="Show">
+        <button type="button" data-view="all" aria-pressed="true">All</button>
+        <button type="button" data-view="tobuy" aria-pressed="false">To buy</button>
+        <button type="button" data-view="bought" aria-pressed="false">Bought</button>
+      </nav>
+      <ul id="list" aria-label="Shopping list"></ul>
+      <p id="remaining" aria-live="polite"></p>
+    </main>
+    <script type="module" src="src/app.js"></script>
+  </body>
+</html>

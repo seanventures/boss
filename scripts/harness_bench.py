@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """THE HARNESS BENCHMARK RUNNER (BOSSAPP-959). Entered as `scripts/harness-bench`.
 
-    scripts/harness-bench run --engine scripted [--tasks all|<ids>] [--repeat N]
-                              [--baseline NAME] [--save-baseline NAME] [--dry-run] ...
+    scripts/harness-bench run --engine scripted [--tasks all|<ids or globs>] [--repeat N]
+                              [--arm core|templates] [--baseline NAME] [--save-baseline NAME]
+                              [--dry-run] ...
     scripts/harness-bench run --engine claude_code --budget-usd 20 --allow-unisolated ...
     scripts/harness-bench run --engine claude_code --level bare --budget-usd 40 ...   the
                               plain-coding-agent baseline (BOSSAPP-977): the engine's own loop
@@ -18,7 +19,8 @@ BOSS's REAL governed pipeline on the chosen engine — the engines gate's way (t
 engines.py), in this process. It then reads what the build cost and did from the database
 (harness_bench/metrics.py), clones the pull request's head and runs the task's acceptance checks
 itself: the task's own tests again, files that must exist or change, and tests held by the
-benchmark that the agent never saw. Each result is stored (harness_bench_runs / _results) and
+benchmark that the agent never saw. It then measures what the build's OWN tests are worth
+(harness_bench/quality.py, BOSSAPP-1578): tests added, seeded bugs caught, mutation score. Each result is stored (harness_bench_runs / _results) and
 written to a JSON report; with --baseline it is compared (harness_bench/compare.py) and the exit
 code says whether a guard failed.
 
@@ -79,11 +81,13 @@ os.environ.setdefault("BOSS_BUILD_SERVICES_PREFIX", "boss_test_bench_svc_")
 os.environ.setdefault("BOSS_IDENTITY_SERVER_KEY",
                       "dGVzdC1vbmx5LWlkZW50aXR5LXNlcnZlci1rZXktLS0tLS0tLS0tLS0tLS0=")
 
-from boss_engine.harness_bench import LEVELS, REPORT_SCHEMA, compare as cmp_mod  # noqa: E402
+from boss_engine.harness_bench import ARMS, LEVELS, REPORT_SCHEMA, compare as cmp_mod  # noqa: E402
 from boss_engine.harness_bench import metrics as metrics_mod  # noqa: E402
+from boss_engine.harness_bench import quality as quality_mod  # noqa: E402
 from boss_engine.harness_bench import store  # noqa: E402
 from boss_engine.harness_bench.suite import (  # noqa: E402
-    SCRIPTED_FAULTS, SuiteError, load_suite, resolve, rules_for, select_tasks, tree_files,
+    SCRIPTED_FAULTS, SuiteError, load_suite, resolve, rules_for, select_tasks, task_requirements,
+    tree_files,
 )
 
 OWNER = "bench"
@@ -99,7 +103,9 @@ FORCED = {"enable_code_task": True, "governed_coding_pipeline": True}
 #: Knobs the pipeline reads with getattr(settings, name, default) instead of a declared field.
 UNDECLARED_KNOBS = {"code_review_inrun_max_rounds": 2}
 _TEST_DB = re.compile(r"^boss_test\w*$")
-_SAFE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT")
+#: PLAYWRIGHT_BROWSERS_PATH: where the UI tasks' held browser tests find Chromium, when it is
+#: not the default cache under HOME.
+_SAFE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "PLAYWRIGHT_BROWSERS_PATH")
 
 
 class Refused(Exception):
@@ -188,6 +194,35 @@ def parse_sets(pairs: list[str]) -> dict[str, Any]:
     return out
 
 
+#: How the runner proves the host can run the held BROWSER tests (the UI fixtures): the same
+#: `python3` the acceptance commands use, Playwright importable, Chromium launchable.
+_BROWSER_PROBE = ("from playwright.sync_api import sync_playwright\n"
+                  "p = sync_playwright().start()\n"
+                  "b = p.chromium.launch()\n"
+                  "b.close()\n"
+                  "p.stop()\n")
+
+
+def host_preflight(needs: set[str]) -> list[str]:
+    """Why this host cannot run the selected tasks' held tests (an empty list: it can). A UI task
+    whose browser tests cannot run would fail its acceptance for a reason that is not the
+    harness's, so the run is refused up front instead."""
+    why = []
+    if "browser" in needs:
+        try:
+            done = subprocess.run(["python3", "-c", _BROWSER_PROBE], capture_output=True,
+                                  text=True, timeout=120, env=_safe_env())
+            ok = done.returncode == 0
+            detail = (done.stderr or done.stdout).strip().splitlines()[-1:] if not ok else []
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            ok, detail = False, [str(exc)]
+        if not ok:
+            why.append("the UI tasks' held tests run in a browser, and this host cannot start one "
+                       f"({' '.join(detail)[:200]}): pip install playwright==1.60.0 && python3 -m "
+                       "playwright install chromium, or leave the ui-* tasks out with --tasks")
+    return why
+
+
 def boss_revision() -> tuple[str, bool]:
     def git(*args):
         return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True,
@@ -198,11 +233,11 @@ def boss_revision() -> tuple[str, bool]:
 
 
 def run_config(*, suite, engine_spec, model, level, settings, overrides, caps, extra_faults,
-               scripted: bool) -> tuple[dict[str, Any], str]:
+               scripted: bool, arm: str = "core") -> tuple[dict[str, Any], str]:
     knobs = {k: getattr(settings, k, UNDECLARED_KNOBS.get(k)) for k in KNOBS}
     knobs.update({k: v for k, v in overrides.items() if k in KNOBS})
     config = {
-        "engine": engine_spec, "model": model, "level": level,
+        "engine": engine_spec, "model": model, "level": level, "arm": arm,
         "profile": (suite.get("defaults") or {}).get("profile"),
         "risk_tier": (suite.get("defaults") or {}).get("risk_tier"),
         "settings": knobs,
@@ -347,7 +382,29 @@ def acceptance_checks(suite: dict[str, Any], task: dict[str, Any], *, bare: Path
         check(f"held acceptance tests: {command}", r["ok"],
               f"exit {r['exit_code']} in {r['seconds']}s: {r['tail'][-600:]}")
     return {"passed": all(c["ok"] for c in checks), "checks": checks, "head": head,
-            "changed_files": sorted(changed)}
+            "changed_files": sorted(changed), "checkout": str(dest)}
+
+
+def quality_checks(suite: dict[str, Any], task: dict[str, Any], result: dict[str, Any], *,
+                   acceptance: dict[str, Any], base_sha: str, work: Path) -> None:
+    """What the build's own tests are worth (BOSSAPP-1578, harness_bench/quality.py), measured
+    on the branch the acceptance checks checked out, into result["metrics"] and
+    result["quality"]. A branch that never arrived scores zero; a check that breaks is recorded
+    as an error and never fails the run."""
+    metrics = result.setdefault("metrics", {})
+    checkout = acceptance.get("checkout")
+    if not checkout:
+        metrics.update(quality_mod.empty_metrics())
+        result["quality"] = {"skipped": "no branch to measure"}
+        return
+    try:
+        q = quality_mod.measure_quality(suite, task, checkout=Path(checkout), base_sha=base_sha,
+                                        work=work / "quality", run=_run_command)
+        metrics.update(q["metrics"])
+        result["quality"] = q["detail"]
+    except Exception as exc:  # noqa: BLE001 — a measuring fault is recorded, the run goes on
+        metrics.update(quality_mod.empty_metrics())
+        result["quality"] = {"error": f"{type(exc).__name__}: {exc}"[:500]}
 
 
 def run_task(world: World, suite: dict[str, Any], task: dict[str, Any], *, iteration: int,
@@ -465,6 +522,7 @@ def run_task(world: World, suite: dict[str, Any], task: dict[str, Any], *, itera
     measured = metrics_mod.measure(record, wall_s=wall, acceptance=acceptance)
     result.update(measured)
     result["acceptance"] = acceptance
+    quality_checks(suite, task, result, acceptance=acceptance, base_sha=base_sha, work=world.work)
     # The release gate's own end-of-build checks (scripts/e2e_gate_agent.py), as information.
     result["gate_agent_checks"] = [
         {"check": name, "ok": ok, "detail": detail[:200]}
@@ -581,6 +639,10 @@ def run_bare_task(world: World, suite: dict[str, Any], task: dict[str, Any], *, 
         acceptance=acceptance,
         branch=(branch if changed else None),
     )
+    quality_checks(suite, task, result, acceptance=acceptance, base_sha=base_sha, work=world.work)
+    # The engine's own loop reports no fix rounds, so how many test runs it took is unknown.
+    result["metrics"]["test_iterations_to_green"] = None
+    unknown = [*unknown, "test_iterations_to_green"]
     if timed_out:
         result["timed_out"] = True
     if unknown:
@@ -606,6 +668,13 @@ def cmd_run(args: argparse.Namespace) -> int:
                       "(guided and stepwise arrive with phase 3)")
     if args.repeat < 1:
         raise Refused("--repeat must be at least 1")
+    if args.arm not in ARMS:
+        raise Refused(f"--arm {args.arm!r}: one of {', '.join(ARMS)}")
+    if args.arm != "core" and harness != "scripted" and not args.dry_run:
+        # Until BOSSAPP-1579 (T16) wires what the templates arm installs, a real-engine run in it
+        # would spend money measuring the core arm under another name.
+        raise Refused(f"--arm {args.arm} is recorded only until BOSSAPP-1579 wires it: a real "
+                      "engine would spend money on the core arm under another name")
     extra_faults = [f.strip() for f in (args.scripted_faults or "").split(",") if f.strip()]
     if extra_faults and harness != "scripted":
         raise Refused("--scripted-faults applies to the scripted engine only")
@@ -626,18 +695,23 @@ def cmd_run(args: argparse.Namespace) -> int:
     overrides = parse_sets(args.set)
     if args.level == "bare" and overrides:
         raise Refused("--set configures the governed pipeline; the bare level runs none of it")
+    host_why = host_preflight(task_requirements(suite, tasks))
+    if host_why and not args.dry_run:
+        raise Refused("; ".join(host_why))
+    for w in host_why:
+        say(f"dry run, but a real run would stop here: {w}")
     from boss_engine.config import get_settings
 
     settings = get_settings().model_copy(update={**FORCED, **overrides})
     config, fingerprint = run_config(suite=suite, engine_spec=args.engine, model=model,
                                      level=args.level, settings=settings, overrides=overrides,
                                      caps=args.scripted_caps, extra_faults=extra_faults,
-                                     scripted=harness == "scripted")
+                                     scripted=harness == "scripted", arm=args.arm)
     boss_sha, dirty = boss_revision()
     rules = rules_for(suite, args.engine)
     plan = [(i, t["id"]) for i in range(1, args.repeat + 1) for t in tasks]
     say(f"suite {suite['suite']} v{suite['version']} ({suite['_sha256'][:12]}), engine "
-        f"{args.engine}, level {args.level}, {len(tasks)} task(s) x {args.repeat} = "
+        f"{args.engine}, level {args.level}, arm {args.arm}, {len(tasks)} task(s) x {args.repeat} = "
         f"{len(plan)} build(s), config {fingerprint}, BOSS {boss_sha[:10]}{' (dirty)' if dirty else ''}")
     if args.dry_run:
         say("dry run: the plan, and nothing else (no database write, no build, no model call)")
@@ -662,7 +736,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     report_path = Path(args.report) if args.report else work / f"{run_id}.json"
     meta = {"id": run_id, "suite": suite["suite"], "suite_version": str(suite["version"]),
             "suite_sha256": suite["_sha256"], "engine": args.engine, "model": model,
-            "level": args.level, "boss_sha": boss_sha, "boss_dirty": dirty, "config": config,
+            "level": args.level, "arm": args.arm, "boss_sha": boss_sha, "boss_dirty": dirty,
+            "config": config,
             "config_fingerprint": fingerprint, "rules": rules,
             "task_ids": [t["id"] for t in tasks], "repeat": args.repeat,
             "budget_usd": args.budget_usd, "started_at": store.now_iso()}
@@ -710,6 +785,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                     f"{m.get('wall_s', 0):.1f}s calls={m.get('model_calls', 0)} "
                     f"turns={m.get('turns', 0)} repair={m.get('repair_rounds') or 0} "
                     f"interventions={m.get('interventions') or 0} "
+                    f"tests+={m.get('tests_added') or 0} "
+                    f"bugs={m.get('seeded_bugs_caught') or 0}/{m.get('seeded_bugs_total') or 0} "
+                    + (f"mutation={m['mutation_score']:.2f} " if m.get("mutation_score") is not None
+                       else "")
                     + ("cost=UNKNOWN" if cost is None else f"cost=${cost:.4f}")
                     + (f"  telemetry unknown: {', '.join(unknown)}" if unknown else "")
                     + (f"  failing: {', '.join(failing)}" if failing else "")
@@ -752,7 +831,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 return EXIT_REFUSED
             cmp = cmp_mod.compare(base, report, rules, allow_suite_change=args.allow_suite_change,
                                   allow_cross_engine=args.cross_engine,
-                                  allow_cross_level=args.cross_level)
+                                  allow_cross_level=args.cross_level,
+                                  allow_cross_arm=args.cross_arm)
             print(cmp_mod.render(cmp), flush=True)
             with contextlib.suppress(Exception), world.engine.begin() as c:
                 store.record_comparison(c, run_id, args.baseline, cmp)
@@ -766,6 +846,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             shutil.rmtree(work / "github", ignore_errors=True)
             shutil.rmtree(work / "accept", ignore_errors=True)
             shutil.rmtree(work / "bare", ignore_errors=True)
+            shutil.rmtree(work / "quality", ignore_errors=True)
     return code
 
 
@@ -806,7 +887,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
         rules = rules_for(load_suite(Path(args.suite) if args.suite else None), cand["run"]["engine"])
     cmp = cmp_mod.compare(base, cand, rules, allow_suite_change=args.allow_suite_change,
                           allow_cross_engine=args.cross_engine,
-                          allow_cross_level=args.cross_level)
+                          allow_cross_level=args.cross_level, allow_cross_arm=args.cross_arm)
     if args.json:
         print(json.dumps(cmp, indent=1, default=str))
     else:
@@ -888,7 +969,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="scripted | claude_code | codex | native:<model> (default scripted)")
     run.add_argument("--model", help="the model the engine runs (default: the engine's own)")
     run.add_argument("--level", default="delegate", help=f"scaffold level: {', '.join(LEVELS)}")
-    run.add_argument("--tasks", default="all", help="all, or comma-separated task ids")
+    run.add_argument("--tasks", default="all",
+                     help="all, or comma-separated task ids or globs (ui-*,svc-*,be-*)")
+    run.add_argument("--arm", default="core",
+                     help=f"the A/B arm: {', '.join(ARMS)} (recorded only until BOSSAPP-1579)")
     run.add_argument("--repeat", type=int, default=1, help="passes over the suite (spread needs >= 2)")
     run.add_argument("--budget-usd", type=float, help="the most the whole run may spend (list price)")
     run.add_argument("--baseline", help="compare with this baseline (a name or a report path)")
@@ -910,6 +994,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--cross-engine", action="store_true")
     run.add_argument("--cross-level", action="store_true",
                      help="compare across scaffold levels on purpose (pipeline vs bare)")
+    run.add_argument("--cross-arm", action="store_true",
+                     help="compare across arms on purpose (core vs templates)")
     run.add_argument("--keep-work", action="store_true", help="keep the local GitHub and checkouts")
     comp = sub.add_parser("compare", help="compare a run with a baseline")
     comp.add_argument("run", help="a run id (in --db-url) or a report .json")
@@ -921,6 +1007,8 @@ def build_parser() -> argparse.ArgumentParser:
     comp.add_argument("--cross-engine", action="store_true")
     comp.add_argument("--cross-level", action="store_true",
                       help="compare across scaffold levels on purpose (pipeline vs bare)")
+    comp.add_argument("--cross-arm", action="store_true",
+                      help="compare across arms on purpose (core vs templates)")
     rep = sub.add_parser("report", help="the harness score: the latest run per engine and level")
     rep.add_argument("--db-url")
     rep.add_argument("--json", action="store_true")

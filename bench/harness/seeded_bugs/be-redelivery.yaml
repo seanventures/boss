@@ -1,0 +1,49 @@
+# Seeded bugs for the harness benchmark task be-redelivery (BOSSAPP-1578). Held by the benchmark,
+# never shown to an agent. Each bug is a set of exact text edits on the task's REFERENCE
+# (the fixture overlaid with the scripted solution's non-test files); every `find` occurs
+# exactly once there. A test suite catches a bug when it passes on the reference and fails
+# with the bug applied (boss_engine/harness_bench/quality.py).
+bugs:
+- id: per-file-dedupe
+  class: regression
+  about: 'the original bug: ids are only de-duplicated within one file, so a re-sent file doubles the totals'
+  edits:
+  - file: ledgerjob/job.py
+    find: |2
+              summary["files"] += 1
+    replace: |2
+              summary["files"] += 1
+              seen_here: set[str] = set()
+  - file: ledgerjob/job.py
+    find: |2
+                  if txn.txn_id in kept:
+    replace: |2
+                  if txn.txn_id in seen_here:
+  - file: ledgerjob/job.py
+    find: |2
+                  kept[txn.txn_id] = txn
+    replace: |2
+                  seen_here.add(txn.txn_id)
+                  kept[f"{path.name}:{line}"] = txn
+- id: last-copy-wins
+  class: wrong-precedence
+  about: a later copy of a transaction replaces the first one
+  edits:
+  - file: ledgerjob/job.py
+    find: |2
+                      summary["duplicates"] += 1
+                      continue
+    replace: |2
+                      summary["duplicates"] += 1
+                      kept[txn.txn_id] = txn
+                      continue
+- id: duplicates-not-counted
+  class: missed-requirement
+  about: duplicates are dropped but not counted in summary.json
+  edits:
+  - file: ledgerjob/job.py
+    find: |2
+                  if txn.txn_id in kept:
+                      summary["duplicates"] += 1
+    replace: |2
+                  if txn.txn_id in kept:

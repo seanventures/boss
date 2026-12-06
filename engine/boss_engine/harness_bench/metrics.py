@@ -26,8 +26,11 @@ class Metric:
     unit: str
     meaning: str
     #: How a suite pass aggregates per-task values: "sum" over tasks, or a ratio computed from
-    #: summed parts (success_rate, cache_share).
+    #: summed parts (success_rate, cache_share, mutation_score).
     aggregate: str = "sum"
+    #: Reported and compared, but never makes a verdict better or worse on its own (more tests is
+    #: not better in itself; what they catch is).
+    informational: bool = False
 
 
 METRICS: tuple[Metric, ...] = (
@@ -45,6 +48,15 @@ METRICS: tuple[Metric, ...] = (
            "fix rounds BOSS ran: repair attempts, warm review rounds, implement continuations"),
     Metric("interventions", "lower", "decisions",
            "decisions asked of a person beyond the planned merge approval, plus parked gates"),
+    # Test quality (BOSSAPP-1578, harness_bench/quality.py): what the build's OWN tests are worth.
+    Metric("tests_added", "higher", "tests",
+           "test cases the change adds, counted on the diff (informational)", informational=True),
+    Metric("seeded_bugs_caught", "higher", "bugs",
+           "seeded bugs the branch's tests catch on the task's reference implementation"),
+    Metric("mutation_score", "higher", "share",
+           "mutants killed / mutants made on the change's own source lines", aggregate="ratio"),
+    Metric("test_iterations_to_green", "lower", "iterations",
+           "test runs the build needed: 1 + its fix rounds (each round re-runs the tests)"),
 )
 METRIC_BY_NAME = {m.name: m for m in METRICS}
 
@@ -112,6 +124,13 @@ def summarize_calls(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
 def count_repair_rounds(event_types: Iterable[str], implement_retries: int = 0) -> int:
     """Fix rounds: the implement loop's retries plus one per warm or cold review round."""
     return int(implement_retries or 0) + sum(1 for e in event_types if e in REPAIR_EVENTS)
+
+
+def test_iterations(repair_rounds: int) -> int:
+    """Test runs a build needed: the first, plus one per fix round (every round, whether the
+    implement loop's retry or a warm or cold review round, re-runs the tests). When the tests
+    never went green it is the runs spent; `tests_green` and success say which."""
+    return 1 + int(repair_rounds or 0)
 
 
 def count_interventions(decisions: Iterable[dict[str, Any]], *, merge_decision_id: Optional[str],
@@ -266,6 +285,8 @@ def measure(record: dict[str, Any], *, wall_s: float,
             "continuations": sum(1 for k in kinds if k in CONTINUATION_EVENTS),
             "lineage_runs": len(record.get("runs") or [run.get("id")]),
             "interventions": interventions,
+            "test_iterations_to_green": test_iterations(count_repair_rounds(kinds, retries)),
+            "tests_green": bool(gates.get("tests_passed")),
         },
         "calls": {k: calls[k] for k in ("by_stage", "engines", "models", "routes", "failed_calls",
                                         "price_estimated_calls", "included_calls")},

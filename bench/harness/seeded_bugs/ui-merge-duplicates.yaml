@@ -1,0 +1,27 @@
+# Seeded bugs for the harness benchmark task ui-merge-duplicates (BOSSAPP-1578). Held by the benchmark,
+# never shown to an agent. Each bug is a set of exact text edits on the task's REFERENCE
+# (the fixture overlaid with the scripted solution's non-test files); every `find` occurs
+# exactly once there. A test suite catches a bug when it passes on the reference and fails
+# with the bug applied (boss_engine/harness_bench/quality.py).
+bugs:
+- id: merge-keeps-bought
+  class: missed-requirement
+  about: re-adding a ticked item adds to its quantity but leaves it ticked as bought
+  edits:
+  - file: src/list.js
+    find: "qty: it.qty + n, bought: false }"
+    replace: "qty: it.qty + n }"
+- id: merge-replaces-qty
+  class: wrong-operator
+  about: re-adding an item replaces its quantity instead of adding to it
+  edits:
+  - file: src/list.js
+    find: "qty: it.qty + n, bought: false }"
+    replace: "qty: n, bought: false }"
+- id: merge-lowercases-one-side
+  class: case-handling
+  about: only the stored name is lower-cased, so 'Milk' still makes a second row next to 'milk'
+  edits:
+  - file: src/list.js
+    find: "items.find((it) => it.name.toLowerCase() === key)"
+    replace: "items.find((it) => it.name.toLowerCase() === clean)"

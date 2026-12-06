@@ -1,0 +1,11 @@
+:root { --ink: #1d2433; --muted: #6b7385; --line: #e3e6ee; --accent: #2f6fde; }
+body { font: 16px/1.5 system-ui, sans-serif; color: var(--ink); margin: 0; background: #fafbfd; }
+main { max-width: 32rem; margin: 2rem auto; padding: 0 1rem; }
+form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+#qty { width: 4rem; }
+#error { color: #b3261e; min-height: 1.5em; }
+#list { list-style: none; padding: 0; }
+#list li { display: flex; gap: .5rem; align-items: center; padding: .4rem 0; border-bottom: 1px solid var(--line); }
+#list li.bought .name { text-decoration: line-through; color: var(--muted); }
+#list .qty { color: var(--muted); margin-left: auto; }
+button { cursor: pointer; }

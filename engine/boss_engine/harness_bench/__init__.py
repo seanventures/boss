@@ -12,6 +12,8 @@ by this comparison, so nothing here takes an agent's word for anything.
     compare.py  baseline vs candidate: means, spread, noise bands, guards, verdict
     store.py    the two tables, the JSON report, baselines, and the harness score per engine
     bare.py     the bare level (BOSSAPP-977): the plain-coding-agent baseline, in dollars
+    quality.py  what the build's own tests are worth (BOSSAPP-1578): tests added, seeded bugs
+                caught, mutation score
 
 The runner (it needs the e2e harness's local GitHub) is scripts/harness_bench.py, entered as
 `scripts/harness-bench`. docs/architecture/HARNESS_BENCHMARK.md explains how to use it.
@@ -23,5 +25,11 @@ LEVELS = ("delegate", "bare")
 governed pipeline and verifies it. `bare` (BOSSAPP-977) hands the task brief to the engine's OWN
 loop — no pipeline at all — and is the plain-coding-agent baseline BOSS must beat on time, tokens
 and quality. Phase 3 adds `guided` and `stepwise` (docs/architecture/HARNESS_BENCHMARK.md)."""
+
+ARMS = ("core", "templates")
+"""The arm a run is measured in (`--arm`, BOSSAPP-1578): `core` runs BOSS's own agents, as every
+run before arms did; `templates` is the agent-templates arm the A/B of BOSSAPP-1579 (T16) runs.
+For now the arm is a recorded switch only: it is part of the run's config and fingerprint, and
+two runs in different arms are compared only with --cross-arm. T16 wires what `templates` installs."""
 
 REPORT_SCHEMA = "boss-harness-bench/1"
