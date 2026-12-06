@@ -63,6 +63,16 @@ ENFORCED: dict[str, tuple[str, str]] = {
     "workflow_precheck_agent_max_cents": ("Each start", "each_start"),
     "workflow_precheck_agent_max_turns": ("Each start", "each_start"),
     "workflow_precheck_agent_max_wait_seconds": ("Each start", "each_start"),
+    # Read by Add project's Helm turn (workflow_fit.thresholds_for), for every new project.
+    "dynamic_workflow_design": ("Each new project", "each_new_project"),
+    "workflow_fit_reuse_threshold": ("Each new project", "each_new_project"),
+    "workflow_fit_fork_threshold": ("Each new project", "each_new_project"),
+    # Read by the workflow design meeting (workflow_design.caps_for) at every phase.
+    "workflow_design_cost_cap_cents": ("Each new project", "each_new_project"),
+    "workflow_design_wall_clock_s": ("Each new project", "each_new_project"),
+    "workflow_design_max_steps": ("Each new project", "each_new_project"),
+    "workflow_design_max_rounds": ("Each new project", "each_new_project"),
+    "workflow_design_max_seats": ("Each new project", "each_new_project"),
     "code_review_inrun_max_rounds": ("Review loop", "review_loop"),
     "captain_leads_projects": ("Every build", "every_build"),
     "captain_auto_improve": ("Captain's own builds", "captain_own_builds"),
@@ -91,7 +101,7 @@ ENFORCED: dict[str, tuple[str, str]] = {
 #: The on/off controls (0 or 1), drawn as a switch.
 SWITCHES = frozenset({"captain_leads_projects", "captain_auto_improve", "step_recovery",
                       "open_pr_when_checks_fail", "agents_fix_failures",
-                      "workflow_precheck_agent"})
+                      "workflow_precheck_agent", "dynamic_workflow_design"})
 
 #: A count whose unset (or 0) value the engine reads as a number, said as that number rather
 #: than `—` (build_streams.bounds: min `or 1`, max `or DEFAULT_MAX`).
@@ -121,6 +131,10 @@ BOARD: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("each_start", "Each start",
      ("workflow_precheck_agent", "workflow_precheck_agent_max_cents",
       "workflow_precheck_agent_max_turns", "workflow_precheck_agent_max_wait_seconds")),
+    ("each_new_project", "Each new project",
+     ("dynamic_workflow_design", "workflow_fit_reuse_threshold", "workflow_fit_fork_threshold",
+      "workflow_design_cost_cap_cents", "workflow_design_wall_clock_s",
+      "workflow_design_max_steps", "workflow_design_max_rounds", "workflow_design_max_seats")),
 )
 
 #: Listed controls drawn on another screen, and where.
@@ -158,6 +172,17 @@ EXPLAIN: dict[str, str] = {
     "workflow_precheck_agent_max_cents": "The most that check may spend.",
     "workflow_precheck_agent_max_turns": "The most steps that check may take.",
     "workflow_precheck_agent_max_wait_seconds": "How long a start waits for that check.",
+    "dynamic_workflow_design": ("When no standard workflow fits a new project's brief, BOSS may "
+                                "change or design one. Off: the closest standard always runs."),
+    "workflow_fit_reuse_threshold": "From this fit score, a standard workflow is used as it is.",
+    "workflow_fit_fork_threshold": ("From this fit score, a standard workflow gets one or two "
+                                    "steps added. Below it, BOSS designs one."),
+    "workflow_design_cost_cap_cents": ("The most a fork or design meeting may spend. Past "
+                                            "it, the best standard runs."),
+    "workflow_design_wall_clock_s": "How long a design may take before the best standard runs.",
+    "workflow_design_max_steps": "The most steps a designed workflow may have.",
+    "workflow_design_max_rounds": "Proposals only (1), or proposals then critique (2).",
+    "workflow_design_max_seats": "The four core seats plus up to two specialists.",
 }
 
 #: The four thresholds, as the screen names them (key, label, budget_policies column).

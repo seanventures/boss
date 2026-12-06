@@ -1,0 +1,31 @@
+# Seeded bugs for the harness benchmark task ui-view-filter (BOSSAPP-1578). Held by the benchmark,
+# never shown to an agent. Each bug is a set of exact text edits on the task's REFERENCE
+# (the fixture overlaid with the scripted solution's non-test files); every `find` occurs
+# exactly once there. A test suite catches a bug when it passes on the reference and fails
+# with the bug applied (boss_engine/harness_bench/quality.py).
+bugs:
+- id: to-buy-shows-bought
+  class: inverted-condition
+  about: the To buy view shows the ticked items
+  edits:
+  - file: src/list.js
+    find: "if (view === \"tobuy\") return items.filter((it) => !it.bought);"
+    replace: "if (view === \"tobuy\") return items.filter((it) => it.bought);"
+- id: bought-shows-everything
+  class: missed-branch
+  about: the Bought view shows every item
+  edits:
+  - file: src/list.js
+    find: "if (view === \"bought\") return items.filter((it) => it.bought);"
+    replace: "if (view === \"bought\") return items.slice();"
+- id: unknown-view-is-empty
+  class: wrong-default
+  about: an unknown view shows nothing instead of everything
+  edits:
+  - file: src/list.js
+    find: |2-
+        return items.slice();
+      }
+    replace: |2-
+        return view === "all" ? items.slice() : [];
+      }

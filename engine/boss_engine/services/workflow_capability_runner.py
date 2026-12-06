@@ -2818,6 +2818,24 @@ def execute_step(
     return output
 
 
+def _boss_made_run(connection: Any, project_id: str, context: Any) -> bool:
+    """Whether this run's workflow is one BOSS designed or forked (or a copy of one), read from
+    the definition's provenance. Unreadable: True — the stricter reading."""
+    run_id = str((context or {}).get("run_id") or "") if isinstance(context, dict) else ""
+    if not run_id:
+        return False
+    from .workflow_guardrails import made_by_boss
+
+    try:
+        with connection.begin_nested():
+            definition = connection.execute(text(
+                "SELECT workflow_definition_id FROM workflow_runs WHERE id = :r"),
+                {"r": run_id}).scalar()
+    except Exception:  # noqa: BLE001
+        return True
+    return bool(definition) and made_by_boss(connection, project_id, str(definition))
+
+
 def _execute_step(
     connection: Connection,
     ctx: Any,
@@ -2917,6 +2935,9 @@ def _execute_step(
                     # D5 (AP-P2): the agent's run EXECUTES ON A WORKER. Admitted here with its
                     # job in this step's transaction; the step waits on it like a build.
                     on_worker=_agent_runs_on_workers(),
+                    # A WORKFLOW BOSS DESIGNED (read from provenance, never the spec): its agent
+                    # steps reach only the MCP servers they name (BOSSAPP-1571).
+                    mcp_only_named=_boss_made_run(connection, project_id, context),
                 )
         except (agent_steps.AgentStepError, step_agents.StepAgentError) as error:
             raise CapabilityExecutionError(str(error)) from error

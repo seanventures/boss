@@ -4411,6 +4411,46 @@ ALTER TABLE workflow_versions
 CREATE INDEX IF NOT EXISTS idx_workflow_versions_project
   ON workflow_versions(project_id, workflow_definition_id, version DESC);
 
+-- A WORKFLOW BOSS FORKED OR DESIGNED FOR A BRIEF (BOSSAPP-1571, services/workflow_design.py),
+-- kept UNPUBLISHED until a person approves it (T9). One row per fork or design: a draft
+-- (status 'pending', its spec and a `draft` workflow definition hidden from the library) or a
+-- fall back (status 'fell_back', no spec, the reason and the cap hit). The provenance — the
+-- brief, the fit, the base, the meeting, the prompts, the models and the cost — is kept here,
+-- outside the spec, so the spec's content_hash still dedupes an identical approval.
+CREATE TABLE IF NOT EXISTS workflow_design_drafts (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  -- SET NULL, not CASCADE: provenance outlives a deleted definition.
+  workflow_definition_id TEXT REFERENCES workflow_definitions(id) ON DELETE SET NULL,
+  origin TEXT NOT NULL CHECK (origin IN ('designed', 'forked')),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'approved', 'run_once', 'rejected', 'fell_back')),
+  name TEXT,
+  spec JSONB,
+  brief TEXT NOT NULL,
+  brief_hash TEXT NOT NULL,
+  fit JSONB NOT NULL DEFAULT '[]'::jsonb,
+  nearest_standard TEXT,
+  forked_from_version_id TEXT,
+  meeting_run_id TEXT,
+  minutes_artifact_id TEXT,
+  design_artifact_id TEXT,
+  prompt_version TEXT NOT NULL,
+  models JSONB NOT NULL DEFAULT '{}'::jsonb,
+  cost_usd_micros BIGINT NOT NULL DEFAULT 0,
+  model_calls INTEGER NOT NULL DEFAULT 0,
+  caps_hit JSONB NOT NULL DEFAULT '[]'::jsonb,
+  fallback_workflow TEXT,
+  fallback_reason TEXT,
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_design_drafts_project
+  ON workflow_design_drafts(project_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_workflow_design_drafts_definition
+  ON workflow_design_drafts(workflow_definition_id);
+
 -- A STANDARD'S BASELINE (workflow_standards.py). `standard_version_id` is the version holding
 -- the spec BOSS last shipped for this standard and `standard_content_hash` that version's hash:
 -- the definition is "Modified" when its active version's hash differs. A newer shipped spec

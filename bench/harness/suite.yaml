@@ -1,14 +1,25 @@
 # THE BOSS HARNESS BENCHMARK SUITE (BOSSAPP-959, phase 0 of BOSSAPP-958).
 #
-# Eight pinned tasks that every harness change is measured on: 3 small fixes and 3 features on
-# existing apps (HelpDesk and a Python library) and 2 new apps. Each task names:
+# Fourteen pinned tasks that every harness change is measured on: 3 small fixes and 3 features on
+# existing apps (HelpDesk and a Python library), 2 new apps, and (BOSSAPP-1578) a fix and a
+# feature on each of three realistic projects: a browser-tested UI app (pantry-ui, ui-*), an HTTP
+# service with contract tests (rooms-api, svc-*) and a backend data job (ledger-job, be-*).
+# Their briefs are written the way a customer writes them. Each task names:
 #   fixture     the repository it starts from (bench/harness/fixtures/<name>, pinned by sha256);
 #   brief       what the agent is told (title, instructions, acceptance criteria, test commands);
 #   acceptance  checks the BENCHMARK runs itself on the pull request's head, with tests the
 #               agent never sees (bench/harness/acceptance/<task>), so success never rests on
 #               the agent's word;
 #   scripted    what the scripted conformance engine writes (an overlay of the finished files)
-#               and the faults it plays, so the no-model run exercises the same pipeline.
+#               and the faults it plays, so the no-model run exercises the same pipeline;
+#   quality     (optional) what the build's OWN tests are measured on: `seeded_bugs`, a file of
+#               bugs (bench/harness/seeded_bugs/<task>.yaml, held like the acceptance tests) the
+#               tests should catch on the task's reference, and `mutation: true` for a mutation
+#               score on the change's own lines (boss_engine/harness_bench/quality.py).
+#
+# A fixture may list `test_paths` (where its tests live: what counts as the agent's tests) and
+# `requires: [browser]` (its held tests drive Chromium through Playwright; the runner refuses a
+# host that cannot start one, rather than fail the task for the host's sake).
 #
 # Change anything here (or under fixtures/, acceptance/, solutions/) and the suite's sha256
 # changes: bump `version`, re-run `scripts/harness-bench run --engine scripted
@@ -18,7 +29,7 @@
 #
 # docs/architecture/HARNESS_BENCHMARK.md says how to run it and how the guards decide.
 suite: boss-harness
-version: "1"
+version: "2"
 
 defaults:
   profile: balanced        # the full review panel at tier 1, no plan-approval stop
@@ -48,6 +59,12 @@ metrics:
   turns:         {abs_floor: 0}
   repair_rounds: {abs_floor: 0}
   interventions: {abs_floor: 0}
+  # Test quality (BOSSAPP-1578): reported for every engine, guarded on the scripted one below.
+  # A real engine's floors are wide: one seeded bug, one test iteration, a tenth of the mutants.
+  tests_added:              {abs_floor: 2, rel_floor: 0.10}
+  seeded_bugs_caught:       {abs_floor: 1}
+  mutation_score:           {abs_floor: 0.10}
+  test_iterations_to_green: {abs_floor: 1}
 guards:
   success_rate:  {max_drop: 0.0}          # the success rate must not drop
   cost_usd:      {max_rise_pct: 15}       # cost must not rise by more than 15%
@@ -60,25 +77,56 @@ engine_overrides:
     metrics:
       tokens_in:  {abs_floor: 200, rel_floor: 0.02}
       tokens_out: {abs_floor: 50, rel_floor: 0.02}
+      tests_added:              {abs_floor: 0, rel_floor: 0}
+      seeded_bugs_caught:       {abs_floor: 0}
+      mutation_score:           {abs_floor: 0.0}
+      test_iterations_to_green: {abs_floor: 0}
     guards:
       wall_s: null
       model_calls:   {max_rise: 0}
       turns:         {max_rise: 0}
       repair_rounds: {max_rise: 0}
+      seeded_bugs_caught:       {max_drop: 0}
+      mutation_score:           {max_drop: 0.0}
+      test_iterations_to_green: {max_rise: 0}
 
 fixtures:
   helpdesk-lite:
     path: fixtures/helpdesk-lite
     sha256: 7078ec19e52b20f32f1484881040b8dfd3e9d20fb8c06af07c23aae9db8db871
     about: HelpDesk's ticket domain (classify, store, routes) in plain Node ESM with no dependencies
+    test_paths: [test/]
   textkit:
     path: fixtures/textkit
     sha256: f63c43bf762a2d2b4d74deac81b2d11ba10703f8430893454acad6ad719a9878
     about: a small Python 3.11 standard-library text package
+    test_paths: [tests/]
   empty:
     path: fixtures/empty
     sha256: 4d7a4904a9b4ab587165510784c5fe2c5193e7a0acc090eb8a9cff5d9d1782be
     about: a new repository holding only a README
+  pantry-ui:
+    path: fixtures/pantry-ui
+    sha256: 59b6021c4001b09a33e8a789ae387a1b92ec9d8b8a20543dfe06f48090bc4b94
+    about: >-
+      a household shopping-list web app: plain browser ES modules, no build step, no
+      dependencies; its held tests drive the page in Chromium
+    test_paths: [test/]
+    requires: [browser]
+  rooms-api:
+    path: fixtures/rooms-api
+    sha256: 3abb133fabb0d2c8b1d6ed3b605a17304856d3275202ee4031a14152286300a0
+    about: >-
+      a meeting-room booking HTTP API in plain Node ESM with an OpenAPI contract that its
+      contract tests check live answers against
+    test_paths: [test/]
+  ledger-job:
+    path: fixtures/ledger-job
+    sha256: 6c0a3889eed28bbf0c36f68ed6b12a1dcf4c2e57af8d678f0dcbe0866bb1d6de
+    about: >-
+      a nightly Python data job: the bank's CSV files in, daily totals, rejects and a summary
+      out; integration-tested through its command line
+    test_paths: [tests/]
 
 tasks:
   # ── small fixes ──────────────────────────────────────────────────────────────────────────
@@ -142,7 +190,7 @@ tasks:
     test_commands: ["python3 -m unittest discover -s tests -t ."]
     acceptance:
       hidden: acceptance/textkit-word-count
-      commands: ["python3 -m unittest discover -s bench_acceptance -t ."]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
       expect_changed: [textkit/words.py]
     scripted:
       solution: solutions/textkit-word-count
@@ -213,7 +261,7 @@ tasks:
     test_commands: ["python3 -m unittest discover -s tests -t ."]
     acceptance:
       hidden: acceptance/textkit-truncate
-      commands: ["python3 -m unittest discover -s bench_acceptance -t ."]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
       expect_changed: [textkit/words.py, textkit/__init__.py]
     scripted:
       solution: solutions/textkit-truncate
@@ -262,7 +310,215 @@ tasks:
     test_commands: ["python3 -m unittest discover -s tests -t ."]
     acceptance:
       hidden: acceptance/new-tempconv
-      commands: ["python3 -m unittest discover -s bench_acceptance -t ."]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
       expect_files: [tempconv/__init__.py, tempconv/__main__.py]
     scripted:
       solution: solutions/new-tempconv
+
+  # ── realistic projects (BOSSAPP-1578): a fix and a feature each, briefs in a customer's words ──
+  - id: ui-merge-duplicates
+    kind: fix
+    fixture: pantry-ui
+    title: "Pantry: the same item added twice makes two rows"
+    instructions: |
+      A shopper wrote in: "I put 'milk' on the list this morning, my partner added 'Milk' at
+      lunch, and now there are two milk rows and we bought it twice." That's the bug.
+
+      Adding something that is already on the list should add to that row's quantity instead of
+      making a new row, whatever the capitals or extra spaces ("milk", " MILK ", "Oat   milk" are
+      the same as "milk" and "oat milk"). Keep the name the way it was first written. And if that
+      row was already ticked as bought, adding it again means we need more, so it goes back to
+      "to buy". Nothing else about the list should change.
+
+      Please add a regression test next to the other list tests.
+    acceptance_criteria:
+      - "adding an item already on the list, in any capitals or spacing, adds to that row's quantity"
+      - "the row keeps the name it was first written with"
+      - "a row ticked as bought is to buy again when the item is added again"
+      - "npm test passes"
+    test_commands: ["npm test"]
+    acceptance:
+      hidden: acceptance/ui-merge-duplicates
+      include: [acceptance/_browser.py]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
+      expect_changed: [src/list.js]
+    scripted:
+      solution: solutions/ui-merge-duplicates
+    quality:
+      seeded_bugs: seeded_bugs/ui-merge-duplicates.yaml
+      mutation: true
+
+  - id: ui-view-filter
+    kind: feature
+    fixture: pantry-ui
+    title: "Pantry: show only what is still to buy"
+    instructions: |
+      Feedback from our shoppers: once half the list is ticked off, it is hard to see what is
+      still to get. Please add three buttons above the list, labelled All, To buy and Bought,
+      that switch what the list shows: everything, only what is not ticked yet, or only what is
+      ticked. All is on when the page opens. The button that is on should be announced as
+      pressed to screen-reader users (aria-pressed), our accessibility review checks for it.
+
+      The "N left" line keeps counting everything still to buy, whatever view is on. When a view
+      has nothing in it, show "Nothing here" instead of an empty list. The view does not need to
+      survive a reload.
+
+      Our dev lead asks that the rule for which items show lives in src/list.js as
+      visibleItems(items, view), with view "all", "tobuy" or "bought" (anything else counts as
+      "all"), so it is unit tested like the rest of the list's rules.
+    acceptance_criteria:
+      - "All, To buy and Bought buttons above the list switch what it shows; All is on at first"
+      - "the button that is on has aria-pressed=true and the others false"
+      - "the N left line counts every item still to buy in every view"
+      - "an empty view says Nothing here"
+      - "src/list.js exports visibleItems(items, view)"
+      - "npm test passes"
+    test_commands: ["npm test"]
+    acceptance:
+      hidden: acceptance/ui-view-filter
+      include: [acceptance/_browser.py]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
+      expect_changed: [src/list.js, src/app.js, index.html]
+    scripted:
+      solution: solutions/ui-view-filter
+    quality:
+      seeded_bugs: seeded_bugs/ui-view-filter.yaml
+      mutation: true
+
+  - id: svc-double-booking
+    kind: fix
+    fixture: rooms-api
+    title: "Rooms API: two meetings got the same room"
+    instructions: |
+      Two teams turned up in Orion at the same time on Tuesday. One had booked 09:00 to 10:00,
+      the other booked 08:30 to 10:30 later in the day and the API said yes. It seems a booking
+      that starts before an existing one and runs past its start is not seen as a clash.
+
+      Any overlap between two bookings of the same room must be refused with 409 room_taken and
+      the id of the booking it clashes with, as the contract says, however the two times
+      overlap. Back-to-back bookings (one ends at 10:00, the next starts at 10:00) are fine, and
+      bookings of different rooms never clash. Please add regression tests.
+    acceptance_criteria:
+      - "every overlap of two bookings of the same room answers 409 room_taken with the clash's id"
+      - "back-to-back bookings and bookings of other rooms are accepted"
+      - "a refused booking is not stored"
+      - "npm test passes"
+    test_commands: ["npm test"]
+    acceptance:
+      hidden: acceptance/svc-double-booking
+      include: [acceptance/_svc.mjs]
+      commands: ["node --test bench_acceptance/double_booking.accept.mjs"]
+      expect_changed: [src/bookings.js]
+    scripted:
+      solution: solutions/svc-double-booking
+    quality:
+      seeded_bugs: seeded_bugs/svc-double-booking.yaml
+      mutation: true
+
+  - id: svc-free-time
+    kind: feature
+    fixture: rooms-api
+    title: "Rooms API: when is a room free?"
+    instructions: |
+      The front desk screen wants to show when each room is free today. Please add
+      GET /rooms/{id}/free?date=YYYY-MM-DD answering
+      {"room": "<id>", "date": "<date>", "free": [{"start": "...", "end": "..."}, ...]}: the free
+      windows that day within opening hours, 08:00 to 18:00, in time order, using the same time
+      format as bookings.
+
+      A booking that starts before opening, ends after closing or runs over from the day before
+      only blocks the part inside that day's opening hours. Back-to-back bookings leave no free
+      window between them. An unknown room is 404 {"error": "unknown_room"}; a missing or bad
+      date is 400 {"error": "invalid_date"}.
+
+      The calendar add-in team generates their client from contract/openapi.json, so add the
+      route and its answer there too. Our dev lead asks that the rule itself lives in
+      src/bookings.js as freeWindows(bookings, date), taking one room's bookings in any order,
+      with unit tests.
+    acceptance_criteria:
+      - "GET /rooms/{id}/free?date= answers the room's free windows between 08:00 and 18:00 in order"
+      - "bookings outside opening hours or from another day only block the part inside the day"
+      - "back-to-back bookings leave no window between them"
+      - "unknown room is 404 unknown_room; a missing or bad date is 400 invalid_date"
+      - "contract/openapi.json documents the route"
+      - "npm test passes"
+    test_commands: ["npm test"]
+    acceptance:
+      hidden: acceptance/svc-free-time
+      include: [acceptance/_svc.mjs]
+      commands: ["node --test bench_acceptance/free_time.accept.mjs"]
+      expect_changed: [src/bookings.js, src/app.js, contract/openapi.json]
+    scripted:
+      solution: solutions/svc-free-time
+    quality:
+      seeded_bugs: seeded_bugs/svc-free-time.yaml
+      mutation: true
+
+  - id: be-redelivery
+    kind: fix
+    fixture: ledger-job
+    title: "Ledger job: a re-sent bank file doubles the totals"
+    instructions: |
+      From finance: "Monday's totals for several accounts were exactly double." The bank
+      sometimes sends a day's file again the next morning (for example tx-2026-03-02.csv and then
+      tx-2026-03-02-resend.csv) with the same transactions in it, and the job counts them twice.
+
+      A transaction id is unique across everything the bank sends. If the job has already seen
+      an id in this run, in the same file or an earlier one, it should skip that row and count it
+      under "duplicates" in summary.json. Keep the first copy (files are read in name order).
+      A duplicate is not a reject: it must not appear in rejects.csv. Please add an integration
+      test that runs the job over two files.
+    acceptance_criteria:
+      - "a transaction id seen earlier in the run, in any file, is counted once"
+      - "the first copy in file-name order is the one kept"
+      - "duplicates are counted in summary.json and not written to rejects.csv"
+      - "python3 -m unittest discover -s tests -t . passes"
+    test_commands: ["python3 -m unittest discover -s tests -t ."]
+    acceptance:
+      hidden: acceptance/be-redelivery
+      include: [acceptance/_ledger.py]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
+      expect_changed: [ledgerjob/job.py]
+    scripted:
+      solution: solutions/be-redelivery
+    quality:
+      seeded_bugs: seeded_bugs/be-redelivery.yaml
+      mutation: true
+
+  - id: be-fx
+    kind: feature
+    fixture: ledger-job
+    title: "Ledger job: accounts in GBP and USD"
+    instructions: |
+      We have opened accounts in GBP and USD, and right now the job rejects every row that is
+      not in EUR. The bank will drop a rates.csv into the same folder as the transaction files,
+      with the columns date,currency,rate, where rate is how many EUR one unit of the currency
+      is worth from that date. Not every day has a rate (weekends, bank holidays).
+
+      Convert each amount to EUR with the most recent rate on or before the transaction's date,
+      and round to the cent with halves away from zero (finance is strict: 0.125 is 0.13, and
+      -0.125 is -0.13). EUR rows need no rate. If there is no rate on or before that date for
+      the currency, reject the row with the reason no_rate. daily.csv stays in EUR, and
+      rates.csv is not a transaction file.
+
+      Our dev lead asks that the conversion lives in ledgerjob/fx.py as load_rates(path) and
+      to_eur(amount, currency, date, rates), raising NoRate when there is no rate, so it can be
+      unit tested.
+    acceptance_criteria:
+      - "amounts in other currencies are converted with the latest rate on or before their date"
+      - "converted amounts are rounded to the cent, halves away from zero"
+      - "EUR rows need no rate; a row with no usable rate is rejected as no_rate"
+      - "ledgerjob/fx.py has load_rates and to_eur, raising NoRate"
+      - "python3 -m unittest discover -s tests -t . passes"
+    test_commands: ["python3 -m unittest discover -s tests -t ."]
+    acceptance:
+      hidden: acceptance/be-fx
+      include: [acceptance/_ledger.py]
+      commands: ["python3 -I -m unittest discover -s bench_acceptance -t ."]
+      expect_changed: [ledgerjob/job.py]
+      expect_files: [ledgerjob/fx.py]
+    scripted:
+      solution: solutions/be-fx
+    quality:
+      seeded_bugs: seeded_bugs/be-fx.yaml
+      mutation: true

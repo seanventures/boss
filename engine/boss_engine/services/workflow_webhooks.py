@@ -611,7 +611,9 @@ def _start(connection: Connection, trigger: Mapping[str, Any], payload: dict[str
                                         input_data=input_data)
         run = start_run(connection, project_id=project_id, actor=trigger["actor"],
                         input_data=input_data, dedupe_key=run_dedupe,
-                        workflow_version_id=str(active))
+                        workflow_version_id=str(active),
+                        # Words from outside never steer who runs a step (step_staffing).
+                        staffing=False)
         savepoint.commit()
     except WorkflowNotReadyError as refused:
         savepoint.rollback()

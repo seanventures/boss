@@ -795,17 +795,56 @@ def push(git_dir: Path, url: str, refspecs: Iterable[str], *, env: Optional[Mapp
     return git(["push", "--porcelain", url, *refspecs], git_dir=git_dir, env=env, timeout=timeout)
 
 
+@contextlib.contextmanager
+def mirror_lock(path: Path, *, wait: float = 300.0):
+    """ONE FETCH AT A TIME PER MIRROR, across processes (the API's reads and the worker's builds):
+    an exclusive lock on `<path>.lock`. Yields True once held, or False when `wait` seconds pass
+    first (the caller decides whether the copy it has will do)."""
+    import fcntl
+    import time
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(f"{path}.lock", "a+")  # noqa: SIM115 — held for the with-block
+    held = False
+    try:
+        deadline = time.monotonic() + max(0.0, wait)
+        while True:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
+        yield held
+    finally:
+        if held:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
 def ensure_mirror(owner: str, repo: str, url: str, *, settings: Any = None,
-                  env: Optional[Mapping[str, str]] = None, timeout: int = 300) -> Path:
+                  env: Optional[Mapping[str, str]] = None, timeout: int = 300,
+                  path: Optional[Path] = None, lock: bool = True) -> Path:
     """The GitHub repository's bare mirror here, brought up to date (every branch and tag).
-    Raises when GitHub cannot be reached; the mirror keeps what it had."""
-    path = mirror_path(owner, repo, settings)
+    Raises when GitHub cannot be reached; the mirror keeps what it had. `path` names another
+    mirror of it (the repo API keeps one per binding); `lock` holds mirror_lock while fetching
+    (False only for a caller already holding it)."""
+    path = path or mirror_path(owner, repo, settings)
+    if lock:
+        with mirror_lock(path, wait=timeout) as held:
+            if not held:
+                raise LocalRepoError(f"git fetch took longer than {timeout}s (another fetch of "
+                                     "this mirror is running).")
+            return ensure_mirror(owner, repo, url, settings=settings, env=env, timeout=timeout,
+                                 path=path, lock=False)
     if not (path / "HEAD").is_file():
         init_bare(path, marker={"mirror_of": f"{owner}/{repo}", "created_at": _now()})
     git(["fetch", "--quiet", "--prune", url, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"],
         git_dir=path, env=env, timeout=timeout)
     remote_head = git(["ls-remote", "--symref", url, "HEAD"], git_dir=path, env=env, check=False,
-                      timeout=60)
+                      timeout=min(60, timeout))
     found = re.search(r"ref: refs/heads/(\S+)\s+HEAD", remote_head or "")
     if found:
         git(["symbolic-ref", "HEAD", f"refs/heads/{found.group(1)}"], git_dir=path)
@@ -816,7 +855,7 @@ def ensure_mirror(owner: str, repo: str, url: str, *, settings: Any = None,
 __all__ = [
     "LocalMergeConflict", "LocalRepoError", "OWNER_PREFIX", "bare_path", "branch_exists",
     "branch_sha", "branches", "changed_files", "clean_name", "commit_files", "commits_between",
-    "counts", "create", "default_branch", "delete_project_repos", "describe", "diff",
+    "counts", "create", "default_branch", "mirror_lock", "delete_project_repos", "describe", "diff",
     "ensure_branch", "ensure_mirror", "exists", "file_url", "git", "git_available",
     "import_tree", "init_bare", "is_local", "is_local_owner", "list_paths", "merge",
     "merge_preview", "mirror_path", "owner_for", "project_of", "push", "read_file",

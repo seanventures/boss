@@ -2775,6 +2775,7 @@ details.wf-turn[open] > summary { border-bottom: 1px solid var(--border); margin
 }
 .cap-btn:hover { background: var(--surface-3); color: var(--ink); }
 .cap-btn.danger:hover { border-color: var(--red); color: var(--red); }
+.ag-dir-crews-btn { display: inline-flex; align-items: center; gap: 4px; }
 .cap-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); padding: 8px 18px; }
 .cap-btn.primary:hover { background: var(--accent-press); }
 
@@ -9393,6 +9394,9 @@ details[open] > .skill-form-summary::before { transform: rotate(90deg); }
    alert. */
 .dw-ran-as { margin: 6px 0 2px; font-size: 0.74rem; }
 .dw-ran-as-skills { opacity: .8; }
+.dw-playbooks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 4px 0 2px; font-size: 0.74rem; color: var(--muted); }
+.dw-playbook { padding: 0 6px; border: 1px solid var(--border); border-radius: 999px; overflow-wrap: anywhere; }
+.dw-playbook-read { color: var(--ink); border-color: var(--accent-line); background: var(--accent-soft); }
 
 /* WHERE EACH INPUT COMES FROM. Its own block below the step row, because a step with four
    inputs is four lines and they must not squeeze the row's own controls. */

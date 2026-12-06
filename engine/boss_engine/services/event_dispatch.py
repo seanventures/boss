@@ -268,6 +268,8 @@ def start_workflow_on_grant(
                     input_data=input_data,
                     dedupe_key=dedupe_key,
                     workflow_version_id=str(active),
+                    # Words from outside never steer who runs a step (step_staffing).
+                    staffing=False,
                 )
         except _consent.AuthorityLost as lost:
             lost_reason = lost.reason

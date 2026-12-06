@@ -12,6 +12,7 @@
  * which one ran or why. The engine records `ran_as` on every step now; this draws it.
  */
 import React from "react";
+import { BookOpenText } from "@phosphor-icons/react";
 
 import { NOT_AN_AGENT } from "../lib/ran-as";
 
@@ -53,6 +54,7 @@ export const HOW_CHOSEN: Record<string, string> = {
   workflow_runner: "ran as the workflow itself",
   legacy_workflow_runner: "ran as the workflow, as this version was published to",
   decision_model: "answered by the decision model",
+  dev_autonomy: "decided by an agent under development autonomy",
 };
 
 export type RanAsRecord = {
@@ -62,8 +64,37 @@ export type RanAsRecord = {
   skills_offered?: string[];
   skills_used?: string[];
   mcp_offered?: string[];
+  /** Guide playbooks (a template's SKILL.md, an operator's how-to) the step was handed. */
+  playbooks?: string[];
+  /** Which of those the agent actually read during the step. */
+  playbooks_read?: string[];
   tool?: string | null;
 };
+
+/** "Playbooks in context": the playbooks an agent step was handed, and which it read
+ *  (BOSSAPP-1566). Installing a template's playbook is only worth something if the step works
+ *  from it; this is where the run says whether it did. Nothing when the step had none. */
+export function PlaybooksInContext({ output, stepId }: { output: unknown; stepId: string }) {
+  const record = (output && typeof output === "object"
+    ? (output as { ran_as?: RanAsRecord }).ran_as : undefined) ?? undefined;
+  const playbooks = record?.playbooks ?? [];
+  if (!playbooks.length) return null;
+  const read = new Set(record?.playbooks_read ?? []);
+  return (
+    <div className="dw-playbooks detail" data-testid={`dw-playbooks-${stepId}`}
+         data-tip="Playbooks this agent holds were handed to the step. Read means the agent opened it.">
+      <BookOpenText size={12} aria-hidden />
+      <span>Playbooks in context:</span>
+      {playbooks.map((p) => (
+        <span key={p} className={read.has(p) ? "dw-playbook dw-playbook-read" : "dw-playbook"}
+              data-testid={`dw-playbook-${p}`}
+              data-tip={read.has(p) ? "The agent read this playbook" : "Handed to the step, not opened"}>
+          {p}{read.has(p) ? " (read)" : ""}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 /** The run view's "Ran as <agent>, how and why, skills offered vs used" line. */
 export function RanAs({ output, stepId }: { output: unknown; stepId: string }) {

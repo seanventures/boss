@@ -443,6 +443,7 @@ class AgentStudioService:
         if attached:
             seeded["playbook_skill_key"] = attached
         # THE AGENT NOW KNOWS ITS TEMPLATE (BOSSAPP-1564): an install is a link, `how = seed`.
+        # Recorded before the install effect is read: the link decides who sets the model.
         from . import agent_templates
 
         receipt = agent_templates.record_install(
@@ -450,7 +451,44 @@ class AgentStudioService:
         if receipt is not None:
             seeded["template_link"] = {"role_key": role_key, "template_id": template_id,
                                        "receipt_id": receipt}
-        return seeded
+        return {**seeded, **self._install_effect(connection, project_id, role_key, payload,
+                                                  attached)}
+
+    def _install_effect(
+        self,
+        connection: Connection,
+        project_id: str,
+        role_key: str,
+        payload: dict[str, Any],
+        attached: Optional[str],
+    ) -> dict[str, Any]:
+        """WHAT AN INSTALL ACTUALLY DID TO THE AGENT, said on the result (BOSSAPP-1566).
+
+        A template names a role key that other templates and the shipped agent share, so
+        "installed" used to hide three facts: which agent it landed on, whether that agent's
+        steps now hold its playbook, and that it does NOT choose the agent's model unless it is
+        the template linked to that agent (model_router.store.agent_model_policy_source)."""
+        from .model_router.store import agent_model_policy_source
+
+        wanted = str((payload.get("template") or {}).get("playbook_skill") or "").strip()
+        source = agent_model_policy_source(connection, project_id, role_key)
+        sets_model = bool(source and source["agent_key"] == payload.get("id"))
+        return {
+            "role_key": role_key,
+            "playbook": {
+                "skill_key": attached,
+                "granted_to": role_key if attached else None,
+                # Named and not attached: the install says so instead of reporting success.
+                "missing": bool(wanted and not attached),
+            },
+            "model_policy": {
+                "set_by_this_template": sets_model,
+                "set_by": source["agent_key"] if source else None,
+                "how": source["how"] if source else None,
+                "why": (source["label"] if source else
+                        "No profile sets this agent's model; BOSS routes it."),
+            },
+        }
 
     def seed_catalog(
         self,
