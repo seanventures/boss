@@ -7838,6 +7838,511 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/projects/{project_id}/repo/refs:
+    get:
+      tags:
+      - projects
+      summary: Repo Refs
+      description: The project's repositories, and the chosen one's branches (default
+        first) and tags.
+      operationId: get_v1_projects_project_id_repo_refs_30d47527
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: repo
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 300
+          - type: 'null'
+          description: 'A repository bound to the project: its binding id or owner/name.
+            Default: the project''s primary repository.'
+          title: Repo
+        description: 'A repository bound to the project: its binding id or owner/name.
+          Default: the project''s primary repository.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Repo Refs V1 Projects  Project Id  Repo Refs Get
+                $ref: '#/components/schemas/RepoRefsResponse'
+        '404':
+          description: No such repository, ref or path
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '422':
+          description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+  /v1/projects/{project_id}/repo/tree:
+    get:
+      tags:
+      - projects
+      summary: Repo Tree
+      description: 'One folder at a ref: folders first, then files, each with its type
+        and size.'
+      operationId: get_v1_projects_project_id_repo_tree_26ebec62
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: repo
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 300
+          - type: 'null'
+          description: 'A repository bound to the project: its binding id or owner/name.
+            Default: the project''s primary repository.'
+          title: Repo
+        description: 'A repository bound to the project: its binding id or owner/name.
+          Default: the project''s primary repository.'
+      - name: ref
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 250
+          - type: 'null'
+          description: 'A branch, tag or commit sha. Default: the default branch.'
+          title: Ref
+        description: 'A branch, tag or commit sha. Default: the default branch.'
+      - name: path
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 1000
+          default: ''
+          title: Path
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Repo Tree V1 Projects  Project Id  Repo Tree Get
+                $ref: '#/components/schemas/RepoTreeResponse'
+        '404':
+          description: No such repository, ref or path
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '422':
+          description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+  /v1/projects/{project_id}/repo/file:
+    get:
+      tags:
+      - projects
+      summary: Repo File
+      description: 'One file at a ref. A binary or a file over 1 MB comes back described
+        (`binary`,
+
+        `too_large`, `size`) with `text` null.'
+      operationId: get_v1_projects_project_id_repo_file_f0f38d7a
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: path
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 1000
+          title: Path
+      - name: repo
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 300
+          - type: 'null'
+          description: 'A repository bound to the project: its binding id or owner/name.
+            Default: the project''s primary repository.'
+          title: Repo
+        description: 'A repository bound to the project: its binding id or owner/name.
+          Default: the project''s primary repository.'
+      - name: ref
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 250
+          - type: 'null'
+          description: 'A branch, tag or commit sha. Default: the default branch.'
+          title: Ref
+        description: 'A branch, tag or commit sha. Default: the default branch.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Repo File V1 Projects  Project Id  Repo File Get
+                $ref: '#/components/schemas/RepoFileResponse'
+        '404':
+          description: No such repository, ref or path
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '422':
+          description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+  /v1/projects/{project_id}/repo/commits:
+    get:
+      tags:
+      - projects
+      summary: Repo Commits
+      description: 'The commits reachable from `ref` that touch `path` (a file follows
+        its renames), newest
+
+        first, a page at a time (`next_skip`).'
+      operationId: get_v1_projects_project_id_repo_commits_be1987a6
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: repo
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 300
+          - type: 'null'
+          description: 'A repository bound to the project: its binding id or owner/name.
+            Default: the project''s primary repository.'
+          title: Repo
+        description: 'A repository bound to the project: its binding id or owner/name.
+          Default: the project''s primary repository.'
+      - name: ref
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 250
+          - type: 'null'
+          description: 'A branch, tag or commit sha. Default: the default branch.'
+          title: Ref
+        description: 'A branch, tag or commit sha. Default: the default branch.'
+      - name: path
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 1000
+          default: ''
+          title: Path
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 30
+          title: Limit
+      - name: skip
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100000
+          minimum: 0
+          default: 0
+          title: Skip
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Search
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Repo Commits V1 Projects  Project Id  Repo Commits Get
+                $ref: '#/components/schemas/RepoCommitsResponse'
+        '404':
+          description: No such repository, ref or path
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '422':
+          description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+  /v1/projects/{project_id}/repo/blame:
+    get:
+      tags:
+      - projects
+      summary: Repo Blame
+      description: 'Per line of a file at a ref: the commit that last changed it, its
+        author and date
+
+        (`lines`), the same commit''s lines grouped (`ranges`), and each commit once
+        (`commits`).'
+      operationId: get_v1_projects_project_id_repo_blame_da37196c
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: path
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 1000
+          title: Path
+      - name: repo
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 300
+          - type: 'null'
+          description: 'A repository bound to the project: its binding id or owner/name.
+            Default: the project''s primary repository.'
+          title: Repo
+        description: 'A repository bound to the project: its binding id or owner/name.
+          Default: the project''s primary repository.'
+      - name: ref
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 250
+          - type: 'null'
+          description: 'A branch, tag or commit sha. Default: the default branch.'
+          title: Ref
+        description: 'A branch, tag or commit sha. Default: the default branch.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Repo Blame V1 Projects  Project Id  Repo Blame Get
+                $ref: '#/components/schemas/RepoBlameResponse'
+        '404':
+          description: No such repository, ref or path
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '422':
+          description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+  /v1/projects/{project_id}/repo/compare:
+    get:
+      tags:
+      - projects
+      summary: Repo Compare
+      description: 'What `head` has that `base` does not: commits, changed files and
+        the unified diff since
+
+        their merge base, and how far each is ahead.'
+      operationId: get_v1_projects_project_id_repo_compare_9ca0aa77
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: base
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 250
+          title: Base
+      - name: head
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 250
+          title: Head
+      - name: repo
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 300
+          - type: 'null'
+          description: 'A repository bound to the project: its binding id or owner/name.
+            Default: the project''s primary repository.'
+          title: Repo
+        description: 'A repository bound to the project: its binding id or owner/name.
+          Default: the project''s primary repository.'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Repo Compare V1 Projects  Project Id  Repo Compare Get
+                $ref: '#/components/schemas/RepoCompareResponse'
+        '404':
+          description: No such repository, ref or path
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '422':
+          description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+  /v1/projects/{project_id}/repo/search:
+    get:
+      tags:
+      - projects
+      summary: Repo Search
+      description: Lines matching the regex `q` at a ref (binaries and files over 400
+        KB are skipped).
+      operationId: get_v1_projects_project_id_repo_search_2e044c5b
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: q
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 300
+          title: Q
+      - name: repo
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 300
+          - type: 'null'
+          description: 'A repository bound to the project: its binding id or owner/name.
+            Default: the project''s primary repository.'
+          title: Repo
+        description: 'A repository bound to the project: its binding id or owner/name.
+          Default: the project''s primary repository.'
+      - name: ref
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 250
+          - type: 'null'
+          description: 'A branch, tag or commit sha. Default: the default branch.'
+          title: Ref
+        description: 'A branch, tag or commit sha. Default: the default branch.'
+      - name: path
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 1000
+          default: ''
+          title: Path
+      - name: glob
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 100
+          - type: 'null'
+          title: Glob
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 40
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Repo Search V1 Projects  Project Id  Repo Search Get
+                $ref: '#/components/schemas/RepoSearchResponse'
+        '404':
+          description: No such repository, ref or path
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '422':
+          description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
   /v1/agent/threads/{thread_id}/clear:
     post:
       summary: Clear Agent Thread Endpoint
@@ -57236,6 +57741,606 @@ components:
       - scope
       - counts
       title: ReplayBundleResponse
+    RepoBinding:
+      properties:
+        id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Id
+        full_name:
+          type: string
+          title: Full Name
+        host:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Host
+        role:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Role
+        default_branch:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Default Branch
+      additionalProperties: true
+      type: object
+      required:
+      - full_name
+      title: RepoBinding
+    RepoBlameCommit:
+      properties:
+        author:
+          type: string
+          title: Author
+        date:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Date
+        message:
+          type: string
+          title: Message
+        boundary:
+          type: boolean
+          title: Boundary
+      additionalProperties: true
+      type: object
+      required:
+      - author
+      - message
+      - boundary
+      title: RepoBlameCommit
+    RepoBlameLine:
+      properties:
+        line:
+          type: integer
+          title: Line
+        sha:
+          type: string
+          title: Sha
+        orig_line:
+          type: integer
+          title: Orig Line
+        author:
+          type: string
+          title: Author
+        date:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Date
+        content:
+          type: string
+          title: Content
+      additionalProperties: true
+      type: object
+      required:
+      - line
+      - sha
+      - orig_line
+      - author
+      - content
+      title: RepoBlameLine
+    RepoBlameRange:
+      properties:
+        sha:
+          type: string
+          title: Sha
+        start:
+          type: integer
+          title: Start
+        end:
+          type: integer
+          title: End
+      additionalProperties: true
+      type: object
+      required:
+      - sha
+      - start
+      - end
+      title: RepoBlameRange
+    RepoBlameResponse:
+      properties:
+        repository:
+          $ref: '#/components/schemas/RepoBinding'
+        stale:
+          type: boolean
+          title: Stale
+          default: false
+        ref:
+          type: string
+          title: Ref
+        sha:
+          type: string
+          title: Sha
+        path:
+          type: string
+          title: Path
+        language:
+          type: string
+          title: Language
+        lines:
+          items:
+            $ref: '#/components/schemas/RepoBlameLine'
+          type: array
+          title: Lines
+        commits:
+          additionalProperties:
+            $ref: '#/components/schemas/RepoBlameCommit'
+          type: object
+          title: Commits
+        ranges:
+          items:
+            $ref: '#/components/schemas/RepoBlameRange'
+          type: array
+          title: Ranges
+      additionalProperties: true
+      type: object
+      required:
+      - repository
+      - ref
+      - sha
+      - path
+      - language
+      - lines
+      - commits
+      - ranges
+      title: RepoBlameResponse
+    RepoCommit:
+      properties:
+        sha:
+          type: string
+          title: Sha
+        short:
+          type: string
+          title: Short
+        parents:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Parents
+        author:
+          type: string
+          title: Author
+        date:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Date
+        message:
+          type: string
+          title: Message
+      additionalProperties: true
+      type: object
+      required:
+      - sha
+      - short
+      - author
+      - message
+      title: RepoCommit
+    RepoCommitsResponse:
+      properties:
+        repository:
+          $ref: '#/components/schemas/RepoBinding'
+        stale:
+          type: boolean
+          title: Stale
+          default: false
+        ref:
+          type: string
+          title: Ref
+        sha:
+          type: string
+          title: Sha
+        path:
+          type: string
+          title: Path
+        items:
+          items:
+            $ref: '#/components/schemas/RepoCommit'
+          type: array
+          title: Items
+        skip:
+          type: integer
+          title: Skip
+        has_more:
+          type: boolean
+          title: Has More
+        next_skip:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Next Skip
+      additionalProperties: true
+      type: object
+      required:
+      - repository
+      - ref
+      - sha
+      - path
+      - items
+      - skip
+      - has_more
+      title: RepoCommitsResponse
+    RepoCompareFile:
+      properties:
+        path:
+          type: string
+          title: Path
+        status:
+          type: string
+          title: Status
+        previous_path:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Previous Path
+        binary:
+          type: boolean
+          title: Binary
+        additions:
+          type: integer
+          title: Additions
+        deletions:
+          type: integer
+          title: Deletions
+      additionalProperties: true
+      type: object
+      required:
+      - path
+      - status
+      - binary
+      - additions
+      - deletions
+      title: RepoCompareFile
+    RepoCompareResponse:
+      properties:
+        repository:
+          $ref: '#/components/schemas/RepoBinding'
+        stale:
+          type: boolean
+          title: Stale
+          default: false
+        base:
+          type: string
+          title: Base
+        head:
+          type: string
+          title: Head
+        base_sha:
+          type: string
+          title: Base Sha
+        head_sha:
+          type: string
+          title: Head Sha
+        merge_base:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Merge Base
+        ahead:
+          type: integer
+          title: Ahead
+        behind:
+          type: integer
+          title: Behind
+        commits:
+          items:
+            $ref: '#/components/schemas/RepoCommit'
+          type: array
+          title: Commits
+        commits_truncated:
+          type: boolean
+          title: Commits Truncated
+        files:
+          items:
+            $ref: '#/components/schemas/RepoCompareFile'
+          type: array
+          title: Files
+        files_truncated:
+          type: boolean
+          title: Files Truncated
+        diff:
+          type: string
+          title: Diff
+        diff_truncated:
+          type: boolean
+          title: Diff Truncated
+      additionalProperties: true
+      type: object
+      required:
+      - repository
+      - base
+      - head
+      - base_sha
+      - head_sha
+      - ahead
+      - behind
+      - commits
+      - commits_truncated
+      - files
+      - files_truncated
+      - diff
+      - diff_truncated
+      title: RepoCompareResponse
+    RepoFileResponse:
+      properties:
+        repository:
+          $ref: '#/components/schemas/RepoBinding'
+        stale:
+          type: boolean
+          title: Stale
+          default: false
+        ref:
+          type: string
+          title: Ref
+        sha:
+          type: string
+          title: Sha
+        path:
+          type: string
+          title: Path
+        mode:
+          type: string
+          title: Mode
+        blob_sha:
+          type: string
+          title: Blob Sha
+        language:
+          type: string
+          title: Language
+        size:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Size
+        binary:
+          type: boolean
+          title: Binary
+        too_large:
+          type: boolean
+          title: Too Large
+        symlink:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Symlink
+        submodule:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Submodule
+        text:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Text
+        lines:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Lines
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+      additionalProperties: true
+      type: object
+      required:
+      - repository
+      - ref
+      - sha
+      - path
+      - mode
+      - blob_sha
+      - language
+      - binary
+      - too_large
+      title: RepoFileResponse
+    RepoRef:
+      properties:
+        name:
+          type: string
+          title: Name
+        sha:
+          type: string
+          title: Sha
+        date:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Date
+        message:
+          type: string
+          title: Message
+          default: ''
+        default:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Default
+      additionalProperties: true
+      type: object
+      required:
+      - name
+      - sha
+      title: RepoRef
+    RepoRefsResponse:
+      properties:
+        repository:
+          $ref: '#/components/schemas/RepoBinding'
+        stale:
+          type: boolean
+          title: Stale
+          default: false
+        default_branch:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Default Branch
+        branches:
+          items:
+            $ref: '#/components/schemas/RepoRef'
+          type: array
+          title: Branches
+        tags:
+          items:
+            $ref: '#/components/schemas/RepoRef'
+          type: array
+          title: Tags
+        repositories:
+          items:
+            $ref: '#/components/schemas/RepoBinding'
+          type: array
+          title: Repositories
+      additionalProperties: true
+      type: object
+      required:
+      - repository
+      - branches
+      - tags
+      - repositories
+      title: RepoRefsResponse
+    RepoRefusal:
+      properties:
+        error:
+          type: string
+          title: Error
+        message:
+          type: string
+          title: Message
+      additionalProperties: true
+      type: object
+      required:
+      - error
+      - message
+      title: RepoRefusal
+    RepoSearchMatch:
+      properties:
+        file:
+          type: string
+          title: File
+        line:
+          type: integer
+          title: Line
+        text:
+          type: string
+          title: Text
+      additionalProperties: true
+      type: object
+      required:
+      - file
+      - line
+      - text
+      title: RepoSearchMatch
+    RepoSearchResponse:
+      properties:
+        repository:
+          $ref: '#/components/schemas/RepoBinding'
+        stale:
+          type: boolean
+          title: Stale
+          default: false
+        ref:
+          type: string
+          title: Ref
+        sha:
+          type: string
+          title: Sha
+        path:
+          type: string
+          title: Path
+        matches:
+          items:
+            $ref: '#/components/schemas/RepoSearchMatch'
+          type: array
+          title: Matches
+        truncated:
+          type: boolean
+          title: Truncated
+      additionalProperties: true
+      type: object
+      required:
+      - repository
+      - ref
+      - sha
+      - path
+      - matches
+      - truncated
+      title: RepoSearchResponse
+    RepoTreeEntry:
+      properties:
+        name:
+          type: string
+          title: Name
+        path:
+          type: string
+          title: Path
+        type:
+          type: string
+          title: Type
+        size:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Size
+        mode:
+          type: string
+          title: Mode
+        oid:
+          type: string
+          title: Oid
+      additionalProperties: true
+      type: object
+      required:
+      - name
+      - path
+      - type
+      - mode
+      - oid
+      title: RepoTreeEntry
+    RepoTreeResponse:
+      properties:
+        repository:
+          $ref: '#/components/schemas/RepoBinding'
+        stale:
+          type: boolean
+          title: Stale
+          default: false
+        ref:
+          type: string
+          title: Ref
+        sha:
+          type: string
+          title: Sha
+        path:
+          type: string
+          title: Path
+        items:
+          items:
+            $ref: '#/components/schemas/RepoTreeEntry'
+          type: array
+          title: Items
+        truncated:
+          type: boolean
+          title: Truncated
+      additionalProperties: true
+      type: object
+      required:
+      - repository
+      - ref
+      - sha
+      - path
+      - items
+      - truncated
+      title: RepoTreeResponse
     ReserveRequest:
       properties:
         project_id:

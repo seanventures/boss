@@ -5978,6 +5978,146 @@ export type ProjectArchiveResponse = {
   project: { id: string; name: string; slug: string; archived_at: string | null; archived_by: string | null };
 };
 
+// ── a project's repository at any ref (BOSSAPP-1576; /v1/projects/{id}/repo/*) ─────────────
+
+export type RepoBinding = {
+  id?: string | null;
+  full_name: string;
+  host?: string | null;
+  role?: string | null;
+  default_branch?: string | null;
+};
+
+/** Every repo read says which repository it read and whether that copy may be behind. */
+export type RepoRead = {
+  repository: RepoBinding;
+  stale: boolean;
+};
+
+export type RepoRef = {
+  name: string;
+  sha: string;
+  date?: string | null;
+  message: string;
+  default?: boolean;
+};
+
+export type RepoRefsResponse = RepoRead & {
+  default_branch: string | null;
+  branches: RepoRef[];
+  tags: RepoRef[];
+  repositories: RepoBinding[];
+};
+
+export type RepoTreeEntry = {
+  name: string;
+  path: string;
+  type: "blob" | "tree" | "symlink" | "submodule" | string;
+  size: number | null;
+  mode: string;
+  oid: string;
+};
+
+export type RepoTreeResponse = RepoRead & {
+  ref: string;
+  sha: string;
+  path: string;
+  items: RepoTreeEntry[];
+  truncated: boolean;
+};
+
+/** A binary or a file over 1 MB is described (`binary`, `too_large`, `size`) with `text` null. */
+export type RepoFileResponse = RepoRead & {
+  ref: string;
+  sha: string;
+  path: string;
+  mode: string;
+  blob_sha: string;
+  language: string;
+  size: number | null;
+  binary: boolean;
+  too_large: boolean;
+  symlink?: boolean;
+  submodule?: boolean;
+  text: string | null;
+  lines: number | null;
+  message?: string;
+};
+
+export type RepoCommit = {
+  sha: string;
+  short: string;
+  parents?: string[];
+  author: string;
+  date: string | null;
+  message: string;
+};
+
+export type RepoCommitsResponse = RepoRead & {
+  ref: string;
+  sha: string;
+  path: string;
+  items: RepoCommit[];
+  skip: number;
+  has_more: boolean;
+  next_skip: number | null;
+};
+
+export type RepoBlameLine = {
+  line: number;
+  sha: string;
+  orig_line: number;
+  author: string;
+  date: string | null;
+  content: string;
+};
+
+export type RepoBlameResponse = RepoRead & {
+  ref: string;
+  sha: string;
+  path: string;
+  language: string;
+  lines: RepoBlameLine[];
+  commits: Record<string, { author: string; date: string | null; message: string; boundary: boolean }>;
+  ranges: { sha: string; start: number; end: number }[];
+};
+
+export type RepoCompareFile = {
+  path: string;
+  status: "added" | "removed" | "modified" | "renamed" | "copied" | string;
+  previous_path: string | null;
+  binary: boolean;
+  additions: number;
+  deletions: number;
+};
+
+export type RepoCompareResponse = RepoRead & {
+  base: string;
+  head: string;
+  base_sha: string;
+  head_sha: string;
+  merge_base: string | null;
+  ahead: number;
+  behind: number;
+  commits: RepoCommit[];
+  commits_truncated: boolean;
+  files: RepoCompareFile[];
+  files_truncated: boolean;
+  diff: string;
+  diff_truncated: boolean;
+};
+
+export type RepoSearchResponse = RepoRead & {
+  ref: string;
+  sha: string;
+  path: string;
+  matches: { file: string; line: number; text: string }[];
+  truncated: boolean;
+};
+
+/** `repo`: a binding id or owner/name (default: the primary); `ref`: default the default branch. */
+export type RepoReadOptions = { repo?: string; ref?: string };
+
 export class BossApiError extends Error {
   status: number;
   body?: unknown;
@@ -9293,6 +9433,48 @@ export function createBossApiClient(config: BossApiClientConfig) {
     getKnowledgeRunProof(projectId: string, options: { actor?: string; run: string; baseline?: string }) {
       return request<KgRunProofResponse>("GET", "/v1/knowledge/view/proof", {
         query: { project_id: projectId, ...options },
+      });
+    },
+    getRepoRefs(projectId: string, options: { repo?: string } = {}) {
+      return request<RepoRefsResponse>("GET", `/v1/projects/${encodeURIComponent(projectId)}/repo/refs`, {
+        query: { ...options },
+      });
+    },
+    getRepoTree(projectId: string, options: RepoReadOptions & { path?: string } = {}) {
+      return request<RepoTreeResponse>("GET", `/v1/projects/${encodeURIComponent(projectId)}/repo/tree`, {
+        query: { ...options },
+      });
+    },
+    getRepoFile(projectId: string, path: string, options: RepoReadOptions = {}) {
+      return request<RepoFileResponse>("GET", `/v1/projects/${encodeURIComponent(projectId)}/repo/file`, {
+        query: { ...options, path },
+      });
+    },
+    getRepoCommits(
+      projectId: string,
+      options: RepoReadOptions & { path?: string; limit?: number; skip?: number; search?: string } = {},
+    ) {
+      return request<RepoCommitsResponse>("GET", `/v1/projects/${encodeURIComponent(projectId)}/repo/commits`, {
+        query: { ...options },
+      });
+    },
+    getRepoBlame(projectId: string, path: string, options: RepoReadOptions = {}) {
+      return request<RepoBlameResponse>("GET", `/v1/projects/${encodeURIComponent(projectId)}/repo/blame`, {
+        query: { ...options, path },
+      });
+    },
+    compareRepoRefs(projectId: string, base: string, head: string, options: { repo?: string } = {}) {
+      return request<RepoCompareResponse>("GET", `/v1/projects/${encodeURIComponent(projectId)}/repo/compare`, {
+        query: { ...options, base, head },
+      });
+    },
+    searchRepo(
+      projectId: string,
+      q: string,
+      options: RepoReadOptions & { path?: string; glob?: string; limit?: number } = {},
+    ) {
+      return request<RepoSearchResponse>("GET", `/v1/projects/${encodeURIComponent(projectId)}/repo/search`, {
+        query: { ...options, q },
       });
     },
     archiveProject(projectId: string, payload: ProjectArchiveRequest) {

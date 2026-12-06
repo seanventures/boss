@@ -1,0 +1,230 @@
+"""THE REPO API (BOSSAPP-1576): a project's repository at any ref over HTTP — refs, tree, file,
+file history, blame, compare and search — on a real local repository and a GitHub binding read
+through its bare mirror (the "remote" is a file:// repository; no network).
+
+Authz: `repository:read` on the project, and the repository must be bound to THAT project.
+Safety: traversal and option-shaped refs are refused; binaries and large files are described;
+content leaves masked. Off with BOSS_REPO_BROWSE_ENABLED=false.
+"""
+from __future__ import annotations
+
+import subprocess
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from apps.api.app import main
+from apps.api.tests.identity_fixtures import IdentityWorld
+from boss_engine.config import get_settings
+from boss_engine.services import local_projects, local_repo, repo_browse
+
+FAKE_TOKEN = "ghp_" + "Ab1" * 12
+
+
+@pytest.fixture(scope="module")
+def world(engine) -> IdentityWorld:
+    w = IdentityWorld.create(engine)
+    w.viewer = w.person("rb-viewer")
+    w.bind(w.viewer, "viewer")
+    w.outsider = w.person("rb-outsider")
+    w.bind(w.outsider, "operator", project=w.project_b)
+    w.no_repo = w.person("rb-no-repo")
+    w.bind(w.no_repo, w.custom_role("rb-project-only", ["project:read"]))
+    return w
+
+
+@pytest.fixture
+def client():
+    return TestClient(main.app, raise_server_exceptions=False)
+
+
+@pytest.fixture
+def repo_root(tmp_path, monkeypatch):
+    root = tmp_path / "repos"
+    root.mkdir()
+    monkeypatch.setattr(local_repo, "root", lambda settings=None: root)
+    return root
+
+
+def _as(world, who):
+    return world.acting_as(world.ctx(getattr(world, who)))
+
+
+@pytest.fixture
+def project(engine, world, repo_root):
+    """A project in the world's workspace with a local repository: two commits on main, a
+    branch, a binary, and a file holding a credential-shaped string."""
+    pid = f"rb-{uuid.uuid4().hex[:8]}"
+    with engine.begin() as db:
+        ws = db.execute(text("SELECT workspace_id FROM projects WHERE id = :p"),
+                        {"p": world.project_a}).scalar()
+        db.execute(text("INSERT INTO projects (id, workspace_id, name, slug) VALUES "
+                        "(:id, :ws, :n, :id)"), {"id": pid, "ws": ws, "n": f"Repo {pid[-4:]}"})
+        bound = local_projects.create_for_project(db, get_settings(), pid, name="desk", actor="t")
+    bare = local_repo.bare_path(bound["owner"], bound["repo"])
+    one = local_repo.commit_files(bare, "main", {"src/app.py": "a\nb\nc\n",
+                                                 "logo.png": b"\x89PNG\x00\x01"}, "first")
+    two = local_repo.commit_files(bare, "main", {"src/app.py": "a\nB\nc\n",
+                                                 "conf.txt": f"token={FAKE_TOKEN}\n"}, "second")
+    local_repo.ensure_branch(bare, "feature/x")
+    three = local_repo.commit_files(bare, "feature/x", {"src/app.py": "a\nB\nc\nd\n"}, "third")
+    return {"pid": pid, "bound": bound, "bare": bare, "one": one, "two": two, "three": three,
+            "base": f"/v1/projects/{pid}/repo"}
+
+
+def test_refs_tree_file_history_blame_compare_and_search(client, world, project):
+    p = project
+    with _as(world, "viewer"):
+        refs = client.get(f"{p['base']}/refs")
+        tree = client.get(f"{p['base']}/tree", params={"path": "src"})
+        old = client.get(f"{p['base']}/file", params={"path": "src/app.py", "ref": p["one"]})
+        hist = client.get(f"{p['base']}/commits", params={"path": "src/app.py",
+                                                          "ref": "feature/x"})
+        blame = client.get(f"{p['base']}/blame", params={"path": "src/app.py",
+                                                         "ref": "feature/x"})
+        cmp_ = client.get(f"{p['base']}/compare", params={"base": "main", "head": "feature/x"})
+        found = client.get(f"{p['base']}/search", params={"q": "^B$", "ref": "main"})
+    assert refs.status_code == 200, refs.text
+    body = refs.json()
+    assert body["default_branch"] == "main" and body["branches"][0]["name"] == "main"
+    assert {"main", "feature/x"} <= {b["name"] for b in body["branches"]}
+    assert body["repositories"][0]["full_name"] == p["bound"]["full_name"]
+    assert body["repository"]["host"] == "local" and body["stale"] is False
+    assert [i["path"] for i in tree.json()["items"]] == ["src/app.py"]
+    assert old.json()["text"] == "a\nb\nc\n" and old.json()["sha"] == p["one"]
+    assert [c["sha"] for c in hist.json()["items"]] == [p["three"], p["two"], p["one"]]
+    lines = blame.json()["lines"]
+    assert [(ln["content"], ln["sha"]) for ln in lines] == [
+        ("a", p["one"]), ("B", p["two"]), ("c", p["one"]), ("d", p["three"])]
+    assert all(ln["author"] and ln["date"] for ln in lines)
+    assert [c["sha"] for c in cmp_.json()["commits"]] == [p["three"]]
+    assert [f["path"] for f in cmp_.json()["files"]] == ["src/app.py"]
+    assert "+d" in cmp_.json()["diff"]
+    assert found.json()["matches"] == [{"file": "src/app.py", "line": 2, "text": "B"}]
+
+
+def test_traversal_and_option_shaped_refs_are_refused(client, world, project):
+    p = project
+    with _as(world, "viewer"):
+        for path in ("../../etc/passwd", "/etc/passwd", ".git/config", "src/../../x"):
+            for route in ("file", "blame", "tree", "commits"):
+                r = client.get(f"{p['base']}/{route}", params={"path": path})
+                assert r.status_code == 422 and r.json()["error"] == "bad_path", (route, path)
+        for ref in ("--upload-pack=touch /tmp/x", "main..feature/x", "HEAD~1", "main:conf.txt"):
+            r = client.get(f"{p['base']}/tree", params={"ref": ref})
+            assert r.status_code == 422 and r.json()["error"] == "bad_ref", ref
+        r = client.get(f"{p['base']}/compare", params={"base": "-x", "head": "main"})
+        assert r.status_code == 422 and r.json()["error"] == "bad_ref"
+        missing = client.get(f"{p['base']}/tree", params={"ref": "no-such-branch"})
+        assert missing.status_code == 404 and missing.json()["error"] == "unknown_ref"
+
+
+def test_binaries_and_large_files_are_described_and_content_is_masked(client, world, project,
+                                                                      monkeypatch):
+    p = project
+    with _as(world, "viewer"):
+        png = client.get(f"{p['base']}/file", params={"path": "logo.png"}).json()
+        png_blame = client.get(f"{p['base']}/blame", params={"path": "logo.png"})
+        conf = client.get(f"{p['base']}/file", params={"path": "conf.txt"}).json()
+        diff = client.get(f"{p['base']}/compare", params={"base": p["one"], "head": "main"}).json()
+        monkeypatch.setattr(repo_browse, "FILE_CAP_BYTES", 3)
+        big = client.get(f"{p['base']}/file", params={"path": "src/app.py"}).json()
+    assert png["binary"] is True and png["text"] is None
+    assert png_blame.status_code == 422 and png_blame.json()["error"] == "binary"
+    assert big["too_large"] is True and big["text"] is None and big["size"] == 6
+    assert FAKE_TOKEN not in conf["text"] and FAKE_TOKEN not in diff["diff"]
+
+
+def test_who_may_read(client, world, project):
+    p = project
+    with _as(world, "outsider"):
+        outsider = client.get(f"{p['base']}/refs")
+    with _as(world, "no_repo"):
+        no_repo = client.get(f"{p['base']}/file", params={"path": "src/app.py"})
+    with world.acting_as(None):
+        anonymous = client.get(f"{p['base']}/refs")
+    assert outsider.status_code in (403, 404), outsider.text
+    assert no_repo.status_code == 403, no_repo.text
+    assert anonymous.status_code in (401, 403), anonymous.text
+
+
+def test_a_repository_not_bound_to_the_project_is_refused(client, world, project, engine):
+    p = project
+    other = f"rb-{uuid.uuid4().hex[:8]}"
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO projects (id, workspace_id, name, slug) SELECT :id, "
+                        "workspace_id, :id, :id FROM projects WHERE id = :p"),
+                   {"id": other, "p": world.project_a})
+        elsewhere = local_projects.create_for_project(db, get_settings(), other, name="other",
+                                                      actor="t")
+    with _as(world, "viewer"):
+        by_name = client.get(f"{p['base']}/refs", params={"repo": elsewhere["full_name"]})
+        by_id = client.get(f"{p['base']}/refs", params={"repo": elsewhere["binding_id"]})
+    for r in (by_name, by_id):
+        assert r.status_code == 404 and r.json()["error"] == "repository_not_bound", r.text
+
+
+def _origin(tmp_path):
+    work = tmp_path / "gh-work"
+    work.mkdir()
+    run = lambda *a: subprocess.run(["git", *a], cwd=work, check=True, capture_output=True)  # noqa: E731
+    run("init", "-q", "-b", "trunk")
+    (work / "README.md").write_text("hello from github\n")
+    run("add", ".")
+    run("-c", "user.name=Gee", "-c", "user.email=g@example.com", "commit", "-q", "-m", "init")
+    run("tag", "v0.1")
+    bare = tmp_path / "gh-origin.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True,
+                   capture_output=True)
+    return bare
+
+
+def test_a_multi_repo_project_reads_a_github_binding_through_its_mirror(
+        client, world, project, engine, tmp_path, monkeypatch):
+    p = project
+    origin = _origin(tmp_path)
+    bid = f"ghb_{uuid.uuid4().hex[:10]}"
+    with engine.begin() as db:
+        db.execute(text("INSERT INTO github_connections (id, project_id, connection_label, "
+                        "auth_method, credential_ref, status, created_by) VALUES (:c, :p, 'token', "
+                        "'personal_access_token', 'secret:none', 'active', 'test') "
+                        "ON CONFLICT DO NOTHING"), {"c": f"ghc_{p['pid']}", "p": p["pid"]})
+        db.execute(text("INSERT INTO github_repository_bindings (id, project_id, connection_id, "
+                        "owner, name, full_name, role, default_branch, created_by) VALUES "
+                        "(:i, :p, :c, 'acme', 'web', 'acme/web', 'source', 'trunk', 'test')"),
+                   {"i": bid, "p": p["pid"], "c": f"ghc_{p['pid']}"})
+    fetched = []
+    monkeypatch.setattr(repo_browse, "github_mirror_access",
+                        lambda c, s, pid, o, n: fetched.append((pid, o, n)) or
+                        (local_repo.file_url(origin), {}))
+    with _as(world, "viewer"):
+        refs = client.get(f"{p['base']}/refs", params={"repo": "acme/web"})
+        readme = client.get(f"{p['base']}/file", params={"repo": bid, "path": "README.md"})
+        primary = client.get(f"{p['base']}/file", params={"path": "src/app.py"})
+    assert refs.status_code == 200, refs.text
+    assert refs.json()["default_branch"] == "trunk"
+    assert [t["name"] for t in refs.json()["tags"]] == ["v0.1"]
+    assert {r["full_name"] for r in refs.json()["repositories"]} == {p["bound"]["full_name"],
+                                                                     "acme/web"}
+    assert readme.json()["text"] == "hello from github\n"
+    assert readme.json()["repository"] == {"id": bid, "full_name": "acme/web", "host": "github",
+                                           "role": "source"}
+    assert primary.json()["repository"]["host"] == "local"
+    assert fetched == [(p["pid"], "acme", "web")]                # fresh mirror: fetched once
+
+    # GitHub unreachable: the mirror answers as it was, and says so.
+    monkeypatch.setattr(repo_browse, "MIRROR_TTL_SECONDS", 0)
+    monkeypatch.setattr(repo_browse, "github_mirror_access",
+                        lambda *a: (local_repo.file_url(tmp_path / "gone.git"), {}))
+    with _as(world, "viewer"):
+        stale = client.get(f"{p['base']}/file", params={"repo": bid, "path": "README.md"})
+    assert stale.status_code == 200 and stale.json()["stale"] is True
+
+
+def test_the_switch_turns_the_routes_off(client, world, project, monkeypatch):
+    monkeypatch.setattr(get_settings(), "repo_browse_enabled", False)
+    with _as(world, "viewer"):
+        r = client.get(f"{project['base']}/refs")
+    assert r.status_code == 404 and r.json()["error"] == "repo_browse_off"

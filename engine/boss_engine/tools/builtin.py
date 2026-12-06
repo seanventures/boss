@@ -7078,18 +7078,10 @@ def _source_for_run(ctx: Any, run_id: str, *, project_id: str) -> tuple[
 
 
 def _deepen(root: str, depth: int = 200) -> None:
-    """Give a shallow checkout enough history to answer a question about the past.
+    """A shallow checkout given enough history for a question about the past (repo_browse)."""
+    from ..services import repo_browse
 
-    Best-effort by design: history is an ENRICHMENT of an answer that a stale or shallow
-    checkout can still mostly give, so a failure here must never turn into a failed read.
-    """
-    try:
-        if not _os.path.isfile(_os.path.join(root, ".git", "shallow")):
-            return
-        _subprocess.run(["git", "-C", root, "fetch", f"--depth={depth}"],
-                        capture_output=True, timeout=120)
-    except Exception:  # noqa: BLE001
-        pass
+    repo_browse.deepen(root, depth)
 
 
 def _project_probe_host(ctx: Any, project_id: _Optional[str], host: str
@@ -7185,16 +7177,25 @@ def _source_refusal(ctx: Any, args: dict, project_id: str, err: str) -> dict:
     return out
 
 
+#: The largest file read_code reads whole (it hands back a line range of it).
+_READ_CODE_CAP_BYTES = 8_000_000
+
+
+def _rel_under(path: str, root: str) -> str:
+    """`path` (already safe_path-checked) relative to the checkout root, "" for the root."""
+    rel = _os.path.relpath(_os.path.realpath(path), _os.path.realpath(root)).replace(_os.sep, "/")
+    return "" if rel == "." else rel
+
+
 def _safe_path(rel: str, root: _Optional[str] = None) -> _Optional[str]:
     """Resolve `rel` under `root` (default: BOSS's own source), or None if it escapes.
 
     Escape check is on the RESOLVED path, so `../../etc/passwd` and a symlink out
     are both caught — a prefix check on the raw string is not the same test.
     """
-    base = root or _SOURCE_ROOT
-    candidate = _os.path.realpath(_os.path.join(base, (rel or "").lstrip("/")))
-    real = _os.path.realpath(base)
-    return candidate if candidate == real or candidate.startswith(real + _os.sep) else None
+    from ..services import repo_browse
+
+    return repo_browse.safe_path(rel, root or _SOURCE_ROOT)
 
 
 def _register_debug_session_tools(reg: ToolRegistry) -> None:
@@ -9723,7 +9724,7 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
              ["pattern"]), permission="repository:read",
         exposure=Exposure(tags=("code",), core_for=("chat",)))
     def search_code(ctx, *, project_id, actor, args):
-        import fnmatch as _fn
+        from ..services import repo_browse
 
         try:
             rx = re.compile(args["pattern"])
@@ -9739,31 +9740,12 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
         base = _safe_path(args.get("path") or "", root)
         if base is None:
             return {"ok": False, "error": "path escapes the source root"}
-        glob = args.get("glob")
-        limit = int(args.get("limit") or 40)
-
-        hits: list[dict] = []
-        for dirpath, dirnames, filenames in _os.walk(base):
-            dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
-            for fname in filenames:
-                if glob and not _fn.fnmatch(fname, glob):
-                    continue
-                full = _os.path.join(dirpath, fname)
-                try:
-                    if _os.path.getsize(full) > _MAX_FILE_BYTES:
-                        continue
-                    with open(full, "r", encoding="utf-8", errors="ignore") as fh:
-                        for n, line in enumerate(fh, 1):
-                            if rx.search(line):
-                                hits.append({
-                                    "file": _os.path.relpath(full, root),
-                                    "line": n, "text": line.rstrip()[:300],
-                                })
-                                if len(hits) >= limit:
-                                    return {"matches": hits, "truncated": True,
-                                            **_source_origin(repo, ref, root)}
-                except (OSError, UnicodeDecodeError):
-                    continue
+        # ONE IMPLEMENTATION (BOSSAPP-1576): the same search the repo API runs, on this checkout.
+        hits, truncated = repo_browse.search(
+            repo_browse.WorkTreeSnapshot(root), rx, _rel_under(base, root), args.get("glob"),
+            int(args.get("limit") or 40), max_bytes=_MAX_FILE_BYTES)
+        if truncated:
+            return {"matches": hits, "truncated": True, **_source_origin(repo, ref, root)}
         # WHICH SOURCE WAS READ, always. "No matches" means nothing unless you know where it
         # looked — that ambiguity is what let a search of an empty default branch read as
         # "this code does not exist".
@@ -9791,7 +9773,7 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
         CONTAINED. So an investigation opened with a guess at a filename, and a wrong guess is
         indistinguishable from a file that does not exist.
         """
-        import fnmatch as _fn
+        from ..services import repo_browse
 
         repo, ref, err = _resolve_source(ctx, args, project_id=project_id)
         if err:
@@ -9803,27 +9785,10 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
         base = _safe_path(args.get("path") or "", root)
         if base is None or not _os.path.isdir(base):
             return {"ok": False, "error": f"no such directory: {args.get('path') or '/'}"}
-        glob = args.get("glob")
-        limit = int(args.get("limit") or 200)
-
-        files: list[dict] = []
-        truncated = False
-        for dirpath, dirnames, filenames in _os.walk(base):
-            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
-            for fname in sorted(filenames):
-                if glob and not _fn.fnmatch(fname, glob):
-                    continue
-                full = _os.path.join(dirpath, fname)
-                try:
-                    size = _os.path.getsize(full)
-                except OSError:
-                    continue
-                files.append({"file": _os.path.relpath(full, root), "bytes": size})
-                if len(files) >= limit:
-                    truncated = True
-                    break
-            if truncated:
-                break
+        # ONE IMPLEMENTATION (BOSSAPP-1576): the listing the repo API makes, on this checkout.
+        files, truncated = repo_browse.list_files(
+            repo_browse.WorkTreeSnapshot(root), _rel_under(base, root), args.get("glob"),
+            int(args.get("limit") or 200))
         return {**_source_origin(repo, ref, root), "files": files, "truncated": truncated}
 
     @reg.tool(
@@ -9850,20 +9815,23 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
                                credential=_github_access_for(ctx, project_id, repo))
         if root is None:
             return {"ok": False, "error": err}
+        from ..services import repo_browse
+
         path = _safe_path(args["file"], root)
         if path is None or not _os.path.isfile(path):
             return {"ok": False, "error": f"no such file under the source root: {args['file']}"}
+        # ONE IMPLEMENTATION (BOSSAPP-1576): the file read the repo API makes, on this checkout.
         try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-                lines = fh.readlines()
-        except OSError as exc:
+            view = repo_browse.read_file(repo_browse.WorkTreeSnapshot(root),
+                                         _rel_under(path, root), cap=_READ_CODE_CAP_BYTES)
+        except repo_browse.RepoBrowseError as exc:
             return {"ok": False, "error": str(exc)}
-        total = len(lines)
-        start = max(1, int(args.get("start") or 1))
-        end = min(total, int(args.get("end") or min(total, start + 399)))
-        body = "".join(lines[start - 1:end])
-        return {"file": args["file"], "total_lines": total, "start": start, "end": end,
-                "truncated": end < total, "content": body[:_MAX_FILE_BYTES],
+        if view["text"] is None:
+            return {"ok": False, "file": args["file"], "bytes": view["size"],
+                    "binary": view["binary"], "too_large": view["too_large"],
+                    "error": view.get("message") or "this file cannot be shown as text"}
+        part = repo_browse.read_lines(view, args.get("start"), args.get("end"))
+        return {"file": args["file"], **part, "content": part["content"][:_MAX_FILE_BYTES],
                 **_source_origin(repo, ref, root)}
 
     @reg.tool(
@@ -10914,27 +10882,24 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
         # `git log` returned exactly one commit — and a one-entry history reads as "nothing
         # ever changed here", which is the opposite of what this tool is for.
         _deepen(root)
-        cmd = ["git", "-C", root, "log", f"-{int(args.get('limit') or 20)}",
-               "--date=short", "--pretty=%h|%ad|%an|%s"]
-        if args.get("search"):
-            cmd += ["-S", str(args["search"])]
+        rel = ""
         if args.get("file"):
             safe = _safe_path(str(args["file"]), root)
             if safe is None:
                 return {"ok": False, "error": "path escapes the repo root"}
-            cmd += ["--", safe]
+            rel = _rel_under(safe, root)
+        # ONE IMPLEMENTATION (BOSSAPP-1576): the file history the repo API serves, on this
+        # checkout (its HEAD is the ref _repo_root checked out).
+        from ..services import repo_browse
+
         try:
-            out = _subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        except FileNotFoundError:
-            return {"ok": False, "error": "git is not installed in this environment"}
-        if out.returncode != 0:
-            return {"ok": False, "error": (out.stderr or "")[-300:]}
-        commits = []
-        for line in (out.stdout or "").splitlines():
-            parts = line.split("|", 3)
-            if len(parts) == 4:
-                commits.append({"sha": parts[0], "date": parts[1],
-                                "author": parts[2], "subject": parts[3]})
+            log = repo_browse.GitRepo.for_checkout(root, label=repo).history(
+                "HEAD", rel, limit=min(int(args.get("limit") or 20), repo_browse.HISTORY_CAP),
+                search=args.get("search") or None)
+        except repo_browse.RepoBrowseError as exc:
+            return {"ok": False, "error": str(exc)[-300:]}
+        commits = [{"sha": c["short"], "date": (c["date"] or "")[:10], "author": c["author"],
+                    "subject": c["message"]} for c in log["items"]]
         return {"repo": repo, "ref": ref or "(default branch)", "commits": commits}
 
     @reg.tool(

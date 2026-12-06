@@ -1,0 +1,322 @@
+"""REPO BROWSE (BOSSAPP-1576): a repository at any ref, one implementation for the API and the
+agents' source tools. Real git on a fixture repository with known authors, dates and lines.
+
+  * blame is CORRECT: each line names the commit, author and date that last changed it;
+  * refs are names: option-, range- and revision-shaped refs are refused before git sees them;
+  * paths stay inside: `..`, absolute paths, `.git`, and a symlink out are refused or not read;
+  * binaries and large files are described, never sent; blame refuses them;
+  * history follows a rename; compare lists commits, files (renames, binaries) and the diff;
+  * the MCP tools read through the same service (contract), and return the same commits.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from contextlib import contextmanager
+
+import pytest
+
+from boss_engine.services import repo_browse
+from boss_engine.services.repo_browse import GitRepo, RepoBrowseError
+from boss_engine.tools import build_default_registry, builtin
+
+
+def _git(cwd, *args, env=None):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+                          env={**os.environ, **(env or {})}).stdout.strip()
+
+
+def _commit(work, message, author, when):
+    stamp = f"{when} +0000"
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", message, env={
+        "GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": f"{author.lower()}@example.com",
+        "GIT_COMMITTER_NAME": author, "GIT_COMMITTER_EMAIL": f"{author.lower()}@example.com",
+        "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+    return _git(work, "rev-parse", "HEAD")
+
+
+@pytest.fixture()
+def fixture_repo(tmp_path):
+    """Three commits by two authors on main, a tag, a feature branch; a rename, a binary and
+    a symlink that points out of the repository."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    (work / "app.py").write_text("one\ntwo\nthree\n")
+    (work / "lib").mkdir()
+    (work / "lib" / "old.py").write_text("VALUE = 1\n")
+    first = _commit(work, "first", "Ann", "2026-01-01T10:00:00")
+    (work / "app.py").write_text("one\nTWO\nthree\nfour\n")
+    _git(work, "mv", "lib/old.py", "lib/new.py")
+    (work / "logo.png").write_bytes(b"\x89PNG\x00\x00\x01binary")
+    os.symlink("/etc/passwd", work / "escape")
+    second = _commit(work, "second", "Bob", "2026-02-02T11:30:00")
+    _git(work, "tag", "v1")
+    _git(work, "checkout", "-q", "-b", "feature")
+    (work / "app.py").write_text("one\nTWO\nthree\nfour\nfive\n")
+    third = _commit(work, "third", "Cid", "2026-03-03T12:00:00")
+    _git(work, "checkout", "-q", "main")
+    bare = tmp_path / "repo.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(work), str(bare))
+    return {"work": work, "bare": bare, "first": first, "second": second, "third": third}
+
+
+@pytest.fixture()
+def repo(fixture_repo):
+    return GitRepo(fixture_repo["bare"], label="acme/app")
+
+
+# ── blame is correct ──────────────────────────────────────────────────────────────────────────
+
+def test_blame_names_the_commit_author_and_date_of_every_line(repo, fixture_repo):
+    out = repo.blame("main", "app.py")
+    got = [(line["line"], line["content"], line["sha"], line["author"]) for line in out["lines"]]
+    first, second = fixture_repo["first"], fixture_repo["second"]
+    assert got == [(1, "one", first, "Ann"), (2, "TWO", second, "Bob"),
+                   (3, "three", first, "Ann"), (4, "four", second, "Bob")]
+    assert out["lines"][0]["date"].startswith("2026-01-01T10:00:00")
+    assert out["lines"][1]["date"].startswith("2026-02-02T11:30:00")
+    assert out["commits"][second]["message"] == "second"
+    assert [(r["start"], r["end"], r["sha"]) for r in out["ranges"]] == [
+        (1, 1, first), (2, 2, second), (3, 3, first), (4, 4, second)]
+
+
+def test_blame_at_another_ref_reads_that_ref(repo, fixture_repo):
+    at_tag = repo.blame("v1", "app.py")
+    on_branch = repo.blame("feature", "app.py")
+    at_first = repo.blame(fixture_repo["first"], "app.py")
+    assert len(at_tag["lines"]) == 4
+    assert on_branch["lines"][-1] == {**on_branch["lines"][-1], "content": "five",
+                                      "sha": fixture_repo["third"], "author": "Cid"}
+    assert {line["author"] for line in at_first["lines"]} == {"Ann"}
+
+
+def test_blame_refuses_binaries_large_files_and_folders(repo, monkeypatch):
+    with pytest.raises(RepoBrowseError) as binary:
+        repo.blame("main", "logo.png")
+    assert binary.value.error == "binary"
+    with pytest.raises(RepoBrowseError) as folder:
+        repo.blame("main", "lib")
+    assert folder.value.error == "not_a_file"
+    monkeypatch.setattr(repo_browse, "FILE_CAP_BYTES", 5)
+    with pytest.raises(RepoBrowseError) as big:
+        repo.blame("main", "app.py")
+    assert big.value.error == "too_large"
+
+
+# ── refs are names ────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("ref", [
+    "--output=/tmp/x", "-n", "main..feature", "main...feature", "HEAD~1", "main^", "main:app.py",
+    "@{1}", "main@{yesterday}", "a b", "x\ny", "refs//heads", "main/", "main.lock", ".hidden",
+    "x" * 300, "",
+])
+def test_a_ref_that_is_not_a_name_is_refused_before_git_sees_it(repo, ref):
+    with pytest.raises(RepoBrowseError) as refused:
+        repo.resolve(ref)
+    assert refused.value.error == "bad_ref" and refused.value.status == 422
+
+
+def test_a_branch_a_tag_and_a_sha_resolve_and_an_unknown_one_is_404(repo, fixture_repo):
+    assert repo.resolve("main") == fixture_repo["second"]
+    assert repo.resolve("v1") == fixture_repo["second"]
+    assert repo.resolve("feature") == fixture_repo["third"]
+    assert repo.resolve(fixture_repo["first"][:9]) == fixture_repo["first"]
+    with pytest.raises(RepoBrowseError) as missing:
+        repo.resolve("nope")
+    assert missing.value.status == 404 and missing.value.error == "unknown_ref"
+
+
+def test_refs_lists_branches_default_first_and_tags(repo, fixture_repo):
+    refs = repo.refs()
+    assert refs["default_branch"] == "main"
+    assert refs["branches"][0]["name"] == "main" and refs["branches"][0]["default"] is True
+    assert {b["name"] for b in refs["branches"]} == {"main", "feature"}
+    assert refs["tags"] == [{**refs["tags"][0], "name": "v1", "sha": fixture_repo["second"]}]
+
+
+# ── paths stay inside ─────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("path", ["../../etc/passwd", "/etc/passwd", ".git/config", ".git",
+                                  "lib/../../x", "./app.py", "a\x00b", "lib\\new.py"])
+def test_a_path_outside_the_repository_is_refused(repo, path):
+    for read in (lambda: repo.file("main", path), lambda: repo.blame("main", path),
+                 lambda: repo.history("main", path), lambda: repo.tree("main", path)):
+        with pytest.raises(RepoBrowseError) as refused:
+            read()
+        assert refused.value.error == "bad_path", path
+
+
+def test_a_committed_symlink_is_shown_as_its_target_never_followed(repo):
+    view = repo.file("main", "escape")
+    assert view["symlink"] is True and view["text"] == "/etc/passwd"
+    tree = {i["name"]: i for i in repo.tree("main")["items"]}
+    assert tree["escape"]["type"] == "symlink"
+
+
+def test_a_pathspec_is_literal_never_a_glob(repo):
+    assert repo.history("main", "*.py")["items"] == []
+    with pytest.raises(RepoBrowseError):
+        repo.file("main", "*.py")
+
+
+def test_a_checkout_symlink_out_of_the_repository_is_never_read(fixture_repo):
+    snap = repo_browse.WorkTreeSnapshot(str(fixture_repo["work"]))
+    assert snap.read("escape") is None
+    assert "escape" not in {f["file"] for f in repo_browse.list_files(snap)[0]}
+    hits, _ = repo_browse.search(snap, re.compile("root"))
+    assert hits == []
+
+
+# ── large files and binaries ──────────────────────────────────────────────────────────────────
+
+def test_a_binary_and_a_large_file_are_described_not_sent(repo, monkeypatch):
+    png = repo.file("main", "logo.png")
+    assert png["binary"] is True and png["text"] is None and png["size"] == 13
+    monkeypatch.setattr(repo_browse, "FILE_CAP_BYTES", 10)
+    big = repo.file("main", "app.py")
+    assert big["too_large"] is True and big["text"] is None and big["size"] > 10
+
+
+def test_a_file_at_an_older_ref_and_a_folder(repo, fixture_repo):
+    old = repo.file(fixture_repo["first"], "app.py")
+    assert old["text"] == "one\ntwo\nthree\n" and old["lines"] == 3 and old["language"] == "python"
+    with pytest.raises(RepoBrowseError) as folder:
+        repo.file("main", "lib")
+    assert folder.value.error == "is_directory"
+    with pytest.raises(RepoBrowseError) as gone:
+        repo.file("main", "lib/old.py")
+    assert gone.value.status == 404
+    lib = repo.tree(fixture_repo["first"], "lib")
+    assert [i["path"] for i in lib["items"]] == ["lib/old.py"]
+    root = repo.tree("main")
+    assert root["items"][0]["type"] == "tree"                          # folders first
+
+
+# ── history and compare ──────────────────────────────────────────────────────────────────────
+
+def test_file_history_follows_a_rename_and_pages(repo, fixture_repo):
+    renamed = repo.history("main", "lib/new.py")
+    assert [c["sha"] for c in renamed["items"]] == [fixture_repo["second"], fixture_repo["first"]]
+    page = repo.history("feature", limit=1, skip=1)
+    assert [c["message"] for c in page["items"]] == ["second"] and page["next_skip"] == 2
+    found = repo.history("feature", search="five")
+    assert [c["sha"] for c in found["items"]] == [fixture_repo["third"]]
+
+
+def test_compare_lists_commits_files_and_the_diff(repo, fixture_repo):
+    out = repo.compare(fixture_repo["first"], "feature")
+    assert [c["message"] for c in out["commits"]] == ["third", "second"]
+    assert out["ahead"] == 2 and out["behind"] == 0
+    files = {f["path"]: f for f in out["files"]}
+    assert files["lib/new.py"]["status"] == "renamed"
+    assert files["lib/new.py"]["previous_path"] == "lib/old.py"
+    assert files["logo.png"]["binary"] is True and files["logo.png"]["status"] == "added"
+    assert files["app.py"]["additions"] == 3 and files["app.py"]["deletions"] == 1
+    assert "+five" in out["diff"] and out["diff_truncated"] is False
+    with pytest.raises(RepoBrowseError):
+        repo.compare("main", "--exec=x")
+
+
+# ── the MCP tools read through the same service ──────────────────────────────────────────────
+
+class _Ctx:
+    settings = type("S", (), {"boss_edition": "community", "target_github_owner": "",
+                              "github_token": ""})()
+
+    @contextmanager
+    def begin(self):
+        raise RuntimeError("no database in this test")
+        yield  # pragma: no cover
+
+
+def _tool(name, args):
+    return build_default_registry().invoke(name, _Ctx(), project_id="p1", actor="member",
+                                           args=dict(args))
+
+
+@pytest.fixture()
+def checkout(fixture_repo, monkeypatch):
+    root = str(fixture_repo["work"])
+    monkeypatch.setattr(builtin, "_repo_root", lambda *a, **k: (root, None))
+    return root
+
+
+def test_the_source_tools_call_the_shared_service(checkout, monkeypatch):
+    """Contract: list_source, read_code, search_code and git_history are thin over repo_browse."""
+    calls = []
+    for name in ("list_files", "read_file", "search"):
+        real = getattr(repo_browse, name)
+        monkeypatch.setattr(repo_browse, name,
+                            lambda *a, _r=real, _n=name, **k: calls.append(_n) or _r(*a, **k))
+    real_history = GitRepo.history
+    monkeypatch.setattr(GitRepo, "history",
+                        lambda self, *a, **k: calls.append("history") or real_history(self, *a, **k))
+    assert _tool("list_source", {"repo": "boss"})["files"]
+    assert _tool("read_code", {"repo": "boss", "file": "app.py"})["content"] == "one\nTWO\nthree\nfour\n"
+    assert _tool("search_code", {"repo": "boss", "pattern": "TWO"})["matches"]
+    assert _tool("git_history", {"repo": "boss"})["commits"]
+    assert calls == ["list_files", "read_file", "search", "history"]
+
+
+def test_the_tools_and_the_api_service_return_the_same_data(checkout, repo, fixture_repo):
+    tool = _tool("git_history", {"repo": "boss", "file": "lib/new.py"})
+    api = repo.history("main", "lib/new.py")
+    assert [c["sha"] for c in tool["commits"]] == [c["short"] for c in api["items"]]
+    assert [c["subject"] for c in tool["commits"]] == [c["message"] for c in api["items"]]
+    read = _tool("read_code", {"repo": "boss", "file": "app.py", "start": 2, "end": 3})
+    assert read["content"] == "TWO\nthree\n" and read["total_lines"] == 4
+    assert read["content"] in repo.file("main", "app.py")["text"]
+    found = _tool("search_code", {"repo": "boss", "pattern": "^four$"})["matches"]
+    assert found == repo.search("main", "^four$")["matches"]
+
+
+def test_the_tools_never_read_through_a_symlink_or_outside_the_checkout(checkout):
+    assert _tool("read_code", {"repo": "boss", "file": "escape"})["ok"] is False
+    assert _tool("read_code", {"repo": "boss", "file": "../../etc/passwd"})["ok"] is False
+    assert _tool("git_history", {"repo": "boss", "file": "../x"})["ok"] is False
+    assert _tool("read_code", {"repo": "boss", "file": "logo.png"})["binary"] is True
+
+
+def test_an_image_without_git_is_refused_in_words(tmp_path, monkeypatch):
+    (tmp_path / "a.py").write_text("x = 1\n")
+    monkeypatch.setattr(builtin, "_repo_root", lambda *a, **k: (str(tmp_path), None))
+    out = _tool("git_history", {"repo": "boss"})
+    assert out["ok"] is False and "no git history in this install" in out["error"]
+    assert _tool("read_code", {"repo": "boss", "file": "a.py"})["content"] == "x = 1\n"
+
+
+class _Bindings:
+    """github_repository_bindings for one project: a primary local repo, a Bitbucket one."""
+
+    rows = [{"id": "b-local", "full_name": "local-p1/app", "owner": "local-p1", "name": "app",
+             "host": "local", "role": "primary", "default_branch": "main"},
+            {"id": "b-bb", "full_name": "acme/api", "owner": "acme", "name": "api",
+             "host": "bitbucket", "role": "source", "default_branch": "main"}]
+
+    def execute(self, statement, params=None):
+        assert params == {"p": "p1"}
+        return type("R", (), {"mappings": lambda _self: list(self.rows)})()
+
+
+def test_a_repository_is_picked_by_id_or_name_and_an_unbound_one_is_refused():
+    c = _Bindings()
+    assert repo_browse.binding_for(c, "p1")["id"] == "b-local"                 # the primary
+    assert repo_browse.binding_for(c, "p1", "b-bb")["full_name"] == "acme/api"
+    assert repo_browse.binding_for(c, "p1", "ACME/API")["id"] == "b-bb"
+    with pytest.raises(RepoBrowseError) as refused:
+        repo_browse.binding_for(c, "p1", "other/repo")
+    assert refused.value.status == 404 and refused.value.error == "repository_not_bound"
+
+
+def test_a_host_without_a_provider_is_refused_in_words_and_one_registers_like_the_others(
+        monkeypatch, repo):
+    c = _Bindings()
+    with pytest.raises(RepoBrowseError) as refused:
+        repo_browse.open_repo(c, None, "p1", "acme/api")
+    assert refused.value.status == 501 and refused.value.error == "host_not_supported"
+    monkeypatch.setitem(repo_browse.PROVIDERS, "bitbucket", lambda c, s, p, row: repo)
+    opened = repo_browse.open_repo(c, None, "p1", "acme/api")
+    assert opened.binding["host"] == "bitbucket" and opened.refs()["default_branch"] == "main"

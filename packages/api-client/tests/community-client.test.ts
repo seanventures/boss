@@ -18,11 +18,36 @@ describe("Community client", () => {
     // create, rotate, enable/disable, deliveries. +3: startWorkflowTestRun, getWorkflowTestRuns,
     // rerunWorkflowFromStep (#512). 385 on rel/rc10.10-kg, +12: the Graph area's view, rules,
     // live and project-archive routes (KNOWLEDGE_GRAPH_PRODUCT_SPEC.md §3, BOSSAPP-768 P0).
-    expect(Object.keys(client)).toHaveLength(397);
+    // 399 on main (two more than this line said), +7: a project's repository at any ref —
+    // refs, tree, file, commits, blame, compare and search (BOSSAPP-1576).
+    expect(Object.keys(client)).toHaveLength(406);
     await client.listProjects();
     await client.getCloudCatalog("p1");
     expect(fetchImpl).toHaveBeenCalledWith("https://boss.test/v1/cloud/catalog?project_id=p1", expect.objectContaining({ method: "GET" }));
     expect(fetchImpl).toHaveBeenCalledWith("https://boss.test/v1/projects", expect.objectContaining({ method: "GET" }));
+  });
+
+  it("reads a project's repository at any ref", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ items: [] }), {
+      headers: { "content-type": "application/json" },
+    }));
+    const client = createBossApiClient({ baseUrl: "https://boss.test", fetchImpl });
+    await client.getRepoRefs("p1");
+    await client.getRepoTree("p1", { ref: "main", path: "src" });
+    await client.getRepoFile("p1", "src/a b.py", { repo: "acme/web", ref: "v1" });
+    await client.getRepoCommits("p1", { path: "src/a.py", skip: 30 });
+    await client.getRepoBlame("p1", "src/a.py", { ref: "feature/x" });
+    await client.compareRepoRefs("p1", "main", "feature/x");
+    await client.searchRepo("p1", "TODO", { glob: "*.py" });
+    expect(fetchImpl.mock.calls.map((call) => String(call[0]))).toEqual([
+      "https://boss.test/v1/projects/p1/repo/refs",
+      "https://boss.test/v1/projects/p1/repo/tree?ref=main&path=src",
+      "https://boss.test/v1/projects/p1/repo/file?repo=acme%2Fweb&ref=v1&path=src%2Fa+b.py",
+      "https://boss.test/v1/projects/p1/repo/commits?path=src%2Fa.py&skip=30",
+      "https://boss.test/v1/projects/p1/repo/blame?ref=feature%2Fx&path=src%2Fa.py",
+      "https://boss.test/v1/projects/p1/repo/compare?base=main&head=feature%2Fx",
+      "https://boss.test/v1/projects/p1/repo/search?glob=*.py&q=TODO",
+    ]);
   });
 
   it("starts a test run with pins and re-runs a run from a step", async () => {
