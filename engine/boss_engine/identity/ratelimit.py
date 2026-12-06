@@ -44,6 +44,9 @@ class RateDecision:
 # that overlaps the last W seconds. The oldest slice is counted whole, so the span looked at is W to
 # W + one slice long: the error only ever errs towards limiting, never towards letting more through.
 
+#: The first key of every hit's advisory lock (pg_advisory_xact_lock(int, int)): "RL".
+LOCK_NAMESPACE = 0x524C
+
 #: How many rows one window is counted in (a 60 s window: 1 s slices; an hour: 1 min slices).
 SLICES = 60
 
@@ -58,8 +61,11 @@ def slice_start(now: float, window_seconds: int) -> int:
 
 
 def span_start(now: float, window_seconds: int) -> int:
-    """The start of the oldest slice a hit at `now` still counts (covers at least [now - W, now])."""
-    return slice_start(now, window_seconds) - window_seconds
+    """The start of the oldest slice a hit at `now` still counts (covers at least [now - W, now]).
+    It is the slice that holds `now - W`, so it is always a slice boundary: when W is not a whole
+    number of slices (W = 125 s, 2 s slices) `slice_start(now) - W` would fall inside a slice and
+    the `>=` read would drop that slice's events although some are inside the last W seconds."""
+    return slice_start(now - window_seconds, window_seconds)
 
 
 def decide(slices: list[tuple[float, int]], *, limit: int, window_seconds: int, now: float) -> RateDecision:
@@ -110,6 +116,15 @@ def hit(bucket: str, identifier: str, *, limit: int, window_seconds: int, db: An
     from sqlalchemy import text
 
     key_hash = _key(bucket, identifier)
+    # One hit per key at a time, for the whole transaction. The upsert's row lock serializes only
+    # hits in the SAME slice; two in different slices (a second apart) would each read the sum
+    # without the other's uncommitted count and both pass at the limit, and a sign-in holds its
+    # transaction through the password check and the backoff sleep (up to 30 s), so the overshoot
+    # grew with every in-flight request. The old fixed window serialized the whole window on its
+    # one row; this keeps that guarantee. The two-int form is its own lock space (no collision
+    # with the one-bigint audit/claim locks).
+    db.execute(text("SELECT pg_advisory_xact_lock(:ns, hashtext(:lk))"),
+               {"ns": LOCK_NAMESPACE, "lk": f"{bucket}:{key_hash}"})
     now = time.time()
     db.execute(text(
         "INSERT INTO identity_rate_limits (bucket, key_hash, window_start, count) "

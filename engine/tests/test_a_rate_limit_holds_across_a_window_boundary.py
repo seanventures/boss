@@ -79,3 +79,93 @@ def test_the_span_always_covers_the_whole_window():
 
 def test_an_hour_window_counts_in_minute_slices():
     assert [ratelimit.slice_seconds(w) for w in (60, 900, 3600)] == [1, 15, 60]
+
+
+# ---- a window that is not a whole number of slices ------------------------------------------------
+
+@pytest.mark.parametrize("window", [61, 125, 150, 901, 3601, 7201])
+def test_the_span_starts_on_a_slice_boundary_for_any_window(window):
+    """W = 125 s counts in 2 s slices. `slice_start(now) - W` fell inside a slice, and the `>=`
+    read dropped that slice although some of its events were inside the last W seconds."""
+    g = ratelimit.slice_seconds(window)
+    for now in (BOUNDARY, BOUNDARY + 0.5, BOUNDARY + g - 0.001, BOUNDARY + 1234.567, 1000.5):
+        start = ratelimit.span_start(now, window)
+        assert start % g == 0
+        assert now - window - g < start <= now - window
+
+
+@pytest.mark.parametrize("window", [125, 901])
+def test_pacing_never_gets_more_than_n_in_any_span_of_an_odd_window(window):
+    lim = Limiter(limit=5, window=window)
+    step = window / 23
+    ok = [t for t in (BOUNDARY + 0.7 + i * step for i in range(400)) if lim.hit(t).allowed]
+    assert ok
+    for t in ok:
+        assert sum(1 for u in ok if t - window <= u <= t) <= 5
+
+
+# ---- the real hit/peek, through a stand-in for the table --------------------------------------------
+
+class FakeTable:
+    """Answers exactly the three statements `hit` sends (lock, upsert, read) and `peek`'s read,
+    from the bound parameters, so the SQL's `>=` bound and the lock order are what is tested."""
+
+    def __init__(self):
+        self.rows, self.log = {}, []
+
+    def execute(self, clause, params):
+        sql = str(clause)
+        if "pg_advisory_xact_lock" in sql:
+            self.log.append(("lock", params["ns"], params["lk"]))
+            return []
+        if sql.startswith("INSERT INTO identity_rate_limits"):
+            self.log.append(("upsert",))
+            key = (params["b"], params["k"], params["w"])
+            self.rows[key] = self.rows.get(key, 0) + 1
+            return []
+        if sql.startswith("SELECT window_start, count FROM identity_rate_limits"):
+            return sorted((w, c) for (b, k, w), c in self.rows.items()
+                          if b == params["b"] and k == params["k"] and w >= params["w"])
+        raise AssertionError(f"unexpected statement: {sql}")
+
+
+@pytest.fixture()
+def table(monkeypatch):
+    import types
+
+    clock = {"now": float(BOUNDARY - 0.5)}
+    monkeypatch.setattr(ratelimit, "time", types.SimpleNamespace(time=lambda: clock["now"]))
+    monkeypatch.setattr(ratelimit, "_key", lambda bucket, ident: f"h({bucket}|{ident.lower()})")
+    t = FakeTable()
+    t.clock = clock
+    return t
+
+
+def test_every_hit_takes_its_keys_lock_before_it_counts(table):
+    ratelimit.hit("signin.ip", "m:1.2.3.4", limit=20, window_seconds=60, db=table)
+    assert table.log[0][0] == "lock" and table.log[1] == ("upsert",)
+    assert table.log[0][1] == ratelimit.LOCK_NAMESPACE
+    assert "h(signin.ip|m:1.2.3.4)" in table.log[0][2]
+    ratelimit.hit("signin.ip", "m:5.6.7.8", limit=20, window_seconds=60, db=table)
+    assert table.log[0][2] != table.log[2][2]               # one lock per key, not one for all
+
+
+def test_the_real_hit_refuses_a_burst_across_the_boundary_and_peek_agrees(table):
+    got = []
+    for i in range(25):
+        if i == 10:
+            table.clock["now"] = BOUNDARY + 0.2
+        got.append(ratelimit.hit("signin.ip", "m:1.2.3.4", limit=20, window_seconds=60, db=table))
+        table.clock["now"] += 0.01
+    assert [d.allowed for d in got] == [True] * 20 + [False] * 5
+    assert all(1 <= d.retry_after_seconds <= 61 for d in got[20:])
+    assert ratelimit.peek("signin.ip", "m:1.2.3.4", window_seconds=60, db=table) == 25
+    assert ratelimit.peek("signin.ip", "m:9.9.9.9", window_seconds=60, db=table) == 0
+
+
+def test_the_real_hit_counts_an_odd_windows_oldest_slice(table):
+    """W = 125: an event early in the span sits in a slice that starts before `now - W`."""
+    table.clock["now"] = 875.7
+    assert ratelimit.hit("signin.ip", "x", limit=1, window_seconds=125, db=table).allowed
+    table.clock["now"] = 1000.5                              # 124.8 s later: still in the window
+    assert not ratelimit.hit("signin.ip", "x", limit=1, window_seconds=125, db=table).allowed
