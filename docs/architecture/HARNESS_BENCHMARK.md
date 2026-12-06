@@ -6,10 +6,20 @@ rejected by this benchmark. It replaces "I think it is better" with a number and
 
 ## What it is
 
-- **A suite** (`bench/harness/suite.yaml`, versioned): eight tasks.
+- **A suite** (`bench/harness/suite.yaml`, versioned): fourteen tasks.
   - Three small fixes and three features on existing apps: HelpDesk (`fixtures/helpdesk-lite`,
     HelpDesk's ticket domain in dependency-free Node) and a Python library (`fixtures/textkit`).
   - Two new apps from an empty repository: a Node slug service and a Python converter.
+  - Three realistic projects, a fix and a feature each, with briefs written the way a customer
+    writes them (BOSSAPP-1578):
+    - **UI** (`fixtures/pantry-ui`, `ui-*`): a shopping-list web app in plain browser ES modules.
+      Its held tests drive the page in headless Chromium through Playwright.
+    - **Service** (`fixtures/rooms-api`, `svc-*`): a meeting-room booking HTTP API with an
+      OpenAPI contract that its contract tests check live answers against.
+    - **Backend** (`fixtures/ledger-job`, `be-*`): a nightly Python data job (bank CSV files in,
+      daily totals, rejects and a summary out), integration-tested through its command line.
+  - Every fixture stays dependency-free, so a build's own tests run offline in the sandbox. The
+    browser is the benchmark's tool for the held UI tests, never the app's dependency.
   - Each fixture is pinned by the sha256 of its files, written in the suite file. Change a
     fixture without re-pinning and the suite refuses to load.
 - **A runner** (`scripts/harness-bench`, the module `scripts/harness_bench.py`). For every task,
@@ -50,6 +60,12 @@ The scripted conformance engine (`services/scripted_engine.py`) writes each task
 overlay (`bench/harness/solutions/<task>`) stage by stage. It plays the task's faults: a
 reviewer BLOCKER on `helpdesk-priority`, and failing tests on `new-slug-service`. So the fix
 rounds run in the baseline too.
+
+The UI tasks' held tests need Playwright and Chromium on the host (`pip install
+playwright==1.60.0 && python3 -m playwright install chromium`; `apps/api/requirements.txt`
+already pins Playwright). A host without them is refused up front with that instruction,
+rather than failing the UI tasks for the host's sake; leave them out with `--tasks`. Tasks are
+picked by id or glob: `--tasks 'ui-*,svc-*,be-*'`.
 
 This run proves the plumbing and the measuring:
 
@@ -160,7 +176,8 @@ The comparison refuses with exit code 2 when:
 
 - the suite changed (a different sha256);
 - the engines differ (unless `--cross-engine`);
-- the levels differ;
+- the levels differ (unless `--cross-level`);
+- the arms differ (unless `--cross-arm`);
 - the candidate is incomplete.
 
 ### Options
@@ -170,7 +187,9 @@ The comparison refuses with exit code 2 when:
 | `--engine` | `scripted`, `claude_code`, `codex`, `native:<model>`, or any registered harness `name[:model]` |
 | `--level` | the scaffold level: `delegate` (the governed pipeline) or `bare` (the engine's own loop: the plain-coding-agent baseline); phase 3 adds `guided` and `stepwise` |
 | `--cross-level` | compare across scaffold levels on purpose: BOSS's pipeline vs the bare baseline |
-| `--tasks` | `all` or comma-separated task ids |
+| `--tasks` | `all`, or comma-separated task ids or globs (`ui-*,svc-*,be-*`) |
+| `--arm` | the A/B arm: `core` (BOSS's own agents, the default) or `templates`. Recorded only for now: it is part of the config and its fingerprint, and a real engine is refused in `templates` until BOSSAPP-1579 (T16) wires what that arm installs |
+| `--cross-arm` | compare across arms on purpose (the A/B itself) |
 | `--repeat N` | N passes over the tasks. Spread needs at least 2; use 3 for a real engine |
 | `--set key=value` | a harness setting for this run, e.g. `code_repair_max_retries=2`. It is recorded in the config, and unknown keys are refused |
 | `--scripted-faults` | faults added to every task on the scripted engine, e.g. `failing_test` |
@@ -192,6 +211,35 @@ All numbers are read from BOSS's records, never from what the agent says.
 | `turns` | lower | the sum of `llm_calls.turns` (the engine's own count) |
 | `repair_rounds` | lower | `quality_gates.evidence.repair_attempts` (the implement loop's retries) + `code_task.inrun_convergence_round` (warm review rounds) + `code_task.review_repair_round` (cold rounds) |
 | `interventions` | lower | `decisions` asked in the project while the task ran, except the planned merge question (`code_task_runs.decision_id`, "Approve code change: …"), plus a run parked in `awaiting_gate_override` or `awaiting_plan_approval` |
+| `test_iterations_to_green` | lower | test runs the build needed: 1 + `repair_rounds` (every fix round re-runs the tests); `tests_green` says whether they ended green. Unknown on the bare level, whose engine reports no rounds |
+| `tests_added` | informational | test cases the change adds: `test(`/`it(` in JS, `def test_` in Python, on the diff's added lines in test files. Reported, never a verdict on its own |
+| `seeded_bugs_caught` | higher | seeded bugs the branch's tests catch (below); `seeded_bugs_total` is how many there were |
+| `mutation_score` | higher | mutants killed / mutants made on the change's own lines (below), as summed parts over the tasks |
+
+### What the build's own tests are worth (BOSSAPP-1578)
+
+`engine/boss_engine/harness_bench/quality.py` measures the branch's tests, on throwaway copies,
+with the task's own `test_commands`. The held acceptance tests are never in those copies.
+
+- **Seeded bugs** (`bench/harness/seeded_bugs/<task>.yaml`, held like the acceptance tests).
+  Each bug is a set of exact edits on the task's **reference**: the fixture overlaid with the
+  scripted solution's non-test files.
+  - The branch's test files (the fixture's `test_paths`) are put on the reference. They must pass
+    there; tests bound to their own implementation catch nothing measurable, and the result says so.
+  - A bug is caught when those tests fail with it applied.
+  - The briefs name the function the rule lives in, the way a dev lead does, so tests written
+    against that interface carry over to the reference.
+- **Mutation score**, where cheap (`quality.mutation: true`, at most `max_mutants`, default 12):
+  - small operator swaps (`<`→`<=`, `===`→`!==`, `and`→`or`, a dropped `not`, …) on the lines
+    the change added to its non-test `.js`/`.mjs`/`.py` files, never inside strings or comments;
+  - picked evenly and deterministically;
+  - each run against the change's own tests; a timeout counts as killed. A suite that fails with
+    no mutant scores nothing.
+
+`engine/tests/test_harness_bench_quality.py` proves the measures discriminate on every new task:
+the scripted solution's tests catch every seeded bug, and the same implementation with only the
+fixture's original tests catches none. `test_harness_bench_suite.py` proves every seeded bug is
+real: the held tests fail with it applied.
 
 Each result also keeps:
 
@@ -263,6 +311,9 @@ The suite's guards today:
 | `model_calls` | | must not rise |
 | `turns` | | must not rise |
 | `repair_rounds` | | must not rise |
+| `seeded_bugs_caught` | | must not drop |
+| `mutation_score` | | must not drop |
+| `test_iterations_to_green` | | must not rise |
 
 The scripted guards on calls, turns and rounds are exact, because that engine is deterministic.
 
@@ -287,12 +338,15 @@ Measured on the laptop at 216ae9646, 2026-11-10. The same suite and baseline ran
    PYTHONPATH=engine python3 -c "from boss_engine.harness_bench.suite import tree_sha256; from pathlib import Path; print(tree_sha256(Path('bench/harness/fixtures/<name>')))"
    ```
 3. **Held tests.** Write them under `bench/harness/acceptance/<task>`. They must fail on the
-   fixture and pass on a correct change.
+   fixture and pass on a correct change. Nothing held may live inside a fixture or be named in a
+   brief; the suite refuses both.
 4. **Scripted solution.** Write the overlay under `bench/harness/solutions/<task>`: the files of a
    correct change. Tests go under `test/` or `tests/`; the scripted engine writes them at
    `write_tests` and the rest at `implement`.
-5. **Version.** Bump `version`.
-6. **Baseline.** Run `--save-baseline scripted`, and commit the new baseline with the change.
+5. **Seeded bugs** (optional, `quality.seeded_bugs`). Each must change behaviour the held tests
+   check, and the fixture's original tests must not already catch it.
+6. **Version.** Bump `version`.
+7. **Baseline.** Run `--save-baseline scripted` (and `--level bare --save-baseline scripted-bare`), and commit the new baseline with the change.
    `test_harness_bench_suite.py` fails while the committed baseline was made on another suite hash.
 
 ## Limits today

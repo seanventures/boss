@@ -1,0 +1,312 @@
+"""A PROJECT'S REPOSITORY AT ANY REF over HTTP (BOSSAPP-1576; services/repo_browse.py).
+
+GET /v1/projects/{id}/repo/refs                         its repositories, branches and tags
+GET /v1/projects/{id}/repo/tree?ref=&path=              one folder at a ref
+GET /v1/projects/{id}/repo/file?ref=&path=              one file at a ref (binary/large: described)
+GET /v1/projects/{id}/repo/commits?ref=&path=&skip=     the commits touching a path (file history)
+GET /v1/projects/{id}/repo/blame?ref=&path=             per line: commit, author, date
+GET /v1/projects/{id}/repo/compare?base=&head=          commits, files and the unified diff
+GET /v1/projects/{id}/repo/search?q=&ref=&path=&glob=   lines matching a regex at a ref
+
+Every route: `repository:read` on the project (the agents' source tools hold the same
+permission), and `repo` (a binding id or owner/name; default the primary) must be a repository
+bound to THAT project. `ref` defaults to the repository's default branch. File content, blame
+lines and diffs leave masked (redaction.mask_content). Off with BOSS_REPO_BROWSE_ENABLED=false.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Optional
+
+from fastapi import APIRouter, Query
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
+
+from boss_engine.config import get_settings
+from boss_engine.db import begin, get_engine
+from boss_engine.identity import P, Scope, permit
+from boss_engine.services.redaction import mask_content
+
+from .local_projects import _require
+
+router = APIRouter(tags=["projects"])
+_settings = get_settings()
+_engine = get_engine(_settings)
+
+BASE = "/v1/projects/{project_id}/repo"
+
+
+# ── the documented shapes (OpenAPI; the handlers return the service's dicts as they are) ──────
+
+class _Open(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class RepoBinding(_Open):
+    id: Optional[str] = None
+    full_name: str
+    host: Optional[str] = None
+    role: Optional[str] = None
+    default_branch: Optional[str] = None
+
+
+class RepoRead(_Open):
+    repository: RepoBinding
+    stale: bool = False
+
+
+class RepoRef(_Open):
+    name: str
+    sha: str
+    date: Optional[str] = None
+    message: str = ""
+    default: Optional[bool] = None
+
+
+class RepoRefsResponse(RepoRead):
+    default_branch: Optional[str] = None
+    branches: list[RepoRef]
+    tags: list[RepoRef]
+    repositories: list[RepoBinding]
+
+
+class RepoTreeEntry(_Open):
+    name: str
+    path: str
+    type: str
+    size: Optional[int] = None
+    mode: str
+    oid: str
+
+
+class RepoTreeResponse(RepoRead):
+    ref: str
+    sha: str
+    path: str
+    items: list[RepoTreeEntry]
+    truncated: bool
+
+
+class RepoFileResponse(RepoRead):
+    ref: str
+    sha: str
+    path: str
+    mode: str
+    blob_sha: str
+    language: str
+    size: Optional[int] = None
+    binary: bool
+    too_large: bool
+    symlink: Optional[bool] = None
+    submodule: Optional[bool] = None
+    text: Optional[str] = None
+    lines: Optional[int] = None
+    message: Optional[str] = None
+
+
+class RepoCommit(_Open):
+    sha: str
+    short: str
+    parents: Optional[list[str]] = None
+    author: str
+    date: Optional[str] = None
+    message: str
+
+
+class RepoCommitsResponse(RepoRead):
+    ref: str
+    sha: str
+    path: str
+    items: list[RepoCommit]
+    skip: int
+    has_more: bool
+    next_skip: Optional[int] = None
+
+
+class RepoBlameLine(_Open):
+    line: int
+    sha: str
+    orig_line: int
+    author: str
+    date: Optional[str] = None
+    content: str
+
+
+class RepoBlameCommit(_Open):
+    author: str
+    date: Optional[str] = None
+    message: str
+    boundary: bool
+
+
+class RepoBlameRange(_Open):
+    sha: str
+    start: int
+    end: int
+
+
+class RepoBlameResponse(RepoRead):
+    ref: str
+    sha: str
+    path: str
+    language: str
+    lines: list[RepoBlameLine]
+    commits: dict[str, RepoBlameCommit]
+    ranges: list[RepoBlameRange]
+
+
+class RepoCompareFile(_Open):
+    path: str
+    status: str
+    previous_path: Optional[str] = None
+    binary: bool
+    additions: int
+    deletions: int
+
+
+class RepoCompareResponse(RepoRead):
+    base: str
+    head: str
+    base_sha: str
+    head_sha: str
+    merge_base: Optional[str] = None
+    ahead: int
+    behind: int
+    commits: list[RepoCommit]
+    commits_truncated: bool
+    files: list[RepoCompareFile]
+    files_truncated: bool
+    diff: str
+    diff_truncated: bool
+
+
+class RepoSearchMatch(_Open):
+    file: str
+    line: int
+    text: str
+
+
+class RepoSearchResponse(RepoRead):
+    ref: str
+    sha: str
+    path: str
+    matches: list[RepoSearchMatch]
+    truncated: bool
+    stopped: Optional[str] = None
+
+
+class RepoRefusal(_Open):
+    error: str
+    message: str
+
+
+def _doc(model: type) -> dict[Any, Any]:
+    return {200: {"model": model},
+            404: {"model": RepoRefusal, "description": "No such repository, ref or path"},
+            403: {"model": RepoRefusal, "description": "The project's connection cannot read it"},
+            422: {"model": RepoRefusal, "description": "A refused ref or path, or a binary"},
+            503: {"model": RepoRefusal, "description": "Unreachable, with no recent verified copy"}}
+
+
+def _read(project_id: str, repo: Optional[str], fn: Callable[[Any], dict[str, Any]],
+          *, with_repositories: bool = False) -> Any:
+    from boss_engine.services import repo_browse
+
+    if not getattr(get_settings(), "repo_browse_enabled", True):
+        return JSONResponse({"error": "repo_browse_off",
+                             "message": "Repository browsing is turned off on this install."},
+                            status_code=404)
+    # Two phases: the transaction only looks things up (the binding, its credential); opening
+    # the repository may fetch over the network, so it runs after the connection is returned.
+    repositories: list[dict[str, Any]] = []
+    with begin(_engine) as connection:
+        _require(connection, project_id)
+        try:
+            opener = repo_browse.locate(connection, _settings, project_id, repo)
+            if with_repositories:
+                repositories = [
+                    {"id": r["id"], "full_name": r["full_name"], "host": r["host"],
+                     "role": r["role"], "default_branch": r["default_branch"]}
+                    for r in repo_browse.bindings(connection, project_id)]
+        except repo_browse.RepoBrowseError as error:
+            return JSONResponse(error.body(), status_code=error.status)
+    try:
+        found = opener()
+        body = repo_browse.described(found, fn(found))
+    except repo_browse.RepoBrowseError as error:
+        return JSONResponse(error.body(), status_code=error.status)
+    if with_repositories:
+        body["repositories"] = repositories
+    return mask_content(body)
+
+
+_REPO = Query(default=None, max_length=300,
+              description="A repository bound to the project: its binding id or owner/name. "
+                          "Default: the project's primary repository.")
+_REF = Query(default=None, max_length=250,
+             description="A branch, tag or commit sha. Default: the default branch.")
+
+
+@router.get(BASE + "/refs", responses=_doc(RepoRefsResponse))
+@permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
+def repo_refs(project_id: str, repo: Optional[str] = _REPO) -> Any:
+    """The project's repositories, and the chosen one's branches (default first) and tags."""
+    return _read(project_id, repo, lambda r: r.refs(), with_repositories=True)
+
+
+@router.get(BASE + "/tree", responses=_doc(RepoTreeResponse))
+@permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
+def repo_tree(project_id: str, repo: Optional[str] = _REPO, ref: Optional[str] = _REF,
+              path: str = Query(default="", max_length=1000)) -> Any:
+    """One folder at a ref: folders first, then files, each with its type and size."""
+    return _read(project_id, repo, lambda r: r.tree(ref, path))
+
+
+@router.get(BASE + "/file", responses=_doc(RepoFileResponse))
+@permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
+def repo_file(project_id: str, path: str = Query(..., max_length=1000),
+              repo: Optional[str] = _REPO, ref: Optional[str] = _REF) -> Any:
+    """One file at a ref. A binary or a file over 1 MB comes back described (`binary`,
+    `too_large`, `size`) with `text` null."""
+    return _read(project_id, repo, lambda r: r.file(ref, path))
+
+
+@router.get(BASE + "/commits", responses=_doc(RepoCommitsResponse))
+@permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
+def repo_commits(project_id: str, repo: Optional[str] = _REPO, ref: Optional[str] = _REF,
+                 path: str = Query(default="", max_length=1000),
+                 limit: int = Query(default=30, ge=1, le=100),
+                 skip: int = Query(default=0, ge=0, le=100_000),
+                 search: Optional[str] = Query(default=None, max_length=200)) -> Any:
+    """The commits reachable from `ref` that touch `path` (a file follows its renames), newest
+    first, a page at a time (`next_skip`)."""
+    return _read(project_id, repo, lambda r: r.history(ref, path, limit=limit, skip=skip,
+                                                       search=search))
+
+
+@router.get(BASE + "/blame", responses=_doc(RepoBlameResponse))
+@permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
+def repo_blame(project_id: str, path: str = Query(..., max_length=1000),
+               repo: Optional[str] = _REPO, ref: Optional[str] = _REF) -> Any:
+    """Per line of a file at a ref: the commit that last changed it, its author and date
+    (`lines`), the same commit's lines grouped (`ranges`), and each commit once (`commits`)."""
+    return _read(project_id, repo, lambda r: r.blame(ref, path))
+
+
+@router.get(BASE + "/compare", responses=_doc(RepoCompareResponse))
+@permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
+def repo_compare(project_id: str, base: str = Query(..., max_length=250),
+                 head: str = Query(..., max_length=250), repo: Optional[str] = _REPO) -> Any:
+    """What `head` has that `base` does not: commits, changed files and the unified diff since
+    their merge base, and how far each is ahead."""
+    return _read(project_id, repo, lambda r: r.compare(base, head))
+
+
+@router.get(BASE + "/search", responses=_doc(RepoSearchResponse))
+@permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
+def repo_search(project_id: str, q: str = Query(..., min_length=1, max_length=300),
+                repo: Optional[str] = _REPO, ref: Optional[str] = _REF,
+                path: str = Query(default="", max_length=1000),
+                glob: Optional[str] = Query(default=None, max_length=100),
+                limit: int = Query(default=40, ge=1, le=200)) -> Any:
+    """Lines matching the regex `q` at a ref (binaries and files over 400 KB are skipped)."""
+    return _read(project_id, repo, lambda r: r.search(ref, q, path, glob, limit))

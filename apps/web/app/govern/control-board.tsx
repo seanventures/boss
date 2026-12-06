@@ -49,6 +49,9 @@ const HELP: Record<string, string> = {
   workflow_precheck_agent_max_cents: "No turn starts once it is spent",
   workflow_precheck_agent_max_turns: "No turn starts once they are spent",
   workflow_precheck_agent_max_wait_seconds: "Past it, the start goes ahead without the check",
+  dynamic_workflow_design: "Helm scores the brief against every workflow in the same turn. No extra model call.",
+  workflow_fit_reuse_threshold: "At or above it, with nothing missing: Fits well",
+  workflow_fit_fork_threshold: "At or above it, with 1-2 addable steps missing: Fits with changes",
 };
 
 const ENFORCED_TIP: Record<string, string> = {
@@ -64,6 +67,7 @@ const ENFORCED_TIP: Record<string, string> = {
   each_failed_step: "Checked at every decision a step's agent makes to recover it",
   each_build: "Read by every build as it runs",
   each_start: "Read at every workflow start",
+  each_new_project: "Read when Helm reads a new project's brief",
   job_queue: "Job slots seeded at project start",
   scaling: "Autoscaling never goes past this",
   advisory: "Shapes alerts and tips. Doesn't stop model calls.",
@@ -143,12 +147,16 @@ export const BUILD_ROWS: [string, string][] = [
 export const START_ROWS: [string, string][] = [
   ["workflow_precheck_agent", "Model pre-check at start"], ["workflow_precheck_agent_max_cents", "Model pre-check cost cap (cents)"],
   ["workflow_precheck_agent_max_turns", "Model pre-check turns"], ["workflow_precheck_agent_max_wait_seconds", "Model pre-check wait (seconds)"]];
+export const NEW_PROJECT_ROWS: [string, string][] = [
+  ["dynamic_workflow_design", "Dynamic workflow design"], ["workflow_fit_reuse_threshold", "Fits well from"],
+  ["workflow_fit_fork_threshold", "Fits with changes from"]];
 /** The board, as an engine without `sections` (or an unreachable one) is drawn. The engine's
  *  `sections` win whenever they come: every key the API lists is drawn (govern_view.BOARD). */
 export const FALLBACK_SECTIONS: { key: string; name: string; rows: [string, string][] }[] = [
   { key: "spend", name: "Spend caps", rows: SPEND_ROWS }, { key: "agents", name: "How hard agents work", rows: AGENT_ROWS },
   { key: "each_failed_step", name: "Each failed step", rows: FAILED_STEP_ROWS },
-  { key: "each_build", name: "Each build", rows: BUILD_ROWS }, { key: "each_start", name: "Each start", rows: START_ROWS }];
+  { key: "each_build", name: "Each build", rows: BUILD_ROWS }, { key: "each_start", name: "Each start", rows: START_ROWS },
+  { key: "each_new_project", name: "Each new project", rows: NEW_PROJECT_ROWS }];
 const ROW_NAMES: Record<string, string> = Object.fromEntries(FALLBACK_SECTIONS.flatMap((s) => s.rows));
 
 /** The sections to draw: the engine's when it sends them, else the fallback. */
