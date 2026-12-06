@@ -30,6 +30,9 @@ Kinds, each named by what the seed would otherwise resurrect:
   role installer and the Agent Studio catalogue seed.
 * ``role_spec``   — subject ``<role_key>``. Written when an operator edits an agent's mission,
   name or boundaries; read by the role installer, which then leaves the spec alone.
+* ``template_link`` — subject ``<role_key>``. Written when an operator unlinks an agent's Agency
+  template; read by the template mapper (agent_templates.map_agents), which then never links
+  that agent again. Confirming or choosing a template by hand lifts it.
 
 `SEED_PATHS` in tests/test_the_seed_never_undoes_an_operator.py enumerates every seed function
 that writes one of these, so a new seed path that forgets to ask fails a test rather than an
@@ -42,7 +45,7 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-KINDS = ("role_skill", "mcp_server", "role", "role_spec")
+KINDS = ("role_skill", "mcp_server", "role", "role_spec", "template_link")
 
 
 def _check(kind: str) -> str:

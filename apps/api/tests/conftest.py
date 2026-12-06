@@ -199,6 +199,9 @@ def clean_tables(engine):
             # recorded by one test must not stop the next test's seed from granting.
             "role_mcp_servers",
             "seed_exclusions",
+            # Which Agency template each agent is (BOSSAPP-1564): one test's link or unlink
+            # must not decide the next test's mapping.
+            "agent_template_links",
             # The plan's reporting lines: one test's plan leaked into the next test's tree.
             "org_assignments",
             "metatron_watch_ticks",

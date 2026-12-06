@@ -23,6 +23,7 @@ import {
   versionLine,
 } from "../../lib/agent-world";
 import { AgFace, AiBadge } from "./agent-face";
+import { TemplateChip } from "./passport-template";
 
 /** Loadout first (agent-loadout spec §3.1): what it can do comes before what it has done. */
 export const SECTIONS = [
@@ -224,6 +225,8 @@ export function PassportHeader({ projectId, actor, roleKey, name, passport, onAs
           {callsign ? <span data-user-text>{display}</span> : <span>{humanise(roleKey)}</span>}
           <AiBadge long />
           <span className="ag-life" data-life={lifecycle} data-testid="ag-lifecycle">{LIFECYCLE_WORD[lifecycle]}</span>
+          {/* Which Agency template it is (BOSSAPP-1564): a relation, never a grant. */}
+          <TemplateChip projectId={projectId} actor={actor} roleKey={roleKey} />
         </div>
         {tagline ? <div className="ag-passport-tagline" data-user-text>{tagline}</div> : null}
         {about ? (

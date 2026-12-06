@@ -422,6 +422,15 @@ class AgentStudioService:
         )
         if attached:
             seeded["playbook_skill_key"] = attached
+        # THE AGENT NOW KNOWS ITS TEMPLATE (BOSSAPP-1564): an install is a link, `how = seed`.
+        # Recorded before the install effect is read: the link decides who sets the model.
+        from . import agent_templates
+
+        receipt = agent_templates.record_install(
+            connection, self.settings, project_id, role_key, template_id, actor=actor)
+        if receipt is not None:
+            seeded["template_link"] = {"role_key": role_key, "template_id": template_id,
+                                       "receipt_id": receipt}
         return {**seeded, **self._install_effect(connection, project_id, role_key, payload,
                                                   attached)}
 

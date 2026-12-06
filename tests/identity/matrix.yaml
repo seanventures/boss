@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2594 operations.
+# 2600 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -158,6 +158,9 @@
 "GET /v1/agent-studio/templates": ["permit agent:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/agent-studio/templates/{template_id}/install": ["permit agent:publish @ project(body=project_id)", "OA"]
 "POST /v1/agent-studio/workflows/validate": ["permit workflow:read @ project(body=project_id)", "OAPVU"]
+"GET /v1/agent-templates/links": ["permit agent:read @ project(query=project_id)", "OAPVU"]
+"GET /v1/agent-templates/map": ["permit agent:read @ project(query=project_id)", "OAPVU"]
+"POST /v1/agent-templates/map": ["permit agent:publish @ project(body=project_id)", "OA"]
 "GET /v1/agent-triggers/preview": ["permit agent:read @ project(query=project_id)", "OAPVU"]
 "DELETE /v1/agent-triggers/{trigger_id}": ["permit agent:deploy @ project(query=project_id)", "OA"]
 "PATCH /v1/agent-triggers/{trigger_id}": ["permit agent:deploy @ project(body=project_id)", "OA"]
@@ -228,6 +231,9 @@
 "GET /v1/agents/{role_key}/spec/versions": ["permit agent:read @ project(query=project_id)", "OAPVU"]
 "GET /v1/agents/{role_key}/spec/versions/{version}": ["permit agent:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/agents/{role_key}/spec/versions/{version}/publish": ["permit agent:update @ project(body=project_id)", "OA"]
+"DELETE /v1/agents/{role_key}/template": ["permit agent:publish @ project(query=project_id)", "OA"]
+"GET /v1/agents/{role_key}/template": ["permit agent:read @ project(query=project_id)", "OAPVU"]
+"PUT /v1/agents/{role_key}/template": ["permit agent:publish @ project(body=project_id)", "OA"]
 "POST /v1/agents/{role_key}/test": ["permit agent:test @ project(body=project_id)", "OAP"]
 "POST /v1/agents/{role_key}/threads": ["permit agent:invoke @ project(body=project_id)", "OAP"]
 "GET /v1/agents/{role_key}/triggers": ["permit agent:read @ project(query=project_id)", "OAPVU"]

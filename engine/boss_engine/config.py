@@ -103,6 +103,9 @@ class Settings(BaseSettings):
     # TELEMETRY RETENTION (ST-8, services/telemetry_retention.py): hourly sweep of events,
     # receipts, anomaly signals, scrapes and health samples; on unless the install turns it off.
     telemetry_retention_enabled: bool = Field(default=True, alias="BOSS_TELEMETRY_RETENTION_ENABLED")
+    # AGENT TEMPLATE LINKS (BOSSAPP-1564, services/agent_templates.py): which Agency template each
+    # agent relates to, and the mapper that links them at seed, boot and create. On by default.
+    agent_template_links_enabled: bool = Field(default=True, alias="BOSS_AGENT_TEMPLATE_LINKS")
     # REPO BROWSE (BOSSAPP-1576, routers/repo_browse.py): a project's repository at any ref —
     # tree, file, history, blame, compare. On unless the install turns it off.
     repo_browse_enabled: bool = Field(default=True, alias="BOSS_REPO_BROWSE_ENABLED")

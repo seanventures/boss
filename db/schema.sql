@@ -3414,8 +3414,44 @@ CREATE TABLE IF NOT EXISTS seed_exclusions (
   reason TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (project_id, kind, subject),
-  CHECK (kind IN ('role_skill', 'mcp_server', 'role', 'role_spec'))
+  CHECK (kind IN ('role_skill', 'mcp_server', 'role', 'role_spec', 'template_link'))
 );
+-- 'template_link' (BOSSAPP-1564): an operator unlinked an agent's template; the mapper leaves it.
+DO $$ BEGIN
+  ALTER TABLE seed_exclusions DROP CONSTRAINT IF EXISTS seed_exclusions_kind_check;
+  ALTER TABLE seed_exclusions ADD CONSTRAINT seed_exclusions_kind_check
+    CHECK (kind IN ('role_skill', 'mcp_server', 'role', 'role_spec', 'template_link'));
+END $$;
+
+-- WHICH AGENCY TEMPLATE AN AGENT RELATES TO (BOSSAPP-1564). The 283 Agency templates
+-- (packages/specpack/agents/agency/) each name a role_key, but nothing recorded which template an
+-- agent is: a link is a relation, never a grant. Written by engine/boss_engine/services/
+-- agent_templates.py: `seed` when a template is installed onto the agent, `auto` by the mapper
+-- (a rule when one template clearly fits, else the decision model; `suggested` until one of
+-- them decides), `operator` when a person confirms or changes it. An operator's unlink is a
+-- seed_exclusions 'template_link' row, so the mapper never links it again.
+CREATE TABLE IF NOT EXISTS agent_template_links (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  role_key TEXT NOT NULL,
+  template_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'linked',
+  how TEXT NOT NULL,
+  confidence REAL NOT NULL DEFAULT 0,
+  why TEXT NOT NULL DEFAULT '',
+  decided_by TEXT NOT NULL DEFAULT 'rule',
+  receipt_id TEXT,
+  model_asked_at TIMESTAMPTZ,
+  created_by TEXT NOT NULL DEFAULT 'system',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, role_key, template_id),
+  CHECK (status IN ('linked', 'suggested')),
+  CHECK (how IN ('seed', 'auto', 'operator')),
+  CHECK (decided_by IN ('rule', 'model', 'person', 'install')),
+  CHECK (confidence >= 0 AND confidence <= 1)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_template_links_role
+  ON agent_template_links(project_id, role_key);
 
 -- Model-agnostic agent toolchain intake. Third-party prompts, hooks, MCP
 -- configuration, commands, and scripts are untrusted supply-chain inputs.
