@@ -40,8 +40,13 @@ so no word list decides anything.
 
 Pass 2 (`decide_suggested`) asks the decision model (AgentService.decide, the one agent
 pipeline) to pick among the plausible candidates: ONE bounded decision per suggested agent,
-remembered in `model_asked_at` so it is never asked again on its own. With no model connected
-nothing is written and the suggestion stays; the first "no model" ends the pass.
+under that agent's advisory lock (so a person's unlink meanwhile waits and then wins), inside a
+`Budget` (decisions and spend per pass; one install-wide budget per boot). A pick below the
+project's decision confidence stays `suggested`. Asked once, an agent is not asked again on its
+own for RETRY_AFTER_HOURS (a model that answered without a pick is retried after that); with
+no model connected, or an error reaching one, nothing is written or marked and the pass stops.
+A person's Match again runs the pass in the background (`start_model_pass`): single-flight per
+project, with a cooldown unless forced.
 
 WHEN IT RUNS: the install seed (bootstrap) and every boot (pass 1 inline, pass 2 in the
 background: apps/api main), and when an agent is created (pass 1 for that agent). Idempotent:
@@ -55,6 +60,8 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
+import time
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -425,8 +432,56 @@ def map_agents(connection: Connection, settings: Any, project_id: str, *, actor:
 # ── Pass 2: one bounded decision per suggested agent ─────────────────────────────────────────
 
 #: decide(connection, settings, project_id, role, candidates) -> {status: decided|no_model|
-#: undecided, template_id?, confidence?, reason?}. The default asks the one agent pipeline.
+#: undecided, template_id?, confidence?, reason?, cost_usd_micros?}. The default asks the one
+#: agent pipeline.
 Decider = Callable[[Connection, Any, str, dict[str, Any], list[dict[str, Any]]], dict[str, Any]]
+
+#: An agent the model was asked about is not asked again on its own for this long: a model that
+#: answered but picked nothing is retried after it (backoff); a person's Match again (retry) is
+#: held to it too, unless forced.
+RETRY_AFTER_HOURS = 24
+#: The most decisions one pass makes for one project, and what it may spend.
+PASS_DECISION_CAP = 20
+PASS_SPEND_CAP_USD_MICROS = 500_000
+#: The most decisions the background pass at boot makes across the whole install.
+BOOT_DECISION_CAP = 30
+#: A person's Match again starts a model pass at most this often per project (unless forced).
+COOLDOWN_SECONDS = 600
+
+
+class Budget:
+    """THE PASS'S COST ENVELOPE: how many decisions it may make and what it may spend. Every
+    decision is still governed by the pipeline's own budget and receipts; this bounds the pass."""
+
+    def __init__(self, max_decisions: int = PASS_DECISION_CAP,
+                 max_cost_usd_micros: int = PASS_SPEND_CAP_USD_MICROS):
+        self.max_decisions = int(max_decisions)
+        self.max_cost = int(max_cost_usd_micros)
+        self.decisions = 0
+        self.cost = 0
+
+    def allows(self) -> bool:
+        return self.decisions < self.max_decisions and self.cost < self.max_cost
+
+    def charge(self, cost_usd_micros: Any) -> None:
+        self.decisions += 1
+        self.cost += max(0, int(cost_usd_micros or 0))
+
+    def to_dict(self) -> dict[str, int]:
+        return {"decisions": self.decisions, "max_decisions": self.max_decisions,
+                "cost_usd_micros": self.cost, "max_cost_usd_micros": self.max_cost}
+
+
+def _lock_role(connection: Connection, project_id: str, role_key: str, *,
+               wait: bool = True) -> bool:
+    """ONE WRITER PER AGENT'S LINKS AT A TIME, across connections and replicas: the mapper's
+    decision, a person's confirm/change/unlink and an install take this transaction-scoped lock
+    before they read. A decision holds it through its model call, so an unlink pressed meanwhile
+    waits, then sees the decision's link and removes it (and records the unlink)."""
+    fn = "pg_advisory_xact_lock" if wait else "pg_try_advisory_xact_lock"
+    got = connection.execute(text(f"SELECT {fn}(hashtext(:k))"),
+                             {"k": f"boss.agent_template:{project_id}:{role_key}"}).scalar()
+    return True if wait else bool(got)
 
 
 def ask_model(connection: Connection, settings: Any, project_id: str, role: dict[str, Any],
@@ -450,48 +505,84 @@ def ask_model(connection: Connection, settings: Any, project_id: str, role: dict
         message=(f"Agent: {_role_name(role)} ({role['role_key']}). "
                  f"Mission: {spec.get('mission') or 'not stated'}."),
         choices=choices, min_confidence=0.0)
+    cost = int(decision.cost_usd_micros or 0)
     if decision.decided:
         return {"status": "decided", "template_id": str(decision.action),
                 "confidence": float(decision.confidence or 0.0),
-                "reason": decision.reason or "picked by the decision model"}
+                "reason": decision.reason or "picked by the decision model",
+                "cost_usd_micros": cost}
     if decision.status == NO_MODEL:
-        return {"status": "no_model", "reason": decision.error or "no model answered"}
-    return {"status": "undecided", "reason": decision.reason or decision.question or ""}
+        return {"status": "no_model", "reason": decision.error or "no model answered",
+                "cost_usd_micros": cost}
+    return {"status": "undecided", "reason": decision.reason or decision.question or "",
+            "cost_usd_micros": cost}
 
 
-def suggested_roles(connection: Connection, project_id: str, *, retry: bool = False) -> list[str]:
-    """The agents whose suggestion the decision model has not been asked about (or all, retry)."""
+def _eligible_sql(*, retry: bool, force: bool) -> str:
+    """Which suggested rows a pass may put to the model.
+
+    * never asked (or asked, the model picked nothing, and the backoff has passed);
+    * `retry`: also a suggestion the model already made, once the backoff has passed;
+    * `force`: every suggestion, now."""
+    if force:
+        return "TRUE"
+    window = f"now() - interval '{int(RETRY_AFTER_HOURS)} hours'"
+    rule = f"(decided_by = 'rule' AND (model_asked_at IS NULL OR model_asked_at < {window}))"
+    if retry:
+        return f"({rule} OR model_asked_at IS NULL OR model_asked_at < {window})"
+    return rule
+
+
+def suggested_roles(connection: Connection, project_id: str, *, retry: bool = False,
+                    force: bool = False) -> list[str]:
+    """The agents a model pass may ask about now (see _eligible_sql)."""
     if not _table_ready(connection):
         return []
     return [str(k) for k in connection.execute(
         text(f"SELECT DISTINCT role_key FROM {TABLE} WHERE project_id = :p AND how = 'auto' "
-             "AND status = 'suggested' AND (model_asked_at IS NULL OR :retry) ORDER BY role_key"),
-        {"p": project_id, "retry": bool(retry)}).scalars()]
+             f"AND status = 'suggested' AND {_eligible_sql(retry=retry, force=force)} "
+             "ORDER BY role_key"),
+        {"p": project_id}).scalars()]
 
 
 def decide_suggested(connection: Connection, settings: Any, project_id: str, *,
                      actor: str = "boss", role_keys: Optional[Iterable[str]] = None,
-                     retry: bool = False, decide: Optional[Decider] = None) -> dict[str, Any]:
-    """Settle `suggested` links with one decision each. Returns {decided, undecided, no_model}.
+                     retry: bool = False, force: bool = False,
+                     decide: Optional[Decider] = None,
+                     budget: Optional[Budget] = None) -> dict[str, Any]:
+    """Settle `suggested` links with one decision each.
 
-    A role whose suggestion was already put to the model is skipped unless `retry` (a person
-    pressed Match again). No model: nothing is written and the pass stops at once."""
-    out: dict[str, Any] = {"decided": [], "undecided": [], "no_model": False}
+    Returns {decided, suggested, undecided, no_model, budget_spent, budget}. Per agent, under
+    the agent's lock (_lock_role; an agent another connection is deciding is skipped):
+    re-read the row and the unlink record, ask, re-check both, and only then replace the
+    mapper's suggestion. A pick below the project's decision confidence stays `suggested`
+    (the model's pick, for a person to confirm). A pick outside the candidates counts as no
+    answer. No model (or an error reaching one): nothing is written or marked, and the pass
+    stops. `budget` bounds the pass's decisions and spend."""
+    out: dict[str, Any] = {"decided": [], "suggested": [], "undecided": [], "no_model": False,
+                           "budget_spent": False}
     if not enabled(settings) or not _table_ready(connection):
         return out
+    from .agent_decision import threshold
+
     decide = decide or ask_model
+    budget = budget or Budget()
+    eligible = _eligible_sql(retry=retry, force=force)
     wanted = list(role_keys) if role_keys is not None else suggested_roles(
-        connection, project_id, retry=retry)
-    excluded = seed_exclusions.excluded(connection, project_id, "template_link")
+        connection, project_id, retry=retry, force=force)
+    bar = float(threshold(connection, settings, project_id) or 0.0)
     for key in wanted:
-        if key in excluded:
+        if not budget.allows():
+            out["budget_spent"] = True
+            break
+        if not _lock_role(connection, project_id, key, wait=False):
+            continue   # another connection is deciding (or a person is editing) this agent
+        if seed_exclusions.is_excluded(connection, project_id, "template_link", key):
             continue
-        # One decision per agent, even with two replicas booting: the row is held while asked.
         held = connection.execute(
             text(f"SELECT template_id FROM {TABLE} WHERE project_id = :p AND role_key = :k "
-                 "AND how = 'auto' AND status = 'suggested' "
-                 "AND (model_asked_at IS NULL OR :retry) FOR UPDATE SKIP LOCKED"),
-            {"p": project_id, "k": key, "retry": bool(retry)}).scalars().all()
+                 f"AND how = 'auto' AND status = 'suggested' AND {eligible}"),
+            {"p": project_id, "k": key}).scalars().all()
         if not held:
             continue
         try:
@@ -502,27 +593,45 @@ def decide_suggested(connection: Connection, settings: Any, project_id: str, *,
         candidates = plan.get("candidates") or []
         if len(candidates) < 2:
             continue
-        got = decide(connection, settings, project_id, role, candidates)
+        try:
+            got = decide(connection, settings, project_id, role, candidates)
+        except Exception as error:  # noqa: BLE001 — an error reaching a model is "no model"
+            got = {"status": "no_model", "reason": f"{type(error).__name__}: {error}"[:300]}
+        budget.charge(got.get("cost_usd_micros"))
         if got.get("status") == "no_model":
             out["no_model"] = True
             break
+        # RE-CHECK AFTER THE CALL: the unlink record and the suggestion itself.
+        if seed_exclusions.is_excluded(connection, project_id, "template_link", key):
+            continue
         ids = {c["template"]["id"] for c in candidates}
         picked = str(got.get("template_id") or "")
         if got.get("status") == "decided" and picked in ids:
-            _drop(connection, project_id, key, hows=("auto",))
-            # Across roles (a person's own agent) the model only improves the suggestion.
-            status = "suggested" if plan["scope"] == "similar" else "linked"
+            confidence = float(got.get("confidence") or 0.0)
+            # Across roles (a person's own agent) the model only improves the suggestion; and a
+            # pick it is not sure of is a suggestion too.
+            status = ("suggested" if plan["scope"] == "similar" or confidence < bar
+                      else "linked")
+            gone = connection.execute(
+                text(f"DELETE FROM {TABLE} WHERE project_id = :p AND role_key = :k "
+                     "AND how = 'auto' AND status = 'suggested'"),
+                {"p": project_id, "k": key}).rowcount
+            if not gone:
+                continue
             _write_link(connection, project_id, key, picked, status=status, how="auto",
-                        confidence=float(got.get("confidence") or 0.0),
+                        confidence=confidence,
                         why=str(got.get("reason") or "picked by the decision model"),
                         decided_by="model", actor=actor, model_asked=True)
-            out["decided"].append(key)
+            out["decided" if status == "linked" else "suggested"].append(key)
         else:
+            # Answered without a usable pick: backoff, then the rule's suggestion is asked again.
             connection.execute(
                 text(f"UPDATE {TABLE} SET model_asked_at = now(), updated_at = now() "
-                     "WHERE project_id = :p AND role_key = :k AND how = 'auto'"),
+                     "WHERE project_id = :p AND role_key = :k AND how = 'auto' "
+                     "AND status = 'suggested'"),
                 {"p": project_id, "k": key})
             out["undecided"].append(key)
+    out["budget"] = budget.to_dict()
     return out
 
 
@@ -551,30 +660,96 @@ def map_all(engine: Engine, settings: Any, *, actor: str = "boss") -> dict[str, 
     return results
 
 
-def decide_all(engine: Engine, settings: Any, *, actor: str = "boss") -> dict[str, Any]:
-    """Pass 2 for every project, one transaction per agent (a model call never holds a
-    project's other links). Run in the background at boot."""
+def decide_project(engine: Engine, settings: Any, project_id: str, *, actor: str = "boss",
+                   retry: bool = False, force: bool = False, budget: Optional[Budget] = None,
+                   decide: Optional[Decider] = None) -> dict[str, Any]:
+    """Pass 2 for one project, ONE TRANSACTION PER AGENT (a model call never holds the
+    project's other links), inside `budget`."""
+    budget = budget or Budget()
+    done: dict[str, Any] = {"decided": [], "suggested": [], "undecided": [], "no_model": False,
+                            "budget_spent": False}
+    with engine.connect() as connection:
+        keys = suggested_roles(connection, project_id, retry=retry, force=force)
+    for key in keys:
+        if not budget.allows():
+            done["budget_spent"] = True
+            break
+        with engine.begin() as connection:
+            got = decide_suggested(connection, settings, project_id, actor=actor,
+                                   role_keys=[key], retry=retry, force=force, decide=decide,
+                                   budget=budget)
+        for field in ("decided", "suggested", "undecided"):
+            done[field] += got[field]
+        if got["no_model"]:
+            done["no_model"] = True
+            break
+    done["budget"] = budget.to_dict()
+    return done
+
+
+def decide_all(engine: Engine, settings: Any, *, actor: str = "boss",
+               max_decisions: int = BOOT_DECISION_CAP,
+               decide: Optional[Decider] = None) -> dict[str, Any]:
+    """Pass 2 for every project, in the background at boot. ONE ENVELOPE FOR THE WHOLE
+    INSTALL: at most `max_decisions` decisions (and the pass spend cap) per boot."""
     results: dict[str, Any] = {}
     if not enabled(settings):
         return results
+    budget = Budget(max_decisions=max_decisions)
     for project_id in _project_ids(engine):
-        done: dict[str, Any] = {"decided": [], "undecided": [], "no_model": False}
+        if not budget.allows():
+            break
         try:
-            with engine.connect() as connection:
-                keys = suggested_roles(connection, project_id)
-            for key in keys:
-                with engine.begin() as connection:
-                    got = decide_suggested(connection, settings, project_id, actor=actor,
-                                           role_keys=[key])
-                done["decided"] += got["decided"]
-                done["undecided"] += got["undecided"]
-                if got["no_model"]:
-                    done["no_model"] = True
-                    break
+            results[project_id] = decide_project(engine, settings, project_id, actor=actor,
+                                                 budget=budget, decide=decide)
         except Exception:  # noqa: BLE001
             _log.warning("agent template decisions failed for %s", project_id, exc_info=True)
-        results[project_id] = done
     return results
+
+
+# A person's Match again: the model pass runs OFF the request, one at a time per project.
+_PASSES: dict[str, dict[str, Any]] = {}
+_PASSES_LOCK = threading.Lock()
+
+
+def model_pass_status(project_id: str) -> dict[str, Any]:
+    """{state: idle|running|done|failed, started_at, finished_at, result} for this process."""
+    with _PASSES_LOCK:
+        return dict(_PASSES.get(project_id) or {"state": "idle"})
+
+
+def start_model_pass(engine: Engine, settings: Any, project_id: str, *, actor: str,
+                     retry: bool = False, force: bool = False,
+                     decide: Optional[Decider] = None) -> dict[str, Any]:
+    """Start the model pass in the background. SINGLE-FLIGHT per project (a pass already
+    running is reported, not doubled) and a COOLDOWN between passes unless forced.
+    Returns the status (state started|running|cooldown)."""
+    now = time.time()
+    with _PASSES_LOCK:
+        current = _PASSES.get(project_id) or {}
+        if current.get("state") == "running":
+            return {**current, "state": "running"}
+        last = float(current.get("finished_at") or 0.0)
+        if not force and last and now - last < COOLDOWN_SECONDS:
+            return {**current, "state": "cooldown",
+                    "retry_after_s": int(COOLDOWN_SECONDS - (now - last))}
+        _PASSES[project_id] = {"state": "running", "started_at": now, "finished_at": None,
+                               "result": None}
+
+    def run() -> None:
+        try:
+            result = decide_project(engine, settings, project_id, actor=actor, retry=retry,
+                                    force=force, decide=decide)
+            state = "done"
+        except Exception as error:  # noqa: BLE001
+            _log.warning("agent template model pass failed for %s", project_id, exc_info=True)
+            result, state = {"error": f"{type(error).__name__}"}, "failed"
+        with _PASSES_LOCK:
+            _PASSES[project_id] = {"state": state, "started_at": now,
+                                   "finished_at": time.time(), "result": result}
+
+    threading.Thread(target=run, name=f"agent-templates-{project_id}", daemon=True).start()
+    return {"state": "started", "started_at": now}
 
 
 # ── What a person does, and what the API says ───────────────────────────────────────────────
@@ -682,6 +857,7 @@ def set_link(connection: Connection, settings: Any, project_id: str, role_key: s
     template = get_template(settings, template_id)
     if template is None:
         raise TemplateLinkError(f"no Agency template {template_id!r}.", status=404)
+    _lock_role(connection, project_id, role_key)
     _drop(connection, project_id, role_key, hows=("auto", "operator"))
     seed_exclusions.lift(connection, project_id, "template_link", role_key)
     _write_link(connection, project_id, role_key, template["id"], status="linked", how="operator",
@@ -698,6 +874,8 @@ def unlink(connection: Connection, settings: Any, project_id: str, role_key: str
         raise TemplateLinkError("agent template links are not applied on this database.",
                                 status=409)
     _role(connection, project_id, role_key)
+    # Waits for a decision in flight on this agent, then removes what it wrote.
+    _lock_role(connection, project_id, role_key)
     removed = _drop(connection, project_id, role_key, template_id=template_id or None)
     if template_id and not removed:
         raise TemplateLinkError(f"{role_key} is not linked to {template_id!r}.", status=404)
@@ -719,6 +897,7 @@ def record_install(connection: Connection, settings: Any, project_id: str, role_
     template = get_template(settings, template_id)
     if template is None:
         return None
+    _lock_role(connection, project_id, role_key)
     _drop(connection, project_id, role_key, hows=("auto",))
     seed_exclusions.lift(connection, project_id, "template_link", role_key)
     return _write_link(connection, project_id, role_key, template["id"], status="linked",
@@ -750,4 +929,5 @@ def map_new_agent(connection: Connection, project_id: str, role_key: str, *,
 __all__ = ["TemplateLinkError", "catalogue", "decide_all", "decide_suggested", "enabled",
            "for_role", "forget_role", "get_links", "get_template", "list_links", "map_agents",
            "map_all", "map_new_agent", "plan_role", "rank", "record_install", "set_link",
-           "suggested_roles", "unlink"]
+           "suggested_roles", "unlink", "Budget", "decide_project", "model_pass_status",
+           "start_model_pass"]

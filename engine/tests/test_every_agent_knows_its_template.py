@@ -205,7 +205,7 @@ def test_without_a_model_only_the_unambiguous_are_linked_and_each_agent_is_asked
         calls.append(role["role_key"])
         assert 2 <= len(candidates) <= at.MODEL_CHOICES
         return {"status": "decided", "template_id": candidates[-1]["template"]["id"],
-                "confidence": 0.7, "reason": "its mission is the closest"}
+                "confidence": 0.8, "reason": "its mission is the closest"}
 
     calls.clear()
     out = at.decide_suggested(c, SETTINGS, pid, decide=model)
@@ -214,7 +214,7 @@ def test_without_a_model_only_the_unambiguous_are_linked_and_each_agent_is_asked
     for key in suggested:
         row, = _links(c, pid)[key]
         assert (row["status"], row["decided_by"]) == ("linked", "model")
-        assert row["confidence"] == pytest.approx(0.7)
+        assert row["confidence"] == pytest.approx(0.8)
         assert row["model_asked_at"] is not None
     calls.clear()
     at.decide_suggested(c, SETTINGS, pid, decide=model)
@@ -269,3 +269,183 @@ def test_a_switched_off_install_writes_no_link(project):
     off = types.SimpleNamespace(specpack_root=SPECPACK, agent_template_links_enabled=False)
     assert at.map_agents(c, off, pid)["enabled"] is False
     assert _links(c, pid) == {}
+
+
+# ── Review of #460: the model pass is bounded, backs off, and never beats a person ──────────
+
+def _fake(answer):
+    calls: list[str] = []
+
+    def decide(connection, settings, project_id, role, candidates):
+        calls.append(role["role_key"])
+        return answer(candidates) if callable(answer) else dict(answer)
+
+    return decide, calls
+
+
+def test_a_pick_outside_the_candidates_is_no_answer_and_backs_off(project):
+    c, pid = project
+    at.map_agents(c, SETTINGS, pid)
+    key = at.suggested_roles(c, pid)[0]
+    decide, calls = _fake({"status": "decided", "template_id": "agency_engineering_sre",
+                           "confidence": 0.99, "reason": "not one of them"})
+    out = at.decide_suggested(c, SETTINGS, pid, role_keys=[key], decide=decide)
+    assert out["undecided"] == [key] and not out["decided"]
+    row, = _links(c, pid)[key]
+    assert (row["status"], row["decided_by"]) == ("suggested", "rule"), "nothing outside is linked"
+    assert row["model_asked_at"] is not None
+    assert key not in at.suggested_roles(c, pid), "not asked again inside the backoff"
+    c.execute(text("UPDATE agent_template_links SET model_asked_at = now() - interval '25 hours' "
+                   "WHERE project_id = :p AND role_key = :k"), {"p": pid, "k": key})
+    assert key in at.suggested_roles(c, pid), "asked again once the backoff has passed"
+
+
+def test_a_model_error_marks_nothing_and_stops_the_pass(project):
+    c, pid = project
+    at.map_agents(c, SETTINGS, pid)
+    before = set(at.suggested_roles(c, pid))
+
+    def broken(*_a):
+        raise RuntimeError("provider down")
+
+    out = at.decide_suggested(c, SETTINGS, pid, decide=broken)
+    assert out["no_model"] and not (out["decided"] or out["undecided"])
+    assert set(at.suggested_roles(c, pid)) == before, "an error is retried, never remembered"
+
+
+def test_an_unsure_pick_stays_suggested_and_retry_waits_unless_forced(project):
+    c, pid = project
+    at.map_agents(c, SETTINGS, pid)
+    key = at.suggested_roles(c, pid)[0]
+    decide, calls = _fake(lambda cands: {"status": "decided", "confidence": 0.3, "reason": "maybe",
+                                         "template_id": cands[1]["template"]["id"]})
+    out = at.decide_suggested(c, SETTINGS, pid, role_keys=[key], decide=decide)
+    assert out["suggested"] == [key]
+    row, = _links(c, pid)[key]
+    assert (row["status"], row["decided_by"]) == ("suggested", "model")
+    calls.clear()
+    at.decide_suggested(c, SETTINGS, pid, decide=decide)
+    at.decide_suggested(c, SETTINGS, pid, retry=True, decide=decide)
+    assert key not in calls, "neither the boot pass nor a retry inside the window re-asks it"
+    calls.clear()
+    at.decide_suggested(c, SETTINGS, pid, force=True, role_keys=[key], decide=decide)
+    assert calls == [key], "a forced pass does"
+
+
+def test_the_pass_stops_at_its_budget(project):
+    c, pid = project
+    at.map_agents(c, SETTINGS, pid)
+    assert len(at.suggested_roles(c, pid)) > 2
+    decide, calls = _fake({"status": "undecided", "reason": "", "cost_usd_micros": 10})
+    budget = at.Budget(max_decisions=2)
+    out = at.decide_suggested(c, SETTINGS, pid, decide=decide, budget=budget)
+    assert len(calls) == 2 and out["budget_spent"] and out["budget"]["cost_usd_micros"] == 20
+    spend = at.Budget(max_decisions=99, max_cost_usd_micros=15)
+    calls.clear()
+    at.decide_suggested(c, SETTINGS, pid, force=True, decide=decide, budget=spend)
+    assert len(calls) == 2, "the spend cap stops it after the call that crossed it"
+
+
+# ── Committed data: two connections, and the boot's install-wide pass ──────────────────────
+
+@pytest.fixture()
+def committed(pg_engine):
+    """A committed project (qa, pm, software_engineer), removed afterwards."""
+    import json
+
+    suffix = uuid.uuid4().hex[:8]
+    org, ws, pid = f"org_tplc_{suffix}", f"ws_tplc_{suffix}", f"p_tplc_{suffix}"
+    with pg_engine.begin() as conn:
+        conn.execute(text("INSERT INTO orgs (id, name) VALUES (:i, 'T')"), {"i": org})
+        conn.execute(text("INSERT INTO workspaces (id, org_id, name) VALUES (:i, :o, 'T')"),
+                     {"i": ws, "o": org})
+        conn.execute(text("INSERT INTO projects (id, workspace_id, name, slug) "
+                          "VALUES (:i, :w, 'T', :i)"), {"i": pid, "w": ws})
+        for key in ("qa", "pm", "software_engineer"):
+            conn.execute(text("INSERT INTO roles (id, project_id, role_key, display_name, spec) "
+                              "VALUES (:id, :p, :k, :n, CAST(:s AS JSONB))"),
+                         {"id": f"role_{uuid.uuid4().hex[:16]}", "p": pid, "k": key,
+                          "n": SHIPPED[key].get("display_name") or key,
+                          "s": json.dumps(SHIPPED[key], default=str)})
+        at.map_agents(conn, SETTINGS, pid)
+    try:
+        yield pid
+    finally:
+        with pg_engine.begin() as conn:
+            for sql in ("DELETE FROM agent_template_links WHERE project_id = :p",
+                        "DELETE FROM seed_exclusions WHERE project_id = :p",
+                        "DELETE FROM events WHERE project_id = :p",
+                        "DELETE FROM roles WHERE project_id = :p",
+                        "DELETE FROM projects WHERE id = :p"):
+                conn.execute(text(sql), {"p": pid})
+            conn.execute(text("DELETE FROM workspaces WHERE id = :w"), {"w": ws})
+            conn.execute(text("DELETE FROM orgs WHERE id = :o"), {"o": org})
+
+
+def test_an_unlink_pressed_during_a_decision_wins(pg_engine, committed):
+    """The decision holds the agent's lock through its model call; the unlink waits for it,
+    then removes the decision's link and records the unlink. Nothing re-links it."""
+    import threading
+    import time
+
+    pid = committed
+    with pg_engine.connect() as c:
+        key = at.suggested_roles(c, pid)[0]
+    unlinked: dict = {}
+
+    def unlink_now():
+        with pg_engine.begin() as other:
+            unlinked["view"] = at.unlink(other, SETTINGS, pid, key, actor="ceo")
+
+    def decide(connection, settings, project_id, role, candidates):
+        worker = threading.Thread(target=unlink_now)
+        worker.start()
+        deadline = time.time() + 10
+        while time.time() < deadline:   # the unlink is waiting on the agent's lock
+            with pg_engine.connect() as probe:
+                if probe.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
+                                      "AND NOT granted")).scalar():
+                    break
+            time.sleep(0.05)
+        unlinked["thread"] = worker
+        return {"status": "decided", "template_id": candidates[0]["template"]["id"],
+                "confidence": 0.9, "reason": "closest"}
+
+    with pg_engine.begin() as c:
+        out = at.decide_suggested(c, SETTINGS, pid, role_keys=[key], decide=decide)
+    assert out["decided"] == [key]
+    unlinked["thread"].join(15)
+    assert unlinked["view"]["state"] == "unlinked"
+    with pg_engine.begin() as c:
+        assert _links(c, pid).get(key) is None
+        assert seed_exclusions.is_excluded(c, pid, "template_link", key)
+        at.map_agents(c, SETTINGS, pid)
+        at.decide_suggested(c, SETTINGS, pid, force=True, decide=decide)
+        assert _links(c, pid).get(key) is None, "the unlink holds against every later pass"
+
+
+def test_the_boot_pass_is_wired_and_capped_install_wide(pg_engine, committed):
+    pid = committed
+    results = at.map_all(pg_engine, SETTINGS)
+    assert pid in results and set(results[pid]["kept"]) == {"qa", "pm", "software_engineer"}
+    decide, calls = _fake({"status": "undecided", "reason": ""})
+    out = at.decide_all(pg_engine, SETTINGS, max_decisions=1, decide=decide)
+    assert len(calls) == 1, "one install-wide budget per boot"
+    assert sum(len(r["undecided"]) for r in out.values()) == 1
+
+
+def test_a_persons_match_again_runs_once_in_the_background_then_cools_down(pg_engine, committed):
+    import time
+
+    pid = committed
+    decide, calls = _fake(lambda cands: {"status": "decided", "confidence": 0.9, "reason": "r",
+                                         "template_id": cands[0]["template"]["id"]})
+    first = at.start_model_pass(pg_engine, SETTINGS, pid, actor="ceo", decide=decide)
+    assert first["state"] == "started"
+    deadline = time.time() + 20
+    while at.model_pass_status(pid)["state"] == "running" and time.time() < deadline:
+        time.sleep(0.05)
+    status = at.model_pass_status(pid)
+    assert status["state"] == "done" and status["result"]["decided"]
+    again = at.start_model_pass(pg_engine, SETTINGS, pid, actor="ceo", decide=decide)
+    assert again["state"] == "cooldown" and again["retry_after_s"] > 0

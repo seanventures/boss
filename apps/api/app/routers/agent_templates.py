@@ -15,9 +15,14 @@ THE CONTRACT (engine/boss_engine/services/agent_templates.py has the why):
   (all, or one link); once none is left it is remembered and never re-linked by the mapper.
 * ``GET /v1/agent-templates/links?project_id=`` (agent:read) — every agent's state and primary
   template, for the roster and for staffing steps from templates.
-* ``POST /v1/agent-templates/map`` ``{project_id, use_model?, retry?}`` (agent:publish) — run the
-  mapper now: the rule's pass for agents with no link, then (``use_model``, default true) one
-  bounded decision per suggested agent; ``retry`` asks again about ones already asked.
+* ``POST /v1/agent-templates/map`` ``{project_id, use_model?, retry?, force?}`` (agent:publish) —
+  run the mapper now: the rule's pass for agents with no link (in the request), then
+  (``use_model``, default true) the model pass IN THE BACKGROUND — 202 with ``model: {state:
+  started|running|cooldown}``. One pass per project at a time, a cooldown between passes, one
+  bounded decision per suggested agent inside a spend cap. ``retry`` also re-asks agents the
+  model already answered for, once RETRY_AFTER_HOURS have passed; ``force`` skips the window
+  and the cooldown and needs providerops_manage (it spends).
+* ``GET /v1/agent-templates/map?project_id=`` (agent:read) — that background pass's status.
 
 A link is a relation, never a grant: none of these routes changes what an agent may do.
 """
@@ -43,8 +48,10 @@ class TemplateMapBody(BaseModel):
     actor: Optional[str] = None
     #: Settle suggestions with the decision model (one bounded decision per agent).
     use_model: bool = True
-    #: Ask again about agents whose suggestion the model was already asked about.
+    #: Ask again about agents the model already answered for (after RETRY_AFTER_HOURS).
     retry: bool = False
+    #: Skip the retry window and the cooldown (needs providerops_manage: it spends).
+    force: bool = False
 
 
 def build_agent_templates_router(
@@ -110,27 +117,30 @@ def build_agent_templates_router(
 
     @router.post("/v1/agent-templates/map")
     @permit(P.AGENT_PUBLISH, scope=Scope.project(body="project_id"))
-    def map_agent_templates(body: TemplateMapBody) -> dict[str, Any]:
-        """Run the mapper now. Writes links only; no grant, no profile."""
+    def map_agent_templates(body: TemplateMapBody):
+        """Run the mapper now: the rule's pass here, the model pass in the background (202).
+        Writes links only; no grant, no profile."""
+        from fastapi.responses import JSONResponse
+
         with begin(engine) as connection:
             actor = require_write_actor(connection, body.project_id, body.actor, "role_review")
+            if body.force:
+                require_write_actor(connection, body.project_id, actor, "providerops_manage")
             mapped = agent_templates.map_agents(connection, settings, body.project_id, actor=actor)
-        decided: dict[str, Any] = {"decided": [], "undecided": [], "no_model": False}
-        if body.use_model and mapped.get("enabled"):
-            # One transaction per agent: a model call never holds the project's other links.
-            with begin(engine) as connection:
-                keys = agent_templates.suggested_roles(connection, body.project_id,
-                                                       retry=body.retry)
-            for key in keys:
-                with begin(engine) as connection:
-                    got = agent_templates.decide_suggested(
-                        connection, settings, body.project_id, actor=actor, role_keys=[key],
-                        retry=body.retry)
-                decided["decided"] += got["decided"]
-                decided["undecided"] += got["undecided"]
-                if got["no_model"]:
-                    decided["no_model"] = True
-                    break
-        return {"project_id": body.project_id, **mapped, "model": decided}
+        out: dict[str, Any] = {"project_id": body.project_id, **mapped,
+                               "model": {"state": "skipped"}}
+        if not (body.use_model and mapped.get("enabled")):
+            return out
+        out["model"] = agent_templates.start_model_pass(
+            engine, settings, body.project_id, actor=actor, retry=body.retry, force=body.force)
+        return JSONResponse(out, status_code=202)
+
+    @router.get("/v1/agent-templates/map")
+    @permit(P.AGENT_READ, scope=Scope.project(query="project_id"))
+    def map_agent_templates_status(project_id: str) -> dict[str, Any]:
+        """The background model pass for this project: idle, running, done or failed."""
+        with begin(engine) as connection:
+            require_reader(connection, project_id)
+        return {"project_id": project_id, **agent_templates.model_pass_status(project_id)}
 
     return router

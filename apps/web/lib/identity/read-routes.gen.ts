@@ -45,6 +45,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["agent-studio/panels", "agent:read"],
   ["agent-studio/templates", "agent:read"],
   ["agent-templates/links", "agent:read"],
+  ["agent-templates/map", "agent:read"],
   ["agent-triggers/preview", "agent:read"],
   ["agent/briefing", "assistant:chat"],
   ["agent/role-starters", "assistant:chat"],
