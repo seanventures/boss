@@ -906,6 +906,28 @@ def record_install(connection: Connection, settings: Any, project_id: str, role_
                        decided_by="install", actor=actor)
 
 
+def record_born(connection: Connection, settings: Any, project_id: str, role_key: str,
+                template_id: str, *, actor: str) -> Optional[str]:
+    """A new agent was made from this template (agent_from_template, BOSSAPP-1565): its link is
+    a person's choice, `how = operator` (decided_by `person`, or `install` when an agent made it
+    through a tool). Replaces the mapper's guess the create just wrote. Feature off: nothing."""
+    if not enabled(settings) or not _table_ready(connection):
+        return None
+    template = get_template(settings, template_id)
+    if template is None:
+        return None
+    from .agent_identity import is_person
+
+    _lock_role(connection, project_id, role_key)
+    _drop(connection, project_id, role_key, hows=("auto",))
+    seed_exclusions.lift(connection, project_id, "template_link", role_key)
+    return _write_link(connection, project_id, role_key, template["id"], status="linked",
+                       how="operator", confidence=1.0,
+                       why=f"Created from {template['name']} by {actor}.",
+                       decided_by=("person" if is_person(actor, connection, project_id)
+                                   else "install"), actor=actor)
+
+
 def forget_role(connection: Connection, project_id: str, role_key: str) -> None:
     """The agent was deleted: its links go, and a new agent under the key starts fresh."""
     if not _table_ready(connection):
@@ -928,6 +950,6 @@ def map_new_agent(connection: Connection, project_id: str, role_key: str, *,
 
 __all__ = ["TemplateLinkError", "catalogue", "decide_all", "decide_suggested", "enabled",
            "for_role", "forget_role", "get_links", "get_template", "list_links", "map_agents",
-           "map_all", "map_new_agent", "plan_role", "rank", "record_install", "set_link",
-           "suggested_roles", "unlink", "Budget", "decide_project", "model_pass_status",
-           "start_model_pass"]
+           "map_all", "map_new_agent", "plan_role", "rank", "record_born", "record_install",
+           "set_link", "suggested_roles", "unlink", "Budget", "decide_project",
+           "model_pass_status", "start_model_pass"]

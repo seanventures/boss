@@ -25,12 +25,26 @@ THE CONTRACT (engine/boss_engine/services/agent_templates.py has the why):
 * ``GET /v1/agent-templates/map?project_id=`` (agent:read) — that background pass's status.
 
 A link is a relation, never a grant: none of these routes changes what an agent may do.
+
+A NEW AGENT FROM A TEMPLATE (BOSSAPP-1565, engine/boss_engine/services/agent_from_template.py):
+
+* ``GET /v1/agent-templates/{template_id}/new-agent?project_id=`` (agent:read) — what "Create
+  agent" would make: ``{template, name, role_key, mission, playbook_skill, skills[],
+  missing_skills[], mcp_servers[], missing_integrations[], base_role{role_key, name, installed,
+  named_on_steps}, already_made[]}``. ``skills``/``mcp_servers`` are the pre-ticked defaults.
+* ``POST /v1/agent-templates/{template_id}/agents`` ``{project_id, name?, role_key?, purpose?,
+  skills?, mcp_servers?, reports_to?, team?}`` (agent:create; plus workflow_manage when it grants
+  skills or MCP servers beyond the playbook, as POST /v1/agents) — 201 with the new agent,
+  ``created: true``, ``granted``, ``studio_profile``, ``receipt_id``. The same template asked
+  again under the same key is a retry: 200 with ``created: false`` and nothing written. Any other
+  existing key, or a key BOSS ships a role for, is 409; an unknown template 404.
+  ``skills``/``mcp_servers`` left out mean the template's defaults; ``[]`` means none.
 """
 from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
 from boss_engine.db import begin
@@ -41,6 +55,22 @@ class TemplateLinkBody(BaseModel):
     project_id: str
     actor: Optional[str] = None
     template_id: str
+
+
+class AgentFromTemplateBody(BaseModel):
+    project_id: str
+    actor: Optional[str] = None
+    name: Optional[str] = None
+    role_key: Optional[str] = None
+    purpose: Optional[str] = None
+    #: Skills to give it besides the playbook. Left out: the template's requested skills this
+    #: project can grant. [] : none.
+    skills: Optional[list[str]] = None
+    #: MCP servers (ids or names, or {server_id, tools}). Left out: the servers matching the
+    #: template's requested integrations. [] : none.
+    mcp_servers: Optional[list[Any]] = None
+    reports_to: Optional[str] = None
+    team: Optional[str] = None
 
 
 class TemplateMapBody(BaseModel):
@@ -61,14 +91,51 @@ def build_agent_templates_router(
     require_write_actor: Callable[..., str],
     require_reader: Callable[..., None],
 ) -> APIRouter:
-    from boss_engine.services import agent_templates
+    from boss_engine.services import agent_from_template, agent_templates
+    from boss_engine.services.agents import AgentError, PersonaInvalid
 
     router = APIRouter(tags=["agents"])
 
     def _fail(error: Exception):
-        if isinstance(error, agent_templates.TemplateLinkError):
+        if isinstance(error, PersonaInvalid):
+            raise HTTPException(status_code=422, detail={"field": error.field,
+                                                         "message": str(error)}) from error
+        if isinstance(error, (agent_templates.TemplateLinkError, AgentError)):
             raise HTTPException(status_code=error.status, detail=str(error)) from error
         raise error
+
+    @router.get("/v1/agent-templates/{template_id}/new-agent")
+    @permit(P.AGENT_READ, scope=Scope.project(query="project_id"))
+    def new_agent_from_template(template_id: str, project_id: str) -> dict[str, Any]:
+        """What "Create agent" from this template would make, before it makes anything."""
+        with begin(engine) as connection:
+            require_reader(connection, project_id)
+            try:
+                return agent_from_template.offer(connection, settings, project_id, template_id)
+            except Exception as error:  # noqa: BLE001 — typed mapping in _fail
+                _fail(error)
+
+    @router.post("/v1/agent-templates/{template_id}/agents", status_code=201)
+    @permit(P.AGENT_CREATE, scope=Scope.project(body="project_id"))
+    def create_agent_from_template(template_id: str, body: AgentFromTemplateBody,
+                                   response: Response) -> dict[str, Any]:
+        """A NEW agent from the template, on its own role: playbook, profile, chosen grants."""
+        with begin(engine) as connection:
+            actor = require_write_actor(connection, body.project_id, body.actor, "role_review")
+            if body.skills != [] or body.mcp_servers != []:
+                # Granting is the same permission everywhere it happens (POST /v1/agents).
+                require_write_actor(connection, body.project_id, actor, "workflow_manage")
+            try:
+                made = agent_from_template.create_from_template(
+                    connection, settings, body.project_id, template_id, actor=actor,
+                    name=body.name, role_key=body.role_key, purpose=body.purpose,
+                    skills=body.skills, mcp_servers=body.mcp_servers,
+                    reports_to=body.reports_to, team=body.team)
+            except Exception as error:  # noqa: BLE001
+                _fail(error)
+        if not made.get("created"):
+            response.status_code = 200
+        return made
 
     @router.get("/v1/agents/{role_key}/template")
     @permit(P.AGENT_READ, scope=Scope.project(query="project_id"))

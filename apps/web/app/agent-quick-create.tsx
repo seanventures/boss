@@ -33,7 +33,7 @@ import { useCan } from "../components/identity/identity-provider";
 import { createStudioAgent, seedStudioCatalog } from "./agent-studio-actions";
 import { HelpTip } from "./help-tip";
 import { AddMcpSheet } from "./skills/add-mcp-sheet";
-import { MagnifyingGlass, Plugs, X } from "@phosphor-icons/react";
+import { MagnifyingGlass, Plugs, UserPlus, X } from "@phosphor-icons/react";
 import "./agent-quick-create.css";
 import type { AgentIdentity, AvatarSpec, Persona } from "../lib/agent-world-types";
 import {
@@ -43,6 +43,7 @@ import {
 import { seededSpec } from "../lib/agent-avatar";
 import { resolveRoleKey } from "../lib/agent-identity";
 import { FacePicker } from "./agents/face-picker";
+import { TemplateAgentForm } from "./agents/template-agent-form";
 import type { BornFrom } from "../lib/agents";
 import { AgFace } from "./agents/agent-face";
 import { AgentBirth } from "./agents/agent-birth";
@@ -548,6 +549,8 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
   const [failed, setFailed] = useState("");
   const [search, setSearch] = useState("");
   const [working, setWorking] = useState("");
+  /** The template whose "Create agent" form is open (BOSSAPP-1565): a new agent, its own role. */
+  const [making, setMaking] = useState("");
 
   useEffect(() => {
     let alive = true;
@@ -658,8 +661,10 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
         ))}
         {shownTemplates.map((t) => {
           const have = existing.has(t.role_key);
+          const agency = t.source === "agency-agents" || t.source === "agency";
           return (
-            <li key={t.id} data-testid={`aq-template-${t.id}`}>
+            <React.Fragment key={t.id}>
+            <li data-testid={`aq-template-${t.id}`}>
               <div>
                 <span title={t.description || undefined}>
                   <b>{t.name}</b>{" "}
@@ -667,11 +672,36 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
                 </span>
                 <View id={`aq-template-why-${t.id}`} sentence={starterDescriptionSentence(t.description, t.name)} />
               </div>
-              <GatedButton permission="agent:publish" type="button" className="wf-btn" disabled={!!working || (have && t.installed)}
-                      onClick={() => void install(t)}>
-                {have && t.installed ? "Added" : working === t.id ? "Adding…" : "Add"}
-              </GatedButton>
+              <span className="aq-tpl-actions">
+                {agency ? (
+                  <GatedButton permission="agent:create" type="button" className="wf-btn wf-btn-primary"
+                          data-testid={`aq-template-create-${t.id}`} disabled={!!working}
+                          aria-expanded={making === t.id}
+                          title="A new agent on its own role, with this playbook and the skills you choose"
+                          onClick={() => setMaking(making === t.id ? "" : t.id)}>
+                    <UserPlus size={14} aria-hidden /> Create agent
+                  </GatedButton>
+                ) : null}
+                <GatedButton permission="agent:publish" type="button" className="wf-btn" disabled={!!working || (have && t.installed)}
+                        data-testid={`aq-template-add-${t.id}`}
+                        title={agency ? `Adds this playbook to the shared agent ${t.role_key}; every step it runs gets it` : undefined}
+                        onClick={() => void install(t)}>
+                  {have && t.installed ? "Added" : working === t.id ? "Adding…" : agency ? `Add to ${t.role_key}` : "Add"}
+                </GatedButton>
+              </span>
             </li>
+            {making === t.id ? (
+              <li className="aq-tpl-open" data-testid={`aq-template-open-${t.id}`}>
+                <TemplateAgentForm projectId={projectId} actor={actor} templateId={t.id}
+                                   onCancel={() => setMaking("")}
+                                   onMade={(m) => {
+                                     setMaking("");
+                                     if (m.created) onBorn(m.role_key, m.agent_id ?? "", m.name ?? t.name);
+                                     else onCreated(m.role_key);
+                                   }} />
+              </li>
+            ) : null}
+            </React.Fragment>
           );
         })}
       </ul>

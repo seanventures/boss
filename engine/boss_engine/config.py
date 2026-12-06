@@ -106,6 +106,9 @@ class Settings(BaseSettings):
     # AGENT TEMPLATE LINKS (BOSSAPP-1564, services/agent_templates.py): which Agency template each
     # agent relates to, and the mapper that links them at seed, boot and create. On by default.
     agent_template_links_enabled: bool = Field(default=True, alias="BOSS_AGENT_TEMPLATE_LINKS")
+    # A NEW AGENT FROM A TEMPLATE (BOSSAPP-1565, services/agent_from_template.py): its own role,
+    # the template's playbook and profile, the skills and MCP servers chosen. On by default.
+    agent_from_template_enabled: bool = Field(default=True, alias="BOSS_AGENT_FROM_TEMPLATE")
     backup_interval_minutes: int = Field(
         default=60, alias="BOSS_BACKUP_INTERVAL_MINUTES", ge=5, le=7 * 24 * 60
     )
