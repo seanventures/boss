@@ -20,7 +20,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { RepoTab } from "../app/projects/repo/repo-tab";
 import {
-  ageBucket, byDay, defaultCompare, prForCompare, readRepoState, readmeOf, repoCommitHref, repoHref, repoPatch, repoTabKey,
+  ageBucket, byDay, changeLabel, defaultCompare, headerComment, mergeCommits, prForCompare, prFromMessage, readRepoState, readmeOf,
+  relatedTests, repoCommitHref, repoHref, repoPatch, repoTabKey,
 } from "../app/projects/repo/repo-state";
 import { act } from "react";
 import { $, $$, choose, click, mountAs, settle, stubFetch, tid, type, unmount, type Call } from "./_helpers/multirepo-fixtures";
@@ -29,7 +30,7 @@ import { FEAT, MAIN, P, SHA, answer, ctx, refs } from "./_helpers/repo-fixtures"
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let calls: Call[] = [];
-async function open(search: string, opts: { off?: boolean; prOpen?: boolean } = {}) {
+async function open(search: string, opts: { off?: boolean; prOpen?: boolean; scoped?: boolean } = {}) {
   window.history.replaceState(null, "", `/?project_id=${P}&area=project&tab=knowledge${search}`);
   calls = stubFetch((c) => answer(c, opts));
   await mountAs(<RepoTab ctx={ctx()} fallback={<p data-testid="old-history">History</p>} />);
@@ -51,7 +52,7 @@ describe("Code: files at any branch or tag (W3a)", () => {
     await click($("[data-testid='rp-tree-file'][data-path='internal/ratelimit/bucket.go']"));
     expect(url().get("path")).toBe("internal/ratelimit/bucket.go");
     expect(tid("rp-file")?.dataset.path).toBe("internal/ratelimit/bucket.go");
-    expect(tid("rp-file-body")?.textContent).toContain("line two");
+    expect(tid("rp-file-body")?.textContent).toContain("package ratelimit");
     expect(tid("rp-file-meta")?.textContent).toContain("2 lines");
   });
 
@@ -209,11 +210,91 @@ describe("acceptance: each job ≤ 2 clicks from the project (the tab is click 1
     unmount();
     await open("");
     await click(tid("rp-mode-blame"));                    // click 2
-    expect(tid("rp-blame-body")).not.toBeNull();          // blame: 2
+    expect(tid("rp-blame-body")).not.toBeNull();          // blame (README): 2
+    unmount();
+    await open("");
+    await type(tid("rp-goto"), "bucket.go");              // typing is not a click
+    await click($("[data-testid='rp-goto-blame']"));      // click 2
+    expect(tid("rp-blame")?.dataset.path).toBe("internal/ratelimit/bucket.go");   // blame for any file: 2
     unmount();
     await open("");
     await click(tid("rp-view-compare"));                  // click 2
     expect(tid("change-set-diff")?.textContent).toContain("var burst = 10");      // a diff: 2
+  });
+});
+
+describe("the wireframe's whole bar and file panel (W3a, W3c)", () => {
+  it("About this file: what it says, where it changed, the open PR that changes it, its tests", async () => {
+    await open("&path=internal/ratelimit/bucket.go");
+    const about = tid("rp-about")!;
+    expect(tid("rp-about-said")?.textContent).toBe("Token bucket per tenant and route. The 11th request gets 429.");
+    expect($$("[data-testid='rp-about-commit']").length).toBe(2);
+    expect((tid("rp-about-pr") as HTMLAnchorElement).getAttribute("href")).toBe(`/changes/${P}/3`);
+    expect($$("[data-testid='rp-about-test']").map((e) => e.textContent)).toEqual(["bucket_test.go"]);
+    expect(reads("file").filter((c) => c.search.includes("bucket.go")).length).toBe(1);   // one read for the pane and the panel
+    await click(tid("rp-about-test"));
+    expect(url().get("path")).toBe("internal/ratelimit/bucket_test.go");
+    expect(about).toBeTruthy();
+  });
+
+  it("Clone shows the URL and the command, each copyable", async () => {
+    await open("");
+    await click(tid("rp-clone"));
+    expect(tid("rp-clone-url")?.textContent).toBe("http://console.test/git/p1.git");
+    expect(tid("rp-clone-cmd")?.textContent).toBe("git clone http://console.test/git/p1.git --branch main");
+    expect(tid("rp-clone-copy")).not.toBeNull();
+  });
+
+  it("commit rows carry their change and build; a merge names its PR", async () => {
+    await open("&rv=commits", { scoped: true });
+    const first = $("[data-testid='rp-commit']")!;
+    expect(first.querySelector("[data-testid='rp-chip-change']")?.getAttribute("href")).toBe(`/changes/${P}/3`);
+    expect(first.querySelector("[data-testid='rp-chip-run']")?.getAttribute("href")).toContain("drawer=build%3Acrun_7a1e");
+    const merge = $$("[data-testid='rp-commit']").find((r) => r.textContent?.includes("Merge pull request #12"))!;
+    expect(merge.querySelector("[data-testid='rp-chip-change']")?.textContent).toBe("PR #12");
+    expect(merge.querySelector("[data-testid='rp-chip-change']")?.getAttribute("href")).toBe(`/changes/${P}/12?repo=local_p1%2Fgateway`);
+  });
+
+  it("This app · Whole repo: the app's own folders by default, the whole repo on a click", async () => {
+    await open("&rv=commits", { scoped: true });
+    const asked = reads("commits").map((c) => new URLSearchParams(c.search).get("path"));
+    expect(asked).toEqual(expect.arrayContaining(["internal", "cmd"]));
+    expect(tid("rp-scope-app")?.getAttribute("aria-checked")).toBe("true");
+    expect(tid("rp-scope-roots")?.textContent).toBe("internal/, cmd/");
+    const before = reads("commits").length;
+    await click(tid("rp-scope-repo"));
+    expect(url().get("rscope")).toBe("repo");
+    expect(reads("commits").slice(before).map((c) => new URLSearchParams(c.search).get("path"))).toEqual([null]);   // no path: the whole repository
+    expect(tid("rp-scope-repo")?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("a project that is the whole repository shows no scope switch", async () => {
+    await open("&rv=commits");
+    expect(tid("rp-scope-app")).toBeNull();
+  });
+
+  it("the branch picker and Branches say what made each branch", async () => {
+    await open("");
+    await click(tid("rp-ref"));
+    const row = $$("[data-testid='rp-ref-item']").find((r) => r.textContent?.includes(FEAT.name))!;
+    expect(row.querySelector("[data-testid='rp-chip-change']")?.textContent).toBe("Change #3");
+    expect(row.querySelector("[data-testid='rp-chip-run']")).not.toBeNull();
+    await click(tid("rp-view-branches"));
+    const b = $$("[data-testid='rp-branch']").find((r) => r.textContent?.includes(FEAT.name))!;
+    expect(b.querySelector("a[data-testid='rp-chip-change']")?.getAttribute("href")).toBe(`/changes/${P}/3`);
+  });
+
+  it("Blame for any file: beside its row in the tree, or beside it in Go to file", async () => {
+    await open("");
+    await click($("[data-testid='rp-tree-blame']"));
+    expect(url().get("rv")).toBe("blame");
+    expect(tid("rp-blame-body")).not.toBeNull();
+    unmount();
+    await open("");
+    await type(tid("rp-goto"), "bucket_t");
+    await click($("[data-testid='rp-goto-blame']"));
+    expect(url().get("rv")).toBe("blame");
+    expect(url().get("path")).toBe("internal/ratelimit/bucket_test.go");
   });
 });
 
@@ -225,6 +306,18 @@ describe("the link rules (repo-state)", () => {
     expect(repoHref(P, { view: "blame", ref: "main", path: "a.go" })).toBe(`/?project_id=${P}&area=project&tab=${repoTabKey()}&rv=blame&ref=main&path=a.go`);
     expect(repoCommitHref(P, "abc1234", "rb_2")).toContain("rv=compare");
     expect(repoCommitHref(P, "abc1234", "rb_2")).toContain("sha=abc1234");
+  });
+
+  it("a file's own words, its tests, merged folders and PR words", () => {
+    expect(headerComment('"""Reads the tenants.\n\nOne per file."""\nimport os')).toBe("Reads the tenants. One per file.");
+    expect(headerComment("/**\n * The bucket.\n */\nexport const x = 1;")).toBe("The bucket.");
+    expect(headerComment("package main\n\n// Main runs it.\nfunc main() {}")).toBe("Main runs it.");
+    expect(headerComment("const x = 1;")).toBeNull();
+    expect(relatedTests(["a/bucket.go", "a/bucket_test.go", "web/Cart.test.tsx", "tests/test_cart.py", "web/Cart.tsx"], "web/Cart.tsx")).toEqual(["web/Cart.test.tsx"]);
+    expect(relatedTests(["a/bucket_test.go"], "a/bucket_test.go")).toEqual([]);
+    expect(mergeCommits([[{ sha: "1", date: "2026-01-01" }], [{ sha: "2", date: "2026-02-01" }, { sha: "1", date: "2026-01-01" }]]).map((c) => c.sha)).toEqual(["2", "1"]);
+    expect(changeLabel({ source: "local", number: 3, state: "open", title: "", href: "", pr_url: "https://github.com/a/b/pull/9" })).toBe("PR #9");
+    expect(prFromMessage("p1", "acme/web", "Merge pull request #12 from acme/x")?.href).toBe("/changes/p1/12?repo=acme%2Fweb");
   });
 
   it("defaults, README, days, ages and PR matching", () => {

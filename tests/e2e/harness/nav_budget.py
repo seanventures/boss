@@ -27,8 +27,9 @@ in when "Confirm it's you" popped up on a plain refresh):
     nothing; app/area-frame.tsx).
   * NO STEP-UP ON VIEW: at no point in any of the above may the step-up sheet appear.
   * REPO CLICKS (BOSSAPP-1577, T14): on a project with a repository, files, a commit, blame for a
-    file and a diff between two refs are each <= REPO_CLICKS presses from the project page (the
-    Repo tab is the first), and the journey "review a change from the repo tab" (Repo › Compare ›
+    file (the README's, and ANY file's: Go to file, type its name, Blame), and a diff between two
+    refs are each <= REPO_CLICKS presses from the project page (the Repo tab is the first; typing
+    is not a press), and the journey "review a change from the repo tab" (Repo › Compare ›
     Review PR, or Repo › Pull requests › Review) reaches the change page in <= REVIEW_CLICKS.
     `--project` names the project; without it the first project whose repository reads is used.
     A stack with no such project reports the journeys as skipped (named in the report).
@@ -167,13 +168,29 @@ def _repo_project(pg: Any, wanted: Optional[str]) -> Optional[str]:
       return null; }""")
 
 
-#: (job, presses after opening the project page, what is on screen when it is done)
+#: (job, steps after opening the project page, what is on screen when it is done). A step is a
+#: press (a selector) or typing ("@type:<selector>", which types the job's file name; not a press).
 REPO_JOBS: list[tuple[str, list[str], str]] = [
     ("files", ["@tab"], "[data-testid='rp-tree-file']"),
     ("commit", ["@tab", "[data-testid='rp-latest-sha']"], "[data-testid='rp-compare'] [data-testid='change-set-diff']"),
     ("blame", ["@tab", "[data-testid='rp-mode-blame']"], "[data-testid='rp-blame-body']"),
+    ("blame_any_file", ["@tab", "@type:[data-testid='rp-goto']", "[data-testid='rp-goto-blame']"], "[data-testid='rp-blame-body']"),
     ("diff", ["@tab", "[data-testid='rp-view-compare']"], "[data-testid='rp-compare'] [data-testid='change-set-diff']"),
 ]
+
+
+def presses(steps: list[str]) -> int:
+    """The clicks in a job's steps: typing is not one."""
+    return sum(1 for s in steps if not s.startswith("@type:"))
+
+
+def _deep_file(pg: Any, pid: str) -> Optional[str]:
+    """A file inside a folder (one the tree does not show until opened), by name: the any-file job."""
+    return pg.evaluate("""async (pid) => {
+      const r = await fetch(`/v1/projects/${encodeURIComponent(pid)}/repo/tree?recursive=true`, {cache: 'no-store'});
+      if (!r.ok) return null; const b = await r.json();
+      const deep = (b.items || []).filter(i => i.type === 'blob' && i.path.includes('/'));
+      return deep.length ? deep[deep.length - 1].path.split('/').pop() : null; }""", pid)
 
 
 def repo_journeys(fresh: Any, project: Optional[str]) -> dict[str, Any]:
@@ -193,15 +210,25 @@ def repo_journeys(fresh: Any, project: Optional[str]) -> dict[str, Any]:
         pg.wait_for_selector(sel, state="visible", timeout=30_000)
         pg.click(sel)
 
-    for job, presses, done in REPO_JOBS:
+    for job, steps, done in REPO_JOBS:
         ctx, pg, _ = fresh(home)
         pg.wait_for_selector("[data-testid='px-tabs']", timeout=30_000)
+        name = _deep_file(pg, pid) if any(s.startswith("@type:") for s in steps) else None
+        if any(s.startswith("@type:") for s in steps) and not name:
+            out["jobs"][job] = {"clicks": presses(steps), "skipped": "the repository has no file inside a folder"}
+            ctx.close()
+            continue
         t0 = time.perf_counter()
-        for sel in presses:
+        for sel in steps:
+            if sel.startswith("@type:"):
+                target = sel[len("@type:"):]
+                pg.wait_for_selector(target, state="visible", timeout=30_000)
+                pg.fill(target, name or "")
+                continue
             press(pg, sel)
         pg.wait_for_selector(done, state="visible", timeout=30_000)
         _no_step_up(pg, f"repo job {job}")
-        out["jobs"][job] = {"clicks": len(presses), "ms": round((time.perf_counter() - t0) * 1000, 1),
+        out["jobs"][job] = {"clicks": presses(steps), "ms": round((time.perf_counter() - t0) * 1000, 1),
                             "url": pg.url.replace(pg.url.split("/?")[0], "")}
         ctx.close()
 

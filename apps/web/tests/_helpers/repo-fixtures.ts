@@ -27,7 +27,7 @@ const DIFF = [
   "@@ -1,2 +1,3 @@", " package ratelimit", "-var burst = 5", "+var burst = 10", "+var limit = 10", "",
 ].join("\n");
 
-export function answer(c: Call, opts: { off?: boolean; prOpen?: boolean } = {}) {
+export function answer(c: Call, opts: { off?: boolean; prOpen?: boolean; scoped?: boolean } = {}) {
   const q = new URLSearchParams(c.search);
   const base = `/v1/projects/${P}/repo`;
   if (opts.off && c.path.startsWith(base)) return { status: 404, body: { error: "repo_browse_off", message: "Repository browsing is turned off on this install." } };
@@ -35,13 +35,15 @@ export function answer(c: Call, opts: { off?: boolean; prOpen?: boolean } = {}) 
   if (c.path === `${base}/tree`) return { body: { ...tree, ref: q.get("ref") ?? "main" } };
   if (c.path === `${base}/file`) return { body: { repository, stale: false, ref: q.get("ref") ?? "main", sha: SHA("a"), path: q.get("path"), mode: "100644",
                                                   blob_sha: SHA("9"), language: q.get("path")!.endsWith(".go") ? "go" : "markdown", size: 1900, binary: false,
-                                                  too_large: false, text: "line one\nline two\n", lines: 2 } };
+                                                  too_large: false, lines: 2,
+                                                  text: q.get("path")!.endsWith("bucket.go") ? "// Token bucket per tenant and route.\n// The 11th request gets 429.\npackage ratelimit\n" : "line one\nline two\n" } };
   if (c.path === `${base}/commits`) {
     const skip = Number(q.get("skip") ?? 0);
     if (q.get("limit") === "1") return { body: { repository, stale: false, ref: q.get("ref") ?? "main", sha: SHA("a"), path: q.get("path") ?? "",
                                                  items: [commit("b", "Return 429 on the 11th request", "2026-12-06T08:00:00Z", [SHA("5")])], skip: 0, has_more: true, next_skip: 1 } };
     return { body: { repository, stale: false, ref: "main", sha: SHA("a"), path: q.get("path") ?? "", skip,
                      items: skip ? [commit("e", "Initial gateway", "2026-11-13T10:00:00Z")]
+                       : q.get("path") === "cmd" ? [commit("c", "Merge pull request #12 from acme/cli", "2026-12-01T08:00:00Z")]
                        : [commit("b", "Return 429 on the 11th request", "2026-12-06T08:00:00Z"), commit("d", "Token bucket per tenant", "2026-11-14T10:00:00Z")],
                      has_more: !skip, next_skip: skip ? null : 30 } };
   }
@@ -59,6 +61,20 @@ export function answer(c: Call, opts: { off?: boolean; prOpen?: boolean } = {}) 
                      ahead: 3, behind: 0, commits: [commit("b", "Return 429 on the 11th request", "2026-12-06T08:00:00Z")], commits_truncated: false,
                      files: [{ path: "internal/ratelimit/bucket.go", status: "modified", previous_path: null, binary: false, additions: 2, deletions: 1 }],
                      files_truncated: false, diff: DIFF, diff_truncated: false } };
+  }
+  if (c.path === `${base}/about`) {
+    return { body: { repository: repository.full_name,
+                     clone: { url: "http://console.test/git/p1.git", web_url: null, branch: "main", command: "git clone http://console.test/git/p1.git --branch main" },
+                     scope: opts.scoped ? { scoped: true, roots: ["internal", "cmd"], label: "internal/, cmd/" } : { scoped: false, roots: [], label: null } } };
+  }
+  if (c.path === `${base}/links`) {
+    const shas = q.getAll("sha");
+    const branches = q.getAll("branch");
+    const change = { source: "local", number: 3, state: "open", title: "Rate limit per route", href: `/changes/${P}/3`, pr_url: null };
+    const run = { id: "crun_7a1e", title: "Rate limit per route", status: "running", href: `/?project_id=${P}&area=project&drawer=build:crun_7a1e` };
+    return { body: { repository: repository.full_name,
+                     commits: Object.fromEntries(shas.filter((s) => s === SHA("b")).map((s) => [s, { change, run }])),
+                     branches: Object.fromEntries(branches.filter((b) => b === FEAT.name).map((b) => [b, { change, run }])) } };
   }
   if (c.path === `${base}/search`) {
     return { body: { repository, stale: false, ref: q.get("ref") ?? "main", sha: SHA("a"), path: "", truncated: false, stopped: null,

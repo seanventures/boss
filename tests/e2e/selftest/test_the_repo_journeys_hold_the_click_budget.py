@@ -3,19 +3,23 @@ than the wireframes allow, or when a job or the review journey was not walked; a
 repository says so instead of failing."""
 from __future__ import annotations
 
-from e2e.harness.nav_budget import REPO_CLICKS, REPO_JOBS, REVIEW_CLICKS, repo_failures
+from e2e.harness.nav_budget import REPO_CLICKS, REPO_JOBS, REVIEW_CLICKS, presses, repo_failures
 
 
 def _report(**over):
-    jobs = {job: {"clicks": len(presses), "ms": 100.0} for job, presses, _ in REPO_JOBS}
+    jobs = {job: {"clicks": presses(steps), "ms": 100.0} for job, steps, _ in REPO_JOBS}
     base = {"project": "p1", "jobs": jobs, "review": {"clicks": 3, "route": []}}
     base.update(over)
     return base
 
 
 def test_every_job_is_within_two_presses_by_design():
-    assert all(len(presses) <= REPO_CLICKS for _, presses, _ in REPO_JOBS)
-    assert {j for j, _, _ in REPO_JOBS} == {"files", "commit", "blame", "diff"}
+    assert all(presses(steps) <= REPO_CLICKS for _, steps, _ in REPO_JOBS)
+    assert {j for j, _, _ in REPO_JOBS} == {"files", "commit", "blame", "blame_any_file", "diff"}
+
+
+def test_typing_a_name_is_not_a_press():
+    assert presses(["@tab", "@type:[data-testid='rp-goto']", "[data-testid='rp-goto-blame']"]) == 2
     assert repo_failures(_report()) == []
 
 

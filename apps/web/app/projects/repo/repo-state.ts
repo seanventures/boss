@@ -17,6 +17,7 @@ import type {
   RepoSearchResponse, RepoTreeResponse,
 } from "@boss/api-client";
 
+import { formatDate } from "../../../lib/datetime";
 import { IdentityError, idGet } from "../../../lib/identity/api";
 import { TABS } from "../../../lib/project-experience";
 
@@ -28,9 +29,11 @@ export type RepoState = {
   base: string | null; head: string | null; sha: string | null;
   /** Search code: the text (a regex) to find at the ref. */
   q?: string | null;
+  /** Commits: "repo" for the whole repository when the project is one app of several. */
+  scope?: "repo" | null;
 };
 
-const PARAMS = { view: "rv", repo: "repo", ref: "ref", path: "path", base: "base", head: "head", sha: "sha", q: "q" } as const;
+const PARAMS = { view: "rv", repo: "repo", ref: "ref", path: "path", base: "base", head: "head", sha: "sha", q: "q", scope: "rscope" } as const;
 export const REPO_PARAMS: string[] = Object.values(PARAMS);
 
 const str = (v: string | null): string | null => (v && v.trim() ? v.trim() : null);
@@ -48,6 +51,7 @@ export function readRepoState(search: string): RepoState {
   return {
     view, repo: str(p.get(PARAMS.repo)), ref: str(p.get(PARAMS.ref)), path: (p.get(PARAMS.path) ?? "").replace(/^\/+|\/+$/g, ""),
     base: str(p.get(PARAMS.base)), head: str(p.get(PARAMS.head)), sha: str(p.get(PARAMS.sha)), q: str(p.get(PARAMS.q)),
+    scope: p.get(PARAMS.scope) === "repo" ? "repo" : null,
   };
 }
 
@@ -67,6 +71,7 @@ export function repoPatch(s: Partial<RepoState>): Record<string, string | null> 
     [PARAMS.head]: keep("head", v === "compare" && !s.sha),
     [PARAMS.sha]: keep("sha", v === "compare"),
     [PARAMS.q]: keep("q", search),
+    [PARAMS.scope]: keep("scope", v === "commits"),
   };
 }
 
@@ -92,12 +97,25 @@ function qs(o: Record<string, string | number | boolean | null | undefined>): st
   return t ? `?${t}` : "";
 }
 
+const inFlight = new Map<string, Promise<unknown>>();
+/** One request for the same read asked twice at once; forgotten once it settles. */
+function shared<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const had = inFlight.get(key) as Promise<T> | undefined;
+  if (had) return had;
+  const p = load();
+  inFlight.set(key, p);
+  const forget = () => { window.setTimeout(() => { if (inFlight.get(key) === p) inFlight.delete(key); }, 0); };
+  p.then(forget, forget);
+  return p;
+}
+
 export const repoApi = {
   refs: (p: string, repo: string | null) => idGet<RepoRefsResponse>(`${base(p)}/refs${qs({ repo })}`),
   tree: (p: string, repo: string | null, ref: string | null) =>
     idGet<RepoTreeResponse>(`${base(p)}/tree${qs({ repo, ref, recursive: true })}`),
-  file: (p: string, repo: string | null, ref: string | null, path: string) =>
-    idGet<RepoFileResponse>(`${base(p)}/file${qs({ repo, ref, path })}`),
+  /** The file pane and About this file read the same file at once: one request. */
+  file: (p: string, repo: string | null, ref: string | null, path: string) => shared(`${base(p)}/file${qs({ repo, ref, path })}`,
+    () => idGet<RepoFileResponse>(`${base(p)}/file${qs({ repo, ref, path })}`)),
   commits: (p: string, repo: string | null, ref: string | null, path: string, skip = 0, limit = 30) =>
     idGet<RepoCommitsResponse>(`${base(p)}/commits${qs({ repo, ref, path, skip, limit })}`),
   blame: (p: string, repo: string | null, ref: string | null, path: string) =>
@@ -153,23 +171,23 @@ export function readmeOf(paths: string[], folder: string): string | null {
   return here.find((p) => /^readme(\.(md|markdown|txt|rst))?$/i.test(p.slice(prefix.length))) ?? null;
 }
 
-/** Commits grouped by their day ("Commits on Dec 6, 2026"), newest first, in local time. */
+/** Commits grouped by their day ("Commits on Dec 6, 2026"), newest first, by the UTC day (one
+ *  text on the server and in the browser). */
 export function byDay<T extends { date: string | null }>(items: T[]): { day: string; items: T[] }[] {
   const out: { day: string; items: T[] }[] = [];
   for (const c of items) {
-    const d = c.date ? new Date(c.date) : null;
-    const day = d && !Number.isNaN(d.getTime())
-      ? d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "Undated";
+    const day = formatDate(c.date, "Undated");
     const last = out[out.length - 1];
     if (last && last.day === day) last.items.push(c); else out.push({ day, items: [c] });
   }
   return out;
 }
 
-/** "2h", "3d", "5w", "4mo", "2y": a commit's age, short, for blame and lists. */
-export function ageWords(iso: string | null | undefined, now = Date.now()): string {
+/** "2h", "3d", "5w", "4mo", "2y": a commit's age, short, for blame and lists. `now` is the
+ *  browser's clock after mount (0 before it: no age yet, so the server's text matches). */
+export function ageWords(iso: string | null | undefined, now: number): string {
   const t = iso ? Date.parse(iso) : NaN;
-  if (Number.isNaN(t)) return "";
+  if (Number.isNaN(t) || !now) return "";
   const s = Math.max(0, (now - t) / 1000);
   if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
   if (s < 86400) return `${Math.round(s / 3600)}h`;
@@ -239,4 +257,96 @@ export function prCounts(prs: RepoPr[]): { open: number; merged: number; closed:
 export async function parentOf(projectId: string, repo: string | null, sha: string): Promise<string | null> {
   const h = await repoApi.commits(projectId, repo, sha, "", 0, 1);
   return h.items[0]?.parents?.[0] ?? null;
+}
+
+// ── provenance, clone and scope (GET /repo/links, /repo/about) ────────────────────────────────
+
+export type RepoChange = { source: string; number: number; state: string; title: string; href: string; pr_url: string | null };
+export type RepoBuild = { id: string; title: string; status: string; href: string };
+export type RepoLink = { change: RepoChange | null; run: RepoBuild | null };
+export type RepoLinks = { repository: string; commits: Record<string, RepoLink>; branches: Record<string, RepoLink> };
+export type RepoAbout = {
+  repository: string;
+  clone: { url: string; web_url: string | null; branch: string | null; command: string };
+  scope: { scoped: boolean; roots: string[]; label: string | null };
+};
+
+export const provenanceApi = {
+  links: (p: string, repo: string | null, shas: string[], branches: string[]) => {
+    const q = new URLSearchParams();
+    if (repo) q.set("repo", repo);
+    shas.slice(0, 100).forEach((s) => q.append("sha", s));
+    branches.slice(0, 100).forEach((b) => q.append("branch", b));
+    return idGet<RepoLinks>(`${base(p)}/links?${q.toString()}`);
+  },
+  about: (p: string, repo: string | null) => idGet<RepoAbout>(`${base(p)}/about${qs({ repo })}`),
+};
+
+const MERGED_PR = /Merge pull request #(\d+)/;
+
+/** A GitHub merge commit names its PR in its message ("Merge pull request #12 from …"). */
+export function prFromMessage(projectId: string, repository: string, message: string): RepoChange | null {
+  const m = MERGED_PR.exec(message);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return { source: "github", number: n, state: "merged", title: "", pr_url: null,
+           href: `/changes/${encodeURIComponent(projectId)}/${n}?repo=${encodeURIComponent(repository)}` };
+}
+
+/** Its words: "PR #12" when it is (or was published as) a pull request, else "Change #12". */
+export function changeLabel(c: RepoChange): string {
+  return c.source === "github" || c.pr_url ? `PR #${c.source === "github" ? c.number : (c.pr_url?.match(/\/pull\/(\d+)/)?.[1] ?? c.number)}` : `Change #${c.number}`;
+}
+
+/** The files that test this one, by the usual names: x_test.go, x.test.ts, test_x.py, XTest.java … */
+export function relatedTests(paths: string[], path: string): string[] {
+  const name = path.split("/").pop() ?? path;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  if (/(^test_|_test$|\.test$|\.spec$|Test$|Tests$)/.test(stem)) return [];
+  const want = new Set([`${stem}_test`, `${stem}.test`, `${stem}.spec`, `test_${stem}`, `${stem}Test`, `${stem}Tests`].map((s) => s.toLowerCase()));
+  const ext = dot > 0 ? name.slice(dot) : "";
+  return paths.filter((p) => {
+    if (p === path) return false;
+    const n = p.split("/").pop() ?? p;
+    const d = n.lastIndexOf(".");
+    // In the same language: a test of a .tsx is a .tsx (Cart.test.tsx, never test_cart.py).
+    return (d > 0 ? n.slice(d) : "") === ext && want.has((d > 0 ? n.slice(0, d) : n).toLowerCase());
+  }).slice(0, 5);
+}
+
+/** What the file says about itself: its leading comment or docstring, a few lines, plain. */
+export function headerComment(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const lines = text.replace(/\r/g, "").split("\n");
+  let i = 0;
+  while (i < lines.length && (/^\s*$/.test(lines[i]) || /^#!/.test(lines[i]) || /^\s*(package|"use (client|strict)"|'use strict')/.test(lines[i]))) i++;
+  const out: string[] = [];
+  const first = lines[i] ?? "";
+  if (/^\s*("""|''')/.test(first)) {
+    const q = first.trim().slice(0, 3);
+    const rest = first.trim().slice(3);
+    if (rest.includes(q)) return rest.slice(0, rest.indexOf(q)).trim() || null;
+    if (rest) out.push(rest);
+    for (i++; i < lines.length && !lines[i].includes(q); i++) out.push(lines[i].trim());
+    if (i < lines.length) out.push(lines[i].slice(0, lines[i].indexOf(q)).trim());
+  } else if (/^\s*\/\*/.test(first)) {
+    for (; i < lines.length; i++) {
+      out.push(lines[i].replace(/\*+\/\s*$/, "").replace(/^\s*\/\*+/, "").replace(/^\s*\*\s?/, "").trim());
+      if (lines[i].includes("*/")) break;
+    }
+  } else {
+    for (; i < lines.length && /^\s*(\/\/|#|--)/.test(lines[i]); i++) out.push(lines[i].replace(/^\s*(\/\/+|#+|--)\s?/, "").trim());
+    if (!out.length && /^#\s/.test(first)) return null;
+  }
+  const words = out.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  if (!words) return null;
+  return words.length > 280 ? `${words.slice(0, 277)}…` : words;
+}
+
+/** Commits read from several folders (an app with several roots), newest first, once each. */
+export function mergeCommits<T extends { sha: string; date: string | null }>(lists: T[][]): T[] {
+  const seen = new Set<string>();
+  return lists.flat().filter((c) => (seen.has(c.sha) ? false : (seen.add(c.sha), true)))
+    .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
 }

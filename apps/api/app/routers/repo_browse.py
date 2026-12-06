@@ -7,6 +7,8 @@ GET /v1/projects/{id}/repo/commits?ref=&path=&skip=     the commits touching a p
 GET /v1/projects/{id}/repo/blame?ref=&path=             per line: commit, author, date
 GET /v1/projects/{id}/repo/compare?base=&head=          commits, files and the unified diff
 GET /v1/projects/{id}/repo/search?q=&ref=&path=&glob=   lines matching a regex at a ref
+GET /v1/projects/{id}/repo/links?sha=&branch=           the change and build each came from
+GET /v1/projects/{id}/repo/about                        clone, and the app's own part (scope)
 
 Every route: `repository:read` on the project (the agents' source tools hold the same
 permission), and `repo` (a binding id or owner/name; default the primary) must be a repository
@@ -313,3 +315,45 @@ def repo_search(project_id: str, q: str = Query(..., min_length=1, max_length=30
                 limit: int = Query(default=40, ge=1, le=200)) -> Any:
     """Lines matching the regex `q` at a ref (binaries and files over 400 KB are skipped)."""
     return _read(project_id, repo, lambda r: r.search(ref, q, path, glob, limit))
+
+
+# ── where commits and branches came from, and how to clone (BOSSAPP-1577, T14) ───────────────
+
+def _recorded(project_id: str, repo: Optional[str], fn: Callable[[Any, dict[str, Any]], dict[str, Any]]) -> Any:
+    """A read of what BOSS records about a bound repository: the database only, never git."""
+    from boss_engine.services import repo_browse
+
+    if not getattr(get_settings(), "repo_browse_enabled", True):
+        return JSONResponse({"error": "repo_browse_off",
+                             "message": "Repository browsing is turned off on this install."},
+                            status_code=404)
+    with begin(_engine) as connection:
+        _require(connection, project_id)
+        try:
+            binding = repo_browse.binding_for(connection, project_id, repo)
+            return fn(connection, binding)
+        except repo_browse.RepoBrowseError as error:
+            return JSONResponse(error.body(), status_code=error.status)
+
+
+@router.get(BASE + "/links")
+@permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
+def repo_links(project_id: str, repo: Optional[str] = _REPO,
+               sha: list[str] = Query(default=[]),
+               branch: list[str] = Query(default=[])) -> Any:
+    """Per commit sha and per branch: the change it belongs to and the BOSS build that made it
+    (the Repo tab's PR and build chips). Only keys with a link come back."""
+    from boss_engine.services import repo_provenance as rp
+
+    return _recorded(project_id, repo, lambda c, b: {
+        "repository": b["full_name"],
+        **rp.links(c, project_id, b["full_name"], rp.clean_keys(sha, "sha"), rp.clean_keys(branch, "branch"))})
+
+
+@router.get(BASE + "/about")
+@permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
+def repo_about(project_id: str, repo: Optional[str] = _REPO) -> Any:
+    """How to clone the repository, and the project's own part of it (This app · Whole repo)."""
+    from boss_engine.services import repo_provenance as rp
+
+    return _recorded(project_id, repo, lambda c, b: {"repository": b["full_name"], **rp.about(c, project_id, b)})
