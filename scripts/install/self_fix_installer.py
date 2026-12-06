@@ -1376,7 +1376,14 @@ WantedBy=default.target
 
 
 def _windows_pidfile(path: Path) -> Path:
-    return path.with_suffix(".pid")
+    """Where the watcher records its process id: never beside the script, because Windows opens
+    every file in the Startup folder at sign-in."""
+    if os.environ.get("BOSS_SELF_FIX_SERVICE_DIR"):
+        return path.with_suffix(".pid")
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    state = Path(local) / "BOSS"
+    state.mkdir(parents=True, exist_ok=True)
+    return state / f"{path.stem}.pid"
 
 
 def _windows_service_file(host: Host, label: str, args: list[str], log: Path) -> tuple[Path, str]:
