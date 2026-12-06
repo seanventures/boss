@@ -287,6 +287,38 @@ describe("an edit stays with its draft (review fixes)", () => {
   });
 });
 
+describe("JSON typed but not applied", () => {
+  it("Approve waits: disabled with its reason, a press (or Enter) sends nothing; Use it or Cancel frees it", async () => {
+    await open();
+    await click($("design-edit"));
+    await click($("design-edit-json"));
+    // Opened, untouched: nothing differs from what is shown, so Approve is free.
+    expect($("design-approve")!.getAttribute("aria-disabled")).toBeNull();
+    const typed = { steps: SPEC.steps.slice(1) };
+    await type($("design-json-text"), JSON.stringify(typed));
+    const btn = $("design-approve")!;
+    expect(btn.getAttribute("aria-disabled")).toBe("true");
+    expect(btn.getAttribute("data-tip")).toBe("Apply or discard your JSON edit first");
+    expect(btn.getAttribute("title")).toBe("Apply or discard your JSON edit first");
+    await click(btn);
+    await act(async () => { btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await settle();
+    expect(posts).toHaveLength(0);
+    // Cancel discards it: Approve is free again and sends no edit of the JSON.
+    await click($("design-json-cancel"));
+    expect($("design-approve")!.getAttribute("aria-disabled")).toBeNull();
+    // Use it applies it: Approve sends exactly that spec.
+    await click($("design-edit-json"));
+    await type($("design-json-text"), JSON.stringify(typed));
+    await click($("design-json-apply"));
+    expect($("design-approve")!.getAttribute("aria-disabled")).toBeNull();
+    answers.push([200, { already: false, decision_id: "dec_1" }]);
+    await click($("design-approve"));
+    expect(posts).toHaveLength(1);
+    expect(posts[0].body.spec).toEqual(typed);
+  });
+});
+
 describe("approve", () => {
   it("with Start a run: one POST, then the library entry and the started run are linked", async () => {
     await open();

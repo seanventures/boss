@@ -219,8 +219,13 @@ function DesignReviewScreen({ projectId, draftId, onBack }: ReviewProps) {
     }
   };
 
+  // JSON TYPED BUT NOT APPLIED: Approve would publish the last applied edit, not the text on
+  // screen, so it waits until the person applies or discards it.
+  const jsonUnapplied = editing && jsonOpen
+    && jsonText !== JSON.stringify(edited ?? design.spec ?? {}, null, 2);
+  const JSON_FIRST = "Apply or discard your JSON edit first";
   const approve = async () => {
-    if (!gate.allowed || busy || !pending) return;
+    if (!gate.allowed || busy || !pending || jsonUnapplied) return;
     setBusy("approve"); setRefusal(null);
     const got = await approveDesign(projectId, draftId, { spec: edited, startRun });
     setBusy(null);
@@ -530,9 +535,10 @@ function DesignReviewScreen({ projectId, draftId, onBack }: ReviewProps) {
                   <Play aria-hidden /> Start a run on it
                 </label>
                 <button type="button" className="wf-btn wf-btn-primary wd-approve"
-                        {...gate.props} title={gate.allowed ? undefined : refusedTip}
-                        data-tip={gate.allowed ? (edited ? "Publish your edited version to the library" : "Publish it to the project's library") : refusedTip}
-                        aria-disabled={!gate.allowed || Boolean(busy) || undefined}
+                        {...gate.props} title={!gate.allowed ? refusedTip : jsonUnapplied ? JSON_FIRST : undefined}
+                        data-tip={!gate.allowed ? refusedTip : jsonUnapplied ? JSON_FIRST
+                          : edited ? "Publish your edited version to the library" : "Publish it to the project's library"}
+                        aria-disabled={!gate.allowed || Boolean(busy) || jsonUnapplied || undefined}
                         onClick={() => void approve()} data-testid="design-approve">
                   <Books aria-hidden /> {busy === "approve" ? "Approving…" : "Approve to library"}
                   {gate.sr}
