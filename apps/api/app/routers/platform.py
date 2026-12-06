@@ -248,6 +248,10 @@ def mount_platform_routers(app: FastAPI) -> None:
     from .change_review import router as change_review_router
 
     app.include_router(change_review_router)
+    # A project's repository at any ref: tree, file, history, blame, compare (BOSSAPP-1576).
+    from .repo_browse import router as repo_browse_router
+
+    app.include_router(repo_browse_router)
     # The local git remote (BOSSAPP-948): /git/<project>.git over git's smart HTTP.
     from .local_git import router as local_git_router
 

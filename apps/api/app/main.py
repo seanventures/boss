@@ -1507,6 +1507,19 @@ async def lifespan(_: FastAPI):
     except Exception as exc:  # noqa: BLE001 — a diagnostic must never stop the API booting
         print(f"[lifespan] stall watch not armed: {exc}")
 
+    # BOSSAPP-1576 review: a binding naming ANOTHER project's local repository (written before
+    # binding creation refused it) is reported at boot, never deleted; reads already refuse it.
+    try:
+        from boss_engine.services.repo_browse import foreign_local_bindings
+
+        with begin(engine) as connection:
+            foreign = foreign_local_bindings(connection)
+        for row in foreign:
+            print(f"[lifespan] binding {row['id']} in project {row['project_id']} names another "
+                  f"project's local repository ({row['full_name']}); it is not readable here")
+    except Exception as exc:  # noqa: BLE001 — a diagnostic must never stop the API booting
+        print(f"[lifespan] could not audit local repository bindings: {type(exc).__name__}")
+
     # Name the drift, don't enforce it. See boss_engine.config.unread_boss_variables.
     #
     # In a thread: the check scans the source tree for readers, which costs about a second.

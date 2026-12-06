@@ -103,6 +103,9 @@ class Settings(BaseSettings):
     # TELEMETRY RETENTION (ST-8, services/telemetry_retention.py): hourly sweep of events,
     # receipts, anomaly signals, scrapes and health samples; on unless the install turns it off.
     telemetry_retention_enabled: bool = Field(default=True, alias="BOSS_TELEMETRY_RETENTION_ENABLED")
+    # REPO BROWSE (BOSSAPP-1576, routers/repo_browse.py): a project's repository at any ref —
+    # tree, file, history, blame, compare. On unless the install turns it off.
+    repo_browse_enabled: bool = Field(default=True, alias="BOSS_REPO_BROWSE_ENABLED")
     backup_interval_minutes: int = Field(
         default=60, alias="BOSS_BACKUP_INTERVAL_MINUTES", ge=5, le=7 * 24 * 60
     )
