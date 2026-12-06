@@ -1,0 +1,30 @@
+# Seeded bugs for the harness benchmark task svc-free-time (BOSSAPP-1578). Held by the benchmark,
+# never shown to an agent. Each bug is a set of exact text edits on the task's REFERENCE
+# (the fixture overlaid with the scripted solution's non-test files); every `find` occurs
+# exactly once there. A test suite catches a bug when it passes on the reference and fails
+# with the bug applied (boss_engine/harness_bench/quality.py).
+bugs:
+- id: zero-length-window
+  class: off-by-one
+  about: back-to-back bookings leave an empty window (start == end) between them
+  edits:
+  - file: src/bookings.js
+    find: "    if (start > cursor) free.push({ start: cursor, end: start });"
+    replace: "    if (start >= cursor) free.push({ start: cursor, end: start });"
+- id: early-booking-ignored
+  class: boundary
+  about: a booking that starts before opening time is ignored instead of cut to the day
+  edits:
+  - file: src/bookings.js
+    find: |2
+          const start = b.start > dayStart ? b.start : dayStart;
+    replace: |2
+          if (b.start < dayStart) continue;
+          const start = b.start;
+- id: assumes-sorted
+  class: hidden-assumption
+  about: the bookings are not sorted first, so bookings given out of order give wrong windows
+  edits:
+  - file: src/bookings.js
+    find: "[...roomBookings].sort((x, y) => (x.start < y.start ? -1 : x.start > y.start ? 1 : 0))"
+    replace: "[...roomBookings]"
