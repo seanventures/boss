@@ -23,7 +23,8 @@ describe("the approval card's seats line", () => {
   it("is drawn on the card whenever present and not waived, independent of progress", () => {
     const src = codeOnly("app/decision-inbox-ui.tsx");
     expect(src).toMatch(/const who = waived \? null : separation\.approversWords \?\? null;/);
-    expect(src).toMatch(/\{who \? <span className="dq-sod-who" data-testid="decision-separation-who"/);
+    expect(src).toMatch(/\{who \? <ApproversWho words=\{who\}/);
+    expect(src).toMatch(/<span className="dq-sod-who" data-testid="decision-separation-who"/);
     expect(codeOnly("app/command-center.css")).toMatch(/\.dq-sod-who \{[^}]*var\(--ink-soft\)/);
   });
 });

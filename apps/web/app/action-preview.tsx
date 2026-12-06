@@ -128,15 +128,33 @@ function PublishCard({ p }: { p: PublishPreview }) {
   );
 }
 
+/** An id, digest or hash a person does not read to decide (bundle sha256, deployment id): kept,
+ *  folded under "Technical details" on every fields preview. */
+export function isTechnicalField(f: { name?: string; label: string; value: string }): boolean {
+  const key = (f.name || f.label).toLowerCase().replace(/[\s-]+/g, "_");
+  if (/(^|_)(id|ids|sha|sha256|sha1|digest|hash|checksum|fingerprint|etag|content_hash)$/.test(key)) return true;
+  const v = String(f.value ?? "").trim();
+  return /^(sha256:)?[0-9a-f]{32,}$/i.test(v);
+}
+
 function FieldList({ p }: { p: FieldsPreview }) {
+  const row = (f: FieldsPreview["fields"][number]) => (
+    <Row key={f.name ?? f.label} label={f.label} tip={f.redacted ? "Hidden: looks like a credential" : f.name}>
+      <span className={f.value.length > 80 ? "ap-long" : undefined}>{f.value}</span>
+    </Row>
+  );
+  const plain = p.fields.filter((f) => !isTechnicalField(f));
+  const tech = p.fields.filter(isTechnicalField);
   return (
-    <dl className="ap-fields" data-testid="action-preview-fields">
-      {p.fields.map((f) => (
-        <Row key={f.name} label={f.label} tip={f.redacted ? "Hidden: looks like a credential" : f.name}>
-          <span className={f.value.length > 80 ? "ap-long" : undefined}>{f.value}</span>
-        </Row>
-      ))}
-    </dl>
+    <>
+      {plain.length ? <dl className="ap-fields" data-testid="action-preview-fields">{plain.map(row)}</dl> : null}
+      {tech.length ? (
+        <details className="ap-tech" data-testid="action-preview-technical">
+          <summary title="Ids and digests this approval is bound to">Technical details</summary>
+          <dl className="ap-fields">{tech.map(row)}</dl>
+        </details>
+      ) : null}
+    </>
   );
 }
 

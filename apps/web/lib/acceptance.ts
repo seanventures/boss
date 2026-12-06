@@ -325,8 +325,65 @@ export function parseFindingDetail(raw: unknown): FindingDetail {
 
 // ── the decision card's section (W2) ────────────────────────────────────────────────────────
 
+/**
+ * ONE ACCEPTANCE VERDICT FOR EVERY PLACE A CARD SAYS IT (video 2): the header said "Not accepted ·
+ * 1 open finding", the checkbox "I've read the 0 gaps" and the Details "0 of 0 must-haves open".
+ * Every surface reads this, from the card's `recommendation.acceptance` — the engine's notice
+ * (acceptance_notice: words, gaps, open, findings, must_haves) or its full card payload
+ * (report.card_payload: counts, items, headline). Null when the card has none.
+ */
+export type AcceptanceVerdict = {
+  words: string; verdict: Banner["verdict"]; accepted: boolean; needsAck: boolean;
+  /** Must-haves not met (missing, partial, not judged, need a person). */
+  gaps: number;
+  /** Open findings the verdict counts when every must-have is met. */
+  findings: number;
+  /** What a person acknowledges: the gaps, else the open findings. */
+  open: number;
+  met: number; total: number; workflowRunId: string;
+};
+const FINDINGS_RE = /(\d+) open findings?/;
+export function acceptanceVerdict(rawValue: unknown): AcceptanceVerdict | null {
+  const raw = o(rawValue);
+  const words0 = s(raw.words);
+  if (!words0 && !s(raw.verdict) && !s(raw.check_id)) return null;
+  const banner = parseBanner(raw);
+  const c = banner.counts;
+  const counted = c.met + c.partial + c.missing + c.human + c.unjudged;
+  const must = o(raw.must_haves);
+  const items = a(raw.items);
+  const total = n(must.total, 0) || n(raw.items_total, 0) || counted || items.length;
+  const met = Object.keys(must).length ? n(must.met) : c.met;
+  const accepted = banner.accepted || raw.met === true;
+  const gaps = accepted ? 0 : typeof raw.gaps === "number" ? raw.gaps : c.partial + c.missing + c.human + c.unjudged;
+  const said = FINDINGS_RE.exec(words0) ?? FINDINGS_RE.exec(banner.headline);
+  const findings = accepted || gaps ? 0 : typeof raw.findings === "number" ? raw.findings : said ? Number(said[1]) : 0;
+  const open = typeof raw.open === "number" ? raw.open : gaps || findings;
+  const verdict = raw.met === true ? "met" : banner.verdict;
+  const words = words0 || (accepted ? "Accepted" : verdict === "no_contract" ? "Couldn't check: no contract"
+    : verdict === "not_run" ? "Not checked"
+    : `Not accepted${gaps ? ` · ${gaps} gap${gaps === 1 ? "" : "s"}` : findings ? ` · ${findings} open finding${findings === 1 ? "" : "s"}` : ""}`);
+  return { words, verdict, accepted, needsAck: raw.needs_ack === true, gaps, findings, open, met, total,
+           workflowRunId: s(raw.workflow_run_id) };
+}
+
+/** "11 of 11 must-haves met · 1 open finding (a person decides)": the verdict as one phrase,
+ *  never "0 of 0" (a card without its must-haves listed says only what it does know). */
+export function verdictSummary(v: AcceptanceVerdict): string {
+  if (v.accepted) return v.total ? `All ${v.total} must-haves met` : "Accepted";
+  if (v.verdict === "no_contract") return "Couldn't check: no contract";
+  if (v.verdict === "not_run") return "Must-haves not checked";
+  const parts: string[] = [];
+  if (v.total) parts.push(`${v.met} of ${v.total} must-haves met`);
+  if (v.findings) parts.push(`${v.findings} open finding${v.findings === 1 ? "" : "s"} (a person decides)`);
+  else if (v.gaps && !v.total) parts.push(`${v.gaps} gap${v.gaps === 1 ? "" : "s"}`);
+  return parts.join(" · ") || v.words;
+}
+
 export type CardAcceptance = {
   verdict: Banner["verdict"]; accepted: boolean; headline: string; detail: string; counts: Banner["counts"];
+  /** The same verdict the card's header reads (acceptanceVerdict). */
+  summary: AcceptanceVerdict;
   items: AccItem[]; itemsTotal: number; checkId: string; layer: string; mode: string; headSha: string;
   durationMs: number; costUsd: number; agentName: string; sourceTicket: Ticket | null;
   openTickets: { findingKey: string; severity: Severity; title: string; ticket: Ticket | null; followupRunId: string }[];
@@ -344,9 +401,11 @@ export function cardAcceptanceOf(recommendation: unknown): CardAcceptance | null
   const items = a(raw.items).map((x, i) => parseItem(x, i)).filter((i) => i.text)
     .sort((x, y) => ORDER[x.status] - ORDER[y.status] || x.n - y.n);
   const banner = parseBanner(raw);
+  const summary = acceptanceVerdict(raw)!;
   return {
-    verdict: banner.verdict, accepted: banner.accepted, headline: banner.headline, detail: banner.detail, counts: banner.counts,
-    items, itemsTotal: n(raw.items_total, items.length), checkId: s(raw.check_id), layer: s(raw.layer), mode: s(raw.mode),
+    verdict: summary.verdict, accepted: summary.accepted, headline: banner.headline, detail: banner.detail,
+    counts: { ...banner.counts, met: banner.counts.met || summary.met }, summary,
+    items, itemsTotal: n(raw.items_total, items.length) || summary.total, checkId: s(raw.check_id), layer: s(raw.layer), mode: s(raw.mode),
     headSha: s(raw.head_sha), durationMs: n(raw.duration_ms), costUsd: n(raw.cost_usd),
     agentName: s(raw.agent_name) || "Acceptance Agent", sourceTicket: parseTicket(raw.source_ticket),
     openTickets: a(raw.open_tickets).map(o).map((t) => ({
@@ -397,9 +456,11 @@ export function cardLine(c: CardAcceptance): { lead: string; rest: string } {
   if (c.accepted) lead = `All ${total} must-haves met`;
   else if (c.verdict === "no_contract") lead = "Couldn't check: no contract";
   else if (c.verdict === "not_run") lead = "Must-haves not checked";
-  else if (missing) lead = `${missing} of ${total} must-haves missing`;
-  else if (partial) lead = `${partial} of ${total} must-haves partial`;
-  else lead = `${total - met} of ${total} must-haves open`;
+  else if (missing && total) lead = `${missing} of ${total} must-haves missing`;
+  else if (partial && total) lead = `${partial} of ${total} must-haves partial`;
+  // Nothing missing or partial: the one verdict's own phrase (never "0 of 0 must-haves open"
+  // beside "Not accepted" — the open finding is what holds it).
+  else lead = verdictSummary({ ...c.summary, met, total });
   const bits: string[] = [];
   if (!c.accepted && missing && partial) bits.push(`${partial} partial`);
   if (unjudged) bits.push(`${unjudged} not judged`);

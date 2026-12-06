@@ -4,7 +4,7 @@ import { changeHref, changeRef, isLocalChangeUrl, linkTarget, prWhere, reviewCha
 import { WhyAsked } from "./skills/why-asked";
 import { ReasonChips, rejectKind, sendReasons } from "./improve/rate-it";
 import React, { useEffect, useMemo, useState } from "react";
-import { UsersThree } from "@phosphor-icons/react";
+import { CheckCircle, DotsThree, UsersThree } from "@phosphor-icons/react";
 
 import { BasedOn } from "./knowledge-console";
 import { createDecisionDigestAction } from "./actions";
@@ -15,7 +15,7 @@ import { ActionPreview, actionPreviewOf, previewLead } from "./action-preview";
 import { HeldArguments } from "./held-arguments";
 import { ArchitectureDoc } from "./architecture-doc";
 import { AcceptanceCardSection } from "./acceptance-report";
-import { cardAcceptanceOf } from "../lib/acceptance";
+import { acceptanceVerdict, cardAcceptanceOf } from "../lib/acceptance";
 import { automatedChecksLine, ChecksFailing, checksFailingOf, failingGateLabels, FollowUps, followUpsOf, isAdvisory, MustHaves, mustHavesOf, OldTestsUnknown, splitChecksFailing } from "./checks-failing";
 import { architectureDocOf } from "../lib/architecture";
 import { AreaLink } from "./area-link";
@@ -38,6 +38,7 @@ import { sentenceCut } from "../lib/decision-excerpt";
 import {
   DEFAULT_DECISION_INBOX_FILTER,
   DECISION_INBOX_EMPTY_HOWTO,
+  approverList,
   DECISION_INBOX_EMPTY_TITLE,
   filterDecisionInbox,
   decisionAttention,
@@ -569,6 +570,11 @@ const GATE_ID_SENTENCES = [
   /\s*Workflow wfr_[0-9A-Za-z]+ is waiting at decision step [\w.-]+\.?/g,
   /\s*It was produced by step '[^']*'\.?/g,
 ];
+/** A reason that only restates that the card asks (engine gate summary "Approve before 'Production'
+ *  runs."): it adds nothing under the card's own title, so no "Why" line says it. */
+export function isFillerReason(reason: string | null | undefined): boolean {
+  return /^Approve before ['‘’“”"][^'‘’“”"]+['‘’“”"] (runs|starts)\.?$/.test(String(reason ?? "").trim());
+}
 export function reasonInWords(reason: string | null | undefined): string {
   let r = String(reason ?? "").trim();
   for (const pattern of GATE_ID_SENTENCES) r = r.replace(pattern, "").trim();
@@ -1106,7 +1112,8 @@ export type CardLines = {
   /** Line 1: what deciding does, never "review required". */
   title: string;
   /** Line 2's colour: ok (green), bad (red: something must be fixed first) or plain. */
-  tone: "ok" | "bad" | "plain";
+  /** ok: ready · warn: a person decides with known gaps · bad: failed or blocked · plain. */
+  tone: "ok" | "warn" | "bad" | "plain";
   /** Line 2, one phrase each. */
   phrases: string[];
   /** Line 2's last word: a page (href) or, with no href, the card's own Details. */
@@ -1277,14 +1284,22 @@ function mergePhrases(rec: Record<string, unknown>): { tone: CardLines["tone"]; 
 /** The run's Acceptance verdict a card carries (engine acceptance_notice), or null. */
 export function acceptanceOf(rec: Record<string, unknown>): {
   words: string; needs_ack: boolean; gaps: number; workflow_run_id: string;
+  /** What `gaps` counts, in words: "acceptance gap" or "open finding". */
+  noun: string;
 } | null {
-  const a = rec.acceptance;
-  if (!a || typeof a !== "object") return null;
-  const v = a as Record<string, unknown>;
-  if (typeof v.words !== "string" || !v.words) return null;
-  return { words: v.words, needs_ack: v.needs_ack === true,
-           gaps: typeof v.gaps === "number" ? v.gaps : 0,
-           workflow_run_id: typeof v.workflow_run_id === "string" ? v.workflow_run_id : "" };
+  // ONE VERDICT (lib/acceptance acceptanceVerdict): the header's words and the checkbox's number
+  // are read from the same object, so "I've read the 0 gaps" never sits beside "1 open finding".
+  const v = acceptanceVerdict(rec.acceptance);
+  if (!v || typeof (rec.acceptance as Record<string, unknown>).words !== "string") return null;
+  return { words: v.words, needs_ack: v.needsAck, gaps: v.open,
+           noun: v.gaps ? "acceptance gap" : v.findings ? "open finding" : "acceptance gap",
+           workflow_run_id: v.workflowRunId };
+}
+
+/** The card's left bar by MEANING (video 2: a two-approver production card was red from edge to
+ *  edge): red only for a failure or a block, amber for "your decision, with known gaps". */
+export function cardToneClass(tone: CardLines["tone"]): string {
+  return tone === "bad" ? " dq-card-bad" : tone === "warn" ? " dq-card-warn" : "";
 }
 
 export function decisionCardLines(decision: DecisionFeedItem, projectId: string, orgId?: string): CardLines {
@@ -1462,7 +1477,7 @@ export function decisionCardLines(decision: DecisionFeedItem, projectId: string,
       rejected ? `${rejected} from rejected runs` : "",
       unreviewed ? `${unreviewed} never reviewed` : "",
     ].filter(Boolean)));
-    if (release.needs_reason) tone = "bad";
+    if (release.needs_reason && tone !== "bad") tone = "warn";
   }
 
   // THE RUN'S ACCEPTANCE VERDICT (engine acceptance_notice): "Acceptance: Not accepted · 2 gaps",
@@ -1470,7 +1485,8 @@ export function decisionCardLines(decision: DecisionFeedItem, projectId: string,
   const acceptance = acceptanceOf(rec);
   if (acceptance) {
     phrases.push(`Acceptance: ${acceptance.words}`);
-    if (acceptance.needs_ack) tone = "bad";
+    // A person's decision with known gaps, not a failure: amber, never the whole card red.
+    if (acceptance.needs_ack && tone !== "bad") tone = "warn";
     if (acceptance.workflow_run_id) {
       addLink({ label: "Run report", href: linkTo({ area: "delivery_workflows", wfr: acceptance.workflow_run_id }, orgId),
                 testid: "decision-link-acceptance-report" });
@@ -1653,7 +1669,7 @@ export function DecisionCard({
     : decision;
 
   return (
-    <article className={`dq-row dq-card${lines.tone === "bad" ? " dq-card-bad" : ""}${packet ? " dq-row-packet" : ""}${isSelfFixDecision(decision) ? " dq-row-selffix" : ""}`}
+    <article className={`dq-row dq-card${cardToneClass(lines.tone)}${packet ? " dq-row-packet" : ""}${isSelfFixDecision(decision) ? " dq-row-selffix" : ""}`}
              data-variant={lines.variant} {...article}>
       <div className="dq-card-head">
         <h3 className="dq-title" data-testid="decision-title">{lines.title}</h3>
@@ -1702,9 +1718,46 @@ function SeparationLine({ separation }: { separation: NonNullable<DecisionFeedIt
       {/* WHAT MAKES IT TIER 3 (video 2 run 8): the facts, never only "tier 3 needs two". */}
       {!waived && progress && separation.why
         ? <span className="dq-sod-why" data-testid="decision-separation-why">{separation.why}</span> : null}
-      {who ? <span className="dq-sod-who" data-testid="decision-separation-who"
-                   title="Approval seats are set in Identity › Approval seats">{who}</span> : null}
+      {who ? <ApproversWho words={who} approvers={separation.approvers ?? null} /> : null}
     </p>
+  );
+}
+
+/** WHAT APPROVING DOES, IN PLAIN WORDS, for a deploy-like card of any kind: "Deploys HelpDesk to
+ *  production." The ids behind it (bundle sha, deployment id) are under Technical details. */
+export function plainActionLine(rec: Record<string, unknown>): string {
+  const str = (k: string): string => (typeof rec[k] === "string" ? (rec[k] as string).trim() : "");
+  const cap = str("capability");
+  const action = str("action");
+  const env = str("environment") || str("env") || str("target_environment");
+  const deployish = /deploy|promote|release/.test(cap)
+    || ["review_deployment", "deploy_host", "deploy_stack", "promote_agent_deployment"].includes(action);
+  if (!deployish || !env) return "";
+  const app = shortPhrase(str("app_name") || rootTitle(plainTitle(str("title"))), 60);
+  return `Deploys ${app || "the app"} to ${env}.`;
+}
+
+/** "Who can approve: the CEO or CAO seat — Ana Diaz, Raj Patel, Lee Wong +2 more, not the
+ *  requester": three names at most, the rest in the tooltip. The engine's words when it sent no
+ *  list (an older engine). */
+function ApproversWho({ words, approvers }: {
+  words: string; approvers: { holders: string[]; seatWords: string } | null;
+}) {
+  const seatsTip = "Approval seats are set in Identity › Approval seats";
+  if (!approvers) {
+    return <span className="dq-sod-who" data-testid="decision-separation-who" title={seatsTip}>{words}</span>;
+  }
+  const list = approverList(approvers.holders);
+  return (
+    <span className="dq-sod-who" data-testid="decision-separation-who" title={seatsTip}>
+      {`Who can approve: ${approvers.seatWords} — ${list.shown.join(", ")}`}
+      {list.more ? (
+        <>{" "}<span className="dq-sod-more" data-testid="decision-separation-more" tabIndex={0}
+                     title={list.rest.join(", ")} aria-label={`and ${list.rest.join(", ")}`}>+{list.more} more</span></>
+      ) : null}
+      {/; an Owner stands in[^,]*/.exec(words)?.[0] ?? ""}
+      {", not the requester"}
+    </span>
   );
 }
 
@@ -1737,7 +1790,7 @@ function DecisionCardDetails({
   // to insert its own row, thirty identical "Model capacity exhausted" items, so severity
   // now lives on ONE decision instead of by repetition.
   const occurrences = typeof rec.occurrences === "number" ? rec.occurrences : 0;
-  const why = typeof rec.why === "string" ? rec.why : "";
+  const why = typeof rec.why === "string" && !isFillerReason(rec.why) ? rec.why : "";
   const plan = typeof rec.plan === "string" ? rec.plan : "";
   const review = typeof rec.plan_review === "string" ? rec.plan_review : "";
   const recArgs =
@@ -1779,6 +1832,7 @@ function DecisionCardDetails({
   return (
     <div className="dq-main">
       {askedShown ? <p className="dq-rationale dq-asked" data-testid="decision-question">Asked: {asked}</p> : null}
+      {plainActionLine(rec) ? <p className="dq-rationale dq-plain" data-testid="decision-plain">{plainActionLine(rec)}</p> : null}
       {packet ? (
         // THE PACKET, FOLDED (validation-review SPEC §1.4–§1.5): verdict, P0–P3 and review counts,
         // the head commit, and the run · build · change links (the Build link lives only here).
@@ -1924,7 +1978,7 @@ function DecisionCardDetails({
         ) : null}
       </div>}
       {/* Prose in the body font: a paragraph of guidance set as a mono chip read as a log. */}
-      {reasonInWords(decision.reason) ? (
+      {reasonInWords(decision.reason) && !isFillerReason(reasonInWords(decision.reason)) ? (
         <p className="dq-why" data-testid="decision-reason">
           <span className="dq-why-label">Why</span>{" "}
           {isAmlGateCard ? (
@@ -1998,6 +2052,9 @@ export function DecisionActions({ decision, projectId, actorId, compact = false,
   const accepted = acceptanceOf(decision.recommendation);
   const gapsAck = accepted?.needs_ack ? accepted : null;
   const [ackTicked, setAckTicked] = useState(false);
+  // The reason is REQUIRED with known gaps: Approve waits for both the tick and the words.
+  const [ackNote, setAckNote] = useState("");
+  const [foldOpen, setFoldOpen] = useState(false);
   const reasonPrompt = typeof decision.recommendation.reason_prompt === "string"
     ? decision.recommendation.reason_prompt
     : stageComment ? "What did you check? Your comment is recorded on the stage." : "";
@@ -2090,10 +2147,10 @@ export function DecisionActions({ decision, projectId, actorId, compact = false,
       {gapsAck ? (
         // ACCEPTANCE "NOT MET" (engine acceptance_notice): the person ticks that they read the
         // gaps before Approve can be pressed; their words go with it.
-        <label className="dq-ack" data-testid="decision-ack-gaps">
+        <label className="dq-ack" data-testid="decision-ack-gaps" title={`Acceptance: ${gapsAck.words}`}>
           <input type="checkbox" checked={ackTicked} onChange={(e) => setAckTicked(e.target.checked)}
-                 aria-label={`I have read the ${gapsAck.gaps} acceptance gaps`} />
-          {` I've read the ${gapsAck.gaps} acceptance gap${gapsAck.gaps === 1 ? "" : "s"} and approve anyway`}
+                 aria-label={`I have read the ${gapsAck.gaps} ${gapsAck.noun}s`} />
+          {` I've read the ${gapsAck.gaps} ${gapsAck.noun}${gapsAck.gaps === 1 ? "" : "s"}`}
         </label>
       ) : null}
       {Array.isArray(decision.recommendation.blocked_rows) && decision.recommendation.blocked_rows.length ? (
@@ -2109,18 +2166,25 @@ export function DecisionActions({ decision, projectId, actorId, compact = false,
         className="textarea decision-note"
         name="note"
         rows={2}
+        required={gapsAck ? true : undefined}
+        value={gapsAck ? ackNote : undefined}
+        onChange={gapsAck ? (e) => setAckNote(e.target.value) : undefined}
         placeholder={reasonPrompt || (gapsAck
-          ? "Why go ahead with the acceptance gaps? Recorded with the approval."
+          ? `Why approve with the ${gapsAck.noun}${gapsAck.gaps === 1 ? "" : "s"}? Required — recorded with the approval.`
           : shipsUnreviewed
           ? "Why ship commits from rejected or unreviewed runs? Recorded with the release."
           : "Why merge it with its checks failing? Recorded with the merge.")}
         data-testid="decision-reason"
       />
-      <SubmitButton permission="decision:approve" className="dq-btn reject" name="action"
+      {/* ONE Approve. With known gaps it is the primary answer (a person's decision, not a
+          failure), held until the tick and the reason; over failing checks it stays the
+          outlined danger button. */}
+      <SubmitButton permission="decision:approve" className={`dq-btn ${gapsAck ? "approve" : "reject"}`} name="action"
                     value="approve" title={reasoned.effect || undefined}
-                    disabled={gapsAck && !ackTicked ? true : undefined}
+                    disabled={gapsAck && (!ackTicked || !ackNote.trim()) ? true : undefined}
                     data-testid="decision-approve">
-        {reasoned.label}
+        {gapsAck ? <CheckCircle size={14} weight="bold" aria-hidden="true" /> : null}
+        {gapsAck ? "Approve" : reasoned.label}
       </SubmitButton>
     </>
   ) : null;
@@ -2204,6 +2268,10 @@ export function DecisionActions({ decision, projectId, actorId, compact = false,
     const folded = direct.slice(room);
     const foldedRevise = revise && !reviseShown;
     const overflow = folded.length > 0 || whyNo || foldedRevise || delegate;
+    // The overflow says what is in it (video 2: a bare "…" read as a stray control).
+    const overflowWhat = [...folded.map((o) => o.label), whyNo ? "say why no" : "",
+                          foldedRevise ? "request changes" : "", delegate ? "hand to someone else" : ""]
+      .filter(Boolean).join(", ");
     return (
       <>
       {offer ? <AlwaysAllowOption decisionId={decision.id} offer={offer} projectId={projectId} actorId={actorId} /> : null}
@@ -2211,11 +2279,18 @@ export function DecisionActions({ decision, projectId, actorId, compact = false,
       <DecisionResolveForm className="dq-actions dq-actions-compact">
         {hidden}
         {settleButtons}
+        {reasoned && gapsAck ? (
+          // KNOWN GAPS: drawn open — the tick, the required reason and ONE Approve, then Reject.
+          <div className="dq-reasoned dq-reasoned-open" data-testid="decision-reasoned-approve">{reasonedBody}</div>
+        ) : null}
         {shown.map(directButton)}
-        {reasoned ? (
-          <details className="dq-reasoned dq-reasoned-fold" data-testid="decision-reasoned-approve">
-            <summary className="dq-btn reject" data-testid="decision-reasoned-toggle"
-                     title={reasoned.effect || undefined}>{reasoned.label}…</summary>
+        {reasoned && gapsAck ? null : reasoned ? (
+          // Open, the toggle reads Cancel: never a second button saying the same Approve.
+          <details className="dq-reasoned dq-reasoned-fold" data-testid="decision-reasoned-approve"
+                   onToggle={(e) => setFoldOpen((e.currentTarget as HTMLDetailsElement).open)}>
+            <summary className={`dq-btn ${foldOpen ? "neutral" : "reject"}`} data-testid="decision-reasoned-toggle"
+                     title={foldOpen ? "Close without approving" : reasoned.effect || undefined}>
+              {foldOpen ? "Cancel" : `${reasoned.label}…`}</summary>
             <div className="dq-more-body dq-pop">{reasonedBody}</div>
           </details>
         ) : null}
@@ -2228,7 +2303,9 @@ export function DecisionActions({ decision, projectId, actorId, compact = false,
         {/* A CI hold's words are on line 2 and in the held button's title: not a third time. */}
         {overflow ? (
           <details className="dq-more dq-overflow" data-testid="decision-more-actions">
-            <summary aria-label="More answers" title="More answers">…</summary>
+            <summary className="dq-btn neutral" aria-label={`More answers: ${overflowWhat}`}
+                     title={`More answers: ${overflowWhat}`}>
+              <DotsThree size={14} weight="bold" aria-hidden="true" /> More</summary>
             <div className="dq-more-body dq-pop">
               {folded.map(directButton)}
               {whyNo}
