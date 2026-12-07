@@ -79,6 +79,7 @@ let samplesOn = true;
 let clash = false;
 let failInstallAfterSample = false;
 let ownerSkills = false;
+let clashReplaceable = true;
 
 function fakeFetch(input: unknown, init?: RequestInit): Promise<Response> {
   const url = new URL(String(input), "http://console.test");
@@ -94,7 +95,8 @@ function fakeFetch(input: unknown, init?: RequestInit): Promise<Response> {
   writes.push(body);
   if (body.action === "market_install" && body.dry_run) {
     return Promise.resolve(Response.json(PREVIEW(String(body.pack_id), clash ? {
-      clash: [{ key: "incident_response", name: "Our incidents", definition_id: "d9" }] } : {})));
+      clash: [{ key: "incident_response", name: "Our incidents", definition_id: "d9",
+                replaceable: clashReplaceable }] } : {})));
   }
   if (body.action === "market_install") {
     if (failInstallAfterSample && body.with_samples) {
@@ -140,6 +142,7 @@ beforeEach(() => {
   clash = false;
   failInstallAfterSample = false;
   ownerSkills = false;
+  clashReplaceable = true;
   denied.clear();
   gate.allowed = true;
   gate.reason = "";
@@ -373,6 +376,28 @@ describe("waiting on an Owner", () => {
     await mount();
     await click($('[data-testid="wf-boss-finish-sre-helpdesk"]'));
     expect($('[data-testid="wf-boss-dialog"]')).not.toBeNull();
+  });
+});
+
+describe("waiting on an Owner, without Owner rights", () => {
+  it("Finish adding is locked and says who can finish it", async () => {
+    denied.add("skill:manage");
+    PACKS = PACKS.map((x) => x.id === "sre-helpdesk" ? { ...x, state: "waiting", installed: true,
+      waiting: ["Needs an Owner to turn on: email.send_real_guarded"] } : x);
+    await mount();
+    const finish = $('[data-testid="wf-boss-finish-sre-helpdesk"]') as HTMLButtonElement;
+    expect(finish.disabled).toBe(true);
+    expect(finish.title).toContain("an Owner or Admin can finish this");
+  });
+});
+
+describe("a clash with a standard", () => {
+  it("is Keep both only", async () => {
+    clash = true;
+    clashReplaceable = false;
+    await mount();
+    await click($('[data-testid="wf-boss-add-sre-helpdesk"]'));
+    expect(($('[data-testid="wf-boss-clash-replace"]') as HTMLInputElement).disabled).toBe(true);
   });
 });
 

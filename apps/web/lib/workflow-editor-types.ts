@@ -149,7 +149,8 @@ export type PackPreview = { pack_id: string; name: string; version: string; stat
           rules: PackRules | null;
           ontology_packs: { pack_id: string; new: boolean }[] };
   needs: PackNeed[]; samples: PackSample[];
-  clash: { key: string; name: string; definition_id: string }[] };
+  /** `replaceable` false: a standard or BOSS workflow — Keep both only. */
+  clash: { key: string; name: string; definition_id: string; replaceable?: boolean }[] };
 /** What one Add made (install's `created`): exactly what Undo removes. */
 export type PackCreated = { definitions: string[]; ontology_packs: string[]; roles: string[];
   replaced?: { definition_id: string; key: string }[] };

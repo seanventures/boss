@@ -342,6 +342,11 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
   const [said, setSaid] = useState("");
   const missing = missingConnectors(p);
   const ownerWaiting = p.waiting.some((w) => w.includes("Needs an Owner"));
+  // FINISHING TURNS SKILLS ON AND GIVES THEM TO AGENTS: an Owner's act.
+  const skillGate = useCan("skill:manage");
+  const assignGate = useCan("agent_ability:assign");
+  const finishBlocked = lockedReason ?? (skillGate.allowed && assignGate.allowed ? null
+    : "Needs skill:manage and agent_ability:assign · an Owner or Admin can finish this");
   const canRemove = (state === "added" || state === "waiting" || state === "update") && p.kind !== "standards";
 
   const remove = async () => {
@@ -420,8 +425,8 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
           )
         ) : state === "waiting" && ownerWaiting ? (
           <button type="button" className="wf-btn wf-btn-sm" data-testid={`wf-boss-finish-${p.id}`}
-                  disabled={Boolean(lockedReason)}
-                  title={lockedReason ?? `${p.waiting.find((w) => w.includes("Owner"))} · an Owner's Add turns them on`}
+                  disabled={Boolean(finishBlocked)}
+                  title={finishBlocked ?? `${p.waiting.find((w) => w.includes("Owner"))} · finishing turns them on`}
                   onClick={onAdd}>
             <LockSimple size={13} aria-hidden /> Finish adding
           </button>
@@ -689,10 +694,12 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
                       <span><b>Keep both</b><em>Adds BOSS's copy as {clashes[0].key}_2</em></span>
                     </label>
                     <label className="wf-boss-opt" data-on={clash === "replace" || undefined}
-                           title={deleteGate.allowed ? undefined
-                             : "Needs workflow:delete · owners and admins can replace"}>
+                           title={!clashes.every((c) => c.replaceable !== false)
+                             ? "A standard or BOSS workflow is never replaced: Keep both"
+                             : deleteGate.allowed ? undefined
+                               : "Needs workflow:delete · owners and admins can replace"}>
                       <input type="radio" name="wf-boss-clash" checked={clash === "replace"}
-                             disabled={!deleteGate.allowed}
+                             disabled={!deleteGate.allowed || !clashes.every((c) => c.replaceable !== false)}
                              data-testid="wf-boss-clash-replace" onChange={() => setClash("replace")} />
                       <span><b>Replace mine</b><em>Yours is retired and kept; Undo puts it back</em></span>
                     </label>

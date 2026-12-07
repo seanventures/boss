@@ -904,12 +904,15 @@ def clashes(connection: Connection, project_id: str,
         if wf.get("standard"):
             continue
         row = connection.execute(
-            text("SELECT id, name, marketplace_pack_id, status FROM workflow_definitions "
-                 "WHERE project_id = :p AND workflow_key = :k"),
+            text("SELECT id, name, marketplace_pack_id, status, is_catalogue, namespace "
+                 "FROM workflow_definitions WHERE project_id = :p AND workflow_key = :k"),
             {"p": project_id, "k": wf["key"]}).mappings().first()
         if row and row["marketplace_pack_id"] != contents["id"] and row["status"] != "retired":
+            # A STANDARD OR A BOSS-INTERNAL WORKFLOW IS NEVER REPLACED: Keep both only.
             out.append({"key": wf["key"], "name": str(row["name"] or wf["key"]),
-                        "definition_id": str(row["id"])})
+                        "definition_id": str(row["id"]),
+                        "replaceable": (not row["is_catalogue"]
+                                        and row["namespace"] == workflows.PRODUCT_NAMESPACE)})
     return out
 
 
@@ -943,12 +946,38 @@ def install(connection: Connection, project_id: str, pack_id: str,
     # REFUSE BEFORE WRITING: a workflow of the same key that is not this pack's copy.
     rename: dict[str, str] = {}
     replaced: list[dict[str, str]] = []
-    for clash in clashes(connection, project_id, contents):
+    found = clashes(connection, project_id, contents)
+    if on_clash == "replace":
+        # EVERY GUARD delete_definition has, BEFORE ANYTHING IS WRITTEN: the team's own product
+        # workflow only (never a standard or a BOSS-internal one), and no run of it going.
+        for clash in found:
+            if not clash["replaceable"]:
+                raise MarketplaceError(
+                    f"'{clash['name']}' is a standard or a BOSS workflow, so it cannot be "
+                    "replaced. Keep both instead.")
+            definition = workflows.require_namespace(connection, project_id,
+                                                     clash["definition_id"],
+                                                     workflows.PRODUCT_NAMESPACE)
+            workflows.require_own(definition, "replaced")
+            live = connection.execute(
+                text("SELECT count(*) FROM workflow_runs WHERE workflow_definition_id = :id "
+                     "AND status IN ('running', 'waiting', 'queued', 'validating')"),
+                {"id": clash["definition_id"]}).scalar() or 0
+            if int(live):
+                raise MarketplaceError(
+                    f"'{clash['name']}' has {int(live)} run{'' if int(live) == 1 else 's'} "
+                    "still going. Let them finish, or Keep both.")
+    for clash in found:
         if on_clash == "keep_both":
             rename[clash["key"]] = _free_key(connection, project_id, clash["key"])
         elif on_clash == "replace":
             # RETIRED, NOT DELETED: the team's workflow and its runs stay, under a key of its own,
             # and Undo of this Add puts it back.
+            # No new work is routed to it (its mappings go, as delete_definition does).
+            connection.execute(
+                text("DELETE FROM workflow_mappings WHERE workflow_version_id IN "
+                     "(SELECT id FROM workflow_versions WHERE workflow_definition_id = :id)"),
+                {"id": clash["definition_id"]})
             aside = _free_key(connection, project_id, f"{clash['key']}_replaced")
             connection.execute(
                 text("UPDATE workflow_definitions SET workflow_key = :k, status = 'retired', "

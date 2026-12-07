@@ -480,7 +480,8 @@ export async function previewPack(projectId: string, packId: string): Promise<Pa
     samples: list(body.samples).map(toSample).filter((x) => x.key),
     clash: list(body.clash).map((c) => {
       const row = asObj(c);
-      return { key: str(row.key), name: str(row.name) || str(row.key), definition_id: str(row.definition_id) };
+      return { key: str(row.key), name: str(row.name) || str(row.key), definition_id: str(row.definition_id),
+               replaceable: row.replaceable !== false };
     }).filter((c) => c.key),
   };
 }

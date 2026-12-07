@@ -315,3 +315,56 @@ def test_regulatory_says_it_runs_on_a_regulation_without_locking(eng, project):
     need = next(n for n in item["needs"] if n["key"] == "knowledge:regulation")
     assert need["optional"] is True and "Knowledge Graph" in need["detail"]
     assert item["state"] == "ready"
+
+
+def _own(c, project, key="incident_response", *, catalogue_row=False, namespace=None):
+    d = workflows.create_definition(
+        c, project_id=project, workflow_key=key, name="Our incidents", description="",
+        actor="ceo", namespace=namespace or workflows.PRODUCT_NAMESPACE, is_catalogue=catalogue_row)
+    if namespace and namespace != workflows.PRODUCT_NAMESPACE:
+        return d, None
+    version = workflows.publish_version(
+        c, project_id=project, definition_id=d["id"], actor="ceo",
+        spec={"entry_step": "tell", "steps": [{"id": "tell", "kind": "capability", "next": [],
+              "binding": {"capability": "notify", "inputs": {"message": "x"}}}]})
+    return d, version
+
+
+def test_replace_never_touches_a_standard_or_a_boss_workflow(eng, project):
+    with eng.begin() as c:
+        _own(c, project, catalogue_row=True)
+        seen = market.preview(c, project, "sre-helpdesk")
+        assert seen["clash"][0]["replaceable"] is False
+        with pytest.raises(market.MarketplaceError):
+            market.add_pack(c, project, "sre-helpdesk", "ceo", on_clash="replace")
+        kept = market.add_pack(c, project, "sre-helpdesk", "ceo", on_clash="keep_both")
+        assert [r["key"] for r in kept["installed"]] == ["incident_response_2"]
+
+
+def test_replace_never_touches_an_internal_namespace_workflow(eng, project):
+    with eng.begin() as c:
+        c.execute(text("DELETE FROM workflow_definitions WHERE project_id = :p "
+                       "AND workflow_key = 'incident_response'"), {"p": project})
+        _own(c, project, namespace="system")
+        assert market.preview(c, project, "sre-helpdesk")["clash"][0]["replaceable"] is False
+        with pytest.raises(market.MarketplaceError):
+            market.add_pack(c, project, "sre-helpdesk", "ceo", on_clash="replace")
+
+
+def test_replace_waits_for_a_live_run_and_drops_the_old_mappings(eng, project):
+    with eng.begin() as c:
+        mine, version = _own(c, project)
+        run_id = f"wr_{uuid.uuid4().hex[:10]}"
+        c.execute(text("INSERT INTO workflow_runs (id, project_id, workflow_definition_id, "
+                       "workflow_version_id, actor, status) VALUES (:id, :p, :d, :v, 'ceo', 'running')"),
+                  {"id": run_id, "p": project, "d": mine["id"], "v": version["id"]})
+        c.execute(text("INSERT INTO workflow_mappings (id, project_id, workflow_version_id, "
+                       "selector_kind, selector_value, scope_type, scope_id, created_by) VALUES "
+                       "(:id, :p, :v, 'work_class', 'incident', 'project', :p, 'ceo')"),
+                  {"id": f"wm_{uuid.uuid4().hex[:10]}", "p": project, "v": version["id"]})
+        with pytest.raises(market.MarketplaceError):
+            market.add_pack(c, project, "sre-helpdesk", "ceo", on_clash="replace")
+        c.execute(text("UPDATE workflow_runs SET status = 'completed' WHERE id = :id"), {"id": run_id})
+        market.add_pack(c, project, "sre-helpdesk", "ceo", on_clash="replace")
+        assert not c.execute(text("SELECT 1 FROM workflow_mappings WHERE workflow_version_id = :v"),
+                             {"v": version["id"]}).first()
