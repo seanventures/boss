@@ -282,8 +282,44 @@ sealed_own_rules() {
   echo "COMMIT"
 }
 
+# THE SAME MARKS IN NATIVE NFTABLES, for a kernel without xt_connmark (Docker Desktop's WSL2
+# kernel on Windows: iptables answers "Extension CONNMARK revision 0 not supported"). nftables'
+# own `ct mark` needs only conntrack. One inet table (IPv4 and IPv6), hooked on output just ahead
+# of iptables' filter chains, holds both halves for every sealed uid:
+#   BOSS_SEALED_REPLY: any loopback packet on a connection uid U opened, sent by another owner
+#   BOSS_SEALED_OWN:   U's loopback connections are marked U when they open; anything else U sends
+#                      on loopback (an answer to another uid's connection) is refused
+# A reject here is final; an accept goes on to iptables' BOSS_SEALED, which applies the rest.
+sealed_own_nft() {
+  low=${SEALED_RANGE%%-*}; high=${SEALED_RANGE##*-}
+  echo "add table inet boss_sealed"
+  echo "delete table inet boss_sealed"
+  echo "table inet boss_sealed {"
+  echo "  chain output {"
+  echo "    type filter hook output priority -1; policy accept;"
+  i=0
+  while [ $((low + i)) -le "$high" ]; do
+    mark=$((0x5EA10000 + i))
+    echo "    oifname \"lo\" ct mark $mark meta skuid != $((low + i)) reject"
+    echo "    oifname \"lo\" meta skuid $((low + i)) ct state new ct mark set $mark"
+    echo "    oifname \"lo\" meta skuid $((low + i)) ct mark != $mark reject"
+    i=$((i + 1))
+  done
+  echo "  }"
+  echo "}"
+}
+
 seal_network() {
-  sealed_own_rules | iptables-restore --noflush || return 1
+  # The marks: iptables' CONNMARK, else native nftables (sealed_own_nft); neither, no seal.
+  if restore_err="$(sealed_own_rules | iptables-restore --noflush 2>&1)"; then
+    SEALED_MARKS=iptables
+  elif command -v nft >/dev/null 2>&1 && sealed_own_nft | nft -f -; then
+    SEALED_MARKS=nft
+    echo "boss: sealed sandbox: this kernel has no CONNMARK; its loopback marks are native nftables (table inet boss_sealed)" >&2
+  else
+    printf '%s\n' "$restore_err" >&2
+    return 1
+  fi
   iptables -D OUTPUT -o lo -j BOSS_SEALED_REPLY 2>/dev/null || true
   iptables -N BOSS_SEALED 2>/dev/null || iptables -F BOSS_SEALED || return 1
   iptables -D OUTPUT -m owner --uid-owner "$SEALED_RANGE" -j BOSS_SEALED 2>/dev/null || true
@@ -293,31 +329,44 @@ seal_network() {
   iptables -A BOSS_SEALED -p tcp -m multiport --dports "$PORTS" -j REJECT || return 1
   # The link gateway's ports (one per cross-app link): never from the acceptance sandbox.
   iptables -A BOSS_SEALED -p tcp --dport "$LINK_PORTS" -j REJECT || return 1
-  iptables -A BOSS_SEALED -o lo -j BOSS_SEALED_OWN || return 1
+  if [ "$SEALED_MARKS" = iptables ]; then
+    iptables -A BOSS_SEALED -o lo -j BOSS_SEALED_OWN || return 1
+  fi
   # TCP only (N2): a one-way UDP datagram needs no reply, so the reply rule cannot stop it.
   iptables -A BOSS_SEALED -o lo -d 127.0.0.0/8 -p tcp -j ACCEPT || return 1
   iptables -A BOSS_SEALED -j REJECT || return 1
   iptables -I OUTPUT 1 -m owner --uid-owner "$SEALED_RANGE" -j BOSS_SEALED || return 1
-  iptables -I OUTPUT 1 -o lo -j BOSS_SEALED_REPLY || return 1
-  iptables -C OUTPUT -o lo -j BOSS_SEALED_REPLY || return 1
-  iptables -C BOSS_SEALED -o lo -j BOSS_SEALED_OWN || return 1
+  if [ "$SEALED_MARKS" = iptables ]; then
+    iptables -I OUTPUT 1 -o lo -j BOSS_SEALED_REPLY || return 1
+    iptables -C OUTPUT -o lo -j BOSS_SEALED_REPLY || return 1
+    iptables -C BOSS_SEALED -o lo -j BOSS_SEALED_OWN || return 1
+  else
+    nft list chain inet boss_sealed output >/dev/null || return 1
+  fi
   iptables -C BOSS_SEALED -p tcp --dport "$LINK_PORTS" -j REJECT || return 1
   iptables -C BOSS_SEALED -j REJECT || return 1
   iptables -C OUTPUT -m owner --uid-owner "$SEALED_RANGE" -j BOSS_SEALED || return 1
   if ! ipv6_unavailable; then
-    sealed_own_rules | ip6tables-restore --noflush || return 1
+    # nftables' inet table already covers IPv6 loopback.
+    if [ "$SEALED_MARKS" = iptables ]; then
+      sealed_own_rules | ip6tables-restore --noflush || return 1
+    fi
     ip6tables -D OUTPUT -o lo -j BOSS_SEALED_REPLY 2>/dev/null || true
     ip6tables -N BOSS_SEALED 2>/dev/null || ip6tables -F BOSS_SEALED || return 1
     ip6tables -D OUTPUT -m owner --uid-owner "$SEALED_RANGE" -j BOSS_SEALED 2>/dev/null || true
     ip6tables -A BOSS_SEALED -p tcp --dport "$PREVIEW_PORTS" -j REJECT || return 1
     ip6tables -A BOSS_SEALED -p tcp -m multiport --dports "$PORTS" -j REJECT || return 1
     ip6tables -A BOSS_SEALED -p tcp --dport "$LINK_PORTS" -j REJECT || return 1
-    ip6tables -A BOSS_SEALED -o lo -j BOSS_SEALED_OWN || return 1
+    if [ "$SEALED_MARKS" = iptables ]; then
+      ip6tables -A BOSS_SEALED -o lo -j BOSS_SEALED_OWN || return 1
+    fi
     ip6tables -A BOSS_SEALED -o lo -d ::1/128 -p tcp -j ACCEPT || return 1
     ip6tables -A BOSS_SEALED -j REJECT || return 1
     ip6tables -I OUTPUT 1 -m owner --uid-owner "$SEALED_RANGE" -j BOSS_SEALED || return 1
-    ip6tables -I OUTPUT 1 -o lo -j BOSS_SEALED_REPLY || return 1
-    ip6tables -C OUTPUT -o lo -j BOSS_SEALED_REPLY || return 1
+    if [ "$SEALED_MARKS" = iptables ]; then
+      ip6tables -I OUTPUT 1 -o lo -j BOSS_SEALED_REPLY || return 1
+      ip6tables -C OUTPUT -o lo -j BOSS_SEALED_REPLY || return 1
+    fi
     ip6tables -C OUTPUT -m owner --uid-owner "$SEALED_RANGE" -j BOSS_SEALED || return 1
   fi
 }

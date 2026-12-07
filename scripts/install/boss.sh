@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # boss — run one BOSS Community install's lifecycle from any directory.
 #
 # install.sh puts a small `boss` command on PATH that records the install directory and runs
@@ -266,11 +269,11 @@ boss_sudo_scope_safe() {
   _boss_docker_endpoint="$(docker context inspect default --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" || return 1
   [ "$_boss_docker_endpoint" = unix:///var/run/docker.sock ]
 }
-# A Mac has no sudo fallback: there, "Docker is unavailable" means Docker Desktop or the Colima
+# A Mac or Windows has no sudo fallback: there, "Docker is unavailable" means Docker Desktop or the Colima
 # profile is not running (or DOCKER_CONTEXT names another daemon). Say that, not the sudo text.
 # Prints the guidance and returns 0 on macOS; returns 1 elsewhere (the caller then goes on).
 boss_docker_unavailable_hint() {
-  [ "$(uname -s 2>/dev/null)" = Darwin ] || return 1
+  case "$(uname -s 2>/dev/null)" in Darwin|Windows) ;; *) return 1 ;; esac
   _boss_docker_context="$(docker context show 2>/dev/null || true)"
   echo "Docker is not running for the selected context${_boss_docker_context:+ ($_boss_docker_context)}. Start Docker Desktop, or your Colima profile (colima start <profile>), check 'docker context ls' and 'docker info', then run this again. See docs/community/COLIMA.md." >&2
   return 0
@@ -1235,8 +1238,21 @@ install_ollama() {
         return 1
       }
       ;;
+    Windows)
+      if ! command -v winget >/dev/null 2>&1; then
+        printf '  ✗ Install Ollama for Windows from https://ollama.com/download and open it once, then run: '"$(hint_command)"' connect --install-ollama\n'
+        return 1
+      fi
+      printf 'Installing Ollama with winget (winget install Ollama.Ollama)...\n'
+      winget install --id Ollama.Ollama -e --accept-package-agreements --accept-source-agreements </dev/null || {
+        printf '  ✗ winget install Ollama.Ollama failed; the reason is above. Retry: '"$(hint_command)"' connect --install-ollama\n'
+        return 1
+      }
+      # winget does not change this shell's PATH; the app lands in the user's Programs folder.
+      [[ -z "${LOCALAPPDATA:-}" ]] || PATH="$(cygpath -u "$LOCALAPPDATA")/Programs/Ollama:$PATH"
+      ;;
     *)
-      printf '  ✗ BOSS can set up Ollama on Linux and macOS only. Install it from https://ollama.com/download, then: '"$(hint_command)"' connect ollama\n'
+      printf '  ✗ BOSS can set up Ollama on Linux, macOS and Windows only. Install it from https://ollama.com/download, then: '"$(hint_command)"' connect ollama\n'
       return 1
       ;;
   esac
@@ -1283,6 +1299,17 @@ start_ollama() {
         brew services start ollama </dev/null >/dev/null || true
       elif [[ -d /Applications/Ollama.app ]]; then
         open -a Ollama || true
+      else
+        start_ollama_serve
+      fi
+      ;;
+    Windows)
+      # The Ollama app serves on 127.0.0.1:11434, which Docker Desktop's host.docker.internal
+      # reaches. Start the app when it is installed; otherwise a background `ollama serve`.
+      local app=""
+      [[ -z "${LOCALAPPDATA:-}" ]] || app="$(cygpath -u "$LOCALAPPDATA")/Programs/Ollama/ollama app.exe"
+      if [[ -n "$app" && -f "$app" ]]; then
+        "$app" >/dev/null 2>&1 </dev/null &
       else
         start_ollama_serve
       fi
@@ -1878,6 +1905,8 @@ git_remote_base() {
 credential_helper() {
   if [[ -n "${BOSS_GIT_CREDENTIAL_HELPER:-}" ]]; then printf '%s' "$BOSS_GIT_CREDENTIAL_HELPER"; return; fi
   if [[ "$(host_os)" == Darwin ]]; then printf 'osxkeychain'; return; fi
+  # Git for Windows ships Git Credential Manager, which keeps it in Windows Credential Manager.
+  if [[ "$(host_os)" == Windows ]]; then printf 'manager'; return; fi
   if [[ -x "$(git --exec-path 2>/dev/null)/git-credential-libsecret" ]] || command -v git-credential-libsecret >/dev/null 2>&1; then
     printf 'libsecret'; return
   fi
@@ -2004,6 +2033,7 @@ print(next(iter(hits), ""))
   if [[ "$open_it" -eq 1 ]]; then
     if command -v code >/dev/null 2>&1; then code "$dir" || true
     elif [[ "$(host_os)" == Darwin ]]; then open "$dir" || true
+    elif [[ "$(host_os)" == Windows ]]; then explorer.exe "$(cygpath -w "$dir")" || true
     fi
   fi
 }
