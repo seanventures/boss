@@ -48,18 +48,37 @@ def eng():
     return engine
 
 
+@pytest.fixture(scope="module")
+def workspace(eng):
+    """An org of its own: what these tests install never shows in another test's org-wide
+    "installed in" (the Library lists where a pack is across the org)."""
+    tag = uuid.uuid4().hex[:8]
+    with eng.begin() as c:
+        c.execute(text("INSERT INTO orgs (id, name) VALUES (:o, :o)"), {"o": f"org_pk{tag}"})
+        c.execute(text("INSERT INTO workspaces (id, org_id, name) VALUES (:w, :o, :w)"),
+                  {"w": f"ws_pk{tag}", "o": f"org_pk{tag}"})
+    return f"ws_pk{tag}"
+
+
 @pytest.fixture()
-def project(eng):
+def project(eng, workspace):
     """A fresh project as Add a project makes one: the standards seeded, nothing else."""
     pid = f"p_pk_{uuid.uuid4().hex[:10]}"
     with eng.begin() as c:
-        wid = c.execute(text("SELECT workspace_id FROM projects LIMIT 1")).scalar()
-        if wid is None:
-            pytest.skip("boss_test has no workspace")
         c.execute(text("INSERT INTO projects (id, workspace_id, name, slug) "
-                       "VALUES (:i, :w, 'Pack test', :i)"), {"i": pid, "w": wid})
+                       "VALUES (:i, :w, 'Pack test', :i)"), {"i": pid, "w": workspace})
         catalogue.seed(c, pid)
     yield pid
+    # GONE AFTERWARDS, through the product's own project delete: other suites pick "the first
+    # project's workspace" and must never meet these packs.
+    from boss_engine.config import get_settings
+    from boss_engine.services import projects_delete
+
+    try:
+        with eng.begin() as c:
+            projects_delete.purge(c, get_settings(), pid, actor="test")
+    except Exception:  # noqa: BLE001 — best effort; the org is this module's own
+        pass
 
 
 def _keys(c, project) -> set[str]:
