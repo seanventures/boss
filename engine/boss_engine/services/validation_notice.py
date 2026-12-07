@@ -31,6 +31,15 @@ WORDS = {
 }
 
 
+def _as_object(output: Any) -> dict:
+    if isinstance(output, str):
+        try:
+            output = json.loads(output or "{}")
+        except ValueError:
+            return {}
+    return output if isinstance(output, dict) else {}
+
+
 def of_output(output: Any) -> Optional[dict]:
     """The notice for one step's output, or None when its checks judged the file (or it has
     none)."""
@@ -60,8 +69,9 @@ def for_run(connection: Any, workflow_run_id: Optional[str]) -> Optional[dict]:
 
         with connection.begin_nested():
             rows = connection.execute(text(
+                # Read whole, `checks_state` found in Python: run data encryption seals the
+                # step output, so an in-SQL key test would read ciphertext (design §5).
                 "SELECT output FROM workflow_step_runs WHERE workflow_run_id = :r "
-                "AND output ? 'checks_state' "
                 "ORDER BY COALESCE(completed_at, updated_at, created_at) DESC"),
                 {"r": workflow_run_id}).scalars().all()
     except Exception:  # noqa: BLE001 — a card that says it could not look, never one that fails
@@ -70,7 +80,8 @@ def for_run(connection: Any, workflow_run_id: Optional[str]) -> Optional[dict]:
         return {"state": "unavailable", "words": WORDS["unavailable"],
                 "reason": "BOSS could not read this run's checks; open the run before approving",
                 "workflow_run_id": workflow_run_id}
-    for output in rows[:1]:
+    latest = [o for o in (_as_object(r) for r in rows) if "checks_state" in o][:1]
+    for output in latest:
         notice = of_output(output)
         if notice:
             return {**notice, "workflow_run_id": workflow_run_id}

@@ -221,18 +221,25 @@ def check(files: Mapping[str, Optional[str]], *, settings: Any,
     return report
 
 
+#: The exact environment NAMES the config pipeline looks its targets up by
+#: (config_deploy.promote's from_environment/environment, delivery_pipeline.target_for): a key
+#: lookup, not "is this production?" — a target named "prod" is not the one the run waits for.
+_PIPELINE_ENVIRONMENTS = ("staging", "production")
+
+
 def _target_problems(targets: list[dict]) -> list[dict]:
     from .target_reach import loopback_problem
 
     out: list[dict] = []
     envs = {str(t.get("environment") or "") for t in targets}
     where = "Infra › Fleet"
-    if "staging" not in envs:
+    staging, production = _PIPELINE_ENVIRONMENTS
+    if staging not in envs:
         out.append(_p(WARNING, where, "There is no staging config target: the run waits at "
                                       "Staging until one exists.",
                       "Add one: Infra › Fleet › + Add › App target › Config folder, or "
                       "boss targets add config --env staging."))
-    if "production" not in envs:
+    if production not in envs:
         out.append(_p(WARNING, where, "There is no production config target: the run waits at "
                                       "Production until one exists.",
                       "Add one the same way, with --env production."))
