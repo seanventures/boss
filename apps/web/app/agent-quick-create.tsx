@@ -33,7 +33,7 @@ import { useCan } from "../components/identity/identity-provider";
 import { createStudioAgent, seedStudioCatalog } from "./agent-studio-actions";
 import { HelpTip } from "./help-tip";
 import { AddMcpSheet } from "./skills/add-mcp-sheet";
-import { MagnifyingGlass, Plugs, UserPlus, X } from "@phosphor-icons/react";
+import { Check, MagnifyingGlass, Package, Plugs, Plus, UserPlus, X } from "@phosphor-icons/react";
 import "./agent-quick-create.css";
 import type { AgentIdentity, AvatarSpec, Persona } from "../lib/agent-world-types";
 import {
@@ -294,11 +294,11 @@ export function AgentQuickCreate({ projectId, actor, onClose, onCreated, orphans
             {initialName ? "Register agent" : "New agent"}</h2>
           <div className="wf-seg" role="tablist" aria-label="Start from">
             <button type="button" role="tab" aria-selected={tab === "blank"} data-active={tab === "blank"}
-                    data-testid="aq-tab-blank" onClick={() => setTab("blank")}>Blank</button>
+                    data-testid="aq-tab-blank" title="Name it, give it a purpose, skills and MCP servers" onClick={() => setTab("blank")}>Blank</button>
             <button type="button" role="tab" aria-selected={tab === "template"} data-active={tab === "template"}
-                    data-testid="aq-tab-template" onClick={() => setTab("template")}>From template</button>
+                    data-testid="aq-tab-template" title="A new agent from a shipped template, or a template added to a shared agent" onClick={() => setTab("template")}>From template</button>
             <button type="button" role="tab" aria-selected={tab === "archetype"} data-active={tab === "archetype"}
-                    data-testid="aq-tab-archetype" onClick={() => setTab("archetype")}>From archetype</button>
+                    data-testid="aq-tab-archetype" title="A new agent that thinks like one of the archetypes" onClick={() => setTab("archetype")}>From archetype</button>
           </div>
           <button type="button" className="aw-close" onClick={onClose} disabled={busy} aria-label="Close"
                   title="Close (Esc)" data-testid="aq-close">
@@ -308,7 +308,15 @@ export function AgentQuickCreate({ projectId, actor, onClose, onCreated, orphans
 
         {tab === "template" ? (
           <TemplatePicker projectId={projectId} actor={actor} orphans={orphans}
-                          existing={existing} onCreated={onCreated} onBorn={born} />
+                          existing={existing} onCreated={onCreated} onBorn={born}
+                          onStartFrom={(t) => {
+                            // A NEW AGENT FROM A TEMPLATE THAT HAS NO FORM OF ITS OWN (a core
+                            // BOSS template): the Blank form, named and described like it, on a
+                            // key of its own, never the template's shared role.
+                            setName(freeAgentName(t.name, existing));
+                            setPurpose(t.description);
+                            setTab("blank");
+                          }} />
         ) : tab === "archetype" ? (
           <ArchetypePicker projectId={projectId} actor={actor} existing={existing} onBorn={born} />
         ) : (
@@ -518,6 +526,23 @@ export function AgentQuickCreate({ projectId, actor, onClose, onCreated, orphans
   );
 }
 
+/** A role key as people read it: `integration_validator` → "Integration Validator" (the name the
+ *  confirm step and the agent's page use), never the raw key on a button. */
+export function roleLabel(key: string): string {
+  return key.split(/[_\-\s]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+}
+
+/** A name whose key no agent has yet: the template's own, else "<name> 2", "<name> 3"… A new agent
+ *  from a template is a new agent, so it never lands on the shared role's key. */
+export function freeAgentName(name: string, taken: Set<string>): string {
+  const keyOf = (n: string) => { const k = n.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""); return (k && !/^[a-z]/.test(k) ? `agent_${k}` : k).slice(0, 64); };
+  if (!taken.has(keyOf(name))) return name;
+  // The number must survive the 64-character key, so a long name gives way to it.
+  const stem = name.trim().slice(0, 56).trim();
+  for (let i = 2; i < 100; i += 1) if (!taken.has(keyOf(`${stem} ${i}`))) return `${stem} ${i}`;
+  return `${name} ${Date.now() % 1000}`;
+}
+
 /** The starter's description, when it says more than the name. Blank, or a repeat of the name, is nothing. */
 export function starterDescriptionSentence(
   description: string | null | undefined,
@@ -537,9 +562,11 @@ export function View({ id, sentence }: { id: string; sentence: string | null }) 
 }
 
 /** Shipped templates, and Studio definitions no agent answers to yet. */
-function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn }: {
+function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn, onStartFrom }: {
   projectId: string; actor: string; orphans: StudioAgent[]; existing: Set<string>;
   onCreated: (roleKey: string) => void;
+  /** Create agent from a template with no form of its own: the Blank form, prefilled. */
+  onStartFrom: (t: { name: string; description: string }) => void;
   /** A new agent was made: play its birth. An agent that already existed just opens. */
   onBorn: (roleKey: string, agentId: string, name: string, persona?: Persona) => void;
 }) {
@@ -624,11 +651,14 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
 
   return (
     <div className="aw-form aq-templates" data-testid="aq-templates">
-      <div className="aq-row">
-        <input type="search" className="aq-filter" placeholder="Find a template" aria-label="Find a template"
-               value={search} onChange={(e) => setSearch(e.target.value)} />
+      <div className="aq-row aq-tpl-bar">
+        <label className="wf-lib-search aq-search" title="Find a template by name, role, division or what it does">
+          <MagnifyingGlass size={14} aria-hidden />
+          <input type="search" className="aq-filter" placeholder="Find a template" aria-label="Find a template"
+                 data-testid="aq-template-filter" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </label>
         {divisions.length > 0 ? (
-          <select aria-label="Filter by division" data-testid="aq-division-filter"
+          <select className="aq-select" aria-label="Filter by division" data-testid="aq-division-filter" title="Show one division's templates"
                   value={divisionFilter} onChange={(e) => setDivisionFilter(e.target.value)}>
             <option value="all">All divisions ({(templates ?? []).length})</option>
             <option value="core">Core BOSS</option>
@@ -640,7 +670,7 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
         <GatedButton permission="agent:create" type="button" className="wf-btn" disabled={!!working} data-testid="aq-seed"
                 title="Adds the reviewed starter agents and panels. Starts nothing, spends nothing."
                 onClick={() => void seed()}>
-          {working === "seed" ? "Installing…" : "Install starter set"}
+          <Package size={14} aria-hidden /> {working === "seed" ? "Installing…" : "Install starter set"}
         </GatedButton>
       </div>
       {seeded ? <p className="detail" role="status" data-testid="aq-seeded">{seeded}</p> : null}
@@ -655,7 +685,7 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
             </div>
             <GatedButton permission="agent:create" type="button" className="wf-btn" disabled={!!working}
                     title="A profile with no agent yet" onClick={() => void adopt(a)}>
-              {working === a.id ? "Adding…" : "Add"}
+              <Plus size={14} aria-hidden /> {working === a.id ? "Adding…" : "Add"}
             </GatedButton>
           </li>
         ))}
@@ -673,22 +703,29 @@ function TemplatePicker({ projectId, actor, orphans, existing, onCreated, onBorn
                 <View id={`aq-template-why-${t.id}`} sentence={starterDescriptionSentence(t.description, t.name)} />
               </div>
               <span className="aq-tpl-actions">
-                {agency ? (
-                  <GatedButton permission="agent:publish" projectId={projectId} type="button" className="wf-btn wf-btn-primary"
+                {making !== t.id ? (
+                  <GatedButton permission={agency ? "agent:publish" : "agent:create"} projectId={projectId} type="button" className="wf-btn wf-btn-primary"
                           data-testid={`aq-template-create-${t.id}`} disabled={!!working}
-                          aria-expanded={making === t.id}
+                          aria-expanded={false}
                           title={working ? "Wait until the template being added finishes"
-                                 : "A new agent on its own role, with this playbook and the skills you choose"}
-                          onClick={() => setMaking(making === t.id ? "" : t.id)}>
+                                 : agency ? "A new agent on its own role, with this playbook and the skills you choose"
+                                 : "A new agent on its own role, named and described like this template; the shared one is not changed"}
+                          onClick={() => (agency ? setMaking(t.id) : onStartFrom(t))}>
                     <UserPlus size={14} aria-hidden /> Create agent
                   </GatedButton>
                 ) : null}
-                <GatedButton permission="agent:publish" type="button" className="wf-btn" disabled={!!working || (have && t.installed)}
-                        data-testid={`aq-template-add-${t.id}`}
-                        title={agency ? `Adds this playbook to the shared agent ${t.role_key}; every step it runs gets it` : undefined}
-                        onClick={() => void install(t)}>
-                  {have && t.installed ? "Added" : working === t.id ? "Adding…" : agency ? `Add to ${t.role_key}` : "Add"}
-                </GatedButton>
+                {have && t.installed ? (
+                  <span className="wf-tag" data-testid={`aq-template-added-${t.id}`}
+                        title={`Already added to the shared agent ${roleLabel(t.role_key)}`}><Check size={12} aria-hidden /> Added</span>
+                ) : (
+                  <GatedButton permission="agent:publish" type="button" className="wf-btn" disabled={!!working}
+                          data-testid={`aq-template-add-${t.id}`}
+                          title={agency ? `Adds this playbook to the shared agent ${roleLabel(t.role_key)}; every step it runs gets it`
+                                 : `Adds the shared agent ${roleLabel(t.role_key)} to this project`}
+                          onClick={() => void install(t)}>
+                    <Plus size={14} aria-hidden /> {working === t.id ? "Adding…" : agency ? `Add to ${roleLabel(t.role_key)}` : "Add"}
+                  </GatedButton>
+                )}
               </span>
             </li>
             {making === t.id ? (

@@ -69,3 +69,41 @@
   .aq-template-list li:not(.aq-tpl-open) { flex-direction: column; align-items: stretch; }
   .aq-tpl-actions { justify-content: flex-start; }
 }
+
+/* Walk A-1..A-6 (BOSSAPP-1565): the template list uses the console's own search field and select,
+   its type steps down from the row's title, and the confirm step reads left to right with its
+   actions at the end. Tokens only. */
+.aq-tpl-bar { align-items: center; }
+.aq-tpl-bar .wf-lib-search.aq-search { flex: 1 1 14rem; width: auto; }
+.aq-tpl-bar .wf-btn, .aq-tpl-acts .wf-btn { display: inline-flex; align-items: center; gap: 6px; }
+.aq-select {
+  height: 34px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 30px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background-color: var(--bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2.5'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  color: var(--ink);
+  font: var(--fs-ui) var(--sans);
+  appearance: none;
+  cursor: pointer;
+}
+.aq-select:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
+.aq-tpl-add { align-items: center; color: var(--muted); }
+.aq-tpl-add .aq-select { flex: 1 1 auto; }
+.aq-dialog .aw-header h2 { font: 600 var(--fs-page)/1.25 var(--sans); letter-spacing: 0; }
+.aq-template-list li b { font-size: var(--fs-row); }
+.aq-template-list li .detail, .aq-template-list li [data-user-text] { font-size: var(--fs-meta); color: var(--muted); }
+.aq-template-list li p[data-user-text] { margin: 2px 0 0; }
+.aq-template-list .aq-tpl-summary li { justify-content: flex-start; padding: 0; border: 0; font-size: var(--fs-ui); }
+.aq-tpl-acts { justify-content: flex-end; }
+.aq-tpl-actions .wf-tag { display: inline-flex; align-items: center; gap: 4px; }
+@media (max-width: 480px) {
+  .aq-tpl-bar .wf-lib-search.aq-search, .aq-tpl-bar .aq-select { flex: 1 1 100%; }
+  .aq-tpl-acts { justify-content: stretch; }
+  .aq-tpl-acts > * { flex: 1 1 auto; justify-content: center; }
+}
