@@ -3590,9 +3590,11 @@ def start_run(
     """Start a run.
 
     `staffing` (step_staffing, BOSSAPP-1567): who BOSS proposes for each step. A proposal a
-    person's start door settled BEFORE its transaction (`step_staffing.settle_for_start`, the
-    only place a model is asked), else None: the deterministic rule decides here, and never asks
-    a model inside this transaction. False (a webhook, an event trigger) records none.
+    person's start door judged BEFORE its transaction (`step_staffing.settle_for_start`) or a
+    schedule's kept judgment (`step_staffing.for_schedule`); else None: a kept judgment, the
+    parent's (a child run), or the plain role agents, re-staffed after this transaction commits
+    (`step_staffing.after_start`). No model is ever asked inside this transaction. False (a
+    webhook, an event trigger) records none.
 
     `declared_new_app`: the door decided this run builds a NEW app (NEW_APP_INPUT); never read
     from `input_data`, which drops it for every caller.
@@ -3742,7 +3744,8 @@ def start_run(
         from .step_staffing import staff_run
 
         input_data = staff_run(connection, get_settings(), project_id, spec, input_data,
-                               given=staffing, version_id=str(version["id"]))
+                               given=staffing, version_id=str(version["id"]),
+                               parent_run_id=parent_run_id)
 
     run_id = make_id("wfr")
     root_run_id = run_id
@@ -3827,6 +3830,13 @@ def start_run(
             result = get_run(connection, project_id, winner["id"])
             result["duplicate"] = True
             return result
+    if mode == "normal":
+        # A run that started plain (no judgment could be made inside this transaction) is
+        # judged once this transaction commits, and its steps not yet started re-staffed.
+        from ..config import get_settings
+        from .step_staffing import after_start
+
+        after_start(connection, get_settings(), project_id, run_id, input_data)
     for step in spec["steps"]:
         _insert_step_run(
             connection,

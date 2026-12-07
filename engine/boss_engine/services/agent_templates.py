@@ -151,8 +151,24 @@ def _catalogue(root: str) -> tuple[dict[str, Any], ...]:
             "playbook_skill": str(meta.get("playbook_skill") or ""),
             "license": str(meta.get("license") or "MIT"),
             "source": "agency-agents",
+            "languages": _declared_languages(doc.get("name"), doc.get("description")),
         })
     return tuple(out)
+
+
+def _declared_languages(*parts: Any) -> list[str]:
+    """The languages a template is WRITTEN FOR: those its name and description (what it IS, not
+    the tools its prompt lists in passing) name, as BOSS's one stack registry reads text
+    (stacks.languages_named / unsupported_named: Python, Node, Java, Go, Rust, PHP, ...). Empty
+    for a template that names none: it is not tied to a stack. Step staffing (T4) never puts a
+    template tied to one stack on a project built in another."""
+    from . import stacks
+
+    body = " ".join(str(p or "") for p in parts)
+    try:
+        return list(dict.fromkeys(stacks.languages_named(body) + stacks.unsupported_named(body)))
+    except Exception:  # noqa: BLE001 — an unreadable prompt ties the template to nothing
+        return []
 
 
 def _root(settings: Any) -> str:
@@ -202,6 +218,27 @@ def _index(root: str) -> tuple[dict[str, float], float, dict[str, dict[str, floa
     idf = {w: math.log((1 + n) / (1 + c)) + 1.0 for w, c in df.items()}
     unseen = math.log(1 + n) + 1.0
     return idf, unseen, {tid: _unit(bag, idf, unseen) for tid, bag in bags.items()}
+
+
+@lru_cache(maxsize=4)
+def division_centroids(root: str) -> dict[str, dict[str, float]]:
+    """{division: the unit centroid of its templates' TF-IDF vectors}: what each division of the
+    catalogue is ABOUT, in the catalogue's own words. Step staffing (T4) reads a prompt's domain
+    from it: a game-development template needs a prompt about game development."""
+    templates = _catalogue(root)
+    _, _, vectors = _index(root)
+    members: dict[str, list[str]] = {}
+    for t in templates:
+        members.setdefault(t["division"], []).append(t["id"])
+    out: dict[str, dict[str, float]] = {}
+    for division, ids in members.items():
+        total: Counter = Counter()
+        for tid in ids:
+            for w, v in (vectors.get(tid) or {}).items():
+                total[w] += v
+        norm = math.sqrt(sum(v * v for v in total.values())) or 1.0
+        out[division] = {w: v / norm for w, v in total.items()}
+    return out
 
 
 def _unit(bag: Counter, idf: dict[str, float], unseen: float) -> dict[str, float]:

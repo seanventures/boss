@@ -4,14 +4,14 @@ Standard workflows staffed every step from a static dict, so a React dashboard a
 service got the same agents. `step_staffing.propose` now proposes an agent per step when a run
 starts, recorded on the run, and `step_agents.resolve` stays the one run-time decider. Pinned:
 
-* the ranker is deterministic: a UI prompt gives the build to the Frontend Engineer, a service
-  prompt to the Backend Engineer, a generic prompt keeps the workflow's default; preview follows
-  the builder;
+* the shortlist is deterministic and always holds the plain role agent; ONE judgment per start
+  (a scripted model here) moves a UI build to the Frontend Engineer, a service build to the
+  Backend Engineer; a generic prompt, or no judgment, keeps the plain role agent, `weak`;
+  preview follows the builder;
 * a STAFFING MATRIX over every catalogue workflow x 3 prompts: every staffed step gets an agent
   that may do it, gates stay with a person, person-only steps run as the actor, an explicit
   captain is never replaced, and there is at most ONE model call per workflow;
-* no model call at all when the choice is clear; one batched call when it is close, whose
-  out-of-list picks are refused;
+* at most one judgment per workflow, whose out-of-list picks are plain;
 * with no model connected, every step runs exactly as published;
 * an operator's start-card choice beats the proposal; a proposed agent off duty hands the step
   back to Auto;
@@ -106,6 +106,14 @@ class Calls:
         return self.answer or {"status": "decided", "assignments": {}, "reasons": {}}
 
 
+def judge(**picks):
+    """A scripted judgment: {step_id: role_key}, answered for the steps it is asked about."""
+    return Calls(lambda close: {
+        "status": "decided",
+        "assignments": {c["step_id"]: picks[c["step_id"]] for c in close if c["step_id"] in picks},
+        "reasons": {k: f"judged {v}" for k, v in picks.items()}})
+
+
 def _plan(spec, brief, agents=AGENTS, **kw):
     kw.setdefault("decide", Calls())
     return ss.plan(spec, brief, agents, settings=SETTINGS, **kw)
@@ -130,14 +138,24 @@ def test_the_ranker_is_deterministic_and_the_default_has_a_head_start():
     assert [r["role_key"] for r in tied] == ["a_twin", "b_twin"] and ss.is_close(tied)
 
 
-def test_the_brief_moves_the_build_to_the_specialist_and_preview_follows_it():
-    got = {k: _plan(_spec("standard_product_delivery"), b) for k, b in BRIEFS.items()}
+def test_the_judgment_moves_the_build_to_the_specialist_and_preview_follows_it():
+    judges = {"ui": judge(build="frontend_engineer"), "service": judge(build="backend_engineer"),
+              "generic": Calls()}
+    got = {k: _plan(_spec("standard_product_delivery"), b, decide=judges[k])
+           for k, b in BRIEFS.items()}
+    # The shortlist the judgment saw holds the specialist, and the plain role agent.
+    asked = {c["step_id"]: c for c in judges["ui"].calls[0]}
+    assert {"frontend_engineer", "backend_engineer"} <= {
+        x["role_key"] for x in asked["build"]["candidates"]}
+    assert asked["build"]["plain"] == "engineering_captain"
+    assert all(x["about"] for x in asked["build"]["candidates"]), "each says what it is"
     assert got["ui"]["steps"]["build"]["agent"] == "frontend_engineer"
-    assert got["ui"]["steps"]["build"]["how"] == "ranked"
-    assert "Frontend Developer" in got["ui"]["steps"]["build"]["why"], "the template is the why"
+    assert got["ui"]["steps"]["build"]["how"] == "model"
+    assert "weak" not in got["ui"]["steps"]["build"]
     assert got["service"]["steps"]["build"]["agent"] == "backend_engineer"
-    assert got["generic"]["steps"]["build"] == {**got["generic"]["steps"]["build"],
-                                                "agent": "engineering_captain", "how": "default"}
+    assert got["generic"]["steps"]["build"] == {
+        **got["generic"]["steps"]["build"], "agent": "engineering_captain", "how": "default",
+        "weak": True, "suggested": None}
     # The builder starts the app it built.
     assert got["ui"]["steps"]["preview"]["agent"] == "frontend_engineer"
     assert got["ui"]["steps"]["preview"]["how"] == "follows"
@@ -213,16 +231,22 @@ def test_an_explicit_captain_is_never_replaced(workflow):
             assert plan["steps"][step["id"]]["how"] == "named"
 
 
-# ── Model calls: none when clear, one batched call when close ────────────────────────────────
+# ── The judgment: at most one call per start ──────────────────────────────────────────────
 
 @pytest.mark.parametrize("workflow", ["standard_product_delivery", "minor_feature", "fast_fix",
                                       "backend_service_setup", "ux_certification",
                                       "incident_response", "security_review"])
 @pytest.mark.parametrize("brief", sorted(BRIEFS))
-def test_no_model_call_when_the_choice_is_clear(workflow, brief):
+def test_one_judgment_per_start_over_shortlists_that_hold_the_plain_role(workflow, brief):
     calls = Calls()
     plan = _plan(_spec(workflow), BRIEFS[brief], decide=calls)
-    assert calls.calls == [] and plan["model"]["asked"] is False
+    assert len(calls.calls) <= 1 and plan["model"]["asked"] is bool(calls.calls)
+    on_duty = {a["role_key"] for a in AGENTS}
+    for item in calls.calls[0] if calls.calls else []:
+        keys = [x["role_key"] for x in item["candidates"]]
+        assert len(keys) <= ss.SHORTLIST + 1 and set(keys) <= on_duty
+        if item["plain"]:
+            assert item["plain"] in keys, "the plain role agent is always on the shortlist"
 
 
 def _twins():
@@ -241,7 +265,7 @@ def _twins():
     return agents, spec
 
 
-def test_a_close_call_is_one_batched_decision_and_an_out_of_list_pick_is_refused():
+def test_the_judgment_is_one_call_and_an_out_of_list_pick_is_plain():
     agents, spec = _twins()
     calls = Calls(lambda close: {"status": "decided",
                                  "assignments": {"build": "ui_engineer_b", "audit": "qa"},
@@ -249,26 +273,27 @@ def test_a_close_call_is_one_batched_decision_and_an_out_of_list_pick_is_refused
     plan = _plan(spec, UI, agents, decide=calls)
     assert len(calls.calls) == 1, "one call for the whole workflow"
     asked = {c["step_id"]: {x["role_key"] for x in c["candidates"]} for c in calls.calls[0]}
-    assert asked == {"build": {"ui_engineer_a", "ui_engineer_b"},
-                     "audit": {"ui_engineer_a", "ui_engineer_b"}}
+    assert {"ui_engineer_a", "ui_engineer_b", "engineering_captain"} <= asked["build"]
+    assert asked["audit"] == {"ui_engineer_a", "ui_engineer_b"}
     assert plan["steps"]["build"] | {} == {**plan["steps"]["build"], "agent": "ui_engineer_b",
                                            "how": "model", "why": "owns the dashboard"}
-    # The preview follows the decided builder.
+    # The preview follows the judged builder.
     assert plan["steps"]["preview"]["agent"] == "ui_engineer_b"
-    # 'qa' is not one of the audit step's agents: refused, the rule's answer stands.
-    assert plan["steps"]["audit"]["agent"] is None and plan["steps"]["audit"]["how"] == "at_run_time"
+    # 'qa' is not one of the audit step's agents: never taken, the step stays plain.
+    audit = plan["steps"]["audit"]
+    assert audit["agent"] is None and audit["how"] == "at_run_time" and audit["weak"] is True
     assert plan["model"]["asked"] and plan["model"]["status"] == "decided"
     assert len(calls.calls[0]) <= ss.MAX_MODEL_STEPS
-    assert all(len(c["candidates"]) <= ss.MODEL_CHOICES for c in calls.calls[0])
 
 
-def test_a_close_call_with_no_model_answering_keeps_the_rule_and_says_so():
+def test_with_no_model_answering_the_plain_role_runs_weak_with_no_suggestion():
     agents, spec = _twins()
     calls = Calls({"status": "no_model", "reason": "no model connected"})
     plan = _plan(spec, UI, agents, decide=calls)
     assert len(calls.calls) == 1
     build = plan["steps"]["build"]
-    assert build["agent"] in ("ui_engineer_a", "ui_engineer_b") and build["how"] == "ranked"
+    assert (build["agent"], build["how"]) == ("engineering_captain", "default")
+    assert build["weak"] is True and build["suggested"] is None
     assert "no model answered" in build["why"]
     assert plan["model"]["status"] == "no_model"
 
@@ -281,14 +306,17 @@ def test_the_scripted_engine_answers_the_one_batched_decision():
                         "arguments": {"assignments": {"build": "ui_engineer_b"},
                                       "reasons": {"build": "the dashboard is UI work"}}})
     model = DecisionModel("assign", reply=reply)
-    close = [{"step_id": "build", "label": "Build", "candidates": [
-        {"role_key": "ui_engineer_a", "name": "A", "mission": "screens", "template": ""},
-        {"role_key": "ui_engineer_b", "name": "B", "mission": "screens", "template": ""}]}]
+    close = [{"step_id": "build", "label": "Build", "plain": "engineering_captain",
+              "stack": {"languages": ["node"], "surfaces": ["ui"]}, "candidates": [
+                  {"role_key": "ui_engineer_a", "name": "A", "about": "screens", "notes": []},
+                  {"role_key": "ui_engineer_b", "name": "B", "about": "screens", "notes": []}]}]
     settings = types.SimpleNamespace(**vars(SETTINGS), agent_decision_confidence=0.0)
     got = ss.ask_model(None, settings, "p_none", UI, close, adapter=model)
     assert got["status"] == "decided", got
     assert got["assignments"] == {"build": "ui_engineer_b"}
     assert len(model.prompts) == 1 and "ui_engineer_a" in model.prompts[0]
+    assert "plain: keep the plain role agent (engineering_captain)" in model.prompts[0]
+    assert "The project's languages: node." in model.prompts[0]
 
 
 # ── No model connected: exactly as today ─────────────────────────────────────────────────────
@@ -335,7 +363,7 @@ def _build_step():
 
 
 def test_the_proposal_runs_and_says_why(on_duty):
-    plan = _plan(_spec("standard_product_delivery"), UI)
+    plan = _plan(_spec("standard_product_delivery"), UI, decide=judge(build="frontend_engineer"))
     run_input = {"directive": UI, ss.RUN_STAFFING: plan}
     step = step_agents.with_run_agent(None, "p", _build_step(), run_input)
     assert step["captain"] == "frontend_engineer" and step_agents.is_default_captain(step), \
@@ -366,7 +394,7 @@ def test_an_operator_assignment_always_wins(on_duty):
 
 
 def test_a_proposed_agent_paused_since_the_start_hands_the_step_back(on_duty):
-    plan = _plan(_spec("standard_product_delivery"), UI)
+    plan = _plan(_spec("standard_product_delivery"), UI, decide=judge(build="frontend_engineer"))
     on_duty.off.add("frontend_engineer")
     step = step_agents.with_run_agent(None, "p", _build_step(),
                                       {"directive": UI, ss.RUN_STAFFING: plan})
@@ -476,9 +504,12 @@ def test_a_run_started_from_a_prompt_carries_its_proposal_and_grants_nothing(pro
     stored = _start(conn, pid, version_id, {"directive": UI, "title": "Sales dashboard",
                                             "repository": "acme/web", ss.RUN_STAFFING: forged})
     staffing = stored[ss.RUN_STAFFING]
-    assert staffing["steps"]["build"]["agent"] == "frontend_engineer", "a caller cannot forge it"
-    assert staffing["steps"]["build"]["how"] == "ranked"
-    assert staffing["steps"]["preview"]["agent"] == "frontend_engineer"
+    # start_run makes no judgment (it holds the reach lock): the plain role agent, weak.
+    assert staffing["steps"]["build"]["agent"] == "engineering_captain", "a caller cannot forge it"
+    assert staffing["steps"]["build"]["how"] == "default"
+    assert staffing["steps"]["build"]["weak"] is True
+    assert staffing["steps"]["build"]["suggested"] is None
+    assert staffing["steps"]["preview"]["agent"] == "engineering_captain"
     assert staffing["steps"]["more_tests"]["agent"] == "qa"
     assert staffing["model"]["connected"] and calls.calls == [], "start_run never asks a model"
     assert staffing["settled"] == "rule"
@@ -488,12 +519,11 @@ def test_a_run_started_from_a_prompt_carries_its_proposal_and_grants_nothing(pro
     build = next(s for s in spec["steps"] if s["id"] == "build")
     step = step_agents.with_run_agent(conn, pid, build, stored)
     ran = step_agents.resolve(conn, None, pid, step, actor="ceo")
-    assert (ran["agent"], ran["how"]) == ("frontend_engineer", "proposed")
-    # The consent asks for the agent that will build, not the default it replaced.
+    assert ran["agent"] == "engineering_captain"
     from boss_engine.identity import consent
 
     roles, _, _ = consent.workflow_needs(conn, pid, {"steps": [build]}, stored)
-    assert "frontend_engineer" in roles
+    assert "engineering_captain" in roles
 
 
 def test_a_generic_prompt_and_no_model_leave_the_run_as_published(project, monkeypatch):
@@ -551,16 +581,19 @@ def test_whoever_checks_a_change_is_never_proposed_to_build_it():
 
 def test_whoever_builds_a_change_is_never_proposed_to_check_it():
     agents, spec = _twins()
-    # ui_engineer_a reviews by default, so the build — a tie between the twins — goes to b with
-    # no model call, and a model pick of a for the build would be refused.
+    # ui_engineer_a reviews by default, so it is not on the build's shortlist, and a judgment
+    # naming it for the build is plain.
     spec = _with_review(spec, "ui_engineer_a")
     calls = Calls(lambda close: {"status": "decided",
                                  "assignments": {"build": "ui_engineer_a"}, "reasons": {}})
     plan = _plan(spec, UI, agents, decide=calls)
-    assert plan["steps"]["build"]["agent"] == "ui_engineer_b"
+    assert plan["steps"]["build"]["agent"] == "engineering_captain"
     assert plan["steps"]["review"]["agent"] == "ui_engineer_a"
-    assert all(c["step_id"] != "build" for close in calls.calls for c in close)
-    # A model pick of an agent already on the other side of the run is refused too.
+    build = next(c for c in calls.calls[0] if c["step_id"] == "build")
+    assert "ui_engineer_a" not in {x["role_key"] for x in build["candidates"]}
+    plan = _plan(spec, UI, agents, decide=judge(build="ui_engineer_b"))
+    assert plan["steps"]["build"]["agent"] == "ui_engineer_b"
+    # A judgment of an agent already on the other side of the run is refused too.
     out = {"steps": {"build": {"agent": "ui_engineer_b", "how": "ranked", "why": "rule",
                                "alternatives": []}}, "model": {}}
     close = [{"step_id": "build", "side": "build", "candidates": [
@@ -571,12 +604,14 @@ def test_whoever_builds_a_change_is_never_proposed_to_check_it():
     assert out["steps"]["build"]["agent"] == "ui_engineer_b"
 
 
-def test_without_a_decide_a_close_step_keeps_the_rule_and_no_model_is_asked():
+def test_without_a_judgment_the_plain_role_runs_and_no_model_is_asked():
     agents, spec = _twins()
     plan = ss.plan(spec, UI, agents, settings=SETTINGS, decide=None)
     assert plan["model"]["status"] == "not_asked" and not plan["model"]["asked"]
-    assert plan["steps"]["build"]["agent"] in ("ui_engineer_a", "ui_engineer_b")
-    assert "no model is asked here" in plan["steps"]["build"]["why"]
+    build = plan["steps"]["build"]
+    assert (build["agent"], build["weak"], build["suggested"]) == ("engineering_captain", True,
+                                                                   None)
+    assert "no model judges the prompt here" in build["why"]
 
 
 # ── The one model call happens outside every transaction (Postgres, committed rows) ─────────
@@ -588,7 +623,7 @@ def committed(pg_engine, monkeypatch):
     from boss_engine.services import workflows
 
     monkeypatch.setattr(ss, "_model_ready", lambda *a, **k: True)
-    ss._CACHE.clear()  # noqa: SLF001
+    ss._JUDGED.clear()  # noqa: SLF001
     suffix = uuid.uuid4().hex[:8]
     org, ws, pid = f"org_sc_{suffix}", f"ws_sc_{suffix}", f"p_sc_{suffix}"
     with pg_engine.begin() as conn:
@@ -611,7 +646,8 @@ def committed(pg_engine, monkeypatch):
                                       spec=_spec("standard_product_delivery"))
     yield pid, v["id"]
     with pg_engine.begin() as conn:
-        for table in ("workflow_step_runs", "workflow_runs", "workflow_mappings",
+        for table in ("step_staffing_proposals", "workflow_schedules",
+                      "workflow_step_runs", "workflow_runs", "workflow_mappings",
                       "workflow_versions", "workflow_definitions", "events", "receipts",
                       "roles"):
             try:
@@ -631,8 +667,11 @@ def test_the_one_model_call_is_made_with_no_transaction_and_no_lock_held(pg_engi
         assert not connection.in_transaction(), "a model call inside a transaction"
         assert boss_db.open_transactions() == (), "a model call while a begin() is open"
         with pg_engine.connect() as probe:  # the reach lock is free: a start could take it now
-            assert probe.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
-                                      "AND granted AND pid <> pg_backend_pid()")).scalar() == 0
+            # This database's locks only: pg_locks lists every database on the server.
+            assert probe.execute(text(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted "
+                "AND pid <> pg_backend_pid() AND database = (SELECT oid FROM pg_database "
+                "WHERE datname = current_database())")).scalar() == 0
         seen.append([c["step_id"] for c in close])
         return {"status": "decided", "assignments": {"build": "ui_engineer_b"},
                 "reasons": {"build": "owns the dashboard"}}
@@ -640,13 +679,14 @@ def test_the_one_model_call_is_made_with_no_transaction_and_no_lock_held(pg_engi
     run_input = {"directive": UI, "title": "Sales dashboard"}
     proposal = ss.settle_for_start(pg_engine, SETTINGS, pid, run_input=run_input,
                                    workflow_key="spd", decide=decide)
-    assert seen == [["build"]], "one batched call"
+    assert len(seen) == 1 and "build" in seen[0], "one judgment for the whole start"
     assert proposal["steps"]["build"]["agent"] == "ui_engineer_b"
     assert proposal["workflow_version_id"] == version_id and proposal["settled"] == "start_door"
     # A consent 409 pressed again: the same start, the cached proposal, no second model call.
     again = ss.settle_for_start(pg_engine, SETTINGS, pid, run_input=run_input,
                                 workflow_key="spd", decide=decide)
-    assert again is proposal and len(seen) == 1
+    assert again["steps"] == proposal["steps"] and again["settled"] == "stored"
+    assert len(seen) == 1
     # start_run applies it as given, and asks no model of its own.
     from boss_engine.services import workflows
 
@@ -671,7 +711,7 @@ def test_inside_a_transaction_the_model_is_never_asked(pg_engine, committed, mon
                                        run_input={"directive": UI, "title": "Dashboard"},
                                        decide=lambda *a: pytest.fail("asked a model"))
     assert proposal["model"]["status"] == "not_asked"
-    # start_run, on a close call, decides by rule — the schedule, child-run and retry path.
+    # start_run makes no judgment — the schedule, child-run and retry path: plain, weak.
     with pg_engine.begin() as conn:
         run = workflows.start_run(conn, project_id=pid, actor="ceo",
                                   input_data={"directive": UI, "title": "Dashboard"},
@@ -681,7 +721,8 @@ def test_inside_a_transaction_the_model_is_never_asked(pg_engine, committed, mon
                               {"r": run["id"]}).scalar()
     staffing = stored[ss.RUN_STAFFING]
     assert staffing["model"]["status"] == "not_asked"
-    assert staffing["steps"]["build"]["agent"] in ("ui_engineer_a", "ui_engineer_b")
+    assert staffing["steps"]["build"]["agent"] == "engineering_captain"
+    assert staffing["steps"]["build"]["weak"] is True
     # A proposal made for another version, or another prompt, is not taken as given.
     with pg_engine.begin() as conn:
         run = workflows.start_run(conn, project_id=pid, actor="ceo",
