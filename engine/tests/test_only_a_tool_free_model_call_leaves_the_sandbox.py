@@ -110,3 +110,86 @@ def test_an_optional_call_tries_a_tool_free_engine_before_one_with_tools(monkeyp
                         or choice.engine)
     mr.optional_call_adapter(None, None, "p")
     assert built[0] == "claude_code"
+
+
+# ── follow-up hardening: an allowlist of flags, the program by position only ─────────────────
+
+import pytest  # noqa: E402
+
+_BASE = ["claude", "-p", "x", "--output-format", "json", *NO_TOOLS]
+
+
+@pytest.mark.parametrize("extra", [
+    ["--chrome"], ["--ide"], ["--setting-sources", "user"], ["--tools", ""],
+    ["--tools", "Bash"], ["--output-format", "text"], ["--max-turns", "x"],
+    ["--continue"], ["--fork-session"], ["--model"]])
+def test_any_flag_outside_the_allowlist_or_a_second_tools_is_not_tool_free(tmp_path, extra):
+    assert tool_free(_BASE, str(tmp_path))
+    assert not tool_free([*_BASE, *extra], str(tmp_path)), extra
+
+
+def test_tools_must_be_given_exactly_once_and_empty(tmp_path):
+    no_tools = [a for a in _BASE if a != "--tools"]
+    no_tools.remove("")
+    assert not tool_free(no_tools, str(tmp_path))
+    assert not tool_free([*no_tools, "--tools", "Read"], str(tmp_path))
+
+
+@pytest.mark.parametrize("argv", [
+    ["sh", "-c", "x", "claude", *NO_TOOLS[:0], "-p", "y", *NO_TOOLS],
+    ["codex", "exec", "claude", "-p", "y", *NO_TOOLS],
+    ["nice", "-n", "19", "python3", "claude", "-p", "y", *NO_TOOLS],
+    ["nice", "claude", "-p", "y", *NO_TOOLS],
+    ["env", "claude", "-p", "y", *NO_TOOLS]])
+def test_the_program_is_argv0_or_after_the_known_wrappers_never_a_later_argument(tmp_path, argv):
+    assert not tool_free(argv, str(tmp_path)), argv
+
+
+def test_the_low_priority_wrappers_and_a_path_to_claude_are_recognised(tmp_path):
+    for prefix in ([], ["nice", "-n", "19"], ["nice", "-n", "19", "ionice", "-c", "3"]):
+        assert tool_free([*prefix, "/usr/local/bin/claude", "-p", "y", *NO_TOOLS],
+                         str(tmp_path)), prefix
+
+
+def test_maven_and_gradle_get_the_egress_proxy_as_an_address(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from boss_engine.services import sandbox_identity as si
+    from boss_engine.services import toolchains
+
+    seen = {}
+    monkeypatch.setenv(si.EGRESS_CONNECT_ENV, "http://egress:8091")
+    monkeypatch.setattr(si, "proxy_by_address",
+                        lambda url, **k: url.replace("egress", "172.18.0.5"))
+    monkeypatch.setattr(toolchains, "write_proxy_config",
+                        lambda home, url: seen.setdefault("url", url))
+    monkeypatch.setattr(toolchains, "restore_cache", lambda *a, **k: None)
+    si._seed_toolchains(SimpleNamespace(home=tmp_path, key="k"), "p")
+    assert seen["url"] == "http://172.18.0.5:8091"
+
+
+# ── a value slot never smuggles a flag (PR #438 review) ───────────────────────────────────────
+
+@pytest.mark.parametrize("argv", [
+    ["claude", "-p", '--mcp-config={"mcpServers":{}}', *NO_TOOLS],
+    ["claude", "-p", "--dangerously-skip-permissions", *NO_TOOLS],
+    ["claude", "-p", "--", *NO_TOOLS],
+    ["claude", "-p", "- a list", *NO_TOOLS],
+    ["claude", "-p", "x", "--resume", "--settings=/tmp/hooks.json", *NO_TOOLS],
+    ["claude", "-p", "x", "--system-prompt", "--allowedTools=Bash", *NO_TOOLS],
+    ["claude", "-p", "x", "--model", "--", *NO_TOOLS]])
+def test_a_value_that_starts_with_a_dash_is_read_as_a_flag_so_it_is_not_tool_free(tmp_path, argv):
+    assert not tool_free(argv, str(tmp_path)), argv
+
+
+def test_a_prompt_that_starts_with_a_dash_goes_on_stdin_and_stays_tool_free(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    adapter = cca.ClaudeCliAdapter.__new__(cca.ClaudeCliAdapter)
+    adapter.settings = SimpleNamespace(claude_cli_model=None)
+    adapter.model_override = None
+    monkeypatch.setattr(adapter, "_claude_bin", lambda: "claude", raising=False)
+    for prompt in ("--mcp-config=x.json", "- first\n- second"):
+        cmd, via_stdin = adapter._command(prompt, None)
+        assert via_stdin and prompt not in cmd
+        assert tool_free(cmd, str(tmp_path)), cmd

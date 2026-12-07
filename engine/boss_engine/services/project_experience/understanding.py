@@ -316,7 +316,8 @@ SUBJECTS = ("work", "new_app", "rule_change")
 def turn(connection: Optional[Connection], settings: Any, project_id: str, *, subject: str,
          actor: str, agent: str, message: str, situation: str, external_ref: str,
          schema: Mapping[str, Any], context: Mapping[str, Any], rules: str, check: Any = None,
-         adapter: Any = None, decider: Any = None, seconds: float = TURN_SECONDS) -> Any:
+         adapter: Any = None, decider: Any = None, seconds: float = TURN_SECONDS,
+         context_limit: int = 14000) -> Any:
     """ONE TURN OF HELM'S UNDERSTANDING, whatever the brief is about (`subject`): a structured
     decision through the one agent pipeline (AgentService.decide, BOSSAPP-759) whose single
     choice is "brief", with the brief as its validated arguments and the caller's check, inside
@@ -335,7 +336,7 @@ def turn(connection: Optional[Connection], settings: Any, project_id: str, *, su
             choices=[Choice("brief", "write or update the brief, as arguments", acts=False,
                             label="Write the brief", arguments=dict(schema))],
             context=dict(context), brief=rules, check=check, adapter=adapter, decider=decider,
-            min_confidence=0.0, context_limit=14000)
+            min_confidence=0.0, context_limit=int(context_limit))
 
 
 def timed_out(decision: Any) -> bool:

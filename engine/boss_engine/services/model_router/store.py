@@ -563,15 +563,16 @@ def route(connection: Any, settings: Any, request: RouteRequest, *,
           ledger: Optional[EscalationLedger] = None, record_it: bool = True) -> RouteDecision:
     """The one call sites use: snapshot (cached), route (pure), record (one insert)."""
     mode = (request.mode_override or mode_of(connection, settings, request.project_id))
+    source: Optional[dict[str, Any]] = None
     if request.agent_policy is None and request.role and request.kind in AGENT_KINDS:
         # AN AGENT'S POLICY TRAVELS WITH ITS ROLE (re-check H1): whichever path asks for an
         # agent's model — Talk, a panel seat, an agent step — its Local/Pinned policy binds,
         # in Smart and Fixed, without each caller having to remember to look it up.
         from dataclasses import replace
 
-        found = agent_model_policy(connection, request.project_id, request.role)
-        if found:
-            request = replace(request, agent_policy=found)
+        source = agent_model_policy_source(connection, request.project_id, request.role)
+        if source:
+            request = replace(request, agent_policy=source["policy"])
     agent_mode = str((request.agent_policy or {}).get("selection_mode") or "router").lower()
     # A Fixed route needs the connected sources only; Smart, Shadow (which runs Smart
     # counterfactually), an agent's Local/Pinned policy, or an experiment's Smart arm on a Fixed
@@ -595,9 +596,28 @@ def route(connection: Any, settings: Any, request: RouteRequest, *,
 
             request = replace(request, session_pin=Target(prior["engine"], prior.get("model")))
     decision = _fit_model(ROUTER.route(request, snap, ledger=ledger))
+    decision = _say_which_profile(connection, request, decision, source)
     if record_it and connection is not None:
         record(connection, decision)
     return decision
+
+
+def _say_which_profile(connection: Any, request: RouteRequest, decision: RouteDecision,
+                       source: Optional[dict[str, Any]]) -> RouteDecision:
+    """A route an agent's Studio policy bound says WHICH PROFILE set it ("Why this model"), so a
+    pinned model is never a mystery of which of a role's many profiles won (BOSSAPP-1566)."""
+    policy = request.agent_policy or {}
+    binds = (str(policy.get("selection_mode") or "router").lower() in ("local", "pinned")
+             or policy.get("pinned_harness") or policy.get("pinned_engine"))
+    if not binds or not request.role:
+        return decision
+    if source is None:
+        source = agent_model_policy_source(connection, request.project_id, request.role)
+    if not source or source["policy"] != dict(policy):
+        return decision
+    from dataclasses import replace
+
+    return replace(decision, why=(*decision.why, f"Model policy set by {source['label']}"))
 
 
 def _fit_model(decision: RouteDecision) -> RouteDecision:
@@ -712,21 +732,163 @@ def last_route(connection: Any, unit_id: str, step: str, ref: Optional[str] = No
 
 def agent_model_policy(connection: Any, project_id: Optional[str], role_key: Optional[str]
                        ) -> Optional[dict[str, Any]]:
-    """The Agent Studio model policy of the agent holding `role_key`: its published version's,
-    else its newest draft's. None when the agent was never built in Agent Studio."""
+    """The Agent Studio model policy that binds the agent holding `role_key` (see
+    `agent_model_policy_source` for which profile that is). None when no profile sets one."""
+    found = agent_model_policy_source(connection, project_id, role_key)
+    return found["policy"] if found else None
+
+
+#: How the profile that sets a role's model policy was chosen, in the operator's words.
+POLICY_FROM = {
+    "linked": "the template linked to this agent",
+    "operator": "the profile an operator built for this agent",
+    "shipped": "this agent's own shipped profile",
+}
+
+
+def agent_model_policy_source(connection: Any, project_id: Optional[str],
+                              role_key: Optional[str]) -> Optional[dict[str, Any]]:
+    """WHICH STUDIO PROFILE SETS THIS AGENT'S MODEL, and its policy (BOSSAPP-1566).
+
+    A role carries many Studio profiles: every Agency template names a shared role key, so 20+
+    profiles sit on `software_engineer` once a library is installed. The policy used to be "the
+    newest version row", so whichever template was installed last silently chose the model for
+    every step that role runs. Installing a template is not choosing a model. In order:
+
+      1. linked   — the profile of the template linked to the agent (`agent_template_links`);
+      2. operator — a profile whose policy a PERSON set: built in the Studio, or a shipped /
+                    template profile whose policy an operator edited (it no longer matches the
+                    file it was seeded from). The one they changed last: their latest decision;
+      3. shipped  — an unedited core shipped profile on the role, chosen by key, never by
+                    install order.
+
+    A profile with no policy never wins a tier; the next tier answers. An unedited profile
+    installed from the Agency library sets the model only when it is the linked one.
+    Returns {policy, agent_key, name, how, version, label} or None."""
     if connection is None or not project_id or not role_key:
         return None
     try:
         with connection.begin_nested():
-            row = connection.execute(
-                text("SELECT model_policy FROM agent_versions WHERE project_id = :p "
-                     "AND role_key = :r AND status <> 'retired' "
-                     "ORDER BY (status = 'published') DESC, version DESC LIMIT 1"),
-                {"p": project_id, "r": role_key}).mappings().first()
+            rows = [dict(r) for r in connection.execute(
+                text("SELECT d.agent_key, d.name, d.source, v.version, v.status, v.model_policy, "
+                     "v.provenance, COALESCE(v.published_at, v.created_at) AS at "
+                     "FROM agent_versions v JOIN agent_definitions d "
+                     "ON d.id = v.agent_definition_id "
+                     "WHERE v.project_id = :p AND v.role_key = :r AND v.status <> 'retired' "
+                     "AND d.status <> 'retired'"),
+                {"p": project_id, "r": role_key}).mappings().all()]
     except Exception:  # noqa: BLE001
+        log.debug("agent model policy: profiles unreadable for %s", role_key, exc_info=True)
         return None
-    policy = _json(row["model_policy"]) if row else {}
-    return policy or None
+    best: dict[str, dict[str, Any]] = {}
+    for row in rows:  # one version per profile: its published one, else its newest draft
+        key = str(row["agent_key"])
+        rank = (row["status"] == "published", int(row["version"] or 0))
+        if key not in best or rank > (best[key]["status"] == "published",
+                                      int(best[key]["version"] or 0)):
+            best[key] = row
+    with_policy = [r for r in best.values() if _json(r["model_policy"])]
+    chosen, how = None, None
+    linked = linked_template(connection, project_id, role_key)
+    if linked:
+        chosen = next((r for r in with_policy if r["agent_key"] == linked), None)
+        how = "linked" if chosen else None
+    if chosen is None:
+        operator = [r for r in with_policy if _set_by_a_person(r)]
+        if operator:
+            chosen = max(operator, key=lambda r: (r["status"] == "published", str(r["at"] or ""),
+                                                  int(r["version"] or 0), str(r["agent_key"])))
+            how = "operator"
+    if chosen is None:
+        shipped = [r for r in with_policy if not _from_library(r)]
+        if shipped:
+            chosen = min(shipped, key=lambda r: (str(r["agent_key"]) != role_key,
+                                                 r["status"] != "published", str(r["agent_key"])))
+            how = "shipped"
+    if chosen is None:
+        return None
+    return {"policy": _json(chosen["model_policy"]), "agent_key": str(chosen["agent_key"]),
+            "name": str(chosen.get("name") or chosen["agent_key"]), "how": how,
+            "version": int(chosen["version"] or 0),
+            "label": f"{chosen.get('name') or chosen['agent_key']} ({POLICY_FROM[how]})"}
+
+
+#: The policy keys that change which model runs (router._agent_mode / _agent_harness / pins).
+_BINDING_KEYS = ("selection_mode", "pinned_model", "pinned_harness", "pinned_engine")
+
+
+def _binding(policy: Mapping[str, Any]) -> tuple:
+    return (str(policy.get("selection_mode") or "router").lower(),
+            *(str(policy.get(k) or "") for k in _BINDING_KEYS[1:]))
+
+
+def _set_by_a_person(row: Mapping[str, Any]) -> bool:
+    """Did a person set this profile's model policy? Yes for a profile not seeded from the spec
+    pack (Studio-built), and for a seeded one whose policy no longer matches the file it was
+    seeded from — an operator pinned a model on it. Studio edits keep the profile's `specpack`
+    source and may round-trip its provenance, so the file is the only honest comparison."""
+    provenance = _json(row.get("provenance"))
+    if str(row.get("source") or "") != "specpack" or provenance.get("source") != "specpack":
+        return True
+    shipped = _shipped_policy(str(provenance.get("path") or ""))
+    if shipped is None:
+        return True  # claims a shipped file that is not there: not BOSS's own policy
+    return _binding(_json(row.get("model_policy"))) != _binding(shipped)
+
+
+_SHIPPED_POLICIES: dict[str, Optional[dict[str, Any]]] = {}
+
+
+def _shipped_policy(path: str) -> Optional[dict[str, Any]]:
+    """The model policy a spec-pack profile file ships with (cached per path)."""
+    if path in _SHIPPED_POLICIES:
+        return _SHIPPED_POLICIES[path]
+    policy: Optional[dict[str, Any]] = None
+    try:
+        import yaml
+
+        from ...config import get_settings
+
+        root = get_settings().specpack_root
+        file = (root / path).resolve()
+        if path and str(file).startswith(str(root.resolve())) and file.is_file():
+            payload = yaml.safe_load(file.read_text(encoding="utf-8")) or {}
+            policy = dict((payload.get("version") or {}).get("model_policy") or {})
+    except Exception:  # noqa: BLE001
+        log.debug("agent model policy: shipped file %s unreadable", path, exc_info=True)
+        policy = None
+    _SHIPPED_POLICIES[path] = policy
+    return policy
+
+
+def _from_library(row: Mapping[str, Any]) -> bool:
+    """A profile installed from the Agency template library (not one of BOSS's own)."""
+    provenance = _json(row.get("provenance"))
+    return str(provenance.get("path") or "").startswith("agents/agency/")
+
+
+def linked_template(connection: Any, project_id: str, role_key: str) -> Optional[str]:
+    """The template LINKED to this agent (BOSSAPP-1564's `agent_template_links`, status
+    'linked'; a 'suggested' link decides nothing). None when the table is not there yet."""
+    try:
+        with connection.begin_nested():
+            if not connection.execute(text("SELECT to_regclass('agent_template_links')")).scalar():
+                return None
+    except Exception:  # noqa: BLE001
+        log.debug("agent model policy: template links unreadable", exc_info=True)
+        return None
+    for sql in ("SELECT template_id FROM agent_template_links WHERE project_id = :p "
+                "AND role_key = :r AND status = 'linked' ORDER BY updated_at DESC LIMIT 1",
+                "SELECT template_id FROM agent_template_links WHERE project_id = :p "
+                "AND role_key = :r LIMIT 1"):
+        try:
+            with connection.begin_nested():
+                value = connection.execute(text(sql), {"p": project_id, "r": role_key}).scalar()
+            return str(value) if value else None
+        except Exception:  # noqa: BLE001 — an older shape of the table: say so, try the core
+            log.debug("agent_template_links does not have the expected columns; "
+                      "reading template_id alone", exc_info=True)
+    return None
 
 
 def routes_for(connection: Any, unit_id: str) -> list[dict[str, Any]]:
@@ -773,5 +935,6 @@ def observe(connection: Any, settings: Any, project_id: Optional[str], engine: s
                             error=error, ok_model=ok_model, now=now)
 
 
-__all__ = ["PolicyConflict", "PolicyError", "MODEL_WINDOWS", "effective_policy", "invalidate",
+__all__ = ["PolicyConflict", "PolicyError", "MODEL_WINDOWS", "agent_model_policy",
+           "agent_model_policy_source", "effective_policy", "linked_template", "invalidate",
            "observe", "record", "route", "routes_for", "save_policy", "snapshot"]

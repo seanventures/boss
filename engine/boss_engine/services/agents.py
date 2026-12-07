@@ -1163,6 +1163,10 @@ def create_agent(
                {"skills": skill_ids, "mcp_servers": [s["id"] for s in servers],
                 "reports_to": parent, "born_from": origin})
     _record_version(connection, project_id, key, actor)
+    # WHICH AGENCY TEMPLATE IT IS (BOSSAPP-1564): the rule's pass, no spend, never blocks.
+    from . import agent_templates
+
+    agent_templates.map_new_agent(connection, project_id, key, actor=actor)
     return {**get_agent(connection, project_id, key), "warnings": warnings}
 
 
@@ -1233,6 +1237,9 @@ def _install_shipped(connection: Connection, project_id: str, key: str,
         _grant(connection, project_id, actor)
     emit_event(connection, project_id, "agent.created", actor, "role", key,
                {"skills": [], "mcp_servers": [], "reports_to": None, "born_from": origin})
+    from . import agent_templates
+
+    agent_templates.map_new_agent(connection, project_id, key, actor=actor)
     return {**get_agent(connection, project_id, key), "warnings": []}
 
 
@@ -1584,6 +1591,10 @@ def delete_agent(connection: Connection, project_id: str, role_key: str, *,
     from .agent_instructions import drop_for_agent
 
     drop_for_agent(connection, project_id, key)
+    # ITS TEMPLATE LINKS GO TOO: a new agent under this key is mapped afresh.
+    from . import agent_templates
+
+    agent_templates.forget_role(connection, project_id, key)
     # ITS STUDIO PROFILES ARE RETIRED, NOT DELETED: their runs and tests are evidence.
     profiles = studio_profiles(connection, project_id, key)
     for profile in profiles:

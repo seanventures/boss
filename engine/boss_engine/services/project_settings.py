@@ -477,6 +477,62 @@ KNOBS: dict[str, dict[str, Any]] = {
                 "(0 = 1: the split is off; 2 or more opts in).",
         "kind": "int", "min": 0, "max": 8,
     },
+    # THE FIT CHECK (BOSSAPP-1570, services/workflow_fit.py), read by Add project's Helm turn.
+    "dynamic_workflow_design": {
+        "attr": "dynamic_workflow_design",
+        "label": "Dynamic workflow design",
+        "help": "On: when no standard workflow fits a new project's brief, BOSS may change or "
+                "design one (each designed workflow waits for your approval). Off: BOSS always "
+                "runs the closest standard workflow. 1 on, 0 off.",
+        "kind": "int", "min": 0, "max": 1,
+    },
+    "workflow_fit_reuse_threshold": {
+        "attr": "workflow_fit_reuse_threshold",
+        "label": "Fits well from",
+        "help": "The fit score (0-100) from which a standard workflow is used as it is, when "
+                "nothing the brief needs is missing (default 80).",
+        "kind": "int", "min": 0, "max": 100,
+    },
+    "workflow_fit_fork_threshold": {
+        "attr": "workflow_fit_fork_threshold",
+        "label": "Fits with changes from",
+        "help": "The fit score (0-100) from which a standard workflow is copied with one or two "
+                "steps added, rather than a new one designed (default 55).",
+        "kind": "int", "min": 0, "max": 100,
+    },
+    # THE DESIGN MEETING'S CAPS (BOSSAPP-1571, services/workflow_design.py).
+    "workflow_design_cost_cap_cents": {
+        "attr": "workflow_design_cost_cap_cents",
+        "label": "Design meeting cost cap (cents)",
+        "help": "The most a workflow fork or design meeting may spend, in cents (default 100 "
+                "= $1.00). Past it, the best standard workflow runs.",
+        "kind": "int", "min": 0, "max": 10_000,
+    },
+    "workflow_design_wall_clock_s": {
+        "attr": "workflow_design_wall_clock_s",
+        "label": "Design meeting time limit (seconds)",
+        "help": "How long a workflow design may take (default 600). Past it, the best "
+                "standard workflow runs.",
+        "kind": "int", "min": 30, "max": 3600,
+    },
+    "workflow_design_max_steps": {
+        "attr": "workflow_design_max_steps",
+        "label": "Designed workflow steps at most",
+        "help": "The most steps a designed workflow may have (2-12, default 12).",
+        "kind": "int", "min": 2, "max": 12,
+    },
+    "workflow_design_max_rounds": {
+        "attr": "workflow_design_max_rounds",
+        "label": "Design meeting rounds",
+        "help": "1: proposals only. 2 (default): proposals, then critique.",
+        "kind": "int", "min": 1, "max": 2,
+    },
+    "workflow_design_max_seats": {
+        "attr": "workflow_design_max_seats",
+        "label": "Design meeting seats",
+        "help": "The four core seats plus up to two specialists (4-6, default 6).",
+        "kind": "int", "min": 4, "max": 6,
+    },
     "decision_model": {
         "attr": "decision_model",
         "label": "Claude model for decisions",

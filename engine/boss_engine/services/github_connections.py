@@ -584,6 +584,13 @@ class GitHubConnectionService:
                 f"GitHub connection is {github_connection['status']}."
             )
         owner, name, full_name = self._normalize_repository(repository)
+        # A `local_<project>` owner is BOSS's own repository of that project, read from its
+        # directory: it is bound by local_projects for its own project, never as a GitHub
+        # repository (a project naming another's would read that project's code; BOSSAPP-1576).
+        from .local_repo import is_local_owner
+
+        if is_local_owner(owner):
+            raise ValueError("A local repository cannot be bound as a GitHub repository.")
         normalized_role = role.strip().lower()
         if normalized_role not in self.REPOSITORY_ROLES:
             raise ValueError(

@@ -2818,6 +2818,24 @@ def execute_step(
     return output
 
 
+def _boss_made_run(connection: Any, project_id: str, context: Any) -> bool:
+    """Whether this run's workflow is one BOSS designed or forked (or a copy of one), read from
+    the definition's provenance. Unreadable: True — the stricter reading."""
+    run_id = str((context or {}).get("run_id") or "") if isinstance(context, dict) else ""
+    if not run_id:
+        return False
+    from .workflow_guardrails import made_by_boss
+
+    try:
+        with connection.begin_nested():
+            definition = connection.execute(text(
+                "SELECT workflow_definition_id FROM workflow_runs WHERE id = :r"),
+                {"r": run_id}).scalar()
+    except Exception:  # noqa: BLE001
+        return True
+    return bool(definition) and made_by_boss(connection, project_id, str(definition))
+
+
 def _execute_step(
     connection: Connection,
     ctx: Any,
@@ -2917,6 +2935,9 @@ def _execute_step(
                     # D5 (AP-P2): the agent's run EXECUTES ON A WORKER. Admitted here with its
                     # job in this step's transaction; the step waits on it like a build.
                     on_worker=_agent_runs_on_workers(),
+                    # A WORKFLOW BOSS DESIGNED (read from provenance, never the spec): its agent
+                    # steps reach only the MCP servers they name (BOSSAPP-1571).
+                    mcp_only_named=_boss_made_run(connection, project_id, context),
                 )
         except (agent_steps.AgentStepError, step_agents.StepAgentError) as error:
             raise CapabilityExecutionError(str(error)) from error
@@ -8176,13 +8197,30 @@ def _follow_merge(connection: Connection, *, project_id: str, run_id: str, step:
                  "COALESCE(binding_snapshot, '{}'::jsonb) || jsonb_build_object('released_for', "
                  "CAST(:d AS text)), updated_at = now() WHERE id = :i AND status = 'waiting'"),
             {"d": qid, "i": step["id"]})
+    from . import pr_merge
+
+    # BOSS'S OWN RECORD IS READ ON EVERY WAKE; ONLY GITHUB IS RATIONED. The merge job moves a
+    # waiting step itself (`on_merge_landed`), but only a step whose `waiting` it can see: a
+    # merge that commits while the step's first look is still open finds no waiting step, and
+    # the wakes it sends (the build's record, the merge card executed) arrived here inside the
+    # 30 s GitHub throttle and were dropped — the run sat until a recheck past it, up to ~40 s.
+    # The onboarding chain e2e lives in that window: the Release manager's merge lands within
+    # ~0.5 s of the merge step's first look. Reading the record costs one query.
+    if pr_merge.merged_on_record(connection, project_id, build_run_id):
+        workflows.requeue_waiting_step(
+            connection, project_id=project_id, step_run_id=step["id"],
+            output={"note": "Merged.", "merged_build_run_id": build_run_id,
+                    **_decided_fields(merge_decided(connection, qid))},
+            event="workflow.merge_landed", data={"build_run_id": build_run_id,
+                                                  "decision_id": qid, "by": "record"})
+        return {"run_id": run_id, "step_id": step["step_id"], "outcome": "merged_on_record",
+                "build": build_run_id}
     try:
         last = datetime.fromisoformat(str(handle.get("looked_at") or ""))
     except ValueError:
         last = None
     if last is not None and (now_utc() - last).total_seconds() < _MERGE_LOOK_SECONDS:
         return None
-    from . import pr_merge
 
     seen = _unmerged_build(connection, project_id, build_run_id)
     if seen and seen.get("state") == pr_merge.CLOSED:

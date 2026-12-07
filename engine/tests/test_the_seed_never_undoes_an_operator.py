@@ -29,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SCANNED = [ROOT / "engine" / "boss_engine", ROOT / "apps" / "api" / "app", ROOT / "apps" / "worker"]
 
 #: The tables a seed fills and an operator can take things out of.
-SEEDED_TABLES = ("role_skills", "mcp_servers", "roles", "role_mcp_servers")
+SEEDED_TABLES = ("role_skills", "mcp_servers", "roles", "role_mcp_servers",
+                 "agent_template_links")
 
 #: Every function that INSERTs into one of them, and whose decision it carries out.
 WRITERS = {
@@ -45,6 +46,8 @@ WRITERS = {
     "services/ambient/squad_demo.py::ensure_demo_roles": "seed",
     # boss.agent/v1 (AP-P1a): a new agent from a spec a person posted or imported.
     "agents/versions.py::create_from_spec": "operator",
+    # BOSSAPP-1564: the one INSERT into agent_template_links; its callers say whose decision.
+    "services/agent_templates.py::_write_link": "both (see CALLERS)",
 }
 
 #: Every place one of the writers above is called from, and why that is safe.
@@ -128,6 +131,15 @@ CALLERS = {
     "agents/versions.py::_project -> grant_mcp": "operator: a published agent spec",
     "agents/versions.py::import_yaml -> create_from_spec": "operator: POST /v1/agent-specs/import",
     "routers/agent_specs.py::* -> create_from_spec": "operator: POST /v1/agent-specs",
+    # BOSSAPP-1564: which Agency template an agent is. The mapper's two passes are seeds and
+    # ask seed_exclusions 'template_link' (an unlinked agent stays unlinked); a person's
+    # confirm/change and a template install lift it.
+    "services/agent_templates.py::map_agents -> _write_link": "seed path below",
+    "services/agent_templates.py::decide_suggested -> _write_link": "seed path below",
+    "services/agent_templates.py::set_link -> _write_link":
+        "operator: PUT /v1/agents/{role_key}/template",
+    "services/agent_templates.py::record_install -> _write_link":
+        "operator: POST /v1/agent-studio/templates/{id}/install",
 }
 
 #: The seed paths, each of which must consult the exclusions before it writes.
@@ -142,6 +154,8 @@ SEED_PATHS = [
     __import__("boss_engine.services.kit", fromlist=["x"]).sync_role_abilities,
     __import__("boss_engine.services.kit", fromlist=["x"])._grant_quietly,
     __import__("boss_engine.services.ambient.squad_demo", fromlist=["x"]).ensure_demo_roles,
+    __import__("boss_engine.services.agent_templates", fromlist=["x"]).map_agents,
+    __import__("boss_engine.services.agent_templates", fromlist=["x"]).decide_suggested,
 ]
 
 
@@ -236,6 +250,9 @@ def test_every_operator_removal_is_remembered():
 
     assert 'exclude(connection, project_id, "role"' in inspect.getsource(agents.delete_agent)
     assert '"role_spec"' in inspect.getsource(agents.update_agent)
+    from boss_engine.services import agent_templates
+
+    assert '"template_link"' in inspect.getsource(agent_templates.unlink)
 
 
 #: Every function that writes a role's SPEC or NAME (an INSERT INTO roles, or an UPDATE roles

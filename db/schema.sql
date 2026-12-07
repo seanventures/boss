@@ -3414,8 +3414,44 @@ CREATE TABLE IF NOT EXISTS seed_exclusions (
   reason TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (project_id, kind, subject),
-  CHECK (kind IN ('role_skill', 'mcp_server', 'role', 'role_spec'))
+  CHECK (kind IN ('role_skill', 'mcp_server', 'role', 'role_spec', 'template_link'))
 );
+-- 'template_link' (BOSSAPP-1564): an operator unlinked an agent's template; the mapper leaves it.
+DO $$ BEGIN
+  ALTER TABLE seed_exclusions DROP CONSTRAINT IF EXISTS seed_exclusions_kind_check;
+  ALTER TABLE seed_exclusions ADD CONSTRAINT seed_exclusions_kind_check
+    CHECK (kind IN ('role_skill', 'mcp_server', 'role', 'role_spec', 'template_link'));
+END $$;
+
+-- WHICH AGENCY TEMPLATE AN AGENT RELATES TO (BOSSAPP-1564). The 283 Agency templates
+-- (packages/specpack/agents/agency/) each name a role_key, but nothing recorded which template an
+-- agent is: a link is a relation, never a grant. Written by engine/boss_engine/services/
+-- agent_templates.py: `seed` when a template is installed onto the agent, `auto` by the mapper
+-- (a rule when one template clearly fits, else the decision model; `suggested` until one of
+-- them decides), `operator` when a person confirms or changes it. An operator's unlink is a
+-- seed_exclusions 'template_link' row, so the mapper never links it again.
+CREATE TABLE IF NOT EXISTS agent_template_links (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  role_key TEXT NOT NULL,
+  template_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'linked',
+  how TEXT NOT NULL,
+  confidence REAL NOT NULL DEFAULT 0,
+  why TEXT NOT NULL DEFAULT '',
+  decided_by TEXT NOT NULL DEFAULT 'rule',
+  receipt_id TEXT,
+  model_asked_at TIMESTAMPTZ,
+  created_by TEXT NOT NULL DEFAULT 'system',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, role_key, template_id),
+  CHECK (status IN ('linked', 'suggested')),
+  CHECK (how IN ('seed', 'auto', 'operator')),
+  CHECK (decided_by IN ('rule', 'model', 'person', 'install')),
+  CHECK (confidence >= 0 AND confidence <= 1)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_template_links_role
+  ON agent_template_links(project_id, role_key);
 
 -- Model-agnostic agent toolchain intake. Third-party prompts, hooks, MCP
 -- configuration, commands, and scripts are untrusted supply-chain inputs.
@@ -4374,6 +4410,89 @@ ALTER TABLE workflow_versions
   GENERATED ALWAYS AS (workflow_definition_id) STORED;
 CREATE INDEX IF NOT EXISTS idx_workflow_versions_project
   ON workflow_versions(project_id, workflow_definition_id, version DESC);
+
+-- A WORKFLOW BOSS FORKED OR DESIGNED FOR A BRIEF (BOSSAPP-1571, services/workflow_design.py),
+-- kept UNPUBLISHED until a person approves it (T9). One row per fork or design: a draft
+-- (status 'pending', its spec and a `draft` workflow definition hidden from the library) or a
+-- fall back (status 'fell_back', no spec, the reason and the cap hit). The provenance — the
+-- brief, the fit, the base, the meeting, the prompts, the models and the cost — is kept here,
+-- outside the spec, so the spec's content_hash still dedupes an identical approval.
+CREATE TABLE IF NOT EXISTS workflow_design_drafts (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  -- SET NULL, not CASCADE: provenance outlives a deleted definition.
+  workflow_definition_id TEXT REFERENCES workflow_definitions(id) ON DELETE SET NULL,
+  origin TEXT NOT NULL CHECK (origin IN ('designed', 'forked')),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'approved', 'run_once', 'rejected', 'fell_back')),
+  name TEXT,
+  spec JSONB,
+  brief TEXT NOT NULL,
+  brief_hash TEXT NOT NULL,
+  fit JSONB NOT NULL DEFAULT '[]'::jsonb,
+  nearest_standard TEXT,
+  forked_from_version_id TEXT,
+  meeting_run_id TEXT,
+  minutes_artifact_id TEXT,
+  design_artifact_id TEXT,
+  prompt_version TEXT NOT NULL,
+  models JSONB NOT NULL DEFAULT '{}'::jsonb,
+  cost_usd_micros BIGINT NOT NULL DEFAULT 0,
+  model_calls INTEGER NOT NULL DEFAULT 0,
+  caps_hit JSONB NOT NULL DEFAULT '[]'::jsonb,
+  fallback_workflow TEXT,
+  fallback_reason TEXT,
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_design_drafts_project
+  ON workflow_design_drafts(project_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_workflow_design_drafts_definition
+  ON workflow_design_drafts(workflow_definition_id);
+-- A PERSON'S ANSWER TO A DRAFT (BOSSAPP-1572, T9, services/workflow_design_review.py): the
+-- decision card it was raised on, the version an approval published, who decided and when, and
+-- a rejection's reason (the project keeps running its fallback standard).
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS decision_id TEXT;
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS published_version_id TEXT;
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS decided_by TEXT;
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ;
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS reject_reason TEXT;
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS started_run_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_workflow_design_drafts_decision
+  ON workflow_design_drafts(decision_id) WHERE decision_id IS NOT NULL;
+
+-- WHERE A PUBLISHED VERSION CAME FROM (BOSSAPP-1572, T9; docs/design/DYNAMIC_WORKFLOW_DESIGN.md
+-- §4.1). One row per version a person approved from a draft BOSS designed or forked: the brief,
+-- the fit, the base, the meeting, the prompts, the models, the cost, the approving decision and
+-- the person — and, when they edited the meeting's draft before approving, what they changed
+-- (`edit_diff`, against the spec the meeting produced). Kept OUTSIDE the spec so content_hash
+-- still dedupes: re-approving identical content appends to `decisions`, never a new version.
+CREATE TABLE IF NOT EXISTS workflow_version_provenance (
+  workflow_version_id TEXT PRIMARY KEY REFERENCES workflow_versions(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  draft_id TEXT,
+  origin TEXT NOT NULL CHECK (origin IN ('designed', 'forked')),
+  brief TEXT NOT NULL,
+  brief_hash TEXT NOT NULL,
+  fit JSONB NOT NULL DEFAULT '[]'::jsonb,
+  nearest_standard TEXT,
+  forked_from_version_id TEXT,
+  meeting_run_id TEXT,
+  minutes_artifact_id TEXT,
+  design_artifact_id TEXT,
+  prompt_version TEXT NOT NULL,
+  models JSONB NOT NULL DEFAULT '{}'::jsonb,
+  cost_usd_micros BIGINT NOT NULL DEFAULT 0,
+  edited BOOLEAN NOT NULL DEFAULT false,
+  edit_diff JSONB,
+  decision_id TEXT NOT NULL,
+  decisions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  approved_by TEXT NOT NULL,
+  approved_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_version_provenance_project
+  ON workflow_version_provenance(project_id, approved_at DESC);
 
 -- A STANDARD'S BASELINE (workflow_standards.py). `standard_version_id` is the version holding
 -- the spec BOSS last shipped for this standard and `standard_content_hash` that version's hash:

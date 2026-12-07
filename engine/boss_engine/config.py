@@ -103,6 +103,16 @@ class Settings(BaseSettings):
     # TELEMETRY RETENTION (ST-8, services/telemetry_retention.py): hourly sweep of events,
     # receipts, anomaly signals, scrapes and health samples; on unless the install turns it off.
     telemetry_retention_enabled: bool = Field(default=True, alias="BOSS_TELEMETRY_RETENTION_ENABLED")
+    # AGENT TEMPLATE LINKS (BOSSAPP-1564, services/agent_templates.py): which Agency template each
+    # agent relates to, and the mapper that links them at seed, boot and create. On by default.
+    agent_template_links_enabled: bool = Field(default=True, alias="BOSS_AGENT_TEMPLATE_LINKS")
+    # STEP STAFFING (BOSSAPP-1567, services/step_staffing.py): when a run starts from a prompt,
+    # propose an agent for each step from the prompt, the project's agents and their templates,
+    # recorded on the run. Off: every run starts with the workflow's own agents. On by default.
+    step_staffing_enabled: bool = Field(default=True, alias="BOSS_STEP_STAFFING")
+    # REPO BROWSE (BOSSAPP-1576, routers/repo_browse.py): a project's repository at any ref —
+    # tree, file, history, blame, compare. On unless the install turns it off.
+    repo_browse_enabled: bool = Field(default=True, alias="BOSS_REPO_BROWSE_ENABLED")
     backup_interval_minutes: int = Field(
         default=60, alias="BOSS_BACKUP_INTERVAL_MINUTES", ge=5, le=7 * 24 * 60
     )
@@ -1471,6 +1481,26 @@ class Settings(BaseSettings):
     # How long, in all, it waits for the per-minute (burst) budget to free before giving up.
     workflow_precheck_agent_max_wait_seconds: int = Field(
         default=180, alias="BOSS_WORKFLOW_PRECHECK_AGENT_MAX_WAIT_SECONDS", ge=0)
+    # THE FIT CHECK (BOSSAPP-1570, services/workflow_fit.py): Helm's Add project turn scores the
+    # offered workflows against the brief; code turns the best score into reuse, fork or design.
+    # Off: only the closest standard workflow is ever offered (the verdict is still recorded).
+    dynamic_workflow_design: int = Field(default=1, alias="BOSS_DYNAMIC_WORKFLOW_DESIGN")
+    workflow_fit_reuse_threshold: int = Field(
+        default=80, alias="BOSS_WORKFLOW_FIT_REUSE_THRESHOLD", ge=0, le=100)
+    workflow_fit_fork_threshold: int = Field(
+        default=55, alias="BOSS_WORKFLOW_FIT_FORK_THRESHOLD", ge=0, le=100)
+    # THE DESIGN MEETING'S CAPS (BOSSAPP-1571, services/workflow_design.py): past any of them the
+    # fork or design stops and the best standard workflow runs, with the reason.
+    workflow_design_cost_cap_cents: int = Field(
+        default=100, alias="BOSS_WORKFLOW_DESIGN_COST_CAP_CENTS", ge=0, le=10_000)
+    workflow_design_wall_clock_s: int = Field(
+        default=600, alias="BOSS_WORKFLOW_DESIGN_WALL_CLOCK_S", ge=30, le=3600)
+    workflow_design_max_steps: int = Field(
+        default=12, alias="BOSS_WORKFLOW_DESIGN_MAX_STEPS", ge=2, le=12)
+    workflow_design_max_rounds: int = Field(
+        default=2, alias="BOSS_WORKFLOW_DESIGN_MAX_ROUNDS", ge=1, le=2)
+    workflow_design_max_seats: int = Field(
+        default=6, alias="BOSS_WORKFLOW_DESIGN_MAX_SEATS", ge=4, le=6)
     # Turn cap for the MICRO-VM GUEST agent (a separate limit from the host cap above). BOSS sends
     # this in the sandbox submit contract; the sandbox-service must honor it to take effect (else it
     # falls back to the service's own ~40 default). Higher lets app-scale tasks finish.

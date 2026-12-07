@@ -98,7 +98,9 @@ ORG = "org_boss"
 #: Go checker and the gateway's own Go suite are what take time).
 RUN_TIMEOUT_S = float(os.environ.get("BOSS_ONBOARDING_RUN_TIMEOUT_S", "180"))
 #: The merge step must notice BOSS's own merge within this (PR #443: the run never noticed it).
-MERGE_NOTICE_S = float(os.environ.get("BOSS_ONBOARDING_MERGE_NOTICE_S", "45"))
+#: BELOW THE 30 s GITHUB LOOK (runner._MERGE_LOOK_SECONDS), or a notice that waited out that
+#: throttle (PR #471: ~30-40 s) passes: at 45 s this row could not catch the bug it guards.
+MERGE_NOTICE_S = float(os.environ.get("BOSS_ONBOARDING_MERGE_NOTICE_S", "20"))
 #: What a person types into "What should the fix do?" (not the form's example).
 DIRECTIVE = "Get Lumen Pay's tenant file through our checks so we can onboard them."
 #: A run that has not moved for this long, with no build running and no card pending, is stuck.
@@ -581,7 +583,7 @@ class World:
 
     def builds(self, run_id: str) -> list[dict[str, Any]]:
         return self.q("SELECT id, status, phase, decision_id, pull_request_number, error, "
-                      "created_at, spec, state, finalize_ctx FROM code_task_runs WHERE "
+                      "created_at, spec, state, finalize_ctx, pull_request_url FROM code_task_runs WHERE "
                       "finalize_ctx->>'workflow_run_id' = :r ORDER BY created_at", r=run_id)
 
     def wait(self, run_id: str, until: Callable[[str, dict], bool], what: str,
@@ -653,6 +655,82 @@ def raw_internals(texts: dict[str, str]) -> list[str]:
     return found
 
 
+# ── the cards a run raised ─────────────────────────────────────────────────────────────────────
+#
+# A ROW JUDGES THE RECORD, NEVER WHAT A POLLER HAPPENED TO CATCH. The driver answers cards by
+# polling for PENDING ones about once a second. Dev autonomy (services/autonomy_gate.py) decides
+# a non-production card itself about half a second after it is written
+# (`_decide_after_commit`): the staging card of "Onboard a config file" is one. Whether the poller
+# saw it pending was a race the poller won on an idle machine (the merge gate's fresh worktree)
+# and lost on a busy one (the installed laptop straight after an upgrade, 3 of 4 runs:
+# "no staging card was raised" while staging deployed and every other row passed). So every card
+# a row reads comes from `cards_of_run`: the run's decisions as recorded once it ended, each with
+# what the poller did on it if it caught it.
+
+def cards_of_run(rows: list[dict[str, Any]], answers: dict[str, dict[str, Any]],
+                 fetch: Callable[[str], Any]) -> list[dict[str, Any]]:
+    """Every card in `rows` (the run's decisions, read after it ended), oldest first: its
+    question, environment, status and who decided it; the card as the poller read it when it
+    answered it (`answered`, `got`), else as the API shows it now (`fetch`)."""
+    out: list[dict[str, Any]] = []
+    for d in rows:
+        rec = d.get("recommendation")
+        rec = rec if isinstance(rec, dict) else {}
+        seen = answers.get(str(d["id"])) or {}
+        card = seen.get("card")
+        if card is None:
+            try:
+                card = fetch(str(d["id"]))
+            except Exception:  # noqa: BLE001 — the rows then judge the card's words as missing
+                card = None
+        out.append({"id": str(d["id"]), "question": str(d.get("question") or ""),
+                    "env": rec.get("environment"), "status": d.get("status"),
+                    "approved_by": d.get("approved_by"), "answered": bool(seen),
+                    "got": list(seen.get("got") or []),
+                    "card": card if isinstance(card, dict) else {}})
+    return out
+
+
+def card_for(cards: list[dict[str, Any]], env: str) -> dict[str, Any]:
+    """The run's card for `env` (a withdrawn card is no one's question)."""
+    for a in cards:
+        if a.get("status") == "withdrawn":
+            continue
+        if a["env"] == env or (env == "production" and a["question"].startswith("Production")):
+            return a
+    raise CheckFailed(f"no {env} card was raised")
+
+
+def judge_staging_card(a: dict[str, Any], requester_refusal: Callable[[], Optional[str]]) -> str:
+    """The staging card says staging: its question, its rule, and what the person who asked for
+    the run is told when they approve it. When the driver asked in time, that is the API's 409;
+    when dev autonomy decided the card first, it is the refusal BOSS gives the requester on that
+    card (`requester_refusal`: separation_of_duties.refusal, which decisions.transition raises on
+    every surface)."""
+    card = a["card"] or {}
+    rule = str((card.get("separation") or {}).get("rule") or "")
+    need("production" not in a["question"].lower(), f"the staging card asks: {a['question'][:120]}")
+    need("staging" in rule and "production" not in rule, f"the staging card's rule reads {rule!r}")
+    refused = [g for g in a["got"] if g[0] == "owner"]
+    if refused:
+        need(refused[0][1] == 409, "the requester was not refused on the staging card")
+    # A 409 that is not the separation refusal (dev autonomy decided the card between the
+    # poller's read and the requester's Approve: "not pending") proves nothing about who may
+    # approve it, so the refusal is then read on the recorded card, as when nobody was asked.
+    if refused and "Separation of duties" in str(refused[0][2]):
+        said, how = str(refused[0][2]), "the requester refused"
+    else:
+        need(a.get("status") not in ("pending", "delegated"),
+             "the staging card is still waiting and the requester was never asked")
+        said = str(requester_refusal() or "")
+        need(said, f"the requester could approve their own staging card (decided by "
+                   f"{a.get('approved_by') or a.get('status')})")
+        how = f"decided by {a.get('approved_by') or a.get('status')}; the requester would be refused"
+    need("production" not in said,
+         f"the requester's refusal on the staging card says production: {said[:160]}")
+    return f"{rule} · {how}"
+
+
 class Chain:
     """The four steps, each a few rows. Facts a step gathers feed its rows; a step that stopped
     early leaves its later rows `not reached` with the reason."""
@@ -664,14 +742,74 @@ class Chain:
     # -- helpers -------------------------------------------------------------------------------
     def decisions_between(self, start: Any, end: Any) -> list[dict[str, Any]]:
         return self.w.q("SELECT id, question, status, recommendation->>'reason' AS reason, risk_tier, "
-                        "recommendation, created_at "
+                        "recommendation, created_at, approved_by "
                         "FROM decisions WHERE project_id = :p AND created_at >= :a AND created_at <= :b "
                         "ORDER BY created_at", p=PROJECT, a=start, b=end)
+
+    def run_cards(self, f: dict[str, Any]) -> list[dict[str, Any]]:
+        """Every card the step's run raised, from the record once it ended (`cards_of_run`)."""
+        return cards_of_run(
+            self.decisions_between(f["start"], f["end"]), f.get("answers") or {},
+            lambda did: self.w.call("GET", f"/v1/decisions/{did}", project_id=PROJECT))
+
+    def requester_refusal(self, decision_id: str, role: str = "owner") -> Optional[str]:
+        """What BOSS tells `role` (who started the run) when they approve this card: the
+        separation-of-duties refusal decisions.transition raises on every surface, read on the
+        card as recorded, in a transaction that is rolled back (nothing it would record stays)."""
+        from boss_engine.services import separation_of_duties
+
+        who = self.w.people.principal(role)
+        with self.w.db.connect() as c:
+            tx = c.begin()
+            try:
+                row = c.execute(self.w.text("SELECT * FROM decisions WHERE id = :d"),
+                                {"d": decision_id}).mappings().first()
+                if row is None:
+                    return None
+                return separation_of_duties.refusal(c, dict(row), [who], actor=who, identity=True)
+            finally:
+                tx.rollback()
 
     def events(self, start: Any, types: tuple[str, ...]) -> list[dict[str, Any]]:
         return self.w.q("SELECT event_type, entity_id, data, created_at FROM events WHERE "
                         "project_id = :p AND created_at >= :a AND event_type = ANY(:t) "
                         "ORDER BY created_at", p=PROJECT, a=start, t=list(types))
+
+    def merge_timeline(self, f: dict[str, Any], build: dict[str, Any]) -> dict[str, Any]:
+        """WHEN THE MERGE STEP MOVED, measured: the card raised and decided, BOSS's merge, and
+        the merge step's own events (leased, waiting, merge_landed and by whom, succeeded),
+        each in seconds from the merge. One line for the row's detail, so a failure says which
+        leg was slow instead of only that it was."""
+        url = str(build.get("pull_request_url") or "")
+        rid = str(f.get("run") or "")
+        rows = self.events(f["start"], (
+            "decision.created", "decision.auto_decided", "software_factory.pull_request_merged",
+            "workflow.merge_landed", "workflow.step_ready", "workflow.step_leased",
+            "workflow.step_waiting", "workflow.step_succeeded", "workflow.step_failed",
+            "workflow.step_claim_gated"))
+        merged = [e for e in rows if e["event_type"] == "software_factory.pull_request_merged"
+                  and (e["data"] or {}).get("pull_request_url") == url]
+        decided = [e for e in rows if e["event_type"] == "decision.auto_decided"
+                   and e["entity_id"] == build.get("decision_id")]
+        mine = [e for e in rows if e["entity_id"] == rid
+                and ((e["data"] or {}).get("step_id") == "merge"
+                     or e["event_type"] == "workflow.merge_landed")]
+        zero = (merged or decided or mine or [{"created_at": None}])[0]["created_at"]
+        parts = []
+        for e in decided[:1] + merged[:1] + mine:
+            name = e["event_type"].split(".", 1)[1]
+            by = (e["data"] or {}).get("by")
+            at = (e["created_at"] - zero).total_seconds() if zero else 0.0
+            parts.append(f"{name}{'(' + by + ')' if by else ''} {at:+.1f}s")
+        done = [e for e in mine if e["event_type"] == "workflow.step_succeeded"]
+        landed = [e for e in mine if e["event_type"] == "workflow.merge_landed"]
+        words = "timeline from the merge: " + (", ".join(parts) or "no merge events")
+        leased = [e for e in mine if e["event_type"] == "workflow.step_leased"]
+        return {"words": words,
+                "merged_at": merged[0]["created_at"] if merged else None,
+                "landed_at": landed[0]["created_at"] if landed else None,
+                "first_leased_at": leased[0]["created_at"] if leased else None,
+                "merge_succeeded_at": done[0]["created_at"] if done else None}
 
     def change(self, number: Any) -> dict[str, Any]:
         return self.w.call("GET", f"/v1/projects/{PROJECT}/local-changes/{number}") or {}
@@ -812,6 +950,10 @@ class Chain:
             f["stopped"] = f"step 2 stopped: {exc}"[:400]
         if f.get("run"):
             self.gather(f, f["run"])
+            try:
+                f["cards"] = self.run_cards(f)
+            except Exception as exc:  # noqa: BLE001 — the card rows say why
+                f["cards_error"] = f"the run's cards could not be read: {exc}"[:300]
 
         def build() -> dict[str, Any]:
             f2 = self.need_facts("2")
@@ -893,35 +1035,33 @@ class Chain:
             need("fails on the base commit too" in pr, "the PR does not say the failure is on the base")
             auto = [e for e in self.events(f2["start"], ("decision.auto_decided",))
                     if e["entity_id"] == b["decision_id"]]
+            seen = self.merge_timeline(f2, b)
             need(auto and (auto[0]["data"] or {}).get("agent") == "release_manager",
-                 "the merge card was not decided by the Release manager under dev autonomy")
-            landed = self.events(f2["start"], ("workflow.merge_landed",))
-            done = [e for e in self.events(f2["start"], ("workflow.step_succeeded",))
-                    if (e["data"] or {}).get("step_id") == "merge"]
-            need(landed and done, "the run never noticed its merge")
-            lag = (done[0]["created_at"] - landed[0]["created_at"]).total_seconds()
-            need(lag <= MERGE_NOTICE_S, f"the merge step moved {lag:.0f}s after the merge "
-                 f"(budget {MERGE_NOTICE_S:.0f}s)")
-            return f"ready, merged by the Release manager; the step moved {lag:.1f}s after"
+                 "the merge card was not decided by the Release manager under dev autonomy "
+                 f"({seen['words']})")
+            need(seen["merged_at"] and seen["merge_succeeded_at"],
+                 f"the run never noticed its merge ({seen['words']})")
+            # NOTICED = from the later of BOSS's merge and the step first running (a merge that
+            # landed while earlier steps still ran cannot be noticed before the step exists),
+            # to the merge step succeeding.
+            since = max(t for t in (seen["merged_at"], seen["first_leased_at"]) if t)
+            lag = max(0.0, (seen["merge_succeeded_at"] - since).total_seconds())
+            need(lag <= MERGE_NOTICE_S, f"the merge step moved {lag:.1f}s after the merge "
+                 f"(budget {MERGE_NOTICE_S:.0f}s; {seen['words']})")
+            return (f"ready, merged by the Release manager; the step moved {lag:.1f}s after "
+                    f"({seen['words']})")
+
+        def cards() -> list[dict[str, Any]]:
+            f2 = self.need_facts("2")
+            need("cards" in f2, f2.get("cards_error") or "the run's cards were never read")
+            return f2["cards"]
 
         def card_of(env: str) -> dict[str, Any]:
-            f2 = self.need_facts("2")
-            for a in f2["answers"].values():
-                if a["env"] == env or (env == "production" and a["question"].startswith("Production")):
-                    return a
-            raise CheckFailed(f"no {env} card was raised")
+            return card_for(cards(), env)
 
         def staging_words() -> str:
             a = card_of("staging")
-            card = a["card"] or {}
-            rule = str((card.get("separation") or {}).get("rule") or "")
-            need("production" not in a["question"].lower(), f"the staging card asks: {a['question'][:120]}")
-            need("staging" in rule and "production" not in rule, f"the staging card's rule reads {rule!r}")
-            refused = [g for g in a["got"] if g[0] == "owner"]
-            need(refused and refused[0][1] == 409, "the requester was not refused on the staging card")
-            need("production" not in str(refused[0][2]),
-                 f"the requester's refusal on the staging card says production: {refused[0][2][:160]}")
-            return f"{rule}"
+            return judge_staging_card(a, lambda: self.requester_refusal(a["id"]))
 
         def contract_tests() -> str:
             f2 = self.need_facts("2")
@@ -1008,7 +1148,11 @@ class Chain:
                         texts[f"panel {st.get('step_id')}.{key}"] = out[key]
                 if st.get("last_error"):
                     texts[f"panel {st.get('step_id')}.error"] = str(st["last_error"])
-            for a in f2["answers"].values():
+            # The cards a person is asked (merge cards are the Release manager's; a withdrawn card
+            # is asked of nobody), whoever ended up deciding them.
+            for a in cards():
+                if a["question"].startswith("Approve code change") or a["status"] == "withdrawn":
+                    continue
                 card = a["card"] or {}
                 rec = card.get("recommendation") or {}
                 sep = card.get("separation") or {}

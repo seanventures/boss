@@ -329,6 +329,68 @@ export function getAgentCard(projectId: string, roleKey: string): Promise<Result
   return getJson(`/v1/agents/${enc(roleKey)}/card?project_id=${enc(projectId)}`, obj);
 }
 
+// ── The agent's Agency template (BOSSAPP-1564, GET/PUT/DELETE /v1/agents/{role}/template) ──
+
+export type TemplateLink = {
+  templateId: string; name: string; divisionLabel: string; emoji: string; description: string;
+  status: "linked" | "suggested"; how: "seed" | "auto" | "operator";
+  decidedBy: string; confidence: number; why: string; inCatalogue: boolean;
+};
+export type AgentTemplate = {
+  /** linked · suggested (several fit, nobody decided) · none (no template) · unlinked (a person removed it) */
+  state: "linked" | "suggested" | "none" | "unlinked";
+  enabled: boolean;
+  template: TemplateLink | null;
+  candidates: { templateId: string; name: string; divisionLabel: string }[];
+  noneReason: string;
+};
+
+function toTemplateLink(w: unknown): TemplateLink {
+  const o = obj(w);
+  const how = str(o.how);
+  return {
+    templateId: str(o.template_id), name: str(o.name, str(o.template_id)),
+    divisionLabel: str(o.division_label), emoji: str(o.emoji), description: str(o.description),
+    status: str(o.status) === "suggested" ? "suggested" : "linked",
+    how: how === "seed" || how === "operator" ? how : "auto",
+    decidedBy: str(o.decided_by), confidence: num(o.confidence), why: str(o.why),
+    inCatalogue: o.in_catalogue !== false,
+  };
+}
+
+export function toAgentTemplate(w: unknown): AgentTemplate {
+  const o = obj(w);
+  const state = str(o.state);
+  return {
+    state: state === "linked" || state === "suggested" || state === "unlinked" ? state : "none",
+    enabled: o.enabled !== false,
+    template: o.template ? toTemplateLink(o.template) : null,
+    candidates: arr<Wire>(o.candidates).map((c) => ({
+      templateId: str(c.template_id), name: str(c.name, str(c.template_id)), divisionLabel: str(c.division_label),
+    })),
+    noneReason: str(o.none_reason),
+  };
+}
+
+export function getAgentTemplate(projectId: string, roleKey: string): Promise<Result<AgentTemplate>> {
+  return getJson(`/v1/agents/${enc(roleKey)}/template?project_id=${enc(projectId)}`, toAgentTemplate);
+}
+
+/** Confirm the suggestion or pick another template. Grants nothing. */
+export function setAgentTemplate(projectId: string, actor: string, roleKey: string,
+                                 templateId: string): Promise<Result<AgentTemplate>> {
+  return write(`/v1/agents/${enc(roleKey)}/template`, "PUT",
+    { project_id: projectId, actor, template_id: templateId }, toAgentTemplate,
+    { scope: `agent-${roleKey}-template`, label: "Set template" });
+}
+
+/** Unlink the template; remembered, so BOSS never links it again on its own. */
+export function unlinkAgentTemplate(projectId: string, actor: string, roleKey: string): Promise<Result<AgentTemplate>> {
+  return write(`/v1/agents/${enc(roleKey)}/template?project_id=${enc(projectId)}&actor=${enc(actor)}`, "DELETE",
+    { project_id: projectId, actor }, toAgentTemplate,
+    { scope: `agent-${roleKey}-template`, label: "Unlink template" });
+}
+
 export type RunChainLite = { acts: ReturnType<typeof toAct>[] };
 export async function getRunChain(workflowRunId: string, projectId: string): Promise<Result<RunChainLite>> {
   // A writing GET (it freezes the chain): its POST twin, with the session's CSRF (lib/identity/api).
@@ -379,7 +441,7 @@ export function listRoleMemories(projectId: string, actor: string, roleKey: stri
 
 // ── Writes ──────────────────────────────────────────────────────────────────────────────────
 
-async function write<T>(path: string, method: "POST" | "PATCH", body: Wire, map: (w: unknown) => T,
+async function write<T>(path: string, method: "POST" | "PATCH" | "PUT" | "DELETE", body: Wire, map: (w: unknown) => T,
                         press: { scope: string; label: string }): Promise<Result<T> & { body?: unknown }> {
   try {
     const r = await apiWrite(path, {

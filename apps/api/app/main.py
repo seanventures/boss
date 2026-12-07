@@ -1404,6 +1404,40 @@ def _install_shipped_cast() -> dict:
         return {}
 
 
+def _map_agent_templates() -> dict:
+    """EVERY AGENT KNOWS ITS TEMPLATE (BOSSAPP-1564), in every project: the mapper's rule pass
+    (agent_templates.map_all) links what one template clearly fits and marks the rest
+    `suggested`. No spend; idempotent; an operator's unlink is never undone. Never blocks boot."""
+    from boss_engine.services import agent_templates
+
+    try:
+        results = agent_templates.map_all(engine, settings, actor="boss")
+        linked = sum(len(r["linked"]) for r in results.values())
+        suggested = sum(len(r["suggested"]) for r in results.values())
+        if linked or suggested:
+            print(f"[lifespan] agent templates: {linked} linked, {suggested} suggested")
+        return results
+    except Exception as exc:  # noqa: BLE001
+        print(f"[lifespan] agent template mapping skipped: {exc}")
+        return {}
+
+
+def _decide_agent_templates() -> dict:
+    """The mapper's second pass, off the boot path: one bounded decision per suggested agent
+    (agent_templates.decide_all). No model: nothing is written and the suggestions stay."""
+    from boss_engine.services import agent_templates
+
+    try:
+        results = agent_templates.decide_all(engine, settings, actor="boss")
+        decided = sum(len(r["decided"]) for r in results.values())
+        if decided:
+            print(f"[lifespan] agent templates: the decision model linked {decided}")
+        return results
+    except Exception as exc:  # noqa: BLE001
+        print(f"[lifespan] agent template decisions skipped: {exc}")
+        return {}
+
+
 def _sync_connector_catalog() -> dict:
     """THE CONNECTOR CATALOG INTO EVERY PROJECT (BOSSAPP-849): each definition upserted into
     integration_definitions as `connector:<key>`. Idempotent by content hash: an unchanged
@@ -1507,6 +1541,19 @@ async def lifespan(_: FastAPI):
     except Exception as exc:  # noqa: BLE001 — a diagnostic must never stop the API booting
         print(f"[lifespan] stall watch not armed: {exc}")
 
+    # BOSSAPP-1576 review: a binding naming ANOTHER project's local repository (written before
+    # binding creation refused it) is reported at boot, never deleted; reads already refuse it.
+    try:
+        from boss_engine.services.repo_browse import foreign_local_bindings
+
+        with begin(engine) as connection:
+            foreign = foreign_local_bindings(connection)
+        for row in foreign:
+            print(f"[lifespan] binding {row['id']} in project {row['project_id']} names another "
+                  f"project's local repository ({row['full_name']}); it is not readable here")
+    except Exception as exc:  # noqa: BLE001 — a diagnostic must never stop the API booting
+        print(f"[lifespan] could not audit local repository bindings: {type(exc).__name__}")
+
     # Name the drift, don't enforce it. See boss_engine.config.unread_boss_variables.
     #
     # In a thread: the check scans the source tree for readers, which costs about a second.
@@ -1559,6 +1606,13 @@ async def lifespan(_: FastAPI):
     except Exception as exc:  # noqa: BLE001
         print(f"[lifespan] ensure_schema skipped — DB not ready or migration error: {exc}")
     _install_shipped_cast()
+    _map_agent_templates()
+    try:
+        import asyncio as _asyncio
+
+        _template_task = _asyncio.create_task(_asyncio.to_thread(_decide_agent_templates))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[lifespan] agent template decisions not scheduled: {exc}")
     _sync_connector_catalog()
     _sync_builtin_templates()
     _seed_work_tracker_defaults()
@@ -28733,7 +28787,8 @@ def start_delivery_workflow_endpoint(payload: WorkflowStartBody) -> dict:
 
 
 def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = None, *,
-                            ticket: Optional[dict] = None) -> dict:
+                            ticket: Optional[dict] = None,
+                            staffing: Optional[dict] = None) -> dict:
     """THE start path behind POST /v1/delivery-workflows/start: the one door, for HTTP and the
     chat's start card (a route handler is FastAPI's to call: test_no_code_calls_a_route_handler).
 
@@ -28744,7 +28799,11 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
     `ticket`: an `input.ticket` a server-side caller already resolved (ticket_intake.ticket_input
     — New work, Start from a ticket). Otherwise the door resolves it itself, ONCE, before its
     transaction: `input.ticket` names one (a key, a link, {connection_id, key}; its content is
-    never the caller's), else the first ticket reference in the directive (BOSSAPP-1047)."""
+    never the caller's), else the first ticket reference in the directive (BOSSAPP-1047).
+
+    `staffing`: who runs each step (step_staffing), settled by a caller BEFORE the transaction
+    it hands in as `connection_in`. Without one, and with no `connection_in`, the door settles it
+    itself before its own transaction — the only place a start asks a model about it."""
     import contextlib as _contextlib
 
     def _tx():
@@ -29055,6 +29114,14 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
     ticket_note = None
     if ticket is None:
         ticket, ticket_note = _ticket_for_start(project_id, run_input)
+    # WHO RUNS EACH STEP (step_staffing, BOSSAPP-1567): a close call is settled by the one model
+    # call HERE, before the transaction below takes the workflow_reach lock; start_run only
+    # applies it. Cached, so a consent or readiness 409 pressed again pays nothing twice.
+    if staffing is None and connection_in is None:
+        from boss_engine.services.step_staffing import settle_for_start
+
+        staffing = settle_for_start(engine, settings, project_id, run_input=run_input,
+                                    workflow_key=workflow_key, work_class=work_class)
     with _tx() as connection:
         require_project_actor(connection, project_id, actor, "workflow_execute")
         _authorize_delivery_target_input(connection, project_id, actor, run_input)
@@ -29162,6 +29229,7 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
                 # a caller put in `input`.
                 adopted=adopted,
                 precheck_record=precheck,
+                staffing=staffing,
             )
         except workflow_runtime.WorkflowMappingNotFoundError as error:
             # The honest failure: nobody chose a workflow for this class of work. Picking one
@@ -33424,6 +33492,15 @@ app.include_router(build_agents_router(
     require_reader=require_project_reader,
     actor_can=project_actor_can,
 ))
+# Which Agency template each agent is (BOSSAPP-1564): read, confirm, change, unlink, re-map.
+from .routers.agent_templates import build_agent_templates_router  # noqa: E402
+
+app.include_router(build_agent_templates_router(
+    engine=engine,
+    settings=settings,
+    require_write_actor=require_project_write_actor,
+    require_reader=require_project_reader,
+))
 # boss.agent/v1: versioned agent specs — create, save, publish, roll back, diff, YAML in/out.
 from .routers.agent_specs import build_agent_specs_router
 
@@ -33619,6 +33696,14 @@ from .routers.architecture import build_architecture_router
 
 app.include_router(build_architecture_router(engine=engine,
                                              require_reader=require_project_reader))
+# A WORKFLOW BOSS DESIGNED, APPROVED OR REJECTED BY A PERSON (routers/workflow_design_review.py,
+# BOSSAPP-1572): the answers go through the draft's decision card, as the signed-in principal.
+from .routers.workflow_design_review import build_workflow_design_review_router
+
+app.include_router(build_workflow_design_review_router(
+    engine=engine, settings=lambda: settings, require_reader=require_project_reader,
+    write_actor=require_project_write_actor, approve_in=approve_decision_in,
+    decision_service=decisions, action_request=DecisionActionRequest))
 from .routers.harness_bench import build_harness_bench_router
 
 app.include_router(build_harness_bench_router(engine=engine))

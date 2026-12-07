@@ -470,7 +470,11 @@ class OpenAIAdapter:
         system_prompt: Optional[str] = None,
         model: Optional[str] = None,
         redact: bool = False,
+        max_tokens: Optional[int] = None,
     ) -> Tuple[str, str, dict]:
+        # `max_tokens` (BOSSAPP-1571): a hard ceiling on the reply, for a caller that reserved
+        # the call's cost at that ceiling (the workflow design meeting). None: as before.
+        cap = {"max_tokens": int(max_tokens)} if max_tokens else {}
         # Data-boundary safety: redact PII before the prompt crosses to the external model.
         if redact:
             prompt, _ = _redact(prompt)
@@ -488,7 +492,8 @@ class OpenAIAdapter:
             deployment = self.settings.azure_openai_deployment or "gpt-4o"
             stats: dict = {}
             response = _with_retry(
-                lambda: client.chat.completions.create(model=deployment, messages=messages),
+                lambda: client.chat.completions.create(model=deployment, messages=messages,
+                                                       **cap),
                 stats=stats,
             )
             text = response.choices[0].message.content or ""
@@ -511,6 +516,7 @@ class OpenAIAdapter:
                 lambda: client.chat.completions.create(
                     model=used_model,
                     messages=messages,
+                    **cap,
                 ),
                 stats=stats,
             )
@@ -528,6 +534,7 @@ class OpenAIAdapter:
             model=used_model,
             instructions=system_prompt,
             input=prompt,
+            **({"max_output_tokens": cap["max_tokens"]} if cap else {}),
         ), stats=stats)
         usage = _usage_from_response(response, used_model)
         usage["retries"] = stats.get("retries", 0)

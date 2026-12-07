@@ -45,6 +45,8 @@ export const WRITE_HELPERS: Readonly<Record<string, WriteGate | readonly Permiss
   // lib/agent-world.ts — an agent's persona, lifecycle, memories, persona test
   "lib/agent-world.ts#savePersona": "agent:update",               // PATCH /v1/agents/{role}
   "lib/agent-world.ts#setLifecycle": "agent:lifecycle",           // POST /v1/agents/{role}/lifecycle
+  "lib/agent-world.ts#setAgentTemplate": "agent:publish",         // PUT /v1/agents/{role}/template
+  "lib/agent-world.ts#unlinkAgentTemplate": "agent:publish",      // DELETE /v1/agents/{role}/template
   "lib/agent-world.ts#draftPersonaField": "agent:create",         // POST /v1/agents/{role}/persona/draft
   "lib/agent-world.ts#forgetMemory": "memory:manage",             // POST /v1/memory/{id}/forget
   "lib/agent-world.ts#runPersonaTest": "agent:test",              // POST /v1/agents/{role}/test

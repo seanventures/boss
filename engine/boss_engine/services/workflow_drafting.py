@@ -12,7 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import re
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -1380,6 +1380,54 @@ def _bind_named_tools(connection: Connection, project_id: str, spec: dict[str, A
                             "inputs": {"instructions": f"Use the {wanted} skill."}}
 
 
+def compile_answer(answer: Any, *, max_steps: Optional[int] = None) -> dict[str, Any]:
+    """THE ONE PATH FROM A MODEL'S JSON TO A SPEC (BOSSAPP-1571): `{steps, inputs?,
+    input_details?}` in the STEP_SHAPES grammar → the runtime's spec, chained and wired. Pure:
+    reads nothing, writes nothing. Raises DraftError with the reason a model can act on (fed
+    back as its one repair turn by every caller: Describe it, the fork and the design meeting).
+    """
+    if not isinstance(answer, dict):
+        raise DraftError("The model did not answer with a workflow. Try describing it again.")
+    steps = answer.get("steps")
+    steps = steps if isinstance(steps, list) else []
+    if max_steps is not None and len(steps) > int(max_steps):
+        raise DraftError(f"{len(steps)} steps is more than the {int(max_steps)} a drafted "
+                         "workflow may have. Merge steps that do one job.")
+    spec = _spec_from_steps(steps, {
+        "inputs": answer.get("inputs") if isinstance(answer.get("inputs"), list) else [],
+        "input_details": answer.get("input_details")
+        if isinstance(answer.get("input_details"), dict) else None}, lenient=True)
+    if isinstance(spec, dict) and spec.get("ok") is False:
+        raise DraftError(f"The draft could not be used: {spec.get('error')}.")
+    return spec
+
+
+def resolve_drafted(connection: Connection, project_id: str, spec: dict[str, Any]
+                    ) -> dict[str, Any]:
+    """A compiled draft resolved against THIS project, writing nothing: named skills and MCP
+    tools bound to what exists (`_bind_named_tools`, never `_ensure_steps_*`), subworkflows
+    pinned, inputs wired again now every step is resolved, private keys dropped."""
+    _bind_named_tools(connection, project_id, spec)
+    # A step naming a workflow this project does not have keeps an empty pin, for the
+    # operator to point at one — Check names it — rather than refusing the whole draft.
+    _resolve_subworkflows(connection, project_id, spec)
+    # Wire again now every step is resolved: a custom step's inputs are its definition's.
+    spec = wire_spec(connection, project_id, spec)["spec"]
+    for entry in spec["steps"]:
+        for private in ("_capability", "_mcp_tool", "_workflow_key"):
+            entry.pop(private, None)
+    return spec
+
+
+def named(answer: Mapping[str, Any]) -> dict[str, Any]:
+    """The draft's name and description, as the model gave them, tidied and bounded."""
+    name = re.sub(r"\s+", " ", str(answer.get("name") or "")).strip()[:80] or "Drafted workflow"
+    out: dict[str, Any] = {"name": name}
+    if str(answer.get("description") or "").strip():
+        out["description"] = str(answer["description"]).strip()[:500]
+    return out
+
+
 def draft_from_description(engine: Any, settings: Any, project_id: str,
                            description: str) -> dict[str, Any]:
     """A workflow drafted from a sentence, for the operator to review. Writes nothing.
@@ -1393,58 +1441,40 @@ def draft_from_description(engine: Any, settings: Any, project_id: str,
     said = str(description or "").strip()
     if not said:
         raise DraftError("Say what the workflow should do.")
-    caps = services_module("workflow_capabilities")
-    step_agents = services_module("step_agents")
     with engine.connect() as connection:
         if not model_connected(connection, settings, project_id):
             raise NoModelError("no model")
-        palette = {
-            "capabilities": caps.palette(),
-            "custom_steps": [s for s in services_module("workflow_custom_steps").list_steps(
-                connection, project_id) if s["enabled"]],
-            "agents": step_agents.project_agents(connection, project_id),
-        }
-        prompt = _draft_prompt(said, palette)
+        prompt = _draft_prompt(said, project_palette(connection, project_id))
         connection.rollback()
     # ONE RETRY, with the error fed back: this path is a single shot with no agent to read a
     # refusal and try again. Strict reading stays for the agent's own draft_workflow tool.
     spec: Any = None
+    answer: dict[str, Any] = {}
     for attempt in (1, 2):
         with engine.connect() as connection:
             reply = _ask_model(connection, settings, project_id, prompt)
             connection.rollback()
         try:
             answer = _only_json(reply)
-        except DraftError as unreadable:
+            spec = compile_answer(answer)
+            break
+        except DraftError as refused:
             if attempt == 2:
                 raise
-            prompt = (f"{prompt}\n\nYour previous answer was refused: {unreadable}\n"
-                      "Reply again with ONE JSON object.")
-            continue
-        steps = answer.get("steps")
-        spec = _spec_from_steps(steps if isinstance(steps, list) else [], {
-            "inputs": answer.get("inputs") if isinstance(answer.get("inputs"), list) else [],
-            "input_details": answer.get("input_details")
-            if isinstance(answer.get("input_details"), dict) else None}, lenient=True)
-        if not (isinstance(spec, dict) and spec.get("ok") is False):
-            break
-        if attempt == 2:
-            raise DraftError(f"The draft could not be used: {spec.get('error')}.")
-        prompt = (f"{prompt}\n\nYour previous answer was refused: {spec.get('error')}\n"
-                  "Reply again with ONE corrected JSON object.")
+            prompt = (f"{prompt}\n\nYour previous answer was refused: {refused}\n"
+                      "Reply again with ONE corrected JSON object.")
     with engine.connect() as connection:
-        _bind_named_tools(connection, project_id, spec)
-        # A step naming a workflow this project does not have keeps an empty pin, for the
-        # operator to point at one — Check names it — rather than refusing the whole draft.
-        _resolve_subworkflows(connection, project_id, spec)
-        # Wire again now every step is resolved: a custom step's inputs are its definition's.
-        spec = wire_spec(connection, project_id, spec)["spec"]
+        spec = resolve_drafted(connection, project_id, spec)
         connection.rollback()
-    for entry in spec["steps"]:
-        for private in ("_capability", "_mcp_tool", "_workflow_key"):
-            entry.pop(private, None)
-    name = re.sub(r"\s+", " ", str(answer.get("name") or "")).strip()[:80] or "Drafted workflow"
-    result: dict[str, Any] = {"name": name, "spec": spec}
-    if str(answer.get("description") or "").strip():
-        result["description"] = str(answer["description"]).strip()[:500]
-    return result
+    return {**named(answer), "spec": spec}
+
+
+def project_palette(connection: Connection, project_id: str) -> dict[str, Any]:
+    """What a draft may use in this project: the capabilities, its own enabled steps and its
+    agents with what they hold — the four lists `_draft_prompt` renders."""
+    return {
+        "capabilities": services_module("workflow_capabilities").palette(),
+        "custom_steps": [s for s in services_module("workflow_custom_steps").list_steps(
+            connection, project_id) if s["enabled"]],
+        "agents": services_module("step_agents").project_agents(connection, project_id),
+    }
