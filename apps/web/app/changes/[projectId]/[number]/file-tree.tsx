@@ -51,13 +51,15 @@ function Name({ name, testid }: { name: string; testid?: string }) {
   );
 }
 
-export function FileTree({ files, current, onPick, testid = "gr-tree-file", stats = false, reveal = null, width = 260 }: {
+export function FileTree({ files, current, onPick, testid = "gr-tree-file", stats = false, reveal = null, width = 260, rowAction }: {
   files: TreeFile[]; current: string | null; onPick: (path: string) => void; testid?: string;
   /** Show +/− (Files changed); the Code tab shows the status letter. */
   stats?: boolean;
   /** A folder (or file) to open the tree at: its folders expand and the row scrolls into view. */
   reveal?: { path: string; n: number } | null;
   width?: number;
+  /** One more control beside each file's row (the Repo tab's Blame), never inside its button. */
+  rowAction?: (path: string) => React.ReactNode;
 }) {
   const nodes = useMemo(() => buildTree(files), [files]);
   const [open, setOpen] = useState<Set<string>>(() => defaultExpanded(nodes, current));
@@ -84,12 +86,12 @@ export function FileTree({ files, current, onPick, testid = "gr-tree-file", stat
   const toggle = (p: string) => setOpen((s) => { const n = new Set(s); if (n.has(p)) n.delete(p); else n.add(p); return n; });
   return <ul className="gr-tree-l" role="tree" data-testid="gr-tree" ref={ref}>{nodes.map((n) =>
     <Node key={`${n.kind}:${n.path}`} node={n} depth={0} current={current} onPick={onPick} testid={testid} stats={stats}
-          open={open} toggle={toggle} width={width} />)}</ul>;
+          open={open} toggle={toggle} width={width} rowAction={rowAction} />)}</ul>;
 }
 
-function Node({ node, depth, current, onPick, testid, stats, open, toggle, width }: {
+function Node({ node, depth, current, onPick, testid, stats, open, toggle, width, rowAction }: {
   node: TreeNode; depth: number; current: string | null; onPick: (p: string) => void; testid: string; stats: boolean;
-  open: Set<string>; toggle: (p: string) => void; width: number;
+  open: Set<string>; toggle: (p: string) => void; width: number; rowAction?: (path: string) => React.ReactNode;
 }) {
   const pad = { paddingLeft: `${0.5 + depth * 0.75}rem` };
   if (node.kind === "dir") {
@@ -104,7 +106,7 @@ function Node({ node, depth, current, onPick, testid, stats, open, toggle, width
         </button>
         {isOpen ? <ul role="group">{node.children.map((c) =>
           <Node key={`${c.kind}:${c.path}`} node={c} depth={depth + 1} current={current} onPick={onPick} testid={testid}
-                stats={stats} open={open} toggle={toggle} width={width} />)}</ul> : null}
+                stats={stats} open={open} toggle={toggle} width={width} rowAction={rowAction} />)}</ul> : null}
       </li>
     );
   }
@@ -114,7 +116,7 @@ function Node({ node, depth, current, onPick, testid, stats, open, toggle, width
                                       deletions: node.deletions, status: !!st, open: !!(node.open || node.comments) });
   const counts = stats && node.changed ? ` · ${fit.full}` : "";
   return (
-    <li role="treeitem" aria-selected={node.path === current}>
+    <li role="treeitem" aria-selected={node.path === current} data-act={rowAction ? true : undefined}>
       <button type="button" className="gr-tree-row" data-k="file" data-changed={node.changed || undefined} style={pad}
               aria-current={node.path === current ? "true" : undefined} title={node.path + counts}
               onClick={() => onPick(node.path)} data-testid={testid} data-path={node.path}>
@@ -130,14 +132,17 @@ function Node({ node, depth, current, onPick, testid, stats, open, toggle, width
             <span className={node.deletions ? "cs-faint" : "cs-add"}>{fit.compact}</span></span> : null}
         {st ? <span className="lr-st" data-s={st}>{st}</span> : null}
       </button>
+      {rowAction ? rowAction(node.path) : null}
     </li>
   );
 }
 
 // ── go to file ───────────────────────────────────────────────────────────────────────────────
 
-export function GoToFile({ paths, onPick, placeholder = "Go to file", testid = "lr-goto" }: {
+export function GoToFile({ paths, onPick, placeholder = "Go to file", testid = "lr-goto", hitAction }: {
   paths: string[]; onPick: (path: string) => void; placeholder?: string; testid?: string;
+  /** One more control beside each result (the Repo tab's Blame); it gets the choose-and-clear. */
+  hitAction?: (path: string, done: () => void) => React.ReactNode;
 }) {
   const [q, setQ] = useState("");
   const [at, setAt] = useState(0);
@@ -159,9 +164,10 @@ export function GoToFile({ paths, onPick, placeholder = "Go to file", testid = "
       {hits.length ? (
         <ul className="gr-goto-l" id="gr-goto-list" role="listbox" data-testid="gr-goto-results">
           {hits.map((h, i) => (
-            <li key={h.path} id={`gr-goto-${i}`} role="option" aria-selected={i === at}>
+            <li key={h.path} id={`gr-goto-${i}`} role="option" aria-selected={i === at} data-act={hitAction ? true : undefined}>
               <button type="button" onMouseEnter={() => setAt(i)} onClick={() => choose(h.path)} title={h.path} data-testid="gr-goto-hit">
                 <b className="gr-name">{h.name}</b>{h.folder ? <span className="cs-faint gr-name">{h.folder}</span> : null}</button>
+              {hitAction ? hitAction(h.path, () => setQ("")) : null}
             </li>))}
         </ul>) : q.trim() ? <p className="cs-empty gr-goto-none">No file matches.</p> : null}
     </div>

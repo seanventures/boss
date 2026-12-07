@@ -30,6 +30,7 @@ import { isLocalRepo, repoHref } from "../../lib/repo-links";
 import type { PxCtx } from "./project-page";
 import { AddRepoDrawer } from "./add-repo";
 import { RepoHistory } from "./repo-history";
+import { RepoTab } from "./repo/repo-tab";
 
 /** THIS APP OR THE WHOLE REPO (BOSSAPP-931): `?kscope=repo` on the page's URL, so the tab and its
  *  drawers read the same scope; the engine's default is this app. */
@@ -78,7 +79,9 @@ export function KnowledgeTab({ ctx }: { ctx: PxCtx }) {
         {(k) => (
           <>
             <Repos ctx={ctx} repos={k.repos.length ? k.repos : []} onChecked={read.refresh} />
-            <RepoHistory projectId={ctx.projectId} />
+            {/* T14: the Repo tab (files, commits, blame, compare) until T12 gives it its own tab;
+                the old History list only when the install turns repo browsing off. */}
+            <RepoTab ctx={ctx} fallback={<RepoHistory projectId={ctx.projectId} />} />
             <ScopeSwitch scope={k.scope} onPick={pick} />
             <div className="px-split px-kn-split">
               <div className="px-stack">

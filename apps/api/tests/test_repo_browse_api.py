@@ -405,3 +405,27 @@ def test_the_switch_turns_the_routes_off(client, world, project, monkeypatch):
     with _as(world, "viewer"):
         r = client.get(f"{project['base']}/refs")
     assert r.status_code == 404 and r.json()["error"] == "repo_browse_off"
+
+
+def test_links_name_the_change_and_build_and_about_says_how_to_clone(client, world, project, engine):
+    """BOSSAPP-1577 (T14): the Repo tab's chips and Clone, from what BOSS records."""
+    p = project
+    with engine.begin() as db:
+        db.execute(text(
+            "INSERT INTO local_change_sets (id, project_id, repository, number, branch, base_branch, "
+            "title, state, head_sha) VALUES (:id, :p, :r, 4, 'feature/x', 'main', 'Add d', 'open', :h)"),
+            {"id": f"lcs-{uuid.uuid4().hex[:8]}", "p": p["pid"], "r": p["bound"]["full_name"], "h": p["three"]})
+    with _as(world, "viewer"):
+        links = client.get(f"{p['base']}/links", params={"sha": [p["three"], p["one"]], "branch": ["feature/x", "main"]})
+        about = client.get(f"{p['base']}/about")
+        bad = client.get(f"{p['base']}/links", params={"branch": ["--all"]})
+    assert links.status_code == 200, links.text
+    body = links.json()
+    assert body["commits"][p["three"]]["change"]["href"] == f"/changes/{p['pid']}/4"
+    assert p["one"] not in body["commits"]
+    assert body["branches"]["feature/x"]["change"]["number"] == 4 and "main" not in body["branches"]
+    assert bad.status_code == 422
+    assert about.status_code == 200, about.text
+    assert about.json()["clone"]["url"].endswith(".git")
+    assert about.json()["clone"]["command"].startswith("git clone ")
+    assert about.json()["scope"]["scoped"] is False
