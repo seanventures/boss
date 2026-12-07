@@ -890,6 +890,25 @@ def _drafted(pg_engine, settings, project, monkeypatch, n=19):
     return _draft_row(pg_engine, design["draft_id"])
 
 
+def _approve(pg_engine, settings, project, row, actor="ceo"):
+    """A person approves the draft on its card (T9: the one way a designed workflow publishes);
+    returns the published version {id, version}."""
+    from boss_engine.services import workflow_design_review as review
+    from boss_engine.services.decisions import DecisionService
+    from boss_engine.services.members import MemberDirectoryService
+
+    with pg_engine.begin() as conn:
+        MemberDirectoryService(settings).seed_default_members(conn, project)
+        decision_id = review.raise_card(conn, settings, project, row["id"])
+        DecisionService(settings).transition(conn, decision_id, action="approve", actor=actor,
+                                             note=None)
+        version_id = conn.execute(text(
+            "SELECT published_version_id FROM workflow_design_drafts WHERE id = :i"),
+            {"i": row["id"]}).scalar()
+        return dict(conn.execute(text("SELECT id, version, spec FROM workflow_versions "
+                                      "WHERE id = :v"), {"v": version_id}).mappings().one())
+
+
 def test_a_draft_is_refused_by_every_publish_but_the_approval(pg_engine, settings, project,
                                                              monkeypatch):
     from boss_engine.services import workflows
@@ -919,13 +938,16 @@ def test_a_draft_is_refused_by_every_publish_but_the_approval(pg_engine, setting
         ctx, project_id=project, actor="agent:pm",
         args={"workflow_key": key, "name": "x", "steps": [{"id": "r", "capability": "report"}]})
     assert said["ok"] is False and "approves" in said["error"]
-    # An agent cannot approve it; a person can.
+    # An agent cannot approve it, and nobody publishes it without its approved card (T9); a
+    # person approving the card can.
     with pg_engine.begin() as conn:
         with pytest.raises(wd.ApprovalRefused):
-            wd.publish_approved_draft(conn, project, definition_id, actor="agent:pm")
+            wd.publish_approved_draft(conn, project, definition_id, actor="agent:pm",
+                                      decision_id=str(row.get("decision_id") or "x"))
         with pytest.raises(wd.ApprovalRefused):
-            wd.publish_approved_draft(conn, project, definition_id, actor="boss")
-        version = wd.publish_approved_draft(conn, project, definition_id, actor="ceo")
+            wd.publish_approved_draft(conn, project, definition_id, actor="boss",
+                                      decision_id=str(row.get("decision_id") or "x"))
+    version = _approve(pg_engine, settings, project, row)
     assert version["version"] == 1
     with pg_engine.connect() as conn:
         status = conn.execute(text("SELECT status FROM workflow_definitions WHERE id = :d"),
@@ -939,8 +961,7 @@ def test_a_spec_with_the_marker_stripped_is_still_gated(pg_engine, settings, pro
 
     row = _drafted(pg_engine, settings, project, monkeypatch)
     definition_id = row["workflow_definition_id"]
-    with pg_engine.begin() as conn:
-        version = wd.publish_approved_draft(conn, project, definition_id, actor="ceo")
+    version = _approve(pg_engine, settings, project, row)
     stripped = {k: v for k, v in row["spec"].items() if k != guard.MARKER}
     stripped["steps"] = [s for s in stripped["steps"] if s["id"] != "acceptance"]
     for s in stripped["steps"]:
@@ -1042,9 +1063,8 @@ def test_a_run_of_a_designed_workflow_is_known_to_be_boss_made(pg_engine, settin
     from boss_engine.services import workflows
 
     row = _drafted(pg_engine, settings, project, monkeypatch)
+    version = _approve(pg_engine, settings, project, row)
     with pg_engine.begin() as conn:
-        version = wd.publish_approved_draft(conn, project, row["workflow_definition_id"],
-                                            actor="ceo")
         run = workflows.start_run(conn, project_id=project, actor="ceo",
                                   input_data={"title": "t", "instructions": "i"},
                                   dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",

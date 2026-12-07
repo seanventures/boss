@@ -33696,6 +33696,14 @@ from .routers.architecture import build_architecture_router
 
 app.include_router(build_architecture_router(engine=engine,
                                              require_reader=require_project_reader))
+# A WORKFLOW BOSS DESIGNED, APPROVED OR REJECTED BY A PERSON (routers/workflow_design_review.py,
+# BOSSAPP-1572): the answers go through the draft's decision card, as the signed-in principal.
+from .routers.workflow_design_review import build_workflow_design_review_router
+
+app.include_router(build_workflow_design_review_router(
+    engine=engine, settings=lambda: settings, require_reader=require_project_reader,
+    write_actor=require_project_write_actor, approve_in=approve_decision_in,
+    decision_service=decisions, action_request=DecisionActionRequest))
 from .routers.harness_bench import build_harness_bench_router
 
 app.include_router(build_harness_bench_router(engine=engine))

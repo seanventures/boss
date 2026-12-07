@@ -2386,7 +2386,8 @@ def publish_version(
         raise WorkflowNotFoundError("Workflow definition not found.")
     # A WORKFLOW BOSS DESIGNED WAITS FOR A PERSON (BOSSAPP-1571). Its draft definition is
     # published only through `workflow_design.publish_approved_draft` (a person holding
-    # workflow:publish, T9's approval): never by an editor save, the versions route or a tool.
+    # workflow:publish, on an approved card: workflow_design_review, T9): never by an editor
+    # save, the versions route or a tool.
     if definition["status"] == "draft" and not approved_draft:
         raise WorkflowConflictError(
             "This workflow BOSS designed waits for a person's approval; it is published only "
