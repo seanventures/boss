@@ -5406,6 +5406,112 @@ export type WorkflowWebhookDeliveryList = {
   deliveries: WorkflowWebhookDelivery[];
 };
 
+// ── WORKFLOWS BOSS DESIGNED, WAITING FOR A PERSON (T9, BOSSAPP-1572) ─────────────────────────
+//
+// The wire shapes of /v1/workflow-designs (apps/api/app/routers/workflow_design_review.py;
+// services/workflow_design_review.py get_draft/_summary). A draft is approved into the library
+// (optionally edited first) or rejected with a reason; both answer the draft's one decision card.
+
+export type WorkflowDesignStatus = "pending" | "approved" | "run_once" | "rejected" | "fell_back";
+
+/** One fit-check row: the score in words a person reads, why, and what was missing. */
+export type WorkflowDesignFit = {
+  key?: string | null;
+  score: number | null;
+  words: "Fits well" | "Fits with changes" | "Doesn't fit" | null;
+  because?: string | null;
+  missing: string[];
+};
+
+export type WorkflowDesignSummary = {
+  id: string;
+  name?: string | null;
+  origin: "designed" | "forked";
+  status: WorkflowDesignStatus;
+  brief?: string | null;
+  steps: number;
+  nearest_standard?: string | null;
+  best_fit?: WorkflowDesignFit | null;
+  fallback?: string | null;
+  fallback_reason?: string | null;
+  decision_id?: string | null;
+  definition_id?: string | null;
+  published_version_id?: string | null;
+  decided_by?: string | null;
+  decided_at?: string | null;
+  reject_reason?: string | null;
+  cost_usd_micros?: number | null;
+  created_at?: string | null;
+};
+
+export type WorkflowDesignStep = {
+  id: string;
+  name: string;
+  what: string;
+  kind: string;
+  gate: boolean;
+  approval?: Record<string, unknown> | null;
+  skills: string[];
+  next: string[];
+  proposed_by?: string | null;
+  why?: string | null;
+  staffing?: unknown;
+};
+
+export type WorkflowDesignTranscript = {
+  participants?: string[];
+  rounds?: Array<{ round: string; turns: Array<{ seat: string; gist?: string | null; said?: unknown }> }>;
+  synthesis?: unknown;
+};
+
+export type WorkflowDesignDetail = WorkflowDesignSummary & {
+  spec: Record<string, unknown>;
+  step_list: WorkflowDesignStep[];
+  fit: WorkflowDesignFit[];
+  diff_vs_nearest?: { added?: string[]; removed?: string[]; reordered?: string[] } | null;
+  dissent: Array<{ seat?: string; point?: string }>;
+  missing_grants: Array<{ step_id?: string; skill?: string; mcp?: string; needs?: string; suggest?: string }>;
+  binding_problems: unknown[];
+  estimate?: { minutes?: number | null; minutes_basis?: string | null; usd?: number | null } | null;
+  risk: string[];
+  model_calls?: number | null;
+  caps_hit?: unknown;
+  meeting: { run_id?: string | null; minutes_artifact_id?: string | null; transcript: WorkflowDesignTranscript };
+  decision?: {
+    id: string; status: string; question?: string | null; approved_by?: string | null;
+    approved_at?: string | null; resolution_note?: string | null; actions?: unknown[];
+  } | null;
+  provenance?: {
+    workflow_version_id: string; edited?: boolean; edit_diff?: unknown; decision_id?: string | null;
+    decisions?: unknown; approved_by?: string | null; approved_at?: string | null;
+  } | null;
+  started_run_id?: string | null;
+};
+
+export type WorkflowDesignListResponse = { items: WorkflowDesignSummary[]; enabled: boolean };
+
+export type WorkflowDesignApproveRequest = {
+  project_id: string;
+  /** A person's edit of the draft, approved instead of it. May never drop a gate the draft had. */
+  spec?: Record<string, unknown>;
+  /** Start a run on the approved version now. A refused start never undoes the approval. */
+  start_run?: boolean;
+  note?: string;
+};
+
+export type WorkflowDesignRejectRequest = { project_id: string; reason: string };
+
+/** An approve or reject answer. `already` is true when the draft had been answered before. */
+export type WorkflowDesignAnswer = {
+  already: boolean;
+  decision_id?: string | null;
+  status?: WorkflowDesignStatus;
+  version_id?: string | null;
+  definition_id?: string | null;
+  run_id?: string | null;
+  draft?: WorkflowDesignDetail | null;
+};
+
 // ── KNOWLEDGE GRAPH VIEW (docs/product/KNOWLEDGE_GRAPH_PRODUCT_SPEC.md §3; Phase 0 contract) ───
 //
 // The wire shapes of /v1/knowledge/view/* (routers knowledge_view.py, knowledge_rules.py,
@@ -9378,6 +9484,28 @@ export function createBossApiClient(config: BossApiClientConfig) {
         "GET",
         `/v1/delivery-workflows/webhooks/${encodeURIComponent(triggerId)}/deliveries`,
         { query: { project_id: projectId, limit } },
+      );
+    },
+    // WORKFLOWS BOSS DESIGNED (T9): review a draft, approve it into the library or reject it.
+    listWorkflowDesigns(projectId: string, options: { status?: WorkflowDesignStatus; limit?: number } = {}) {
+      return request<WorkflowDesignListResponse>("GET", "/v1/workflow-designs", {
+        query: { project_id: projectId, ...options },
+      });
+    },
+    getWorkflowDesign(projectId: string, draftId: string) {
+      return request<WorkflowDesignDetail>(
+        "GET", `/v1/workflow-designs/${encodeURIComponent(draftId)}`, { query: { project_id: projectId } },
+      );
+    },
+    /** 422 carries `problems` (an edit that drops a gate); 409 says why in words. */
+    approveWorkflowDesign(draftId: string, payload: WorkflowDesignApproveRequest) {
+      return request<WorkflowDesignAnswer>(
+        "POST", `/v1/workflow-designs/${encodeURIComponent(draftId)}/approve`, { body: payload },
+      );
+    },
+    rejectWorkflowDesign(draftId: string, payload: WorkflowDesignRejectRequest) {
+      return request<WorkflowDesignAnswer>(
+        "POST", `/v1/workflow-designs/${encodeURIComponent(draftId)}/reject`, { body: payload },
       );
     },
     // KNOWLEDGE GRAPH VIEW (KNOWLEDGE_GRAPH_PRODUCT_SPEC.md §3; Phase 0 contract).

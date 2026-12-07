@@ -22,6 +22,7 @@ import { Markdown } from "./markdown";
 import { AgentsOnThis } from "./agents-on-this";
 import { consoleHref, readComposeIntent } from "./url-intent";
 import { SelfFixStrip } from "./self-fix/strip";
+import { DESIGN_PARAM, DesignReview, DesignedByBoss, readDesignParam } from "./workflows/design-review";
 import { RunAutonomy } from "./self-fix/run-autonomy";
 import { NEW_BUILD_TIP, addFeaturePatch, openNewProject } from "../lib/compose-links";
 import { StepIcon, hasStepIcon } from "./step-icons";
@@ -769,11 +770,14 @@ function setAreaUrl(patch: Record<string, string | null>, mode: "push" | "replac
 
 /** The editor's own parameters; cleared together when it closes. `page=full` goes with them:
  *  leaving the editor, or switching tab, leaves the full page too. */
-const EDITOR_PARAMS = { wf: null, step: null, view: null, v: null, from: null, [PAGE_PARAM]: null } as const;
+// `design` (a workflow BOSS designed, T9) is cleared with them: a tab or the editor leaves it.
+const EDITOR_PARAMS = { wf: null, step: null, view: null, v: null, from: null, [PAGE_PARAM]: null, design: null } as const;
 
 export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { projectId: string; actor: string; homeProjectId?: string | null }) {
   const [tab, setTabState] = useState<AreaTab>("runs");
   const [editing, setEditing] = useState<string | null>(null);
+  /** `&design=<draft id>`: a workflow BOSS designed, waiting for a person (T9), full width. */
+  const [design, setDesign] = useState<string | null>(null);
   /** `page=full`: the workflow, or the run, the URL names, with the whole window. */
   const [fullPage, setFullPage] = useState(false);
   useEffect(() => {
@@ -794,6 +798,7 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
       }
       setTabState(now.tab);
       setEditing(now.wf);
+      setDesign(readDesignParam(window.location.search));
       if (wantsNew) openNewProject("idea");
     };
     read();
@@ -1228,6 +1233,14 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
 
   // THE EDITOR REPLACES THE TABS, full width. It loads its own data, so it does not wait on
   // this area's run list.
+  if (design) {
+    return (
+      <div className="dw" data-testid="delivery-workflows">
+        <DesignReview projectId={projectId} draftId={design}
+                      onBack={() => { setDesign(null); setAreaUrl({ [DESIGN_PARAM]: null, tab: "library" }); }} />
+      </div>
+    );
+  }
   if (editing) {
     return (
       <div className="dw" data-testid="delivery-workflows" data-full-page={fullPage ? "true" : undefined}>
@@ -1316,6 +1329,8 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId }: { project
       {/* THE START FORM FIRST: Library › Start opens it from the Library tab (BOSSAPP-989). */}
       {shownTab === "library" && !startWith ? (
         <div role="tabpanel" id="dw-panel-library" aria-labelledby="dw-tab-library">
+        <DesignedByBoss projectId={projectId}
+                        onOpen={(id) => { setDesign(id); setAreaUrl({ ...EDITOR_PARAMS, [DESIGN_PARAM]: id }); }} />
         <Library
           projectId={projectId} tabs={tabs} busy={busy} schedules={schedules}
           inputSchemas={Object.fromEntries([

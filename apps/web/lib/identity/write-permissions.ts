@@ -111,6 +111,9 @@ export const WRITE_HELPERS: Readonly<Record<string, WriteGate | readonly Permiss
   "lib/workflow-webhooks.ts#rotateWebhook": "workflow_schedule:manage",      // POST …/webhooks/{id}/rotate
   "lib/workflow-webhooks.ts#setWebhookEnabled": "workflow_schedule:manage",  // POST …/webhooks/{id}/enabled
 
+  // lib/workflow-designs.ts — a workflow BOSS designed, waiting for a person (T9)
+  "lib/workflow-designs.ts#approveDesign": "workflow:publish",    // POST /v1/workflow-designs/{id}/approve
+  "lib/workflow-designs.ts#rejectDesign": "workflow:publish",     // POST /v1/workflow-designs/{id}/reject
   // lib/workflow-api.ts — the Workflow Studio editor (through /api/delivery-workflows)
   "lib/workflow-api.ts#publishSpec": "workflow:publish",          // POST /v1/delivery-workflows/publish
   "lib/workflow-api.ts#standardAct": "workflow:publish",          // POST /v1/delivery-workflows/standard (reset / take new)
