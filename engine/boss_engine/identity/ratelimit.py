@@ -5,6 +5,7 @@ FROZEN IN PHASE 0: the signature and the bucket names.
 from __future__ import annotations
 
 import math
+import random
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -34,59 +35,166 @@ class RateDecision:
     retry_after_seconds: Optional[int] = None
 
 
+# ---- the window -----------------------------------------------------------------------------------
+#
+# A limit of N per W seconds holds for EVERY span of W seconds, not per calendar window. The old
+# fixed windows (one row per W-aligned window) forgot every attempt at each boundary: 20 sign-ins
+# at 12:00:59 and 20 more at 12:01:00 all passed (2x the limit in two seconds), and a burst that
+# straddled the boundary was never limited at all (the A1 guard flaked exactly so on a slow gate).
+# Now each window is counted in SLICES short slices (one row per slice) and a hit sums every slice
+# that overlaps the last W seconds. The oldest slice is counted whole, so the span looked at is W to
+# W + one slice long: the error only ever errs towards limiting, never towards letting more through.
+
+#: The first key of every hit's advisory lock (pg_advisory_xact_lock(int, int)): "RL".
+LOCK_NAMESPACE = 0x524C
+
+#: How many rows one window is counted in (a 60 s window: 1 s slices; an hour: 1 min slices).
+SLICES = 60
+
+# ---- the sweep ------------------------------------------------------------------------------------
+#
+# Slices mean ~60 rows per window per key, and the only sweep used to run from the password
+# sign-in path (1 % of sign-ins): an install with run-hook, token-exchange or OIDC traffic but few
+# sign-ins never swept. Every hit now sweeps, now and then, a bounded number of the oldest rows, so
+# the table stays in proportion to the traffic whichever bucket carries it.
+
+#: The longest window any caller may use (the hourly limits). `hit` refuses a longer one, so a row
+#: older than RETAIN_SECONDS can never be inside any caller's span.
+MAX_WINDOW_SECONDS = 3600
+#: How old a row is before a sweep may delete it: the longest window plus a margin as long again
+#: (well past its one-slice overhang and any clock skew between API processes).
+RETAIN_SECONDS = 2 * MAX_WINDOW_SECONDS
+#: The share of hits that sweep, and the most rows one sweep deletes.
+PURGE_PROBABILITY = 0.01
+PURGE_BATCH = 500
+
+
+def slice_seconds(window_seconds: int) -> int:
+    return max(1, window_seconds // SLICES)
+
+
+def slice_start(now: float, window_seconds: int) -> int:
+    g = slice_seconds(window_seconds)
+    return int(now // g) * g
+
+
+def span_start(now: float, window_seconds: int) -> int:
+    """The start of the oldest slice a hit at `now` still counts (covers at least [now - W, now]).
+    It is the slice that holds `now - W`, so it is always a slice boundary: when W is not a whole
+    number of slices (W = 125 s, 2 s slices) `slice_start(now) - W` would fall inside a slice and
+    the `>=` read would drop that slice's events although some are inside the last W seconds."""
+    return slice_start(now - window_seconds, window_seconds)
+
+
+def decide(slices: list[tuple[float, int]], *, limit: int, window_seconds: int, now: float) -> RateDecision:
+    """The decision for a hit already counted in `slices` ((slice start epoch, count), every slice
+    since span_start). Denied: Retry-After is when enough of the oldest slices have aged out that
+    one more attempt would be within the limit."""
+    total = sum(count for _, count in slices)
+    if total <= limit:
+        return RateDecision(True)
+    need, dropped = total + 1 - limit, 0
+    g = slice_seconds(window_seconds)
+    for start, count in sorted(slices):
+        dropped += count
+        if dropped >= need:
+            # slice `start` is outside the span once slice_start(T) - W > start; T = start + W + g
+            # is always enough (slice_start(T) > T - g).
+            return RateDecision(False, max(1, int(math.ceil(start + window_seconds + g - now))))
+    return RateDecision(False, window_seconds + g)   # unreachable: limit >= 1
+
+
+def _key(bucket: str, identifier: str) -> str:
+    from .authn_support import keyed_hash
+
+    return keyed_hash(f"ratelimit:{bucket}", (identifier or "").strip().lower())
+
+
+def _utc(epoch: float) -> datetime:
+    return datetime.fromtimestamp(epoch, tz=timezone.utc)
+
+
+def _slices(db: Any, bucket: str, key_hash: str, *, since: int) -> list[tuple[float, int]]:
+    from sqlalchemy import text
+
+    rows = db.execute(text(
+        "SELECT window_start, count FROM identity_rate_limits WHERE bucket = :b AND key_hash = :k "
+        "AND window_start >= :w ORDER BY window_start"), {"b": bucket, "k": key_hash, "w": _utc(since)})
+    return [((ws if ws.tzinfo else ws.replace(tzinfo=timezone.utc)).timestamp(), int(c)) for ws, c in rows]
+
+
 def hit(bucket: str, identifier: str, *, limit: int, window_seconds: int, db: Any) -> RateDecision:
     """Count one event. `identifier` is HMAC'd with the server key before it is stored, so a typed
-    email (or a password typed into the email box) never lands in the table."""
+    email (or a password typed into the email box) never lands in the table. Allowed while the
+    events of the last `window_seconds` (this one included) are at most `limit`."""
     if bucket not in BUCKETS:
         raise ValueError(f"unknown rate-limit bucket {bucket!r}")
     if limit < 1 or window_seconds < 1:
         raise ValueError("limit and window_seconds must be positive")
+    if window_seconds > MAX_WINDOW_SECONDS:
+        raise ValueError(f"window_seconds above {MAX_WINDOW_SECONDS} would be swept while in use")
     from sqlalchemy import text
 
-    from .authn_support import keyed_hash
-
-    key_hash = keyed_hash(f"ratelimit:{bucket}", (identifier or "").strip().lower())
+    if should_sweep():
+        sweep(db, now=time.time())
+    key_hash = _key(bucket, identifier)
+    # One hit per key at a time, for the whole transaction. The upsert's row lock serializes only
+    # hits in the SAME slice; two in different slices (a second apart) would each read the sum
+    # without the other's uncommitted count and both pass at the limit, and a sign-in holds its
+    # transaction through the password check and the backoff sleep (up to 30 s), so the overshoot
+    # grew with every in-flight request. The old fixed window serialized the whole window on its
+    # one row; this keeps that guarantee. The two-int form is its own lock space (no collision
+    # with the one-bigint audit/claim locks).
+    db.execute(text("SELECT pg_advisory_xact_lock(:ns, hashtext(:lk))"),
+               {"ns": LOCK_NAMESPACE, "lk": f"{bucket}:{key_hash}"})
     now = time.time()
-    start = int(now // window_seconds) * window_seconds
-    window_start = datetime.fromtimestamp(start, tz=timezone.utc)
-    row = db.execute(text(
+    db.execute(text(
         "INSERT INTO identity_rate_limits (bucket, key_hash, window_start, count) "
         "VALUES (:b, :k, :w, 1) ON CONFLICT (bucket, key_hash, window_start) "
-        "DO UPDATE SET count = identity_rate_limits.count + 1 RETURNING count"),
-        {"b": bucket, "k": key_hash, "w": window_start}).first()
-    count = int(row[0]) if row else 1
-    if count <= limit:
-        return RateDecision(True)
-    return RateDecision(False, max(1, int(math.ceil(start + window_seconds - now))))
+        "DO UPDATE SET count = identity_rate_limits.count + 1"),
+        {"b": bucket, "k": key_hash, "w": _utc(slice_start(now, window_seconds))})
+    slices = _slices(db, bucket, key_hash, since=span_start(now, window_seconds))
+    return decide(slices, limit=limit, window_seconds=window_seconds, now=now)
 
 
 def peek(bucket: str, identifier: str, *, window_seconds: int, db: Any) -> int:
-    """How many events this window holds, without counting one."""
-    from sqlalchemy import text
-
-    from .authn_support import keyed_hash
-
-    key_hash = keyed_hash(f"ratelimit:{bucket}", (identifier or "").strip().lower())
-    start = int(time.time() // window_seconds) * window_seconds
-    row = db.execute(text(
-        "SELECT count FROM identity_rate_limits WHERE bucket = :b AND key_hash = :k "
-        "AND window_start = :w"), {"b": bucket, "k": key_hash,
-                                   "w": datetime.fromtimestamp(start, tz=timezone.utc)}).first()
-    return int(row[0]) if row else 0
+    """How many events the last `window_seconds` hold, without counting one."""
+    now = time.time()
+    return sum(c for _, c in _slices(db, bucket, _key(bucket, identifier),
+                                     since=span_start(now, window_seconds)))
 
 
 def reset(bucket: str, identifier: str, *, db: Any) -> None:
     """Forget every window of one identifier (a successful sign-in clears its failure count)."""
     from sqlalchemy import text
 
-    from .authn_support import keyed_hash
-
     db.execute(text("DELETE FROM identity_rate_limits WHERE bucket = :b AND key_hash = :k"),
-               {"b": bucket, "k": keyed_hash(f"ratelimit:{bucket}", (identifier or "").strip().lower())})
+               {"b": bucket, "k": _key(bucket, identifier)})
 
 
-def purge(db: Any, *, older_than_seconds: int = 86400) -> None:
+def should_sweep() -> bool:
+    return random.random() < PURGE_PROBABILITY
+
+
+def sweep_cutoff(now: float) -> datetime:
+    """Rows whose slice starts before this are outside every caller's span."""
+    return _utc(now - RETAIN_SECONDS)
+
+
+def sweep(db: Any, *, now: float, batch: int = PURGE_BATCH) -> None:
+    """Delete at most `batch` of the oldest rows past RETAIN_SECONDS. Rows another sweep (or a hit's
+    upsert) holds are skipped, never waited on: a sweep never slows the request it rides on."""
     from sqlalchemy import text
 
-    db.execute(text("DELETE FROM identity_rate_limits WHERE window_start < now() - make_interval(secs => :s)"),
-               {"s": older_than_seconds})
+    db.execute(text(
+        "DELETE FROM identity_rate_limits WHERE ctid IN (SELECT ctid FROM identity_rate_limits "
+        "WHERE window_start < :cut ORDER BY window_start LIMIT :n FOR UPDATE SKIP LOCKED)"),
+        {"cut": sweep_cutoff(now), "n": max(1, int(batch))})
+
+
+def purge(db: Any, *, older_than_seconds: int = RETAIN_SECONDS) -> None:
+    """Delete every row older than `older_than_seconds` (never less than RETAIN_SECONDS)."""
+    from sqlalchemy import text
+
+    db.execute(text("DELETE FROM identity_rate_limits WHERE window_start < :cut"),
+               {"cut": _utc(time.time() - max(int(older_than_seconds), RETAIN_SECONDS))})

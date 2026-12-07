@@ -8916,6 +8916,8 @@ CREATE UNLOGGED TABLE IF NOT EXISTS identity_rate_limits (
   count        INT NOT NULL,
   PRIMARY KEY (bucket, key_hash, window_start)
 );
+-- ratelimit.hit's bounded sweep finds the oldest slices by this (60 rows per window per key).
+CREATE INDEX IF NOT EXISTS identity_rate_limits_window_start ON identity_rate_limits (window_start);
 
 -- The org's GitHub App (Setup › Repo › Connect a GitHub App, created from a manifest). Secrets are
 -- in the vault (app_private_key, the OAuth client secret); this row holds only what names the App.
