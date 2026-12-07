@@ -20,6 +20,8 @@ The `Product docs` workflow in `.github/workflows/pages.yml` verifies the manual
 
 The release-pinned GitHub command in the installer guide selects one release tag. The installer resolves and records its commit. Update the tag when a new release is cut; use the recorded full SHA when comparing an installed checkout with validation evidence.
 
+The README, the quickstart, this manual's front page and the installer guide each pin the release tag. `scripts/tests/test_install_pages_name_the_latest_release.py` fails when any of them names a tag other than the Helm chart's `appVersion`, so a release that bumps the chart must bump those pages in the same change.
+
 ## Changes pushed to `main`
 
 RC8 is an incremental release retaining the complete published RC6.2 history. Reviewed product changes and public guides are added as focused commits, preserving contributor ancestry. Reconstructed changes name their reviewed preparation commit with a `Prepared-from:` trailer; this is not a claim that the whole private source was exported.
