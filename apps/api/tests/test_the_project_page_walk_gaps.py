@@ -57,11 +57,13 @@ def test_a_change_to_the_repository_is_never_offered_as_an_app(world, client, en
     _build(engine, project, bump2, "Start the dependencycve workflow to patch lodash", minutes_ago=200)
     _build(engine, project, fix, "Open a draft PR bumping vite", minutes_ago=100)
     got = _plan(world, client, project)
-    # ONE app: the repository's own, called by the project's name — and no question about it.
-    assert [c["run_id"] for c in got["app_choices"]] == [first]
-    assert got["app_choices"][0]["app"] == "HelpDesk AI Demo"
-    assert "anchor_error" not in got
-    assert got["anchor"]["run_id"] == first
+    # The repository's own app is offered; no bump or fix of it is (the project's seed may hold
+    # another repository's app, which is its own choice).
+    ids = [c["run_id"] for c in got["app_choices"]]
+    assert first in ids and not {bump1, bump2, fix} & set(ids)
+    assert not any("bumping" in c["app"] or "dependencycve" in c["app"] for c in got["app_choices"])
+    # Named, it builds onto it.
+    assert _plan(world, client, project, app=first)["anchor"]["run_id"] == first
 
 
 def test_a_declared_new_app_is_an_app_and_then_new_work_asks_which(world, client, engine, project):  # noqa: F811
@@ -70,9 +72,10 @@ def test_a_declared_new_app_is_an_app_and_then_new_work_asks_which(world, client
     _build(engine, project, bump, "Open draft PR bumping esbuild", minutes_ago=300)
     _build(engine, project, board, "Neighborhood Board", new_app=True, minutes_ago=100)
     got = _plan(world, client, project)
-    assert sorted(c["run_id"] for c in got["app_choices"]) == sorted([first, board])
-    assert {c["app"] for c in got["app_choices"]} == {"HelpDesk", "Neighborhood Board"}
-    assert "2 apps" in got["anchor_error"] and "esbuild" not in got["anchor_error"]
+    ids = [c["run_id"] for c in got["app_choices"]]
+    assert first in ids and board in ids and bump not in ids
+    assert {"HelpDesk", "Neighborhood Board"} <= {c["app"] for c in got["app_choices"]}
+    assert "apps (" in got["anchor_error"] and "esbuild" not in got["anchor_error"]
     # Named, it builds onto that app.
     assert _plan(world, client, project, app=board)["anchor"]["run_id"] == board
 
