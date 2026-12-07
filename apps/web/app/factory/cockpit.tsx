@@ -17,7 +17,7 @@
 import { AVATAR_STATES } from "../../lib/avatar-kit/states";
 import { logHref } from "../../lib/log-url";
 import { changeRef } from "../../lib/repo-links";
-import { DotsThree, SpinnerGap } from "@phosphor-icons/react";
+import { ArrowLeft, DotsThree, GearSix, NavigationArrow, PencilSimple, PlusCircle, SpinnerGap, StopCircle } from "@phosphor-icons/react";
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -78,6 +78,11 @@ export type CockpitProps = {
   onClose: () => void;
   /** Picking another attempt switches `build=`. */
   onOpenBuild: (runId: string) => void;
+  /** INSIDE A DRAWER (the project page's Build, W4b): the drawer's own ✕ closes it, so no
+   *  "← Builds"; and Change it opens the page's own composer onto this build's app (`app` = the
+   *  build's run id) instead of leaving for New work elsewhere. */
+  inDrawer?: boolean;
+  onChangeIt?: (app: string) => void;
 };
 
 const AGENT_STATES = new Set<string>(AVATAR_STATES);
@@ -157,7 +162,7 @@ export function useBuildMiss(projectId: string, runId: string, failed: boolean, 
   return miss;
 }
 
-export function Cockpit({ projectId, runId, actor, onClose, onOpenBuild, initialLogs }: CockpitProps) {
+export function Cockpit({ projectId, runId, actor, onClose, onOpenBuild, initialLogs, inDrawer, onChangeIt }: CockpitProps) {
   const { data, error, errorStatus, loading, refresh } = useCockpit(projectId, runId, actor);
   const failed = !data && !!error && !loading;
   const miss = useBuildMiss(projectId, runId, failed, errorStatus);
@@ -179,7 +184,7 @@ export function Cockpit({ projectId, runId, actor, onClose, onOpenBuild, initial
     if (failed && miss && miss.kind !== "unreachable") {
       return (
         <section className="fx-cockpit" data-testid="fx-cockpit" data-run={runId}>
-          <button type="button" className="ag-link fx-back" onClick={onClose}>← Builds</button>
+          <button type="button" className="ag-link fx-back" onClick={onClose} title="Back to the builds (Esc)"><ArrowLeft size={12} aria-hidden /> Builds</button>
           <span className="fx-unreachable" data-testid="fx-elsewhere" data-kind={miss.kind} role="status">
             <span>{objectMissWords(miss, "build")}</span>
           </span>
@@ -189,7 +194,7 @@ export function Cockpit({ projectId, runId, actor, onClose, onOpenBuild, initial
     if (failed && miss) {
       return (
         <section className="fx-cockpit" data-testid="fx-cockpit" data-run={runId}>
-          <button type="button" className="ag-link fx-back" onClick={onClose}>← Builds</button>
+          <button type="button" className="ag-link fx-back" onClick={onClose} title="Back to the builds (Esc)"><ArrowLeft size={12} aria-hidden /> Builds</button>
           <span className="fx-unreachable" data-testid="fx-unreachable">
             <span>Can&apos;t reach BOSS</span>
             <button type="button" className="ag-btn" title={error ?? undefined} onClick={refresh}>Retry</button>
@@ -200,7 +205,8 @@ export function Cockpit({ projectId, runId, actor, onClose, onOpenBuild, initial
     return <CockpitSkeleton runId={runId} onClose={onClose} />;
   }
   return <CockpitView key={data.run.id} c={data} projectId={projectId} runId={runId} actor={actor}
-                      onClose={onClose} onOpenBuild={onOpenBuild} refresh={refresh} initialLogs={initialLogs ?? null} />;
+                      onClose={onClose} onOpenBuild={onOpenBuild} refresh={refresh} initialLogs={initialLogs ?? null}
+                      inDrawer={inDrawer} onChangeIt={onChangeIt} />;
 }
 
 function CockpitSkeleton({ runId, onClose }: { runId: string; onClose: () => void }) {
@@ -208,7 +214,7 @@ function CockpitSkeleton({ runId, onClose }: { runId: string; onClose: () => voi
   return (
     <section className="fx-cockpit" data-testid="fx-cockpit" data-run={runId} aria-busy="true">
       <span className="ag-sr" role="status">Loading</span>
-      <button type="button" className="ag-link fx-back" onClick={onClose}>← Builds</button>
+      <button type="button" className="ag-link fx-back" onClick={onClose} title="Back to the builds (Esc)"><ArrowLeft size={12} aria-hidden /> Builds</button>
       <div className="fx-skel-line" aria-hidden>{Array.from({ length: 8 }, (_, i) => <span key={i} className="fx-skel-bay" />)}</div>
       <div className="fx-body">
         <div className="fx-story" aria-hidden>{Array.from({ length: 4 }, (_, i) => <span key={i} className="fx-skel-bar" />)}</div>
@@ -220,9 +226,9 @@ function CockpitSkeleton({ runId, onClose }: { runId: string; onClose: () => voi
   );
 }
 
-function CockpitView({ c, projectId, runId, actor, onClose, onOpenBuild, refresh, initialLogs = null }: {
+function CockpitView({ c, projectId, runId, actor, onClose, onOpenBuild, refresh, initialLogs = null, inDrawer = false, onChangeIt }: {
   c: CockpitData; projectId: string; runId: string; actor: string;
-  onClose: () => void; onOpenBuild: (runId: string) => void; refresh: () => void;
+  onClose: () => void; onOpenBuild: (runId: string) => void; refresh: () => void; inDrawer?: boolean; onChangeIt?: (app: string) => void;
   initialLogs?: LogTab | null;
 }) {
   useIdentityVersion(); // names and faces re-resolve when the install's identities load
@@ -412,18 +418,25 @@ function CockpitView({ c, projectId, runId, actor, onClose, onOpenBuild, refresh
       <span className="ag-sr" aria-live="polite" data-testid="fx-announce">{announce}</span>
       <header className="fx-ck-head">
         <div className="fx-head-1">
-          <button type="button" className="ag-link fx-back" onClick={onClose} data-testid="fx-back">← Builds</button>
+          {!inDrawer ? <button type="button" className="ag-link fx-back" onClick={onClose} data-testid="fx-back" title="Back to the builds (Esc)">
+            <ArrowLeft size={12} aria-hidden /> Builds</button> : null}
           <h1 ref={h1} tabIndex={-1} className="fx-ck-app ag-trunc" title={c.app} data-user-text>{c.app}</h1>
           {/* THE EVERYDAY JOB, IN THE OPEN: a feature added to this app, built on its branch with its
               tests kept. It used to be ⋯ › Change it; that sheet stays for a rebuild. */}
-          <a className="ag-btn fx-add-feature" data-testid="fx-add-feature"
-             href={addFeatureHref(projectId, c.run.id)}
-             title="New build, adding to this app: its branch, its PR, its tests">＋ Add a feature</a>
+          {onChangeIt ? (
+            <button type="button" className="ag-btn fx-add-feature" data-testid="fx-change-it" onClick={() => onChangeIt(c.run.id)}
+                    title="Change this app: describe it here, BOSS builds it on this app's branch, its PR, its tests">
+              <PencilSimple size={13} aria-hidden /> Change it</button>
+          ) : (
+            <a className="ag-btn fx-add-feature" data-testid="fx-add-feature"
+               href={addFeatureHref(projectId, c.run.id)}
+               title="New build, adding to this app: its branch, its PR, its tests"><PlusCircle size={13} aria-hidden /> Add a feature</a>
+          )}
           {/* THE APP'S SETTINGS, IN THE OPEN: secrets, deploy settings and the sign-in guide were
               behind Factory › Apps › ⋯ › Setup, which an operator asked for twice could not find. */}
           <button type="button" className="ag-btn" data-testid="fx-app-settings"
                   title="Its settings, connectors and sign-in setup"
-                  onClick={() => setSettingsOpen(true)}>Settings</button>
+                  onClick={() => setSettingsOpen(true)}><GearSix size={13} aria-hidden /> Settings</button>
           <span className="fx-state" data-state={s.state} data-testid="fx-state">
             <span className="fx-state-word" title={s.tip || undefined}>{s.word}</span>
             {s.n ? <span className="fx-k" title="Stations done. BOSS doesn't guess finish times." data-testid="fx-k">{s.k} of {s.n}</span> : null}
@@ -439,13 +452,13 @@ function CockpitView({ c, projectId, runId, actor, onClose, onOpenBuild, refresh
           <span className="fx-actions">
             {stoppable ? (
               <GatedButton permission="code_task:steer" type="button" className="ag-btn fx-wide-only" title={steerTip} aria-expanded={steering}
-                      data-testid="fx-steer" onClick={() => setSteering((v) => !v)}>Steer</GatedButton>
+                      data-testid="fx-steer" onClick={() => setSteering((v) => !v)}><NavigationArrow size={13} aria-hidden /> Steer</GatedButton>
             ) : null}
             {stoppable ? (
               <span className="fx-pop-anchor">
                 <GatedButton permission="code_task:cancel" type="button" className="ag-btn fx-wide-only" title={stopTip} data-testid="fx-stop"
                         disabled={busy !== null} onClick={() => setConfirmStop(true)}>
-                  {busy === "stop" ? <SpinnerGap size={12} className="ag-spin" aria-hidden /> : null}Stop
+                  {busy === "stop" ? <SpinnerGap size={12} className="ag-spin" aria-hidden /> : <StopCircle size={13} aria-hidden />} Stop
                 </GatedButton>
               </span>
             ) : null}

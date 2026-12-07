@@ -9,7 +9,7 @@ import { needsYouCount } from "../../lib/work-tasks";
 import React, { useState } from "react";
 import {
   AppWindow, ArrowRight, BookOpen, CaretDown, CaretRight, ChatCircleDots, ClockCounterClockwise, Coins, Globe, HandWaving, Heartbeat, Key, Kanban, Lightbulb,
-  Lightning, MapTrifold, Path, SteeringWheel, Info, GearSix, Bug, Ticket, Sparkle, Warning,
+  Lightning, MapTrifold, Path, PencilSimple, SteeringWheel, Info, GearSix, Bug, Ticket, Sparkle, Warning,
   type Icon,
 } from "@phosphor-icons/react";
 
@@ -17,7 +17,7 @@ import { GatedButton } from "../../components/gated";
 import { useGuardedCall } from "../../components/identity/identity-provider";
 import { enc, idPost, IdentityError, refusalSentence } from "../../lib/identity/api";
 import { withConsent } from "../../lib/identity/consent";
-import { KIND_WORDS, WORK_ORDER, WORK_WORDS, navigateTo, needsYouCards, pageV2, pxHref, waitingSinceWords, runAccept, startOnboarding, workWhen, writePxUrl, type NextItem, type WorkItem } from "../../lib/project-experience";
+import { KIND_WORDS, WORK_ORDER, WORK_WORDS, navigateTo, needsYouCards, pageV2, pxHref, runName, waitingSinceWords, runAccept, startOnboarding, workWhen, writePxUrl, type NextItem, type WorkItem } from "../../lib/project-experience";
 import { Empty, Face, Flow, HEALTH_WORD, Ico, Journey, PxLink, REC_KIND_WORDS, Ring, Said, Spark, Stations, Tag, Timeline, Cost, CardFailed } from "./kit";
 import { notifyChanged } from "../changed";
 import { DemoLoginRow } from "./tab-settings";
@@ -267,10 +267,15 @@ export function OverviewTab({ ctx }: { ctx: PxCtx }) {
   const recentCard = (<>
           <section className="px-card" aria-labelledby="px-ov-rw">
             <div className="px-card-h"><Ico icon={Kanban} c="blue" /><h2 id="px-ov-rw">{pageV2(ov) ? "Latest activity" : "Recent work"}</h2>
-              <a className="px-more" href="#" onClick={(e) => { e.preventDefault(); ctx.tab("work"); }} data-testid="px-ov-all-work">All work <ArrowRight size={11} /></a></div>
-            {failed("recent_work") ?? (ov.recent_work.length ? <div>{ov.recent_work.map((w) => <MiniRow key={w.id} w={w} ctx={ctx} />)}</div>
+              <a className="px-more" href="#" onClick={(e) => { e.preventDefault(); ctx.tab("work"); }} data-testid="px-ov-all-work"
+                 title="Every piece of work on this project, in the Work tab">All work <ArrowRight size={11} aria-hidden /></a></div>
+            {failed("recent_work") ?? (ov.recent_work.length ? (pageV2(ov)
+              // W1 ⑤: a timeline — what happened, who, when — with each title whole (P-12).
+              ? <ol className="px-act" data-testid="px-ov-activity">{ov.recent_work.map((w) => <ActivityRow key={w.id} w={w} ctx={ctx} />)}</ol>
+              : <div>{ov.recent_work.map((w) => <MiniRow key={w.id} w={w} ctx={ctx} />)}</div>)
               : <Empty icon={Kanban} title="No work yet" line="Describe a feature or a bug and the crew takes it from there.">
-                  <button type="button" className="px-btn" data-kind="primary" onClick={() => ctx.newWork ? ctx.newWork() : ctx.tab("work", addFeaturePatch({ projectId: ctx.projectId }))}>New work</button></Empty>)}
+                  <button type="button" className="px-btn" data-kind="primary" title="Describe a change; BOSS builds it (N)"
+                          onClick={() => ctx.newWork ? ctx.newWork() : ctx.tab("work", addFeaturePatch({ projectId: ctx.projectId }))}><PencilSimple size={13} weight="bold" aria-hidden /> {pageV2(ov) ? "Change" : "New work"}</button></Empty>)}
           </section>
   </>);
   const weekCard = (<>
@@ -356,6 +361,38 @@ function WorkBar({ by }: { by: Record<string, number> }) {
         {WORK_ORDER.filter((k) => by[k]).map((k) => <span key={k} className="px-row" style={{ gap: 3 }}><span className="px-dot" style={{ background: WORK_TONE[k] }} />{by[k]}</span>)}
       </span>
     </>
+  );
+}
+
+/** What happened to a piece of work, in a word: the same state word the Work tab and Runs say. */
+export function activityWord(w: WorkItem): string {
+  if (w.resolved) return w.resolved.words;
+  if (w.replaced_by) return "Replaced by a later build";
+  if (w.state === "done" && w.status === "cancelled") return "Stopped";
+  if (w.state === "done") return w.links.pr ? `PR #${w.links.pr.number} ${w.links.merged_pr ? "merged" : "opened"}` : "Done";
+  return WORK_WORDS[w.state];
+}
+
+/** W1 ⑤: one line of the timeline — the dot, the work's whole name (two lines at most), then
+ *  what happened · who · when. The row opens the same work drawer as before. */
+function ActivityRow({ w, ctx }: { w: WorkItem; ctx: PxCtx }) {
+  const setup = w.kind === "setup" && w.source === "onboarding";
+  const open = () => (setup ? writePxUrl({ drawer: "onboarding" }) : ctx.open("work", w.id));
+  const name = runName(w);
+  const who = w.agents.map((a) => a.name).slice(0, 2).join(", ");
+  return (
+    <li className="px-act-row" data-s={w.state} data-testid={`px-ov-work-${w.id}`}>
+      <span className="px-dot" data-s={w.replaced_by || w.resolved ? undefined : w.state === "running" ? "now" : w.state === "needs_you" || w.state === "stalled" ? "you" : w.state === "failed" ? "bad" : w.state === "done" ? "done" : undefined} aria-hidden />
+      <span className="px-act-b">
+        <button type="button" className="px-act-t" title={`${name} — opens the work`} onClick={open} data-testid={`px-ov-activity-open-${w.id}`}>{name}</button>
+        <span className="px-act-sub">
+          <span data-testid={`px-ov-activity-word-${w.id}`} data-s={w.state}>{activityWord(w)}</span>
+          {who ? <span className="px-row" style={{ gap: 4 }} title={`Who: ${w.agents.map((a) => a.name).join(", ")}`}>{w.agents[0] ? <Face agent={w.agents[0]} size={14} /> : null}{who}</span> : null}
+          {workWhen(w) ? <span className="px-mono">{workWhen(w)}</span> : null}
+          <Cost usd={w.cost_usd} list={w.list_usd} />
+        </span>
+      </span>
+    </li>
   );
 }
 

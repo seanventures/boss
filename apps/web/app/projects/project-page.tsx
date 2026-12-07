@@ -38,7 +38,7 @@ import { OverviewTab } from "./tab-overview";
 import { WorkTab } from "./tab-work";
 import { RoadmapTab } from "./tab-roadmap";
 import { KnowledgeTab } from "./tab-knowledge";
-import { RunsTab } from "./tab-runs";
+import { RunsTab, leaveRunsUrl } from "./tab-runs";
 import { RepoTab } from "./repo/repo-tab";
 import { RepoHistory } from "./repo-history";
 import { BuildChip, ChangeButton } from "./run-cards";
@@ -163,7 +163,10 @@ export function ProjectPage({ projectId, actor, orgId, homeId }: { projectId: st
   const workFallback = useMemo<WorkList | null>(() => (work.state === "missing" && start.data
     ? { items: a(o(start.data).work).map((r) => workFromStartRow(r, projectId)) } : null), [work.state, start.data, projectId]);
 
-  const tab = useCallback((t: Tab, extra: Record<string, string | null> = {}) => writePxUrl({ tab: t === "overview" ? null : t, drawer: null, ...extra }), []);
+  // A TAB'S OWN PLACE STAYS ON ITS TAB (P-11): Runs' filters and search never ride along to
+  // Repo or Work, where they mean nothing and a reload would bring them back.
+  const tab = useCallback((t: Tab, extra: Record<string, string | null> = {}) => writePxUrl({
+    tab: t === "overview" ? null : t, drawer: null, ...(t === "runs" ? {} : leaveRunsUrl()), ...extra }), []);
   const ctxBase = { projectId, actor, orgId: orgId ?? null, homeId };
   const stickyRef = useStickyHead();
   // NEW WORK: one modal for the whole page. `compose=1` (the header's old door, ⌘K, an Ask-Helm
