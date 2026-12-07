@@ -50,7 +50,10 @@ PINNED_WAITS = {
         "provide_github_token", "provide_openai_api_key", "retry_when_secret_set",
         "review_entitlement_sources", "sign_in_to_subscription_again", "store_proposed_secret",
         # Raised only when no safe move is left: a sign-in, a host or a key in a person's hand.
-        "stuck_work_needs_person"},
+        "stuck_work_needs_person",
+        # A deploy host's SSH key changed (BOSSAPP-1529): a key in a person's hand to verify;
+        # re-trusting a changed host key by itself would defeat the pin.
+        "host_key_changed"},
     "ask_prod_release": {
         "github.community.merge_authorization", "promote_agent_deployment",
         # Widening egress or a data boundary reaches outside; customer repo delegation
@@ -71,10 +74,16 @@ PINNED_WAITS = {
         "discovery_reconciliation", "reconcile_legacy_model_exposure",
         "reconcile_legacy_provider_exposure", "review_model_spend_and_host_effects_before_retry",
         "review_model_spend_and_receipts_before_retry", "typed_decision_lease_expired",
-        "typed_decision_reconciliation", "verify_provider_outcome_before_retry"},
+        "typed_decision_reconciliation", "verify_provider_outcome_before_retry",
+        # An operator agent's proposal to raise the daily cap / Pace (BOSSAPP-777): spend beyond
+        # what a person set.
+        "update_pace_or_daily_cap"},
     # A workflow BOSS designed: "Nothing designed runs or joins the library without a human
     # approval" (T9 acceptance, BOSSAPP-1572; design doc §3.3 "BOSS never auto-approves").
-    "explicit_stop": {"review_always_on_build", "approve_designed_workflow"},
+    # A self-fix touching a protected path (sandbox boundary, gates, governance): "a self-fix
+    # never touches a protected path" without a person (BOSSAPP-571/777); a tier-3 PR to review.
+    "explicit_stop": {"review_always_on_build", "approve_designed_workflow",
+                      "self_fix.review_protected_pr"},
     # Decided per card, not per action (autonomy_gate._product_choice): no action waits for it.
     "ask_product_choice": set(),
 }
@@ -181,6 +190,8 @@ PINNED_PERSON_FORCING_WRITERS = {
     "engine/boss_engine/services/agent_loop.py", "engine/boss_engine/services/autonomy_gate.py",
     "engine/boss_engine/services/ci_gate.py", "engine/boss_engine/services/meeting_service.py",
     "engine/boss_engine/services/ruleset_changes.py",
+    # A self-fix's protected-path PR is a person's review (requires_person_approval, BOSSAPP-777).
+    "engine/boss_engine/services/self_fix_build.py",
     "engine/boss_engine/services/skill_catalogue.py",
     "engine/boss_engine/services/software_factory.py",
     "engine/boss_engine/services/work_agreement.py",

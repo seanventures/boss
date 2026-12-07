@@ -1198,11 +1198,11 @@ class ServiceNowChangeAdapter:
                 f"servicenow: initial_state must be 'Assess' or 'Authorize', got {initial_state!r}"
             )
 
-        is_prod = changeset.target_environment.strip().lower() in {
-            "prod",
-            "production",
-            "live",
-        }
+        # One answer to "is this production?" (services/production.py): "prod-eu", "live" and
+        # every other production name count, not only three spellings.
+        from ..services.production import is_production_environment
+
+        is_prod = is_production_environment(changeset.target_environment)
         if (
             (changeset.destructive or (is_prod and self.config.require_rollback_plan_for_production))
             and not changeset.rollback_plan.strip()

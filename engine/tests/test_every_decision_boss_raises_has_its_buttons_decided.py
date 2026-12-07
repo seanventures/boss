@@ -84,6 +84,11 @@ DIRECT_INSERTS = {
     # Dev autonomy's audit row for an act that opens no card (a Deploy step to a development
     # target): written already APPROVED by the agent, so it never waits and offers no button.
     ("engine/boss_engine/services/autonomy_gate.py", "record_decided"),
+    # An operator agent's Pace / daily-cap proposal (update_pace_or_daily_cap, BOSSAPP-777).
+    ("engine/boss_engine/tools/builtin.py", "propose_pace_change"),
+    # A self-fix on a protected path asks a person to review its tier-3 PR
+    # (self_fix.review_protected_pr, BOSSAPP-777).
+    ("engine/boss_engine/services/self_fix_build.py", "_create_protected_pr_decision"),
 }
 #: The Postgres body of create_blocking_decision: its callers are the producers scanned above.
 SINK_INSERTS = {("engine/boss_engine/services/core.py", "_create_blocking_decision_postgres")}

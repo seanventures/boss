@@ -48,7 +48,10 @@ def test_a_pasted_token_is_written_through_not_stored_in_a_column():
     store = inspect.getsource(service.store_token_credential)
     write = inspect.getsource(service._write_connection_slot)  # noqa: SLF001
     assert "_write_connection_slot(" in store
-    assert ".put(key, value)" in write and "INSERT INTO secret_refs" in write
+    # The material goes through the backend's put, recording the owning scope on the backends
+    # that share one key space (secret_backends.put_owned, BOSSAPP-1489).
+    assert "put_owned(" in write and ", key, value, owner_scope=owner)" in write
+    assert "INSERT INTO secret_refs" in write
     assert "connection_slot_key(ref_id)" in write and "uuid4()" in write
     assert "put_secret(" not in store and "ref_key_for" not in write
 

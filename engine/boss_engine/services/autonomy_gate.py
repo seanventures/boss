@@ -193,6 +193,9 @@ ACTIONS: dict[str, Rule] = {
     "review_commitment": _r(NOTICE, NONE_NOTICE, _FIN),
     "approve_initiative_budget": _r(ASK_SPEND, NONE_SPEND, _FIN),
     "set_BOSS_INFRA_REAL_PROVISION_ALLOWED": _r(ASK_SPEND, NONE_SPEND, _INF),
+    # An operator agent's proposed daily cap / Pace (propose_pace_change): raising what a person
+    # set to spend is the person's call.
+    "update_pace_or_daily_cap": _r(ASK_SPEND, NONE_SPEND, _FIN),
     # E. deploy, infra, environments
     "deploy_host": _r(ASK_PROD_ONLY, "rollback_deploy", _DM, "target"),
     "deploy_stack": _r(ASK_PROD_ONLY, "rollback_deploy", _DM, "target"),
@@ -208,6 +211,9 @@ ACTIONS: dict[str, Rule] = {
     "review_infra_provisioning": _r(ASK_PROD_ONLY, NONE_RECORD, _INF, "target"),
     "configure_or_enable_infra_provisioning": _r(ASK_SPEND, NONE_SPEND, _INF),
     "incident_needs_owner": _r(ASK_PROD_ONLY, NONE_RECORD, _SRE, "target"),
+    # A deploy host's SSH key changed (host_key_pin, BOSSAPP-1529): possibly a different machine
+    # answering; a person verifies the host and its key, BOSS never re-trusts it by itself.
+    "host_key_changed": _r(ASK_CREDENTIAL, NONE_RECORD, _SEC),
     "promote_agent_deployment": _r(ASK_PROD_RELEASE, NONE_RECORD, "vp_agents"),
     "restore_metric_evaluator": _r(ACT, NONE_RECORD, _SRE),
     "investigate_regression": _r(ACT, NONE_RECORD, _SRE),
@@ -220,6 +226,10 @@ ACTIONS: dict[str, Rule] = {
     # F. BOSS's own install, storage
     "self_fix.install": _r(ASK_PROD_ONLY, "remove_self_fix", _EM, "install"),
     "self_fix.remove": _r(ACT, NONE_RECORD, _EM),
+    # A self-fix on a protected path (sandbox boundary, gates, governance): the operator's rule
+    # (BOSSAPP-571/777) is that only a person changes those; the card carries
+    # requires_person_approval and is never delegated.
+    "self_fix.review_protected_pr": _r(EXPLICIT_STOP, NONE_RECORD, _EM),
     "self_improvement.begin_canary": _r(ACT, "rollback_self_improvement", _EM),
     "self_improvement.rollout": _r(ACT, "rollback_self_improvement", _EM),
     "storage_delete": _r(ASK_PROD_ONLY, NONE_DELETE, _INF, "install"),
@@ -245,6 +255,11 @@ ACTIONS: dict[str, Rule] = {
     "github.community.merge_authorization": _r(ASK_PROD_RELEASE, "revert_merge", _RM),
     # H. workflow control
     "change_sync_branch": _r(ACT, NONE_RECORD, _RM),
+    # The quick lane (BOSSAPP-795..799): its PR's merge card records the answer (BOSS does not
+    # merge from it), asked only when the PR's base ships to production; its escalation cards
+    # (CI past the reopen cap, an unresolved validator disagreement) only record the answer.
+    "merge_pull_request": _r(ASK_PROD_ONLY, NONE_RECORD, _RM, "merge"),
+    "escalate_full_workflow": _r(ACT, NONE_RECORD, _EM),
     # A workflow BOSS designed joins the library only when a person approves it (BOSSAPP-1572;
     # docs/design/DYNAMIC_WORKFLOW_DESIGN.md §3.3, approved: "BOSS never auto-approves"). Nothing
     # waits on it — the project runs its standard meanwhile — so the stop costs no progress.
@@ -976,11 +991,15 @@ def sweep(engine: Any, settings: Any, *, project_id: Optional[str] = None,
     """Decide the pending cards dev autonomy answers (the backstop for the immediate thread,
     and the path for cards written by the direct inserts). Bounded per call."""
     from ..db import begin
+    from .projects_archive import live_sql
 
     with begin(engine) as c:
+        # An archived project takes no new work: its cards wait for a restore, never decided
+        # (and so carried out) by the sweep.
         rows = c.execute(text(
             "SELECT id FROM decisions WHERE status = 'pending' "
             + ("AND project_id = :p " if project_id else "")
+            + "AND " + live_sql("decisions.project_id") + " "
             + "AND (recommendation->'autonomy'->>'route' = 'act' "
               "     OR (recommendation->'autonomy' IS NULL AND created_at > COALESCE("
               "         (SELECT applied_at FROM schema_once WHERE key = 'dev_autonomy_started'),"
