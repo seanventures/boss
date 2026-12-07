@@ -1902,6 +1902,7 @@
 "PUT /v1/projects/{project_id}/notification-routes/{event}": ["permit observability:manage @ project(path=project_id)", "OA"]
 "GET /v1/projects/{project_id}/onboarding": ["permit project:read @ project(path=project_id)", "OAPVU"]
 "POST /v1/projects/{project_id}/onboarding/backlog/accept": ["permit work_item:manage @ project(path=project_id)", "OAP"]
+"POST /v1/projects/{project_id}/onboarding/check": ["permit code_task:read @ project(path=project_id)", "OAPVU"]
 "GET /v1/projects/{project_id}/onboarding/deploy-target": ["permit project:read @ project(path=project_id)", "OAPVU"]
 "POST /v1/projects/{project_id}/onboarding/deploy-target": ["permit deployment_target:manage @ project(path=project_id)", "OA"]
 "POST /v1/projects/{project_id}/onboarding/start": ["permit workflow_run:start @ project(path=project_id)", "OAP"]

@@ -267,11 +267,11 @@ _DEPLOYABILITY_NOTE = (
 
 
 def _allowed_sandbox_commands(settings) -> set[str]:
-    return {
-        item.strip()
-        for item in (settings.sandbox_validation_allowed_commands or "").split(",")
-        if item.strip()
-    }
+    # THE ONE READING of the allowlist (sandbox.allowed_executables): an entry the sandbox drops
+    # is not promised here either.
+    from .sandbox import allowed_executables
+
+    return set(allowed_executables(settings))
 
 
 def preflight_test_commands(settings, test_commands) -> list[str]:

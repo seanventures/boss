@@ -16,6 +16,7 @@ import { HeldArguments } from "./held-arguments";
 import { ArchitectureDoc } from "./architecture-doc";
 import { AcceptanceCardSection } from "./acceptance-report";
 import { acceptanceVerdict, cardAcceptanceOf } from "../lib/acceptance";
+import { cardChecksNoticeOf, checksPhrase } from "../lib/checks-notice";
 import { automatedChecksLine, ChecksFailing, checksFailingOf, failingGateLabels, FollowUps, followUpsOf, isAdvisory, MustHaves, mustHavesOf, OldTestsUnknown, splitChecksFailing } from "./checks-failing";
 import { architectureDocOf } from "../lib/architecture";
 import { AreaLink } from "./area-link";
@@ -1216,6 +1217,11 @@ function packetPhrases(p: ReviewPacket, rec: Record<string, unknown>): { tone: C
       const shown = words.slice(0, 3).join(", ") + (words.length > 3 ? `, +${words.length - 3} more` : "");
       return { tone: "bad", phrases: [`${plural(words.length, "must-fix issue")} open: ${shown}`] };
     }
+    // THE CHECKER THAT COULD NOT RUN, in its own words (BOSSAPP-1593): never "not ready".
+    const failed = p.validators.find((v) => v.error);
+    if (failed && p.verdict.reasons.some((r) => r.startsWith("validator_error"))) {
+      return { tone: "bad", phrases: [`Not validated: ${failed.id ? `${failed.id} ` : ""}${failed.error!.replace(/^couldn't validate here:\s*/i, "couldn't run here, ")}`] };
+    }
     const why = rerunPending(p) ? "re-checking after your change"
       : p.verdict.reasons.includes("rerun_failed") ? "the re-run failed, rebuild the packet"
       : p.verdict.reasons.includes("stale_evidence") ? "the checks ran on an older commit"
@@ -1492,6 +1498,16 @@ export function decisionCardLines(decision: DecisionFeedItem, projectId: string,
       addLink({ label: "Run report", href: linkTo({ area: "delivery_workflows", wfr: acceptance.workflow_run_id }, orgId),
                 testid: "decision-link-acceptance-report" });
     }
+  }
+
+  // A FILE ITS CHECKS NEVER JUDGED (engine validation_notice, BOSSAPP-1593): "Not validated
+  // here: its program is not installed here" on the merge, staging and production cards alike.
+  const unjudged = cardChecksNoticeOf(rec);
+  if (unjudged) {
+    // Never "✓ Ready" beside a file nobody's checks judged.
+    phrases = phrases.filter((x) => x !== "✓ Ready");
+    phrases.push(checksPhrase(unjudged));
+    if (tone !== "bad") tone = unjudged.state === "config_error" ? "bad" : "warn";
   }
 
   // ONE PHRASE EACH (wireframe B): the cost note, the CI hold, the re-raises.

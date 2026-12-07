@@ -34033,6 +34033,24 @@
       "read_only_available": false
     },
     {
+      "method": "POST",
+      "path": "/v1/projects/{project_id}/onboarding/check",
+      "alias": "post_v1_projects_project_id_onboarding_check_cf1c3cd7",
+      "domain": "workspace",
+      "summary": "Check Onboarding",
+      "mcp_status": "api_policy_gated",
+      "reason": null,
+      "input_schema_quality": "typed_json_body",
+      "mounted_input_schema_quality": "typed_json_body",
+      "request_body_type_enforcement": "pydantic_fields",
+      "curated_input_fields": false,
+      "typed_input_schema": true,
+      "runtime_validated_input_schema": true,
+      "domain_scoped_direct_tool": true,
+      "requires_explicit_bound_api_credential": true,
+      "read_only_available": false
+    },
+    {
       "method": "GET",
       "path": "/v1/projects/{project_id}/onboarding/deploy-target",
       "alias": "get_v1_projects_project_id_onboarding_deploy_target_cc637900",

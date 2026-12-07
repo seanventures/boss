@@ -170,11 +170,19 @@ Commands:
                       preview first and act for the count shown (asked, or --yes; --dry-run
                       only previews); purge needs --reason and is kept in the audit log.
                       --json prints the API's JSON for scripts. Signed by a person, like review
-  targets list | targets add config --app NAME --env staging|production --dir PATH --health-url URL
+  targets list | targets hosts | targets add config --app NAME --env staging|production --dir PATH --health-url URL
                       Where this project deploys (scripts/install/boss_targets.py): list its
-                      deploy targets, or add a config folder target ([--reload-command CMD]
-                      [--reload-url URL] [--host HOST_ID]). A run waiting on that target
-                      resumes by itself. Signed by a person, like review; --json for scripts.
+                      deploy targets or its machines and their host ids, or add a config folder
+                      target ([--reload-command CMD] [--reload-url URL] [--host ID|NAME|ADDRESS]).
+                      A run waiting on that target resumes by itself. Signed by a person, like
+                      review; --json for scripts.
+  check-onboarding [PATH] [--project P] [--default-branch] [--json]
+                      Check a repository's .boss/ files before an onboarding run
+                      (scripts/install/boss_check_onboarding.py): validators.yaml, the rulesets
+                      and contract_tests.yaml, read by BOSS's own readers with this install's
+                      sandbox allowlist, plus the project's config targets. PATH is a working
+                      copy (default: here); --default-branch checks what is merged. Runs
+                      nothing. Exit 1 when there are errors. Signed by a person.
   qa fault CASE --project P [--app A]
                       The test plan's fault cases, one command each (scripts/install/qa_fault.py):
                       clone a LOCAL test project, break its app the way ENT-CASE describes
@@ -301,18 +309,20 @@ compose() {
   # The -f files come from the one resolver every lifecycle path uses (engine inner-sandbox
   # overlay when .env opts in; docs/community/ENGINE_SANDBOX.md).
   local BOSS_COMPOSE_FILES=(-f "$COMPOSE_FILE")
-  if [[ -f "$INSTALL_DIR/scripts/install/compose_files.sh" ]]; then
-    # shellcheck source=compose_files.sh
-    source "$INSTALL_DIR/scripts/install/compose_files.sh"
-    boss_compose_files "$INSTALL_DIR" "$ENV_FILE" || die "fix BOSS_ENGINE_INNER_SANDBOX in $ENV_FILE (above), then run this again."
-  fi
-  # `up` (re)creates the worker: its memory cap goes into .env first when absent (BOSSAPP-1540),
-  # measured on the Docker resolved above. Read-only commands never get here with `up`.
+  # The compose verb, known before the files are resolved: a stop or a down never fails on a
+  # refused BOSS_CONFIG_TARGET_DIRS folder (compose_files.sh).
   local _verb="" _a _skip=0
   for _a in "$@"; do
     if [[ "$_skip" -eq 1 ]]; then _skip=0; continue; fi
     case "$_a" in --profile) _skip=1 ;; -*) ;; *) _verb="$_a"; break ;; esac
   done
+  if [[ -f "$INSTALL_DIR/scripts/install/compose_files.sh" ]]; then
+    # shellcheck source=compose_files.sh
+    source "$INSTALL_DIR/scripts/install/compose_files.sh"
+    BOSS_COMPOSE_VERB="$_verb" boss_compose_files "$INSTALL_DIR" "$ENV_FILE" || die "fix $ENV_FILE (above), then run this again."
+  fi
+  # `up` (re)creates the worker: its memory cap goes into .env first when absent (BOSSAPP-1540),
+  # measured on the Docker resolved above. Read-only commands never get here with `up`.
   if [[ "$_verb" == up && -f "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" ]]; then
     BOSS_DOCKER_CMD="${DOCKER[*]}" bash "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" "$ENV_FILE" || true
   fi
@@ -2237,6 +2247,21 @@ cmd_targets() {
     python3 "$SELF_DIR/boss_targets.py" "${args[@]+"${args[@]}"}"
 }
 
+cmd_check_onboarding() {
+  need_install
+  local project="${BOSS_PROJECT:-}" args=() token
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --project) project="${2:?--project needs an id}"; shift 2 ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  [[ -n "$project" ]] || project="$(project_from_remote)"
+  token="$(person_token)" || exit 1
+  printf '%s\n' "$token" | BOSS_RUNS_API="$(api_url)" BOSS_RUNS_PROJECT="$project" \
+    python3 "$SELF_DIR/boss_check_onboarding.py" "${args[@]+"${args[@]}"}"
+}
+
 cmd_mcp() {
   if [[ "${1:-}" == companion ]]; then
     shift
@@ -2299,6 +2324,7 @@ case "$COMMAND" in
   qa) cmd_qa "$@" ;;
   runs) cmd_runs "$@" ;;
   targets) cmd_targets "$@" ;;
+  check-onboarding) cmd_check_onboarding "$@" ;;
   version|--version) cmd_version ;;
   *) printf 'boss: unknown command %s\n\n' "$COMMAND" >&2; usage >&2; exit 2 ;;
 esac
