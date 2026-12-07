@@ -129,6 +129,66 @@ def _api_base(settings: Any) -> str:
     return github_urls.api_base(getattr(settings, "github_api_base_url", ""))
 
 
+def server_api_base(settings: Any, server_url: Optional[str]) -> str:
+    """The REST base for a token pasted with a GitHub Enterprise Server address (Setup › GitHub ›
+    Paste a token › Server, BOSSAPP-1593): ``https://h`` or ``https://h/api/v3`` →
+    ``https://h/api/v3``; github.com → api.github.com; nothing → the install's. Only an https
+    origin is taken: no credentials, query or other path in it (the token is sent there)."""
+    from urllib.parse import urlsplit
+
+    from ..identity import github_urls
+
+    raw = str(server_url or "").strip()
+    if not raw:
+        return _api_base(settings)
+    refused = SetupActionError(422, "bad_server_url", "Server address",
+                               "Give the server's https address, such as "
+                               "https://github.example.com.")
+    try:
+        u = urlsplit(raw)
+        port = u.port
+    except ValueError:
+        raise refused from None
+    path = u.path.rstrip("/")
+    if u.scheme != "https" or not u.hostname or u.username or u.password or u.query \
+            or u.fragment or path not in ("", github_urls.GHES_REST_PATH):
+        raise refused
+    host = u.hostname.lower()
+    if host in (github_urls.PUBLIC_WEB_HOST, github_urls.PUBLIC_API_HOST):
+        return github_urls.PUBLIC_API
+    _server_address_problem(host, port or 443)
+    return github_urls.api_base_for_web(f"https://{host}{f':{port}' if port else ''}")
+
+
+#: The operator's list of private GitHub Enterprise Servers (github_urls.PRIVATE_SERVERS_ENV).
+from ..identity.github_urls import PRIVATE_SERVERS_ENV  # noqa: E402
+
+
+def _server_address_problem(host: str, port: int) -> None:
+    """A token is sent to this server, so where it resolves matters (review of #484): the one
+    rule (github_urls.address_problem) — never loopback, link-local (cloud metadata), multicast
+    or unspecified; a private address only when listed in BOSS_GITHUB_PRIVATE_SERVERS. Checked
+    again at every connect (setup_checks.default_http pins the checked address)."""
+    import socket
+
+    from ..identity import github_urls
+
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        raise SetupActionError(422, "bad_server_url", "Server address",
+                               f"BOSS cannot resolve {host}. Check the address.") from None
+    for info in infos:
+        why = github_urls.address_problem(host, str(info[4][0]))
+        if why and "private address" in why:
+            raise SetupActionError(
+                422, "private_server", "Private server",
+                f"{host} is on a private network. If it is your GitHub Enterprise Server, the "
+                f"operator adds it to {PRIVATE_SERVERS_ENV} in .env and runs boss update.")
+        if why:
+            raise SetupActionError(422, "bad_server_url", "Server address", f"{why}.")
+
+
 def _dedupe_label(connection: Connection, project_id: str, login: str) -> str:
     """`login`, or `"{login} N"` for the first N >= 2 not already a label this project has."""
     existing = set(connection.execute(
@@ -144,7 +204,8 @@ def _dedupe_label(connection: Connection, project_id: str, login: str) -> str:
 
 def repository_token(connection: Connection, settings: Any, project_id: str, token: str, *,
                      connection_id: Optional[str] = None, accept_database_fallback: bool = False,
-                     actor: str = "ceo", http: Optional[Http] = None) -> dict[str, Any]:
+                     actor: str = "ceo", http: Optional[Http] = None,
+                     server_url: Optional[str] = None) -> dict[str, Any]:
     """Check a pasted token, store it, and list what it can see.
 
     A token GitHub refuses is never stored. Pasting with `connection_id` — `Replace token` —
@@ -158,9 +219,21 @@ def repository_token(connection: Connection, settings: Any, project_id: str, tok
         raise SetupActionError(422, "token_rejected", "Paste token", "Paste a GitHub token.")
     # THE DECISION FIRST: nothing is sent anywhere until the operator has agreed where it lives.
     require_store(connection, settings, project_id, accept_database_fallback, actor)
-    # The pasted token is for the connection this creates, on _api_base(settings): its host.
-    token = _tag(token, _api_base(settings))
-    found = setup_checks.inspect_token(token, api_base=_api_base(settings), http=http)
+    # The pasted token is for the connection this creates, on ITS server: the GitHub Enterprise
+    # Server address given with it, else the connection it replaces, else the install's host.
+    service = _service(settings)
+    replacing = service.get_connection(connection, project_id, connection_id) if connection_id else None
+    base = server_api_base(settings, server_url) if str(server_url or "").strip() else (
+        str((replacing or {}).get("api_base_url") or "") or _api_base(settings))
+    if replacing is not None and str(server_url or "").strip() and base != (
+            str(replacing.get("api_base_url") or "") or _api_base(settings)):
+        # A NEW SERVER IS A NEW CONNECTION: Replace token never moves a connection (its
+        # repositories and history) to another host.
+        raise SetupActionError(409, "different_server", "Different server",
+                               "Replace token keeps the connection's server. To use another "
+                               "server, add a GitHub account instead.")
+    token = _tag(token, base)
+    found = setup_checks.inspect_token(token, api_base=base, http=http)
     if not found["ok"]:
         from .setup_pills import REPOSITORY, pill
 
@@ -168,16 +241,15 @@ def repository_token(connection: Connection, settings: Any, project_id: str, tok
                      repo="that repository") if found["state"] in REPOSITORY else {
             "label": "Token rejected", "tip": "GitHub refused this token."}
         raise SetupActionError(422, found["state"], shown["label"], shown["tip"])
-    service = _service(settings)
     credential_ref = service.store_token_credential(
         connection, project_id=project_id, token=token, auth_method="personal_access_token",
         label=GITHUB_LABEL, actor=actor, connection_id=connection_id or None)
-    existing = service.get_connection(connection, project_id, connection_id) if connection_id else None
+    existing = replacing
     if existing is not None:
         current = service.repoint_connection(
             connection, project_id=project_id, connection_id=existing["id"],
             credential_ref=credential_ref, auth_method="personal_access_token", app_id=None,
-            installation_id=None, api_base_url=_api_base(settings), actor=actor)
+            installation_id=None, api_base_url=base, actor=actor)
         if current["status"] in ("disabled", "revoked"):
             connection.execute(text("UPDATE github_connections SET status = 'configured', "
                                     "disabled_at = NULL, revoked_at = NULL WHERE id = :id"),
@@ -187,7 +259,7 @@ def repository_token(connection: Connection, settings: Any, project_id: str, tok
         current = service.create_connection(
             connection, project_id=project_id, connection_label=label,
             auth_method="personal_access_token", credential_ref=credential_ref, app_id=None,
-            installation_id=None, api_base_url=_api_base(settings),
+            installation_id=None, api_base_url=base,
             required_permissions=["pull", "push", "triage"],
             metadata={"setup": "repo_and_models"}, actor=actor)
     connection.execute(

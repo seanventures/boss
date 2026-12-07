@@ -10,16 +10,18 @@ POST /v1/changes/{project_id}/{number}/validation/rerun                 "Rebuild
 GET  /v1/projects/{project_id}/rulesets                                 the base branch's rulesets
 POST /v1/projects/{project_id}/rulesets/{ruleset_id}/propose            a ruleset edit (or a new one), as a change
 GET  /v1/projects/{project_id}/validators                               the base branch's .boss/validators.yaml
+POST /v1/projects/{project_id}/onboarding/check                         check the .boss/ files (given, or
+     the default branch's) and the config targets before a run (`boss check-onboarding`)
 POST /v1/projects/{project_id}/validators/propose                       add / edit it, as a change
 POST /v1/validation-reruns/{rerun_id}/run                               worker-invoked: one re-run
 """
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from boss_engine.config import get_settings
 from boss_engine.db import begin, get_engine
@@ -201,6 +203,34 @@ def propose_validators(project_id: str, request: Request, payload: ValidatorsBod
                                          base_sha=payload.base_sha, actor=_actor(request))
     except rc.RulesetChangeError as error:
         return _refused(error)
+
+
+class OnboardingCheckBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    #: `.boss/` path → text, from a working copy (`boss check-onboarding <path>`); absent: the
+    #: project's default branch is read.
+    files: Optional[dict[str, Optional[str]]] = Field(default=None, max_length=40)
+    #: The working copy's tracked files, so a `run` naming a missing script is caught.
+    paths: Optional[list[Annotated[str, StringConstraints(max_length=1024)]]] = Field(
+        default=None, max_length=20000)
+
+
+@router.post("/v1/projects/{project_id}/onboarding/check")
+@permit(P.CODE_TASK_READ, scope=Scope.project(path="project_id"), readonly_post=True)
+def check_onboarding(project_id: str, payload: OnboardingCheckBody) -> Any:
+    """Check the `.boss/` files "Onboard a config file" reads (validators, rulesets, contract
+    tests) with BOSS's own readers and this install's sandbox allowlist, and the project's
+    config targets, before a run. Reads only; runs nothing. BOSSAPP-1593."""
+    from boss_engine.services import onboarding_check as oc
+
+    with begin(_engine) as c:
+        _require(c, project_id)
+        try:
+            return oc.check_project(c, _settings, project_id, files=payload.files,
+                                    paths=payload.paths)
+        except oc.OnboardingCheckError as error:
+            return JSONResponse({"error": "onboarding_check", "message": error.message},
+                                status_code=error.status)
 
 
 @router.post("/v1/validation-reruns/{rerun_id}/run")

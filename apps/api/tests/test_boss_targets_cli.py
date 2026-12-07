@@ -110,3 +110,48 @@ def test_list_reads_the_projects_targets(boss, capsys):
     assert "project_id=prj_1" in seen[0]["path"]
     out = capsys.readouterr().out
     assert "deptgt_s" in out and "deptgt_r" not in out
+
+
+# ── BOSSAPP-1593: the CLI needed a host id the console never showed ──────────────────────────
+
+HOSTS = {"hosts": [
+    {"id": "dh_stg", "name": "gw-staging", "address": "192.0.2.10", "status": "verified"},
+    {"id": "dh_prd", "name": "gw-prod", "address": "192.0.2.20", "status": "verified"},
+    {"id": "dh_dup1", "name": "edge", "address": "192.0.2.30", "status": "verified"},
+    {"id": "dh_dup2", "name": "edge", "address": "192.0.2.31", "status": "verified"}]}
+
+
+def test_hosts_lists_every_machine_with_its_host_id(boss, capsys):
+    seen, answers = boss
+    answers["/v1/deployment-hosts"] = (200, HOSTS)
+    assert _cli().main(["hosts", "--project", "prj_1"], stdin=io.StringIO(TOKEN + "\n")) == 0
+    assert seen[0]["path"].startswith("/v1/deployment-hosts?") and "project_id=prj_1" in seen[0]["path"]
+    out = capsys.readouterr().out
+    assert "dh_stg\tgw-staging\t192.0.2.10" in out and "dh_prd" in out
+
+
+@pytest.mark.parametrize("given,host_id", [("gw-staging", "dh_stg"), ("192.0.2.20", "dh_prd"),
+                                           ("dh_any", "dh_any")])
+def test_add_config_takes_a_host_by_id_name_or_address(boss, given, host_id):
+    seen, answers = boss
+    answers["/v1/deployment-hosts"] = (200, HOSTS)
+    answers["/v1/projects/prj_1/config-targets"] = (201, {"ok": True, "target_id": "deptgt_x"})
+    code = _cli().main(["add", "config", "--project", "prj_1", "--app", "Gw", "--env", "staging",
+                        "--dir", "/srv/gw/staging", "--health-url", "https://192.0.2.10/readyz",
+                        "--reload-url", "https://192.0.2.10/-/reload", "--host", given],
+                       stdin=io.StringIO(TOKEN + "\n"))
+    assert code == 0
+    post = [s for s in seen if s["method"] == "POST"][0]
+    assert post["body"]["host_id"] == host_id
+    assert post["body"]["reload_url"] == "https://192.0.2.10/-/reload"
+
+
+def test_an_unknown_or_ambiguous_host_is_refused_before_the_target_is_posted(boss, capsys):
+    seen, answers = boss
+    answers["/v1/deployment-hosts"] = (200, HOSTS)
+    for given, words in (("nowhere", "boss targets hosts"), ("edge", "dh_dup1, dh_dup2")):
+        code = _cli().main(["add", "config", "--project", "prj_1", "--app", "Gw", "--env",
+                            "staging", "--dir", "/srv/gw/s", "--health-url", "https://h/readyz",
+                            "--host", given], stdin=io.StringIO(TOKEN + "\n"))
+        assert code == 1 and words in capsys.readouterr().err
+    assert not [s for s in seen if s["method"] == "POST"]
