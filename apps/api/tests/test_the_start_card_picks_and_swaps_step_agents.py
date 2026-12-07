@@ -205,26 +205,28 @@ def test_swaps_the_run_cannot_make_are_refused_with_the_reason(world, client, en
 
 def test_whoever_builds_never_checks_on_the_card_and_at_start(world, client, project,
                                                               monkeypatch):
-    # Everyone may take every step, so separation of duties is the only rule left to refuse.
-    real = start_card_staffing.eligibility
+    # Minor Feature has no check step its builders could also take, so Preview is counted as
+    # one here (the side table is the only seam): every other rule runs as shipped.
+    real = start_card_staffing._side  # noqa: SLF001
 
-    def anyone(step, agents, *a, **k):
-        return {key: ("", "") for key in real(step, agents, *a, **k)}
+    def sides(step):
+        return "check" if step_staffing._capability(step)[0] == "preview" else real(step)  # noqa: SLF001
 
-    monkeypatch.setattr(start_card_staffing, "eligibility", anyone)
+    monkeypatch.setattr(start_card_staffing, "_side", sides)
     with world.acting_as(world.ctx(world.owner)):
         card = _card(client, project)
-        review = _row(card, "review")
-        if not review["swappable"]:
-            pytest.skip("this install's review step is fixed")
-        fe = next(c for c in review["candidates"] if c["role_key"] == "frontend_engineer")
-        assert (fe["eligible"], fe["blocked_by"]) == (False, "sod"), "the builder never reviews"
-        both = {"build": "backend_engineer", "review": "backend_engineer"}
+        preview = _row(card, "preview")
+        assert preview["swappable"], preview
+        fe = next(c for c in preview["candidates"] if c["role_key"] == "frontend_engineer")
+        assert (fe["eligible"], fe["blocked_by"]) == (False, "sod"), "the builder never checks"
+        assert "whoever builds never checks" in fe["blocked_why"]
+        both = {"build": "backend_engineer", "preview": "backend_engineer"}
         shown = _card(client, project, step_agents=both)
-        assert any("whoever builds never checks" in x["reason"] for x in shown["refused"])
+        assert any("whoever builds never checks" in x["reason"] for x in shown["refused"]), shown
         r = client.post(f"/v1/projects/{project}/work",
                         json={"kind": "feature", "text": UI, "step_agents": both})
-        assert r.status_code == 422 and "whoever builds never checks" in r.json()["detail"]["message"]
+        assert r.status_code == 422, r.text
+        assert "whoever builds never checks" in r.json()["detail"]["message"]
 
 
 def test_a_viewer_sees_the_picks_never_asks_the_model_and_cannot_start(world, client, project):
