@@ -94,6 +94,8 @@ P0:
     # mid-run says what lapsed and what to do
     - engine/tests/test_every_time_cap_counts_from_when_work_started.py
     - engine/tests/test_a_self_fix_keeps_its_clock_and_hold_through_a_long_queue.py
+    # A rate limit holds for every span of its window, across a boundary too (A1)
+    - engine/tests/test_a_rate_limit_holds_across_a_window_boundary.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # Sign-in, step-up, CSRF
@@ -375,6 +377,7 @@ security:
   # The test suite refuses to wipe a database not named like a test one
   - engine/tests/test_the_suite_refuses_to_wipe_production.py
   # Sign-in, step-up, CSRF, the authz matrix, API confinement
+  - engine/tests/test_a_rate_limit_holds_across_a_window_boundary.py
   - apps/api/tests/test_identity_authn_signin.py
   - apps/api/tests/test_identity_fxd_step_up.py
   - apps/api/tests/test_identity_f3_authn_security.py

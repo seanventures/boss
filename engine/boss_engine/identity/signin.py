@@ -92,14 +92,13 @@ def too_many(retry_after: Optional[int]) -> Answer:
 
 def ip_limited(db: Any, facts: RequestFacts) -> Optional[Answer]:
     """Sign-in per client IP: 20/min and 200/h (§4.10, A1). Also, now and then, sweeps expired
-    challenges and rate-limit windows so neither table grows without bound."""
+    challenges so the table does not grow without bound (rate-limit rows: ratelimit.hit sweeps)."""
     import random
 
     if random.random() < 0.01:
         from .authn_support import purge_expired_challenges
 
         purge_expired_challenges(db)
-        ratelimit.purge(db)
     ip = facts.ip or "unknown"
     for ident, limit, window in ((f"m:{ip}", SIGNIN_IP_PER_MINUTE, 60),
                                  (f"h:{ip}", SIGNIN_IP_PER_HOUR, 3600)):
