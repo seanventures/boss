@@ -4450,6 +4450,49 @@ CREATE INDEX IF NOT EXISTS idx_workflow_design_drafts_project
   ON workflow_design_drafts(project_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_workflow_design_drafts_definition
   ON workflow_design_drafts(workflow_definition_id);
+-- A PERSON'S ANSWER TO A DRAFT (BOSSAPP-1572, T9, services/workflow_design_review.py): the
+-- decision card it was raised on, the version an approval published, who decided and when, and
+-- a rejection's reason (the project keeps running its fallback standard).
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS decision_id TEXT;
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS published_version_id TEXT;
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS decided_by TEXT;
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ;
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS reject_reason TEXT;
+ALTER TABLE workflow_design_drafts ADD COLUMN IF NOT EXISTS started_run_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_workflow_design_drafts_decision
+  ON workflow_design_drafts(decision_id) WHERE decision_id IS NOT NULL;
+
+-- WHERE A PUBLISHED VERSION CAME FROM (BOSSAPP-1572, T9; docs/design/DYNAMIC_WORKFLOW_DESIGN.md
+-- §4.1). One row per version a person approved from a draft BOSS designed or forked: the brief,
+-- the fit, the base, the meeting, the prompts, the models, the cost, the approving decision and
+-- the person — and, when they edited the meeting's draft before approving, what they changed
+-- (`edit_diff`, against the spec the meeting produced). Kept OUTSIDE the spec so content_hash
+-- still dedupes: re-approving identical content appends to `decisions`, never a new version.
+CREATE TABLE IF NOT EXISTS workflow_version_provenance (
+  workflow_version_id TEXT PRIMARY KEY REFERENCES workflow_versions(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  draft_id TEXT,
+  origin TEXT NOT NULL CHECK (origin IN ('designed', 'forked')),
+  brief TEXT NOT NULL,
+  brief_hash TEXT NOT NULL,
+  fit JSONB NOT NULL DEFAULT '[]'::jsonb,
+  nearest_standard TEXT,
+  forked_from_version_id TEXT,
+  meeting_run_id TEXT,
+  minutes_artifact_id TEXT,
+  design_artifact_id TEXT,
+  prompt_version TEXT NOT NULL,
+  models JSONB NOT NULL DEFAULT '{}'::jsonb,
+  cost_usd_micros BIGINT NOT NULL DEFAULT 0,
+  edited BOOLEAN NOT NULL DEFAULT false,
+  edit_diff JSONB,
+  decision_id TEXT NOT NULL,
+  decisions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  approved_by TEXT NOT NULL,
+  approved_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_version_provenance_project
+  ON workflow_version_provenance(project_id, approved_at DESC);
 
 -- A STANDARD'S BASELINE (workflow_standards.py). `standard_version_id` is the version holding
 -- the spec BOSS last shipped for this standard and `standard_content_hash` that version's hash:
