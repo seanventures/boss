@@ -1207,6 +1207,11 @@ def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
         side = item.get("side") or ""
         crosses = bool(side and sides and picked in sides["check" if side == "build" else "build"])
         reason = plain_text(reasons.get(sid))
+        if not picked:
+            # The step left out of the assignments (or none at all, "keep_defaults"): the model
+            # chose the plain role agent, and its overall reason says why.
+            picked = PLAIN
+            reason = reason or plain_text(answer.get("reason"))
         if picked in allowed and picked != plain and not crosses:
             previous = entry.get("agent")
             alternatives = [a for a in entry.get("alternatives") or [] if a["role_key"] != picked]

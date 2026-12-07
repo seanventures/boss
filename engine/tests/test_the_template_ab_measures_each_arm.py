@@ -293,6 +293,27 @@ def test_a_real_run_never_asks_the_model_before_the_key(tmp_path):
     assert done.returncode == 2 and "run --estimate first" in done.stderr
 
 
+@pytest.mark.parametrize("assignments,said", [
+    ({}, "deterministic CSV dedup fix; no specialist matches"),
+    ({"build": "agency_not_on_the_list", "review": "plain"},
+     "the judgment named no agent from this step's list"),
+])
+def test_an_empty_answer_says_the_models_reason_and_only_an_off_list_one_says_so(suite,
+                                                                                 assignments,
+                                                                                 said):
+    task, fx, root = _task(suite)
+    crew = arms.staff(get_settings(), arms.task_brief(task), build_roles=STAFFING["build_roles"],
+                      review_roles=STAFFING["review_roles"], tree=root,
+                      decide=lambda close: {"status": "decided", "assignments": assignments,
+                                            "reasons": {}, "suggestions": {},
+                                            "reason": "deterministic CSV dedup fix; no "
+                                                      "specialist matches"})
+    assert crew["build"] is None and crew["build_seat"]["weak"]
+    assert said in crew["build_seat"]["why"]
+    if not assignments:
+        assert "named no agent" not in matrix.render_staffing({TASK: crew})
+
+
 def test_the_dry_runs_stand_in_says_it_is_not_a_judgment(suite):
     task, fx, root = _task(suite)
     crew = arms.staff(get_settings(), arms.task_brief(task), build_roles=STAFFING["build_roles"],
