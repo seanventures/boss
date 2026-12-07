@@ -653,12 +653,14 @@ def grant_baseline_to_custom_ceilings(db: Any, *, org_id: str) -> dict[str, list
     return out
 
 
-def upgrade_from_roles(*, org_id: str, db: Any, default_sponsor: Optional[str] = None) -> dict[str, str]:
+def upgrade_from_roles(*, org_id: str, db: Any, default_sponsor: Optional[str] = None,
+                       project_id: Optional[str] = None) -> dict[str, str]:
     """The Passport upgrade (§7.1, migration M0 calls this): every `roles` row with an `agent_id`
     gets an `agent` principal and a Passport with its preset ceiling. The sponsor is the role's
     sponsor mapped to a person through identity_legacy_mappings (member ids such as `ceo`), else
     `default_sponsor` (the claimed Owner). A role whose sponsor maps to nobody is skipped and
-    reported: a Passport is never created without an accountable human. Returns agent_id -> outcome."""
+    reported: a Passport is never created without an accountable human. Returns agent_id -> outcome.
+    `project_id` limits it to that project's roles (a sample project's setup, BOSSAPP-1592)."""
     from sqlalchemy import text
 
     out: dict[str, str] = {}
@@ -672,8 +674,9 @@ def upgrade_from_roles(*, org_id: str, db: Any, default_sponsor: Optional[str] =
                            "EXISTS (SELECT 1 FROM identity_agent_aliases x WHERE x.agent_id = r.agent_id) AS aliased "
                            "FROM roles r "
                            "JOIN projects p ON p.id = r.project_id JOIN workspaces w ON w.id = p.workspace_id "
-                           "WHERE r.agent_id IS NOT NULL AND w.org_id = :o ORDER BY r.agent_id"),
-                      {"o": org_id}).mappings().all()
+                           "WHERE r.agent_id IS NOT NULL AND w.org_id = :o "
+                           "AND (CAST(:pid AS TEXT) IS NULL OR r.project_id = :pid) ORDER BY r.agent_id"),
+                      {"o": org_id, "pid": project_id}).mappings().all()
     for r in rows:
         if r["aliased"]:
             # One identity per role per org (BOSSAPP-1538): this seat acts as its role's identity.

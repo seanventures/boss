@@ -173,6 +173,9 @@ describe("I · confirm and J · progress", () => {
     expect($$('[data-testid^="smp-confirm-"]').filter((e) => e.classList.contains("smp-add")).length).toBe(7);
     expect(tid("smp-gw-standin")!.getAttribute("aria-pressed")).toBe("true");
     expect(tid("smp-name-one-confirm")!.getAttribute("href")).toBe("/identity/seats?seat=cao");
+    // The seats are the ORGANIZATION's (security review of #485): said on the chip.
+    expect(tid("smp-chip-approver")!.textContent).toContain("org-wide");
+    expect(tid("smp-chip-approver")!.getAttribute("title")).toContain("organization's CEO and CAO approver");
     await click(tid("smp-back"));
     expect(tid("smp-gallery")).not.toBeNull();
   });

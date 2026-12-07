@@ -17,9 +17,12 @@ the Acceptance sandbox (which may reach the run's target, never loopback) both r
 the same stand-in the onboarding journey's driver ran by hand (tests/e2e/gate/onboarding_chain.py),
 moved here so the console's sample sets it up and the journey proves that path.
 
-Each stand-in is recorded beside its directory (`standin.json`: port and host) so the API starts
-it again at boot (`resume_all`), and so the reload-URL allowlist (config_deploy.reload_problem)
-and the deploy roots (config_deploy.deploy_roots) know it on the worker as on the API.
+Each stand-in is recorded in BOSS's registry, OUTSIDE every deployable folder
+(`<artifacts>/sample-gateway-registry/<project>/<environment>.json`: port and host), so the API
+starts it again at boot (`resume_all`) and the worker, re-checking a deploy, knows it as the API
+does. The exceptions it opens are narrow (config_deploy._sample_dir): a SAMPLE project's own
+folder `<root>/<project>/<environment>/tenants`, on this machine only, and a reload URL equal to
+that project's own recorded stand-in on a private address.
 """
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ import errno
 import http.server
 import json
 import logging
+import os
 import posixpath
 import re
 import socket
@@ -44,8 +48,10 @@ DEFAULT_PORTS = {"staging": 18080, "production": 18081}
 #: Where a free port is looked for when the default is taken (wireframe L1: "Use :18090").
 SUGGEST_FROM = 18090
 SUGGEST_SPAN = 200
-REGISTRY = "standin.json"
 ENVIRONMENTS = ("staging", "production")
+#: Requests one stand-in serves at once; more wait for none (closed).
+MAX_CONCURRENT = 16
+PORT_RANGE = (1024, 65535)
 
 _ROUTE = re.compile(r"(?m)^\s*- path: [\"']?([^\"'\s]+)[\"']?\s*$")
 
@@ -71,13 +77,29 @@ def root(settings: Any) -> Optional[Path]:
     return path / "sample-gateways"
 
 
+def _safe(project_id: str) -> str:
+    return re.sub(r"[^a-z0-9-]", "-", str(project_id).lower())[:80] or "project"
+
+
+def registry_root(settings: Any) -> Optional[Path]:
+    """Where stand-ins are recorded: beside the sample root, never inside a deployable folder."""
+    base = root(settings)
+    return base.parent / "sample-gateway-registry" if base is not None else None
+
+
+def _registry_file(settings: Any, project_id: str, environment: str) -> Path:
+    reg = registry_root(settings)
+    if reg is None:
+        raise RuntimeError("BOSS has no artifacts directory, so a stand-in gateway has nowhere to live.")
+    return reg / _safe(project_id) / f"{environment}.json"
+
+
 def environment_dir(settings: Any, project_id: str, environment: str) -> Path:
     base = root(settings)
     if base is None:
         raise RuntimeError("BOSS has no artifacts directory, so a stand-in gateway has nowhere to live.")
-    safe = re.sub(r"[^a-z0-9-]", "-", str(project_id).lower())[:80] or "project"
     env = environment if environment in ENVIRONMENTS else "staging"
-    return base / safe / env
+    return base / _safe(project_id) / env
 
 
 def tenants_dir(settings: Any, project_id: str, environment: str) -> Path:
@@ -173,7 +195,7 @@ def _handler(gw: _Running):
                 return self._send(200, b"ok")
             if path == "/-/status":
                 body = json.dumps({"environment": gw.environment, "reloads": gw.reloads,
-                                   "tenants": gw.tenants(), "sample": True}).encode()
+                                   "sample": True}).encode()
                 return self._send(200, body, "application/json")
             return self._send(401 if path in gw.routes() else 404, b"no")
 
@@ -190,20 +212,57 @@ def _handler(gw: _Running):
     return Handler
 
 
-def _write_registry(gw: _Running) -> None:
-    folder = gw.directory.parent
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / REGISTRY).write_text(json.dumps({
+class _CappedServer(http.server.ThreadingHTTPServer):
+    """A thread per request, at most MAX_CONCURRENT at once; past that a request is closed."""
+
+    daemon_threads = True
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._slots = threading.BoundedSemaphore(MAX_CONCURRENT)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
+def _write_registry(settings: Any, gw: _Running) -> None:
+    path = _registry_file(settings, gw.project_id, gw.environment)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
         "project_id": gw.project_id, "environment": gw.environment, "host": gw.host,
         "port": gw.port, "directory": str(gw.directory)}, indent=2) + "\n", encoding="utf-8")
 
 
-def _read_registry(folder: Path) -> Optional[dict[str, Any]]:
+def _read_file(path: Path) -> Optional[dict[str, Any]]:
     try:
-        data = json.loads((folder / REGISTRY).read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    try:
+        port = int(data.get("port") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not PORT_RANGE[0] <= port <= PORT_RANGE[1]:
+        return None
+    return {**data, "port": port}
+
+
+def _read_registry(settings: Any, project_id: str, environment: str) -> Optional[dict[str, Any]]:
+    try:
+        return _read_file(_registry_file(settings, project_id, environment))
+    except RuntimeError:
+        return None
 
 
 def describe(gw: _Running) -> dict[str, Any]:
@@ -221,7 +280,7 @@ def start(settings: Any, project_id: str, environment: str, *, port: Optional[in
     env = environment if environment in ENVIRONMENTS else "staging"
     key = (project_id, env)
     directory = tenants_dir(settings, project_id, env)
-    recorded = _read_registry(directory.parent) or {}
+    recorded = _read_registry(settings, project_id, env) or {}
     with _GUARD:
         running = _RUNNING.get(key)
         wanted = int(port or recorded.get("port") or DEFAULT_PORTS[env])
@@ -236,17 +295,17 @@ def start(settings: Any, project_id: str, environment: str, *, port: Optional[in
         gw = _Running(project_id=project_id, environment=env, directory=directory,
                       host=host or this_host(), port=wanted)
         try:
-            server = http.server.ThreadingHTTPServer(("0.0.0.0", wanted), _handler(gw))
+            # ON THIS MACHINE'S NETWORK ADDRESS ONLY, the one the targets name (never 0.0.0.0).
+            server = _CappedServer((gw.host, wanted), _handler(gw))
         except OSError as error:
             if error.errno in (errno.EADDRINUSE, errno.EACCES) or "in use" in str(error).lower():
                 raise PortBusy(wanted, suggest_port(avoid=(wanted,))) from None
             raise
-        server.daemon_threads = True
         gw.server = server
         threading.Thread(target=server.serve_forever, name=f"standin-{env}-{wanted}",
                          daemon=True).start()
         _RUNNING[key] = gw
-        _write_registry(gw)
+        _write_registry(settings, gw)
         return describe(gw)
 
 
@@ -280,7 +339,7 @@ def status(settings: Any, project_id: str, environment: str) -> Optional[dict[st
     if gw is not None:
         return describe(gw)
     directory = tenants_dir(settings, project_id, environment)
-    recorded = _read_registry(directory.parent)
+    recorded = _read_registry(settings, project_id, environment)
     if not recorded:
         return None
     host, port = str(recorded.get("host") or this_host()), int(recorded.get("port") or 0)
@@ -291,34 +350,54 @@ def status(settings: Any, project_id: str, environment: str) -> Optional[dict[st
             "tenants": sorted(p.name for p in directory.glob("*.y*ml")) if directory.is_dir() else []}
 
 
-def recorded_urls(settings: Any) -> set[tuple[str, int]]:
-    """Every recorded stand-in's (host, port), read from disk: the worker sees the same files."""
-    base = root(settings)
-    found: set[tuple[str, int]] = set()
-    if base is None or not base.is_dir():
-        return found
-    for reg in base.glob(f"*/*/{REGISTRY}"):
-        data = _read_registry(reg.parent) or {}
-        with contextlib.suppress(TypeError, ValueError):
-            found.add((str(data.get("host") or "").lower(), int(data.get("port") or 0)))
-    return found
+def _private_address(host: str) -> bool:
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (ip.is_private or ip.is_loopback) and not (
+        ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved)
 
 
-def is_standin_url(settings: Any, url: Any) -> bool:
-    """A reload/health URL that is one of BOSS's own recorded stand-ins."""
+def is_standin_url(settings: Any, url: Any, project_id: str) -> bool:
+    """A reload URL that is THIS project's own recorded stand-in: the same private address and
+    port BOSS recorded for one of its environments. Nothing else, whatever a registry says."""
     try:
         parts = urlsplit(str(url or ""))
         host, port = (parts.hostname or "").lower(), parts.port
     except ValueError:
         return False
-    if not host or not port:
+    if not host or not port or not _private_address(host):
         return False
-    return (host, int(port)) in recorded_urls(settings)
+    for env in ENVIRONMENTS:
+        rec = _read_registry(settings, project_id, env)
+        if rec and str(rec.get("host") or "").lower() == host and rec["port"] == int(port) \
+                and str(rec.get("project_id") or "") == str(project_id):
+            return True
+    return False
 
 
-def deploy_root(settings: Any) -> Optional[str]:
-    base = root(settings)
-    return posixpath.normpath(str(base)) if base is not None else None
+def project_sample_dir(connection: Any, settings: Any, project_id: str,
+                       directory: str) -> Optional[str]:
+    """`directory` when it is exactly a SAMPLE project's own stand-in folder (one of its
+    environments' `tenants`), else None. A project without a sample key has none."""
+    from sqlalchemy import text
+
+    if root(settings) is None or not directory:
+        return None
+    is_sample = connection.execute(text(
+        "SELECT 1 FROM projects WHERE id = :p AND sample_key IS NOT NULL AND archived_at IS NULL"),
+        {"p": project_id}).first()
+    if is_sample is None:
+        return None
+    norm = posixpath.normpath(str(directory))
+    for env in ENVIRONMENTS:
+        mine = str(tenants_dir(settings, project_id, env))
+        if norm in {posixpath.normpath(mine), os.path.realpath(mine)}:
+            return mine
+    return None
 
 
 def reset_files(settings: Any, project_id: str) -> list[str]:
@@ -341,22 +420,39 @@ def reset_files(settings: Any, project_id: str) -> list[str]:
     return removed
 
 
-def resume_all(settings: Any) -> list[dict[str, Any]]:
-    """At API boot: start every recorded stand-in again, on its recorded port. Returns each one's
-    description, with `moved_from` when this machine's address changed since it was recorded
-    (the caller points the targets at the new address). A port now taken is logged, not fatal."""
-    base = root(settings)
+def forget(settings: Any, project_id: str) -> None:
+    """A project that is gone or archived: its stand-ins stopped, its folders and records removed."""
+    import shutil
+
+    for env in ENVIRONMENTS:
+        stop(project_id, env)
+    for path in (root(settings), registry_root(settings)):
+        if path is not None:
+            shutil.rmtree(path / _safe(project_id), ignore_errors=True)
+
+
+def resume_all(settings: Any, alive: Optional[Any] = None) -> list[dict[str, Any]]:
+    """At API boot: start every recorded stand-in again, on its recorded port. `alive(project_id)`
+    says whether its project is still a live sample; one that is not is forgotten (stopped,
+    folders removed). Returns each started one's description, with `moved_from` when this
+    machine's address changed since it was recorded (the caller points the targets at the new
+    address). A port now taken is logged, not fatal."""
+    reg = registry_root(settings)
     out: list[dict[str, Any]] = []
-    if base is None or not base.is_dir():
+    if reg is None or not reg.is_dir():
         return out
-    for reg in sorted(base.glob(f"*/*/{REGISTRY}")):
-        data = _read_registry(reg.parent) or {}
+    for path in sorted(reg.glob("*/*.json")):
+        data = _read_file(path) or {}
         project_id, env = str(data.get("project_id") or ""), str(data.get("environment") or "")
-        if not project_id or env not in ENVIRONMENTS:
+        if not project_id or env not in ENVIRONMENTS or path.stem != env \
+                or path.parent.name != _safe(project_id):
+            continue
+        if alive is not None and not alive(project_id):
+            forget(settings, project_id)
             continue
         before = str(data.get("host") or "")
         try:
-            got = start(settings, project_id, env, port=int(data.get("port") or 0) or None)
+            got = start(settings, project_id, env, port=int(data["port"]))
         except PortBusy as busy:
             log.warning("the sample stand-in for %s %s did not start again: %s", project_id, env, busy)
             continue

@@ -1541,19 +1541,6 @@ async def lifespan(_: FastAPI):
     except Exception as exc:  # noqa: BLE001 — a diagnostic must never stop the API booting
         print(f"[lifespan] stall watch not armed: {exc}")
 
-    # THE SAMPLES' STAND-IN GATEWAYS (BOSSAPP-1592) start again with the API, on their recorded
-    # ports; a target whose stand-in moved to another address is pointed at it.
-    try:
-        from boss_engine.services import sample_projects as _samples, standin_gateway as _standins
-
-        _resumed = _standins.resume_all(settings)
-        if _resumed:
-            _moved = _samples.repoint_moved(engine, settings, _resumed)
-            print(f"[lifespan] sample stand-in gateways started: {len(_resumed)}"
-                  + (f" ({_moved} target(s) pointed at a new address)" if _moved else ""))
-    except Exception as exc:  # noqa: BLE001 — a sample's gateway never stops the API booting
-        print(f"[lifespan] sample stand-in gateways not started: {type(exc).__name__}")
-
     # BOSSAPP-1576 review: a binding naming ANOTHER project's local repository (written before
     # binding creation refused it) is reported at boot, never deleted; reads already refuse it.
     try:
@@ -1620,6 +1607,18 @@ async def lifespan(_: FastAPI):
         print(f"[lifespan] ensure_schema skipped — DB not ready or migration error: {exc}")
     _install_shipped_cast()
     _map_agent_templates()
+    # THE SAMPLES' STAND-IN GATEWAYS (BOSSAPP-1592) start again with the API, on their recorded
+    # ports; a target whose stand-in moved to another address is pointed at it.
+    try:
+        from boss_engine.services import sample_projects as _samples
+
+        _resumed, _moved = _samples.resume(engine, settings)
+        if _resumed:
+            print(f"[lifespan] sample stand-in gateways started: {_resumed}"
+                  + (f" ({_moved} target(s) pointed at a new address)" if _moved else ""))
+    except Exception as exc:  # noqa: BLE001 — a sample's gateway never stops the API booting
+        print(f"[lifespan] sample stand-in gateways not started: {type(exc).__name__}")
+
     try:
         import asyncio as _asyncio
 

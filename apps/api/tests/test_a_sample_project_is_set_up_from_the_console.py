@@ -245,7 +245,7 @@ def test_a_busy_port_fails_only_the_gateway_row_and_its_fix_finishes_it(engine, 
     world = _world(engine)
     holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        holder.bind(("0.0.0.0", 0))
+        holder.bind(("127.0.0.1", 0))   # the address the stand-in binds (this_host, patched)
         holder.listen(1)
         busy = holder.getsockname()[1]
         job = _setup(world, client, gateway={"mode": "standin", "ports": {"staging": busy}}).json()
@@ -359,3 +359,107 @@ def test_a_banking_sample_is_one_action_not_three_areas(engine, client, key, wor
     assert kind == "knowledge_graph" and have is not None
     tried = _get(world, client, f"/v1/samples/{key}/try").json()
     assert tried["project_id"] == job["project_id"] and tried["open_tab"] == "documents"
+
+
+# ── the exceptions a sample opens are its own, and nobody else's (security review of #485) ──
+
+def test_the_sample_folder_is_only_its_own_projects_and_only_on_this_machine(engine, client):
+    if not local_repo.git_available():
+        pytest.skip("git is not installed here")
+    from boss_engine.services import config_deploy
+
+    world = _world(engine)
+    job = _setup(world, client, gateway={"mode": "none"}).json()
+    pid = job["project_id"]
+    mine = str(standin_gateway.tenants_dir(main.settings, pid, "staging"))
+    with engine.begin() as c:
+        # The sample project's own folder, on this machine: allowed.
+        found, project = config_deploy._sample_dir(c, main.settings, pid, mine, None)  # noqa: SLF001
+        assert found == mine and project == pid
+        assert config_deploy.root_problem(main.settings, mine, found) is None
+        # ANOTHER project (no sample key) naming the sample's folder: refused.
+        other, _ = config_deploy._sample_dir(c, main.settings, world.project_a, mine, None)  # noqa: SLF001
+        assert other is None and config_deploy.root_problem(main.settings, mine, other)
+        # ITS OWN project with a Fleet host: the folder is never a host's.
+        hosted, _ = config_deploy._sample_dir(c, main.settings, pid, mine, "host_1")  # noqa: SLF001
+        assert hosted is None and config_deploy.root_problem(main.settings, mine, hosted)
+        # Another folder under the sample root (a sibling project's): refused.
+        sibling = str(standin_gateway.tenants_dir(main.settings, "someone-else", "staging"))
+        assert config_deploy._sample_dir(c, main.settings, pid, sibling, None) == (None, None)  # noqa: SLF001
+    # Through the route: a non-sample project's target under the sample folder is refused.
+    with world.acting_as(world.ctx(world.owner)):
+        refused = client.post(f"/v1/projects/{world.project_a}/config-targets", json={
+            "app_name": "Elsewhere", "environment": "staging", "directory": mine,
+            "health_url": "http://192.0.2.10:18080/readyz"})
+    assert refused.status_code == 422, refused.text
+
+
+def test_a_forged_registry_never_opens_the_reload_allowlist(engine, client):
+    import json as _json
+
+    from boss_engine.services import config_deploy
+
+    world = _world(engine)
+    pid = _setup(world, client, gateway={"mode": "none"}).json()["project_id"]
+    reg = standin_gateway.registry_root(main.settings) / pid
+    reg.mkdir(parents=True, exist_ok=True)
+    for host, port in (("169.254.169.254", 80), ("0.0.0.0", 8080), ("192.0.2.7", 70000)):
+        (reg / "staging.json").write_text(_json.dumps(
+            {"project_id": pid, "environment": "staging", "host": host, "port": port}))
+        url = f"http://{host}:{port}/-/reload"
+        assert config_deploy.reload_problem(main.settings, None, url, None, pid), url
+    # A private address recorded for ANOTHER project never counts for this one.
+    (reg / "staging.json").write_text(_json.dumps(
+        {"project_id": pid, "environment": "staging", "host": "192.0.2.7", "port": 18080}))
+    assert config_deploy.reload_problem(main.settings, None, "http://192.0.2.7:18080/-/reload",
+                                        None, world.project_a)
+    # Nor is the sample folder a registry: nothing there is read as one.
+    assert not (standin_gateway.root(main.settings) / pid / "staging" / "standin.json").exists()
+
+
+def test_reset_waits_for_the_samples_runs(engine, client):
+    if not local_repo.git_available():
+        pytest.skip("git is not installed here")
+    import uuid as _uuid
+
+    world = _world(engine)
+    pid = _setup(world, client, gateway={"mode": "none"}).json()["project_id"]
+    with engine.begin() as db:
+        wf = db.execute(text(
+            "SELECT d.id, v.id FROM workflow_definitions d JOIN workflow_versions v "
+            "ON v.workflow_definition_id = d.id WHERE d.project_id = :p AND d.workflow_key = "
+            "'onboard_config_file' ORDER BY v.created_at DESC LIMIT 1"), {"p": pid}).one()
+        db.execute(text("INSERT INTO workflow_runs (id, project_id, workflow_definition_id, "
+                        "workflow_version_id, actor, status) VALUES (:i, :p, :d, :v, 'test', 'running')"),
+                   {"i": f"wfr_{_uuid.uuid4().hex[:12]}", "p": pid, "d": wf[0], "v": wf[1]})
+    with world.acting_as(world.ctx(world.owner)):
+        out = client.post(f"/v1/samples/{KEY}/reset", json={})
+    assert out.status_code == 409 and out.json()["error"] == "runs_active", out.text
+
+
+def test_connect_yours_refuses_loopback_and_says_only_answered_or_not(engine, client):
+    world = _world(engine)
+    job = _setup(world, client, gateway={"mode": "connect", "base_url": "http://127.0.0.1:9"}).json()
+    gw = _rows(job)["gateway"]
+    assert gw["state"] == "failed" and "Loopback" in gw["error"], _said(job)
+    with world.acting_as(world.ctx(world.owner)):
+        again = client.post(f"/v1/samples/{KEY}/setup/rows/gateway/retry", json={
+            "choice": "connect", "wait": True, "gateway": {"mode": "connect", "base_url": "http://192.0.2.1:9"}})
+    row = _rows(again.json())["gateway"]
+    assert row["state"] == "failed" and row["error"] == "Your gateway did not answer at http://192.0.2.1:9.", row
+
+
+def test_at_boot_an_archived_samples_stand_in_is_forgotten(engine, client):
+    if not local_repo.git_available():
+        pytest.skip("git is not installed here")
+    _free_or_skip(18080)
+    _free_or_skip(18081)
+    world = _world(engine)
+    pid = _setup(world, client).json()["project_id"]
+    standin_gateway.stop_all()
+    with engine.begin() as db:
+        db.execute(text("UPDATE projects SET archived_at = now() WHERE id = :p"), {"p": pid})
+    started, _ = sample_projects.resume(engine, main.settings)
+    assert started == 0
+    assert not (standin_gateway.registry_root(main.settings) / pid).exists()
+    assert not (standin_gateway.root(main.settings) / pid).exists()

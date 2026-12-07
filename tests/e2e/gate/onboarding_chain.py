@@ -1328,10 +1328,12 @@ def _step5(self: "Chain") -> None:
         # A person adds the production target (what Infra › Fleet › + Add › App target › Config
         # folder and `boss targets add config` call).
         gw = self.w.gateways["production"]
-        self.w.call("POST", f"/v1/projects/{PROJECT}/config-targets", {
+        added = self.w.call("POST", f"/v1/projects/{PROJECT}/config-targets", {
             "app_name": "Northgate Gateway", "environment": "production",
             "directory": str(gw.directory), "reload_url": f"{gw.url}/-/reload",
             "health_url": f"{gw.url}/readyz"})
+        need((added or {}).get("ok") and (added or {}).get("environment") == "production",
+             f"the production config target was not added: {json.dumps(added)[:300]}")
         f["after_add"] = blockers()
         status, steps = self.run_until_end(rid, answer=answer)
         f["status"] = status

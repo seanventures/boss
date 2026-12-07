@@ -441,8 +441,9 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
               {gateway.mode === "connect" && connectOpen ? connectForm((g) => { setGateway(g); setConnectOpen(false); }, "smp-gw-form", "Use this gateway") : null}
               <span className="smp-cchip" title="The repo is committed on this machine; push to GitHub later, from the project">
                 <span className="smp-ck">Code</span><b><Laptop size={12} aria-hidden /> This machine</b></span>
-              <span className="smp-cchip" title="You hold the ceo and cao seats when they are vacant">
-                <span className="smp-ck">Approver</span><b><User size={12} aria-hidden /> You</b></span>
+              <span className="smp-cchip" data-testid="smp-chip-approver"
+                    title="Org-wide: you become the organization's CEO and CAO approver where a seat is vacant. Seats someone holds are kept.">
+                <span className="smp-ck">Approver (org-wide)</span><b><User size={12} aria-hidden /> You</b></span>
               <a className="smp-cchip smp-amber" href={nameOneHref(null)} data-testid="smp-name-one-confirm"
                  title="Optional now · production waits for a person who did not start the run">
                 <span className="smp-ck">2nd approver</span><b>Not named</b><UserPlus size={12} aria-hidden /></a>

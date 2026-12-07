@@ -220,6 +220,14 @@ def archive(connection: Any, settings: Any, *, project_id: str, actor: str, auth
     from ..identity.permissions_gen import P
 
     _audit(connection, auth, "project.archived", row, P.PROJECT_DELETE.value)
+    try:
+        # A sample's stand-in gateways (BOSSAPP-1592) stop with it; a restored sample starts
+        # them again from its setup's "Start the stand-in".
+        from .standin_gateway import forget
+
+        forget(settings, project_id)
+    except Exception:  # noqa: BLE001 — archiving never fails for a stand-in
+        pass
     return {**row, "archived_at": when, "archived_by": actor, "changed": True, **stops}
 
 

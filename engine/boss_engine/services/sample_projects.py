@@ -106,8 +106,9 @@ SAMPLES: dict[str, Sample] = {
               ("agents", "Agents", "The workflow's agents · with Passports"),
               ("gateway", "Gateway", "Stand-in Northgate on this host · ports picked by BOSS"),
               ("targets", "Targets", "Staging + production · config directory · reload + health"),
-              ("approvers", "Approvers", "You on both seats; production needs people who did not "
-                                         "start the run"))),
+              ("approvers", "Approvers", "Org-wide: you become the organization's CEO and CAO "
+                                         "approver where a seat is vacant; production still needs "
+                                         "people who did not start the run"))),
     "data-quality": Sample(
         key="data-quality", title="Data quality RCA", minutes=3, icon="database", kind="data",
         line="Root-cause a failed DQ check and escalate what stays open.",
@@ -464,7 +465,8 @@ def _step_agents(ctx: Context, job: Job) -> str:
             from ..identity import passports
 
             outcome = passports.upgrade_from_roles(org_id=ctx.org_id, db=c,
-                                                   default_sponsor=ctx.principal_id)
+                                                   default_sponsor=ctx.principal_id,
+                                                   project_id=job.project_id)
             mine = set(str(a) for a in c.execute(text(
                 "SELECT agent_id FROM roles WHERE project_id = :p AND agent_id IS NOT NULL"),
                 {"p": job.project_id}).scalars())
@@ -498,15 +500,22 @@ def _step_gateway(ctx: Context, job: Job) -> str:
                            {"choice": "connect", "label": "Connect your gateway",
                             "hint": "Base URL, reload and health paths; BOSS checks it answers"}])
     if mode == "connect":
+        from ..identity.permissions_gen import P
+
+        _checked(ctx, P.DEPLOYMENT_TARGET_MANAGE.value, job.project_id)
         conn = job.options.get("connect") or {}
         base = str(conn.get("base_url") or "").rstrip("/")
         health = base + "/" + str(conn.get("health_path") or "/readyz").lstrip("/")
         if not base.startswith(("http://", "https://")):
             raise StepFailed("Give your gateway's base URL (http:// or https://).",
                              _gateway_fixes("staging", None))
-        ok, said = probe(health, timeout=5.0)
+        why = _reach_problem(health)
+        if why:
+            raise StepFailed(why, _gateway_fixes("staging", None)[1:])
+        ok, _said = probe(health, timeout=5.0)
         if not ok:
-            raise StepFailed(f"{health} did not answer well: {said}"[:300],
+            # Answered or not, nothing more: never the far side's own words.
+            raise StepFailed(f"Your gateway did not answer at {base}.",
                              [{"choice": "retry", "label": "Check again"}]
                              + _gateway_fixes("staging", None)[1:])
         return f"Your gateway at {base} answers"
@@ -520,6 +529,34 @@ def _step_gateway(ctx: Context, job: Job) -> str:
                              _gateway_fixes(env, busy.suggested)) from None
         started.append(f"{env} on :{got['port']}")
     return "Stand-in running · " + ", ".join(started)
+
+
+def _reach_problem(url: str) -> Optional[str]:
+    """Why a gateway URL is not one staging and Acceptance can use: loopback (the Acceptance
+    sandbox never reaches it), link-local or unspecified (cloud metadata and the like)."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(url).hostname or "").lower()
+    if not host:
+        return "Give your gateway's base URL."
+    if host in ("localhost",) or host.endswith(".localhost"):
+        return "Loopback is not reachable from the checks: give the gateway's network address."
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(host, None)}
+    except OSError:
+        return f"{host} does not resolve from this machine."
+    for raw in addresses:
+        try:
+            ip = ipaddress.ip_address(raw.split("%", 1)[0])
+        except ValueError:
+            continue
+        if ip.is_loopback:
+            return "Loopback is not reachable from the checks: give the gateway's network address."
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            return f"{host} is not an address a gateway can be reached at."
+    return None
 
 
 def _urls_for(ctx: Context, job: Job, env: str) -> tuple[str, str, str]:
@@ -624,7 +661,8 @@ def _step_banking_agents(ctx: Context, job: Job) -> str:
         if ctx.principal_id:
             from ..identity import passports
 
-            passports.upgrade_from_roles(org_id=ctx.org_id, db=c, default_sponsor=ctx.principal_id)
+            passports.upgrade_from_roles(org_id=ctx.org_id, db=c, default_sponsor=ctx.principal_id,
+                                         project_id=job.project_id)
         count = c.execute(text("SELECT count(*) FROM roles WHERE project_id = :p"),
                           {"p": job.project_id}).scalar() or 0
     return f"{count} agents ready" + (" · Passports issued" if ctx.principal_id else "")
@@ -1065,6 +1103,16 @@ def reset(ctx: Context, key: str) -> dict[str, Any]:
     job = latest_job(ctx.org_id, key)
     if job is not None and job.state == "running":
         raise SampleError(409, "setup_running", "The setup is still running.")
+    with begin(ctx.engine) as c:
+        active = c.execute(text(
+            "SELECT count(*) FROM workflow_runs WHERE project_id = :p AND status NOT IN "
+            "('completed', 'failed', 'rejected', 'cancelled', 'deadlettered', 'compensated')"),
+            {"p": found["project_id"]}).scalar() or 0
+    if active:
+        them = "them" if active > 1 else "it"
+        raise SampleError(409, "runs_active",
+                          f"{active} run{'s are' if active > 1 else ' is'} still going on this sample. "
+                          f"Stop or finish {them} first: Reset puts the repo back under it.")
     for permission in (P.REPOSITORY_MANAGE.value, P.DEPLOYMENT_TARGET_MANAGE.value):
         try:
             ctx.check(permission, found["project_id"])
@@ -1096,6 +1144,19 @@ def reset(ctx: Context, key: str) -> dict[str, Any]:
     return {"ok": True, "project_id": found["project_id"], "repo": repo,
             "removed": removed, "gateways": restarted,
             "kept": ["runs", "targets", "workflow", "agents", "approval seats"]}
+
+
+def resume(engine: Any, settings: Any) -> tuple[int, int]:
+    """At API boot: the live sample projects' stand-ins start again; a gone or archived
+    project's are stopped and their folders removed. Returns (started, re-pointed)."""
+    from ..db import begin
+    from . import standin_gateway as sg
+
+    with begin(engine) as c:
+        live = {str(p) for p in c.execute(text(
+            "SELECT id FROM projects WHERE sample_key IS NOT NULL AND archived_at IS NULL")).scalars()}
+    started = sg.resume_all(settings, alive=lambda pid: pid in live)
+    return len(started), repoint_moved(engine, settings, started)
 
 
 def repoint_moved(engine: Any, settings: Any, moved: list[dict[str, Any]]) -> int:

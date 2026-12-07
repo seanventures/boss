@@ -204,6 +204,13 @@ def remove(settings: Any, plan: dict[str, Any]) -> dict[str, Any]:
         out["local_repo"] = bool(local_projects.delete_local_repo(plan["project_id"], settings))
     except Exception as error:  # noqa: BLE001
         out["failed"].append({"path": "local repository", "error": str(error)[:200]})
+    try:
+        # A sample's stand-in gateways (BOSSAPP-1592): stopped, their folders and records gone.
+        from .standin_gateway import forget
+
+        forget(settings, plan["project_id"])
+    except Exception as error:  # noqa: BLE001
+        out["failed"].append({"path": "sample gateway", "error": str(error)[:200]})
     candidates: list[Path] = [Path(p) for p in plan.get("exact") or []]
     for root, pattern in plan.get("patterns") or []:
         base = Path(root)
