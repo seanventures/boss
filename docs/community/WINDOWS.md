@@ -75,13 +75,15 @@ Sourcing `scripts/install/windows/env.sh` (every host script does it) changes fi
 would otherwise arrive as CRLF and fail, for example `/bin/sh^M: bad interpreter`.
 
 Windows Python reports every file as mode 0o666, so the helpers' POSIX permission check
-(`chmod 600`) cannot work on Windows. They check the file's NTFS permissions with `icacls` instead.
+(`chmod 600`) cannot work on Windows. They check the file's NTFS permissions instead. They read each
+entry's security ID with PowerShell's `Get-Acl`, so localised account names such as `Jeder` do not
+matter, and fall back to `icacls`.
 A file is private when only you, `SYSTEM` and `Administrators` have access. The `.env`, which
 holds the console password and keys, and the backups are refused if `Everyone`, `Users`,
 `Authenticated Users` or any other account can read them. When BOSS writes one of these files, it
 sets the owner-only permissions itself.
 
-When `icacls` cannot settle it (for example, a name it does not know on a non-English Windows),
+When neither can settle it (for example, an account it does not recognise),
 BOSS warns and goes on if the file is under `%USERPROFILE%`, which is private by default. Outside
 your profile, for example with `--dir D:\boss`, it refuses. The root of a non-system drive usually
 lets every signed-in user change files. To make a file private, run this from the install

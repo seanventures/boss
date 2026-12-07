@@ -7,7 +7,8 @@ there. This module reads the file's ACL with `icacls` (part of Windows; no new d
 sets an owner-only one when BOSS writes such a file. macOS and Linux never import it.
 
 A file is PRIVATE when every access-allow entry that applies to it names this user, SYSTEM or
-Administrators. It is SHARED when an entry grants Everyone, Users, Authenticated Users (and the
+Administrators. Entries are read by SID (PowerShell Get-Acl), so localised account names do not
+matter; icacls names are the fallback. It is SHARED when an entry grants Everyone, Users, Authenticated Users (and the
 like) or another account of this machine. Anything icacls cannot settle (it failed, or it named
 an account this module does not know, such as a localised built-in name) is UNVERIFIED: allowed
 with a loud warning under %USERPROFILE%, which Windows keeps private by default, and refused
@@ -102,6 +103,74 @@ def classify(output: str, path: str, env: Mapping[str, str]) -> tuple[str, list[
     return "private", []
 
 
+# BY SID FIRST: names are localised ("Jeder", "VORDEFINIERT\\Benutzer"), SIDs are not. Get-Acl
+# lists each entry with its SID (Translate), allow/deny and propagation; the first line is the
+# current user's own SID. icacls (names only) is the fallback when PowerShell gives no answer.
+_PS_ACL = (
+    "$ErrorActionPreference = 'Stop'; "
+    "'ME|' + [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+    "foreach ($r in (Get-Acl -LiteralPath '{path}').Access) {{ "
+    "try {{ $sid = $r.IdentityReference.Translate("
+    "[System.Security.Principal.SecurityIdentifier]).Value }} catch {{ $sid = '?' }}; "
+    "'ACE|' + $sid + '|' + $r.AccessControlType + '|' + $r.PropagationFlags + '|' "
+    "+ $r.IdentityReference.Value }}")
+
+
+def powershell_argv(path: Path) -> list:
+    literal = str(path).replace("'", "''")
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            _PS_ACL.format(path=literal)]
+
+
+def classify_sids(output: str) -> Optional[tuple[str, list[str]]]:
+    """Classify Get-Acl's SID listing; None when it is not a usable answer (fall back)."""
+    me, entries = "", []
+    for line in output.splitlines():
+        parts = line.strip().split("|", 4)
+        if parts[0] == "ME" and len(parts) == 2:
+            me = parts[1].strip().upper()
+        elif parts[0] == "ACE" and len(parts) == 5:
+            entries.append(parts[1:])
+    if not me.startswith("S-1-") or not entries:
+        return None
+    shared, unknown = [], []
+    for sid, kind, propagation, name in entries:
+        sid = sid.strip().upper()
+        if kind.strip().lower() != "allow" or "inheritonly" in propagation.replace(" ", "").lower():
+            continue
+        who = name.strip() or sid
+        if sid == me or sid in TRUSTED_SIDS:
+            continue
+        if sid in BROAD_SIDS or sid.startswith("S-1-5-21-"):
+            shared.append(who)  # a broad group, or another user or group account
+        else:
+            unknown.append(who)
+    if shared:
+        return "shared", shared
+    if unknown:
+        return "unverified", unknown
+    return "private", []
+
+
+def inspect(path: Path, run: Runner, env: Mapping[str, str]) -> tuple[str, list[str]]:
+    """("private" | "shared" | "unverified", principals): by SID, else by icacls names."""
+    try:
+        done = run(powershell_argv(path))
+        if done.returncode == 0:
+            found = classify_sids(done.stdout or "")
+            if found is not None:
+                return found
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        done = run(["icacls", str(path)])
+    except (OSError, subprocess.SubprocessError):
+        return "unverified", []
+    if done.returncode != 0:
+        return "unverified", []
+    return classify(done.stdout or "", str(path), env)
+
+
 def within_profile(path: Path, env: Mapping[str, str]) -> bool:
     profile = env.get("USERPROFILE", "").strip()
     if not profile:
@@ -115,12 +184,7 @@ def verdict(path: Path, *, run: Runner = _run,
             env: Optional[Mapping[str, str]] = None) -> tuple[str, str]:
     """("ok" | "warn" | "refuse", why) for one private file or directory on Windows."""
     env = os.environ if env is None else env
-    try:
-        done = run(["icacls", str(path)])
-        state, who = ("unverified", []) if done.returncode != 0 else classify(
-            done.stdout or "", str(path), env)
-    except (OSError, subprocess.SubprocessError):
-        state, who = "unverified", []
+    state, who = inspect(path, run, env)
     named = ", ".join(who)
     if state == "private":
         return "ok", ""
@@ -128,7 +192,7 @@ def verdict(path: Path, *, run: Runner = _run,
         return "refuse", (f"{path} is readable by other accounts ({named}). Make it private: "
                           f"python3 scripts/install/windows_acl.py secure \"{path}\"")
     reason = (f"could not verify that only you can read {path}"
-              + (f" (icacls names {named})" if named else " (icacls gave no answer)"))
+              + (f" (it names {named})" if named else " (Get-Acl and icacls gave no answer)"))
     if within_profile(path, env):
         return "warn", (f"WARNING: {reason}. It is under %USERPROFILE%, which Windows keeps "
                         "private by default, so BOSS goes on. Check it with: icacls "
@@ -177,9 +241,7 @@ def secure(path: Path, *, run: Runner = _run, env: Optional[Mapping[str, str]] =
         if done.returncode != 0:
             raise RuntimeError(f"icacls could not make {path} private: "
                                f"{((done.stdout or '') + (done.stderr or '')).strip()[-300:]}")
-    after = run(["icacls", str(path)])
-    state, who = (classify(after.stdout or "", str(path), env) if after.returncode == 0
-                  else ("unverified", []))
+    state, who = inspect(path, run, env)
     if state == "shared":
         raise RuntimeError(f"{path} is still readable by {', '.join(who)} after icacls")
 
@@ -201,7 +263,7 @@ def main(argv: list) -> int:
         print(f"{path}: only you, SYSTEM and Administrators can open it now.")
         return 0
     state, why = verdict(path)
-    print(why or f"{path} is private.")
+    print(why or f"{path} is private.", file=sys.stdout if state == "ok" else sys.stderr)
     return 0 if state == "ok" else (0 if state == "warn" else 1)
 
 

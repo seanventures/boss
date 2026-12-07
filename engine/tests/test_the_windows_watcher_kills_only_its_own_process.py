@@ -98,3 +98,11 @@ def test_a_changed_script_replaces_only_a_verified_watcher(tmp_path):
     unit.write_text("' an older script\r\n")
     done, calls = _run(tmp_path, "--install-service")
     assert "taskkill /PID 4242 /T /F" in calls
+
+
+def test_a_pid_file_with_non_ascii_digits_is_never_used(tmp_path):
+    unit = _installed(tmp_path)
+    unit.with_suffix(".pid").write_text("\u0664\u0662\n", encoding="utf-8")  # Arabic-Indic 42
+    done, calls = _run(tmp_path, "--remove-service")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not any(c.startswith(("tasklist", "taskkill")) for c in calls), calls

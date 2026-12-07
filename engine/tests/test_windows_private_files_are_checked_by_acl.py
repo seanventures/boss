@@ -105,11 +105,13 @@ def test_secure_sets_owner_only_then_checks_it_took(tmp_path):
     target = tmp_path / "f"
     target.write_text("")
     acl.secure(target, run=_runner(_icacls(str(target), *OWNER_ONLY), calls=calls), env=ENV)
-    grant, remove, check = calls
+    grant, remove, by_sid, by_name = calls
     assert grant[:3] == ["icacls", str(target), "/inheritance:r"]
     assert grant[3:] == ["/grant:r", "DESKTOP-7Q\\pat:(F)", "*S-1-5-18:(F)", "*S-1-5-32-544:(F)"]
     assert remove[2] == "/remove:g" and "*S-1-1-0" in remove and "*S-1-5-11" in remove
-    assert check == ["icacls", str(target)]
+    # The check: Get-Acl by SID first, icacls when that gave no usable answer.
+    assert by_sid[0] == "powershell.exe" and "Get-Acl" in by_sid[-1]
+    assert by_name == ["icacls", str(target)]
     # A directory's grant is inherited by what it will hold.
     calls.clear()
     acl.secure(tmp_path, run=_runner(_icacls(str(tmp_path), *OWNER_ONLY), calls=calls), env=ENV)
@@ -122,6 +124,72 @@ def test_secure_raises_when_the_acl_is_still_shared(tmp_path):
     with pytest.raises(RuntimeError, match="Everyone"):
         acl.secure(target, run=_runner(_icacls(str(target), *OWNER_ONLY, "Everyone:(R)")),
                    env=ENV)
+
+
+# ── by SID (PowerShell Get-Acl): localised names do not matter ─────────────────────────────
+ME_SID = "S-1-5-21-1111-2222-3333-1001"
+
+
+def _get_acl(*aces: str, me: str = ME_SID) -> str:
+    return "\n".join([f"ME|{me}", *(f"ACE|{a}" for a in aces)]) + "\n"
+
+
+SID_OWNER_ONLY = ("S-1-5-18|Allow|None|NT-AUTORITÄT\\SYSTEM",
+                  "S-1-5-32-544|Allow|None|VORDEFINIERT\\Administratoren",
+                  f"{ME_SID}|Allow|None|DESKTOP-7Q\\pat")
+
+
+def _by_tool(powershell: str = "", icacls: str = "", ps_code: int = 0, calls=None):
+    def run(argv):
+        if calls is not None:
+            calls.append(argv)
+        out, code = (powershell, ps_code) if argv[0] == "powershell.exe" else (icacls, 0)
+        return subprocess.CompletedProcess(argv, code, out, "")
+    return run
+
+
+@pytest.mark.parametrize("path", [IN_PROFILE, OUTSIDE])
+def test_localised_owner_only_names_are_private_by_sid(path):
+    run = _by_tool(_get_acl(*SID_OWNER_ONLY))
+    assert acl.verdict(Path(path), run=run, env=ENV)[0] == "ok"
+
+
+@pytest.mark.parametrize("broad", [
+    "S-1-1-0|Allow|None|Jeder",
+    "S-1-5-32-545|Allow|None|VORDEFINIERT\\Benutzer",
+    "S-1-5-11|Allow|None|NT-AUTORITÄT\\Authentifizierte Benutzer",
+    "S-1-5-21-1111-2222-3333-1002|Allow|None|DESKTOP-7Q\\sam",  # another account
+])
+@pytest.mark.parametrize("path", [IN_PROFILE, OUTSIDE])
+def test_localised_broad_groups_are_refused_by_sid(path, broad):
+    run = _by_tool(_get_acl(*SID_OWNER_ONLY, broad))
+    state, why = acl.verdict(Path(path), run=run, env=ENV)
+    assert state == "refuse" and broad.rsplit("|", 1)[1] in why
+
+
+def test_by_sid_inherit_only_and_deny_entries_do_not_count():
+    run = _by_tool(_get_acl(*SID_OWNER_ONLY, "S-1-1-0|Deny|None|Jeder",
+                            "S-1-5-32-545|Allow|InheritOnly|VORDEFINIERT\\Benutzer",
+                            "S-1-3-0|Allow|NoPropagateInherit, InheritOnly|ERSTELLER-BESITZER"))
+    assert acl.verdict(Path(OUTSIDE), run=run, env=ENV)[0] == "ok"
+
+
+@pytest.mark.parametrize(("path", "expected"), [(IN_PROFILE, "warn"), (OUTSIDE, "refuse")])
+def test_an_unknown_sid_is_unverified(path, expected):
+    run = _by_tool(_get_acl(*SID_OWNER_ONLY, "S-1-3-4|Allow|None|OWNER RIGHTS"))
+    assert acl.verdict(Path(path), run=run, env=ENV)[0] == expected
+
+
+def test_without_powershell_the_icacls_names_decide():
+    run = _by_tool("", _icacls(OUTSIDE, *OWNER_ONLY, "Everyone:(R)"), ps_code=1)
+    assert acl.verdict(Path(OUTSIDE), run=run, env=ENV)[0] == "refuse"
+    run = _by_tool("not an answer", _icacls(OUTSIDE, *OWNER_ONLY))
+    assert acl.verdict(Path(OUTSIDE), run=run, env=ENV)[0] == "ok"
+
+
+def test_the_powershell_path_is_quoted_as_a_literal():
+    argv = acl.powershell_argv(Path(r"D:\it's\.env"))
+    assert "-LiteralPath 'D:\\it''s\\.env'" in argv[-1]
 
 
 # ── the callers: backup_archive.py and console_password.py ──────────────────────────────────
@@ -219,3 +287,28 @@ def test_on_posix_the_password_still_needs_chmod_600(password, tmp_path):
     env.chmod(0o640)
     with pytest.raises(SystemExit, match=r"chmod 600"):
         password.private_env(env)
+
+
+class FailingAcl(FakeAcl):
+    def secure(self, path):
+        raise RuntimeError("icacls could not make it private: Access is denied.")
+
+
+def test_a_key_file_that_could_not_be_secured_is_removed(archive, monkeypatch, tmp_path):
+    monkeypatch.setattr(archive, "_on_windows", lambda: True)
+    monkeypatch.setattr(archive, "_windows_acl", lambda: FailingAcl(False))
+    with pytest.raises(RuntimeError, match="Access is denied"):
+        archive.ensure_key_file(tmp_path / "keys")
+    assert not (tmp_path / "keys" / "operator.key").exists()
+
+
+def test_a_failed_reset_shows_the_real_error_and_leaves_no_temporary(
+        password, monkeypatch, tmp_path):
+    monkeypatch.setattr(password, "_on_windows", lambda: True)
+    monkeypatch.setattr(password, "_windows_acl", lambda: FailingAcl(False))
+    env = tmp_path / ".env"
+    env.write_text("BOSS_CONSOLE_PASSWORD=" + "a" * 48 + "\n")
+    with pytest.raises(RuntimeError, match="Access is denied"):
+        password.reset(env, env.read_text().splitlines())
+    assert [p.name for p in tmp_path.iterdir()] == [".env"]
+    assert "a" * 48 in env.read_text()

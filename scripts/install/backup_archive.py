@@ -269,9 +269,14 @@ def ensure_key_file(key_dir: Path, *, forbidden_root: Path | None = None) -> Pat
     encoded = base64.b64encode(os.urandom(32)) + b'\n'
     fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     if _on_windows():
-        # Owner-only NTFS ACL on the still-empty file before the key is written.
+        # Owner-only NTFS ACL on the still-empty file before the key is written. A file it
+        # could not secure is removed, so a later run never finds an empty, shared key file.
         os.close(fd)
-        _windows_acl().secure(key_file)
+        try:
+            _windows_acl().secure(key_file)
+        except BaseException:
+            key_file.unlink(missing_ok=True)
+            raise
         fd = os.open(key_file, os.O_WRONLY | os.O_TRUNC)
     with os.fdopen(fd, 'wb') as handle:
         handle.write(encoded)

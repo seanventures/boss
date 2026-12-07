@@ -1416,7 +1416,7 @@ def _windows_watcher_pid(path: Path) -> Optional[str]:
         pid = _windows_pidfile(path).read_text(encoding="utf-8").strip()
     except OSError:
         return None
-    if not pid.isdigit():
+    if not (pid.isascii() and pid.isdigit()):  # "²" or "٣" pass isdigit() alone
         return None
     code, said = _ctl(["tasklist", "/FI", f"PID eq {pid}", "/FI", "IMAGENAME eq bash.exe",
                        "/NH", "/FO", "CSV"])

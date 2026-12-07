@@ -326,7 +326,10 @@ sealed_own_nft() {
 
 # Whether an iptables-restore error says the kernel lacks CONNMARK / the connmark or conntrack
 # match — the only failure the nftables marks stand in for. Any other error (a lock, a backend
-# mismatch, a chain already there) is a real fault and fails the seal closed.
+# mismatch, a chain already there) is a real fault and fails the seal closed. So does an
+# iptables-nft build that prints only "iptables-restore: line N failed" without the extension
+# warning: every rule line uses connmark, so the line number cannot tell a missing CONNMARK from
+# anything else, and an unexplained failure is never taken as permission to fall back.
 missing_connmark() {
   case "$1" in
     *[Cc][Oo][Nn][Nn][Mm][Aa][Rr][Kk]*|*[Cc][Oo][Nn][Nn][Tt][Rr][Aa][Cc][Kk]*) return 0 ;;

@@ -90,7 +90,13 @@ def reset(path: Path, lines: list[str]) -> None:
         if hasattr(os, "fchmod"):  # not on Windows before Python 3.13
             os.fchmod(fd, 0o600)
         if _on_windows():  # owner-only NTFS ACL before the new password is written
-            _windows_acl().secure(Path(temporary))
+            try:
+                _windows_acl().secure(Path(temporary))
+            except BaseException:
+                # Close it first: Windows cannot unlink an open file, and the cleanup's error
+                # would otherwise replace the real one.
+                os.close(fd)
+                raise
         with os.fdopen(fd, "w") as stream:
             stream.write("\n".join(revised) + "\n")
         os.replace(temporary, path)
