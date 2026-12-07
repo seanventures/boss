@@ -474,6 +474,10 @@ RUN mkdir -p /var/lib/boss/toolchain-cache && chown boss:boss /var/lib/boss/tool
     && chmod 700 /var/lib/boss/repos \
     && mkdir -p /var/lib/boss/private/import /var/lib/boss/private/selfsrc \
     && chown -R boss:boss /var/lib/boss/private && chmod 700 /var/lib/boss/private \
+    # Host folders "This machine" config targets write into (BOSS_CONFIG_TARGET_DIRS, mounted
+    # beneath this): boss-only, so no build sandbox's uid can even enter it (BOSSAPP-1593).
+    && mkdir -p /var/lib/boss/config-targets && chown boss:boss /var/lib/boss/config-targets \
+    && chmod 700 /var/lib/boss/config-targets \
     && printf 'PATH="$PATH:/opt/toolchains/bin"\nexport PATH\n' > /etc/profile.d/boss-toolchains.sh
 
 # THE CODE, assembled once. These are the Community runtime directories. The reviewed export tree

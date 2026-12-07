@@ -6969,6 +6969,13 @@ def _remediation_record(connection: Connection, code_task_run_id: str) -> dict[s
         out["validation_report"] = validators.report_markdown(record)
         out["checks_passed"] = validators.checks_passed(record)
         out["open_findings"] = len(validators.open_blocking(record))
+        # SAID ON THE RUN, NOT ONLY LOGGED (BOSSAPP-1593): a broken `.boss/` setting, or a
+        # checker that could not run here, is what the run page and every later card show
+        # (validation_notice); "unvalidated" never goes to a merge silently.
+        state, why = validators.checks_state(record)
+        out["checks_state"] = state
+        if why:
+            out["checks_problem"] = why
     return out
 
 
@@ -9603,6 +9610,12 @@ def _open_gate(
     _acc = _acceptance_notice.for_run(connection, run["id"])
     if _acc:
         recommendation_extra[_acceptance_notice.KEY] = _acc
+    # A FILE THE CHECKS NEVER JUDGED, ON EVERY LATER CARD (validation_notice, BOSSAPP-1593).
+    from . import validation_notice as _validation_notice
+
+    _vn = _validation_notice.for_run(connection, run["id"])
+    if _vn:
+        recommendation_extra[_validation_notice.KEY] = _vn
     recommendation = {
         "capability": subject["key"],
         "approver_role": approval.get("approver_role"),

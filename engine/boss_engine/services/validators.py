@@ -1019,6 +1019,36 @@ def checks_passed(rec: Optional[Mapping[str, Any]]) -> Optional[bool]:
     return bool(rec) and not (rec or {}).get("error") and not open_blocking(rec)
 
 
+#: `checks_state` values a person must see before a merge or a release: the file was not judged.
+NOT_JUDGED = ("config_error", "unvalidated", "error")
+
+
+def checks_state(rec: Optional[Mapping[str, Any]]) -> tuple[str, Optional[str]]:
+    """(state, why) — what the run page, the report and every later card say about the checks:
+
+    - ``none``: no record (no checker declared, not a remediation);
+    - ``config_error``: a `.boss/` setting is broken (it does not parse, or names a ruleset that
+      is not there) — a setup error the person fixes; "Checks pass?" stops the run;
+    - ``unvalidated``: the checker could not run here — the file was NOT judged, and a person
+      decides at the merge knowing it;
+    - ``error``: the record could not be made (a guard refused, or BOSS failed);
+    - ``failed``: blocking findings are open; ``passed``: none are.
+    """
+    if not rec:
+        return "none", None
+    err = rec.get("config_error")
+    if isinstance(err, Mapping):
+        return "config_error", str(rec.get("error") or err.get("message") or "")
+    if unvalidated(rec):
+        return "unvalidated", f"couldn't validate here: {unvalidated(rec)}"
+    if rec.get("error"):
+        return "error", str(rec.get("error"))
+    blocking = open_blocking(rec)
+    if blocking:
+        return "failed", f"{len(blocking)} blocking finding{'s' if len(blocking) != 1 else ''} open"
+    return "passed", None
+
+
 def _cell(value: Any) -> str:
     return " ".join(str(value if value is not None else "").split()).replace("|", "\\|")[:160]
 
@@ -1043,7 +1073,10 @@ def report_markdown(rec: Optional[Mapping[str, Any]]) -> str:
     fixed = sum(1 for f in findings if f.get("status") == "fixed")
     file_ = (rec.get("input") or {}).get("file") or rec.get("target") or "the file"
     checker = (rec.get("validator") or {}).get("id") or "the repository's checker"
-    if unvalidated(rec):
+    if isinstance(rec.get("config_error"), Mapping):
+        said = " ".join(str(rec.get("error") or "").split()).replace("|", "\\|")[:400]
+        head = f"**Checker settings broken:** {said}"
+    elif unvalidated(rec):
         head = (f"**Couldn't validate here:** {_cell(unvalidated(rec))}"
                 " — the file was not judged; a person decides at the merge")
     elif rec.get("error"):

@@ -58,12 +58,36 @@ Http = Callable[..., HttpAnswer]
 
 def default_http(method: str, url: str, *, headers: dict[str, str],
                  json_body: Any = None, timeout: float = 15.0) -> HttpAnswer:
-    """One request, never raising, never following a redirect to another host."""
-    import httpx
+    """One request, never raising, never following a redirect to another host.
 
+    PINNED TO A CHECKED ADDRESS (DNS rebinding, review of #484): a GitHub Enterprise Server NAME
+    is resolved here, every address held to github_urls.address_problem, and the request goes to
+    that address with the name kept for TLS (SNI and certificate) and the Host header — so the
+    name cannot point somewhere else between the check and the connect."""
+    import httpx
+    from urllib.parse import urlsplit, urlunsplit
+
+    from ..identity import github_urls
+
+    extensions: dict[str, Any] = {}
+    send_url = url
     try:
-        response = httpx.request(method, url, headers=headers, json=json_body, timeout=timeout,
-                                 follow_redirects=False)
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if parts.scheme == "https" and github_urls.needs_address_check(host):
+            addresses = github_urls.checked_addresses(host, parts.port or 443)
+            if addresses:
+                pinned = f"[{addresses[0]}]" if ":" in addresses[0] else addresses[0]
+                netloc = f"{pinned}:{parts.port}" if parts.port else pinned
+                send_url = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+                headers = {**headers, "Host": parts.netloc.rsplit("@", 1)[-1]}
+                extensions = {"sni_hostname": host}
+    except github_urls.UnsafeServerAddress as exc:
+        return HttpAnswer(0, {}, None, f"UnsafeServerAddress: {exc}")
+    try:
+        response = httpx.request(method, send_url, headers=headers, json=json_body,
+                                 timeout=timeout, follow_redirects=False,
+                                 **({"extensions": extensions} if extensions else {}))
     except httpx.HTTPError as exc:
         return HttpAnswer(0, {}, None, type(exc).__name__)
     try:
