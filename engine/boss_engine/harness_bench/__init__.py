@@ -14,6 +14,10 @@ by this comparison, so nothing here takes an agent's word for anything.
     bare.py     the bare level (BOSSAPP-977): the plain-coding-agent baseline, in dollars
     quality.py  what the build's own tests are worth (BOSSAPP-1578): tests added, seeded bugs
                 caught, mutation score
+    arms.py     the template A/B's arms (BOSSAPP-1579): persona, procedure, project context,
+                staffing; the one run-time seam their text reaches every model call through
+    matrix.py   the A/B matrix: fixture x arm x model x repeat, its spend estimate, and the
+                per-place, per-model keep / drop / use-project-context decision table
 
 The runner (it needs the e2e harness's local GitHub) is scripts/harness_bench.py, entered as
 `scripts/harness-bench`. docs/architecture/HARNESS_BENCHMARK.md explains how to use it.
@@ -29,7 +33,9 @@ and quality. Phase 3 adds `guided` and `stepwise` (docs/architecture/HARNESS_BEN
 ARMS = ("core", "templates")
 """The arm a run is measured in (`--arm`, BOSSAPP-1578): `core` runs BOSS's own agents, as every
 run before arms did; `templates` is the agent-templates arm the A/B of BOSSAPP-1579 (T16) runs.
-For now the arm is a recorded switch only: it is part of the run's config and fingerprint, and
-two runs in different arms are compared only with --cross-arm. T16 wires what `templates` installs."""
+On `run` the arm is a label only: it is part of the run's config and fingerprint, and two runs
+in different arms are compared only with --cross-arm. The template A/B itself (T16) is
+`scripts/harness-bench ab`: arms.py says what each of its arms (A, B, C, D, S) puts in front of
+the model, matrix.py runs the matrix, estimates its spend and makes the decision table."""
 
 REPORT_SCHEMA = "boss-harness-bench/1"

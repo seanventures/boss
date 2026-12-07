@@ -34,22 +34,32 @@ permission the step's tools are checked against (identity.consent._capability_ne
 step's candidates are the agents holding every skill it is scoped to (`_agent_work_pool`).
 NOTHING IS GRANTED: a proposal only chooses among agents who can already do the step.
 
-THE RANKING is deterministic and spends nothing. Each candidate is scored by TF-IDF similarity
-(weights from the Agency template catalogue, as agent_templates does) of the agent — its name,
-mission, outcomes, team and its LINKED template — against the brief and against the step, plus a
-small prior for the catalogue default (so a specialist must earn the step from the brief) and a
-small bonus or malus from its own finished and failed runs of this step on this project.
+WORDS SHORTLIST, A MODEL JUDGES. Words alone picked wrong specialists: given the whole Agency
+catalogue, a web shopping-list fix went to the Blender Add-on Engineer ("adding an item" shared
+"add" with "Add-on"), and every re-weighting opened another hole (a Go service to the WordPress
+Shopping Cart Engineer, a SwiftUI screen kept from the Mobile App Builder). So words only make a
+SHORTLIST, for recall, and the decision model judges:
 
-* One candidate, no brief, or a clear lead: the rule decides (`default`, `ranked`, `only_holder`).
-* Two or more within CLOSE_MARGIN of each other: those steps are put to the decision model in
-  ONE batched call for the whole workflow (never one per step), bounded to MAX_MODEL_STEPS
-  steps and MODEL_CHOICES agents each. With no model, the catalogue default is kept (`default`),
-  else the rule's best. NOTE: with a model connected, a CLEAR lead moves an agent by rule alone,
-  with no model call (a UI prompt's build goes to the Frontend Engineer).
+* THE SHORTLIST (`rank`, `shortlist`, deterministic, free): TF-IDF similarity (weights from the
+  Agency catalogue) of each candidate — name, mission, outcomes, team, LINKED template — to the
+  brief and the step, plus SOFT signals from what the project and catalogue already hold
+  (`fit`): the project's stack (its dossier, else the code graph's files) against the languages
+  a template names; the project's surface (web UI or server code) against the agent's role; and
+  whether a template's catalogue division is one the prompt is about. Nothing is ever excluded
+  by a heuristic. The top SHORTLIST candidates are kept, and the plain role agent ALWAYS is.
+* THE JUDGMENT (`ask_model`): ONE call through the one agent pipeline (AgentService.decide, the
+  decision lane, its cost recorded like every decision) for every staffable step of the
+  workflow, bounded to MAX_MODEL_STEPS. It gets the prompt, the project's languages and
+  surface, each step and each shortlisted candidate's name and one-line description, and
+  answers per step a pick or "plain", why, and optionally one suggested template. A pick
+  outside the step's shortlist is "plain". Cached per (prompt, stack, shortlists).
+* NO JUDGMENT (no model connected, no answer, an error, the switch off, or a start inside a
+  transaction): the plain role agent runs the step, `weak`, with NO suggestion — never a guessed
+  one. The start never fails or waits for it.
 
 THE MODEL IS NEVER ASKED INSIDE A TRANSACTION. `start_run` holds the workflow_reach advisory
-lock, so inside it only the rule decides (`staff_run`); a close step keeps the rule's choice.
-A person's start door settles close calls BEFORE its transaction (`settle_for_start`: committed
+lock, so inside it no judgment is made (`staff_run`): the plain role agents run, `weak`.
+A person's start door makes the judgment BEFORE its transaction (`settle_for_start`: committed
 connection, every governed call checkpointed, refused when the caller holds a `db.begin`), passes
 the proposal to `start_run(staffing=...)` and caches it per (project, version, prompt) so a 409
 pressed again never pays twice. Child runs, schedules and retries decide by rule; webhooks and
@@ -64,12 +74,15 @@ soft captain (a paused or deleted proposed agent hands the step back to Auto) an
 `ran_as.why`.
 
 Behind `BOSS_STEP_STAFFING` (Settings.step_staffing_enabled, on by default). Off, runs start
-exactly as before.
+exactly as before. `BOSS_STEP_STAFFING_JUDGMENT` (Settings.step_staffing_judgment_enabled, on by
+default) turns the model judgment off alone: every staffable step then runs as its plain role.
 """
 from __future__ import annotations
 
 import logging
 import math
+import re
+import threading
 from collections import Counter
 from datetime import datetime, timezone
 from contextlib import contextmanager
@@ -96,11 +109,29 @@ STEP_WEIGHT = 0.1
 CLOSE_MARGIN = 0.02
 #: A candidate's own record on this step: at most this much either way.
 EXPERIENCE_WEIGHT = 0.03
-#: The one batched decision: at most this many steps, and this many agents for each.
+#: The one judgment: at most this many steps.
 MAX_MODEL_STEPS = 12
-MODEL_CHOICES = 4
 #: How many alternatives a proposal lists for a start card's swap.
 ALTERNATIVES = 4
+#: How many candidates (besides the plain role agent, always listed) the judgment sees per step.
+SHORTLIST = 8
+#: What the judgment answers to keep the step's plain role agent.
+PLAIN = "plain"
+#: SOFT signals, for the shortlist's recall only: an agent working on the project's surface, a
+#: template naming the project's language, and a template from a division the prompt is not
+#: about (DOMAIN_SHARE of the division it fits best, and at least DOMAIN_FLOOR).
+SURFACE_BONUS = 0.05
+STACK_BONUS = 0.03
+DOMAIN_MALUS = 0.05
+DOMAIN_SHARE = 0.6
+DOMAIN_FLOOR = 0.04
+#: The surface an agent (or the role its template was written for) works on.
+ROLE_SURFACES = {"frontend_engineer": "ui", "backend_engineer": "backend"}
+#: A project that runs as a web page or app (start_project.detect) is a web UI; one with no web UI
+#: whose code is in a server language BOSS builds (stacks.LANGUAGES) is backend work. A mobile
+#: app, infrastructure code or anything else has no surface.
+UI_RUNS_AS = ("Web page", "Web app")
+SURFACE_LABELS = {"ui": "a web UI", "backend": "backend code"}
 
 #: The words of a run's input that are its prompt.
 BRIEF_KEYS = ("title", "directive", "instructions", "brief", "description", "idea", "goal")
@@ -215,22 +246,32 @@ def step_words(step: dict[str, Any]) -> list[str]:
 def rank(brief: str, step: dict[str, Any], candidates: Iterable[dict[str, Any]], *,
          default: str = "", experience: Optional[dict[str, tuple[int, int]]] = None,
          settings: Any = None, weights: Optional[tuple[dict[str, float], float]] = None,
-         ) -> list[dict[str, Any]]:
-    """THE RANKER, pure: `candidates` best first, as [{role_key, score, brief_fit, step_fit,
-    signals}]. Deterministic: equal scores keep the default first, then role_key order.
+         stack: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    """THE SHORTLIST'S ORDER, pure: `candidates` best first, as [{role_key, score, brief_fit,
+    step_fit, template, notes, signals}]. Deterministic: equal scores keep the default first,
+    then role_key order. For recall only — the judgment picks (`ask_model`).
 
-    `experience` is {role_key: (finished, failed)} for this step on this project."""
+    `stack` is the project's {languages, surfaces} (`project_stack`, `stack_of_paths`); None
+    reads none. The catalogue is `settings`', else get_settings()'s. `notes` are the soft
+    signals the judgment is shown. `experience` is {role_key: (finished, failed)} here."""
     idf, unseen = weights if weights is not None else _idf(settings)
     want = _unit(_words(brief), idf, unseen) if brief.strip() else {}
     need = _unit(step_words(step), idf, unseen)
+    book = _book(settings)
+    candidates = list(candidates)
+    domains = _domains(want, book, _home_division(candidates, book))
     out: list[dict[str, Any]] = []
     for agent in candidates:
         key = str(agent["role_key"])
+        verdict = fit(agent, stack=stack, domains=domains, book=book)
         mine = _unit(agent_words(agent), idf, unseen)
         brief_fit = _cos(want, mine) if want else 0.0
         step_fit = _cos(need, mine)
         score = brief_fit + STEP_WEIGHT * step_fit
         signals = [f"fits the brief {brief_fit:.2f}", f"fits the step {step_fit:.2f}"]
+        score += (SURFACE_BONUS if verdict["surface"] else 0.0) \
+            + (STACK_BONUS if verdict["stack"] else 0.0) \
+            - (DOMAIN_MALUS if verdict["off_domain"] else 0.0)
         if key == default:
             score += DEFAULT_PRIOR
             signals.append("the workflow's default for this step")
@@ -242,9 +283,188 @@ def rank(brief: str, step: dict[str, Any], candidates: Iterable[dict[str, Any]],
         if template.get("name"):
             signals.append(f"template: {template['name']}")
         out.append({"role_key": key, "score": round(score, 4), "brief_fit": round(brief_fit, 4),
-                    "step_fit": round(step_fit, 4), "signals": signals})
+                    "step_fit": round(step_fit, 4), "template": template.get("name") or None,
+                    "notes": verdict["notes"], "signals": signals + verdict["notes"]})
     out.sort(key=lambda c: (-c["score"], c["role_key"] != default, c["role_key"]))
     return out
+
+
+def shortlist(ranked: list[dict[str, Any]], default: str = "",
+              size: int = SHORTLIST) -> list[dict[str, Any]]:
+    """What the judgment chooses among: the best `size` candidates other than the default, and
+    the default (the plain role agent) whenever it is a candidate. Plain itself is always an
+    answer (`PLAIN`)."""
+    out = [r for r in ranked if r["role_key"] != default][:size]
+    return out + [r for r in ranked if r["role_key"] == default]
+
+
+# ── Does a candidate fit the project? (stack, domain, surface) ───────────────────────────────
+
+
+def _book(settings: Any) -> dict[str, Any]:
+    """The catalogue as `fit` reads it: each template by id and by name, and each division's
+    centroid and label. Empty with no catalogue: nothing is then checked."""
+    try:
+        from . import agent_templates
+
+        if settings is None:
+            from ..config import get_settings
+
+            settings = get_settings()
+        root = agent_templates._root(settings)  # noqa: SLF001
+        templates = agent_templates._catalogue(root)  # noqa: SLF001
+        role_divisions: dict[str, Counter] = {}
+        for t in templates:
+            role_divisions.setdefault(t["role_key"], Counter())[t["division"]] += 1
+        return {"by_id": {t["id"]: t for t in templates}, "role_divisions": role_divisions,
+                "by_name": {t["name"].strip().lower(): t for t in templates},
+                "labels": {t["division"]: t["division_label"] for t in templates},
+                "centroids": agent_templates.division_centroids(root)}
+    except Exception:  # noqa: BLE001 — no catalogue: words alone, as before
+        _log.debug("step staffing: no template catalogue for fit", exc_info=True)
+        return {}
+
+
+def _home_division(candidates: list[dict[str, Any]], book: dict[str, Any]) -> str:
+    """The division the catalogue's templates for the candidates' roles mostly come from: the
+    step's ordinary kind of work (Engineering for the builders). '' with no catalogue."""
+    roles = set()
+    for agent in candidates:
+        entry = _template_of(agent, book)
+        roles.add(str(entry.get("role_key") or "") if entry else str(agent.get("role_key") or ""))
+    counts: Counter = Counter()
+    for role in roles:
+        counts.update((book.get("role_divisions") or {}).get(role) or {})
+    return max(sorted(counts), key=lambda d: counts[d]) if counts else ""
+
+
+def _domains(want: dict[str, float], book: dict[str, Any], home: str) -> dict[str, Any]:
+    """The prompt's domain: {fits: {division: fit}, best: division, home: division} — or {}
+    with no prompt or no catalogue (nothing is then checked)."""
+    centroids = book.get("centroids") or {}
+    if not want or not centroids:
+        return {}
+    fits = {d: _cos(want, c) for d, c in centroids.items()}
+    best = max(fits, key=lambda d: (fits[d], d))
+    return {"fits": fits, "best": best, "home": home}
+
+
+def _template_of(agent: dict[str, Any], book: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The catalogue entry an agent's linked template is (by id, by name), or a catalogue
+    template standing as an agent (role_key = its id). None: a plain role agent."""
+    template = agent.get("template") if isinstance(agent.get("template"), dict) else None
+    by_id = book.get("by_id") or {}
+    if template:
+        found = by_id.get(str(template.get("template_id") or "")) or \
+            (book.get("by_name") or {}).get(str(template.get("name") or "").strip().lower())
+        if found:
+            return found
+    return by_id.get(str(agent.get("role_key") or ""))
+
+
+def fit(agent: dict[str, Any], *, stack: Optional[dict[str, Any]], domains: dict[str, Any],
+        book: dict[str, Any]) -> dict[str, Any]:
+    """SOFT signals for one candidate, never a verdict: {surface: "ui" | "backend" | "",
+    stack: bool (a template names the project's language), off_domain: bool, notes: [...]}."""
+    entry = _template_of(agent, book)
+    role = str(entry.get("role_key") or "") if entry else str(agent.get("role_key") or "")
+    surface = ROLE_SURFACES.get(role, "")
+    surface = surface if surface in set((stack or {}).get("surfaces") or ()) else ""
+    notes: list[str] = [f"works on {SURFACE_LABELS[surface]}, as this project is"] if surface \
+        else []
+    out = {"surface": surface, "stack": False, "off_domain": False, "notes": notes}
+    if entry is None:
+        return out
+    theirs = set(entry.get("languages") or ())
+    ours = set((stack or {}).get("languages") or ())
+    if theirs and ours:
+        out["stack"] = bool(theirs & ours)
+        notes.append(f"names {', '.join(sorted(theirs))}; this project is "
+                     f"{', '.join(sorted(ours))}")
+    if domains:
+        fits, best = domains["fits"], domains["best"]
+        division = entry.get("division") or ""
+        if division != domains.get("home") and division in fits \
+                and fits[division] < max(DOMAIN_FLOOR, DOMAIN_SHARE * fits[best]):
+            labels = book.get("labels") or {}
+            out["off_domain"] = True
+            notes.append(f"a {labels.get(division, division)} specialist; the prompt reads as "
+                         + (labels.get(best, best) if fits[best] >= DOMAIN_FLOOR
+                            else "no one domain"))
+    return out
+
+
+def _language_key(label: Any) -> str:
+    """A language as start_project names it ("JavaScript", "C#") as stacks' registry keys it."""
+    from . import stacks
+
+    word = str(label or "").strip()
+    if not word:
+        return ""
+    found = stacks.languages_named(word) + stacks.unsupported_named(word)
+    return found[0] if found else stacks._normalise_language(word)  # noqa: SLF001
+
+
+def stack_of_paths(paths: Iterable[str]) -> dict[str, Any]:
+    """A project's stack from its file list alone (start_project.detect, the importer's own
+    reading): {languages: [registry keys], surfaces: ["ui"] | ["backend"] | []}."""
+    from .ambient.dossier import languages
+    from .start_project import detect
+
+    paths = [str(p) for p in paths]
+    facts = detect(paths)
+    found = [facts.get("language")] + [row["language"] for row in languages(paths)]
+    langs = sorted({k for k in (_language_key(x) for x in found if x) if k})
+    return {"languages": langs, "surfaces": _surfaces(facts.get("runs_as"), langs)}
+
+
+def _surfaces(runs_as: Any, langs: Iterable[str]) -> list[str]:
+    from . import stacks
+
+    if runs_as in UI_RUNS_AS:
+        return ["ui"]
+    return ["backend"] if set(langs) & set(stacks.LANGUAGES) else []
+
+
+def stack_of_tree(root: Any) -> dict[str, Any]:
+    """`stack_of_paths` over a checkout on disk (a benchmark fixture, a kept checkout)."""
+    from pathlib import Path
+
+    from .ambient.dossier import list_files
+
+    return stack_of_paths(list_files(Path(root)))
+
+
+def project_stack(connection: Connection, project_id: str) -> dict[str, Any]:
+    """The project's stack from what BOSS already read: every repository's dossier (Discovery),
+    else the code graph's file list. {} when neither has been read: no stack is checked."""
+    langs: set[str] = set()
+    surfaces: set[str] = set()
+    try:
+        with connection.begin_nested():
+            rows = connection.execute(text(
+                "SELECT DISTINCT ON (repo) facts FROM project_dossiers WHERE project_id = :p "
+                "ORDER BY repo, built_at DESC"), {"p": project_id}).scalars().all()
+        for facts in rows:
+            facts = facts if isinstance(facts, dict) else {}
+            stack = facts.get("stack") if isinstance(facts.get("stack"), dict) else {}
+            for label in [stack.get("language")] + [row.get("language") for row in
+                                                    facts.get("languages") or []
+                                                    if isinstance(row, dict)]:
+                if label and _language_key(label):
+                    langs.add(_language_key(label))
+            surfaces.update(_surfaces(stack.get("runs_as"), langs))
+        if not rows:
+            with connection.begin_nested():
+                paths = connection.execute(text(
+                    "SELECT name FROM kg_nodes WHERE project_id = :p AND kind = 'file' "
+                    "AND valid_to IS NULL LIMIT 5000"), {"p": project_id}).scalars().all()
+            if paths:
+                return stack_of_paths(str(p) for p in paths if p)
+    except Exception:  # noqa: BLE001 — nothing read yet: no stack is checked
+        _log.debug("step staffing: no stack read for %s", project_id, exc_info=True)
+        return {}
+    return {"languages": sorted(langs), "surfaces": sorted(surfaces)} if langs or surfaces else {}
 
 
 def is_close(ranked: list[dict[str, Any]]) -> bool:
@@ -261,7 +481,8 @@ def rank_for_brief(connection: Connection, settings: Any, project_id: str, brief
               if a["lifecycle"] == "active" and (a.get("template") or not linked_only)]
     if not agents or not brief.strip():
         return []
-    ranked = rank(brief, {"id": "brief"}, agents, settings=settings)
+    ranked = rank(brief, {"id": "brief"}, agents, settings=settings,
+                  stack=project_stack(connection, project_id))
     ranked = [r for r in ranked if r["brief_fit"] > 0]
     if len(ranked) > limit and ranked[limit - 1]["score"] == ranked[limit]["score"]:
         ranked = [r for r in ranked if r["score"] > ranked[limit]["score"]]
@@ -402,14 +623,22 @@ def _experience(connection: Connection, project_id: str) -> dict[str, dict[str, 
 
 
 def _entry(agent: Optional[str], how: str, why: str, *, default: str = "",
-           alternatives: Iterable[dict[str, Any]] = (), score: Optional[float] = None
-           ) -> dict[str, Any]:
+           alternatives: Iterable[dict[str, Any]] = (), score: Optional[float] = None,
+           weak: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     out: dict[str, Any] = {"agent": agent or None, "how": how, "why": why,
                            "default": default or None,
                            "alternatives": [dict(a) for a in alternatives][:ALTERNATIVES]}
     if score is not None:
         out["score"] = score
+    if weak:
+        # The plain role agent runs the step and no specialist was judged to fit (or no
+        # judgment was made); a start card (T5) may offer `suggested`, when the judgment gave one.
+        out.update(weak)
     return out
+
+
+#: The plain role agent runs the step, unjudged: `weak`, and never a guessed suggestion.
+UNJUDGED = {"weak": True, "suggested": None, "suggested_template": None}
 
 
 def _alternatives(ranked: list[dict[str, Any]], picked: str) -> list[dict[str, Any]]:
@@ -480,6 +709,7 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
                 settings: Any, weights: tuple[dict[str, float], float], model_ready: bool = True,
                 leader: Optional[dict[str, Any]] = None,
                 exclude: frozenset[str] = frozenset(),
+                stack: Optional[dict[str, Any]] = None,
                 ) -> tuple[dict[str, Any], Optional[list[dict[str, Any]]]]:
     """(the entry, the ranked candidates when the rule cannot call it — else None).
 
@@ -522,16 +752,14 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
         if len(pool) == 1:
             return _entry(pool[0]["role_key"], "only_holder",
                           "the only agent on duty holding what this step needs"), None
-        ranked = rank(brief, step, pool, experience=exp, weights=weights)
-        if brief.strip() and not is_close(ranked):
-            top = ranked[0]
-            return _entry(top["role_key"], "ranked", _ranked_why(top, ranked, ""),
-                          alternatives=_alternatives(ranked, top["role_key"]),
-                          score=top["score"]), None
-        return _entry(None, "at_run_time",
-                      "several agents hold what this step needs and none stands out; one is "
-                      "picked when it runs", alternatives=_alternatives(ranked, "")), \
-            ranked if brief.strip() else None
+        if not brief.strip():
+            return _entry(None, "at_run_time", "several agents hold what this step needs; one "
+                          "is picked when it runs"), None
+        short = shortlist(rank(brief, step, pool, experience=exp, weights=weights,
+                               settings=settings, stack=stack))
+        return _entry(None, "at_run_time", "several agents hold what this step needs; with no "
+                      "judgment of this prompt, one is picked when it runs",
+                      alternatives=_alternatives(short, ""), weak=UNJUDGED), short
 
     cap_key, cap = _capability(step)
     default = named if named and named != step_agents.HUMAN else ""
@@ -544,7 +772,7 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
                       f"this step is {default}'s judgement, so it stays with that agent",
                       default=default), None
     if not model_ready:
-        return _entry(default, "default", NO_MODEL_WHY, default=default), None
+        return _entry(default, "default", NO_MODEL_WHY, default=default, weak=UNJUDGED), None
     from ..identity.consent import _capability_needs
 
     needs, _ = _capability_needs(cap_key)
@@ -560,33 +788,29 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
             return _entry(None, "default", f"{default}, this step's default, is on the other "
                           "side of this run (whoever builds never checks); it runs on Auto",
                           default=default), None
-        ranked = rank(brief, step, pool, experience=exp, weights=weights)
-        top = ranked[0]
-        return _entry(top["role_key"], "ranked",
-                      f"{default}, the default, is on the other side of this run (whoever builds "
-                      f"never checks); {_ranked_why(top, ranked, '')}", default=default,
-                      alternatives=_alternatives(ranked, top["role_key"]),
-                      score=top["score"]), None
+        if not brief.strip():
+            return _entry(None, "default", f"{default}, this step's default, is on the other "
+                          "side of this run (whoever builds never checks); it runs on Auto",
+                          default=default), None
+        short = shortlist(rank(brief, step, pool, experience=exp, weights=weights,
+                               settings=settings, stack=stack))
+        return _entry(None, "default", f"{default}, this step's default, is on the other side "
+                      "of this run (whoever builds never checks); with no judgment of this "
+                      "prompt it runs on Auto", default=default,
+                      alternatives=_alternatives(short, ""), weak=UNJUDGED), short
     if not brief.strip():
         return _entry(default, "default", "the workflow's default; the run has no prompt to "
                       "staff from", default=default), None
     if not pool or [a["role_key"] for a in pool] == [default]:
         return _entry(default, "default", "the workflow's default; no other agent on this "
                       "project does this kind of work", default=default), None
-    ranked = rank(brief, step, pool, default=default, experience=exp, weights=weights)
-    if not is_close(ranked):
-        top = ranked[0]
-        how = "default" if top["role_key"] == default else "ranked"
-        return _entry(top["role_key"], how, _ranked_why(top, ranked, default), default=default,
-                      alternatives=_alternatives(ranked, top["role_key"]),
-                      score=top["score"]), None
-    near = {r["role_key"] for r in ranked if ranked[0]["score"] - r["score"] < CLOSE_MARGIN}
-    pick = default if default in near else ranked[0]["role_key"]
-    return _entry(pick, "default" if pick == default else "ranked",
-                  "the workflow's default; the closest agents are too near to call by rule"
-                  if pick == default else
-                  f"the closest fit by rule, too near {', '.join(sorted(near - {pick}))} to call",
-                  default=default, alternatives=_alternatives(ranked, pick)), ranked
+    short = shortlist(rank(brief, step, pool, default=default, experience=exp, weights=weights,
+                           settings=settings, stack=stack), default)
+    # The judgment (`_decide_close`) may move the step to a shortlisted specialist; until then,
+    # and whenever none is made, the plain role agent runs it.
+    return _entry(default, "default", "the workflow's default; no judgment of this prompt moved "
+                  "it", default=default, alternatives=_alternatives(short, default),
+                  weak=UNJUDGED), short
 
 
 def _follow(default: str, leader: Optional[dict[str, Any]], active: list[dict[str, Any]],
@@ -606,66 +830,95 @@ def _follow(default: str, leader: Optional[dict[str, Any]], active: list[dict[st
                   else "the workflow's default", default=default)
 
 
-def _ranked_why(top: dict[str, Any], ranked: list[dict[str, Any]], default: str) -> str:
-    template = next((s[len("template: "):] for s in top["signals"] if s.startswith("template: ")),
-                    "")
-    lens = f" (template: {template})" if template else ""
-    if top["role_key"] == default:
-        return (f"the workflow's default fits this prompt best{lens}"
-                if len(ranked) > 1 else "the workflow's default")
-    others = ", ".join(r["role_key"] for r in ranked[1:3])
-    return (f"fits this prompt better than {others}{lens}" if others
-            else f"the agent that fits this prompt{lens}")
-
-
 # ── The one batched decision ─────────────────────────────────────────────────────────────────
+
+
+def judgment_enabled(settings: Any) -> bool:
+    return bool(getattr(settings, "step_staffing_judgment_enabled", True))
+
+
+def _about(text_: Any, limit: int = 160) -> str:
+    """One line: the first sentence, at most `limit` characters."""
+    line = " ".join(str(text_ or "").split())
+    cut_at = line.find(". ")
+    line = line[:cut_at + 1] if 0 < cut_at < limit else line
+    return line[:limit]
+
+
+def _stack_line(stack: Optional[dict[str, Any]]) -> str:
+    langs = ", ".join((stack or {}).get("languages") or ()) or "not read yet"
+    surfaces = ", ".join(SURFACE_LABELS.get(x, x) for x in (stack or {}).get("surfaces") or ())
+    return f"The project's languages: {langs}." + (f" It is {surfaces}." if surfaces else "")
 
 
 def ask_model(connection: Connection, settings: Any, project_id: str, brief: str,
               close: list[dict[str, Any]], *, adapter: Any = None) -> dict[str, Any]:
-    """ONE decision through the one agent pipeline (AgentService.decide) for every close step of
-    the workflow: {"status": "decided", "assignments": {step_id: role_key}, "reasons": {...}},
-    or {"status": "no_model" | "undecided", "reason": ...}."""
+    """THE JUDGMENT: ONE decision through the one agent pipeline (AgentService.decide) for every
+    staffable step: {"status": "decided", "assignments": {step_id: role_key | "plain"},
+    "reasons": {...}, "suggestions": {step_id: role_key}}, or {"status": "no_model" |
+    "undecided", "reason": ...}. Each `close` item is {step_id, label, plain, stack,
+    candidates: [{role_key, name, about, notes}]}."""
     from .agent_decision import Candidate
     from .agent_service import NO_MODEL, AgentService
 
-    lines = []
+    lines = [_stack_line(close[0].get("stack") if close else None), ""]
     for item in close:
         lines.append(f"Step '{item['step_id']}' ({item['label']}):")
+        lines.append(f"  - {PLAIN}: keep the plain role agent "
+                     f"({item.get('plain') or 'whoever is on duty'})")
         for c in item["candidates"]:
-            lines.append(f"  - {c['role_key']}: {c['name']} — {c['mission'][:200]}"
-                         + (f" [template: {c['template']}]" if c.get("template") else ""))
+            notes = f" ({'; '.join(c['notes'])})" if c.get("notes") else ""
+            lines.append(f"  - {c['role_key']}: {c['name']} — {c['about']}{notes}")
     candidates = [
-        Candidate("assign", "Put the named agent on each step listed.", label="Assign",
+        Candidate("assign", "Answer for each step listed: one of its agents, or plain.",
+                  label="Assign",
                   arguments={"properties": {
                       "assignments": {"type": "object", "description":
-                                      "{step id: role_key}, one of that step's listed agents"},
+                                      "{step id: role_key from that step's list, or 'plain'}"},
                       "reasons": {"type": "object",
-                                  "description": "{step id: why, in a few words}"}},
+                                  "description": "{step id: why, in one line}"},
+                      "suggestions": {"type": "object", "description":
+                                      "optional {step id: role_key from that step's list}: for "
+                                      "a step kept plain, the one specialist worth offering"}},
                       "required": ["assignments"]}),
-        Candidate("keep_defaults", "Keep the workflow's default agents.", acts=False,
+        Candidate("keep_defaults", "Keep the plain role agent on every step.", acts=False,
                   label="Keep defaults")]
     decision = AgentService(settings).decide(
         connection, project_id=project_id, actor="boss", external_ref="",
         ref=f"step_staffing:{project_id}", agent="BOSS's step staffing",
-        situation=("A workflow run is about to start from the prompt below. For each listed "
-                   "step, pick the ONE agent from its own list whose work best fits what the "
-                   "prompt asks for. Every listed agent can already do the step; choosing grants "
-                   "nothing."),
+        situation=("A workflow run is about to start from the prompt below, on the project "
+                   "described. For each listed step, pick the ONE agent from its own list whose "
+                   "speciality is what this prompt and this project need, or 'plain' to keep "
+                   "the plain role agent. Pick a specialist only when its speciality clearly "
+                   "matches the work and the project's stack; a shared word is not a match, and "
+                   "a wrong specialist costs more than the plain role. Every listed agent can "
+                   "already do the step; choosing grants nothing."),
         message=brief[:2000] + "\n\n" + "\n".join(lines), choices=candidates,
         min_confidence=0.0, adapter=adapter)
     if decision.decided and decision.action == "assign":
         args = decision.arguments or {}
         return {"status": "decided", "assignments": dict(args.get("assignments") or {}),
                 "reasons": dict(args.get("reasons") or {}),
+                "suggestions": dict(args.get("suggestions") or {}),
                 "reason": decision.reason or "", "cost_usd_micros": decision.cost_usd_micros}
     if decision.decided:
-        return {"status": "decided", "assignments": {}, "reasons": {},
+        return {"status": "decided", "assignments": {}, "reasons": {}, "suggestions": {},
                 "reason": decision.reason or "kept the defaults",
                 "cost_usd_micros": decision.cost_usd_micros}
     if decision.status == NO_MODEL:
         return {"status": "no_model", "reason": decision.error or "no model answered"}
     return {"status": "undecided", "reason": decision.reason or decision.question or ""}
+
+
+_TAG = re.compile(r"<[^>]*>")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def plain_text(value: Any, limit: int = 300) -> str:
+    """A model's words as plain text for the run, the API and the console: no markup, no
+    control characters, one line, at most `limit` characters."""
+    out = _CONTROL.sub(" ", _TAG.sub("", str(value or "")))
+    return " ".join(out.split())[:limit]
 
 
 #: The one batched decision, as `propose` is handed it: (connection, settings, project_id, brief,
@@ -694,14 +947,16 @@ def propose(connection: Connection, settings: Any, project_id: str, spec: dict[s
     if model_ready is None:
         model_ready = _model_ready(connection, settings, project_id)
     one_call = None
-    if decide is not None:
+    if decide is not None and judgment_enabled(settings):
         def one_call(close: list[dict[str, Any]]) -> dict[str, Any]:
             return decide(connection, settings, project_id, brief, close)
 
     return plan(spec, brief, _profiles(connection, settings, project_id), settings=settings,
                 passport=_Passports(connection, project_id),
+                stack=project_stack(connection, project_id) if brief.strip() else {},
                 experience=_experience(connection, project_id) if brief.strip() else {},
-                model_ready=bool(model_ready), decide=one_call)
+                model_ready=bool(model_ready), decide=one_call, cache=True,
+                scope=project_id)
 
 
 def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, settings: Any,
@@ -709,10 +964,13 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
          experience: Optional[dict[str, dict[str, tuple[int, int]]]] = None,
          model_ready: bool = True,
          decide: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]] = None,
-         enabled_: bool = True) -> dict[str, Any]:
+         enabled_: bool = True, stack: Optional[dict[str, Any]] = None,
+         cache: bool = False, scope: str = "") -> dict[str, Any]:
     """THE PROPOSAL, over agents already read (`_profiles`): pure, so the staffing matrix is
-    tested without a database. `decide(close_steps)` is the ONE batched call, made only when a
-    step is close; None is "no model answered"."""
+    tested without a database. `decide(steps)` is the ONE judgment over every staffable step's
+    shortlist; None is "no judgment here" (the plain role agents run, `weak`). `cache` reuses a
+    judgment of the same prompt, stack and shortlists in `scope` (the project) for
+    JUDGED_SECONDS."""
     out: dict[str, Any] = {"version": VERSION, "enabled": enabled_, "brief": brief[:300],
                            "at": datetime.now(timezone.utc).isoformat(), "steps": {},
                            "model": {"connected": bool(model_ready), "asked": False,
@@ -743,7 +1001,7 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
         return _staff_step(step, brief=brief, agents=agents, passport=passport,
                            experience=experience or {}, settings=settings, weights=weights,
                            model_ready=model_ready, leader=leader,
-                           exclude=other(_capability(step)[0]))
+                           exclude=other(_capability(step)[0]), stack=stack)
 
     for step in spec.get("steps") or []:
         if not isinstance(step, dict) or not step.get("id"):
@@ -761,20 +1019,65 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
         if cap_key in FOLLOWS:
             followers.append((step, leader))
         if ranked and len(close) < MAX_MODEL_STEPS:
-            top = ranked[0]["score"]
-            near = [r for r in ranked if top - r["score"] < CLOSE_MARGIN][:MODEL_CHOICES]
             close.append({"step_id": sid, "label": _label(step), "side": _side(cap_key),
-                          "candidates": [
-                {"role_key": r["role_key"], "name": by_key[r["role_key"]]["name"],
-                 "mission": by_key[r["role_key"]]["mission"],
-                 "template": (by_key[r["role_key"]].get("template") or {}).get("name") or ""}
-                for r in near]})
+                          "plain": entry.get("agent") or "", "stack": stack or {},
+                          "candidates": [_candidate(by_key[r["role_key"]], r) for r in ranked],
+                          "templates": {r["role_key"]: r.get("template") for r in ranked}})
     if close:
-        _decide_close(close, out, decide, sides)
+        _decide_close(close, out, _cached_judgment(scope, brief, stack, decide)
+                      if cache and decide
+                      else decide, sides)
         # A step that follows another follows its FINAL agent, after the decision.
         for step, leader in followers:
             out["steps"][str(step["id"])] = _absent_default(staff(step, leader)[0], on_duty)
     return out
+
+
+def _candidate(agent: dict[str, Any], ranked: dict[str, Any]) -> dict[str, Any]:
+    """A shortlisted agent as the judgment reads it: name, one line about it, soft notes."""
+    template = agent.get("template") if isinstance(agent.get("template"), dict) else {}
+    return {"role_key": agent["role_key"], "name": agent.get("name") or agent["role_key"],
+            "about": _about(template.get("description") or agent.get("mission")),
+            "template": template.get("name") or "", "notes": list(ranked.get("notes") or [])}
+
+
+#: A judgment is reused for this long for the same prompt, stack and shortlists.
+JUDGED_SECONDS = 600
+_JUDGED: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _judgment_key(scope: str, brief: str, stack: Optional[dict[str, Any]],
+                  close: list[dict[str, Any]]) -> str:
+    import hashlib
+    import json
+
+    body = json.dumps({"scope": scope, "brief": brief, "stack": stack or {},
+                       "steps": [[c["step_id"], c.get("plain") or "",
+                                  [x["role_key"] for x in c["candidates"]]] for c in close]},
+                      sort_keys=True, default=str)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _cached_judgment(scope: str, brief: str, stack: Optional[dict[str, Any]],
+                     decide: Callable[[list[dict[str, Any]]], dict[str, Any]]
+                     ) -> Callable[[list[dict[str, Any]]], dict[str, Any]]:
+    """`decide`, answered from the cache when the same judgment was made within JUDGED_SECONDS.
+    Only a decided answer is kept: a missing model is asked again next time."""
+    import time
+
+    def cached(close: list[dict[str, Any]]) -> dict[str, Any]:
+        key = _judgment_key(scope, brief, stack, close)
+        now = time.monotonic()
+        for stale in [k for k, (at, _) in _JUDGED.items() if now - at >= JUDGED_SECONDS]:
+            _JUDGED.pop(stale, None)
+        if key in _JUDGED:
+            return {**_JUDGED[key][1], "cached": True, "cost_usd_micros": 0}
+        answer = decide(close)
+        if answer.get("status") == "decided":
+            _JUDGED[key] = (now, dict(answer))
+        return answer
+
+    return cached
 
 
 def _absent_default(entry: dict[str, Any], on_duty: set[str]) -> dict[str, Any]:
@@ -806,54 +1109,145 @@ def _label(step: dict[str, Any]) -> str:
 def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
                   decide: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]],
                   sides: Optional[dict[str, set[str]]] = None) -> None:
+    """Apply THE JUDGMENT to every staffable step. Each entry was made as its plain role agent,
+    `weak` with no suggestion; it moves only to a pick from its OWN shortlist, never to an agent
+    on the other side of this run. "plain", an unknown pick, no answer or an error keep it."""
     out["model"].update({"asked": decide is not None, "status": "asked",
                          "steps": [c["step_id"] for c in close]})
     if decide is None:
-        # NO MODEL IS ASKED HERE (a start inside a transaction, a schedule, a child run): the
-        # rule's choice stands, and says so.
+        # NO JUDGMENT HERE (a start inside a transaction, a schedule, a child run, the switch
+        # off): the plain role agents run, and say so.
         out["model"]["status"] = "not_asked"
         for item in close:
-            out["steps"][item["step_id"]]["why"] += " (settled by rule; no model is asked here)"
+            out["steps"][item["step_id"]]["why"] += " (no model judges the prompt here)"
         return
     try:
         answer = decide(close)
-    except Exception as exc:  # noqa: BLE001 — a failed decision keeps the rule's answer
-        _log.info("step staffing: the decision failed: %s", exc)
+    except Exception as exc:  # noqa: BLE001 — a failed judgment keeps the plain role agents
+        _log.info("step staffing: the judgment failed: %s", exc)
         answer = {"status": "no_model", "reason": f"{type(exc).__name__}"}
     status = str(answer.get("status") or "undecided")
-    out["model"].update({"status": status, "reason": str(answer.get("reason") or "")[:300]})
+    out["model"].update({"status": status, "reason": plain_text(answer.get("reason"))})
+    if answer.get("cached"):
+        out["model"]["cached"] = True
     if answer.get("cost_usd_micros"):
         out["model"]["cost_usd_micros"] = int(answer["cost_usd_micros"])
     if status != "decided":
         for item in close:
-            entry = out["steps"][item["step_id"]]
-            entry["why"] += (" (no model answered, so the rule's choice stands)"
-                             if status == "no_model" else " (the model did not decide)")
+            out["steps"][item["step_id"]]["why"] += (
+                " (no model answered, so the plain role agent runs it)" if status == "no_model"
+                else " (the model did not decide, so the plain role agent runs it)")
         return
     assignments = answer.get("assignments") or {}
     reasons = answer.get("reasons") or {}
+    suggestions = answer.get("suggestions") or {}
     for item in close:
         sid = item["step_id"]
-        allowed = {c["role_key"] for c in item["candidates"]}
-        picked = str(assignments.get(sid) or "").strip().lower()
-        if picked not in allowed:
-            continue  # outside the step's own list: never taken, the rule's choice stands
-        side = item.get("side") or ""
-        if side and sides and picked in sides["check" if side == "build" else "build"]:
-            continue  # it is on the other side of this run: whoever builds never checks
         entry = out["steps"][sid]
-        previous = entry.get("agent")
-        alternatives = [a for a in entry.get("alternatives") or [] if a["role_key"] != picked]
-        if previous and previous != picked:
-            alternatives.insert(0, {"role_key": previous, "score": None,
-                                    "why": "the rule's choice"})
-        if side and sides:
-            sides[side].discard(previous or "")
-            sides[side].add(picked)
-        entry.update({"agent": picked, "how": "model",
-                      "why": str(reasons.get(sid) or "picked by the decision model for this "
-                                 "prompt")[:300],
-                      "alternatives": alternatives[:ALTERNATIVES]})
+        allowed = {c["role_key"] for c in item["candidates"]}
+        plain = item.get("plain") or ""
+        picked = str(assignments.get(sid) or "").strip().lower()
+        side = item.get("side") or ""
+        crosses = bool(side and sides and picked in sides["check" if side == "build" else "build"])
+        reason = plain_text(reasons.get(sid))
+        if picked in allowed and picked != plain and not crosses:
+            previous = entry.get("agent")
+            alternatives = [a for a in entry.get("alternatives") or [] if a["role_key"] != picked]
+            if previous:
+                alternatives.insert(0, {"role_key": previous, "score": None,
+                                        "why": "the plain role agent"})
+            if side and sides:
+                sides[side].discard(previous or "")
+                sides[side].add(picked)
+            for key in UNJUDGED:
+                entry.pop(key, None)
+            entry.update({"agent": picked, "how": "model",
+                          "why": reason or "judged the best fit for this prompt and project",
+                          "alternatives": alternatives[:ALTERNATIVES]})
+            continue
+        # Plain: asked for, or an answer outside the shortlist (never taken).
+        suggested = str(suggestions.get(sid) or "").strip().lower()
+        suggested = suggested if suggested in allowed and suggested != plain else ""
+        entry.update({"weak": True, "suggested": suggested or None,
+                      "suggested_template": (item.get("templates") or {}).get(suggested)
+                      if suggested else None})
+        if picked == PLAIN or picked == plain:
+            entry["why"] = ("the plain role agent: " + reason) if reason else \
+                "judged: no specialist here fits this prompt better than the plain role agent"
+        else:
+            entry["why"] += " (the judgment named no agent from this step's list)"
+
+
+# ── Durable proposals ────────────────────────────────────────────────────────────────────────
+#
+# A JUDGED proposal is kept in `step_staffing_proposals`, keyed by (project, workflow version,
+# brief hash, FINGERPRINT). The fingerprint is the project's agents — key, duty, linked template,
+# holdings — and its stack, so a link, a pause or a new agent makes the old judgment unusable
+# (it is judged again), and a start inside a transaction (a schedule, a child run, an internal
+# door) reuses a judgment a person's start door or a schedule's save already made. A schedule's
+# judgment is keyed by the schedule (`schedule_key`), since its prompt is filled per firing.
+
+TABLE = "step_staffing_proposals"
+
+
+def schedule_key(schedule_id: str) -> str:
+    return f"schedule:{schedule_id}"
+
+
+def fingerprint(agents: list[dict[str, Any]], stack: Optional[dict[str, Any]]) -> str:
+    """What a judgment depended on, besides the prompt and the workflow version."""
+    import hashlib
+    import json
+
+    body = json.dumps({
+        "agents": sorted([a["role_key"], a.get("lifecycle") or "",
+                          str((a.get("template") or {}).get("template_id") or ""),
+                          sorted(a.get("holds") or [])] for a in agents),
+        "stack": stack or {}}, sort_keys=True, default=str)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]
+
+
+def current_fingerprint(connection: Connection, settings: Any, project_id: str) -> str:
+    return fingerprint(_profiles(connection, settings, project_id),
+                       project_stack(connection, project_id))
+
+
+def stored_proposal(connection: Connection, project_id: str, version_id: str, key: str,
+                    print_: str) -> Optional[dict[str, Any]]:
+    """The judged proposal kept for exactly this version, prompt (or schedule) and fingerprint."""
+    try:
+        with connection.begin_nested():
+            row = connection.execute(text(
+                f"UPDATE {TABLE} SET used_at = now() WHERE project_id = :p "
+                "AND workflow_version_id = :v AND brief_hash = :k AND fingerprint = :f "
+                "RETURNING proposal"),
+                {"p": project_id, "v": version_id, "k": key, "f": print_}).scalar()
+    except Exception:  # noqa: BLE001 — no table yet: nothing kept
+        return None
+    return dict(row) if isinstance(row, dict) else None
+
+
+def store_proposal(connection: Connection, project_id: str, version_id: str, key: str,
+                   print_: str, proposal: dict[str, Any]) -> None:
+    import json
+
+    from .core import make_id
+
+    try:
+        with connection.begin_nested():
+            connection.execute(text(
+                f"INSERT INTO {TABLE} (id, project_id, workflow_version_id, brief_hash, "
+                "fingerprint, proposal) VALUES (:id, :p, :v, :k, :f, CAST(:j AS JSONB)) "
+                "ON CONFLICT (project_id, workflow_version_id, brief_hash, fingerprint) DO UPDATE "
+                "SET proposal = EXCLUDED.proposal, created_at = now(), used_at = now()"),
+                {"id": make_id("wss"), "p": project_id, "v": version_id, "k": key, "f": print_,
+                 "j": json.dumps(proposal, default=str)})
+    except Exception:  # noqa: BLE001 — a judgment not kept is judged again next time
+        _log.info("step staffing: the judgment for %s was not kept", project_id, exc_info=True)
+
+
+def _judged(proposal: Optional[dict[str, Any]]) -> bool:
+    return bool(proposal) and (proposal.get("model") or {}).get("status") == "decided"
 
 
 # ── At start ─────────────────────────────────────────────────────────────────────────────────
@@ -861,36 +1255,73 @@ def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
 
 def staff_run(connection: Connection, settings: Any, project_id: str, spec: dict[str, Any],
               run_input: dict[str, Any], *, given: Any = None,
-              version_id: Optional[str] = None) -> dict[str, Any]:
+              version_id: Optional[str] = None,
+              parent_run_id: Optional[str] = None) -> dict[str, Any]:
     """The run input with this run's proposal recorded under RUN_STAFFING (workflows.start_run).
 
-    INSIDE THE START'S TRANSACTION NO MODEL IS EVER ASKED: `given` is a proposal the start door
-    settled before its transaction (`settle_for_start`), used when it was made for this very
-    version and prompt; otherwise the deterministic rule decides, and a close step keeps the
-    rule's choice. `given=False` (a webhook, an event trigger: words from outside) records
-    nothing — the run starts with the workflow's own agents.
+    INSIDE THE START'S TRANSACTION NO MODEL IS EVER ASKED. In order:
+    1. `given`: a proposal the start door settled before its transaction (`settle_for_start`),
+       or a schedule's (`for_schedule`), made for this very version and prompt;
+    2. a judgment KEPT for this version, prompt and the project's current agents and stack;
+    3. a child run (`parent_run_id`) inherits its parent's when the version and steps match;
+    4. else the plain role agents, `weak`, marked `restaff: pending`: once the start commits,
+       `after_start` judges it off the transaction and re-staffs the steps not yet started.
+    `given=False` (a webhook, an event trigger: words from outside) records nothing.
 
-    Off, or a run without a prompt: the input unchanged, so the run starts exactly as before.
-    Never raises: staffing that fails leaves the workflow's own agents."""
+    Off, or a run without a prompt: the input unchanged. Never raises: staffing that fails
+    leaves the workflow's own agents."""
     if not enabled(settings) or given is False:
         return run_input
     brief = brief_of(run_input)
     if not brief:
         return run_input
+    brief_hash = _brief_hash(brief)
     if isinstance(given, dict) and given.get("steps") is not None \
             and given.get("workflow_version_id") == version_id \
-            and given.get("brief_hash") == _brief_hash(brief):
+            and given.get("brief_hash") == brief_hash:
         return {**run_input, RUN_STAFFING: given}
     try:
         with connection.begin_nested():
+            if version_id:
+                kept = stored_proposal(connection, project_id, version_id, brief_hash,
+                                       current_fingerprint(connection, settings, project_id))
+                if kept is not None:
+                    return {**run_input, RUN_STAFFING: {**kept, "settled": "stored"}}
+            inherited = _inherited(connection, project_id, parent_run_id, version_id, spec)
+            if inherited is not None:
+                return {**run_input, RUN_STAFFING: inherited}
             proposal = propose(connection, settings, project_id, spec, brief)
     except Exception:  # noqa: BLE001 — staffing is advice; the run starts as published
         _log.warning("step staffing failed for %s; the workflow's own agents stand", project_id,
                      exc_info=True)
         return run_input
-    proposal.update({"workflow_version_id": version_id, "brief_hash": _brief_hash(brief),
+    proposal.update({"workflow_version_id": version_id, "brief_hash": brief_hash,
                      "settled": "rule"})
+    if (proposal.get("model") or {}).get("steps") and (proposal.get("model") or {}).get(
+            "connected") and judgment_enabled(settings):
+        proposal["restaff"] = "pending"
     return {**run_input, RUN_STAFFING: proposal}
+
+
+def _inherited(connection: Connection, project_id: str, parent_run_id: Optional[str],
+               version_id: Optional[str], spec: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """A child run's staffing: its parent's, when the parent ran this very version, its steps
+    are this spec's, and it was judged (or kept, or inherited) — never a plain one."""
+    if not parent_run_id or not version_id:
+        return None
+    row = connection.execute(text(
+        "SELECT input FROM workflow_runs WHERE id = :r AND project_id = :p"),
+        {"r": parent_run_id, "p": project_id}).scalar()
+    staffing = row.get(RUN_STAFFING) if isinstance(row, dict) else None
+    if not isinstance(staffing, dict) or staffing.get("workflow_version_id") != version_id:
+        return None
+    if set((staffing.get("steps") or {})) != {str(s.get("id")) for s in spec.get("steps") or []
+                                              if isinstance(s, dict) and s.get("id")}:
+        return None
+    if staffing.get("settled") == "rule" and staffing.get("restaff") == "pending" \
+            and not _stale_pending(staffing):
+        return None  # its own judgment is still landing: the child starts plain, re-staffed
+    return {**staffing, "settled": "inherited", "inherited_from": parent_run_id}
 
 
 def _brief_hash(brief: str) -> str:
@@ -899,31 +1330,345 @@ def _brief_hash(brief: str) -> str:
     return hashlib.sha256(brief.encode("utf-8")).hexdigest()[:24]
 
 
-# ── At a person's start door: the one model call, OUTSIDE any transaction ────────────────────
+def _after_commit(connection: Connection, run: Callable[[], None], name: str) -> None:
+    """Run `run` on a short-lived thread once `connection`'s transaction commits; never when it
+    rolls back. The thread inherits the caller's context (who it is for)."""
+    from sqlalchemy import event
 
-#: A settled proposal is reused for this long: a consent or readiness 409, answered and pressed
-#: again, is the same start and never pays for the model twice.
-CACHE_SECONDS = 600
-_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+    from ..db import spawn_thread
+
+    def committed(_conn: Any) -> None:
+        event.remove(connection, "rollback", rolled_back)
+        spawn_thread(run, name=name, daemon=True, as_background=True)
+
+    def rolled_back(_conn: Any) -> None:
+        event.remove(connection, "commit", committed)
+
+    event.listen(connection, "commit", committed, once=True)
+    event.listen(connection, "rollback", rolled_back, once=True)
 
 
-def _cached(key: tuple[str, str, str]) -> Optional[dict[str, Any]]:
-    import time
+def after_start(connection: Connection, settings: Any, project_id: str, run_id: str,
+                run_input: Any) -> None:
+    """Called by start_run once the run row is written: a run that started plain
+    (`restaff: pending`) is judged and re-staffed after its transaction commits."""
+    staffing = run_input.get(RUN_STAFFING) if isinstance(run_input, dict) else None
+    if not isinstance(staffing, dict) or staffing.get("restaff") != "pending":
+        return
+    engine = connection.engine
 
-    hit = _CACHE.get(key)
-    if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
-        return hit[1]
-    _CACHE.pop(key, None)
-    return None
+    def run() -> None:
+        try:
+            restaff_run(engine, settings, project_id, run_id)
+        except Exception:  # noqa: BLE001 — the run keeps its plain role agents
+            _log.warning("step staffing: re-staffing %s failed", run_id, exc_info=True)
+
+    _after_commit(connection, run, f"step-staffing-{run_id}")
 
 
-def _remember(key: tuple[str, str, str], proposal: dict[str, Any]) -> None:
-    import time
+#: A started step: leased, running, waiting or done. Only steps NOT started are re-staffed.
+_STARTED_SQL = ("SELECT DISTINCT step_id FROM workflow_step_runs WHERE workflow_run_id = :r "
+                "AND project_id = :p AND (started_at IS NOT NULL OR status NOT IN "
+                "('pending', 'ready'))")
 
-    now = time.monotonic()
-    for stale in [k for k, (at, _) in _CACHE.items() if now - at >= CACHE_SECONDS]:
-        _CACHE.pop(stale, None)
-    _CACHE[key] = (now, proposal)
+
+def _pinned(spec: dict[str, Any], steps: dict[str, Any], keep: set[str]) -> dict[str, Any]:
+    """The spec with every step in `keep` NAMED to the agent it already has, so the judgment
+    leaves it alone and counts it on its side (whoever builds never checks)."""
+    import copy
+
+    out = copy.deepcopy(spec)
+    for step in out.get("steps") or []:
+        sid = str(step.get("id") or "") if isinstance(step, dict) else ""
+        agent = (steps.get(sid) or {}).get("agent")
+        if sid in keep and agent:
+            step["captain"] = agent
+            step.pop("default_captain", None)
+    return out
+
+
+def _covered(connection: Connection, project_id: str, run_id: str, role_key: str) -> bool:
+    """May `role_key` act on this run under the grant recorded on it? A step never moves to an
+    agent the person did not consent to: a run with no grant, or an agent with no identity, is
+    refused too (the step stays as it is, plain)."""
+    try:
+        from ..identity import consent, grants, runs
+
+        acting = consent.recorded_authority(connection, run_id)
+        if acting is None or not acting.grant_id:
+            return False
+        agent_id = runs.agent_for_role(connection, project_id, role_key)
+        if not agent_id:
+            return False
+        g = grants.load(acting.grant_id, db=connection)
+        return g is not None and grants.is_live(g) and agent_id in set(g.agent_ids)
+    except Exception:  # noqa: BLE001 — unsure is no
+        return False
+
+
+def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
+                decide: Optional[Decide] = None) -> dict[str, Any]:
+    """THE AFTER-COMMIT RE-STAFF of a run that started plain: the one judgment, made with no
+    transaction open, then applied under the run's row lock to the steps NOT YET STARTED.
+    Never a step that started, never a step the start card named, never across separation of
+    duties, never onto an agent outside the run's recorded grant. Returns what it did."""
+    from . import workflows
+
+    with engine.connect() as connection:
+        run = connection.execute(text(
+            "SELECT input, workflow_version_id, status FROM workflow_runs "
+            "WHERE id = :r AND project_id = :p"), {"r": run_id, "p": project_id}).mappings().first()
+        if run is None or run["status"] in ("completed", "failed", "cancelled"):
+            return {"status": "skipped", "reason": "no live run"}
+        run_input = run["input"] if isinstance(run["input"], dict) else {}
+        staffing = run_input.get(RUN_STAFFING)
+        if not isinstance(staffing, dict) or staffing.get("restaff") != "pending":
+            return {"status": "skipped", "reason": "nothing pending"}
+        if _stale_pending(staffing):
+            # Left pending by a restart: the run keeps its plain role agents.
+            with connection.begin_nested():
+                connection.execute(text(
+                    "UPDATE workflow_runs SET input = jsonb_set(input, :path, '\"expired\"') "
+                    "WHERE id = :r AND project_id = :p"),
+                    {"path": "{" + RUN_STAFFING + ",restaff}", "r": run_id, "p": project_id})
+            connection.commit()
+            return {"status": "skipped", "reason": "pending too long"}
+        version_id = str(run["workflow_version_id"])
+        version = workflows._version_row(connection, project_id, version_id)  # noqa: SLF001
+        spec = workflows._published_spec(  # noqa: SLF001
+            version["spec"], workflows.project_roster(connection, project_id))
+        brief = brief_of(run_input)
+        card_map = run_input.get(step_agents.RUN_STEP_AGENTS)
+        card_map = {str(k): str(v or "").strip().lower() for k, v in card_map.items()} \
+            if isinstance(card_map, dict) else {}
+        card = set(card_map)
+        started = {str(s) for s in connection.execute(text(_STARTED_SQL),
+                                                      {"r": run_id, "p": project_id}).scalars()}
+        old = dict(staffing.get("steps") or {})
+        keep = started | card
+        key = (project_id, version_id, _brief_hash(brief))
+        if connection.in_transaction():
+            connection.commit()
+        _wait_inflight(key)  # a start door's judgment of this very start, still landing
+        print_ = current_fingerprint(connection, settings, project_id)
+        judged = stored_proposal(connection, project_id, version_id, key[2], print_) \
+            if not keep else None
+        if connection.in_transaction():
+            connection.commit()
+        if judged is None:
+            judged = propose(connection, settings, project_id, _pinned(spec, old, keep), brief,
+                             decide=_outside(decide or ask_model))
+            if connection.in_transaction():
+                connection.commit()
+            if _judged(judged) and not keep:
+                judged.update({"workflow_version_id": version_id, "brief_hash": key[2],
+                               "settled": "start_door"})
+                store_proposal(connection, project_id, version_id, key[2], print_, judged)
+                connection.commit()
+        status = (judged.get("model") or {}).get("status")
+        with connection.begin():
+            row = connection.execute(text(
+                "SELECT input FROM workflow_runs WHERE id = :r AND project_id = :p FOR UPDATE"),
+                {"r": run_id, "p": project_id}).scalar()
+            current = row if isinstance(row, dict) else {}
+            now_staffing = dict(current.get(RUN_STAFFING) or {})
+            if now_staffing.get("restaff") != "pending":
+                return {"status": "skipped", "reason": "already re-staffed"}
+            started |= {str(s) for s in connection.execute(
+                text(_STARTED_SQL), {"r": run_id, "p": project_id}).scalars()}
+            steps = dict(now_staffing.get("steps") or {})
+            moved: list[str] = []
+            if _judged(judged):
+                steps, moved = apply_judgment(
+                    spec, steps, judged.get("steps") or {}, started=started, card=card_map,
+                    covered=lambda agent: _covered(connection, project_id, run_id, agent))
+            now_staffing.update({"steps": steps, "restaff": "done" if _judged(judged)
+                                 else str(status or "undecided"),
+                                 "model": judged.get("model") or now_staffing.get("model"),
+                                 "restaffed": moved})
+            connection.execute(text(
+                "UPDATE workflow_runs SET input = jsonb_set(input, :path, CAST(:s AS JSONB)) "
+                "WHERE id = :r AND project_id = :p"),
+                {"path": "{" + RUN_STAFFING + "}", "s": _json_dumps(now_staffing),
+                 "r": run_id, "p": project_id})
+            from .core import emit_event
+
+            emit_event(connection, project_id, "workflow.run_restaffed", "boss",
+                       "workflow_run", run_id, {"moved": moved, "status": status})
+    return {"status": status, "moved": moved}
+
+
+def apply_judgment(spec: dict[str, Any], steps: dict[str, Any], judged: dict[str, Any], *,
+                   started: set[str], card: dict[str, str],
+                   covered: Callable[[str], bool]) -> tuple[dict[str, Any], list[str]]:
+    """THE RE-STAFF'S APPLY, pure: `steps` (the run's entries) with the judged entries applied
+    where they may be, and which steps moved. Never a step that started, never one the start
+    card named, never onto an agent `covered` refuses. Then SEPARATION OF DUTIES is checked
+    against the agents every step will FINALLY have — started and refused steps keep their
+    plain agent, a card's step its card agent — and any applied entry that puts one agent on
+    both a build and a check step of this run is dropped, until none crosses."""
+    sides = {str(st.get("id")): _side(_capability(st)[0]) for st in spec.get("steps") or []
+             if isinstance(st, dict) and st.get("id")}
+    applied: dict[str, Any] = {}
+    for sid, entry in judged.items():
+        if sid in started or sid in card or sid not in steps or entry == steps[sid]:
+            continue
+        agent = entry.get("agent")
+        if agent and agent != steps[sid].get("agent") and not covered(agent):
+            continue
+        applied[sid] = entry
+
+    def final(sid: str) -> str:
+        if sid in card and card[sid]:
+            return card[sid]
+        return str(((applied.get(sid) or steps.get(sid)) or {}).get("agent") or "")
+
+    while True:
+        on = {"build": set(), "check": set()}
+        for sid, side in sides.items():
+            if side and final(sid):
+                on[side].add((final(sid), sid))
+        crossing = next((sid for sid in sorted(applied) if sides.get(sid)
+                         and any(agent == final(sid) and other != sid for agent, other in
+                                 on["check" if sides[sid] == "build" else "build"])), None)
+        if crossing is None:
+            break
+        applied.pop(crossing)
+    out = {**steps, **applied}
+    return out, sorted(applied)
+
+
+#: A run left `restaff: pending` longer than this (a restart lost its thread) keeps its plain
+#: role agents: it is never re-staffed late, and a child run inherits it as it is.
+STALE_PENDING_MINUTES = 30
+
+
+def _stale_pending(staffing: dict[str, Any]) -> bool:
+    if staffing.get("restaff") != "pending":
+        return False
+    try:
+        at = datetime.fromisoformat(str(staffing.get("at")))
+    except ValueError:
+        return True
+    return (datetime.now(timezone.utc) - at).total_seconds() > STALE_PENDING_MINUTES * 60
+
+
+def _json_dumps(value: Any) -> str:
+    import json
+
+    return json.dumps(value, default=str)
+
+
+# ── A schedule is judged when it is saved, and its judgment is used at every firing ─────────
+
+def judge_schedule_after_commit(connection: Connection, settings: Any, project_id: str,
+                                schedule_id: str) -> None:
+    """Called by workflow_schedules.create / replace_inputs: once the save commits, the
+    schedule's prompt is judged off the transaction and kept (`judge_schedule`)."""
+    if not enabled(settings) or not judgment_enabled(settings):
+        return
+    engine = connection.engine
+
+    def run() -> None:
+        try:
+            judge_schedule(engine, settings, project_id, schedule_id)
+        except Exception:  # noqa: BLE001 — a firing then starts plain and is re-staffed
+            _log.warning("step staffing: judging schedule %s failed", schedule_id, exc_info=True)
+
+    _after_commit(connection, run, f"step-staffing-{schedule_id}")
+
+
+def _schedule_version(connection: Connection, project_id: str, workflow_key: str
+                      ) -> Optional[str]:
+    return connection.execute(text(
+        "SELECT active_version_id FROM workflow_definitions WHERE project_id = :p "
+        "AND workflow_key = :k"), {"p": project_id, "k": workflow_key}).scalar()
+
+
+def judge_schedule(engine: Any, settings: Any, project_id: str, schedule_id: str, *,
+                   decide: Optional[Decide] = None) -> Optional[dict[str, Any]]:
+    """Judge a schedule's prompt for its workflow's active version, with no transaction open,
+    and keep the judgment under the schedule (`schedule_key`)."""
+    from . import workflows
+
+    with engine.connect() as connection:
+        row = connection.execute(text(
+            "SELECT workflow_key, input FROM workflow_schedules WHERE id = :s AND project_id = :p"),
+            {"s": schedule_id, "p": project_id}).mappings().first()
+        if row is None:
+            return None
+        brief = brief_of(row["input"])
+        version_id = _schedule_version(connection, project_id, row["workflow_key"])
+        if not brief or not version_id:
+            return None
+        version = workflows._version_row(connection, project_id, str(version_id))  # noqa: SLF001
+        spec = workflows._published_spec(  # noqa: SLF001
+            version["spec"], workflows.project_roster(connection, project_id))
+        print_ = current_fingerprint(connection, settings, project_id)
+        if connection.in_transaction():
+            connection.commit()
+        proposal = propose(connection, settings, project_id, spec, brief,
+                           decide=_outside(decide or ask_model))
+        if connection.in_transaction():
+            connection.commit()
+        if _judged(proposal):
+            proposal.update({"workflow_version_id": str(version_id), "settled": "schedule",
+                             "schedule_id": schedule_id})
+            store_proposal(connection, project_id, str(version_id), schedule_key(schedule_id),
+                           print_, proposal)
+            connection.commit()
+        return proposal
+
+
+def for_schedule(connection: Connection, settings: Any, project_id: str, schedule_id: str,
+                 version_id: str, run_input: Any) -> Optional[dict[str, Any]]:
+    """At a firing (inside its transaction): the schedule's kept judgment, when it was made for
+    this version and the project's current agents and stack, as `start_run(staffing=...)`
+    takes it. None: the firing starts plain and is re-staffed after it commits."""
+    brief = brief_of(run_input)
+    if not enabled(settings) or not brief:
+        return None
+    try:
+        with connection.begin_nested():
+            kept = stored_proposal(connection, project_id, version_id, schedule_key(schedule_id),
+                                   current_fingerprint(connection, settings, project_id))
+    except Exception:  # noqa: BLE001
+        return None
+    if kept is None:
+        return None
+    return {**kept, "brief_hash": _brief_hash(brief), "workflow_version_id": version_id}
+
+
+# ── At a person's start door: the one model call, OUTSIDE any transaction, bounded ──────────
+
+#: How long a person's start waits for the judgment. Past it the run starts plain, and the
+#: judgment, still running, is kept and applied by the after-commit re-staff.
+JUDGE_SECONDS = 12.0
+_INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
+_INFLIGHT_LOCK = threading.Lock()
+#: How long a re-staff waits for a judgment of the same start still in flight.
+INFLIGHT_WAIT_SECONDS = 300.0
+
+
+@contextmanager
+def _inflight(key: tuple[str, str, str]) -> Iterator[None]:
+    done = threading.Event()
+    with _INFLIGHT_LOCK:
+        _INFLIGHT[key] = done
+    try:
+        yield
+    finally:
+        done.set()
+        with _INFLIGHT_LOCK:
+            if _INFLIGHT.get(key) is done:
+                _INFLIGHT.pop(key, None)
+
+
+def _wait_inflight(key: tuple[str, str, str]) -> None:
+    with _INFLIGHT_LOCK:
+        running = _INFLIGHT.get(key)
+    if running is not None:
+        running.wait(INFLIGHT_WAIT_SECONDS)
 
 
 def _start_version(connection: Connection, project_id: str, *, workflow_key: str,
@@ -960,58 +1705,89 @@ def _committing_before_model_calls(connection: Connection) -> Iterator[None]:
         chat_turns._CHECKPOINT.reset(armed)  # noqa: SLF001
 
 
+def _outside(decide: Decide) -> Decide:
+    """`decide`, made with nothing of this connection's held: everything read is committed
+    first, and every governed model call checkpoints (commits) before it runs."""
+    def outside(c: Connection, s: Any, p: str, b: str,
+                close: list[dict[str, Any]]) -> dict[str, Any]:
+        if c.in_transaction():
+            c.commit()
+        with _committing_before_model_calls(c):
+            return decide(c, s, p, b, close)
+
+    return outside
+
+
 def settle_for_start(engine: Any, settings: Any, project_id: str, *, run_input: dict[str, Any],
                      workflow_key: str = "", work_class: str = "",
-                     decide: Optional[Decide] = None) -> Optional[dict[str, Any]]:
-    """A person's start: the proposal, with its close steps settled by the ONE batched model
-    call, made BEFORE the start's transaction — never while a transaction, a row lock or the
-    `workflow_reach` advisory lock is held. Passed to `start_run(staffing=...)` as a server
-    argument. Cached per (project, version, prompt) for CACHE_SECONDS.
+                     decide: Optional[Decide] = None,
+                     wait_s: float = JUDGE_SECONDS) -> Optional[dict[str, Any]]:
+    """A person's start: the proposal, judged by the ONE model call BEFORE the start's
+    transaction — never while a transaction, a row lock or the `workflow_reach` lock is held —
+    and passed to `start_run(staffing=...)`. Reused from the durable store when this version,
+    prompt and the project's agents and stack were judged already.
 
-    Refuses to ask a model when the caller holds a transaction (db.open_transactions): it then
-    returns the rule's proposal. None when off, with no prompt, or when the version is unknown
-    (start_run decides by rule, as for every other door). Never raises."""
+    BOUNDED: the person waits at most `wait_s` (JUDGE_SECONDS). Past it, None: the run starts
+    plain and the judgment, still running on its own connection, is kept and applied to the
+    steps not yet started by the after-commit re-staff. Refuses to ask a model when the caller
+    holds a transaction (db.open_transactions): the plain proposal then. None when off, with no
+    prompt, or when the version is unknown. Never raises."""
     from .. import db as _db
 
     brief = brief_of(run_input)
     if not enabled(settings) or not brief:
         return None
+    if _db.open_transactions():
+        return _settle(engine, settings, project_id, brief, workflow_key=workflow_key,
+                       work_class=work_class, decide=None)
+    box: dict[str, Any] = {}
+
+    def work() -> None:
+        box["proposal"] = _settle(engine, settings, project_id, brief,
+                                  workflow_key=workflow_key, work_class=work_class,
+                                  decide=decide or ask_model)
+
+    thread = _db.spawn_thread(work, name=f"step-staffing-{project_id}", daemon=True,
+                              as_background=True)
+    thread.join(max(0.0, float(wait_s)))
+    if thread.is_alive():
+        _log.info("step staffing: the judgment for %s took over %.0fs; the run starts plain "
+                  "and is re-staffed when it lands", project_id, wait_s)
+        return None
+    return box.get("proposal")
+
+
+def _settle(engine: Any, settings: Any, project_id: str, brief: str, *, workflow_key: str,
+            work_class: str, decide: Optional[Decide]) -> Optional[dict[str, Any]]:
     try:
         with engine.connect() as connection:
             version_id = _start_version(connection, project_id, workflow_key=workflow_key,
                                         work_class=work_class)
             if not version_id:
                 return None
-            key = (project_id, version_id, _brief_hash(brief))
-            hit = _cached(key)
-            if hit is not None:
-                return hit
+            brief_hash = _brief_hash(brief)
+            print_ = current_fingerprint(connection, settings, project_id)
+            kept = stored_proposal(connection, project_id, version_id, brief_hash, print_)
+            if kept is not None:
+                return {**kept, "settled": "stored"}
             from . import workflows
 
             version = workflows._version_row(connection, project_id, version_id)  # noqa: SLF001
             spec = workflows._published_spec(  # noqa: SLF001
                 version["spec"], workflows.project_roster(connection, project_id))
-            free = not _db.open_transactions()
-
-            def outside(c: Connection, s: Any, p: str, b: str,
-                        close: list[dict[str, Any]]) -> dict[str, Any]:
-                # Everything this proposal read is committed first: the model is asked with no
-                # transaction open on this connection, and `chat_turns.checkpoint` (before every
-                # governed model call) finds nothing to hold.
-                if c.in_transaction():
-                    c.commit()
-                with _committing_before_model_calls(c):
-                    return (decide or ask_model)(c, s, p, b, close)
-
-            proposal = propose(connection, settings, project_id, spec, brief,
-                               decide=outside if free else None)
-            if connection.in_transaction():
-                connection.commit()  # a governed call's reservation and receipt are kept
+            with _inflight((project_id, version_id, brief_hash)):
+                proposal = propose(connection, settings, project_id, spec, brief,
+                                   decide=_outside(decide) if decide else None)
+                if connection.in_transaction():
+                    connection.commit()  # a governed call's reservation and receipt are kept
+                proposal.update({"workflow_version_id": version_id, "brief_hash": brief_hash,
+                                 "settled": "start_door"})
+                if _judged(proposal):
+                    store_proposal(connection, project_id, version_id, brief_hash, print_,
+                                   proposal)
+                    connection.commit()
+            return proposal
     except Exception:  # noqa: BLE001 — staffing is advice: start_run decides by rule instead
         _log.warning("step staffing could not settle the start for %s", project_id,
                      exc_info=True)
         return None
-    proposal.update({"workflow_version_id": version_id, "brief_hash": _brief_hash(brief),
-                     "settled": "start_door"})
-    _remember(key, proposal)
-    return proposal

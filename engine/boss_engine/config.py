@@ -117,6 +117,10 @@ class Settings(BaseSettings):
     # last good run, Runs and Repo tabs, one-click Change and Build. Off: the page as it was
     # (8 tabs, "+ New work", the old Overview; the commit page stays its own page). On by default.
     project_page_v2_enabled: bool = Field(default=True, alias="BOSS_PROJECT_PAGE_V2")
+    # The one model judgment over each step's shortlist (step_staffing.ask_model). Off: every
+    # staffable step runs as its plain role agent, flagged weak. On by default.
+    step_staffing_judgment_enabled: bool = Field(default=True,
+                                                 alias="BOSS_STEP_STAFFING_JUDGMENT")
     # REPO BROWSE (BOSSAPP-1576, routers/repo_browse.py): a project's repository at any ref —
     # tree, file, history, blame, compare. On unless the install turns it off.
     repo_browse_enabled: bool = Field(default=True, alias="BOSS_REPO_BROWSE_ENABLED")
