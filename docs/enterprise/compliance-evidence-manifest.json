@@ -4,7 +4,7 @@
   "certification_disclaimer": "BOSS holds no third-party security certification (no SOC 2 Type II report and no ISO/IEC 27001 certificate). This living evidence pack verifies software-enforced controls, live RBAC operation coverage, and SHA-256 digests of on-disk automated proof suites so self-hosted operators can attach auditable software evidence inside their own compliance programs.",
   "overall_status": "verified",
   "all_verified": true,
-  "evidence_fingerprint_sha256": "f616a7a4592505c0b69782fb28965adff8b274a7ddbbada17d58bd297e50b3da",
+  "evidence_fingerprint_sha256": "28544c25a8b86a86b3f4bfd9bdf732f9f8098326b7fd4c4c9a9bf7dcfdcfae00",
   "summary": {
     "frameworks_total": 3,
     "controls_total": 48,
@@ -22,10 +22,10 @@
   "rbac_matrix": {
     "path": "tests/identity/matrix.yaml",
     "exists": true,
-    "sha256": "ccb6a003a05901f69628d4bc103e9fb897ee75b7a8fc683e433689c61af649e5",
-    "bytes": 248597,
-    "total": 2584,
-    "permit": 2387,
+    "sha256": "887529aa07ba59591cdb6bf84370f36d8cfcdd3312c0912372e664c1bf8cef9e",
+    "bytes": 251199,
+    "total": 2609,
+    "permit": 2412,
     "public": 118,
     "authenticated": 79,
     "undeclared": 0,
@@ -486,14 +486,14 @@
             {
               "path": "scripts/sandbox/entrypoint.sh",
               "exists": true,
-              "sha256": "4160db978d715bd27bfca1f92bbf53c547fe9b8f4050200808352e493f343fe5",
-              "bytes": 22853
+              "sha256": "93193d582fdf297d4c47c9be9a9013f18fa26234de27910c9a53a98819868eee",
+              "bytes": 22877
             },
             {
               "path": "engine/boss_engine/services/sandbox_identity.py",
               "exists": true,
-              "sha256": "01c431d92b1fb233e1ec48e3f1f8e7f617ad5ce829a656ef92d8bc26ee7c6b3e",
-              "bytes": 35989
+              "sha256": "bd3bea8ef8a7d51beaf3b4bc27255eb495b80f2f06dcd0205f8e16e20e0e1138",
+              "bytes": 39027
             },
             {
               "path": "engine/boss_engine/identity/siem_forward.py",
@@ -516,14 +516,14 @@
             {
               "path": "engine/boss_engine/services/workflow_webhooks.py",
               "exists": true,
-              "sha256": "bf156b7da915f4cb55f4c3ac9c5df3ed1822f820fc9d133d72c8fc7b35c8bab9",
-              "bytes": 31486
+              "sha256": "72fb924b9fd8de8c7c7465d03d4c006c34e1a3ee11684d71061cdcf3e487872b",
+              "bytes": 31616
             },
             {
               "path": "engine/boss_engine/identity/signin.py",
               "exists": true,
-              "sha256": "02aedb0df8f4042313345bd48051696f3bdb3a636e072520c980e609842127a5",
-              "bytes": 48172
+              "sha256": "4744981ff67ffb580fb0ab11049dc383f8dd68aeda6d19e0469f6fd386fbbd0b",
+              "bytes": 48165
             }
           ],
           "proof_tests": [
@@ -566,8 +566,8 @@
             {
               "path": "apps/api/tests/test_identity_authn_signin.py",
               "exists": true,
-              "sha256": "fd1d43046d122a5d978c69c0ff08c001ad1cf8cf9421b30ba6273398a257aa02",
-              "bytes": 14409
+              "sha256": "094efc283724d7e9bcd146f0b1eafeb63324ec2b297b8ea4edb7e7a3c2287ac3",
+              "bytes": 15450
             }
           ],
           "enterprise_docs": [
@@ -636,8 +636,8 @@
             {
               "path": "engine/boss_engine/identity/redaction.py",
               "exists": true,
-              "sha256": "1cc22a2691882b1830a8d938909ab7c7d29a60dbdaf2363b987983ddc9e8ad41",
-              "bytes": 17342
+              "sha256": "678a1daf520efd8085b2b428b92e8114545d0fa3cb0806e1fa45203984deff8f",
+              "bytes": 21345
             },
             {
               "path": "engine/boss_engine/services/run_secret_redaction.py",
@@ -725,14 +725,14 @@
             {
               "path": "engine/boss_engine/services/sandbox_identity.py",
               "exists": true,
-              "sha256": "01c431d92b1fb233e1ec48e3f1f8e7f617ad5ce829a656ef92d8bc26ee7c6b3e",
-              "bytes": 35989
+              "sha256": "bd3bea8ef8a7d51beaf3b4bc27255eb495b80f2f06dcd0205f8e16e20e0e1138",
+              "bytes": 39027
             },
             {
               "path": "scripts/sandbox/entrypoint.sh",
               "exists": true,
-              "sha256": "4160db978d715bd27bfca1f92bbf53c547fe9b8f4050200808352e493f343fe5",
-              "bytes": 22853
+              "sha256": "93193d582fdf297d4c47c9be9a9013f18fa26234de27910c9a53a98819868eee",
+              "bytes": 22877
             },
             {
               "path": "engine/boss_engine/services/tool_result_screen.py",
@@ -1265,14 +1265,14 @@
             {
               "path": "engine/boss_engine/identity/approvals.py",
               "exists": true,
-              "sha256": "f11d2c6b0a259ec240a457d24fde8a4fc4547bcfcc24e60c49768533c79ed113",
-              "bytes": 21322
+              "sha256": "11b0726e851a7c8cad6c9e27ea4dc451472e214661434ac5bd18d92e13da9781",
+              "bytes": 25482
             },
             {
               "path": "engine/boss_engine/identity/approval_delegations.py",
               "exists": true,
-              "sha256": "1ac751460153dc8b34d5ac42b033964c44202396154d6fbf42456118a9c33501",
-              "bytes": 37561
+              "sha256": "c344ab53368bd4b9ba5d7502f297c66d38af8da7be16c0496972c18ecc62359f",
+              "bytes": 37751
             },
             {
               "path": "engine/boss_engine/services/github_merges.py",
@@ -1307,8 +1307,8 @@
             {
               "path": "engine/boss_engine/services/config_deploy.py",
               "exists": true,
-              "sha256": "ec7fdde6031c3568dc3bb81831bac769ec05d260a40caadd50fe33bb7ce036b1",
-              "bytes": 92402
+              "sha256": "98d5076f4a5e5b65b0a2ffbeaf374e913000e58ad3bba51e284a7d9864f17cd4",
+              "bytes": 99526
             },
             {
               "path": "engine/boss_engine/services/self_fix_install.py",
@@ -1408,14 +1408,14 @@
             {
               "path": "engine/boss_engine/services/backup_scheduler.py",
               "exists": true,
-              "sha256": "ababcdcd2113dfc57cea258b3529d6e74f4f4b811370cd8b272c3cc6d73f1500",
-              "bytes": 32363
+              "sha256": "6b766485f2e7d9ea2c8178c1db167eb54c4c9a9cafde237433470acbbe5fa52b",
+              "bytes": 36137
             },
             {
               "path": "scripts/install/backup.sh",
               "exists": true,
-              "sha256": "9a97854a626f8b7128fed1c2c04315a783131afeb6e9d5ec4fa4ccf21a763143",
-              "bytes": 29279
+              "sha256": "61b08a5ab7ce3c21beb410f12d18f620c4a793f2d29d54b9b40b8fb7d76af840",
+              "bytes": 29284
             },
             {
               "path": "scripts/install/restore.sh",
@@ -1462,8 +1462,8 @@
             {
               "path": "apps/worker/boss_worker/runner.py",
               "exists": true,
-              "sha256": "7d81aa64724dce4f802186c7434ca377fd0b19c99311cb3fdddd52b2efb5f735",
-              "bytes": 81937
+              "sha256": "b65e3648b8b1608dd0ca7921ec5652af843d9cd2a2d299d19400a63213be7f2c",
+              "bytes": 82342
             }
           ],
           "proof_tests": [
@@ -1476,8 +1476,8 @@
             {
               "path": "engine/tests/test_backup_scheduler.py",
               "exists": true,
-              "sha256": "788c5dbc2e8380c380f9a27c7a55f8ed94965316abd9de940552d696f94b8c82",
-              "bytes": 13115
+              "sha256": "4a0f803ae57f333ca2023f4f4dd88f3f4e0c2db2a5b7db58d174ceaa605da9f2",
+              "bytes": 13383
             },
             {
               "path": "apps/api/tests/test_govern_spend_and_limits_807.py",
@@ -1626,8 +1626,8 @@
             {
               "path": "docs/enterprise/GUIDED_PREVIEW_API_ONBOARDING.md",
               "exists": true,
-              "sha256": "76e2236807455b290303fd7b88cc8464040f8328681f7ec5485e301e6cf56422",
-              "bytes": 11312
+              "sha256": "894ba43339086e3fa87c5455a5199606fb8a3c2b90cf32b209cf39c753cd2304",
+              "bytes": 13040
             }
           ],
           "missing_artifacts": []
@@ -1779,8 +1779,8 @@
             {
               "path": "apps/api/tests/test_identity_authn_signin.py",
               "exists": true,
-              "sha256": "fd1d43046d122a5d978c69c0ff08c001ad1cf8cf9421b30ba6273398a257aa02",
-              "bytes": 14409
+              "sha256": "094efc283724d7e9bcd146f0b1eafeb63324ec2b297b8ea4edb7e7a3c2287ac3",
+              "bytes": 15450
             },
             {
               "path": "engine/tests/test_itsm_iam_connectors_1549.py",
@@ -1932,14 +1932,14 @@
             {
               "path": "engine/boss_engine/services/backup_scheduler.py",
               "exists": true,
-              "sha256": "ababcdcd2113dfc57cea258b3529d6e74f4f4b811370cd8b272c3cc6d73f1500",
-              "bytes": 32363
+              "sha256": "6b766485f2e7d9ea2c8178c1db167eb54c4c9a9cafde237433470acbbe5fa52b",
+              "bytes": 36137
             },
             {
               "path": "scripts/install/backup.sh",
               "exists": true,
-              "sha256": "9a97854a626f8b7128fed1c2c04315a783131afeb6e9d5ec4fa4ccf21a763143",
-              "bytes": 29279
+              "sha256": "61b08a5ab7ce3c21beb410f12d18f620c4a793f2d29d54b9b40b8fb7d76af840",
+              "bytes": 29284
             },
             {
               "path": "scripts/install/restore.sh",
@@ -1962,8 +1962,8 @@
             {
               "path": "apps/worker/boss_worker/runner.py",
               "exists": true,
-              "sha256": "7d81aa64724dce4f802186c7434ca377fd0b19c99311cb3fdddd52b2efb5f735",
-              "bytes": 81937
+              "sha256": "b65e3648b8b1608dd0ca7921ec5652af843d9cd2a2d299d19400a63213be7f2c",
+              "bytes": 82342
             }
           ],
           "proof_tests": [
@@ -1976,8 +1976,8 @@
             {
               "path": "engine/tests/test_backup_scheduler.py",
               "exists": true,
-              "sha256": "788c5dbc2e8380c380f9a27c7a55f8ed94965316abd9de940552d696f94b8c82",
-              "bytes": 13115
+              "sha256": "4a0f803ae57f333ca2023f4f4dd88f3f4e0c2db2a5b7db58d174ceaa605da9f2",
+              "bytes": 13383
             },
             {
               "path": "engine/tests/test_run_data_keys_install_and_recovery.py",
@@ -2168,8 +2168,8 @@
             {
               "path": "engine/boss_engine/services/config_deploy.py",
               "exists": true,
-              "sha256": "ec7fdde6031c3568dc3bb81831bac769ec05d260a40caadd50fe33bb7ce036b1",
-              "bytes": 92402
+              "sha256": "98d5076f4a5e5b65b0a2ffbeaf374e913000e58ad3bba51e284a7d9864f17cd4",
+              "bytes": 99526
             },
             {
               "path": "scripts/boss_merge_gate.py",
@@ -2208,8 +2208,8 @@
             {
               "path": "docs/enterprise/GUIDED_PREVIEW_API_ONBOARDING.md",
               "exists": true,
-              "sha256": "76e2236807455b290303fd7b88cc8464040f8328681f7ec5485e301e6cf56422",
-              "bytes": 11312
+              "sha256": "894ba43339086e3fa87c5455a5199606fb8a3c2b90cf32b209cf39c753cd2304",
+              "bytes": 13040
             }
           ],
           "missing_artifacts": []
@@ -2246,8 +2246,8 @@
             {
               "path": "engine/boss_engine/identity/redaction.py",
               "exists": true,
-              "sha256": "1cc22a2691882b1830a8d938909ab7c7d29a60dbdaf2363b987983ddc9e8ad41",
-              "bytes": 17342
+              "sha256": "678a1daf520efd8085b2b428b92e8114545d0fa3cb0806e1fa45203984deff8f",
+              "bytes": 21345
             },
             {
               "path": "engine/boss_engine/services/ledger_retention.py",
@@ -2441,8 +2441,8 @@
             {
               "path": "scripts/sandbox/entrypoint.sh",
               "exists": true,
-              "sha256": "4160db978d715bd27bfca1f92bbf53c547fe9b8f4050200808352e493f343fe5",
-              "bytes": 22853
+              "sha256": "93193d582fdf297d4c47c9be9a9013f18fa26234de27910c9a53a98819868eee",
+              "bytes": 22877
             },
             {
               "path": "engine/boss_engine/services/enterprise_network.py",
@@ -2574,8 +2574,8 @@
             {
               "path": "scripts/install/backup.sh",
               "exists": true,
-              "sha256": "9a97854a626f8b7128fed1c2c04315a783131afeb6e9d5ec4fa4ccf21a763143",
-              "bytes": 29279
+              "sha256": "61b08a5ab7ce3c21beb410f12d18f620c4a793f2d29d54b9b40b8fb7d76af840",
+              "bytes": 29284
             }
           ],
           "proof_tests": [
@@ -2772,8 +2772,8 @@
             {
               "path": "engine/boss_engine/identity/approvals.py",
               "exists": true,
-              "sha256": "f11d2c6b0a259ec240a457d24fde8a4fc4547bcfcc24e60c49768533c79ed113",
-              "bytes": 21322
+              "sha256": "11b0726e851a7c8cad6c9e27ea4dc451472e214661434ac5bd18d92e13da9781",
+              "bytes": 25482
             },
             {
               "path": "engine/boss_engine/services/github_merges.py",
@@ -3064,8 +3064,8 @@
             {
               "path": "engine/boss_engine/identity/approvals.py",
               "exists": true,
-              "sha256": "f11d2c6b0a259ec240a457d24fde8a4fc4547bcfcc24e60c49768533c79ed113",
-              "bytes": 21322
+              "sha256": "11b0726e851a7c8cad6c9e27ea4dc451472e214661434ac5bd18d92e13da9781",
+              "bytes": 25482
             },
             {
               "path": "engine/boss_engine/services/autonomy_policy.py",
@@ -3351,8 +3351,8 @@
             {
               "path": "docs/enterprise/GUIDED_PREVIEW_API_ONBOARDING.md",
               "exists": true,
-              "sha256": "76e2236807455b290303fd7b88cc8464040f8328681f7ec5485e301e6cf56422",
-              "bytes": 11312
+              "sha256": "894ba43339086e3fa87c5455a5199606fb8a3c2b90cf32b209cf39c753cd2304",
+              "bytes": 13040
             }
           ],
           "missing_artifacts": []
@@ -3498,8 +3498,8 @@
             {
               "path": "docs/enterprise/GUIDED_PREVIEW_API_ONBOARDING.md",
               "exists": true,
-              "sha256": "76e2236807455b290303fd7b88cc8464040f8328681f7ec5485e301e6cf56422",
-              "bytes": 11312
+              "sha256": "894ba43339086e3fa87c5455a5199606fb8a3c2b90cf32b209cf39c753cd2304",
+              "bytes": 13040
             }
           ],
           "missing_artifacts": []
@@ -3814,14 +3814,14 @@
             {
               "path": "engine/boss_engine/services/sandbox_identity.py",
               "exists": true,
-              "sha256": "01c431d92b1fb233e1ec48e3f1f8e7f617ad5ce829a656ef92d8bc26ee7c6b3e",
-              "bytes": 35989
+              "sha256": "bd3bea8ef8a7d51beaf3b4bc27255eb495b80f2f06dcd0205f8e16e20e0e1138",
+              "bytes": 39027
             },
             {
               "path": "scripts/sandbox/entrypoint.sh",
               "exists": true,
-              "sha256": "4160db978d715bd27bfca1f92bbf53c547fe9b8f4050200808352e493f343fe5",
-              "bytes": 22853
+              "sha256": "93193d582fdf297d4c47c9be9a9013f18fa26234de27910c9a53a98819868eee",
+              "bytes": 22877
             },
             {
               "path": "apps/egress/boss_egress/connect.py",
@@ -3832,8 +3832,8 @@
             {
               "path": "engine/boss_engine/identity/approvals.py",
               "exists": true,
-              "sha256": "f11d2c6b0a259ec240a457d24fde8a4fc4547bcfcc24e60c49768533c79ed113",
-              "bytes": 21322
+              "sha256": "11b0726e851a7c8cad6c9e27ea4dc451472e214661434ac5bd18d92e13da9781",
+              "bytes": 25482
             }
           ],
           "proof_tests": [
@@ -3931,8 +3931,8 @@
             {
               "path": "scripts/install/backup.sh",
               "exists": true,
-              "sha256": "9a97854a626f8b7128fed1c2c04315a783131afeb6e9d5ec4fa4ccf21a763143",
-              "bytes": 29279
+              "sha256": "61b08a5ab7ce3c21beb410f12d18f620c4a793f2d29d54b9b40b8fb7d76af840",
+              "bytes": 29284
             }
           ],
           "proof_tests": [
@@ -4113,8 +4113,8 @@
             {
               "path": "engine/boss_engine/identity/redaction.py",
               "exists": true,
-              "sha256": "1cc22a2691882b1830a8d938909ab7c7d29a60dbdaf2363b987983ddc9e8ad41",
-              "bytes": 17342
+              "sha256": "678a1daf520efd8085b2b428b92e8114545d0fa3cb0806e1fa45203984deff8f",
+              "bytes": 21345
             },
             {
               "path": "engine/boss_engine/services/run_secret_redaction.py",
@@ -4207,14 +4207,14 @@
             {
               "path": "engine/boss_engine/identity/approvals.py",
               "exists": true,
-              "sha256": "f11d2c6b0a259ec240a457d24fde8a4fc4547bcfcc24e60c49768533c79ed113",
-              "bytes": 21322
+              "sha256": "11b0726e851a7c8cad6c9e27ea4dc451472e214661434ac5bd18d92e13da9781",
+              "bytes": 25482
             },
             {
               "path": "engine/boss_engine/identity/approval_delegations.py",
               "exists": true,
-              "sha256": "1ac751460153dc8b34d5ac42b033964c44202396154d6fbf42456118a9c33501",
-              "bytes": 37561
+              "sha256": "c344ab53368bd4b9ba5d7502f297c66d38af8da7be16c0496972c18ecc62359f",
+              "bytes": 37751
             },
             {
               "path": "engine/boss_engine/identity/tokens.py",
@@ -4337,8 +4337,8 @@
             {
               "path": "engine/boss_engine/identity/approvals.py",
               "exists": true,
-              "sha256": "f11d2c6b0a259ec240a457d24fde8a4fc4547bcfcc24e60c49768533c79ed113",
-              "bytes": 21322
+              "sha256": "11b0726e851a7c8cad6c9e27ea4dc451472e214661434ac5bd18d92e13da9781",
+              "bytes": 25482
             },
             {
               "path": "engine/boss_engine/services/budget.py",
@@ -4431,8 +4431,8 @@
             {
               "path": "engine/boss_engine/services/backup_scheduler.py",
               "exists": true,
-              "sha256": "ababcdcd2113dfc57cea258b3529d6e74f4f4b811370cd8b272c3cc6d73f1500",
-              "bytes": 32363
+              "sha256": "6b766485f2e7d9ea2c8178c1db167eb54c4c9a9cafde237433470acbbe5fa52b",
+              "bytes": 36137
             },
             {
               "path": "engine/boss_engine/services/durable_operations.py",
@@ -4443,14 +4443,14 @@
             {
               "path": "apps/worker/boss_worker/runner.py",
               "exists": true,
-              "sha256": "7d81aa64724dce4f802186c7434ca377fd0b19c99311cb3fdddd52b2efb5f735",
-              "bytes": 81937
+              "sha256": "b65e3648b8b1608dd0ca7921ec5652af843d9cd2a2d299d19400a63213be7f2c",
+              "bytes": 82342
             },
             {
               "path": "scripts/install/backup.sh",
               "exists": true,
-              "sha256": "9a97854a626f8b7128fed1c2c04315a783131afeb6e9d5ec4fa4ccf21a763143",
-              "bytes": 29279
+              "sha256": "61b08a5ab7ce3c21beb410f12d18f620c4a793f2d29d54b9b40b8fb7d76af840",
+              "bytes": 29284
             },
             {
               "path": "scripts/install/restore.sh",
@@ -4487,8 +4487,8 @@
             {
               "path": "engine/tests/test_backup_scheduler.py",
               "exists": true,
-              "sha256": "788c5dbc2e8380c380f9a27c7a55f8ed94965316abd9de940552d696f94b8c82",
-              "bytes": 13115
+              "sha256": "4a0f803ae57f333ca2023f4f4dd88f3f4e0c2db2a5b7db58d174ceaa605da9f2",
+              "bytes": 13383
             }
           ],
           "enterprise_docs": [
@@ -4834,8 +4834,8 @@
     "apps/api/tests/test_identity_authn_signin.py": {
       "path": "apps/api/tests/test_identity_authn_signin.py",
       "exists": true,
-      "sha256": "fd1d43046d122a5d978c69c0ff08c001ad1cf8cf9421b30ba6273398a257aa02",
-      "bytes": 14409,
+      "sha256": "094efc283724d7e9bcd146f0b1eafeb63324ec2b297b8ea4edb7e7a3c2287ac3",
+      "bytes": 15450,
       "kind": "proof_test"
     },
     "apps/api/tests/test_identity_authn_sso.py": {
@@ -4897,8 +4897,8 @@
     "apps/worker/boss_worker/runner.py": {
       "path": "apps/worker/boss_worker/runner.py",
       "exists": true,
-      "sha256": "7d81aa64724dce4f802186c7434ca377fd0b19c99311cb3fdddd52b2efb5f735",
-      "bytes": 81937,
+      "sha256": "b65e3648b8b1608dd0ca7921ec5652af843d9cd2a2d299d19400a63213be7f2c",
+      "bytes": 82342,
       "kind": "implementation"
     },
     "docs/enterprise/ARCHITECTURE_AND_DATA_FLOWS.md": {
@@ -4918,8 +4918,8 @@
     "docs/enterprise/GUIDED_PREVIEW_API_ONBOARDING.md": {
       "path": "docs/enterprise/GUIDED_PREVIEW_API_ONBOARDING.md",
       "exists": true,
-      "sha256": "76e2236807455b290303fd7b88cc8464040f8328681f7ec5485e301e6cf56422",
-      "bytes": 11312,
+      "sha256": "894ba43339086e3fa87c5455a5199606fb8a3c2b90cf32b209cf39c753cd2304",
+      "bytes": 13040,
       "kind": "enterprise_doc"
     },
     "docs/enterprise/ITSM_IAM_TURNKEY_CONNECTORS.md": {
@@ -4981,15 +4981,15 @@
     "engine/boss_engine/identity/approval_delegations.py": {
       "path": "engine/boss_engine/identity/approval_delegations.py",
       "exists": true,
-      "sha256": "1ac751460153dc8b34d5ac42b033964c44202396154d6fbf42456118a9c33501",
-      "bytes": 37561,
+      "sha256": "c344ab53368bd4b9ba5d7502f297c66d38af8da7be16c0496972c18ecc62359f",
+      "bytes": 37751,
       "kind": "implementation"
     },
     "engine/boss_engine/identity/approvals.py": {
       "path": "engine/boss_engine/identity/approvals.py",
       "exists": true,
-      "sha256": "f11d2c6b0a259ec240a457d24fde8a4fc4547bcfcc24e60c49768533c79ed113",
-      "bytes": 21322,
+      "sha256": "11b0726e851a7c8cad6c9e27ea4dc451472e214661434ac5bd18d92e13da9781",
+      "bytes": 25482,
       "kind": "implementation"
     },
     "engine/boss_engine/identity/audit.py": {
@@ -5065,8 +5065,8 @@
     "engine/boss_engine/identity/redaction.py": {
       "path": "engine/boss_engine/identity/redaction.py",
       "exists": true,
-      "sha256": "1cc22a2691882b1830a8d938909ab7c7d29a60dbdaf2363b987983ddc9e8ad41",
-      "bytes": 17342,
+      "sha256": "678a1daf520efd8085b2b428b92e8114545d0fa3cb0806e1fa45203984deff8f",
+      "bytes": 21345,
       "kind": "implementation"
     },
     "engine/boss_engine/identity/roles.py": {
@@ -5114,8 +5114,8 @@
     "engine/boss_engine/identity/signin.py": {
       "path": "engine/boss_engine/identity/signin.py",
       "exists": true,
-      "sha256": "02aedb0df8f4042313345bd48051696f3bdb3a636e072520c980e609842127a5",
-      "bytes": 48172,
+      "sha256": "4744981ff67ffb580fb0ab11049dc383f8dd68aeda6d19e0469f6fd386fbbd0b",
+      "bytes": 48165,
       "kind": "implementation"
     },
     "engine/boss_engine/identity/signing_keys.py": {
@@ -5233,8 +5233,8 @@
     "engine/boss_engine/services/backup_scheduler.py": {
       "path": "engine/boss_engine/services/backup_scheduler.py",
       "exists": true,
-      "sha256": "ababcdcd2113dfc57cea258b3529d6e74f4f4b811370cd8b272c3cc6d73f1500",
-      "bytes": 32363,
+      "sha256": "6b766485f2e7d9ea2c8178c1db167eb54c4c9a9cafde237433470acbbe5fa52b",
+      "bytes": 36137,
       "kind": "implementation"
     },
     "engine/boss_engine/services/budget.py": {
@@ -5261,8 +5261,8 @@
     "engine/boss_engine/services/config_deploy.py": {
       "path": "engine/boss_engine/services/config_deploy.py",
       "exists": true,
-      "sha256": "ec7fdde6031c3568dc3bb81831bac769ec05d260a40caadd50fe33bb7ce036b1",
-      "bytes": 92402,
+      "sha256": "98d5076f4a5e5b65b0a2ffbeaf374e913000e58ad3bba51e284a7d9864f17cd4",
+      "bytes": 99526,
       "kind": "implementation"
     },
     "engine/boss_engine/services/deploy_policy.py": {
@@ -5380,8 +5380,8 @@
     "engine/boss_engine/services/sandbox_identity.py": {
       "path": "engine/boss_engine/services/sandbox_identity.py",
       "exists": true,
-      "sha256": "01c431d92b1fb233e1ec48e3f1f8e7f617ad5ce829a656ef92d8bc26ee7c6b3e",
-      "bytes": 35989,
+      "sha256": "bd3bea8ef8a7d51beaf3b4bc27255eb495b80f2f06dcd0205f8e16e20e0e1138",
+      "bytes": 39027,
       "kind": "implementation"
     },
     "engine/boss_engine/services/scoped_budgets.py": {
@@ -5471,8 +5471,8 @@
     "engine/boss_engine/services/workflow_webhooks.py": {
       "path": "engine/boss_engine/services/workflow_webhooks.py",
       "exists": true,
-      "sha256": "bf156b7da915f4cb55f4c3ac9c5df3ed1822f820fc9d133d72c8fc7b35c8bab9",
-      "bytes": 31486,
+      "sha256": "72fb924b9fd8de8c7c7465d03d4c006c34e1a3ee11684d71061cdcf3e487872b",
+      "bytes": 31616,
       "kind": "implementation"
     },
     "engine/tests/test_a_rotating_credential_keeps_working.py": {
@@ -5534,8 +5534,8 @@
     "engine/tests/test_backup_scheduler.py": {
       "path": "engine/tests/test_backup_scheduler.py",
       "exists": true,
-      "sha256": "788c5dbc2e8380c380f9a27c7a55f8ed94965316abd9de940552d696f94b8c82",
-      "bytes": 13115,
+      "sha256": "4a0f803ae57f333ca2023f4f4dd88f3f4e0c2db2a5b7db58d174ceaa605da9f2",
+      "bytes": 13383,
       "kind": "proof_test"
     },
     "engine/tests/test_deps_audit_strict.py": {
@@ -5884,8 +5884,8 @@
     "scripts/install/backup.sh": {
       "path": "scripts/install/backup.sh",
       "exists": true,
-      "sha256": "9a97854a626f8b7128fed1c2c04315a783131afeb6e9d5ec4fa4ccf21a763143",
-      "bytes": 29279,
+      "sha256": "61b08a5ab7ce3c21beb410f12d18f620c4a793f2d29d54b9b40b8fb7d76af840",
+      "bytes": 29284,
       "kind": "implementation"
     },
     "scripts/install/restore.sh": {
@@ -5898,8 +5898,8 @@
     "scripts/sandbox/entrypoint.sh": {
       "path": "scripts/sandbox/entrypoint.sh",
       "exists": true,
-      "sha256": "4160db978d715bd27bfca1f92bbf53c547fe9b8f4050200808352e493f343fe5",
-      "bytes": 22853,
+      "sha256": "93193d582fdf297d4c47c9be9a9013f18fa26234de27910c9a53a98819868eee",
+      "bytes": 22877,
       "kind": "implementation"
     },
     "scripts/sbom.sh": {
@@ -5926,8 +5926,8 @@
     "tests/identity/matrix.yaml": {
       "path": "tests/identity/matrix.yaml",
       "exists": true,
-      "sha256": "ccb6a003a05901f69628d4bc103e9fb897ee75b7a8fc683e433689c61af649e5",
-      "bytes": 248597,
+      "sha256": "887529aa07ba59591cdb6bf84370f36d8cfcdd3312c0912372e664c1bf8cef9e",
+      "bytes": 251199,
       "kind": "rbac_matrix"
     }
   }
