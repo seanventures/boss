@@ -90,6 +90,8 @@ Fix it one of three ways:
 
 Nothing ever runs unfenced unless you choose `off`.
 
+The Acceptance Agent's sealed, loopback-only sandbox also needs `CONNMARK`. On a kernel without it (Docker Desktop's WSL2 kernel), BOSS keeps the sealed connection marks in a native nftables table (`inet boss_sealed`) instead. It falls back only when the iptables error names `CONNMARK` or the conntrack match. Any other error leaves the sealed sandbox off, and the API log prints the error. This includes an iptables-nft build that prints only `iptables-restore: line N failed` with no reason. Acceptance checks that run commands are then refused, and builds are not affected.
+
 !!! warning "Docker Desktop on macOS"
     The fence on Docker Desktop for Mac is not yet verified. Run `boss doctor` after installing: it tells you if builds are held.
 

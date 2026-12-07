@@ -285,40 +285,80 @@ sealed_own_rules() {
 # THE SAME MARKS IN NATIVE NFTABLES, for a kernel without xt_connmark (Docker Desktop's WSL2
 # kernel on Windows: iptables answers "Extension CONNMARK revision 0 not supported"). nftables'
 # own `ct mark` needs only conntrack. One inet table (IPv4 and IPv6), hooked on output just ahead
-# of iptables' filter chains, holds both halves for every sealed uid:
+# of iptables' filter chains, sends loopback traffic through two chains named like the iptables
+# ones, holding both halves for every sealed uid:
 #   BOSS_SEALED_REPLY: any loopback packet on a connection uid U opened, sent by another owner
 #   BOSS_SEALED_OWN:   U's loopback connections are marked U when they open; anything else U sends
 #                      on loopback (an answer to another uid's connection) is refused
 # A reject here is final; an accept goes on to iptables' BOSS_SEALED, which applies the rest.
+# NOT IDENTICAL TO xt_owner: `meta skuid` only matches a packet that has a full socket, so
+# `meta skuid != U` never matches a socketless packet (a kernel RST, a TIME_WAIT ACK), where
+# iptables' `! --uid-owner` does. Those carry no payload, so no data path opens, but the nft
+# REPLY rule lets them through where the iptables one rejects them.
 sealed_own_nft() {
   low=${SEALED_RANGE%%-*}; high=${SEALED_RANGE##*-}
   echo "add table inet boss_sealed"
   echo "delete table inet boss_sealed"
   echo "table inet boss_sealed {"
-  echo "  chain output {"
-  echo "    type filter hook output priority -1; policy accept;"
+  echo "  chain BOSS_SEALED_REPLY {"
   i=0
   while [ $((low + i)) -le "$high" ]; do
-    mark=$((0x5EA10000 + i))
-    echo "    oifname \"lo\" ct mark $mark meta skuid != $((low + i)) reject"
-    echo "    oifname \"lo\" meta skuid $((low + i)) ct state new ct mark set $mark"
-    echo "    oifname \"lo\" meta skuid $((low + i)) ct mark != $mark reject"
+    echo "    ct mark $((0x5EA10000 + i)) meta skuid != $((low + i)) reject"
     i=$((i + 1))
   done
   echo "  }"
+  echo "  chain BOSS_SEALED_OWN {"
+  i=0
+  while [ $((low + i)) -le "$high" ]; do
+    mark=$((0x5EA10000 + i))
+    echo "    meta skuid $((low + i)) ct state new ct mark set $mark"
+    echo "    meta skuid $((low + i)) ct mark != $mark reject"
+    i=$((i + 1))
+  done
+  echo "  }"
+  echo "  chain output {"
+  echo "    type filter hook output priority -1; policy accept;"
+  echo "    oifname \"lo\" jump BOSS_SEALED_REPLY"
+  echo "    oifname \"lo\" jump BOSS_SEALED_OWN"
+  echo "  }"
   echo "}"
+}
+
+# Whether an iptables-restore error says the kernel lacks CONNMARK / the connmark or conntrack
+# match — the only failure the nftables marks stand in for. Any other error (a lock, a backend
+# mismatch, a chain already there) is a real fault and fails the seal closed. So does an
+# iptables-nft build that prints only "iptables-restore: line N failed" without the extension
+# warning: every rule line uses connmark, so the line number cannot tell a missing CONNMARK from
+# anything else, and an unexplained failure is never taken as permission to fall back.
+missing_connmark() {
+  case "$1" in
+    *[Cc][Oo][Nn][Nn][Mm][Aa][Rr][Kk]*|*[Cc][Oo][Nn][Nn][Tt][Rr][Aa][Cc][Kk]*) return 0 ;;
+  esac
+  return 1
 }
 
 seal_network() {
   # The marks: iptables' CONNMARK, else native nftables (sealed_own_nft); neither, no seal.
   if restore_err="$(sealed_own_rules | iptables-restore --noflush 2>&1)"; then
     SEALED_MARKS=iptables
-  elif command -v nft >/dev/null 2>&1 && sealed_own_nft | nft -f -; then
-    SEALED_MARKS=nft
-    echo "boss: sealed sandbox: this kernel has no CONNMARK; its loopback marks are native nftables (table inet boss_sealed)" >&2
-  else
+  elif ! missing_connmark "$restore_err"; then
+    echo "boss: sealed sandbox: iptables-restore failed (not a missing CONNMARK; no fallback):" >&2
     printf '%s\n' "$restore_err" >&2
     return 1
+  else
+    echo "boss: sealed sandbox: iptables cannot load CONNMARK/conntrack here:" >&2
+    printf '%s\n' "$restore_err" >&2
+    if ! command -v nft >/dev/null 2>&1; then
+      echo "boss: sealed sandbox: and nft is not installed, so there is no seal." >&2
+      return 1
+    fi
+    if ! nft_err="$(sealed_own_nft | nft -f - 2>&1)"; then
+      echo "boss: sealed sandbox: the nftables marks failed too:" >&2
+      printf '%s\n' "$nft_err" >&2
+      return 1
+    fi
+    SEALED_MARKS=nft
+    echo "boss: sealed sandbox: its loopback marks are native nftables instead (table inet boss_sealed)" >&2
   fi
   iptables -D OUTPUT -o lo -j BOSS_SEALED_REPLY 2>/dev/null || true
   iptables -N BOSS_SEALED 2>/dev/null || iptables -F BOSS_SEALED || return 1
@@ -342,6 +382,8 @@ seal_network() {
     iptables -C BOSS_SEALED -o lo -j BOSS_SEALED_OWN || return 1
   else
     nft list chain inet boss_sealed output >/dev/null || return 1
+    nft list chain inet boss_sealed BOSS_SEALED_REPLY >/dev/null || return 1
+    nft list chain inet boss_sealed BOSS_SEALED_OWN >/dev/null || return 1
   fi
   iptables -C BOSS_SEALED -p tcp --dport "$LINK_PORTS" -j REJECT || return 1
   iptables -C BOSS_SEALED -j REJECT || return 1

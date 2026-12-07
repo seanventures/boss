@@ -74,22 +74,43 @@ Sourcing `scripts/install/windows/env.sh` (every host script does it) changes fi
 `.gitattributes` keeps every file LF on checkout. The scripts and config copied into Linux images
 would otherwise arrive as CRLF and fail, for example `/bin/sh^M: bad interpreter`.
 
-Windows Python reports every file as mode 0o666, so the helpers' POSIX permission checks
-(`chmod 600`) are skipped on Windows. The install directory under your user profile is private
-through its NTFS permissions instead.
+Windows Python reports every file as mode 0o666, so the helpers' POSIX permission check
+(`chmod 600`) cannot work on Windows. They check the file's NTFS permissions instead. They read each
+entry's security ID with PowerShell's `Get-Acl`, so localised account names such as `Jeder` do not
+matter, and fall back to `icacls`.
+A file is private when only you, `SYSTEM` and `Administrators` have access. The `.env`, which
+holds the console password and keys, and the backups are refused if `Everyone`, `Users`,
+`Authenticated Users` or any other account can read them. When BOSS writes one of these files, it
+sets the owner-only permissions itself.
+
+When neither can settle it (for example, an account it does not recognise),
+BOSS warns and goes on if the file is under `%USERPROFILE%`, which is private by default. Outside
+your profile, for example with `--dir D:\boss`, it refuses. The root of a non-system drive usually
+lets every signed-in user change files. To make a file private, run this from the install
+directory:
+
+```bash
+python3 scripts/install/windows_acl.py secure .env
+```
 
 ## Differences from Linux and macOS
 
 - **The sandbox network fence** works as on Linux: the containers' iptables owner rules run
   inside Docker Desktop's VM. That VM's kernel has no `CONNMARK`, so the Acceptance Agent's sealed
   loopback sandbox keeps its per-uid connection marks in a native nftables table
-  (`inet boss_sealed`) instead. The API log says so at start.
+  (`inet boss_sealed`) instead. The API log prints the iptables error and says so at start. BOSS
+  uses this fallback only when that error is about `CONNMARK` or the conntrack match. On any
+  other iptables error, the sealed sandbox is not set up, and acceptance runs that run commands
+  are refused.
 - **Install tier.** As on a Mac, a local Windows install is the `dev` tier: BOSS acts on its own
   approval cards. Pass `--install-tier prod` to have it ask you instead.
 - **The self-fix watcher** is a script in your Startup folder
   (`shell:startup\boss-self-fix-watch-*.vbs`). It starts at sign-in, with no window. Remove it with
   `boss self-fix watch --remove-service`.
-- **Ollama.** `boss connect --install-ollama` uses `winget install Ollama.Ollama`. The Ollama app
+- **Ollama.** `boss connect --install-ollama` runs
+  `winget install --id Ollama.Ollama --exact --source winget`. That pins one package: the exact id
+  `Ollama.Ollama` from the community `winget` source, so another configured source cannot answer
+  for that id. The version is the latest, the same as the macOS and Linux installs. The Ollama app
   listens on `127.0.0.1:11434`, and the containers reach it through `host.docker.internal`.
 - **The host steward** (`scripts/install/steward.sh`, a launchd or systemd timer) has no Windows
   service. `boss doctor` and `boss prune` do the same cleanup on demand.
@@ -107,5 +128,29 @@ Desktop creates the folder again. To fix it by hand, quit Docker Desktop and ren
 Python from python.org or with winget. You can also turn off the `python.exe` and `python3.exe`
 aliases in Settings › Apps › Advanced app settings › App execution aliases.
 
-**A script fails with `$'\r': command not found`.** The checkout predates `.gitattributes`.
-Re-check it out: `git rm -r --cached . && git reset --hard`. This discards uncommitted changes.
+**A script fails with `$'\r': command not found`.** The checkout predates `.gitattributes`, so
+its files still have CRLF line endings. The simplest fix touches nothing of yours: clone the
+repository again into a new folder and install from there.
+
+To fix the checkout in place, rewrite its tracked files with LF line endings. **This overwrites
+every tracked file in the checkout, so first make sure it holds no work of yours.** In Git Bash, in
+the checkout:
+
+```bash
+git status --short --untracked-files=no
+```
+
+If that prints anything, stop: commit those changes or copy them somewhere else first. When it
+prints nothing, run:
+
+```bash
+if [ -z "$(git status --porcelain --untracked-files=no)" ]; then
+  git checkout-index --force --all   # rewrites tracked files from git, with LF line endings
+else
+  echo "Not rewriting: commit or back up these changes first:"; git status --short
+fi
+```
+
+It rewrites only files git tracks. It leaves untracked files, the index and your branch alone,
+and it refuses if any tracked file has changes. Then run `git status` again: it should still be
+clean.

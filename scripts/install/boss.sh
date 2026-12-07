@@ -1243,8 +1243,11 @@ install_ollama() {
         printf '  ✗ Install Ollama for Windows from https://ollama.com/download and open it once, then run: '"$(hint_command)"' connect --install-ollama\n'
         return 1
       fi
-      printf 'Installing Ollama with winget (winget install Ollama.Ollama)...\n'
-      winget install --id Ollama.Ollama -e --accept-package-agreements --accept-source-agreements </dev/null || {
+      # Pinned to one package: the exact id Ollama.Ollama (-e: no fuzzy or name match) from the
+      # community `winget` source only, so another configured source cannot answer for that id.
+      # The version is the latest, as with brew and Ollama's Linux script.
+      printf 'Installing Ollama with winget (package id Ollama.Ollama, exact, from the winget source)...\n'
+      winget install --id Ollama.Ollama --exact --source winget --accept-package-agreements --accept-source-agreements </dev/null || {
         printf '  ✗ winget install Ollama.Ollama failed; the reason is above. Retry: '"$(hint_command)"' connect --install-ollama\n'
         return 1
       }
