@@ -238,6 +238,10 @@ POLICIES: tuple[Policy, ...] = (
     # 1.0.1's area agents beat every few minutes; a beat says the agent was alive, nothing more.
     Policy("area_agent_heartbeats", "area_agent_heartbeats", "created_at", 14,
            DIAGNOSTIC_FLOOR_DAYS, False, "Area agent heartbeats"),
+    # BOSSAPP-1567: a kept step-staffing judgment (and the prompt text it carries) unused for
+    # 30 days; a start needing it again is judged again.
+    Policy("step_staffing_proposals", "step_staffing_proposals", "used_at", 30,
+           DIAGNOSTIC_FLOOR_DAYS, False, "Kept staffing judgments"),
 )
 POLICY_BY_KEY = {p.key: p for p in POLICIES}
 
@@ -256,6 +260,7 @@ TS_INDEXES: tuple[tuple[str, str, str], ...] = (
     ("idx_identity_egress_credentials_expires", "identity_egress_credentials", "expires_at"),
     ("idx_workflow_step_output_chunks_created", "workflow_step_output_chunks", "created_at"),
     ("idx_area_agent_heartbeats_created", "area_agent_heartbeats", "created_at"),
+    ("idx_step_staffing_proposals_used", "step_staffing_proposals", "used_at"),
 )
 
 #: EVERY APPEND-ONLY TABLE HAS AN OWNER (BOSSAPP-1459). A table that only grows — an event log, a

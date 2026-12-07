@@ -1,0 +1,117 @@
+/* THE REPO TAB (BOSSAPP-1577): only what the change page's classes (change-set.css) and the
+   project page's (px.css) do not already give. Tokens only. */
+
+.rp { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.rp-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.rp-name { font-weight: 700; font-size: var(--fs-ui); max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-repo { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.rp-repo select { max-width: 16rem; }
+.rp-views { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.rp-views > button { padding: 5px 11px; white-space: nowrap; }
+.rp-search { min-width: 10rem; flex: 0 1 14rem; }
+.rp-goto { min-width: 12rem; flex: 0 1 18rem; position: relative; }
+.rp-goto .gr-goto-l { position: absolute; z-index: 20; left: 0; right: 0; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; }
+
+.rp-ref { position: relative; }
+.rp-ref-n { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-refpop { left: 0; right: auto; width: min(22rem, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+.rp-reflist { list-style: none; margin: 0; padding: 0; max-height: 18rem; overflow-y: auto; }
+.rp-reflist button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 6px; border-radius: 6px;
+  cursor: pointer; font-size: var(--fs-meta); min-width: 0; }
+.rp-reflist button:hover, .rp-reflist button:focus-visible { background: var(--surface-3); }
+.rp-reflist li[aria-selected="true"] button { background: var(--accent-soft); }
+
+.rp-latest { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); font-size: var(--fs-meta); }
+.rp-latest-m { flex: 1 1 auto; min-width: 0; }
+.rp-av { width: 20px; height: 20px; }
+.rp-file { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+
+/* blame: lines grouped by commit; the left edge shades from the accent (newest) to grey (oldest) */
+.rp-blame-b td.rp-bl-c { width: 16rem; max-width: 16rem; padding: 0 8px; border-left: 3px solid var(--border); vertical-align: top; }
+.rp-bl[data-first] td { border-top: 1px solid var(--border); }
+.rp-bl[data-age="0"] td.rp-bl-c { border-left-color: var(--accent); }
+.rp-bl[data-age="1"] td.rp-bl-c { border-left-color: color-mix(in srgb, var(--accent) 75%, var(--border)); }
+.rp-bl[data-age="2"] td.rp-bl-c { border-left-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.rp-bl[data-age="3"] td.rp-bl-c { border-left-color: color-mix(in srgb, var(--accent) 25%, var(--border)); }
+.rp-bl-who { display: flex; align-items: center; gap: 6px; min-width: 0; height: 1.5em; }
+.rp-blame-b .rp-av { width: 16px; height: 16px; font-size: var(--fs-tag); }
+.rp-blame-b .lr-icon { width: 18px; height: 18px; }
+.rp .lr-seg button { display: inline-flex; align-items: center; gap: 4px; }
+.rp-bl-who .lr-link { min-width: 0; flex: 1 1 auto; text-align: left; }
+
+/* commits, branches, pull requests: one row shape */
+.rp-commits { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.rp-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rp-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 4px 2px 8px; background: var(--accent-soft); color: var(--accent-text); }
+.rp-day { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.rp-day-h { display: flex; align-items: center; gap: 6px; margin: 0; padding: 6px 10px; font-size: var(--fs-meta); font-weight: 600; color: var(--muted);
+  background: var(--surface-2); }
+.rp-commits > .rp-day-h { border-radius: 8px; }
+.rp-clist { list-style: none; margin: 0; padding: 0; }
+.rp-crow { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 10px; border-top: 1px solid var(--border); font-size: var(--fs-meta); }
+.rp-clist > .rp-crow:first-child { border-top: 0; }
+.rp-crow-t { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+.rp-crow-m { text-align: left; font-weight: 600; }
+.rp-more { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+/* compare */
+.rp-compare { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.rp-cmp { flex-wrap: wrap; }
+.rp-cmp-l { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.rp-cmp-l select { max-width: 14rem; }
+.rp-onecommit { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.rp-onecommit code, .rp-onecommit button { flex: none; }
+.rp-cmp-commits { border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; }
+.rp-cmp-commits summary { cursor: pointer; padding: 2px 0; }
+
+@media (max-width: 760px) {
+  .rp-vl { display: none; }
+  .rp-views > button { padding: 6px 10px; }
+  .rp-goto, .rp-search { flex: 1 1 100%; min-width: 0; }
+  .rp-blame-b td.rp-bl-c { width: 3.25rem; max-width: 3.25rem; }
+  .rp-bl-who .lr-link, .rp-bl-who .lr-icon, .rp-hide-phone { display: none; }
+  .rp-latest-m { display: none; }
+  .rp-cmp-l select { max-width: 9rem; }
+}
+
+.rp .lr-tag[data-tone="green"] { color: var(--green); background: var(--green-soft); }
+.rp .lr-tag[data-tone="violet"] { color: var(--accent-text); background: var(--accent-soft); }
+.rp .lr-tag[data-tone="grey"] { color: var(--muted); background: var(--surface-3); }
+.rp-goto .gr-goto, .rp-goto .lr-goto { margin: 0; }
+
+/* Blame beside a file in the tree and in Go to file (≤ 2 clicks to any file's blame) */
+.rp .gr-tree-l li[data-act], .rp .gr-goto-l li[data-act] { display: flex; align-items: center; min-width: 0; }
+.rp .gr-tree-l li[data-act] > .gr-tree-row, .rp .gr-goto-l li[data-act] > button:first-child { flex: 1 1 auto; min-width: 0; }
+.rp-row-act { opacity: 0; }
+.rp li[data-act]:hover > .rp-row-act, .rp li[data-act]:focus-within > .rp-row-act, .rp li[aria-selected="true"] > .rp-row-act { opacity: 1; }
+@media (hover: none) { .rp-row-act { opacity: 1; } }
+
+/* provenance chips, Clone, About this file */
+.rp-prov { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.rp-prov a.lr-tag:hover { text-decoration: none; filter: brightness(1.15); }
+.rp-clonepop { right: 0; left: auto; }
+.rp-cl-row { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface-2); font-size: var(--fs-meta); }
+.rp-cl-row code { flex: 1 1 auto; min-width: 0; }
+.rp-filewrap { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; gap: 12px; align-items: start; min-width: 0; }
+.rp-about { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); position: sticky; top: 8px; }
+.rp-about section { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.rp-about-h { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--fs-meta); font-weight: 700; color: var(--muted); }
+.rp-about-l { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.rp-about-l li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+@media (max-width: 1100px) {
+  .rp-filewrap { grid-template-columns: minmax(0, 1fr); }
+  .rp-about { position: static; }
+}
+.rp .gr-tree-l li[data-act] { width: 100%; }
+.rp li[data-act] > .rp-row-act { margin-left: auto; }
+@media (max-width: 760px) {
+  /* the branch picker and Clone open across the bar, never past the screen's edge */
+  .rp-bar { position: relative; }
+  .rp-bar .rp-ref { position: static; }
+  .rp-bar .rp-refpop { left: 0; right: 0; width: auto; }
+}
+/* the tree's own row rule (.lr-tree li button) sizes every button in a row: not this one */
+.rp .lr-tree li[data-act] > button.rp-row-act { flex: none; width: 22px; height: 22px; padding: 0; margin-left: auto; justify-content: center; border-radius: 6px; }

@@ -126,6 +126,12 @@ class FakeTable:
         if sql.startswith("SELECT window_start, count FROM identity_rate_limits"):
             return sorted((w, c) for (b, k, w), c in self.rows.items()
                           if b == params["b"] and k == params["k"] and w >= params["w"])
+        if sql.startswith("DELETE FROM identity_rate_limits WHERE ctid IN"):
+            self.log.append(("sweep",))
+            old = sorted(key for key in self.rows if key[2] < params["cut"])[: params["n"]]
+            for key in old:
+                del self.rows[key]
+            return []
         raise AssertionError(f"unexpected statement: {sql}")
 
 
@@ -136,6 +142,9 @@ def table(monkeypatch):
     clock = {"now": float(BOUNDARY - 0.5)}
     monkeypatch.setattr(ratelimit, "time", types.SimpleNamespace(time=lambda: clock["now"]))
     monkeypatch.setattr(ratelimit, "_key", lambda bucket, ident: f"h({bucket}|{ident.lower()})")
+    # The 1-in-100 sweep is pinned off so each test says whether it sweeps; left to chance, 25
+    # hits swept in about one run in five (the gate saw it as a red security guard).
+    monkeypatch.setattr(ratelimit, "should_sweep", lambda: False)
     t = FakeTable()
     t.clock = clock
     return t
@@ -161,6 +170,20 @@ def test_the_real_hit_refuses_a_burst_across_the_boundary_and_peek_agrees(table)
     assert all(1 <= d.retry_after_seconds <= 61 for d in got[20:])
     assert ratelimit.peek("signin.ip", "m:1.2.3.4", window_seconds=60, db=table) == 25
     assert ratelimit.peek("signin.ip", "m:9.9.9.9", window_seconds=60, db=table) == 0
+
+
+def test_a_sweep_on_every_hit_changes_no_decision(table, monkeypatch):
+    """A sweep removes only rows past RETAIN_SECONDS, so a burst decides the same with it."""
+    monkeypatch.setattr(ratelimit, "should_sweep", lambda: True)
+    got = []
+    for i in range(25):
+        if i == 10:
+            table.clock["now"] = BOUNDARY + 0.2
+        got.append(ratelimit.hit("signin.ip", "m:1.2.3.4", limit=20, window_seconds=60, db=table))
+        table.clock["now"] += 0.01
+    assert [d.allowed for d in got] == [True] * 20 + [False] * 5
+    assert table.log.count(("sweep",)) == 25
+    assert ratelimit.peek("signin.ip", "m:1.2.3.4", window_seconds=60, db=table) == 25
 
 
 def test_the_real_hit_counts_an_odd_windows_oldest_slice(table):

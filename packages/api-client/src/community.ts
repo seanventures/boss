@@ -9570,7 +9570,7 @@ export function createBossApiClient(config: BossApiClientConfig) {
         query: { ...options },
       });
     },
-    getRepoTree(projectId: string, options: RepoReadOptions & { path?: string } = {}) {
+    getRepoTree(projectId: string, options: RepoReadOptions & { path?: string; recursive?: boolean } = {}) {
       return request<RepoTreeResponse>("GET", `/v1/projects/${encodeURIComponent(projectId)}/repo/tree`, {
         query: { ...options },
       });

@@ -65,6 +65,7 @@ _EXT_LANG = {
     ".java": "Java", ".kt": "Kotlin", ".py": "Python", ".ts": "TypeScript", ".tsx": "TypeScript",
     ".js": "JavaScript", ".jsx": "JavaScript", ".mjs": "JavaScript", ".go": "Go", ".rs": "Rust",
     ".rb": "Ruby", ".php": "PHP", ".cs": "C#", ".swift": "Swift", ".scala": "Scala",
+    ".dart": "Dart", ".tf": "Terraform",
 }
 _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)(/|$)|\.(test|spec)\.[a-z]+$|_test\.[a-z]+$|"
                         r"(^|/)test_[^/]+\.py$|Tests?\.java$")

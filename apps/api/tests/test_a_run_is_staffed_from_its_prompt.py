@@ -2,9 +2,10 @@
 
 Through the real doors — the start door the Add project flow and every start use
 (POST /v1/delivery-workflows/start) and new work on the project page (POST /v1/projects/{id}/work)
-— a UI prompt on a project with a Frontend Engineer puts the build on that engineer, recorded on
-the run with its reason; a caller's own `step_staffing` is never taken. Real Postgres; the model
-is reported connected, and no model call is needed because the choice is clear.
+— a UI prompt on a project with a Frontend Engineer is judged ONCE, before the start's
+transaction, and the judged engineer is recorded on the run with its reason; a caller's own
+`step_staffing` is never taken. Real Postgres; the model is reported connected and the judgment
+is scripted (it picks the Frontend Engineer for the build).
 """
 from __future__ import annotations
 
@@ -43,8 +44,17 @@ def project(world, client, engine, monkeypatch) -> str:
 
     monkeypatch.setattr(grants, "repo_guard_active", lambda *a, **k: False)
     monkeypatch.setattr(step_staffing, "_model_ready", lambda *a, **k: True)
-    monkeypatch.setattr(step_staffing, "ask_model", lambda *a, **k: pytest.fail(
-        "a clear choice asks no model"))
+    judged = []
+
+    def judge(connection, settings, project_id, brief, close, **_):
+        judged.append([c["step_id"] for c in close])
+        build = next((c for c in close if c["step_id"] == "build"), None)
+        assert build and "frontend_engineer" in {x["role_key"] for x in build["candidates"]}
+        return {"status": "decided", "assignments": {"build": "frontend_engineer"},
+                "reasons": {"build": "the screen is UI work"}}
+
+    judge.calls = judged
+    monkeypatch.setattr(step_staffing, "ask_model", judge)
     slug = f"staff-{uuid.uuid4().hex[:8]}"
     with world.acting_as(world.ctx(world.owner)):
         made = client.post("/v1/projects", json={"name": "Sales", "slug": slug})
@@ -110,8 +120,10 @@ def test_a_ui_prompt_puts_the_build_on_the_frontend_engineer(world, client, engi
                             {"r": run_id}).scalar()
     staffing = stored[step_staffing.RUN_STAFFING]
     build = staffing["steps"]["build"]
-    assert (build["agent"], build["how"]) == ("frontend_engineer", "ranked"), staffing
-    assert build["why"] and build["default"] == "engineering_captain"
+    assert (build["agent"], build["how"]) == ("frontend_engineer", "model"), staffing
+    assert build["why"] == "the screen is UI work" and build["default"] == "engineering_captain"
     assert staffing["steps"]["preview"]["agent"] == "frontend_engineer"
-    assert staffing["model"]["asked"] is False
-    assert staffing["settled"] == "start_door", "settled before the start's transaction"
+    assert staffing["model"]["asked"] is True and staffing["model"]["status"] == "decided"
+    # Judged before the start's transaction; a consent 409 pressed again reuses the kept one.
+    assert staffing["settled"] in ("start_door", "stored"), "settled before the start's transaction"
+    assert len(step_staffing.ask_model.calls) == 1, "one judgment, even across the consent retry"

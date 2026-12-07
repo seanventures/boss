@@ -569,6 +569,7 @@ def create(
          "policy": policy, "catch": catch, "cap": cap,
          "gate": json.dumps(gate) if gate else None},
     ).mappings().one()
+    _judge_after_commit(connection, project_id, row["id"])
     emit_event(connection, project_id, "workflow.schedule_created", actor,
                "workflow_schedule", row["id"],
                {"workflow_key": workflow_key, "describes": describe(
@@ -577,6 +578,18 @@ def create(
     return {**_row(row),
             "readiness": _readiness(connection, project_id, workflow_key, input_data or {},
                                     accepted)}
+
+
+def _judge_after_commit(connection: Connection, project_id: str, schedule_id: str) -> None:
+    """WHO RUNS EACH STEP (step_staffing): the schedule's prompt is judged once this save
+    commits, off the transaction, and kept; every firing then uses it (`for_schedule`)."""
+    try:
+        from ..config import get_settings
+        from .step_staffing import judge_schedule_after_commit
+
+        judge_schedule_after_commit(connection, get_settings(), project_id, schedule_id)
+    except Exception:  # noqa: BLE001 — a firing then starts plain and is re-staffed
+        pass
 
 
 def replace_inputs(
@@ -643,6 +656,7 @@ def replace_inputs(
         {"input": json.dumps(data), "tz": zone, "due": due, "anyway": json.dumps(accepted),
          "i": schedule_id, "p": project_id},
     ).mappings().one()
+    _judge_after_commit(connection, project_id, schedule_id)
     emit_event(
         connection, project_id, "workflow.schedule_inputs_updated", actor,
         "workflow_schedule", schedule_id,
@@ -1094,6 +1108,13 @@ def _fire(connection: Connection, project_id: str, row: Any, fired_at: datetime,
                     detail={"missing": missing})
             return {"schedule_id": row["id"], "name": row["name"], "error": "not ready",
                     "disabled": False, "missing": missing}
+        # WHO RUNS EACH STEP: the judgment made when the schedule was saved, when it still
+        # holds for this version and the project's agents; else plain, re-staffed after commit.
+        from ..config import get_settings
+        from .step_staffing import for_schedule
+
+        staffing = for_schedule(connection, get_settings(), project_id, row["id"], str(active),
+                                values)
         with (_lineage.acting(schedule_acting) if schedule_acting is not None else _lineage.nullcontext()):
             run = start_run(
                 connection,
@@ -1104,6 +1125,7 @@ def _fire(connection: Connection, project_id: str, row: Any, fired_at: datetime,
                 # tick retried after a crash, produce the same key and therefore one run.
                 dedupe_key=f"schedule:{row['id']}:{fired_at.isoformat()}",
                 workflow_version_id=str(active),
+                staffing=staffing,
             )
         if not run.get("duplicate"):
             from .workflow_readiness import record_started_anyway
