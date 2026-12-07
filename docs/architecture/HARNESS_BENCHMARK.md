@@ -384,6 +384,13 @@ not part of the suite's sha256, so editing it never invalidates a baseline.
   the input tokens each stage sent against A's. On the scripted engine this is exact. An implement
   repair round and the UI quality pass resume the implementer's session, which already holds the
   text; the table says so. For S it checks the reverse: every stage sends exactly A's prompt.
+  That check is judged on the scripted engine only, whose token counts are exact; a real run
+  reports it as not checked.
+- **Why S may run as the shipped role.** The governed build never reads the role's memory pack
+  (`pe_memory`: its mission, guide skills and steers): `build_prompt_with_agent_setup` has no
+  caller. So the role's own text does not reach the build's prompts, and S differs from A only
+  in who builds. A test fails if a build starts calling it; S would then have to be labelled
+  "staffing plus the role's shipped instructions".
 
 ### Measures and the decision
 
@@ -410,7 +417,13 @@ The decision table has one row per place (design time, run time) and model:
   arm (DB for B, DC for C) beats it beyond the noise; then the row says "use project context
   instead". A context arm worth it on its own also says that. Otherwise the row says drop.
 - **Design time:** keep S when it is worth it; otherwise drop. The design panel's seats (T8) are
-  not measured, and the table says so.
+  not measured, and the table says so. Until T4's ranker fix (PR #473) is on the base, S is
+  reported but not decided: its row says "waits for the ranker fix (#473)".
+- **What is not covered** is printed under the table: C's skills and MCP tools are named, not
+  granted; S measures no panel seats.
+- **The text each arm sent** is printed per task, in tokens; a context arm shows its budget too,
+  because a small fixture can run out of project first (`ui-merge-duplicates`: DC sends 1,962 of
+  2,558).
 - **Fewer than 5 passes never says keep.** It says "provisional keep → re-run at N>=5".
 
 ### Running it
@@ -430,7 +443,8 @@ scripts/harness-bench ab --approve-spend <key> --budget-usd <usd> --allow-unisol
   text and the budget.
 - **A real run** is refused unless `--approve-spend` matches the key and `--budget-usd` is the
   one estimated: the operator approves the spend, and a changed plan, text or budget has a new
-  key. It also needs the credential of every lane (the claude CLI's sign-in,
+  key. The refusal never prints the key, only "run --estimate to see the cost and key", so an
+  agent cannot copy it from an error and approve its own spend. It also needs the credential of every lane (the claude CLI's sign-in,
   `OPENROUTER_API_KEY`) and `--allow-unisolated` on a laptop.
 - **`--dry-run`** runs the whole matrix through the real pipeline on the scripted engine, on a
   `boss_test*` database. It plays a reviewer BLOCKER on `svc-double-booking`, so the findings

@@ -209,7 +209,8 @@ def findings_totals(results: list[dict[str, Any]]) -> dict[str, Any]:
 RESUMES = {"quality": "implement"}
 
 
-def injection_check(base: list[dict[str, Any]], cand: list[dict[str, Any]]) -> dict[str, Any]:
+def injection_check(base: list[dict[str, Any]], cand: list[dict[str, Any]], *,
+                    exact: bool = True) -> dict[str, Any]:
     """Which pipeline stages carried the arm's text, from the input tokens each stage sent (mean
     per build) against A's: `carried` is how many of the stage's calls the rise accounts for at
     the arm's block size. A stage whose later calls RESUME the same session (an implement repair
@@ -229,7 +230,12 @@ def injection_check(base: list[dict[str, Any]], cand: list[dict[str, Any]]) -> d
     block = sum(blocks) / len(blocks) if blocks else 0
     b, c = per_stage(base), per_stage(cand)
     if block <= 0:
-        # An arm with no text (S) must send exactly A's prompts: any difference is a leak.
+        # An arm with no text (S) must send exactly A's prompts: any difference is a leak. Only
+        # the scripted engine's token counts are exact (its prompt tokens are the prompt's
+        # length / 4); on a real engine the sizes vary run to run, so it is not judged there.
+        if not exact:
+            return {"block_tokens": 0, "stages": {}, "missed": [], "text_free": None,
+                    "leaked": []}
         leaked = sorted(s for s in c if s in b and abs(c[s][0] - b[s][0]) > 0.5)
         return {"block_tokens": 0, "stages": {}, "missed": [], "text_free": not leaked,
                 "leaked": leaked}
@@ -296,7 +302,10 @@ def arm_vs_base(base: dict[str, Any], cand: dict[str, Any], *, rules: dict[str, 
                          "arm": [round(cs["min"] * 100, 1), round(cs["max"] * 100, 1)]},
                findings={"A": findings_totals(base["results"]),
                          "arm": findings_totals(cand["results"])},
-               injection=injection_check(base["results"], cand["results"]))
+               injection=injection_check(
+                   base["results"], cand["results"],
+                   exact=all(str((rep.get("run") or {}).get("engine") or "") == "scripted"
+                             for rep in (base, cand))))
     return out
 
 
@@ -312,11 +321,23 @@ def _context(v: dict[str, Any]) -> str:
     return "use project context instead"
 
 
+#: What the table says each arm does NOT measure.
+NOT_COVERED = {
+    "C": "skills and MCP tools are named in C's text, not granted (granting them would install "
+         "the template's playbook on a shared role)",
+    "S": "design-panel seats (T8): a code task holds no design meeting, so only build-agent "
+         "staffing is measured",
+}
+RANKER_WAIT = "waits for the ranker fix (#473): not decided"
+
+
 def decide(reports: dict[tuple[str, str], dict[str, Any]], *, models: list[str],
-           arms: list[str], rules: dict[str, Any], rule: dict[str, Any]) -> list[dict[str, Any]]:
+           arms: list[str], rules: dict[str, Any], rule: dict[str, Any],
+           ranker_fix: str = "present") -> list[dict[str, Any]]:
     """The decision table: one row per (place, model). `reports[(model, arm)]` is that cell's
     harness-bench report. Each context arm is judged against the template arm whose tokens it
-    spends (DB against B, DC against C)."""
+    spends (DB against B, DC against C). With `ranker_fix` absent, S's numbers are reported
+    but S is not decided: its pick is the ranker's known-wrong one until PR #473 lands."""
     rows = []
     for model in models:
         base = reports.get((model, BASELINE))
@@ -342,13 +363,13 @@ def decide(reports: dict[tuple[str, str], dict[str, Any]], *, models: list[str],
                 if ctx:
                     decision = _context(vs[ctx[0]])
             rows.append({"place": RUN_TIME, "model": model, "decision": decision,
-                         "arms": {a: vs[a] for a in run_arms}})
+                         "arms": {a: vs[a] for a in run_arms},
+                         **({"not_covered": NOT_COVERED["C"]} if "C" in vs else {})})
         if "S" in vs:
             rows.append({"place": DESIGN_TIME, "model": model,
-                         "decision": _keep("S", vs["S"]) if vs["S"]["worth"] else "drop",
-                         "arms": {"S": vs["S"]},
-                         "not_covered": "design-panel seats (T8): a code task holds no design "
-                                        "meeting, so only build-agent staffing is measured"})
+                         "decision": (RANKER_WAIT if ranker_fix != "present"
+                                      else _keep("S", vs["S"]) if vs["S"]["worth"] else "drop"),
+                         "arms": {"S": vs["S"]}, "not_covered": NOT_COVERED["S"]})
     return rows
 
 
@@ -384,7 +405,9 @@ def render_decisions(rows: list[dict[str, Any]]) -> str:
             inj = v.get("injection") or {}
             if "text_free" in inj:
                 lines.append(f"{row['model']} {arm} sends A's prompts: "
-                             + ("yes, every stage identical in size" if inj["text_free"]
+                             + ("not checked (a real engine's token counts are not exact)"
+                                if inj["text_free"] is None
+                                else "yes, every stage identical in size" if inj["text_free"]
                                 else f"NO, differs at {', '.join(inj['leaked'])}"))
             if not inj.get("block_tokens") or (row["model"], arm) in seen:
                 continue
@@ -396,6 +419,25 @@ def render_decisions(rows: list[dict[str, Any]]) -> str:
                          + (f"; in the resumed session: {', '.join(inj['resumed'])}"
                             if inj.get("resumed") else "")
                          + (f"; MISSED {', '.join(inj['missed'])}" if inj.get("missed") else ""))
+    return "\n".join(lines)
+
+
+def render_text_tokens(plans: dict[tuple[str, str], dict[str, Any]], tasks: list[str],
+                       arms: Iterable[str]) -> str:
+    """The text each arm actually sent per task, in tokens; a context arm shows its budget too
+    (a small fixture can run out of project before the budget does)."""
+    shown = [a for a in arms if a != BASELINE]
+    lines = ["text tokens per arm and task (context arms: sent of budget):",
+             f"  {'task':<22}" + "".join(f"{a:>15}" for a in shown)]
+    for t in tasks:
+        cells = []
+        for a in shown:
+            p = plans.get((t, a)) or {}
+            cell = str(p.get("block_tokens", "-"))
+            if p.get("budget_tokens"):
+                cell += f" of {p['budget_tokens']}"
+            cells.append(f"{cell:>15}")
+        lines.append(f"  {t:<22}" + "".join(cells))
     return "\n".join(lines)
 
 

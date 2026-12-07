@@ -1085,9 +1085,10 @@ def cmd_ab(args: argparse.Namespace) -> int:
             return EXIT_OK
         # THE REAL RUN: the operator approves exactly this plan's spend, by its key.
         if args.approve_spend != est["spend_key"]:
-            raise Refused(f"a real A/B run spends about ${est['total_usd']:.2f}: run --estimate, "
-                          f"and pass --approve-spend {est['spend_key']} once the operator has "
-                          "approved that spend (a changed plan has a new key)")
+            # The key is NEVER echoed here: a refusal that printed it could be copied by an agent
+            # to approve its own spend. Only --estimate shows it, for the operator to approve.
+            raise Refused("a real A/B run spends money and needs the operator's approval: run "
+                          "--estimate to see the cost and key")
         if args.budget_usd is None or args.budget_usd <= 0:
             raise Refused("a real A/B run needs --budget-usd: the most it may spend in all")
         for lane in lanes:
@@ -1213,15 +1214,17 @@ def cmd_ab(args: argparse.Namespace) -> int:
         if not args.keep_work:
             for sub in ("github", "accept", "bare", "quality"):
                 shutil.rmtree(work / sub, ignore_errors=True)
+    fixes = sorted({p["staffing"]["staffed"]["ranker_fix"] for p in plans.values()})
     rows = mx.decide(reports, models=[lane["name"] for lane in lanes], arms=arms, rules=rules,
-                     rule=cfg.get("decision") or {})
+                     rule=cfg.get("decision") or {},
+                     ranker_fix="present" if fixes == ["present"] else "absent")
     print("", flush=True)
     print(mx.render_decisions(rows), flush=True)
+    print(mx.render_text_tokens(plans, task_ids, arms), flush=True)
     if "S" in arms:
-        fix = sorted({p["staffing"]["staffed"]["ranker_fix"] for p in plans.values()})
-        say("arm S staffing: ranker fix " + "/".join(fix)
-            + ("" if fix == ["present"] else " (T4's stack/domain checks, PR #473, are not on "
-               "this base: S used the best-ranked template)"))
+        say("arm S staffing: ranker fix " + "/".join(fixes)
+            + ("" if fixes == ["present"] else " (T4's stack/domain checks, PR #473, are not on "
+               "this base: S is reported but waits for the fix before it is decided)"))
     summary = {"matrix": cfg["matrix"], "version": cfg["version"], "dry_run": bool(args.dry_run),
                "tasks": task_ids, "arms": arms, "models": [lane["name"] for lane in lanes],
                "repeat": repeat, "boss_sha": boss_sha, "boss_dirty": dirty,

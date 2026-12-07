@@ -263,10 +263,14 @@ def test_a_real_run_needs_the_operators_spend_key(tmp_path):
     key = next(line.split()[2].rstrip(":") for line in est.stdout.splitlines()
                if line.startswith("spend key"))
     refused = _bench("--models", "deepseek", "--arms", "A,B", "--repeat", "1", tmp_path=tmp_path)
-    assert refused.returncode == 2 and f"--approve-spend {key}" in refused.stderr
     wrong = _bench("--models", "deepseek", "--arms", "A,B", "--repeat", "1",
                    "--approve-spend", "000000000000", tmp_path=tmp_path)
-    assert wrong.returncode == 2 and "approve" in wrong.stderr
+    for done in (refused, wrong):
+        # A refusal never echoes the key: an agent must not be able to copy it and approve
+        # its own spend. Only --estimate shows it, to the operator.
+        assert done.returncode == 2
+        assert "run --estimate to see the cost and key" in done.stderr
+        assert key not in done.stderr and key not in done.stdout
     no_budget = _bench("--models", "deepseek", "--arms", "A,B", "--repeat", "1",
                        "--approve-spend", key, tmp_path=tmp_path)
     assert no_budget.returncode == 2 and "--budget-usd" in no_budget.stderr
@@ -343,6 +347,54 @@ def test_project_context_is_judged_at_its_template_arms_tokens():
     rows = _decide({"A": _report("A", [0] * 5), "B": _report("B", [0] * 5),
                     "DB": _report("DB", [2] * 5)})
     assert rows["run_time"]["decision"] == "use project context instead"
+
+
+def test_staffing_waits_for_the_ranker_fix_and_c_says_what_it_does_not_grant():
+    cells = {"A": _report("A", [1] * 5), "C": _report("C", [1] * 5), "S": _report("S", [3] * 5)}
+    reports = {("m", a): r for a, r in cells.items()}
+    rows = {r["place"]: r for r in matrix.decide(reports, models=["m"], arms=list(cells),
+                                                 rules=RULES, rule=RULE, ranker_fix="absent")}
+    assert rows["design_time"]["decision"] == "waits for the ranker fix (#473): not decided"
+    assert "not granted" in rows["run_time"]["not_covered"]
+    text = matrix.render_decisions(list(rows.values()))
+    assert "WAITS FOR THE RANKER FIX" in text and "skills and MCP tools are named" in text
+
+
+def test_the_text_free_check_is_judged_only_where_token_counts_are_exact():
+    base, cand = _report("A", [3]), _report("S", [3])
+    for r in base["results"] + cand["results"]:
+        r["calls"] = {"by_stage": {"implement": {"calls": 1, "tokens_in": 1000}}}
+    cand["results"][0]["calls"]["by_stage"]["implement"]["tokens_in"] = 1900
+    got = matrix.injection_check(base["results"], cand["results"], exact=False)
+    assert got["text_free"] is None
+    assert "not checked" in matrix.render_decisions(
+        [{"place": "design_time", "model": "m", "decision": "drop",
+          "arms": {"S": {"injection": got}}}])
+
+
+def test_the_code_task_pipeline_never_reads_the_roles_memory_pack():
+    """Why S may run as the shipped role and still be compared with A: the governed build never
+    calls pe_memory (the role's mission, guide skills and steers), so the role's own text cannot
+    reach its prompts. If a build ever starts calling it, this fails, and S must then be
+    labelled as staffing plus the role's shipped instructions."""
+    import subprocess as sp
+
+    def callers(name):
+        hits = sp.run(["git", "grep", "-n", f"{name}(", "--", "engine/boss_engine", "apps"],
+                      cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
+        return [h for h in hits if f"def {name}(" not in h and "/pe_memory.py:" not in h]
+
+    # The one call into pe_memory is inside build_prompt_with_agent_setup, which nothing calls.
+    assert callers("build_prompt_with_agent_setup") == []
+    recall = callers("recall_for_build")
+    assert len(recall) == 1 and "governed_code_task_service.py" in recall[0], recall
+    assert callers("_load_guide_skills") == []
+
+
+def test_the_table_shows_the_tokens_each_arm_sent(plans):
+    text = matrix.render_text_tokens({(TASK, a): p for a, p in plans.items()}, [TASK],
+                                     list(plans))
+    assert f"{plans['DC']['block_tokens']} of {plans['DC']['budget_tokens']}" in text
 
 
 def test_staffing_is_judged_apart_and_the_panel_is_not_claimed():
