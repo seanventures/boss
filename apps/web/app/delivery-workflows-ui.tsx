@@ -80,6 +80,7 @@ import { forEachProgress } from "../lib/workflow-for-each";
 import { LearnedStrip } from "./knowledge/learned-strip";
 import { FULL_PAGE, PAGE_PARAM, readFullPage } from "./workflows/full-page";
 import { RunWorkLine } from "./workflows/run-work-line";
+import { CodeHoldForm } from "./workflows/code-hold-form";
 import { projectHref } from "../lib/project-experience";
 
 // Moved to app/workflows/ (Workflow Studio, phase 0); re-exported so existing imports hold.
@@ -2543,7 +2544,6 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
   const [accReport, setAccReport] = useState(false);
   // The code-hold answer being asked for (accept / migrate) and its reason, inline on the run.
   const [holdAsk, setHoldAsk] = useState<"accept" | "migrate" | null>(null);
-  const [holdWhy, setHoldWhy] = useState("");
   const closeAccReport = useCallback(() => setAccReport(false), []);
   // ON THE FULL PAGE THE WHOLE FLOW FITS FIRST: a 21-step run with loops and lanes is read as a
   // whole, then at 100% to read one part. In the row it stays roomy (FlowLane's run default).
@@ -2751,36 +2751,12 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
       <RunActionsBar run={run} busy={busy} handlers={{
         recheck: onRecheck, stop: onStop, stop_and_rerun: onStopAndRerun, rerun: onRerun,
         remove: onDelete, build_on_research: onBuildOnThis,
-        accept_code_change: () => { setHoldAsk("accept"); setHoldWhy(""); },
-        migrate_to_running_code: () => { setHoldAsk("migrate"); setHoldWhy(""); },
+        accept_code_change: () => setHoldAsk("accept"),
+        migrate_to_running_code: () => setHoldAsk("migrate"),
       }} />
       {holdAsk && onCodeHold ? (
-        <form className="dw-retry-panel" data-testid="dw-code-hold-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!holdWhy.trim()) return;
-                onCodeHold(holdAsk, holdWhy.trim());
-                setHoldAsk(null);
-                setHoldWhy("");
-              }}>
-          <label>
-            {holdAsk === "accept"
-              ? "What did you review? The rest of the run will use the new code."
-              : "Why move this run to the running BOSS release?"}
-            <input type="text" value={holdWhy} autoFocus required
-                   data-testid="dw-code-hold-reason"
-                   placeholder="kept on the run's record"
-                   onChange={(e) => setHoldWhy(e.target.value)} />
-          </label>
-          <div className="dw-retry-actions">
-            <button type="submit" className="cap-btn primary"
-                    disabled={!!busy || !holdWhy.trim()} data-testid="dw-code-hold-confirm">
-              {holdAsk === "accept" ? "Resume on the new code" : "Move to the running code"}
-            </button>
-            <button type="button" className="linklike"
-                    onClick={() => { setHoldAsk(null); setHoldWhy(""); }}>Cancel</button>
-          </div>
-        </form>
+        <CodeHoldForm key={holdAsk} ask={holdAsk} busy={busy} onCancel={() => setHoldAsk(null)}
+                      onAnswer={(choice, why) => { onCodeHold(choice, why); setHoldAsk(null); }} />
       ) : null}
       {/* Share this run: a press, never a setting (docs/product/RUN_SCORECARDS.md). */}
       <ShareRunButton projectId={projectId} actor={actor} unitKind="workflow_run" unitId={run.id} />
