@@ -106,6 +106,9 @@ class Settings(BaseSettings):
     # AGENT TEMPLATE LINKS (BOSSAPP-1564, services/agent_templates.py): which Agency template each
     # agent relates to, and the mapper that links them at seed, boot and create. On by default.
     agent_template_links_enabled: bool = Field(default=True, alias="BOSS_AGENT_TEMPLATE_LINKS")
+    # A NEW AGENT FROM A TEMPLATE (BOSSAPP-1565, services/agent_from_template.py): its own role,
+    # the template's playbook and profile, the skills and MCP servers chosen. On by default.
+    agent_from_template_enabled: bool = Field(default=True, alias="BOSS_AGENT_FROM_TEMPLATE")
     # STEP STAFFING (BOSSAPP-1567, services/step_staffing.py): when a run starts from a prompt,
     # propose an agent for each step from the prompt, the project's agents and their templates,
     # recorded on the run. Off: every run starts with the workflow's own agents. On by default.

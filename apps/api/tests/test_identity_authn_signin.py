@@ -220,6 +220,29 @@ def test_a1_stuffing_from_one_ip_is_429_with_retry_after(world, engine):
     assert int(res.headers["Retry-After"]) >= 1
 
 
+def test_a1_stuffing_that_straddles_a_minute_boundary_is_still_429(world, engine, monkeypatch):
+    """The limit holds for every 60 s span, not per calendar minute: a burst that crosses the
+    boundary (the slow-gate flake of the test above) or 20 at :59 + 20 at :00 is still refused."""
+    import types
+
+    from boss_engine.identity import ratelimit
+
+    boundary = 1_800_000_000 - 1_800_000_000 % 3600
+    clock = {"now": boundary - 0.5}
+    monkeypatch.setattr(ratelimit, "time", types.SimpleNamespace(time=lambda: clock["now"]))
+    client = fresh_client()
+    statuses = []
+    for i in range(25):
+        if i == 10:
+            clock["now"] = boundary + 0.2          # the minute (and hour) rolls over mid-burst
+        res = client.post("/v1/auth/login", json={"email": f"y{i}@example.test", "password": "p" * 12},
+                          headers=HEADERS)
+        statuses.append(res.status_code)
+        clock["now"] += 0.01
+    assert statuses == [401] * 20 + [429] * 5
+    assert 1 <= int(res.headers["Retry-After"]) <= 61
+
+
 def test_a2_soft_lock_spares_the_owners_familiar_device_and_passkeys(world, engine):
     make_user(engine, "kim@example.test", role="owner")
     owner_device = fresh_client()

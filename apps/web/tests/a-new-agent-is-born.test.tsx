@@ -261,7 +261,16 @@ describe("From template: a shipped role keeps its face", () => {
     await settle();
     expect($('[data-testid="aq-template-agency_security_appsec_engineer"]')).not.toBeNull();
     expect($('[data-testid="aq-template-agency_engineering_ai_engineer"]')).toBeNull();
-    await click($('[data-testid="aq-template-agency_security_appsec_engineer"] button'));
+    // "Create agent" opens the new-agent form under the row, on its own role (BOSSAPP-1565).
+    expect($('[data-testid="aq-template-add-agency_security_appsec_engineer"]')!.getAttribute("title"))
+      .toContain("shared agent security_reviewer");
+    // Owners and admins only, as Add: the same permission (agent:publish), refused with its reason.
+    expect($('[data-testid="aq-template-create-agency_security_appsec_engineer"]')!.getAttribute("data-permission"))
+      .toBe("agent:publish");
+    await click($('[data-testid="aq-template-create-agency_security_appsec_engineer"]'));
+    expect($('[data-testid="aq-template-open-agency_security_appsec_engineer"]')).not.toBeNull();
+    // "Add to <role>" installs onto the shared agent; "Create agent" (BOSSAPP-1565) is the other.
+    await click($('[data-testid="aq-template-add-agency_security_appsec_engineer"]'));
     expect(calls.some((c) => c.method === "POST" && c.url.includes("/v1/agent-studio/templates/agency_security_appsec_engineer/install"))).toBe(true);
   });
 });
