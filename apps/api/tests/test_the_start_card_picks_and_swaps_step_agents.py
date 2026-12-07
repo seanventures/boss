@@ -277,6 +277,32 @@ def test_no_other_door_writes_step_agents_unchecked(world, client, engine, proje
     assert other_work not in stored[step_agents.RUN_STEP_AGENTS].values()
 
 
+def test_a_replayed_failure_checks_its_swaps_again(world, client, engine, project):
+    """failure_replay copies a failed run's input; its start-card swaps are checked again, so a
+    swap whose agent was paused since is dropped and the step goes back to BOSS's proposal."""
+    from boss_engine.services.failure_replay import replay
+
+    with world.acting_as(world.ctx(world.owner)):
+        r = _start(client, project, {"kind": "feature", "text": UI,
+                                     "step_agents": {"build": "backend_engineer"}})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    with engine.begin() as db:
+        pid = db.execute(text("SELECT id FROM projects WHERE slug = :s"),
+                         {"s": project}).scalar()
+        db.execute(text("UPDATE workflow_runs SET status = 'failed' WHERE id = :r"), {"r": run_id})
+        kept = replay(db, project_id=pid, run_id=run_id, actor="ceo", click_id="c1")
+    copy = _run_input(engine, kept["run_id"])
+    assert copy[step_agents.RUN_STEP_AGENTS]["build"] == "backend_engineer", "still valid: kept"
+    with engine.begin() as db:
+        db.execute(text("UPDATE roles SET lifecycle = 'paused' WHERE project_id = :p "
+                        "AND role_key = 'backend_engineer'"), {"p": pid})
+        dropped = replay(db, project_id=pid, run_id=run_id, actor="ceo", click_id="c2")
+    copy = _run_input(engine, dropped["run_id"])
+    assert "backend_engineer" not in (copy.get(step_agents.RUN_STEP_AGENTS) or {}).values(), \
+        "a swap whose agent was paused since is never copied"
+
+
 def _start_door(client, project, run_input):
     body = {"project_id": project, "workflow_key": "minor_feature", "input": run_input}
     r = client.post("/v1/delivery-workflows/start", json=body)

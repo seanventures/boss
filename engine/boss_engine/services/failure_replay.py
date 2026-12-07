@@ -92,6 +92,12 @@ def replay(
 
     new_id = make_id("wfr")
     inputs = _inputs(source["input"])
+    # THE START CARD'S SWAPS are checked again, never copied as they were (an agent paused since,
+    # or a Passport changed, drops its swap): input.step_agents is server-only.
+    from .start_card_staffing import recheck
+
+    inputs = recheck(connection, get_settings(), project_id,
+                     str(source["workflow_version_id"]), inputs)
     inserted = connection.execute(
         text(
             """

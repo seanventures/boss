@@ -386,7 +386,7 @@ function MakeSheet({ step, templateId, projectId, actor, onTemplate, onMade, onC
           <TemplateAgentForm key={templateId} projectId={projectId} actor={actor} templateId={templateId} onCancel={onClose}
                              onMade={(m) => onMade(m.role_key)} />
         ) : null}
-        <p className="sca-ro" data-testid="sca-make-preset"><Info size={14} aria-hidden /><span>Its Passport preset is the template&apos;s base role{step.defaultKey ? <>, the same kind of work as <b>{step.defaultAgent?.name ?? step.defaultKey}</b></> : null}: it can run {step.label} and nothing more. Created on this project and picked for <b>{step.label}</b> in this run; other runs rank it like any agent.</span></p>
+        <p className="sca-ro" data-testid="sca-make-preset"><Info size={14} aria-hidden /><span>It gets its template&apos;s permissions. If those do not cover <b>{step.label}</b>, BOSS says why and keeps its own pick. Created on this project and picked for {step.label} in this run; other runs rank it like any agent.</span></p>
       </div>
     </>
   );

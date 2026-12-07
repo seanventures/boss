@@ -643,3 +643,36 @@ def start_agents(engine: Any, settings: Any, project_id: str, *, run_input: dict
     if made["refused"] and not drop_refused:
         raise PickRefused(made["refused"])
     return dict(made["start_agents"])
+
+
+def recheck(connection: Connection, settings: Any, project_id: str, version_id: str,
+            run_input: dict[str, Any]) -> dict[str, Any]:
+    """A run's input COPIED into a new run (a replay of a failure), with its start-card swaps
+    checked again against the project as it is NOW: a swap whose agent was paused, lost its
+    Passport or its skills since, or that would now cross separation of duties, is dropped and
+    the step goes back to BOSS's proposal. The map is never copied unchecked. Never raises: on
+    any doubt every swap is dropped."""
+    picks = run_input.get(step_agents.RUN_STEP_AGENTS) if isinstance(run_input, dict) else None
+    out = {k: v for k, v in (run_input or {}).items() if k != step_agents.RUN_STEP_AGENTS}
+    if not isinstance(picks, dict) or not picks or not enabled(settings):
+        return out
+    try:
+        from . import workflows
+
+        with connection.begin_nested():
+            version = workflows._version_row(connection, project_id, str(version_id))  # noqa: SLF001
+            spec = workflows._published_spec(  # noqa: SLF001
+                version["spec"], workflows.project_roster(connection, project_id))
+            proposal = run_input.get(T4.RUN_STAFFING)
+            if not isinstance(proposal, dict) or not proposal.get("steps"):
+                proposal = T4.propose(connection, settings, project_id, spec,
+                                      T4.brief_of(run_input), model_ready=False)
+            made = build(connection, settings, project_id, spec, proposal, run_input,
+                         {str(k): str(v) for k, v in picks.items() if v})
+    except Exception:  # noqa: BLE001 — unsure: BOSS's proposal staffs the copy
+        _log.warning("start card: swaps of a replayed run not re-checked; dropped", exc_info=True)
+        return out
+    if made["start_agents"]:
+        out[step_agents.RUN_STEP_AGENTS] = dict(made["start_agents"])
+    return out
+
