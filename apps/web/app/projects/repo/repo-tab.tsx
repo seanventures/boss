@@ -23,7 +23,7 @@
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowsLeftRight, CaretDown, ClockCounterClockwise, Code, Copy, FileCode, FolderOpen, GitBranch, GitCommit, Hammer, Info, TestTube,
+  ArrowClockwise, ArrowsLeftRight, CaretDown, ClockCounterClockwise, Code, Copy, FileCode, FolderOpen, GearSix, GitBranch, GitCommit, Hammer, Info, TestTube,
   GitPullRequest, MagnifyingGlass, PencilSimple, Tag, UserList, X,
 } from "@phosphor-icons/react";
 import type {
@@ -46,7 +46,7 @@ import "../../changes/[projectId]/[number]/change-set.css";
 import "./repo.css";
 import {
   ageBucket, ageWords, byDay, byFile, defaultCompare, filterRefs, initials, parentOf, prCounts, prForCompare, prFromRow, readmeOf,
-  readRepoState, repoApi, repoCommitHref, repoHref, repoPatch, repoRefusal, sizeWords, type RepoPr, type RepoState,
+  readRepoState, repoApi, EMPTY_TREE, distinctRepos, filterMessages, markHits, repoCommitHref, repoHref, repoPatch, repoRefusal, sizeWords, type RepoPr, type RepoState,
   type RepoView, changeLabel, headerComment, mergeCommits, prFromMessage, provenanceApi, relatedTests,
   type RepoAbout, type RepoChange, type RepoLink, type RepoLinks,
 } from "./repo-state";
@@ -76,7 +76,10 @@ function useRepoUrl(): [RepoState, (s: Partial<RepoState>, mode?: "push" | "repl
     return () => window.removeEventListener("popstate", read);
   }, []);
   const go = useCallback((s: Partial<RepoState>, mode: "push" | "replace" = "push") => {
-    writePxUrl(repoPatch(s), mode);
+    // THE REF STAYS UNLESS A MOVE NAMES ONE (walk R-6): Compare, a commit's diff and back to
+    // Commits are all still on the branch the person picked. `ref: null` is the default branch.
+    const next = "ref" in s ? s : { ...s, ref: readRepoState(window.location.search).ref };
+    writePxUrl(repoPatch(next), mode);
     setSt(readRepoState(window.location.search));
   }, []);
   return [st, go];
@@ -139,7 +142,15 @@ function RepoInner({ ctx, fallback }: { ctx: PxCtx; fallback: React.ReactNode })
       <section className="px-card rp" data-testid="rp-refused" aria-label="Repository">
         <div className="px-card-h"><GitBranch size={15} aria-hidden /><b>Repository</b></div>
         <p className="px-faint" role="alert">{refs.error}</p>
-        <button type="button" className="px-btn" onClick={refs.reload} data-testid="rp-retry">Try again</button>
+        <div className="rp-refused-acts">
+          <button type="button" className="lr-btn" data-kind="primary" onClick={refs.reload} data-testid="rp-retry"
+                  title="Read the repository again">
+            <ArrowClockwise size={13} aria-hidden />Try again</button>
+          {refs.code === "repository_access_refused" || refs.code === "repository_unreachable" ? (
+            <button type="button" className="lr-btn" data-kind="ghost" onClick={() => ctx.tab("settings", { section: "repos" })} data-testid="rp-settings-repos"
+                    title="This project's repositories and their GitHub connection: test it, or save its credential again">
+              <GearSix size={13} aria-hidden />Settings › Repos</button>) : null}
+        </div>
       </section>
     );
   }
@@ -150,12 +161,12 @@ function RepoInner({ ctx, fallback }: { ctx: PxCtx; fallback: React.ReactNode })
   return (
     <section className="rp" aria-label="Repository" data-testid="rp" data-view={st.view}>
       <div className="rp-bar" role="toolbar" aria-label="Repository">
-        {r.repositories.length > 1 ? (
+        {distinctRepos(r.repositories).length > 1 ? (
           <label className="rp-repo" title="Which repository of this project">
             <FolderOpen size={14} aria-hidden />
             <select className="gr-select" aria-label="Repository" data-testid="rp-repo" value={st.repo ?? r.repository.id ?? r.repository.full_name}
                     onChange={(e) => go({ view: st.view === "blame" ? "code" : st.view, repo: e.target.value })}>
-              {r.repositories.map((x) => <option key={x.id ?? x.full_name} value={x.id ?? x.full_name}>{x.full_name}{x.role ? ` · ${x.role}` : ""}</option>)}
+              {distinctRepos(r.repositories).map((x) => <option key={x.id ?? x.full_name} value={x.id ?? x.full_name}>{x.full_name}{x.role ? ` · ${x.role}` : ""}</option>)}
             </select>
           </label>) : <span className="rp-name cs-mono" data-testid="rp-name" title={r.repository.full_name}>{r.repository.full_name.split("/").pop()}</span>}
         {st.view !== "compare" && st.view !== "pulls" ? (
@@ -269,7 +280,7 @@ function AboutFile({ ctx, st, go, refName, path, paths, changed, onCommit }: {
     <aside className="rp-about" aria-label="About this file" data-testid="rp-about">
       <section>
         <h4 className="rp-about-h"><Info size={13} aria-hidden />About this file</h4>
-        <p className="cs-small" data-testid="rp-about-said">{said ?? <span className="cs-faint">Its first lines say nothing about it.</span>}</p>
+        <p className="cs-small" data-testid="rp-about-said">{said ?? <span className="cs-faint">No summary in its opening comment.</span>}</p>
       </section>
       <section>
         <h4 className="rp-about-h"><GitCommit size={13} aria-hidden />Changed in</h4>
@@ -326,7 +337,11 @@ function SearchView({ pid, st, go, refName }: { pid: string; st: RepoState; go: 
             <button type="button" className="lr-link cs-mono cs-ell" onClick={() => go({ repo: st.repo, ref: st.ref, view: "code", path: g.file })} data-testid="rp-search-file">{g.file}</button></h3>
           <ul className="rp-clist">{g.items.map((m) => (
             <li key={`${m.line}`} className="rp-crow cs-mono" data-testid="rp-search-hit">
-              <span className="cs-faint">{m.line}</span><span className="cs-ell">{m.text}</span></li>))}</ul>
+              <button type="button" className="rp-hit" title={`Open ${g.file} at line ${m.line}`} data-testid="rp-search-open"
+                      onClick={() => go({ repo: st.repo, ref: st.ref, view: "code", path: g.file, line: m.line })}>
+                <span className="cs-faint rp-hit-n">{m.line}</span>
+                <span className="cs-ell">{markHits(m.text, q).map((part, i) => (part.hit ? <mark key={i} className="rp-mark">{part.t}</mark> : <React.Fragment key={i}>{part.t}</React.Fragment>))}</span>
+              </button></li>))}</ul>
         </section>))}
       {hits.data && !groups.length ? <p className="cs-empty">Nothing matches at {refName ?? "this ref"}.</p> : null}
     </div>
@@ -335,8 +350,10 @@ function SearchView({ pid, st, go, refName }: { pid: string; st: RepoState; go: 
 
 // ── the branch and tag picker (W3a ①) ───────────────────────────────────────────────────────
 
-function RefPicker({ refs, current, onPick, links }: {
+function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = null, tip }: {
   refs: RepoRefsResponse; current: string | null; onPick: (name: string) => void; links: Record<string, RepoLink>;
+  /** Compare's two pickers: their own test ids, and the word before the name ("base", "compare"). */
+  testid?: string; label?: string | null; tip?: string;
 }) {
   const age = useAge();
   const [open, setOpen] = useState(false);
@@ -354,13 +371,15 @@ function RefPicker({ refs, current, onPick, links }: {
   const list = filterRefs(kind === "branches" ? refs.branches : refs.tags, q);
   const isTag = refs.tags.some((t) => t.name === current);
   const isSha = !!current && !refs.branches.some((b) => b.name === current) && !isTag;
-  const label = isSha ? current!.slice(0, 7) : current ?? "—";
+  const name = isSha ? current!.slice(0, 7) : current ?? "Pick…";
   return (
     <div className="rp-ref" ref={box}>
-      <button type="button" className="lr-btn" data-kind="ghost" aria-expanded={open} aria-haspopup="dialog" data-testid="rp-ref"
-              title={`Switch branch or tag · ${refs.branches.length} branches, ${refs.tags.length} tags`} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="lr-btn" data-kind="ghost" aria-expanded={open} aria-haspopup="dialog" data-testid={testid}
+              aria-label={label ? `${label}: ${name}` : undefined}
+              title={tip ?? `Switch branch or tag · ${refs.branches.length} branches, ${refs.tags.length} tags`} onClick={() => setOpen((v) => !v)}>
         {isTag ? <Tag size={13} aria-hidden /> : isSha ? <GitCommit size={13} aria-hidden /> : <GitBranch size={13} aria-hidden />}
-        <span className="cs-mono rp-ref-n" data-testid="rp-ref-name">{label}</span><CaretDown size={11} aria-hidden /></button>
+        {label ? <span className="cs-faint cs-small">{label}</span> : null}
+        <span className="cs-mono rp-ref-n" data-testid={`${testid}-name`}>{name}</span><CaretDown size={11} aria-hidden /></button>
       {open ? (
         <div className="gr-pop rp-refpop" role="dialog" aria-label="Switch branch or tag" data-testid="rp-refpop">
           <label className="lr-goto"><MagnifyingGlass size={13} aria-hidden />
@@ -381,7 +400,7 @@ function RefPicker({ refs, current, onPick, links }: {
                   <span className="cs-spacer" /><span className="cs-faint cs-small">{age(x.date)}</span>
                 </button>
               </li>))}
-            {!list.length ? <li className="cs-empty">Nothing matches.</li> : null}
+            {!list.length ? <li className="cs-empty" data-testid="rp-ref-none">{q.trim() ? "Nothing matches." : kind === "tags" ? "No tags yet." : "No branches yet."}</li> : null}
           </ul>
         </div>) : null}
     </div>
@@ -439,7 +458,7 @@ function CodeView({ ctx, st, go, refName, tree, paths, onCommit }: {
           <div className="lr-file-h"><FolderOpen size={14} aria-hidden />
             <span className="gr-crumb-w"><Breadcrumb path={`${st.path}/`} onFolder={(f) => open(f)} /></span></div>) : null}
         {shown ? (
-          <div className="rp-filewrap">
+          <div className="rp-filewrap" data-rail={isFile || undefined}>
             <FileOrBlame ctx={ctx} st={st} go={go} refName={refName} path={shown} blame={st.view === "blame"} readme={!isFile}
                          onFolder={(f) => { setReveal({ path: f, n: Date.now() }); }} onCommit={onCommit} />
             {isFile ? <AboutFile ctx={ctx} st={st} go={go} refName={refName} path={shown} paths={paths}
@@ -495,19 +514,26 @@ function FileOrBlame({ ctx, st, go, refName, path, blame, readme, onFolder, onCo
       {(blame ? bl.error : file.error) ? <p className="cs-error" role="alert" data-testid="rp-file-error">{blame ? bl.error : file.error}</p> : null}
       {(blame ? bl.loading : file.loading) ? <div className="cs-loading" role="status" aria-label="Reading the file"><i /><i /></div> : null}
       {!blame && f && f.text == null ? <p className="cs-empty" data-testid="rp-file-note">{f.message ?? (f.binary ? "A binary file." : "Too large to show.")}</p> : null}
-      {!blame && f && f.text != null ? <FileBody text={f.text} toks={toks} label={`${path} at ${refName ?? ""}`} /> : null}
+      {!blame && f && f.text != null ? <FileBody text={f.text} toks={toks} label={`${path} at ${refName ?? ""}`} line={readme ? null : st.line ?? null} /> : null}
       {blame && bl.data ? <BlameBody b={bl.data} onCommit={onCommit} onBefore={(sha) => go({ repo: st.repo, view: "blame", ref: sha, path })} /> : null}
     </div>
   );
 }
 
-function FileBody({ text, toks, label }: { text: string; toks: Tok[][] | null; label: string }) {
+function FileBody({ text, toks, label, line = null }: { text: string; toks: Tok[][] | null; label: string; line?: number | null }) {
   const lines = useMemo(() => text.replace(/\n$/, "").split("\n"), [text]);
+  const box = useRef<HTMLDivElement>(null);
+  // A search hit opens the file AT its line (walk R-12): scrolled into the pane and marked.
+  useEffect(() => {
+    if (!line) return;
+    const row = box.current?.querySelector<HTMLElement>(`#L${line}`);
+    if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "center" });
+  }, [line, text]);
   return (
-    <div className="cs-diff lr-filebody" role="region" aria-label={label} tabIndex={0} data-testid="rp-file-body">
+    <div className="cs-diff lr-filebody" role="region" aria-label={label} tabIndex={0} data-testid="rp-file-body" ref={box}>
       <table><tbody>
         {lines.map((t, i) => (
-          <tr key={i} className="cs-ln" id={`L${i + 1}`}>
+          <tr key={i} className="cs-ln" id={`L${i + 1}`} data-hit={line === i + 1 || undefined}>
             <td className="cs-no">{i + 1}</td>
             <td className="cs-code">{toks?.[i] ? toks[i].map((k, ki) => (
               <span key={ki} className="lr-tok" style={{ ["--tk-light" as string]: k.light, ["--tk-dark" as string]: k.dark ?? k.light } as React.CSSProperties}>{k.content}</span>)) : t}</td>
@@ -560,6 +586,7 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [who, setWho] = useState("");
+  const [words, setWords] = useState("");
   const [links, setLinks] = useState<Record<string, RepoLink>>({});
   const roots = about?.scope.scoped ? about.scope.roots : [];
   const appOnly = !st.path && roots.length > 0 && st.scope !== "repo";
@@ -587,7 +614,7 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
   }, [items]); // eslint-disable-line react-hooks/exhaustive-deps
   const next = reads.some((p) => skips[p] != null) ? 1 : null;
   const authors = useMemo(() => [...new Set(items.map((c) => c.author))].sort(), [items]);
-  const shown = who ? items.filter((c) => c.author === who) : items;
+  const shown = filterMessages(who ? items.filter((c) => c.author === who) : items, words);
   return (
     <div className="rp-commits" data-testid="rp-commits">
       <div className="rp-filters">
@@ -597,7 +624,10 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
             <button type="button" className="lr-icon" aria-label="Show the whole branch's history" title="Remove the file filter"
                     onClick={() => go({ repo: st.repo, ref: st.ref, view: "commits" })} data-testid="rp-path-clear"><X size={11} aria-hidden /></button>
           </span>) : null}
-        <select className="gr-select" aria-label="Author" value={who} onChange={(e) => setWho(e.target.value)} data-testid="rp-author">
+        <label className="lr-goto rp-msg-find" title="Show the commits whose message holds these words (of the ones loaded)">
+          <MagnifyingGlass size={13} aria-hidden />
+          <input value={words} onChange={(e) => setWords(e.target.value)} placeholder="Search messages" aria-label="Search messages" data-testid="rp-msg-find" /></label>
+        <select className="gr-select" aria-label="Author" value={who} onChange={(e) => setWho(e.target.value)} data-testid="rp-author" title="Only one author's commits">
           <option value="">Anyone</option>
           {authors.map((a) => <option key={a} value={a}>{a}</option>)}
         </select>
@@ -627,8 +657,8 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
                 <ProvChips link={links[c.sha]} fallback={prFromMessage(pid, repository, c.message)} />
                 <button type="button" className="lr-btn cs-mono" data-kind="ghost" onClick={() => onCommit(c.sha)} title="The commit's diff" data-testid="rp-commit-sha">{c.short}</button>
                 <CopyButton value={c.sha} label="Copy the full sha" />
-                <button type="button" className="lr-icon" aria-label="Browse the code at this commit" title="Browse the code at this commit"
-                        onClick={() => go({ repo: st.repo, view: "code", ref: c.sha, path: "" })} data-testid="rp-commit-browse"><Code size={13} aria-hidden /></button>
+                <button type="button" className="lr-icon" aria-label={st.path ? `${st.path} at this commit` : "Browse the code at this commit"} title={st.path ? `${st.path} at this commit` : "Browse the code at this commit"}
+                        onClick={() => go({ repo: st.repo, view: "code", ref: c.sha, path: st.path })} data-testid="rp-commit-browse"><Code size={13} aria-hidden /></button>
               </li>))}
           </ul>
         </section>))}
@@ -757,7 +787,10 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
   // One commit (G4): base = its parent.
   const parent = useRead<string | null>(st.sha ? `parent:${pid}:${st.repo ?? ""}:${st.sha}` : null, () => parentOf(pid, st.repo, st.sha!));
   const dflt = defaultCompare(refs);
-  const b = st.sha ? parent.data ?? null : st.base ?? dflt?.base ?? refs.default_branch ?? null;
+  // The first commit has no parent: it is compared with the empty tree, so its diff is every
+  // file it added (GitHub's view of a root commit), never "nothing to compare with".
+  const root = !!st.sha && parent.data === null && !parent.loading && !parent.error;
+  const b = st.sha ? (root ? EMPTY_TREE : parent.data ?? null) : st.base ?? dflt?.base ?? refs.default_branch ?? null;
   const h = st.sha ? st.sha : st.head ?? dflt?.head ?? null;
   const cmp = useRead<RepoCompareResponse>(b && h ? `cmp:${pid}:${st.repo ?? ""}:${b}:${h}` : null, () => repoApi.compare(pid, st.repo, b!, h!));
   const { prs } = usePrs(ctx);
@@ -769,24 +802,20 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
   const pr = b && h ? prForCompare(prs, b, h, d?.head_sha) : null;
   const cs = useMemo(() => parseChangeSet({ repository: refs.repository.full_name }), [refs.repository.full_name]);
   const at = useMemo(() => ({ projectId: pid, number: 0 }), [pid]);
-  const names = [...refs.branches.map((x) => x.name), ...refs.tags.map((x) => x.name)];
   const pick = (which: "base" | "head", v: string) => go({ repo: st.repo, view: "compare", base: which === "base" ? v : b, head: which === "head" ? v : h });
+  // The same picker as the bar's (find-as-you-type, branches and tags, BOSS chips), never a
+  // native select (walk R-10).
   const refSelect = (which: "base" | "head", value: string | null) => (
-    <label className="rp-cmp-l" title={which === "base" ? "What it is compared against" : "What it brings"}>
-      <span className="cs-faint cs-small">{which === "base" ? "base" : "compare"}</span>
-      <select className="gr-select cs-mono" aria-label={which === "base" ? "Base" : "Compare"} value={value ?? ""} data-testid={`rp-cmp-${which}`}
-              onChange={(e) => pick(which, e.target.value)}>
-        {value && !names.includes(value) ? <option value={value}>{value.slice(0, 12)}</option> : null}
-        {!value ? <option value="">Pick…</option> : null}
-        {names.map((x) => <option key={x} value={x}>{x}</option>)}
-      </select>
-    </label>);
+    <RefPicker refs={refs} current={value} links={{}} onPick={(v) => pick(which, v)} testid={`rp-cmp-${which}`}
+               label={which === "base" ? "base" : "compare"}
+               tip={which === "base" ? "Base: what it is compared against" : "Compare: what it brings"} />);
   const toolbar = (
     <div className="gr-cmp rp-cmp" role="toolbar" aria-label="What the diff shows" data-testid="rp-cmp-bar">
       {st.sha ? (
         <span className="rp-onecommit" data-testid="rp-onecommit"><GitCommit size={14} aria-hidden />
           <b className="cs-ell">{d?.commits[0]?.message ?? "Commit"}</b><code className="cs-chip">{st.sha.slice(0, 7)}</code>
-          {b ? <button type="button" className="lr-link cs-small" onClick={() => onCommit(b)} data-testid="rp-parent" title="The parent commit's own diff">parent <code>{b.slice(0, 7)}</code></button> : null}
+          {b && b !== EMPTY_TREE ? <button type="button" className="lr-link cs-small" onClick={() => onCommit(b)} data-testid="rp-parent" title="The parent commit's own diff">parent <code>{b.slice(0, 7)}</code></button> : null}
+          {root ? <span className="lr-tag" data-tone="grey" data-testid="rp-root-commit" title="The repository's first commit: every file it added">first commit</span> : null}
           <button type="button" className="lr-icon" onClick={() => go({ repo: st.repo, view: "code", ref: st.sha!, path: "" })}
                   aria-label="Browse the code at this commit" title="Browse the code at this commit"><Code size={13} aria-hidden /></button>
         </span>) : (
@@ -808,7 +837,6 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
   return (
     <div className="rp-compare" data-testid="rp-compare">
       {!st.sha && !dflt && !st.base && !st.head ? <p className="cs-empty" data-testid="rp-cmp-one">This repository has one branch. Pick a tag or a commit to compare.</p> : null}
-      {st.sha && parent.data === null && !parent.loading && !parent.error ? <p className="cs-empty" data-testid="rp-root-commit">This is the first commit; it has no parent to compare with.</p> : null}
       {parent.error ? <p className="cs-error" role="alert">{parent.error}</p> : null}
       {cmp.error ? <p className="cs-error" role="alert" data-testid="rp-cmp-error">{cmp.error}</p> : null}
       {d && !st.sha && d.commits.length ? (

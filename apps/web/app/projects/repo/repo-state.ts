@@ -31,9 +31,11 @@ export type RepoState = {
   q?: string | null;
   /** Commits: "repo" for the whole repository when the project is one app of several. */
   scope?: "repo" | null;
+  /** Code: the line a search hit opened at (scrolled to and marked). */
+  line?: number | null;
 };
 
-const PARAMS = { view: "rv", repo: "repo", ref: "ref", path: "path", base: "base", head: "head", sha: "sha", q: "q", scope: "rscope" } as const;
+const PARAMS = { view: "rv", repo: "repo", ref: "ref", path: "path", base: "base", head: "head", sha: "sha", q: "q", scope: "rscope", line: "line" } as const;
 export const REPO_PARAMS: string[] = Object.values(PARAMS);
 
 const str = (v: string | null): string | null => (v && v.trim() ? v.trim() : null);
@@ -52,6 +54,7 @@ export function readRepoState(search: string): RepoState {
     view, repo: str(p.get(PARAMS.repo)), ref: str(p.get(PARAMS.ref)), path: (p.get(PARAMS.path) ?? "").replace(/^\/+|\/+$/g, ""),
     base: str(p.get(PARAMS.base)), head: str(p.get(PARAMS.head)), sha: str(p.get(PARAMS.sha)), q: str(p.get(PARAMS.q)),
     scope: p.get(PARAMS.scope) === "repo" ? "repo" : null,
+    line: /^[1-9]\d{0,6}$/.test(p.get(PARAMS.line) ?? "") ? Number(p.get(PARAMS.line)) : null,
   };
 }
 
@@ -65,13 +68,16 @@ export function repoPatch(s: Partial<RepoState>): Record<string, string | null> 
   return {
     [PARAMS.view]: v === "code" ? null : v,
     [PARAMS.repo]: keep("repo", true),
-    [PARAMS.ref]: keep("ref", fileish || search || v === "branches"),
+    // The ref rides through every view, Compare and Pull requests included, so Commits after a
+    // compare is still on the branch the person picked (walk R-6).
+    [PARAMS.ref]: keep("ref", true),
     [PARAMS.path]: keep("path", fileish),
     [PARAMS.base]: keep("base", v === "compare" && !s.sha),
     [PARAMS.head]: keep("head", v === "compare" && !s.sha),
     [PARAMS.sha]: keep("sha", v === "compare"),
     [PARAMS.q]: keep("q", search),
     [PARAMS.scope]: keep("scope", v === "commits"),
+    [PARAMS.line]: keep("line", v === "code" && !!s.path),
   };
 }
 
@@ -159,6 +165,35 @@ export function defaultCompare(refs: Pick<RepoRefsResponse, "branches" | "defaul
 }
 
 /** Filter branches or tags as the person types (find-as-you-type, like GitHub's picker). */
+/** The repositories a project reads, one per name (two bindings of one repository are one choice). */
+export function distinctRepos<T extends { full_name: string }>(repos: T[]): T[] {
+  const seen = new Set<string>();
+  return repos.filter((r) => (seen.has(r.full_name.toLowerCase()) ? false : (seen.add(r.full_name.toLowerCase()), true)));
+}
+
+/** A search hit's text in parts, the matches marked (case as the search ran: a regex, else literal). */
+export function markHits(text: string, q: string): { t: string; hit: boolean }[] {
+  if (!q) return [{ t: text, hit: false }];
+  let rx: RegExp;
+  try { rx = new RegExp(q, "g"); } catch { rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"); }
+  const out: { t: string; hit: boolean }[] = [];
+  let at = 0;
+  for (const m of text.matchAll(rx)) {
+    if (!m[0]) break;
+    if (m.index! > at) out.push({ t: text.slice(at, m.index), hit: false });
+    out.push({ t: m[0], hit: true });
+    at = m.index! + m[0].length;
+  }
+  if (at < text.length) out.push({ t: text.slice(at), hit: false });
+  return out.length ? out : [{ t: text, hit: false }];
+}
+
+/** Commits whose message holds the words (find-as-you-type over what is loaded). */
+export function filterMessages<T extends { message: string }>(items: T[], q: string): T[] {
+  const t = q.trim().toLowerCase();
+  return t ? items.filter((c) => c.message.toLowerCase().includes(t)) : items;
+}
+
 export function filterRefs(refs: RepoRef[], q: string): RepoRef[] {
   const t = q.trim().toLowerCase();
   return t ? refs.filter((r) => r.name.toLowerCase().includes(t)) : refs;
@@ -253,7 +288,11 @@ export function prCounts(prs: RepoPr[]): { open: number; merged: number; closed:
   };
 }
 
+/** Git's empty tree: the base a repository's first commit is compared with (the API knows it). */
+export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 /** One commit as a compare: base = its first parent (a root commit has none). */
+
 export async function parentOf(projectId: string, repo: string | null, sha: string): Promise<string | null> {
   const h = await repoApi.commits(projectId, repo, sha, "", 0, 1);
   return h.items[0]?.parents?.[0] ?? null;
