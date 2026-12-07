@@ -40,28 +40,30 @@ mission, outcomes, team and its LINKED template — against the brief and agains
 small prior for the catalogue default (so a specialist must earn the step from the brief) and a
 small bonus or malus from its own finished and failed runs of this step on this project.
 
-A SPECIALIST MUST FIT THE PROJECT, NOT ONE WORD OF THE PROMPT. Given the whole Agency catalogue, the
-words alone gave a web shopping-list fix to the Blender Add-on Engineer: "adding an item" shared
-the one word "add" with "Add-on", and nothing else spoke. So before words count, three facts the
-project and the catalogue already hold are checked (`fit`), and no word list decides any of them:
+A SPECIALIST MUST FIT THE PROMPT AND THE PROJECT, NOT ONE WORD. Given the whole Agency catalogue,
+the words alone gave a web shopping-list fix to the Blender Add-on Engineer: "adding an item"
+shared the one word "add" with "Add-on". Heuristics now only EXCLUDE on certain evidence and only
+TIE-BREAK otherwise; they never make a specialist strong on their own (`fit`):
 
-* STACK — the languages the project is built in (its dossier, else the code graph's files, read
-  by start_project.detect) against the languages a template is written for (stacks' own
-  registry over its name and description). A template tied to another stack is a MISMATCH.
-* DOMAIN — the catalogue's divisions, each the centroid of its templates' words. The candidates'
-  HOME division is where the catalogue's templates for their roles mostly are (Engineering for
-  the builders): its templates do the step's ordinary work, whatever the product is about (a
-  "Sales dashboard" is still engineering). A template from ANOTHER division is a specialist of
-  that domain, and a MISMATCH unless the prompt is about it: the prompt fits that division at
-  least DOMAIN_SHARE of the division it fits best (a Game Development template on a shopping
-  list is not).
-* SURFACE — a template written for the Frontend (Backend) Engineer fits a project that is a web
-  UI (backend code with no web UI), and gets SURFACE_BONUS.
+* DOMAIN (excludes) — the catalogue's divisions, each the centroid of its templates' words. The
+  candidates' HOME division is where the catalogue's templates for their roles mostly are
+  (Engineering for the builders): its templates do the step's ordinary work, whatever the
+  product is about (a "Sales dashboard" is still engineering). A template from ANOTHER division
+  is a specialist of that domain, and a MISMATCH unless the prompt is about it: the prompt fits
+  that division at least DOMAIN_SHARE of the division it fits best.
+* STACK (a hint, never a ban) — the languages the project is built in (its dossier, else the code
+  graph's files) and the languages a template's name and description name (stacks' registry).
+  That read is partial ("Swift/SwiftUI, Kotlin" names nothing the registry knows), so a conflict
+  is only said, in the signals; an overlap is said too.
+* SURFACE (a tie-breaker) — a Frontend (Backend) Engineer, or a template written for one, fits a
+  web UI (server code with no web UI). Its bonus is scaled by the brief fit, so it orders agents
+  the prompt already fits and never lifts one it does not.
 
-A mismatched candidate ranks below every other, and never takes a step. A specialist takes a
-step from the default only on a STRONG fit (its surface, or a brief fit of STRONG_FIT); when
-nothing fits that well, the plain role agent (the default) keeps the step and the entry says
-`weak`, with the best fitting template as `suggested` (the start card, T5, offers it).
+STRONG needs a real brief fit (STRONG_FIT). A specialist takes a step from the default only when
+strong; with nothing strong, the plain role agent (the default) keeps the step and the entry
+says `weak`, with the best fitting template as `suggested` (the start card, T5, offers it).
+Keeping the plain agent wrongly costs far less than a wrong specialist. (A model judgment over
+the shortlist, T5's G4, is not made here: close calls already go to the one batched decision.)
 
 * One candidate, no brief, or a clear lead: the rule decides (`default`, `ranked`, `only_holder`).
 * Two or more within CLOSE_MARGIN of each other: those steps are put to the decision model in
@@ -125,20 +127,24 @@ MODEL_CHOICES = 4
 #: How many alternatives a proposal lists for a start card's swap.
 ALTERNATIVES = 4
 #: A division is a domain of the prompt when the prompt fits it at least this share of the
-#: division it fits best; below DOMAIN_FLOOR the prompt names no domain and none is checked.
+#: division it fits best, and at least DOMAIN_FLOOR: a prompt that names no domain clearly makes
+#: no other division's specialist fit.
 DOMAIN_SHARE = 0.6
-DOMAIN_FLOOR = 0.02
-#: A template written for the project's surface (a web UI, or backend code with none): its head
-#: start. The project's shape is structural evidence, so it is worth more than a close call; and
-#: a default that does not fit the surface when another candidate does loses its own head start
-#: (DEFAULT_PRIOR only stops a specialist winning on WORDS).
+DOMAIN_FLOOR = 0.04
+#: No single shared word may carry more than this share of a STRONG brief fit: one rare word in
+#: common ("add" and "Add-on") is a coincidence, not a fit.
+ONE_WORD_SHARE = 0.75
+#: An agent written for the project's surface (a web UI, or server code with none): at most this
+#: head start, scaled by its brief fit (full at STRONG_FIT), so the surface only orders agents the
+#: prompt already fits.
 SURFACE_BONUS = DEFAULT_PRIOR + 2 * CLOSE_MARGIN
 #: The least brief fit that moves a step to a specialist without a structural fit.
 STRONG_FIT = 0.08
-#: The surface a template is written for, by the BOSS role it names (version.role_key).
+#: The surface an agent (or the role its template was written for) works on.
 ROLE_SURFACES = {"frontend_engineer": "ui", "backend_engineer": "backend"}
-#: A project that runs as a web page or app (start_project.detect) is a web UI; one with code and
-#: no web UI is backend work (a service, a job, a library).
+#: A project that runs as a web page or app (start_project.detect) is a web UI; one with no web UI
+#: whose code is in a server language BOSS builds (stacks.LANGUAGES) is backend work. A mobile
+#: app, infrastructure code or anything else has no surface: nothing is preferred.
 UI_RUNS_AS = ("Web page", "Web app")
 SURFACE_LABELS = {"ui": "a web UI", "backend": "backend code"}
 
@@ -260,8 +266,8 @@ def rank(brief: str, step: dict[str, Any], candidates: Iterable[dict[str, Any]],
     fit, mismatch, signals}]. Deterministic: a MISMATCH (`fit`) is always after every other
     candidate; equal scores keep the default first, then role_key order.
 
-    `fit` is "mismatch" (another stack or domain: `mismatch` says why), "strong" (written for the
-    project's surface, or a brief fit of STRONG_FIT) or "weak". `stack` is the project's
+    `fit` is "mismatch" (another division's specialist the prompt is not about: `mismatch` says
+    why), "strong" (a brief fit of STRONG_FIT that no one shared word carries) or "weak". `stack` is the project's
     {languages, surfaces} (`project_stack`, `stack_of_paths`); None or empty checks no stack.
     The catalogue (for domains and templates' stacks) is `settings`', else get_settings()'s.
     `experience` is {role_key: (finished, failed)} for this step on this project."""
@@ -272,22 +278,19 @@ def rank(brief: str, step: dict[str, Any], candidates: Iterable[dict[str, Any]],
     candidates = list(candidates)
     domains = _domains(want, book, _home_division(candidates, book))
     verdicts = [fit(agent, stack=stack, domains=domains, book=book) for agent in candidates]
-    surfaced = any(v["surface"] and not v["mismatch"] for v in verdicts)
     out: list[dict[str, Any]] = []
     for agent, verdict in zip(candidates, verdicts):
         key = str(agent["role_key"])
         mine = _unit(agent_words(agent), idf, unseen)
         brief_fit = _cos(want, mine) if want else 0.0
+        carried = max((v * mine.get(w, 0.0) for w, v in want.items()), default=0.0)
         step_fit = _cos(need, mine)
         score = brief_fit + STEP_WEIGHT * step_fit
         signals = [f"fits the brief {brief_fit:.2f}", f"fits the step {step_fit:.2f}"]
         if verdict["surface"]:
-            score += SURFACE_BONUS
-            signals.append(f"written for {SURFACE_LABELS[verdict['surface']]}, as this project is")
-        if key == default and surfaced and not verdict["surface"]:
-            signals.append("the workflow's default, but another agent is written for this "
-                           "project's surface")
-        elif key == default:
+            score += SURFACE_BONUS * min(1.0, brief_fit / STRONG_FIT)
+            signals.append(f"works on {SURFACE_LABELS[verdict['surface']]}, as this project is")
+        if key == default:
             score += DEFAULT_PRIOR
             signals.append("the workflow's default for this step")
         done, failed = (experience or {}).get(key, (0, 0))
@@ -297,9 +300,10 @@ def rank(brief: str, step: dict[str, Any], candidates: Iterable[dict[str, Any]],
         template = agent.get("template") if isinstance(agent.get("template"), dict) else {}
         if template.get("name"):
             signals.append(f"template: {template['name']}")
-        signals += verdict["mismatch"]
+        signals += verdict["mismatch"] + verdict["hints"]
         strength = ("mismatch" if verdict["mismatch"] else
-                    "strong" if verdict["surface"] or brief_fit >= STRONG_FIT else "weak")
+                    "strong" if brief_fit >= STRONG_FIT and carried <= ONE_WORD_SHARE * brief_fit
+                    else "weak")
         out.append({"role_key": key, "score": round(score, 4), "brief_fit": round(brief_fit, 4),
                     "step_fit": round(step_fit, 4), "fit": strength,
                     "mismatch": verdict["mismatch"], "template": template.get("name") or None,
@@ -350,15 +354,13 @@ def _home_division(candidates: list[dict[str, Any]], book: dict[str, Any]) -> st
 
 
 def _domains(want: dict[str, float], book: dict[str, Any], home: str) -> dict[str, Any]:
-    """The prompt's domain: {fits: {division: fit}, best: division, home: division} — or {} when
-    the prompt is about no division clearly enough (below DOMAIN_FLOOR) to check one."""
+    """The prompt's domain: {fits: {division: fit}, best: division, home: division} — or {}
+    with no prompt or no catalogue (nothing is then checked)."""
     centroids = book.get("centroids") or {}
     if not want or not centroids:
         return {}
     fits = {d: _cos(want, c) for d, c in centroids.items()}
     best = max(fits, key=lambda d: (fits[d], d))
-    if fits[best] < DOMAIN_FLOOR:
-        return {}
     return {"fits": fits, "best": best, "home": home}
 
 
@@ -377,29 +379,32 @@ def _template_of(agent: dict[str, Any], book: dict[str, Any]) -> Optional[dict[s
 
 def fit(agent: dict[str, Any], *, stack: Optional[dict[str, Any]], domains: dict[str, Any],
         book: dict[str, Any]) -> dict[str, Any]:
-    """{mismatch: [why, ...], surface: "ui" | "backend" | ""} for one candidate. Only a
-    TEMPLATE says what stack, domain and surface an agent is for: a plain role agent is a
-    generalist and is never a mismatch."""
+    """{mismatch: [why, ...], hints: [...], surface: "ui" | "backend" | ""} for one candidate.
+    Only a TEMPLATE's division can make a candidate a mismatch: a plain role agent is a
+    generalist. A language conflict is a hint, never a mismatch (the read is partial)."""
     entry = _template_of(agent, book)
+    role = str(entry.get("role_key") or "") if entry else str(agent.get("role_key") or "")
+    surface = ROLE_SURFACES.get(role, "")
+    surface = surface if surface in set((stack or {}).get("surfaces") or ()) else ""
     if entry is None:
-        return {"mismatch": [], "surface": ""}
+        return {"mismatch": [], "hints": [], "surface": surface}
     why: list[str] = []
+    hints: list[str] = []
     theirs = set(entry.get("languages") or ())
     ours = set((stack or {}).get("languages") or ())
-    if theirs and ours and not theirs & ours:
-        why.append(f"written for {', '.join(sorted(theirs))}; this project is "
-                   f"{', '.join(sorted(ours))}")
+    if theirs and ours:
+        hints.append(f"names {', '.join(sorted(theirs))}; this project is "
+                     f"{', '.join(sorted(ours))}")
     if domains:
         fits, best = domains["fits"], domains["best"]
         division = entry.get("division") or ""
         if division != domains.get("home") and division in fits \
-                and fits[division] < DOMAIN_SHARE * fits[best]:
+                and fits[division] < max(DOMAIN_FLOOR, DOMAIN_SHARE * fits[best]):
             labels = book.get("labels") or {}
             why.append(f"a {labels.get(division, division)} specialist; this prompt is about "
-                       f"{labels.get(best, best)}")
-    surface = ROLE_SURFACES.get(str(entry.get("role_key") or ""), "")
-    surfaces = set((stack or {}).get("surfaces") or ())
-    return {"mismatch": why, "surface": surface if surface in surfaces else ""}
+                       + (labels.get(best, best) if fits[best] >= DOMAIN_FLOOR
+                          else "no one domain"))
+    return {"mismatch": why, "hints": hints, "surface": surface}
 
 
 def _language_key(label: Any) -> str:
@@ -423,13 +428,15 @@ def stack_of_paths(paths: Iterable[str]) -> dict[str, Any]:
     facts = detect(paths)
     found = [facts.get("language")] + [row["language"] for row in languages(paths)]
     langs = sorted({k for k in (_language_key(x) for x in found if x) if k})
-    return {"languages": langs, "surfaces": _surfaces(facts.get("runs_as"), bool(langs))}
+    return {"languages": langs, "surfaces": _surfaces(facts.get("runs_as"), langs)}
 
 
-def _surfaces(runs_as: Any, has_code: bool) -> list[str]:
+def _surfaces(runs_as: Any, langs: Iterable[str]) -> list[str]:
+    from . import stacks
+
     if runs_as in UI_RUNS_AS:
         return ["ui"]
-    return ["backend"] if has_code else []
+    return ["backend"] if set(langs) & set(stacks.LANGUAGES) else []
 
 
 def stack_of_tree(root: Any) -> dict[str, Any]:
@@ -459,7 +466,7 @@ def project_stack(connection: Connection, project_id: str) -> dict[str, Any]:
                                                     if isinstance(row, dict)]:
                 if label and _language_key(label):
                     langs.add(_language_key(label))
-            surfaces.update(_surfaces(stack.get("runs_as"), bool(langs)))
+            surfaces.update(_surfaces(stack.get("runs_as"), langs))
         if not rows:
             with connection.begin_nested():
                 paths = connection.execute(text(
