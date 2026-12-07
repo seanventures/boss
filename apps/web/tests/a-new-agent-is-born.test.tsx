@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installAgentWorldApi, type Call } from "./_helpers/agent-world-api";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const { AgentQuickCreate, bornFromFor, birthPersona } = await import("../app/agent-quick-create");
+const { AgentQuickCreate, bornFromFor, birthPersona, freeAgentName } = await import("../app/agent-quick-create");
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -227,10 +227,60 @@ describe("From template: a shipped role keeps its face", () => {
     ]);
     await open();
     await click($('[data-testid="aq-tab-template"]'));
-    await click($('[data-testid="aq-template-tpl_qa"] button'));
+    await click($('[data-testid="aq-template-add-tpl_qa"]'));
     const body = posts(calls)[0].body!;
     expect(body.born_from).toEqual({ kind: "template", template_key: "tpl_qa" });
     expect((body.persona as { avatar?: unknown } | undefined)?.avatar).toBeUndefined();
+  });
+
+  it("a template already Added still offers Create agent: a new agent on a key of its own (walk A-2, A-4, A-5)", async () => {
+    installAgentWorldApi([
+      (url) => (url.includes("/v1/agents/grantable") ? Response.json({ skills: [], mcp_servers: [], agents: [
+        { role_key: "integration_validator", display_name: "Integration Validator" }] }) : undefined),
+      (url) => (url.includes("/v1/agent-studio/templates") ? Response.json({ items: [
+        { id: "tpl_iv", name: "Integration Validator", description: "Checks the integration end to end", role_key: "integration_validator",
+          category: "Quality", source: "boss", installed: true, active: true },
+      ] }) : undefined),
+    ]);
+    await open();
+    await click($('[data-testid="aq-tab-template"]'));
+    // Added is said once, as a tag naming the shared agent by its name, never a dead grey button.
+    const added = $('[data-testid="aq-template-added-tpl_iv"]')!;
+    expect(added.textContent).toContain("Added");
+    expect(added.getAttribute("title")).toContain("Integration Validator");
+    expect($('[data-testid="aq-template-add-tpl_iv"]')).toBeNull();
+    const make = $('[data-testid="aq-template-create-tpl_iv"]')!;
+    expect(make.querySelector("svg")).not.toBeNull();
+    expect(make.getAttribute("title")).toContain("not changed");
+    await click(make);
+    // The Blank form, named and described like the template, on a key no agent has.
+    expect(($('[data-testid="aq-name"]') as HTMLInputElement).value).toBe("Integration Validator 2");
+    expect(($('[data-testid="aq-purpose"]') as HTMLTextAreaElement).value).toBe("Checks the integration end to end");
+  });
+
+  it("freeAgentName keys a long name as the Blank form does (64 characters)", () => {
+    const long = "A".repeat(70);
+    expect(freeAgentName(long, new Set(["a".repeat(64)]))).toBe(`${"A".repeat(56)} 2`);
+    expect(freeAgentName("QA", new Set())).toBe("QA");
+  });
+
+  it("the search field and the division filter are the console's own controls, with icons on every action (walk A-1)", async () => {
+    installAgentWorldApi([
+      (url) => (url.includes("/v1/agent-studio/templates") ? Response.json({
+        items: [{ id: "agency_x", name: "X", description: "x", role_key: "software_engineer", category: "e", source: "agency-agents",
+                  division: "engineering", division_label: "Engineering", installed: false, active: false }],
+        divisions: [{ id: "engineering", label: "Engineering", count: 1 }] }) : undefined),
+    ]);
+    await open();
+    expect($('[data-testid="aq-tab-template"]')!.getAttribute("title")).toBeTruthy();
+    await click($('[data-testid="aq-tab-template"]'));
+    const find = $('[data-testid="aq-template-filter"]')!;
+    expect(find.closest("label")!.className).toContain("wf-lib-search");
+    expect($('[data-testid="aq-division-filter"]')!.className).toContain("aq-select");
+    expect($('[data-testid="aq-template-add-agency_x"]')!.textContent).toContain("Add to Software Engineer");
+    for (const id of ["aq-seed", "aq-template-add-agency_x", "aq-template-create-agency_x"]) {
+      expect($(`[data-testid="${id}"]`)!.querySelector("svg"), id).not.toBeNull();
+    }
   });
 
   it("filters Agency divisions and installs a rebuilt Agency agent template", async () => {
@@ -263,7 +313,7 @@ describe("From template: a shipped role keeps its face", () => {
     expect($('[data-testid="aq-template-agency_engineering_ai_engineer"]')).toBeNull();
     // "Create agent" opens the new-agent form under the row, on its own role (BOSSAPP-1565).
     expect($('[data-testid="aq-template-add-agency_security_appsec_engineer"]')!.getAttribute("title"))
-      .toContain("shared agent security_reviewer");
+      .toContain("shared agent Security Reviewer");
     // Owners and admins only, as Add: the same permission (agent:publish), refused with its reason.
     expect($('[data-testid="aq-template-create-agency_security_appsec_engineer"]')!.getAttribute("data-permission"))
       .toBe("agent:publish");

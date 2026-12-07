@@ -34,7 +34,9 @@ def private_env(path: Path) -> list[str]:
             "(~/boss by default), or from here: "
             "ssh -t user@your-server 'cd ~/boss && python3 scripts/install/console_password.py show'")
     mode = stat.S_IMODE(path.stat().st_mode)
-    if mode & 0o077:
+    # Windows has no POSIX mode bits (every file reports 0o666): there the .env is private through
+    # the user profile's ACL, and chmod 600 cannot change what this reads.
+    if os.name != "nt" and mode & 0o077:
         raise SystemExit(f"{path} must be private (chmod 600) before reading credentials")
     return path.read_text().splitlines()
 
@@ -65,7 +67,8 @@ def reset(path: Path, lines: list[str]) -> None:
     revised = [f"{KEY}={new}" if line.startswith(KEY + "=") else line for line in lines]
     fd, temporary = tempfile.mkstemp(prefix=".env.console-", dir=path.parent)
     try:
-        os.fchmod(fd, 0o600)
+        if hasattr(os, "fchmod"):  # not on Windows before Python 3.13
+            os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as stream:
             stream.write("\n".join(revised) + "\n")
         os.replace(temporary, path)

@@ -1662,12 +1662,13 @@ services:
 secrets:
   # The extra CA for image builds (BOSS_EXTRA_CA_FILE; BOSS_BUILD_CA_FILE is its earlier name).
   # Compose reads the file on this machine; /dev/null is an empty secret, which the build ignores.
+  # Windows has no /dev/null: there BOSS_EMPTY_FILE names an empty file (scripts/install/windows).
   boss_build_ca:
-    file: ${BOSS_EXTRA_CA_FILE:-${BOSS_BUILD_CA_FILE:-/dev/null}}
+    file: ${BOSS_EXTRA_CA_FILE:-${BOSS_BUILD_CA_FILE:-${BOSS_EMPTY_FILE:-/dev/null}}}
   boss_build_npmrc:
-    file: ${BOSS_BUILD_NPMRC_FILE:-/dev/null}
+    file: ${BOSS_BUILD_NPMRC_FILE:-${BOSS_EMPTY_FILE:-/dev/null}}
   boss_build_pip_conf:
-    file: ${BOSS_BUILD_PIP_CONF_FILE:-/dev/null}
+    file: ${BOSS_BUILD_PIP_CONF_FILE:-${BOSS_EMPTY_FILE:-/dev/null}}
 
 volumes:
   boss_community_cli_home:

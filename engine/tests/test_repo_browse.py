@@ -221,6 +221,94 @@ def test_compare_lists_commits_files_and_the_diff(repo, fixture_repo):
         repo.compare("main", "--exec=x")
 
 
+def test_the_first_commit_compares_against_the_empty_tree(repo, fixture_repo):
+    """Walk R-3: a root commit shows the files it added (GitHub's view), not "no parent"."""
+    out = repo.compare(repo_browse.EMPTY_TREE, fixture_repo["first"])
+    assert out["base_sha"] == repo_browse.EMPTY_TREE and out["merge_base"] is None
+    assert [c["message"] for c in out["commits"]] == ["first"]
+    assert out["ahead"] == 1 and out["behind"] == 0
+    files = {f["path"]: f for f in out["files"]}
+    assert set(files) == {"app.py", "lib/old.py"}
+    assert all(f["status"] == "added" for f in files.values())
+    assert files["app.py"]["additions"] == 3
+    assert "+VALUE = 1" in out["diff"]
+
+
+class _Nested:
+    """A connection whose savepoints do nothing: the credential rules below need no database."""
+
+    @contextmanager
+    def begin_nested(self):
+        yield self
+
+
+def _credential_world(monkeypatch, *, own="", single=True, build=("ghp_" + "Bld" * 12, "https://api.github.com"),
+                      ref="secret:gone"):
+    from boss_engine.services import github_connections
+
+    class Service:
+        def __init__(self, settings):
+            pass
+
+        def get_connection(self, c, project_id, connection_id):
+            return {"status": "active", "api_base_url": None, "credential_ref": ref}
+
+        def token_for_connection(self, c, *, project_id, connection_id):
+            return own
+
+    asked = []
+    monkeypatch.setattr(github_connections, "GitHubConnectionService", Service)
+    monkeypatch.setattr(github_connections, "build_credential",
+                        lambda c, s, pid, o, n: asked.append((pid, o, n)) or build)
+    monkeypatch.setattr(repo_browse, "single_org_install", lambda c: single)
+    return asked
+
+
+_ROW = {"id": "ghb_1", "connection_id": "ghc_1", "owner": "acme", "name": "web", "full_name": "acme/web"}
+_SETTINGS = type("S", (), {"github_token": ""})()
+
+
+def test_a_read_falls_back_to_the_credential_its_builds_use(monkeypatch):
+    """Walk P-2 (P0): builds on a GitHub project worked while its Repo tab said "its credential
+    could not be read here" — the read stopped at the connection's own secret while a build asks
+    the whole resolver (build_credential). On a single-organisation install the read asks it too."""
+    asked = _credential_world(monkeypatch)
+    token, base, kind = repo_browse.binding_credential(_Nested(), _SETTINGS, "p1", _ROW)
+    assert token == "ghp_" + "Bld" * 12 and kind == "build" and "api.github.com" in base
+    assert asked == [("p1", "acme", "web")]
+
+
+def test_the_connections_own_credential_still_comes_first(monkeypatch):
+    asked = _credential_world(monkeypatch, own="ghp_" + "Own" * 12)
+    token, _, kind = repo_browse.binding_credential(_Nested(), _SETTINGS, "p1", _ROW)
+    assert token == "ghp_" + "Own" * 12 and kind == "connection" and asked == []
+
+
+def test_a_multi_org_install_never_falls_back_and_says_where_to_fix_it(monkeypatch):
+    asked = _credential_world(monkeypatch, single=False)
+    with pytest.raises(RepoBrowseError) as refused:
+        repo_browse.binding_credential(_Nested(), _SETTINGS, "p1", _ROW)
+    assert refused.value.status == 403 and refused.value.error == "repository_access_refused"
+    assert "Settings › Repos" in str(refused.value)
+    assert asked == []
+
+
+def test_a_builds_credential_for_another_host_is_never_sent_here(monkeypatch):
+    _credential_world(monkeypatch, build=("ghp_" + "Ghe" * 12, "https://ghe.example.test/api/v3"))
+    with pytest.raises(RepoBrowseError) as refused:
+        repo_browse.binding_credential(_Nested(), _SETTINGS, "p1", _ROW)
+    assert refused.value.status == 403
+
+
+def test_the_setup_app_that_cannot_mint_falls_back_on_a_single_org_install(monkeypatch):
+    from boss_engine.identity import github_setup
+
+    _credential_world(monkeypatch, ref="identity_github:app")
+    monkeypatch.setattr(github_setup, "control_plane_token", lambda c, o, n: None)
+    token, _, kind = repo_browse.binding_credential(_Nested(), _SETTINGS, "p1", _ROW)
+    assert kind == "build" and token
+
+
 # ── the MCP tools read through the same service ──────────────────────────────────────────────
 
 class _Ctx:
@@ -347,6 +435,30 @@ def test_the_source_tools_refuse_another_projects_local_repository():
             yield Conn()
     assert builtin._project_repository_bound(Ctx(), "p1", "local_p2/app") is False
     assert builtin._project_repository_bound(Ctx(), "p1", "local_p1/app") is True
+
+
+def test_a_read_says_which_kind_of_credential_fetched_it_never_the_credential(
+        monkeypatch, tmp_path, fixture_repo):
+    """Review of #476: the builds' fallback is visible — every read names the credential KIND."""
+    from boss_engine.services import local_repo
+
+    monkeypatch.setattr(local_repo, "root", lambda settings=None: tmp_path)
+    monkeypatch.setattr(repo_browse, "github_mirror_access",
+                        lambda *a: ("file:///nowhere.git", {"GIT_SECRET": "x"}, "https://api.github.com",
+                                    "build"))
+    monkeypatch.setattr(repo_browse, "_open_mirror",
+                        lambda path, row, url, env: GitRepo(fixture_repo["bare"], label="acme/web"))
+
+    class Rows(_Bindings):
+        rows = [{"id": "b-gh", "full_name": "acme/web", "owner": "acme", "name": "web",
+                 "host": "github", "role": "primary", "default_branch": "main",
+                 "connection_id": "ghc_1"}]
+    repo = repo_browse.locate(Rows(), None, "p1")()
+    body = repo_browse.described(repo, {"x": 1})
+    assert body["credential_kind"] == "build"
+    assert "GIT_SECRET" not in str(body) and "nowhere" not in str(body)
+    local = repo_browse.described(GitRepo(fixture_repo["bare"], label="local"), {})
+    assert "credential_kind" not in local
 
 
 def test_locating_a_github_repository_fetches_nothing_until_it_is_opened(monkeypatch, tmp_path):

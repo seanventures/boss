@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # Network checks the installer runs before the image build (docs/community/ENTERPRISE_NETWORK.md).
 # Sourced by install.sh, which runs with `set -euo pipefail`: every command that may fail here is
 # guarded, so a refused connection is a finding, never an abort. each function prints its own guidance and returns non-zero on a problem

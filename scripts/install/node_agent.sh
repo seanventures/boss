@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # BOSS node agent. One program for every machine Community BOSS can use.
 #
 #   bash scripts/install/node_agent.sh --local
@@ -25,7 +28,9 @@ node_agent_have() {
     curl) command -v curl >/dev/null 2>&1 ;;
     python3) command -v python3 >/dev/null 2>&1 ;;
     ca-certificates)
-      [[ -f /etc/ssl/cert.pem || -f /etc/ssl/certs/ca-certificates.crt || -d /etc/ssl/certs ]]
+      # Windows: Git for Windows' curl carries its own bundle (and can use the Windows store).
+      [[ -f /etc/ssl/cert.pem || -f /etc/ssl/certs/ca-certificates.crt || -d /etc/ssl/certs ||
+         -d /mingw64/etc/ssl/certs || -d /clangarm64/etc/ssl/certs ]]
       ;;
     *) return 1 ;;
   esac
@@ -43,7 +48,7 @@ node_agent_missing() {
 }
 
 node_agent_package_manager() {
-  if [[ "$(uname -s)" == "Darwin" ]]; then
+  if [[ "$(uname -s)" == "Darwin" || "$(uname -s)" == "Windows" ]]; then
     printf '%s\n' none
     return
   fi
