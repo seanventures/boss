@@ -1796,7 +1796,12 @@ def refuse_operator_edit_of_boss_workflow(definition: dict[str, Any], workflow_r
     if str(definition.get("namespace") or SYSTEM_NAMESPACE) != SYSTEM_NAMESPACE:
         return
     key = str(definition.get("workflow_key") or "")
-    if key in shipped_workflow_keys(workflow_root):
+    # A RETIRED shipped workflow stays BOSS's own, under its key and its retired key
+    # (retire_specpack_workflows): its history is protected like any shipped workflow's. Only
+    # the system namespace is checked, so a team's own copy under the freed key is theirs.
+    retired = retired_specpack_keys(workflow_root)
+    base_key = key.split(RETIRED_KEY_SUFFIX, 1)[0] if RETIRED_KEY_SUFFIX in key else key
+    if key in shipped_workflow_keys(workflow_root) or base_key in retired:
         # This used to say "fork it in Workflow > Catalogue". The catalogue lists the product
         # templates, not BOSS's own workflows, so the advice could not be followed.
         raise WorkflowNamespaceError(

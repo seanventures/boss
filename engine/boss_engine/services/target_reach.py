@@ -37,6 +37,37 @@ def _host(url: Any) -> str:
         return ""
 
 
+def safe_url(url: Any) -> str:
+    """The URL as it may be said anywhere (records, cards, reports): scheme, host, port and path
+    only — never a user:password, a query or a fragment (either may carry a credential)."""
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return "(a URL that cannot be read)"
+    if not parts.scheme or not host:
+        return "(a URL that cannot be read)" if "@" in str(url or "") else str(url or "")[:200]
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{parts.scheme}://{host}{f':{port}' if port else ''}{parts.path}"[:300]
+
+
+def _origin(url: Any) -> str:
+    """scheme://host[:port], never a user:password."""
+    try:
+        parts = urllib.parse.urlsplit(str(url or ""))
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return "the target"
+    if not host:
+        return "the target"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{parts.scheme}://{host}{f':{port}' if port else ''}" if parts.scheme else host
+
+
 def loopback_host(url: Any) -> Optional[str]:
     """The URL's host when it is a loopback address, else None."""
     host = _host(url).strip("[]")
@@ -55,7 +86,7 @@ def loopback_problem(url: Any, *, what: str = "The run's staging target") -> Opt
     host = loopback_host(url)
     if not host:
         return None
-    return (f"{what} is {url}, a loopback address ({host}). The Acceptance Agent's sealed "
+    return (f"{what} is {safe_url(url)}, a loopback address ({host}). The Acceptance Agent's sealed "
             f"sandbox may reach the run's target but never loopback, and on an install {host} "
             f"is BOSS's own container, not the machine your gateway runs on. Fix: in {WHERE}, "
             f"set the health URL to an address BOSS can reach ({_REACHABLE}), then retry the "
@@ -84,13 +115,11 @@ def no_response_words(url: Any, error: Any) -> str:
     problem = loopback_problem(url, what="The target")
     if problem:
         return problem
-    host = _host(url) or str(url or "")
-    try:
-        parts = urllib.parse.urlsplit(str(url or ""))
-        origin = f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else host
-    except ValueError:
-        origin = host
-    said = str(error or "")
+    host = _host(url) or "the target"
+    origin = _origin(url)
+    # The error's own words, with any URL in them said safely (a user:password never leaves).
+    said = re.sub(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+", lambda m: safe_url(m.group(0)),
+                  str(error or ""))
     for pattern, words in _KINDS:
         if pattern.search(said):
             return words.format(origin=origin, host=host) + (f" ({said[:120]})" if said else "")

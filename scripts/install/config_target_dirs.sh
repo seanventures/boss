@@ -15,12 +15,26 @@
 # (BOSS_CONFIG_TARGET_MOUNTS, read by services/config_deploy.deploy_roots). Unset (the default),
 # nothing is mounted and this file writes no overlay.
 #
-# A folder is refused unless it is: an absolute path that exists, at least two levels deep,
-# made of letters, digits and . _ + - / only, with no hidden (dot) folder in it; not the root,
-# not a system tree (/etc, /usr, /var/lib/docker, /run, /System, ...), not your home folder or a
-# folder above it, and not BOSS's install folder, a folder inside it or above it. Its resolved
-# path (symlinks followed) is what is checked and mounted. At most 8 folders, with distinct
-# names.
+# ONLY WHERE BUILDS CANNOT REACH IT: the overlay is written only when build sandboxes run as their
+# own uids (BOSS_SANDBOX_ISOLATION=required, the default). The mount parent
+# /var/lib/boss/config-targets is boss:boss 0700 in the image, so no sandbox uid can enter it; with
+# isolation `auto` or `off` a build may run as BOSS's own uid, and the folders are not mounted.
+#
+# A folder is refused unless EVERY rule holds (its resolved path, symlinks followed, is what is
+# checked and mounted):
+#   - an absolute path to an existing folder, letters, digits and . _ + - / only, no hidden part,
+#     at least two levels deep;
+#   - not a system tree (/etc, /usr, /var/lib, /var/log, /var/spool, /run, /opt/homebrew,
+#     /System, /Library, ...), not a home folder's top (/home/<x>, /Users/<x>, /root), not
+#     /Users/Shared, not your home (or the invoking user's, under sudo) or a folder above it,
+#     and not <home>/Library, <home>/bin or <home>/Applications;
+#   - not BOSS's install folder, a folder inside it, or a folder above it;
+#   - owned by root, the install's owner or BOSS's uid (100); not writable by everyone; holding
+#     no executable file and no home dotfile (.bashrc, .ssh, ...);
+#   - every folder above it owned by root or the install's owner and writable by nobody else
+#     (a root-owned sticky folder such as /tmp aside): Docker resolves the bind source again on
+#     every restart, so nobody else may swap a folder on the way.
+# At most 8 folders, with distinct names.
 #
 # Sourced: boss_config_target_overlay INSTALL_ABS ENV_FILE writes
 #   <install>/.boss/config-targets.compose.yml and prints its path (prints nothing when unset;
@@ -33,11 +47,17 @@ BOSS_CONFIG_TARGET_MAX=8
 
 # Refused with everything beneath them.
 _BOSS_CT_SYSTEM_TREES=(/bin /boot /dev /etc /lib /lib32 /lib64 /libx32 /proc /root /run /sbin /sys
-  /usr /var/lib/docker /var/run /var/lib/containerd /snap /System /Library /Applications /cores
-  /private/etc /private/var/run /private/var/db /private/var/root)
+  /usr /var/lib /var/log /var/spool /var/cache /var/mail /var/run /var/tmp /snap /opt/homebrew
+  /System /Library /Applications /cores /Users/Shared /private/etc /private/var/run
+  /private/var/db /private/var/root /private/var/log /private/var/spool /private/var/lib)
 # Refused as themselves (a folder beneath them is fine).
-_BOSS_CT_TOO_WIDE=(/ /var /var/lib /home /Users /opt /srv /mnt /media /tmp /private /private/var
+_BOSS_CT_TOO_WIDE=(/ /var /home /Users /opt /srv /mnt /media /tmp /private /private/var
   /private/tmp /Volumes /data)
+# A home's own tools: refused with everything beneath them, in every home checked.
+_BOSS_CT_HOME_TREES=(Library bin Applications)
+# A home's dotfiles: a folder holding one of these is a home, not a gateway's folder.
+_BOSS_CT_HOME_DOTFILES=(.bashrc .bash_profile .profile .zshrc .zprofile .ssh .gnupg .aws .config
+  .local .kube .docker .netrc .git-credentials)
 
 boss_config_target_raw() {
   local env_file="$1" raw
@@ -48,41 +68,106 @@ boss_config_target_raw() {
   printf '%s' "$raw" | tr -d "\"'\r" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/[[:space:]]*,[[:space:]]*/,/g'
 }
 
+# The build sandbox's isolation from .env (unset: required, config.py's default).
+boss_config_target_isolation() {
+  local raw
+  raw="$(grep -E '^[[:space:]]*BOSS_SANDBOX_ISOLATION=' "$1" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
+  raw="${raw%%#*}"
+  raw="$(printf '%s' "$raw" | tr -d "\"' \t\r" | tr '[:upper:]' '[:lower:]')"
+  printf '%s' "${raw:-required}"
+}
+
 _boss_ct_under() {  # PATH is ROOT or beneath it
   [[ "$1" == "$2" || "$1" == "${2%/}/"* ]]
 }
 
+# "<uid> <mode string>" of a path, with no stat flavour (ls -ldn is the same on macOS and Linux).
+_boss_ct_stat() {
+  local line
+  line="$(ls -ldn "$1" 2>/dev/null)" || return 1
+  # shellcheck disable=SC2086
+  set -- $line
+  printf '%s %s\n' "$3" "$1"
+}
+
+# The invoking user's home under sudo (HOME is root's there), else nothing.
+_boss_ct_sudo_home() {
+  local u="${SUDO_USER:-}" h=""
+  [[ "$u" =~ ^[a-z_][a-z0-9_.-]*$ ]] || return 0
+  if command -v getent >/dev/null 2>&1; then
+    h="$(getent passwd "$u" | cut -d: -f6)"
+  elif command -v dscl >/dev/null 2>&1; then
+    h="$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+  fi
+  printf '%s' "$h"
+}
+
+_boss_ct_refuse() { echo "BOSS_CONFIG_TARGET_DIRS: $*" >&2; return 1; }
+
 # One folder: prints its resolved path, or the reason on stderr and returns 1.
 boss_config_target_problem() {
-  local raw="$1" install_abs="$2" home="${3:-${HOME:-}}" real t part depth=0
-  [[ "$raw" == /* ]] || { echo "BOSS_CONFIG_TARGET_DIRS: '$raw' is not an absolute path." >&2; return 1; }
+  local raw="$1" install_abs="$2" real t part depth=0 home home_real owner mode up install_uid
+  [[ "$raw" == /* ]] || { _boss_ct_refuse "'$raw' is not an absolute path."; return 1; }
   [[ "$raw" =~ ^[A-Za-z0-9._+/-]+$ ]] || {
-    echo "BOSS_CONFIG_TARGET_DIRS: '$raw' has characters other than letters, digits and . _ + - /." >&2; return 1; }
-  [[ -d "$raw" ]] || { echo "BOSS_CONFIG_TARGET_DIRS: '$raw' is not an existing folder on this machine. Create it first." >&2; return 1; }
-  real="$(cd "$raw" 2>/dev/null && pwd -P)" || { echo "BOSS_CONFIG_TARGET_DIRS: '$raw' cannot be opened." >&2; return 1; }
+    _boss_ct_refuse "'$raw' has characters other than letters, digits and . _ + - /."; return 1; }
+  [[ -d "$raw" ]] || { _boss_ct_refuse "'$raw' is not an existing folder on this machine. Create it first."; return 1; }
+  real="$(cd "$raw" 2>/dev/null && pwd -P)" || { _boss_ct_refuse "'$raw' cannot be opened."; return 1; }
   [[ "$real" =~ ^[A-Za-z0-9._+/-]+$ ]] || {
-    echo "BOSS_CONFIG_TARGET_DIRS: '$raw' resolves to a path with other characters ($real)." >&2; return 1; }
+    _boss_ct_refuse "'$raw' resolves to a path with other characters ($real)."; return 1; }
   IFS=/ read -r -a _parts <<< "${real#/}"
   for part in ${_parts[@]+"${_parts[@]}"}; do
     [[ -n "$part" ]] || continue
-    [[ "$part" != .* ]] || { echo "BOSS_CONFIG_TARGET_DIRS: '$raw' is inside a hidden folder ($real)." >&2; return 1; }
+    [[ "$part" != .* ]] || { _boss_ct_refuse "'$raw' is inside a hidden folder ($real)."; return 1; }
     depth=$((depth + 1))
   done
   for t in "${_BOSS_CT_TOO_WIDE[@]}"; do
-    [[ "$real" != "$t" ]] || { echo "BOSS_CONFIG_TARGET_DIRS: '$raw' ($real) is too wide; give the gateway's own folder, such as /srv/gateway." >&2; return 1; }
+    [[ "$real" != "$t" ]] || { _boss_ct_refuse "'$raw' ($real) is too wide; give the gateway's own folder, such as /srv/gateway."; return 1; }
   done
-  [[ $depth -ge 2 ]] || { echo "BOSS_CONFIG_TARGET_DIRS: '$raw' ($real) is too wide; give a folder at least two levels deep, such as /srv/gateway." >&2; return 1; }
+  [[ $depth -ge 2 ]] || { _boss_ct_refuse "'$raw' ($real) is too wide; give a folder at least two levels deep, such as /srv/gateway."; return 1; }
   for t in "${_BOSS_CT_SYSTEM_TREES[@]}"; do
-    ! _boss_ct_under "$real" "$t" || { echo "BOSS_CONFIG_TARGET_DIRS: '$raw' ($real) is in the system tree $t, which BOSS never mounts." >&2; return 1; }
+    ! _boss_ct_under "$real" "$t" || { _boss_ct_refuse "'$raw' ($real) is in the system tree $t, which BOSS never mounts."; return 1; }
   done
-  if [[ -n "$home" ]]; then
-    local home_real; home_real="$(cd "$home" 2>/dev/null && pwd -P || printf '%s' "$home")"
-    ! _boss_ct_under "$home_real" "$real" || { echo "BOSS_CONFIG_TARGET_DIRS: '$raw' ($real) is your home folder or a folder above it; give the gateway's own folder." >&2; return 1; }
-  fi
+  [[ ! "$real" =~ ^/(home|Users|private/home)/[^/]+$ ]] || {
+    _boss_ct_refuse "'$raw' ($real) is a home folder; give the gateway's own folder."; return 1; }
+  for home in "${HOME:-}" "$(_boss_ct_sudo_home)"; do
+    [[ -n "$home" ]] || continue
+    home_real="$(cd "$home" 2>/dev/null && pwd -P || printf '%s' "$home")"
+    ! _boss_ct_under "$home_real" "$real" || { _boss_ct_refuse "'$raw' ($real) is your home folder or a folder above it; give the gateway's own folder."; return 1; }
+    for t in "${_BOSS_CT_HOME_TREES[@]}"; do
+      ! _boss_ct_under "$real" "$home_real/$t" || { _boss_ct_refuse "'$raw' ($real) is in $home_real/$t, a home's own programs and settings."; return 1; }
+    done
+  done
   if [[ -n "$install_abs" ]]; then
-    ! _boss_ct_under "$real" "$install_abs" || { echo "BOSS_CONFIG_TARGET_DIRS: '$raw' ($real) is inside BOSS's install folder, which is never mounted." >&2; return 1; }
-    ! _boss_ct_under "$install_abs" "$real" || { echo "BOSS_CONFIG_TARGET_DIRS: '$raw' ($real) holds BOSS's install folder, which is never mounted." >&2; return 1; }
+    ! _boss_ct_under "$real" "$install_abs" || { _boss_ct_refuse "'$raw' ($real) is inside BOSS's install folder, which is never mounted."; return 1; }
+    ! _boss_ct_under "$install_abs" "$real" || { _boss_ct_refuse "'$raw' ($real) holds BOSS's install folder, which is never mounted."; return 1; }
+    install_uid="$(_boss_ct_stat "$install_abs" | cut -d' ' -f1)"
   fi
+  install_uid="${install_uid:-$(id -u)}"
+  # THE FOLDER ITSELF: whose it is, who may write it, what is in it.
+  read -r owner mode <<< "$(_boss_ct_stat "$real")"
+  [[ "$owner" == 0 || "$owner" == "$install_uid" || "$owner" == 100 ]] || {
+    _boss_ct_refuse "'$raw' ($real) belongs to uid $owner; it must belong to root, the install's owner (uid $install_uid) or BOSS (uid 100)."; return 1; }
+  [[ "${mode:8:1}" != w ]] || { _boss_ct_refuse "'$raw' ($real) is writable by everyone; remove that (chmod o-w)."; return 1; }
+  for t in "${_BOSS_CT_HOME_DOTFILES[@]}"; do
+    [[ ! -e "$real/$t" ]] || { _boss_ct_refuse "'$raw' ($real) holds $t: it looks like a home folder, not a gateway's folder."; return 1; }
+  done
+  if [[ -n "$(find "$real" -xdev -maxdepth 6 -type f \( -perm -0100 -o -perm -0010 -o -perm -0001 \) -print 2>/dev/null | head -n 1)" ]]; then
+    _boss_ct_refuse "'$raw' ($real) holds an executable file; give a folder of configuration only."; return 1
+  fi
+  # EVERY FOLDER ABOVE IT: nobody else may swap it (Docker resolves the bind source on restart).
+  up="${real%/*}"
+  while [[ -n "$up" ]]; do
+    read -r owner mode <<< "$(_boss_ct_stat "$up")"
+    if [[ "${mode:9:1}" == t || "${mode:9:1}" == T ]] && [[ "$owner" == 0 ]]; then
+      :   # a root-owned sticky folder (/tmp): nobody can rename what is not theirs
+    else
+      [[ "$owner" == 0 || "$owner" == "$install_uid" ]] || {
+        _boss_ct_refuse "'$raw' ($real): the folder above it, $up, belongs to uid $owner; every folder above it must belong to root or the install's owner."; return 1; }
+      [[ "${mode:5:1}" != w && "${mode:8:1}" != w ]] || {
+        _boss_ct_refuse "'$raw' ($real): the folder above it, $up, is writable by others; every folder above it must be writable only by its owner."; return 1; }
+    fi
+    up="${up%/*}"
+  done
   printf '%s\n' "$real"
 }
 
@@ -105,9 +190,15 @@ boss_config_target_dirs() {
 }
 
 boss_config_target_overlay() {
-  local install_abs="$1" env_file="$2" lines out tmp line host name mounts=""
+  local install_abs="$1" env_file="$2" lines out tmp line host name mounts="" isolation
   out="$install_abs/.boss/config-targets.compose.yml"
   lines="$(boss_config_target_dirs "$env_file" "$install_abs")" || return 1
+  if [[ -n "$lines" ]]; then
+    isolation="$(boss_config_target_isolation "$env_file")"
+    [[ "$isolation" == required ]] || {
+      _boss_ct_refuse "the folders are mounted only while build sandboxes run as their own users (BOSS_SANDBOX_ISOLATION=required, the default); it is '$isolation', so a build could reach them. docs/community/DEPLOY_CONFIG.md"
+      return 1; }
+  fi
   if [[ -z "$lines" ]]; then
     rm -f "$out"
     return 0

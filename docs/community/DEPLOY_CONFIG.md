@@ -34,32 +34,42 @@ In the console: **Infra › Fleet › + Add › App target › Config folder** h
 
 ## A folder on the install machine
 
-On an install, BOSS runs in containers. A target with no VM ("This machine") writes inside BOSS's container, which a gateway on the same machine cannot read. To give BOSS a folder on the install machine, name it in `.env`:
+On an install, BOSS runs in containers. A target with no VM ("This machine") writes inside BOSS's container, which a gateway on the same machine cannot read. To give BOSS a folder on the install machine, make a **dedicated folder** that holds only the gateway's partner files, then name it in `.env`:
 
 ```
-BOSS_CONFIG_TARGET_DIRS=/srv/gateway                # comma-separated host folders, at most 8
+BOSS_CONFIG_TARGET_DIRS=/srv/gateway-partners       # comma-separated host folders, at most 8
 ```
 
-Then run `boss update`. Each folder is mounted read-write into BOSS's api and worker at a fixed path, `/var/lib/boss/config-targets/<folder name>`, and becomes a deploy root. You do not also need `BOSS_CONFIG_DEPLOY_ROOTS` for it. A target's directory is the path inside BOSS, below the folder:
+Then run `boss update`. Each folder is mounted read-write into BOSS's api and worker at a fixed path, `/var/lib/boss/config-targets/<folder name>`, and becomes a deploy root; you do not also need `BOSS_CONFIG_DEPLOY_ROOTS` for it. A target's directory is the path inside BOSS, below the folder:
 
 | On the install machine | Directory in the target |
 | --- | --- |
-| `/srv/gateway/staging/partners` | `/var/lib/boss/config-targets/gateway/staging/partners` |
-| `/srv/gateway/production/partners` | `/var/lib/boss/config-targets/gateway/production/partners` |
+| `/srv/gateway-partners/staging` | `/var/lib/boss/config-targets/gateway-partners/staging` |
+| `/srv/gateway-partners/production` | `/var/lib/boss/config-targets/gateway-partners/production` |
 
-The directory must be below the folder, not the folder itself, because the kept previous versions go beside it. BOSS writes as uid 100, group 102. On Linux, let that group write the folder, for example `sudo chgrp -R 102 /srv/gateway && sudo chmod -R g+rwX /srv/gateway`.
+The directory must be below the folder, not the folder itself, because the kept previous versions go beside it.
 
-Nothing is mounted unless you name a folder. `boss update` refuses, and says why, if a folder:
+**Who can reach it.** Only BOSS itself. The mount's parent, `/var/lib/boss/config-targets`, is owned by BOSS and closed to every other user in the container, so a build sandbox cannot even list it. That holds only while builds run as their own users, so the folders are mounted only with `BOSS_SANDBOX_ISOLATION=required`, which is the default. With `auto` or `off`, `boss update` refuses and says why.
 
-- is not an absolute path to an existing folder;
-- has a character other than letters, digits and `. _ + - /`;
-- is inside a hidden folder;
-- is too wide (`/`, `/srv`, `/home`, `/opt` and the like): name the gateway's own folder;
-- is in a system tree (`/etc`, `/usr`, `/var/lib/docker`, `/run`, `/System` and the like);
-- is your home folder or a folder above it;
-- is BOSS's install folder, a folder inside it, or a folder above it.
+**Letting BOSS write it.** BOSS writes as uid 100. On Linux, make the new, dedicated folder writable by that uid and readable by your gateway, and nothing more. For example, with your gateway's group:
 
-The folder's resolved path is the one checked and mounted, so a symlink cannot point it elsewhere. Two folders with the same name are refused, because each is mounted by its name. `scripts/install/config_target_dirs.sh <install folder>` shows what would be mounted.
+```
+sudo install -d -o 100 -g <gateway group> -m 2750 /srv/gateway-partners
+sudo install -d -o 100 -g <gateway group> -m 2750 /srv/gateway-partners/staging /srv/gateway-partners/production
+```
+
+Never change the owner or the group of an existing or wider tree to do this. Docker Desktop on macOS needs no change.
+
+**What is refused.** Nothing is mounted unless you name a folder. `boss update` refuses, and says why, unless every rule holds for the folder's resolved path (a symlink cannot point it elsewhere):
+
+- It is an absolute path to an existing folder, made of letters, digits and `. _ + - /`, with no hidden part, at least two levels deep.
+- It is not a system tree: `/etc`, `/usr`, `/var/lib`, `/var/log`, `/var/spool`, `/run`, `/opt/homebrew`, `/System`, `/Library` and the like.
+- It is not the top of a home (`/home/<name>`, `/Users/<name>`, `/root`), not `/Users/Shared`, and not your home (or the invoking user's under `sudo`) or a folder above it. Within a home, it is not in `Library`, `bin` or `Applications`.
+- It is not BOSS's install folder, a folder inside it, or a folder above it.
+- It belongs to root, the install's owner, or uid 100. Everyone cannot write it. It holds no executable file and no home dotfile (`.bashrc`, `.ssh`, `.config` and so on).
+- Every folder above it belongs to root or the install's owner and is writable by nobody else. A root-owned sticky folder such as `/tmp` is the exception. Docker looks the folder up again at every restart, so nobody else may swap a folder on the way.
+
+Two folders with the same name are refused, because each is mounted by its name. `scripts/install/config_target_dirs.sh <install folder>` shows what would be mounted. A refused folder never blocks `boss stop`: commands that create no container go on without the mount and warn.
 
 ## Check the repository's files before a run
 

@@ -204,3 +204,119 @@ def test_the_resolver_never_writes_volumes_itself():
     assert "volumes" not in (ROOT / "scripts/install/compose_files.sh").read_text(encoding="utf-8")
     text = (ROOT / "scripts/install/config_target_dirs.sh").read_text(encoding="utf-8")
     assert "BOSS_CONFIG_TARGET_DIRS" in text and "read_only" not in text
+
+
+# ── security review of PR #484 ─────────────────────────────────────────────────────────────────
+
+def test_the_mount_parent_is_boss_only_in_the_image():
+    """P1-1: build sandboxes (pool uids) must not even enter the parent of the mounted folders.
+    Verified on the worker image: uid 61000 is denied listing the parent, the mount and a file;
+    uid 100 reads them (PR #484)."""
+    text = (ROOT / "Dockerfile.community").read_text(encoding="utf-8")
+    assert "mkdir -p /var/lib/boss/config-targets && chown boss:boss /var/lib/boss/config-targets" in text
+    assert "chmod 700 /var/lib/boss/config-targets" in text
+    # BOSS's own artifacts volume (where a sample project's stand-in gateways live) is unchanged.
+    assert "chmod 750 /var/lib/boss/artifacts" in text
+
+
+def test_the_folders_are_mounted_only_while_builds_are_isolated(install, tmp_path):
+    for value in ("auto", "off"):
+        (install / ".env").write_text(f"BOSS_CONFIG_TARGET_DIRS={tmp_path / 'srv/gateway'}\n"
+                                      f"BOSS_SANDBOX_ISOLATION={value}\n")
+        out = subprocess.run(["bash", str(install / "scripts/install/compose_files.sh"), str(install)],
+                             capture_output=True, text=True, timeout=30,
+                             env={**os.environ, "HOME": str(tmp_path / "home")})
+        assert out.returncode != 0 and "BOSS_SANDBOX_ISOLATION=required" in out.stderr
+        assert not (install / ".boss/config-targets.compose.yml").exists()
+    (install / ".env").write_text(f"BOSS_CONFIG_TARGET_DIRS={tmp_path / 'srv/gateway'}\n"
+                                  "BOSS_SANDBOX_ISOLATION=required\n")
+    assert subprocess.run(["bash", str(install / "scripts/install/compose_files.sh"), str(install)],
+                          capture_output=True, text=True, timeout=30,
+                          env={**os.environ, "HOME": str(tmp_path / "home")}).returncode == 0
+
+
+def test_a_folder_with_programs_dotfiles_or_open_permissions_is_refused(install, tmp_path):
+    gw = tmp_path / "srv/gateway"
+    (gw / "tool").write_text("#!/bin/sh\n")
+    (gw / "tool").chmod(0o755)
+    assert "executable file" in _refusal(install, tmp_path, str(gw))
+    (gw / "tool").unlink()
+    (gw / ".bashrc").write_text("")
+    assert "looks like a home folder" in _refusal(install, tmp_path, str(gw))
+    (gw / ".bashrc").unlink()
+    gw.chmod(0o777)
+    assert "writable by everyone" in _refusal(install, tmp_path, str(gw))
+    gw.chmod(0o755)
+    (tmp_path / "srv").chmod(0o775)
+    assert "is writable by others" in _refusal(install, tmp_path, str(gw))
+    (tmp_path / "srv").chmod(0o755)
+    assert _resolve(install, f"BOSS_CONFIG_TARGET_DIRS={gw}", tmp_path / "home").returncode == 0
+
+
+@pytest.mark.parametrize("value,why", [("/var/log", "system tree"), ("/var/lib", "system tree")])
+def test_more_system_trees_are_refused(install, tmp_path, value, why):
+    if not Path(value).is_dir():
+        pytest.skip(f"no {value} on this machine")
+    assert why in _refusal(install, tmp_path, value)
+
+
+def test_the_invoking_users_home_is_checked_under_sudo(install, tmp_path):
+    import getpass
+    import pwd
+
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    target = real_home / "Library"
+    if not target.is_dir():
+        pytest.skip("no ~/Library on this machine")
+    (install / ".env").write_text(f"BOSS_CONFIG_TARGET_DIRS={target}\n")
+    out = subprocess.run(["bash", str(install / "scripts/install/compose_files.sh"), str(install)],
+                         capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "HOME": str(tmp_path / "home"),
+                              "SUDO_USER": getpass.getuser()})
+    assert out.returncode != 0 and "a home's own programs" in out.stderr
+
+
+def test_a_refused_folder_never_blocks_a_stop(install, tmp_path):
+    (install / ".env").write_text("BOSS_CONFIG_TARGET_DIRS=/etc\n")
+    for verb in ("stop", "down", "ps", "logs"):
+        out = subprocess.run(["bash", str(install / "scripts/install/compose_files.sh"), str(install)],
+                             capture_output=True, text=True, timeout=30,
+                             env={**os.environ, "HOME": str(tmp_path / "home"),
+                                  "BOSS_COMPOSE_VERB": verb})
+        assert out.returncode == 0 and "are not mounted" in out.stderr, verb
+        assert "config-targets" not in out.stdout
+    out = subprocess.run(["bash", str(install / "scripts/install/compose_files.sh"), str(install)],
+                         capture_output=True, text=True, timeout=30,
+                         env={**os.environ, "HOME": str(tmp_path / "home"), "BOSS_COMPOSE_VERB": "up"})
+    assert out.returncode != 0
+
+
+def test_boss_owned_roots_stay_roots_beside_the_mounts():
+    """PR #485 keeps a sample project's gateways in BOSS's own artifacts volume
+    (<artifacts>/sample-gateways), a deploy root that is not a host mount: the mounts add roots
+    and take none away."""
+    sample = "/var/lib/boss/artifacts/sample-gateways"
+    s = Settings(BOSS_CONFIG_DEPLOY_ROOTS=sample,
+                 BOSS_CONFIG_TARGET_MOUNTS=f"{MOUNT_ROOT}/gateway")
+    assert config_deploy.deploy_roots(s) == [sample, f"{MOUNT_ROOT}/gateway"]
+    assert config_deploy.root_problem(s, f"{sample}/prj_1/staging/tenants") is None
+    assert config_deploy.root_problem(s, f"{MOUNT_ROOT}/gateway/staging") is None
+
+
+def test_the_never_allowed_programs_include_the_wrappers():
+    s = _settings("python3,busybox,setpriv,runuser,pkexec,chroot,nsenter,unshare,setsid,timeout,"
+                  "nice,stdbuf")
+    assert sandbox.allowed_executables(s) == {"python3"}
+
+
+def test_validation_commands_read_the_one_allowlist():
+    from boss_engine.services.sandbox_validation import (SandboxValidationConfigurationError,
+                                                         SandboxValidationAdapter)
+
+    runner = SandboxValidationAdapter.__new__(SandboxValidationAdapter)
+    runner.settings = _settings("python3,/opt/partner-tools/bin/lint,bash")
+    runner._assert_allowed_executable("/opt/partner-tools/bin/lint")
+    runner._assert_allowed_executable("python3")
+    for refused in ("bash", "/usr/bin/python3", "tools/lint"):
+        with pytest.raises(SandboxValidationConfigurationError):
+            runner._assert_allowed_executable(refused)

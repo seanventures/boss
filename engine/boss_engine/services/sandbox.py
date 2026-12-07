@@ -168,7 +168,9 @@ def looks_like_shell(command: str) -> bool:
 #: (sandbox commands run WITHOUT one, and an allowed shell would run any line) or a way to run
 #: as someone else or to run whatever it is handed.
 NEVER_ALLOWED = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh",
-                           "env", "sudo", "su", "doas", "xargs", "nohup", "eval", "exec"})
+                           "env", "sudo", "su", "doas", "xargs", "nohup", "eval", "exec",
+                           "busybox", "setpriv", "runuser", "pkexec", "chroot", "nsenter",
+                           "unshare", "setsid", "timeout", "nice", "stdbuf"})
 #: An entry is a program name looked up on PATH (`gwlint`) or an absolute path to one program
 #: (`/opt/partner-tools/bin/lint`): letters, digits and `._+-` only — no shell metacharacters,
 #: no spaces, no `..`, no relative path.

@@ -8,8 +8,9 @@ PATH (default: the current folder) is a working copy of the gateway's repository
 `.boss/validators.yaml`, `.boss/rulesets/*.yaml` and `.boss/contract_tests.yaml` are sent to
 POST /v1/projects/{project}/onboarding/check with the repository's file list, and BOSS checks
 them with the same readers a run uses and this install's sandbox allowlist, plus the project's
-config targets. `--default-branch` (or a PATH that is not a folder, such as owner/repo) checks
-what is merged on the project's default branch instead: what the next run will read.
+config targets. `--default-branch` checks what is merged on the project's default branch instead:
+what the next run will read. A PATH that is not a folder is an error, and a `.boss` that is a
+symlink is refused (a run never reads files from outside the repository).
 
 Nothing runs: not the checker, not a request to a target. Exit codes: 0 no errors, 1 errors
 (or refused), 2 usage. AUTH: the person's own token on stdin from boss.sh, never an argument,
@@ -144,7 +145,15 @@ def main(argv: Optional[list] = None, *, stdin=None) -> int:
         return EXIT_USAGE
     root = Path(args.path).expanduser()
     body: dict[str, Any] = {}
-    if not args.default_branch and root.is_dir():
+    if not args.default_branch and not root.is_dir():
+        print(f"boss: {args.path} is not a folder. Give a working copy of the repository, or "
+              "--default-branch to check what is merged.", file=sys.stderr)
+        return EXIT_USAGE
+    if not args.default_branch and (root / ".boss").is_symlink():
+        print(f"boss: {root / '.boss'} is a symlink; a run reads .boss/ from the repository "
+              "itself. Replace it with the real folder.", file=sys.stderr)
+        return EXIT_ERRORS
+    if not args.default_branch:
         files = boss_files(root)
         if not files:
             print(f"boss: {root} has no .boss/validators.yaml, .boss/rulesets/ or "

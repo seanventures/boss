@@ -17,11 +17,11 @@ POST /v1/validation-reruns/{rerun_id}/run                               worker-i
 """
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from boss_engine.config import get_settings
 from boss_engine.db import begin, get_engine
@@ -211,7 +211,8 @@ class OnboardingCheckBody(BaseModel):
     #: project's default branch is read.
     files: Optional[dict[str, Optional[str]]] = Field(default=None, max_length=40)
     #: The working copy's tracked files, so a `run` naming a missing script is caught.
-    paths: Optional[list[str]] = Field(default=None, max_length=20000)
+    paths: Optional[list[Annotated[str, StringConstraints(max_length=1024)]]] = Field(
+        default=None, max_length=20000)
 
 
 @router.post("/v1/projects/{project_id}/onboarding/check")

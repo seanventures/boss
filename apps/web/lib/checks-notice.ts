@@ -10,7 +10,7 @@
  */
 
 export type ChecksNotice = {
-  state: "config_error" | "unvalidated" | "error";
+  state: "config_error" | "unvalidated" | "error" | "unavailable";
   /** The label: "Checker settings broken", "Not validated here", "Not validated". */
   words: string;
   /** Why, and what to do, in the engine's words. */
@@ -21,12 +21,13 @@ const WORDS: Record<ChecksNotice["state"], string> = {
   config_error: "Checker settings broken",
   unvalidated: "Not validated here",
   error: "Not validated",
+  unavailable: "Validation notice unavailable",
 };
 
 const o = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 function notice(state: unknown, reason: unknown, words?: unknown): ChecksNotice | null {
-  if (state !== "config_error" && state !== "unvalidated" && state !== "error") return null;
+  if (state !== "config_error" && state !== "unvalidated" && state !== "error" && state !== "unavailable") return null;
   return { state, words: typeof words === "string" && words ? words : WORDS[state], reason: typeof reason === "string" ? reason : "" };
 }
 

@@ -86,6 +86,13 @@ describe("the approval cards", () => {
     expect(lines.tone).toBe("bad");
   });
 
+  it("a notice BOSS could not read says so, amber, never silence", () => {
+    const lines = decisionCardLines(prodCard({ state: "unavailable", words: "Validation notice unavailable",
+      reason: "BOSS could not read this run's checks; open the run before approving" }), "p1");
+    expect(lines.phrases.some((p) => p.startsWith("Validation notice unavailable: BOSS could not read"))).toBe(true);
+    expect(lines.tone).toBe("warn");
+  });
+
   it("a card with no notice says nothing about it", () => {
     const lines = decisionCardLines(prodCard(undefined), "p1");
     expect(lines.phrases.join(" ")).not.toMatch(/validated|Checker settings/);

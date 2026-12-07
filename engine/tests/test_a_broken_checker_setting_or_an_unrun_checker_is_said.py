@@ -145,3 +145,16 @@ def test_a_cards_notice_is_the_runs_latest_build():
     assert conn.sql[0][1] == {"r": "wfr_1"} and "checks_state" in conn.sql[0][0]
     assert validation_notice.for_run(_Conn([{"checks_state": "passed"}]), "wfr_2") is None
     assert validation_notice.for_run(_Conn([]), None) is None
+
+
+class _BrokenConn(_Conn):
+    def execute(self, statement, params):
+        raise RuntimeError("the database went away")
+
+
+def test_a_notice_that_cannot_be_read_fails_closed():
+    """Security review of PR #484: a production approver is never shown silence that only means
+    BOSS could not look."""
+    n = validation_notice.for_run(_BrokenConn([]), "wfr_9")
+    assert n["state"] == "unavailable" and n["words"] == "Validation notice unavailable"
+    assert "open the run" in n["reason"] and n["workflow_run_id"] == "wfr_9"

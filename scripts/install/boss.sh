@@ -306,18 +306,20 @@ compose() {
   # The -f files come from the one resolver every lifecycle path uses (engine inner-sandbox
   # overlay when .env opts in; docs/community/ENGINE_SANDBOX.md).
   local BOSS_COMPOSE_FILES=(-f "$COMPOSE_FILE")
-  if [[ -f "$INSTALL_DIR/scripts/install/compose_files.sh" ]]; then
-    # shellcheck source=compose_files.sh
-    source "$INSTALL_DIR/scripts/install/compose_files.sh"
-    boss_compose_files "$INSTALL_DIR" "$ENV_FILE" || die "fix BOSS_ENGINE_INNER_SANDBOX in $ENV_FILE (above), then run this again."
-  fi
-  # `up` (re)creates the worker: its memory cap goes into .env first when absent (BOSSAPP-1540),
-  # measured on the Docker resolved above. Read-only commands never get here with `up`.
+  # The compose verb, known before the files are resolved: a stop or a down never fails on a
+  # refused BOSS_CONFIG_TARGET_DIRS folder (compose_files.sh).
   local _verb="" _a _skip=0
   for _a in "$@"; do
     if [[ "$_skip" -eq 1 ]]; then _skip=0; continue; fi
     case "$_a" in --profile) _skip=1 ;; -*) ;; *) _verb="$_a"; break ;; esac
   done
+  if [[ -f "$INSTALL_DIR/scripts/install/compose_files.sh" ]]; then
+    # shellcheck source=compose_files.sh
+    source "$INSTALL_DIR/scripts/install/compose_files.sh"
+    BOSS_COMPOSE_VERB="$_verb" boss_compose_files "$INSTALL_DIR" "$ENV_FILE" || die "fix $ENV_FILE (above), then run this again."
+  fi
+  # `up` (re)creates the worker: its memory cap goes into .env first when absent (BOSSAPP-1540),
+  # measured on the Docker resolved above. Read-only commands never get here with `up`.
   if [[ "$_verb" == up && -f "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" ]]; then
     BOSS_DOCKER_CMD="${DOCKER[*]}" bash "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" "$ENV_FILE" || true
   fi

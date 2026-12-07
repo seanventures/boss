@@ -15,7 +15,10 @@ page. Never raises.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Optional
+
+_log = logging.getLogger(__name__)
 
 KEY = "validation_notice"
 
@@ -24,6 +27,7 @@ WORDS = {
     "config_error": "Checker settings broken",
     "unvalidated": "Not validated here",
     "error": "Not validated",
+    "unavailable": "Validation notice unavailable",
 }
 
 
@@ -46,7 +50,9 @@ def of_output(output: Any) -> Optional[dict]:
 
 def for_run(connection: Any, workflow_run_id: Optional[str]) -> Optional[dict]:
     """The run's latest build whose checks did not judge its file, as a card fact; None when
-    every check ran (or the run has none). Never raises."""
+    every check ran (or the run has none). Never raises. FAILS CLOSED: when the run's steps
+    cannot be read, the card says "Validation notice unavailable" (a production approver is
+    never shown silence that only means BOSS could not look)."""
     if not workflow_run_id:
         return None
     try:
@@ -58,8 +64,12 @@ def for_run(connection: Any, workflow_run_id: Optional[str]) -> Optional[dict]:
                 "AND output ? 'checks_state' "
                 "ORDER BY COALESCE(completed_at, updated_at, created_at) DESC"),
                 {"r": workflow_run_id}).scalars().all()
-    except Exception:  # noqa: BLE001 — a card without the notice, never a card that fails
-        return None
+    except Exception:  # noqa: BLE001 — a card that says it could not look, never one that fails
+        _log.warning("validation_notice: the checks of run %s could not be read",
+                     workflow_run_id, exc_info=True)
+        return {"state": "unavailable", "words": WORDS["unavailable"],
+                "reason": "BOSS could not read this run's checks; open the run before approving",
+                "workflow_run_id": workflow_run_id}
     for output in rows[:1]:
         notice = of_output(output)
         if notice:

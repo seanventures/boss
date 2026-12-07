@@ -99,3 +99,31 @@ def test_the_acceptance_step_says_a_loopback_target_up_front_and_opens_no_sandbo
             c.execute(text("DELETE FROM code_task_runs WHERE project_id = :p"), {"p": proj})
     except Exception:  # noqa: BLE001 — the project fixture cleans the rest
         pass
+
+
+def test_a_urls_user_and_password_are_never_said():
+    """Security review of PR #484: a target or error URL with user:password@ never reaches a
+    record, a card or the check report."""
+    secret = "s3cr3t-not-real"
+    url = f"https://gw-user:{secret}@192.0.2.10:8443/readyz?token={secret}"
+    assert target_reach.safe_url(url) == "https://192.0.2.10:8443/readyz"
+    for said in (target_reach.no_response_words(url, f"refused at {url}"),
+                 target_reach.no_response_words(url, "timed out"),
+                 target_reach.loopback_problem(f"http://u:{secret}@localhost:9/x") or ""):
+        assert secret not in said and "gw-user" not in said and "@" not in said
+    case = {"name": "x", "url": url, "expect_status": (200,), "expect_body_contains": None,
+            "expect_json": {}, "expect_json_exists": []}
+    (said,) = contract_tests._judge(case, {"status": None, "error": f"refused: {url}",
+                                           "body": "", "headers": {}})
+    assert secret not in said
+
+
+def test_the_check_report_never_carries_a_targets_credentials():
+    from boss_engine.config import Settings
+    from boss_engine.services import onboarding_check
+
+    report = onboarding_check.check({}, settings=Settings(), paths=None, targets=[
+        {"id": "t", "app_name": "Gw", "environment": "staging",
+         "health_url": "https://a:b-secret@192.0.2.10/readyz"}])
+    assert "b-secret" not in str(report)
+    assert report["targets"][0]["health_url"] == "https://192.0.2.10/readyz"

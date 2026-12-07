@@ -254,3 +254,23 @@ def test_the_cli_needs_a_project_and_boss_files(tmp_path, capsys):
     assert _cli().main([str(tmp_path)], stdin=io.StringIO(TOKEN + "\n")) == 2
     assert _cli().main([str(tmp_path), "--project", "p"], stdin=io.StringIO(TOKEN + "\n")) == 1
     assert "no .boss/validators.yaml" in capsys.readouterr().err
+
+
+# ── security review of PR #484 ─────────────────────────────────────────────────────────────────
+
+def test_the_cli_refuses_a_missing_path_and_a_symlinked_boss_folder(tmp_path, capsys):
+    assert _cli().main([str(tmp_path / "nowhere"), "--project", "p"],
+                       stdin=io.StringIO(TOKEN + "\n")) == 2
+    assert "is not a folder" in capsys.readouterr().err
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "rulesets").mkdir(parents=True)
+    (elsewhere / "validators.yaml").write_text(VALIDATORS)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".boss").symlink_to(elsewhere)
+    assert _cli().main([str(repo), "--project", "p"], stdin=io.StringIO(TOKEN + "\n")) == 1
+    assert "is a symlink" in capsys.readouterr().err
+
+
+def test_the_route_caps_each_path(client):
+    assert client.post(ROUTE, json={"files": GOOD, "paths": ["x" * 1025]}).status_code == 422

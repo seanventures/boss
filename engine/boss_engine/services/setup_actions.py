@@ -156,7 +156,44 @@ def server_api_base(settings: Any, server_url: Optional[str]) -> str:
     host = u.hostname.lower()
     if host in (github_urls.PUBLIC_WEB_HOST, github_urls.PUBLIC_API_HOST):
         return github_urls.PUBLIC_API
+    _server_address_problem(host, port or 443)
     return github_urls.api_base_for_web(f"https://{host}{f':{port}' if port else ''}")
+
+
+#: GitHub Enterprise Servers on a private network the operator allows a pasted token to be sent
+#: to (`.env`, comma-separated host names or addresses, exact). Empty: only public addresses.
+PRIVATE_SERVERS_ENV = "BOSS_GITHUB_PRIVATE_SERVERS"
+
+
+def _server_address_problem(host: str, port: int) -> None:
+    """A token is sent to this server, so where it resolves matters (BOSSAPP-1593 review): never
+    loopback, link-local (cloud metadata), multicast or unspecified; a private address only when
+    the operator listed the server in BOSS_GITHUB_PRIVATE_SERVERS (an on-premises GHES)."""
+    import ipaddress
+    import os
+    import socket
+
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        raise SetupActionError(422, "bad_server_url", "Server address",
+                               f"BOSS cannot resolve {host}. Check the address.") from None
+    allowed = {h.strip().lower() for h in os.environ.get(PRIVATE_SERVERS_ENV, "").split(",")
+               if h.strip()}
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        except ValueError:
+            continue
+        if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            raise SetupActionError(422, "bad_server_url", "Server address",
+                                   f"{host} is a loopback or link-local address; a token is "
+                                   "never sent there.")
+        if not ip.is_global and host not in allowed and str(ip) not in allowed:
+            raise SetupActionError(
+                422, "private_server", "Private server",
+                f"{host} is on a private network. If it is your GitHub Enterprise Server, the "
+                f"operator adds it to {PRIVATE_SERVERS_ENV} in .env and runs boss update.")
 
 
 def _dedupe_label(connection: Connection, project_id: str, login: str) -> str:
@@ -195,6 +232,13 @@ def repository_token(connection: Connection, settings: Any, project_id: str, tok
     replacing = service.get_connection(connection, project_id, connection_id) if connection_id else None
     base = server_api_base(settings, server_url) if str(server_url or "").strip() else (
         str((replacing or {}).get("api_base_url") or "") or _api_base(settings))
+    if replacing is not None and str(server_url or "").strip() and base != (
+            str(replacing.get("api_base_url") or "") or _api_base(settings)):
+        # A NEW SERVER IS A NEW CONNECTION: Replace token never moves a connection (its
+        # repositories and history) to another host.
+        raise SetupActionError(409, "different_server", "Different server",
+                               "Replace token keeps the connection's server. To use another "
+                               "server, add a GitHub account instead.")
     token = _tag(token, base)
     found = setup_checks.inspect_token(token, api_base=base, http=http)
     if not found["ok"]:

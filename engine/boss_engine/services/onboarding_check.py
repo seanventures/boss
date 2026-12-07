@@ -207,8 +207,12 @@ def check(files: Mapping[str, Optional[str]], *, settings: Any,
                            "The operator fixes it in .env and runs boss update."))
     if targets is not None:
         problems.extend(_target_problems(targets))
-        report["targets"] = [{k: t.get(k) for k in ("id", "app_name", "environment",
-                                                     "health_url")} for t in targets]
+        from .target_reach import safe_url
+
+        report["targets"] = [{"id": t.get("id"), "app_name": t.get("app_name"),
+                              "environment": t.get("environment"),
+                              "health_url": safe_url(t["health_url"]) if t.get("health_url")
+                              else None} for t in targets]
 
     order = {ERROR: 0, WARNING: 1, NOTE: 2}
     problems.sort(key=lambda x: order.get(x["level"], 3))

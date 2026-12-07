@@ -98,3 +98,43 @@ def test_a_project_that_has_it_keeps_its_history_and_frees_the_key(eng, roots): 
             assert made["workflow_key"] == KEY
     finally:
         _cleanup(eng, [pid])
+
+
+def test_a_run_still_going_keeps_it_until_the_next_pass(eng, roots):  # noqa: F811
+    before, after = roots
+    with eng.begin() as c:
+        pid = _new_project(c, name="busy project")
+    try:
+        with eng.begin() as c:
+            workflows.seed_specpack_workflows(c, project_id=pid, workflow_root=before)
+            old = _row(c, pid, KEY)
+            version = c.execute(text("SELECT id FROM workflow_versions WHERE "
+                                     "workflow_definition_id = :d LIMIT 1"), {"d": old["id"]}).scalar()
+            c.execute(text("INSERT INTO workflow_runs (id, project_id, workflow_definition_id, "
+                           "workflow_version_id, actor, status) VALUES (:i, :p, :d, :v, 'ceo', "
+                           "'running')"),
+                      {"i": f"wfr_busy_{pid}", "p": pid, "d": old["id"], "v": version})
+        with eng.begin() as c:
+            assert workflows.retire_specpack_workflows(c, pid, after) == []
+            assert _row(c, pid, KEY)["status"] == "active"
+            c.execute(text("UPDATE workflow_runs SET status = 'completed' WHERE id = :i"),
+                      {"i": f"wfr_busy_{pid}"})
+        with eng.begin() as c:
+            assert workflows.retire_specpack_workflows(c, pid, after) == [KEY]
+            assert workflows.retire_specpack_workflows(c, pid, after) == []      # a no-op after
+            kept = _row(c, pid, KEY + workflows.RETIRED_KEY_SUFFIX)
+            assert c.execute(text("SELECT count(*) FROM workflow_runs WHERE "
+                                  "workflow_definition_id = :d"), {"d": kept["id"]}).scalar() == 1
+    finally:
+        _cleanup(eng, [pid])
+
+
+def test_the_retired_workflow_stays_boss_s_own():
+    """Its history is protected like any shipped workflow's: an operator surface cannot publish
+    over it under its key or its retired key; a team's own copy (product namespace) is theirs."""
+    for key in (KEY, KEY + workflows.RETIRED_KEY_SUFFIX):
+        with pytest.raises(workflows.WorkflowNamespaceError):
+            workflows.refuse_operator_edit_of_boss_workflow(
+                {"workflow_key": key, "namespace": workflows.SYSTEM_NAMESPACE}, SHIPPED)
+    workflows.refuse_operator_edit_of_boss_workflow(
+        {"workflow_key": KEY, "namespace": workflows.PRODUCT_NAMESPACE}, SHIPPED)

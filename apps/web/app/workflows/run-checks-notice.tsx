@@ -17,6 +17,7 @@ const NEXT: Record<string, string> = {
   config_error: "The run stopped before the merge. Fix the file on the default branch; boss check-onboarding checks it.",
   unvalidated: "The file was not judged here. Whoever approves the merge and the deploys decides knowing it.",
   error: "The file was not judged. Whoever approves the merge and the deploys decides knowing it.",
+  unavailable: "Open the run's steps before approving.",
 };
 
 export function RunChecksNotice({ steps }: { steps: ReadonlyArray<{ output?: unknown; completed_at?: string | null }> | null | undefined }) {
