@@ -47,6 +47,18 @@ def _project() -> str:
     return get_settings().default_project_id
 
 
+def _target_repo(monkeypatch, repo: str) -> None:
+    """The install's legacy target repository, set where EVERY Settings this process builds reads
+    it: the cached get_settings() AND the environment. The API's routes build their own
+    EngineContext (EngineContext.create -> a fresh Settings from the environment), so patching
+    only the cached instance never reached the build step's create_code_task: it found no
+    repository and deadlettered ("No repository registered for project ...")."""
+    monkeypatch.setattr(get_settings(), "target_github_owner", OWNER)
+    monkeypatch.setattr(get_settings(), "target_github_repo", repo)
+    monkeypatch.setenv("BOSS_TARGET_GITHUB_OWNER", OWNER)
+    monkeypatch.setenv("BOSS_TARGET_GITHUB_REPO", repo)
+
+
 def _insert(engine, run_id, *, title, repo, fctx, spec=None, status="completed", pr=None,
             task_id=None):
     spec = {"instructions": f"Build {title}.", "acceptance_criteria": ["it works"],
@@ -160,7 +172,15 @@ def _built_approving_gates(client, engine, workflow_run_id, ticks=12) -> list[di
             return _tick_until_built(client, engine, workflow_run_id, ticks=1)
         except AssertionError:
             continue
-    raise AssertionError("the build step never started a code task")
+    # Say where the run stopped, so a red CI log names the step instead of only "never built".
+    with engine.begin() as connection:
+        steps = connection.execute(text(
+            "SELECT s.step_id, s.status, d.status AS decision, left(d.question, 120) AS question, "
+            "left(coalesce(s.last_error, ''), 300) AS error FROM workflow_step_runs s "
+            "LEFT JOIN decisions d ON d.id = s.decision_id WHERE s.workflow_run_id = :w "
+            "ORDER BY s.created_at"), {"w": workflow_run_id}).mappings().all()
+    raise AssertionError(f"the build step never started a code task; steps: "
+                         f"{[dict(s) for s in steps]}")
 
 
 def _tool(engine, **args) -> dict:
@@ -253,8 +273,7 @@ def test_the_agent_naming_an_app_builds_on_that_apps_branch(engine, apps, named,
 
 def test_only_an_explicit_new_app_starts_fresh_beside_the_apps(engine, apps, monkeypatch):
     # The repository a project with no binding builds in (repo_registry's legacy fallback).
-    monkeypatch.setattr(get_settings(), "target_github_owner", OWNER)
-    monkeypatch.setattr(get_settings(), "target_github_repo", "payroll-export")
+    _target_repo(monkeypatch, "payroll-export")
     out = _tool(engine, instructions="A new payroll export app.", new_app=True)
     assert out.get("status") == "queued", out
     assert not out["extended_existing_app"]
@@ -519,8 +538,7 @@ def test_create_a_new_app_is_said_all_the_way_to_the_build(engine, one_repo, pan
     both say new_app, and the build clones the default branch (not either app's branch)."""
     from apps.api.tests.identity_s1_world import csrf, fresh_client, make_user, sign_in
 
-    monkeypatch.setattr(get_settings(), "target_github_owner", OWNER)
-    monkeypatch.setattr(get_settings(), "target_github_repo", SHARED)
+    _target_repo(monkeypatch, SHARED)
     make_user(engine, "newapp@example.test", role="operator")
     client = fresh_client()
     assert sign_in(client, "newapp@example.test").status_code == 200
@@ -556,8 +574,7 @@ def _tool_as(engine, auth, **args) -> dict:
 
 
 def test_a_persons_new_app_is_recorded_on_the_build(engine, one_repo, monkeypatch):
-    monkeypatch.setattr(get_settings(), "target_github_owner", OWNER)
-    monkeypatch.setattr(get_settings(), "target_github_repo", SHARED)
+    _target_repo(monkeypatch, SHARED)
     out = _tool_as(engine, _as("USER"), instructions="A parking rota for the street.",
                    new_app=True)
     assert out.get("status") == "queued", out
@@ -571,8 +588,7 @@ def test_an_agents_new_app_never_skips_the_empty_checkout_guard(engine, one_repo
     app, so the guard still checks it against every app of the repository (AR-54)."""
     from boss_engine.services import agent_acts
 
-    monkeypatch.setattr(get_settings(), "target_github_owner", OWNER)
-    monkeypatch.setattr(get_settings(), "target_github_repo", SHARED)
+    _target_repo(monkeypatch, SHARED)
     no_identity = _tool(engine, instructions="A parking rota.", new_app=True)
     assert no_identity.get("status") == "queued", no_identity
     assert "new_app" not in _run(engine, no_identity["run_id"])["finalize_ctx"]
