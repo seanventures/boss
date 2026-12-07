@@ -365,15 +365,28 @@ not part of the suite's sha256, so editing it never invalidates a baseline.
 | C | run time | the procedural parts: the job, rules, output contract, and the playbook's rules, deliverables, workflow and success-metric sections, plus the names of the template's skills and MCP tools |
 | DB | run time | B's token budget spent on project context: the KG extractor's code graph of the fixture (`knowledge.code_index.extract`), its conventions, past review findings, then the source of the files the brief points at |
 | DC | run time | the same, at C's token budget |
-| S | design time | build-agent staffing only: T4's `step_staffing.rank` picks the build template, and the build runs as the shipped role it was written for. No template text, nothing installed |
+| S | design time | build-agent staffing only: T4's pick (word shortlist, then one model judgment) chooses the build template, and the build runs as the shipped role it was written for. No template text, nothing installed |
 
 - **One baseline.** The A/B installs nothing on the bench project for any arm: no template, no
   playbook guide skill, no MCP grant. A, B, C, DB and DC run as BOSS's default builder. S alone
   runs as the role it staffed, because who builds is what S changes. No arm's or task's text can
   reach another's prompts through the project.
-- **Which template.** B and C take their text from the template S staffs and the best-ranked
-  reviewer (`staffing` in the matrix). The arm's record says which sections went in and which
-  were left out (mission statements, capability claims and governance boilerplate are in no arm).
+- **Which template.** B, C and S take their templates from THE PICK T4 SHIPS
+  (`step_staffing.judge_pools`, the code a run's start uses): per seat (build, review) a word
+  shortlist of the best 8 templates plus the plain role agent, then ONE model judgment over both
+  seats (`step_staffing.ask_model`, through BOSS's own routing on a project of the bench's
+  `boss_test*` database), validated against each seat's shortlist, with separation of duties,
+  falling back to the plain role agent (`weak`). A plain pick means no template: S then runs as
+  the default builder and B/C carry no text for that seat. The plan prints, per task and seat,
+  the shortlist, the pick and the model's reason. With no judgment (no model, no answer) the
+  task's B, C, DB, DC and S say so and the run refuses: it never falls back to the words' top
+  pick. The arm's record says which sections went in and which were left out (mission
+  statements, capability claims and governance boilerplate are in no arm).
+- **The judgment is asked once per task and kept** (`--staffing-cache`, default
+  `~/.cache/boss-harness-bench/staffing-judgments.json`, keyed as step_staffing keys its own:
+  prompt, stack, shortlists). The estimate makes the call; the dry run and the real run reuse the
+  pick. The dry run never asks a model: without a kept judgment it uses a labelled scripted
+  stand-in (the first shortlisted template), which is never kept.
 - **The one seam.** A run-time arm's text goes into the build's shared task-context block
   (`governed_code_task_service._render_ctx_block`), which every stage sends. It is also added to
   the acceptance check (`acceptance_gate.acceptance_prompt`), the one stage that does not send
@@ -417,8 +430,7 @@ The decision table has one row per place (design time, run time) and model:
   arm (DB for B, DC for C) beats it beyond the noise; then the row says "use project context
   instead". A context arm worth it on its own also says that. Otherwise the row says drop.
 - **Design time:** keep S when it is worth it; otherwise drop. The design panel's seats (T8) are
-  not measured, and the table says so. Until T4's ranker fix (PR #473) is on the base, S is
-  reported but not decided: its row says "waits for the ranker fix (#473)".
+  not measured, and the table says so.
 - **What is not covered** is printed under the table: C's skills and MCP tools are named, not
   granted; S measures no panel seats.
 - **The text each arm sent** is printed per task, in tokens; a context arm shows its budget too,
@@ -429,7 +441,7 @@ The decision table has one row per place (design time, run time) and model:
 ### Running it
 
 ```bash
-scripts/harness-bench ab --estimate --budget-usd <usd>   # spend per model and arm; runs nothing
+scripts/harness-bench ab --estimate --budget-usd <usd>   # spend per model and arm; builds nothing
 scripts/harness-bench ab --dry-run                        # every lane on the scripted engine, $0
 scripts/harness-bench ab --approve-spend <key> --budget-usd <usd> --allow-unisolated   # real
 ```
@@ -439,8 +451,10 @@ scripts/harness-bench ab --approve-spend <key> --budget-usd <usd> --allow-unisol
   - plus the arm's measured text, re-sent on every turn;
   - by BOSS's own price table (`openai_adapter.price_for_model`). Cache reads cost 0.1x the input
     rate and cache writes 1.25x.
-  It ends with a **spend key** naming exactly that plan: its cells, the sha256 of every arm's
-  text and the budget.
+  plus the staffing judgment: one model call per task, made (or read from the kept picks) by the
+  estimate itself, which therefore needs a `boss_test*` database the first time. It ends with a
+  **spend key** naming exactly that plan: its cells, the sha256 of every arm's text, every task's
+  picks and the budget.
 - **A real run** is refused unless `--approve-spend` matches the key and `--budget-usd` is the
   one estimated: the operator approves the spend, and a changed plan, text or budget has a new
   key. The refusal never prints the key, only "run --estimate to see the cost and key", so an
@@ -486,13 +500,10 @@ The profiles behind it:
   measured: that needs a workflow-level run, which the bench does not have yet.
 - **C names its skills and MCP tools; it does not grant them.** Installing them would put the
   template's whole playbook on a shared role and into other arms' prompts.
-- **The staffing pool is the catalogue.** The ranker sees every template written for the kin's
-  role keys, not a project's hired agents. For a shopping-list fix it picks the Blender add-on
-  engineer, and B and C take their text from that pick. With T4's ranker fix (PR #473:
-  `step_staffing.stack_of_tree` and `choose`), S passes the fixture's stack and picks with
-  `choose()`, which falls back to the plain agent (the default builder, as A) with a weak-fit
-  flag. On a base without the fix, S keeps the best-ranked template and the report says
-  "ranker fix absent".
+- **The staffing pool is the catalogue.** The shortlist is drawn from every template written
+  for the kin's role keys, not a project's hired agents; the judgment then picks among them as it
+  would on a run. A pick is one model's judgment, made once and kept: repeats measure the builds,
+  not the pick's variance.
 - **Review keys are a first cut.** True and false counts are approximate.
 - **Token counts across engines.** Compare the open-model lanes on `cost_usd`, as above.
 
