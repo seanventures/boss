@@ -1,0 +1,1171 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project page wireframes</title>
+<meta name="description" content="BOSSAPP-1574 (T11): project page with preview, last good run, run history, repo, Change and Build in one place. For operator approval before T12 and T14.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&amp;family=Sora:wght@500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap">
+<style>
+/* ── Console tokens, copied from apps/web/app/globals.css (:root) so the wireframe reads as the console. ── */
+:root{
+  --bg:#090D17; --bg-tint:#0c1424; --surface:#101a30; --surface-2:#0f1830; --surface-3:#16213c;
+  --ink:#EEF3FB; --ink-soft:#D4E0F4; --muted:#B4C4E0; --faint:#8092B3; --quiet:#3E4D6B;
+  --border:#1C2740; --border-strong:#26365c;
+  --accent:#2F6FE0; --accent-text:#2ec5c5; --accent-press:#1b3a6b; --accent-ink:#ffffff;
+  --accent-soft:rgba(47,111,224,.14); --accent-line:rgba(47,111,224,.4);
+  --brand-grad:linear-gradient(135deg,#2ec5c5 0%,#2f6fe0 55%,#1b3a6b 100%);
+  --green:#34D399; --green-soft:rgba(52,211,153,.12);
+  --amber:#f5b544; --amber-soft:rgba(245,181,68,.13);
+  --red:#f2647a; --red-soft:rgba(242,100,122,.12);
+  --teal:#2ec5c5; --violet:#8b7cf6; --blue:#7aa2f7;
+  /* THE TYPE SCALE (BOSSAPP-914) at the 19px root */
+  --fs-display:1.368rem; --fs-page:1.132rem; --fs-title:.842rem; --fs-body:.737rem; --fs-row:.737rem;
+  --fs-ui:.737rem; --fs-meta:.7rem; --fs-tag:.684rem; --fs-label:.6rem;
+  --r-sm:8px; --r:8px; --r-xl:12px;
+  --sans:"Manrope",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --display:"Sora","Manrope",sans-serif;
+  --mono:"JetBrains Mono","SFMono-Regular",ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html{font-size:19px;overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:var(--fs-body);line-height:1.55;-webkit-font-smoothing:antialiased;font-variant-ligatures:no-common-ligatures}
+a{color:var(--accent-text);text-decoration:none}
+.i{width:1.15em;height:1.15em;fill:currentColor;flex:none;vertical-align:-.18em}
+.i.s{width:.95em;height:.95em}.i.l{width:1.5em;height:1.5em}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.muted{color:var(--muted)}.faint{color:var(--faint)}
+.lbl{font-family:var(--mono);font-size:var(--fs-label);letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+
+/* ── Document chrome (outside the frames) ── */
+.doc{max-width:1680px;margin:0 auto;padding:28px 16px 80px}
+.doc-h h1{font-family:var(--display);font-size:var(--fs-display);margin:0 0 6px}
+.doc-h p{margin:0 0 8px;max-width:980px;color:var(--ink-soft)}
+.quote{border-left:3px solid var(--accent-text);padding:8px 14px;background:var(--surface-2);border-radius:0 8px 8px 0;color:var(--ink-soft);font-style:italic;max-width:980px;margin:10px 0}
+.toc{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 4px}
+.toc a{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border:1px solid var(--border-strong);border-radius:999px;background:var(--surface);color:var(--ink);font-weight:600;font-size:var(--fs-meta)}
+.toc a:hover{border-color:var(--accent-line)}
+.sec{margin-top:44px}
+.sec-h{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:6px}
+.sec-h h2{font-family:var(--display);font-size:var(--fs-page);margin:0}
+.wid{font-family:var(--mono);font-size:var(--fs-tag);font-weight:600;color:var(--accent-text);background:var(--accent-soft);border-radius:6px;padding:1px 8px}
+.sec>p.lead{margin:0 0 12px;color:var(--muted);max-width:1000px}
+.widths{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--border-strong);border-radius:9px;background:var(--surface-2);margin-left:auto}
+.widths button{font:inherit;font-size:var(--fs-meta);font-weight:600;color:var(--muted);background:transparent;border:0;border-radius:7px;padding:4px 10px;cursor:pointer;display:inline-flex;gap:5px;align-items:center}
+.widths button[aria-pressed="true"]{background:var(--surface-3);color:var(--ink)}
+.stage{overflow-x:auto;padding:4px 0 10px;scrollbar-color:var(--border-strong) transparent}
+.notes{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px 18px;margin:10px 0 0;padding:0;list-style:none;counter-reset:n}
+.notes li{display:flex;gap:8px;color:var(--ink-soft);font-size:var(--fs-meta)}
+.pin{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;background:var(--amber);color:#1b1300;font-family:var(--mono);font-size:.58rem;font-weight:700;flex:none;line-height:1}
+.frame .pin{box-shadow:0 0 0 3px rgba(245,181,68,.25);margin:0 2px}
+body.nopins .frame .pin{display:none}
+.tbl{width:100%;border-collapse:collapse;font-size:var(--fs-meta);background:var(--surface);border:1px solid var(--border);border-radius:var(--r-xl);overflow:hidden}
+.tbl th,.tbl td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+.tbl th{font-family:var(--mono);font-size:var(--fs-label);letter-spacing:.06em;text-transform:uppercase;color:var(--faint);background:var(--surface-2);font-weight:600}
+.tbl tr:last-child td{border-bottom:0}
+.tbl td b{color:var(--ink)}
+.tblwrap{overflow-x:auto;border-radius:var(--r-xl)}
+.good{color:var(--green);font-weight:700}.bad{color:var(--red);font-weight:700}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;color:var(--muted);font-size:var(--fs-meta);margin:8px 0}
+.legend span{display:inline-flex;gap:6px;align-items:center}
+
+/* ── The frame: a console window at a chosen width. Container queries make the layout follow the
+      frame's width, not the reader's window, so each width can be shown on any screen. ── */
+.frame{position:relative;container-type:inline-size;container-name:fr;width:1280px;max-width:none;border:1px solid var(--border-strong);border-radius:14px;overflow:hidden;background:var(--bg);box-shadow:0 18px 50px rgba(0,0,0,.45);margin:0 auto}
+.frame[data-w="400"]{width:400px}.frame[data-w="768"]{width:768px}.frame[data-w="1280"]{width:1280px}.frame[data-w="1600"]{width:1600px}
+.frame-cap{display:flex;gap:8px;align-items:center;justify-content:center;margin:0 0 8px;color:var(--faint);font-family:var(--mono);font-size:var(--fs-tag)}
+.shell{display:flex;min-height:620px}
+.rail{flex:none;width:190px;background:#0b101e;border-right:1px solid var(--border);padding:14px 10px;display:flex;flex-direction:column;gap:1px;font-size:var(--fs-meta)}
+.rail .brand{display:flex;align-items:center;gap:8px;font-family:var(--display);font-weight:700;font-size:var(--fs-title);padding:2px 8px 12px}
+.rail .brand i{width:22px;height:22px;border-radius:6px;background:var(--brand-grad);display:inline-block}
+.rail .grp{font-family:var(--mono);font-size:var(--fs-label);letter-spacing:.1em;color:var(--faint);padding:10px 8px 4px;text-transform:uppercase}
+.rail a{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:7px;color:var(--muted)}
+.rail a.on{background:var(--surface-3);color:var(--ink);font-weight:600}
+.rail a .t{white-space:nowrap}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;gap:10px;height:46px;padding:0 18px;border-bottom:1px solid var(--border);font-size:var(--fs-meta)}
+.crumb{display:flex;gap:6px;align-items:center;color:var(--muted);min-width:0;white-space:nowrap;overflow:hidden}
+.crumb b{color:var(--ink);font-family:var(--display);font-weight:600}
+.jump{margin-left:auto;display:flex;align-items:center;gap:6px;border:1px solid var(--border-strong);border-radius:8px;padding:4px 10px;color:var(--faint);min-width:170px}
+.hamb{display:none}
+.body{padding:16px 20px 22px;display:flex;flex-direction:column;gap:14px;min-width:0}
+
+/* project header */
+.ph{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.ph .av{width:42px;height:42px;border-radius:10px;background:var(--brand-grad);display:grid;place-items:center;font-family:var(--display);font-weight:700;font-size:var(--fs-title);flex:none}
+.ph .tt{min-width:0;flex:1 1 300px}
+.ph h1{font-family:var(--display);font-size:var(--fs-page);margin:0;line-height:1.25}
+.ph .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:5px}
+.ph .acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--border);overflow-x:auto;scrollbar-width:none;margin-top:-2px}
+.tab{display:inline-flex;align-items:center;gap:6px;padding:8px 11px;font-size:var(--fs-ui);font-weight:600;color:var(--muted);border-bottom:2px solid transparent;white-space:nowrap}
+.tab.on{color:var(--ink);border-bottom-color:var(--accent-text)}
+.tab .n{font-family:var(--mono);font-size:var(--fs-tag);background:var(--surface-3);border-radius:6px;padding:0 6px;color:var(--ink-soft)}
+.tab .n.am{background:var(--amber-soft);color:var(--amber)}
+.tab.new::after{content:"new";font-family:var(--mono);font-size:.55rem;color:var(--accent-text);border:1px solid var(--accent-line);border-radius:5px;padding:0 4px;margin-left:2px}
+
+/* kit (px-*) */
+.btn{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:var(--r-sm);border:1px solid var(--border-strong);background:var(--surface);color:var(--ink);font:inherit;font-size:var(--fs-ui);font-weight:600;white-space:nowrap;line-height:1.3;cursor:pointer;position:relative}
+.btn:hover{border-color:var(--accent-line)}
+.btn.p{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.g{background:transparent;border-color:transparent;color:var(--accent-text);padding:6px 6px}
+.btn.am{background:var(--amber);border-color:var(--amber);color:#1b1300}
+.btn.s{padding:3px 9px;font-size:var(--fs-meta)}
+.btn.l{padding:9px 16px;font-size:var(--fs-row)}
+.btn.xl{padding:12px 18px;font-size:var(--fs-title);border-radius:10px}
+.ib{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:7px;border:1px solid var(--border-strong);background:var(--surface);color:var(--muted);flex:none}
+.kbd{font-family:var(--mono);font-size:.55rem;border:1px solid rgba(255,255,255,.35);border-radius:4px;padding:0 4px;opacity:.85}
+.tag{display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-tag);font-weight:600;padding:1px 7px;border-radius:999px;white-space:nowrap;border:1px solid var(--border-strong);color:var(--ink-soft);line-height:1.5}
+.tag.gr{color:var(--green);background:var(--green-soft);border-color:transparent}
+.tag.am{color:var(--amber);background:var(--amber-soft);border-color:transparent}
+.tag.rd{color:var(--red);background:var(--red-soft);border-color:transparent}
+.tag.bl{color:var(--accent-text);background:var(--accent-soft);border-color:transparent}
+.tag.vi{color:var(--violet);background:rgba(139,124,246,.14);border-color:transparent}
+.tag.mo{font-family:var(--mono)}
+.chip{display:inline-flex;align-items:center;gap:5px;font-size:var(--fs-meta);color:var(--accent-text);padding:2px 8px;border-radius:6px;background:var(--surface-3);white-space:nowrap}
+.dot{display:inline-block;width:7px;height:7px;border-radius:2px;flex:none;background:var(--quiet)}
+.dot.done{background:var(--green)}.dot.run{background:var(--teal);animation:pulse 2s infinite}.dot.you{background:var(--amber)}.dot.bad{background:var(--red)}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.86)}}
+@media (prefers-reduced-motion:reduce){.dot.run{animation:none}}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-xl);padding:14px;min-width:0;position:relative}
+.card-h{display:flex;align-items:center;gap:8px;margin:0 0 10px;min-width:0}
+.card-h h3{margin:0;font-family:var(--display);font-size:var(--fs-title);font-weight:600}
+.card-h .more{margin-left:auto;font-size:var(--fs-meta);display:inline-flex;gap:4px;align-items:center;white-space:nowrap}
+.hico{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:8px;background:var(--accent-soft);color:var(--accent-text);flex:none}
+.hico.gr{background:var(--green-soft);color:var(--green)}.hico.am{background:var(--amber-soft);color:var(--amber)}.hico.rd{background:var(--red-soft);color:var(--red)}.hico.vi{background:rgba(139,124,246,.14);color:var(--violet)}
+.row{display:flex;align-items:center;gap:8px;min-width:0}
+.wrap{flex-wrap:wrap}.sp{flex:1}
+.ell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.meta{font-size:var(--fs-meta);color:var(--muted)}
+.face{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;font-size:.5rem;font-weight:800;color:#06121a;flex:none;box-shadow:0 0 0 2px var(--surface)}
+.face.h{background:#2ec5c5}.face.v{background:#c58af9}.face.b{background:#7aa2f7}.face.q{background:#f5b544}.face.y{background:#B4C4E0}.face.m{background:#34D399}
+.faces{display:inline-flex}.faces .face+.face{margin-left:-6px}
+.tip{position:relative}
+.tip[data-tip]:hover::after,.tip.show::after{content:attr(data-tip);position:absolute;left:50%;bottom:calc(100% + 7px);transform:translateX(-50%);background:#020409;color:var(--ink);border:1px solid var(--border-strong);border-radius:7px;padding:4px 8px;font-size:var(--fs-tag);font-weight:500;white-space:nowrap;z-index:9;pointer-events:none;font-family:var(--sans)}
+.tip.show.below::after{bottom:auto;top:calc(100% + 7px)}
+
+/* step lane: the run as a diagram */
+.lane{display:flex;align-items:center;gap:0;min-width:0;overflow:hidden}
+.st{display:flex;flex-direction:column;align-items:center;gap:4px;flex:1 1 0;min-width:0;position:relative}
+.st .m{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;border:1.5px solid var(--border-strong);background:var(--surface-3);color:var(--faint);z-index:1}
+.st.ok .m{border-color:var(--green);color:var(--green);background:color-mix(in srgb,var(--green) 14%,var(--surface-3))}
+.st.no .m{border-color:var(--red);color:var(--red);background:color-mix(in srgb,var(--red) 14%,var(--surface-3))}
+.st.wt .m{border-color:var(--amber);color:var(--amber);background:color-mix(in srgb,var(--amber) 14%,var(--surface-3))}
+.st.go .m{border-color:var(--teal);color:var(--teal)}
+.st .w{font-size:var(--fs-tag);color:var(--ink-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;text-align:center}
+.st .w2{font-family:var(--mono);font-size:.56rem;color:var(--faint);white-space:nowrap}
+.st:not(:last-child)::after{content:"";position:absolute;top:12px;left:calc(50% + 14px);right:calc(-50% + 14px);height:2px;background:var(--border-strong)}
+.st.ok:not(:last-child)::after{background:color-mix(in srgb,var(--green) 55%,transparent)}
+.mini{display:flex;gap:2px}
+.mini i{display:block;width:9px;height:9px;border-radius:2px;background:var(--quiet)}
+.mini i.ok{background:var(--green)}.mini i.no{background:var(--red)}.mini i.wt{background:var(--amber)}.mini i.go{background:var(--teal)}
+
+/* preview */
+.pv{border:1px solid var(--border-strong);border-radius:10px;overflow:hidden;background:#f6f7fb;color:#0f172a;font-family:var(--sans)}
+.pv-bar{display:flex;align-items:center;gap:6px;background:#0b1220;color:var(--muted);padding:6px 10px;font-size:var(--fs-tag);font-family:var(--mono);border-bottom:1px solid var(--border)}
+.pv-bar .d{width:8px;height:8px;border-radius:50%;background:#26365c}
+.pv-bar .url{flex:1;min-width:0;background:#060a14;border-radius:6px;padding:2px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app-hd{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#ffffff;border-bottom:1px solid #e2e8f0;font-weight:700;font-size:.66rem}
+.app-hd .lg{width:16px;height:16px;border-radius:4px;background:#4f46e5}
+.app-hd .q{margin-left:auto;border:1px solid #e2e8f0;border-radius:6px;padding:2px 8px;color:#94a3b8;font-weight:500;font-size:.6rem}
+.app-b{display:grid;grid-template-columns:110px 1fr;min-height:150px;font-size:.6rem}
+.app-side{background:#f1f5f9;padding:8px;display:flex;flex-direction:column;gap:5px;color:#475569}
+.app-side b{color:#0f172a}
+.app-list{padding:8px 10px;display:flex;flex-direction:column;gap:5px}
+.tk{display:flex;align-items:center;gap:6px;background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:5px 7px}
+.tk .p{font-size:.52rem;font-weight:700;border-radius:4px;padding:0 5px}
+.p.u{background:#fee2e2;color:#b91c1c}.p.h{background:#ffedd5;color:#c2410c}.p.n{background:#e0e7ff;color:#4338ca}
+.tk .sla{margin-left:auto;font-family:var(--mono);font-size:.52rem;color:#64748b}
+.tk .sla.late{color:#b91c1c;font-weight:700}
+
+/* hero grid: follows the frame width */
+.hero{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:14px}
+.ovgrid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:14px}
+.cb{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.bigact{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:12px;border:1px solid var(--border-strong);background:var(--surface-2);min-width:0;position:relative}
+.bigact.pri{background:linear-gradient(135deg,rgba(47,111,224,.35),rgba(46,197,197,.12));border-color:var(--accent-line)}
+.bigact .bi{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;background:var(--accent);color:#fff;flex:none}
+.bigact .bi.b{background:var(--surface-3);color:var(--green)}
+.bigact .sub{white-space:normal}
+.bigact b{display:block;font-family:var(--display);font-size:var(--fs-title)}
+/* activity: a vertical flow */
+.tl{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.tl li{display:grid;grid-template-columns:26px 1fr auto;gap:8px;align-items:start;position:relative;padding-bottom:10px}
+.tl li:not(:last-child)::before{content:"";position:absolute;left:12px;top:24px;bottom:0;width:2px;background:var(--border)}
+.tl .ti{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;background:var(--surface-3);color:var(--muted)}
+.tl .ti.gr{color:var(--green);background:var(--green-soft)}.tl .ti.am{color:var(--amber);background:var(--amber-soft)}.tl .ti.rd{color:var(--red);background:var(--red-soft)}.tl .ti.bl{color:var(--accent-text);background:var(--accent-soft)}.tl .ti.vi{color:var(--violet);background:rgba(139,124,246,.14)}
+.tl .tx{font-size:var(--fs-meta);color:var(--ink-soft);min-width:0}
+.tl .tx b{color:var(--ink);font-weight:600}
+.tl .tm{font-family:var(--mono);font-size:var(--fs-tag);color:var(--faint);white-space:nowrap}
+.empty{border:1px dashed var(--border-strong);border-radius:12px;padding:14px;background:var(--surface-2)}
+.journey{display:flex}
+/* collapsed lower-page cards */
+.fold{display:flex;align-items:center;gap:10px;padding:10px 14px;border:1px solid var(--border);border-radius:12px;background:var(--surface);font-size:var(--fs-meta);color:var(--muted)}
+.fold b{color:var(--ink);font-family:var(--display);font-size:var(--fs-title);font-weight:600}
+
+/* runs */
+.fbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--border-strong);border-radius:9px;background:var(--surface-2)}
+.seg>span{display:inline-flex;gap:5px;align-items:center;padding:3px 9px;border-radius:7px;font-size:var(--fs-meta);font-weight:600;color:var(--muted);white-space:nowrap}
+.seg>span.on{background:var(--surface-3);color:var(--ink)}
+.seg .c{font-family:var(--mono);font-size:var(--fs-tag);color:var(--faint)}
+.sel{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border-strong);border-radius:8px;padding:4px 10px;font-size:var(--fs-meta);font-weight:600;background:var(--surface);white-space:nowrap}
+.search{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border-strong);border-radius:8px;padding:4px 10px;font-size:var(--fs-meta);color:var(--faint);background:var(--bg-tint);min-width:160px}
+.rl{border:1px solid var(--border);border-radius:var(--r-xl);overflow:hidden;background:var(--surface)}
+.rr{display:grid;grid-template-columns:118px minmax(0,1fr) 140px 90px 150px 92px 66px;gap:12px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--border);font-size:var(--fs-meta)}
+.rr:last-child{border-bottom:0}
+.rr.hd{background:var(--surface-2);padding:6px 14px}
+.rr.hd span{font-family:var(--mono);font-size:var(--fs-label);letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.rr .ttl{font-size:var(--fs-row);font-weight:600;color:var(--ink)}
+.rr.sel-row{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent-text)}
+.st-w{display:inline-flex;gap:6px;align-items:center;font-family:var(--mono);font-size:var(--fs-tag);letter-spacing:.06em}
+.st-w.ok{color:var(--green)}.st-w.no{color:var(--red)}.st-w.wt{color:var(--amber)}.st-w.go{color:var(--teal)}
+/* run view */
+.rv{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px}
+.flow{display:flex;align-items:center;gap:0;overflow-x:auto;padding:8px 2px}
+.nd{flex:none;width:138px;border:1px solid var(--border-strong);border-radius:10px;background:var(--surface-2);padding:8px 10px;display:flex;flex-direction:column;gap:3px;position:relative}
+.nd.ok{border-color:color-mix(in srgb,var(--green) 60%,transparent)}
+.nd.wt{border-color:var(--amber);box-shadow:0 0 0 3px var(--amber-soft)}
+.nd.no{border-color:var(--red)}
+.nd.on{outline:2px solid var(--accent-text);outline-offset:2px}
+.nd b{font-size:var(--fs-meta)}
+.nd .s{font-family:var(--mono);font-size:.56rem;color:var(--faint)}
+.ar{flex:none;width:22px;height:2px;background:var(--border-strong)}
+.ar.ok{background:color-mix(in srgb,var(--green) 55%,transparent)}
+.agchip{display:inline-flex;align-items:center;gap:5px;font-size:var(--fs-tag);color:var(--ink-soft);border:1px solid var(--border-strong);border-radius:999px;padding:1px 7px 1px 2px;background:var(--surface);white-space:nowrap}
+.agchip .face{width:16px;height:16px;font-size:.45rem;box-shadow:none}
+.agchip .why{color:var(--faint)}
+.menu{position:absolute;z-index:6;background:#0b1220;border:1px solid var(--border-strong);border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.55);padding:6px;font-size:var(--fs-meta);min-width:240px}
+.menu .mi{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:7px;color:var(--ink-soft)}
+.menu .mi.on{background:var(--surface-3);color:var(--ink)}
+.menu .mh{font-family:var(--mono);font-size:var(--fs-label);letter-spacing:.08em;color:var(--faint);padding:6px 8px 4px;text-transform:uppercase}
+.menu .tabsm{display:flex;gap:4px;padding:2px 2px 6px;border-bottom:1px solid var(--border);margin-bottom:4px}
+.menu .tabsm span{padding:3px 9px;border-radius:6px;font-weight:600;color:var(--muted)}
+.menu .tabsm span.on{background:var(--surface-3);color:var(--ink)}
+
+/* repo */
+.rsub{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.rsub .t{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:8px;font-size:var(--fs-meta);font-weight:600;color:var(--muted);white-space:nowrap}
+.rsub .t.on{background:var(--surface-3);color:var(--ink)}
+.rsub .t .n{font-family:var(--mono);font-size:var(--fs-tag);color:var(--faint)}
+.rbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.lc{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--border);border-radius:10px 10px 0 0;background:var(--surface-2);font-size:var(--fs-meta);min-width:0}
+.rgrid{display:grid;grid-template-columns:250px minmax(0,1fr);gap:0;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--surface);min-height:440px}
+.rgrid.w3{grid-template-columns:250px minmax(0,1fr) 260px}
+.tree{border-right:1px solid var(--border);padding:8px 6px;font-size:var(--fs-meta);background:var(--surface-2);min-width:0}
+.tree .gf{display:flex;align-items:center;gap:6px;border:1px solid var(--border-strong);border-radius:7px;padding:4px 8px;color:var(--faint);margin:0 2px 8px;background:var(--bg-tint)}
+.tree .n{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:6px;color:var(--ink-soft);white-space:nowrap;overflow:hidden}
+.tree .n.on{background:var(--accent-soft);color:var(--ink);font-weight:600}
+.tree .n .i{color:var(--faint)}
+.tree .n.d .i{color:var(--blue)}
+.fv{min-width:0;display:flex;flex-direction:column}
+.fvh{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border);flex-wrap:wrap;font-size:var(--fs-meta)}
+.path{font-family:var(--mono);font-size:var(--fs-meta);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.path b{color:var(--ink)}
+.code{font-family:var(--mono);font-size:.6rem;line-height:1.7;overflow-x:auto;padding:6px 0;background:#0a1020}
+.ln{display:grid;grid-template-columns:44px 1fr;white-space:pre}
+.ln .no{color:var(--quiet);text-align:right;padding-right:12px;user-select:none}
+.ln.hl{background:rgba(245,181,68,.07)}
+.k{color:#c58af9}.s{color:#9ee6b8}.c{color:#5d6f93;font-style:italic}.f{color:#7aa2f7}.n2{color:#f5b544}.ty{color:#2ec5c5}
+.blm{display:grid;grid-template-columns:4px 210px 44px 1fr;white-space:pre}
+.blm .age{align-self:stretch}
+.blm .who{display:flex;align-items:center;gap:6px;padding:0 8px;color:var(--muted);font-family:var(--sans);font-size:.58rem;border-right:1px solid var(--border);overflow:hidden;white-space:nowrap}
+.blm .who b{color:var(--ink-soft);font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.blm.first{border-top:1px solid var(--border)}
+.blm .no{color:var(--quiet);text-align:right;padding-right:12px}
+.cl{border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--surface)}
+.cl .day{padding:6px 14px;background:var(--surface-2);font-family:var(--mono);font-size:var(--fs-label);letter-spacing:.06em;text-transform:uppercase;color:var(--faint);border-bottom:1px solid var(--border);display:flex;gap:6px;align-items:center}
+.cr{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--border);font-size:var(--fs-meta);min-width:0}
+.cr .msg{font-size:var(--fs-row);font-weight:600;color:var(--ink)}
+.sha{font-family:var(--mono);font-size:var(--fs-tag);color:var(--accent-text);border:1px solid var(--border-strong);border-radius:6px;padding:1px 6px;background:var(--surface-2);white-space:nowrap}
+.diffstat{font-family:var(--mono);font-size:var(--fs-tag);white-space:nowrap}
+.diffstat .a{color:var(--green)}.diffstat .d{color:var(--red)}
+.bars{display:inline-flex;gap:1px}.bars i{width:7px;height:7px;border-radius:1px;background:var(--quiet)}.bars i.a{background:var(--green)}.bars i.d{background:var(--red)}
+.dl{display:grid;grid-template-columns:40px 40px 14px 1fr;white-space:pre;font-family:var(--mono);font-size:.6rem;line-height:1.7}
+.dl .no{color:var(--quiet);text-align:right;padding-right:8px}
+.dl.add{background:rgba(52,211,153,.09)}.dl.add .mk{color:var(--green)}
+.dl.del{background:rgba(242,100,122,.09)}.dl.del .mk{color:var(--red)}
+.dl.hunk{background:var(--accent-soft);color:var(--blue)}
+.dfh{display:flex;align-items:center;gap:8px;padding:7px 12px;background:var(--surface-2);border-bottom:1px solid var(--border);font-size:var(--fs-meta);flex-wrap:wrap}
+.cmpbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--surface)}
+.ahead{display:flex;gap:6px;flex-wrap:wrap}
+.prrow{display:flex;align-items:center;gap:10px;padding:9px 12px;border-bottom:1px solid var(--border);font-size:var(--fs-meta)}
+.prrow:last-child{border-bottom:0}
+
+/* overlays */
+.scrim{position:absolute;inset:0;background:rgba(4,7,14,.62);z-index:4}
+.sheet{position:absolute;z-index:5;left:50%;top:70px;transform:translateX(-50%);width:min(760px,calc(100% - 32px));background:#0c1426;border:1px solid var(--border-strong);border-radius:14px;box-shadow:0 30px 80px rgba(0,0,0,.6);padding:16px;display:flex;flex-direction:column;gap:12px}
+.drawer{position:absolute;z-index:5;top:0;right:0;bottom:0;width:min(520px,100%);background:#0c1426;border-left:1px solid var(--border-strong);box-shadow:-20px 0 60px rgba(0,0,0,.55);padding:16px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.ta{border:1px solid var(--accent-line);border-radius:12px;background:var(--surface-2);padding:12px;min-height:96px;color:var(--ink);font-size:var(--fs-row)}
+.ta .ph2{color:var(--faint)}
+.picked{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.pk{border:1px solid var(--border-strong);border-radius:10px;padding:8px 10px;background:var(--surface);min-width:0}
+.pk .lbl{display:block;margin-bottom:2px}
+.pk b{font-size:var(--fs-meta)}
+.log{font-family:var(--mono);font-size:.58rem;line-height:1.65;background:#060a14;border:1px solid var(--border);border-radius:10px;padding:8px 10px;color:var(--muted);overflow:hidden;white-space:pre}
+.log .ok{color:var(--green)}.log .am{color:var(--amber)}
+.ring{display:grid;place-items:center;width:58px;height:58px;border-radius:50%;background:conic-gradient(var(--green) 0 100%,var(--border) 0);flex:none}
+.ring span{display:grid;place-items:center;width:46px;height:46px;border-radius:50%;background:#0c1426;font-family:var(--mono);font-size:var(--fs-tag);font-weight:600}
+.actbar{display:none}
+
+/* ── Width rules (container queries on the frame) ── */
+@container fr (min-width:1500px){
+  .ovgrid.three{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,.8fr)}
+  .ovgrid.three .act-col{display:block}
+  .ovgrid.three .act-below{display:none}
+}
+@container fr (max-width:1499px){ .ovgrid.three .act-col{display:none} }
+@container fr (max-width:1279px){
+  .rail{width:56px;padding:14px 8px}
+  .rail .t,.rail .grp,.rail .brand span{display:none}
+  .rail a{justify-content:center;padding:7px}
+  .rv{grid-template-columns:1fr}
+  .rgrid.w3{grid-template-columns:230px minmax(0,1fr)}
+  .rgrid.w3 .side3{display:none}
+  .rr{grid-template-columns:104px minmax(0,1fr) 90px 140px 66px}
+  .rr .c-ag,.rr .c-cost{display:none}
+}
+@container fr (max-width:900px){
+  .ovgrid,.hero{grid-template-columns:1fr}
+  .rgrid,.rgrid.w3{grid-template-columns:1fr}
+  .tree{display:none}
+  .tree-btn{display:inline-flex !important}
+  .picked{grid-template-columns:1fr 1fr}
+  .jump{min-width:0}.jump .t{display:none}
+  .rr{grid-template-columns:96px minmax(0,1fr) 66px}
+  .rr .c-lane,.rr .c-when{display:none}
+}
+@container fr (max-width:560px){
+  .rail{display:none}
+  .hamb{display:inline-grid}
+  .top{padding:0 12px}
+  .body{padding:12px 12px 80px;gap:12px}
+  .jump{display:none}
+  .ph .acts{display:none}
+  .ph h1{font-size:var(--fs-title)}
+  .ph .av{width:34px;height:34px}
+  .cb{display:none}
+  .card-h{flex-wrap:wrap}
+  .card-h .hide-s,.fold .fs{display:none}
+  .seg{flex-wrap:wrap}
+  .menu{left:0 !important;right:0;min-width:0}
+  .search{min-width:0}
+  .actbar{display:flex;position:absolute;left:0;right:0;bottom:0;z-index:3;gap:8px;padding:10px 12px;background:#0b1220;border-top:1px solid var(--border-strong)}
+  .actbar .btn{flex:1;justify-content:center}
+  .rr{grid-template-columns:minmax(0,1fr) auto;row-gap:4px}
+  .rr.hd{display:none}
+  .rr .c-st{grid-column:1/-1}
+  .rsub .t .lbl2{display:none}
+  .hide-s{display:none}
+  .bl{grid-template-columns:4px 92px 30px 1fr}
+  .blm .who .dt{display:none}
+  .dl{grid-template-columns:28px 28px 12px 1fr}
+  .sheet{top:auto;bottom:0;left:0;transform:none;width:100%;border-radius:16px 16px 0 0}
+  .drawer{width:100%}
+  .lane .st .w{display:none}
+  .ln{grid-template-columns:30px 1fr}
+  .tbl-s{display:none}
+}
+.tree-btn{display:none}
+.act-col{display:none}
+</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-house" viewBox="0 0 256 256"><path d="M219.31,108.68l-80-80a16,16,0,0,0-22.62,0l-80,80A15.87,15.87,0,0,0,32,120v96a8,8,0,0,0,8,8h64a8,8,0,0,0,8-8V160h32v56a8,8,0,0,0,8,8h64a8,8,0,0,0,8-8V120A15.87,15.87,0,0,0,219.31,108.68ZM208,208H160V152a8,8,0,0,0-8-8H104a8,8,0,0,0-8,8v56H48V120l80-80,80,80Z"/></symbol><symbol id="i-play" viewBox="0 0 256 256"><path d="M232.4,114.49,88.32,26.35a16,16,0,0,0-16.2-.3A15.86,15.86,0,0,0,64,39.87V216.13A15.94,15.94,0,0,0,80,232a16.07,16.07,0,0,0,8.36-2.35L232.4,141.51a15.81,15.81,0,0,0,0-27ZM80,215.94V40l143.83,88Z"/></symbol><symbol id="i-arrow-square-out" viewBox="0 0 256 256"><path d="M224,104a8,8,0,0,1-16,0V59.32l-66.33,66.34a8,8,0,0,1-11.32-11.32L196.68,48H152a8,8,0,0,1,0-16h64a8,8,0,0,1,8,8Zm-40,24a8,8,0,0,0-8,8v72H48V80h72a8,8,0,0,0,0-16H48A16,16,0,0,0,32,80V208a16,16,0,0,0,16,16H176a16,16,0,0,0,16-16V136A8,8,0,0,0,184,128Z"/></symbol><symbol id="i-arrow-clockwise" viewBox="0 0 256 256"><path d="M240,56v48a8,8,0,0,1-8,8H184a8,8,0,0,1,0-16H211.4L184.81,71.64l-.25-.24a80,80,0,1,0-1.67,114.78,8,8,0,0,1,11,11.63A95.44,95.44,0,0,1,128,224h-1.32A96,96,0,1,1,195.75,60L224,85.8V56a8,8,0,1,1,16,0Z"/></symbol><symbol id="i-pencil-simple" viewBox="0 0 256 256"><path d="M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69A15.86,15.86,0,0,0,104,219.31L227.31,96a16,16,0,0,0,0-22.63ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z"/></symbol><symbol id="i-hammer" viewBox="0 0 256 256"><path d="M251.34,112,183.88,44.08a96.1,96.1,0,0,0-135.77,0l-.09.09L34.25,58.4A8,8,0,0,0,45.74,69.53L59.47,55.35a79.92,79.92,0,0,1,18.71-13.9L124.68,88l-96,96a16,16,0,0,0,0,22.63l20.69,20.69a16,16,0,0,0,22.63,0l96-96,14.34,14.34h0L200,163.3a16,16,0,0,0,22.63,0l28.69-28.69A16,16,0,0,0,251.34,112ZM60.68,216,40,195.31l68-68L128.68,148ZM162.34,114.32,140,136.67,119.31,116l22.35-22.35a8,8,0,0,0,0-11.32L94.32,35a80,80,0,0,1,78.23,20.41l44.22,44.51L188,128.66l-14.34-14.34A8,8,0,0,0,162.34,114.32Zm49,37.66-12-12L228,111.25l12,12Z"/></symbol><symbol id="i-clock-counter-clockwise" viewBox="0 0 256 256"><path d="M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z"/></symbol><symbol id="i-git-branch" viewBox="0 0 256 256"><path d="M232,64a32,32,0,1,0-40,31v17a8,8,0,0,1-8,8H96a23.84,23.84,0,0,0-8,1.38V95a32,32,0,1,0-16,0v66a32,32,0,1,0,16,0V144a8,8,0,0,1,8-8h88a24,24,0,0,0,24-24V95A32.06,32.06,0,0,0,232,64ZM64,64A16,16,0,1,1,80,80,16,16,0,0,1,64,64ZM96,192a16,16,0,1,1-16-16A16,16,0,0,1,96,192ZM200,80a16,16,0,1,1,16-16A16,16,0,0,1,200,80Z"/></symbol><symbol id="i-git-commit" viewBox="0 0 256 256"><path d="M248,120H183.42a56,56,0,0,0-110.84,0H8a8,8,0,0,0,0,16H72.58a56,56,0,0,0,110.84,0H248a8,8,0,0,0,0-16ZM128,168a40,40,0,1,1,40-40A40,40,0,0,1,128,168Z"/></symbol><symbol id="i-git-pull-request" viewBox="0 0 256 256"><path d="M104,64A32,32,0,1,0,64,95v66a32,32,0,1,0,16,0V95A32.06,32.06,0,0,0,104,64ZM56,64A16,16,0,1,1,72,80,16,16,0,0,1,56,64ZM88,192a16,16,0,1,1-16-16A16,16,0,0,1,88,192Zm120-31V110.63a23.85,23.85,0,0,0-7-17L163.31,56H192a8,8,0,0,0,0-16H144a8,8,0,0,0-8,8V96a8,8,0,0,0,16,0V67.31L189.66,105a8,8,0,0,1,2.34,5.66V161a32,32,0,1,0,16,0Zm-8,47a16,16,0,1,1,16-16A16,16,0,0,1,200,208Z"/></symbol><symbol id="i-git-diff" viewBox="0 0 256 256"><path d="M112,152a8,8,0,0,0-8,8v28.69L66.34,151A8,8,0,0,1,64,145.37V95a32,32,0,1,0-16,0v50.38a23.85,23.85,0,0,0,7,17L92.69,200H64a8,8,0,0,0,0,16h48a8,8,0,0,0,8-8V160A8,8,0,0,0,112,152ZM40,64A16,16,0,1,1,56,80,16,16,0,0,1,40,64Zm168,97V110.63a23.85,23.85,0,0,0-7-17L163.31,56H192a8,8,0,0,0,0-16H144a8,8,0,0,0-8,8V96a8,8,0,0,0,16,0V67.31L189.66,105a8,8,0,0,1,2.34,5.66V161a32,32,0,1,0,16,0Zm-8,47a16,16,0,1,1,16-16A16,16,0,0,1,200,208Z"/></symbol><symbol id="i-folder" viewBox="0 0 256 256"><path d="M216,72H131.31L104,44.69A15.86,15.86,0,0,0,92.69,40H40A16,16,0,0,0,24,56V200.62A15.4,15.4,0,0,0,39.38,216H216.89A15.13,15.13,0,0,0,232,200.89V88A16,16,0,0,0,216,72ZM40,56H92.69l16,16H40ZM216,200H40V88H216Z"/></symbol><symbol id="i-folder-open" viewBox="0 0 256 256"><path d="M245,110.64A16,16,0,0,0,232,104H216V88a16,16,0,0,0-16-16H130.67L102.94,51.2a16.14,16.14,0,0,0-9.6-3.2H40A16,16,0,0,0,24,64V208h0a8,8,0,0,0,8,8H211.1a8,8,0,0,0,7.59-5.47l28.49-85.47A16.05,16.05,0,0,0,245,110.64ZM93.34,64,123.2,86.4A8,8,0,0,0,128,88h72v16H69.77a16,16,0,0,0-15.18,10.94L40,158.7V64Zm112,136H43.1l26.67-80H232Z"/></symbol><symbol id="i-file" viewBox="0 0 256 256"><path d="M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Z"/></symbol><symbol id="i-file-code" viewBox="0 0 256 256"><path d="M181.66,146.34a8,8,0,0,1,0,11.32l-24,24a8,8,0,0,1-11.32-11.32L164.69,152l-18.35-18.34a8,8,0,0,1,11.32-11.32Zm-72-24a8,8,0,0,0-11.32,0l-24,24a8,8,0,0,0,0,11.32l24,24a8,8,0,0,0,11.32-11.32L91.31,152l18.35-18.34A8,8,0,0,0,109.66,122.34ZM216,88V216a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V40A16,16,0,0,1,56,24h96a8,8,0,0,1,5.66,2.34l56,56A8,8,0,0,1,216,88Zm-56-8h28.69L160,51.31Zm40,136V96H152a8,8,0,0,1-8-8V40H56V216H200Z"/></symbol><symbol id="i-magnifying-glass" viewBox="0 0 256 256"><path d="M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z"/></symbol><symbol id="i-funnel" viewBox="0 0 256 256"><path d="M230.6,49.53A15.81,15.81,0,0,0,216,40H40A16,16,0,0,0,28.19,66.76l.08.09L96,139.17V216a16,16,0,0,0,24.87,13.32l32-21.34A16,16,0,0,0,160,194.66V139.17l67.74-72.32.08-.09A15.8,15.8,0,0,0,230.6,49.53ZM40,56h0Zm106.18,74.58A8,8,0,0,0,144,136v58.66L112,216V136a8,8,0,0,0-2.16-5.47L40,56H216Z"/></symbol><symbol id="i-check-circle" viewBox="0 0 256 256"><path d="M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></symbol><symbol id="i-x-circle" viewBox="0 0 256 256"><path d="M165.66,101.66,139.31,128l26.35,26.34a8,8,0,0,1-11.32,11.32L128,139.31l-26.34,26.35a8,8,0,0,1-11.32-11.32L116.69,128,90.34,101.66a8,8,0,0,1,11.32-11.32L128,116.69l26.34-26.35a8,8,0,0,1,11.32,11.32ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z"/></symbol><symbol id="i-warning" viewBox="0 0 256 256"><path d="M236.8,188.09,149.35,36.22h0a24.76,24.76,0,0,0-42.7,0L19.2,188.09a23.51,23.51,0,0,0,0,23.72A24.35,24.35,0,0,0,40.55,224h174.9a24.35,24.35,0,0,0,21.33-12.19A23.51,23.51,0,0,0,236.8,188.09ZM222.93,203.8a8.5,8.5,0,0,1-7.48,4.2H40.55a8.5,8.5,0,0,1-7.48-4.2,7.59,7.59,0,0,1,0-7.72L120.52,44.21a8.75,8.75,0,0,1,15,0l87.45,151.87A7.59,7.59,0,0,1,222.93,203.8ZM120,144V104a8,8,0,0,1,16,0v40a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,180Z"/></symbol><symbol id="i-circle" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Z"/></symbol><symbol id="i-arrow-left" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z"/></symbol><symbol id="i-caret-down" viewBox="0 0 256 256"><path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/></symbol><symbol id="i-caret-right" viewBox="0 0 256 256"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></symbol><symbol id="i-caret-left" viewBox="0 0 256 256"><path d="M165.66,202.34a8,8,0,0,1-11.32,11.32l-80-80a8,8,0,0,1,0-11.32l80-80a8,8,0,0,1,11.32,11.32L91.31,128Z"/></symbol><symbol id="i-copy" viewBox="0 0 256 256"><path d="M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z"/></symbol><symbol id="i-eye" viewBox="0 0 256 256"><path d="M247.31,124.76c-.35-.79-8.82-19.58-27.65-38.41C194.57,61.26,162.88,48,128,48S61.43,61.26,36.34,86.35C17.51,105.18,9,124,8.69,124.76a8,8,0,0,0,0,6.5c.35.79,8.82,19.57,27.65,38.4C61.43,194.74,93.12,208,128,208s66.57-13.26,91.66-38.34c18.83-18.83,27.3-37.61,27.65-38.4A8,8,0,0,0,247.31,124.76ZM128,192c-30.78,0-57.67-11.19-79.93-33.25A133.47,133.47,0,0,1,25,128,133.33,133.33,0,0,1,48.07,97.25C70.33,75.19,97.22,64,128,64s57.67,11.19,79.93,33.25A133.46,133.46,0,0,1,231.05,128C223.84,141.46,192.43,192,128,192Zm0-112a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Z"/></symbol><symbol id="i-user" viewBox="0 0 256 256"><path d="M230.92,212c-15.23-26.33-38.7-45.21-66.09-54.16a72,72,0,1,0-73.66,0C63.78,166.78,40.31,185.66,25.08,212a8,8,0,1,0,13.85,8c18.84-32.56,52.14-52,89.07-52s70.23,19.44,89.07,52a8,8,0,1,0,13.85-8ZM72,96a56,56,0,1,1,56,56A56.06,56.06,0,0,1,72,96Z"/></symbol><symbol id="i-robot" viewBox="0 0 256 256"><path d="M200,48H136V16a8,8,0,0,0-16,0V48H56A32,32,0,0,0,24,80V192a32,32,0,0,0,32,32H200a32,32,0,0,0,32-32V80A32,32,0,0,0,200,48Zm16,144a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V80A16,16,0,0,1,56,64H200a16,16,0,0,1,16,16Zm-52-56H92a28,28,0,0,0,0,56h72a28,28,0,0,0,0-56Zm-24,16v24H116V152ZM80,164a12,12,0,0,1,12-12h8v24H92A12,12,0,0,1,80,164Zm84,12h-8V152h8a12,12,0,0,1,0,24ZM72,108a12,12,0,1,1,12,12A12,12,0,0,1,72,108Zm88,0a12,12,0,1,1,12,12A12,12,0,0,1,160,108Z"/></symbol><symbol id="i-tag" viewBox="0 0 256 256"><path d="M243.31,136,144,36.69A15.86,15.86,0,0,0,132.69,32H40a8,8,0,0,0-8,8v92.69A15.86,15.86,0,0,0,36.69,144L136,243.31a16,16,0,0,0,22.63,0l84.68-84.68a16,16,0,0,0,0-22.63Zm-96,96L48,132.69V48h84.69L232,147.31ZM96,84A12,12,0,1,1,84,72,12,12,0,0,1,96,84Z"/></symbol><symbol id="i-lightning" viewBox="0 0 256 256"><path d="M215.79,118.17a8,8,0,0,0-5-5.66L153.18,90.9l14.66-73.33a8,8,0,0,0-13.69-7l-112,120a8,8,0,0,0,3,13l57.63,21.61L88.16,238.43a8,8,0,0,0,13.69,7l112-120A8,8,0,0,0,215.79,118.17ZM109.37,214l10.47-52.38a8,8,0,0,0-5-9.06L62,132.71l84.62-90.66L136.16,94.43a8,8,0,0,0,5,9.06l52.8,19.8Z"/></symbol><symbol id="i-list-bullets" viewBox="0 0 256 256"><path d="M80,64a8,8,0,0,1,8-8H216a8,8,0,0,1,0,16H88A8,8,0,0,1,80,64Zm136,56H88a8,8,0,0,0,0,16H216a8,8,0,0,0,0-16Zm0,64H88a8,8,0,0,0,0,16H216a8,8,0,0,0,0-16ZM44,52A12,12,0,1,0,56,64,12,12,0,0,0,44,52Zm0,64a12,12,0,1,0,12,12A12,12,0,0,0,44,116Zm0,64a12,12,0,1,0,12,12A12,12,0,0,0,44,180Z"/></symbol><symbol id="i-code" viewBox="0 0 256 256"><path d="M69.12,94.15,28.5,128l40.62,33.85a8,8,0,1,1-10.24,12.29l-48-40a8,8,0,0,1,0-12.29l48-40a8,8,0,0,1,10.24,12.3Zm176,27.7-48-40a8,8,0,1,0-10.24,12.3L227.5,128l-40.62,33.85a8,8,0,1,0,10.24,12.29l48-40a8,8,0,0,0,0-12.29ZM162.73,32.48a8,8,0,0,0-10.25,4.79l-64,176a8,8,0,0,0,4.79,10.26A8.14,8.14,0,0,0,96,224a8,8,0,0,0,7.52-5.27l64-176A8,8,0,0,0,162.73,32.48Z"/></symbol><symbol id="i-users" viewBox="0 0 256 256"><path d="M117.25,157.92a60,60,0,1,0-66.5,0A95.83,95.83,0,0,0,3.53,195.63a8,8,0,1,0,13.4,8.74,80,80,0,0,1,134.14,0,8,8,0,0,0,13.4-8.74A95.83,95.83,0,0,0,117.25,157.92ZM40,108a44,44,0,1,1,44,44A44.05,44.05,0,0,1,40,108Zm210.14,98.7a8,8,0,0,1-11.07-2.33A79.83,79.83,0,0,0,172,168a8,8,0,0,1,0-16,44,44,0,1,0-16.34-84.87,8,8,0,1,1-5.94-14.85,60,60,0,0,1,55.53,105.64,95.83,95.83,0,0,1,47.22,37.71A8,8,0,0,1,250.14,206.7Z"/></symbol><symbol id="i-gear" viewBox="0 0 256 256"><path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm88-29.84q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.21,107.21,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.71,107.71,0,0,0-26.25-10.87,8,8,0,0,0-7.06,1.49L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84Q40,128,40,130.16L25.11,148.8a8,8,0,0,0-1.48,7.06,107.21,107.21,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06Zm-16.1-6.5a73.93,73.93,0,0,1,0,8.68,8,8,0,0,0,1.74,5.48l14.19,17.73a91.57,91.57,0,0,1-6.23,15L187,173.11a8,8,0,0,0-5.1,2.64,74.11,74.11,0,0,1-6.14,6.14,8,8,0,0,0-2.64,5.1l-2.51,22.58a91.32,91.32,0,0,1-15,6.23l-17.74-14.19a8,8,0,0,0-5-1.75h-.48a73.93,73.93,0,0,1-8.68,0,8,8,0,0,0-5.48,1.74L100.45,215.8a91.57,91.57,0,0,1-15-6.23L82.89,187a8,8,0,0,0-2.64-5.1,74.11,74.11,0,0,1-6.14-6.14,8,8,0,0,0-5.1-2.64L46.43,170.6a91.32,91.32,0,0,1-6.23-15l14.19-17.74a8,8,0,0,0,1.74-5.48,73.93,73.93,0,0,1,0-8.68,8,8,0,0,0-1.74-5.48L40.2,100.45a91.57,91.57,0,0,1,6.23-15L69,82.89a8,8,0,0,0,5.1-2.64,74.11,74.11,0,0,1,6.14-6.14A8,8,0,0,0,82.89,69L85.4,46.43a91.32,91.32,0,0,1,15-6.23l17.74,14.19a8,8,0,0,0,5.48,1.74,73.93,73.93,0,0,1,8.68,0,8,8,0,0,0,5.48-1.74L155.55,40.2a91.57,91.57,0,0,1,15,6.23L173.11,69a8,8,0,0,0,2.64,5.1,74.11,74.11,0,0,1,6.14,6.14,8,8,0,0,0,5.1,2.64l22.58,2.51a91.32,91.32,0,0,1,6.23,15l-14.19,17.74A8,8,0,0,0,199.87,123.66Z"/></symbol><symbol id="i-shield-check" viewBox="0 0 256 256"><path d="M208,40H48A16,16,0,0,0,32,56v56c0,52.72,25.52,84.67,46.93,102.19,23.06,18.86,46,25.26,47,25.53a8,8,0,0,0,4.2,0c1-.27,23.91-6.67,47-25.53C198.48,196.67,224,164.72,224,112V56A16,16,0,0,0,208,40Zm0,72c0,37.07-13.66,67.16-40.6,89.42A129.3,129.3,0,0,1,128,223.62a128.25,128.25,0,0,1-38.92-21.81C61.82,179.51,48,149.3,48,112l0-56,160,0ZM82.34,141.66a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35a8,8,0,0,1,11.32,11.32l-56,56a8,8,0,0,1-11.32,0Z"/></symbol><symbol id="i-rocket" viewBox="0 0 256 256"><path d="M152,224a8,8,0,0,1-8,8H112a8,8,0,0,1,0-16h32A8,8,0,0,1,152,224ZM128,112a12,12,0,1,0-12-12A12,12,0,0,0,128,112Zm95.62,43.83-12.36,55.63a16,16,0,0,1-25.51,9.11L158.51,200h-61L70.25,220.57a16,16,0,0,1-25.51-9.11L32.38,155.83a16.09,16.09,0,0,1,3.32-13.71l28.56-34.26a123.07,123.07,0,0,1,8.57-36.67c12.9-32.34,36-52.63,45.37-59.85a16,16,0,0,1,19.6,0c9.34,7.22,32.47,27.51,45.37,59.85a123.07,123.07,0,0,1,8.57,36.67l28.56,34.26A16.09,16.09,0,0,1,223.62,155.83ZM99.43,184h57.14c21.12-37.54,25.07-73.48,11.74-106.88C156.55,47.64,134.49,29,128,24c-6.51,5-28.57,23.64-40.33,53.12C74.36,110.52,78.31,146.46,99.43,184Zm-15,5.85Q68.28,160.5,64.83,132.16L48,152.36,60.36,208l.18-.13ZM208,152.36l-16.83-20.2q-3.42,28.28-19.56,57.69l23.85,18,.18.13Z"/></symbol><symbol id="i-heartbeat" viewBox="0 0 256 256"><path d="M72,144H32a8,8,0,0,1,0-16H67.72l13.62-20.44a8,8,0,0,1,13.32,0l25.34,38,9.34-14A8,8,0,0,1,136,128h24a8,8,0,0,1,0,16H140.28l-13.62,20.44a8,8,0,0,1-13.32,0L88,126.42l-9.34,14A8,8,0,0,1,72,144ZM178,40c-20.65,0-38.73,8.88-50,23.89C116.73,48.88,98.65,40,78,40a62.07,62.07,0,0,0-62,62c0,.75,0,1.5,0,2.25a8,8,0,1,0,16-.5c0-.58,0-1.17,0-1.75A46.06,46.06,0,0,1,78,56c19.45,0,35.78,10.36,42.6,27a8,8,0,0,0,14.8,0c6.82-16.67,23.15-27,42.6-27a46.06,46.06,0,0,1,46,46c0,53.61-77.76,102.15-96,112.8-10.83-6.31-42.63-26-66.68-52.21a8,8,0,1,0-11.8,10.82c31.17,34,72.93,56.68,74.69,57.63a8,8,0,0,0,7.58,0C136.21,228.66,240,172,240,102A62.07,62.07,0,0,0,178,40Z"/></symbol><symbol id="i-map-trifold" viewBox="0 0 256 256"><path d="M228.92,49.69a8,8,0,0,0-6.86-1.45L160.93,63.52,99.58,32.84a8,8,0,0,0-5.52-.6l-64,16A8,8,0,0,0,24,56V200a8,8,0,0,0,9.94,7.76l61.13-15.28,61.35,30.68A8.15,8.15,0,0,0,160,224a8,8,0,0,0,1.94-.24l64-16A8,8,0,0,0,232,200V56A8,8,0,0,0,228.92,49.69ZM104,52.94l48,24V203.06l-48-24ZM40,62.25l48-12v127.5l-48,12Zm176,131.5-48,12V78.25l48-12Z"/></symbol><symbol id="i-book-open" viewBox="0 0 256 256"><path d="M232,48H160a40,40,0,0,0-32,16A40,40,0,0,0,96,48H24a8,8,0,0,0-8,8V200a8,8,0,0,0,8,8H96a24,24,0,0,1,24,24,8,8,0,0,0,16,0,24,24,0,0,1,24-24h72a8,8,0,0,0,8-8V56A8,8,0,0,0,232,48ZM96,192H32V64H96a24,24,0,0,1,24,24V200A39.81,39.81,0,0,0,96,192Zm128,0H160a39.81,39.81,0,0,0-24,8V88a24,24,0,0,1,24-24h64Z"/></symbol><symbol id="i-briefcase" viewBox="0 0 256 256"><path d="M216,56H176V48a24,24,0,0,0-24-24H104A24,24,0,0,0,80,48v8H40A16,16,0,0,0,24,72V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V72A16,16,0,0,0,216,56ZM96,48a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8v8H96ZM216,72v41.61A184,184,0,0,1,128,136a184.07,184.07,0,0,1-88-22.38V72Zm0,128H40V131.64A200.19,200.19,0,0,0,128,152a200.25,200.25,0,0,0,88-20.37V200ZM104,112a8,8,0,0,1,8-8h32a8,8,0,0,1,0,16H112A8,8,0,0,1,104,112Z"/></symbol><symbol id="i-bug" viewBox="0 0 256 256"><path d="M144,92a12,12,0,1,1,12,12A12,12,0,0,1,144,92ZM100,80a12,12,0,1,0,12,12A12,12,0,0,0,100,80Zm116,64A87.76,87.76,0,0,1,213,167l22.24,9.72A8,8,0,0,1,232,192a7.89,7.89,0,0,1-3.2-.67L207.38,182a88,88,0,0,1-158.76,0L27.2,191.33A7.89,7.89,0,0,1,24,192a8,8,0,0,1-3.2-15.33L43,167A87.76,87.76,0,0,1,40,144v-8H16a8,8,0,0,1,0-16H40v-8a87.76,87.76,0,0,1,3-23L20.8,79.33a8,8,0,1,1,6.4-14.66L48.62,74a88,88,0,0,1,158.76,0l21.42-9.36a8,8,0,0,1,6.4,14.66L213,89.05a87.76,87.76,0,0,1,3,23v8h24a8,8,0,0,1,0,16H216ZM56,120H200v-8a72,72,0,0,0-144,0Zm64,95.54V136H56v8A72.08,72.08,0,0,0,120,215.54ZM200,144v-8H136v79.54A72.08,72.08,0,0,0,200,144Z"/></symbol><symbol id="i-chat-circle" viewBox="0 0 256 256"><path d="M128,24A104,104,0,0,0,36.18,176.88L24.83,210.93a16,16,0,0,0,20.24,20.24l34.05-11.35A104,104,0,1,0,128,24Zm0,192a87.87,87.87,0,0,1-44.06-11.81,8,8,0,0,0-6.54-.67L40,216,52.47,178.6a8,8,0,0,0-.66-6.54A88,88,0,1,1,128,216Z"/></symbol><symbol id="i-x" viewBox="0 0 256 256"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></symbol><symbol id="i-dots-three" viewBox="0 0 256 256"><path d="M140,128a12,12,0,1,1-12-12A12,12,0,0,1,140,128Zm56-12a12,12,0,1,0,12,12A12,12,0,0,0,196,116ZM60,116a12,12,0,1,0,12,12A12,12,0,0,0,60,116Z"/></symbol><symbol id="i-globe" viewBox="0 0 256 256"><path d="M128,24h0A104,104,0,1,0,232,128,104.12,104.12,0,0,0,128,24Zm88,104a87.61,87.61,0,0,1-3.33,24H174.16a157.44,157.44,0,0,0,0-48h38.51A87.61,87.61,0,0,1,216,128ZM102,168H154a115.11,115.11,0,0,1-26,45A115.27,115.27,0,0,1,102,168Zm-3.9-16a140.84,140.84,0,0,1,0-48h59.88a140.84,140.84,0,0,1,0,48ZM40,128a87.61,87.61,0,0,1,3.33-24H81.84a157.44,157.44,0,0,0,0,48H43.33A87.61,87.61,0,0,1,40,128ZM154,88H102a115.11,115.11,0,0,1,26-45A115.27,115.27,0,0,1,154,88Zm52.33,0H170.71a135.28,135.28,0,0,0-22.3-45.6A88.29,88.29,0,0,1,206.37,88ZM107.59,42.4A135.28,135.28,0,0,0,85.29,88H49.63A88.29,88.29,0,0,1,107.59,42.4ZM49.63,168H85.29a135.28,135.28,0,0,0,22.3,45.6A88.29,88.29,0,0,1,49.63,168Zm98.78,45.6a135.28,135.28,0,0,0,22.3-45.6h35.66A88.29,88.29,0,0,1,148.41,213.6Z"/></symbol><symbol id="i-monitor" viewBox="0 0 256 256"><path d="M208,40H48A24,24,0,0,0,24,64V176a24,24,0,0,0,24,24H208a24,24,0,0,0,24-24V64A24,24,0,0,0,208,40Zm8,136a8,8,0,0,1-8,8H48a8,8,0,0,1-8-8V64a8,8,0,0,1,8-8H208a8,8,0,0,1,8,8Zm-48,48a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,224Z"/></symbol><symbol id="i-device-mobile" viewBox="0 0 256 256"><path d="M176,16H80A24,24,0,0,0,56,40V216a24,24,0,0,0,24,24h96a24,24,0,0,0,24-24V40A24,24,0,0,0,176,16ZM72,64H184V192H72Zm8-32h96a8,8,0,0,1,8,8v8H72V40A8,8,0,0,1,80,32Zm96,192H80a8,8,0,0,1-8-8v-8H184v8A8,8,0,0,1,176,224Z"/></symbol><symbol id="i-clock" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm64-88a8,8,0,0,1-8,8H128a8,8,0,0,1-8-8V72a8,8,0,0,1,16,0v48h48A8,8,0,0,1,192,128Z"/></symbol><symbol id="i-currency-dollar" viewBox="0 0 256 256"><path d="M152,120H136V56h8a32,32,0,0,1,32,32,8,8,0,0,0,16,0,48.05,48.05,0,0,0-48-48h-8V24a8,8,0,0,0-16,0V40h-8a48,48,0,0,0,0,96h8v64H104a32,32,0,0,1-32-32,8,8,0,0,0-16,0,48.05,48.05,0,0,0,48,48h16v16a8,8,0,0,0,16,0V216h16a48,48,0,0,0,0-96Zm-40,0a32,32,0,0,1,0-64h8v64Zm40,80H136V136h16a32,32,0,0,1,0,64Z"/></symbol><symbol id="i-arrows-left-right" viewBox="0 0 256 256"><path d="M213.66,181.66l-32,32a8,8,0,0,1-11.32-11.32L188.69,184H48a8,8,0,0,1,0-16H188.69l-18.35-18.34a8,8,0,0,1,11.32-11.32l32,32A8,8,0,0,1,213.66,181.66Zm-139.32-64a8,8,0,0,0,11.32-11.32L67.31,88H208a8,8,0,0,0,0-16H67.31L85.66,53.66A8,8,0,0,0,74.34,42.34l-32,32a8,8,0,0,0,0,11.32Z"/></symbol><symbol id="i-arrow-counter-clockwise" viewBox="0 0 256 256"><path d="M224,128a96,96,0,0,1-94.71,96H128A95.38,95.38,0,0,1,62.1,197.8a8,8,0,0,1,11-11.63A80,80,0,1,0,71.43,71.39a3.07,3.07,0,0,1-.26.25L44.59,96H72a8,8,0,0,1,0,16H24a8,8,0,0,1-8-8V56a8,8,0,0,1,16,0V85.8L60.25,60A96,96,0,0,1,224,128Z"/></symbol><symbol id="i-stop" viewBox="0 0 256 256"><path d="M200,40H56A16,16,0,0,0,40,56V200a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V56A16,16,0,0,0,200,40Zm0,160H56V56H200V200Z"/></symbol><symbol id="i-paper-plane-right" viewBox="0 0 256 256"><path d="M231.87,114l-168-95.89A16,16,0,0,0,40.92,37.34L71.55,128,40.92,218.67A16,16,0,0,0,56,240a16.15,16.15,0,0,0,7.93-2.1l167.92-96.05a16,16,0,0,0,.05-27.89ZM56,224a.56.56,0,0,0,0-.12L85.74,136H144a8,8,0,0,0,0-16H85.74L56.06,32.16A.46.46,0,0,0,56,32l168,95.83Z"/></symbol><symbol id="i-sparkle" viewBox="0 0 256 256"><path d="M197.58,129.06,146,110l-19-51.62a15.92,15.92,0,0,0-29.88,0L78,110l-51.62,19a15.92,15.92,0,0,0,0,29.88L78,178l19,51.62a15.92,15.92,0,0,0,29.88,0L146,178l51.62-19a15.92,15.92,0,0,0,0-29.88ZM137,164.22a8,8,0,0,0-4.74,4.74L112,223.85,91.78,169A8,8,0,0,0,87,164.22L32.15,144,87,123.78A8,8,0,0,0,91.78,119L112,64.15,132.22,119a8,8,0,0,0,4.74,4.74L191.85,144ZM144,40a8,8,0,0,1,8-8h16V16a8,8,0,0,1,16,0V32h16a8,8,0,0,1,0,16H184V64a8,8,0,0,1-16,0V48H152A8,8,0,0,1,144,40ZM248,88a8,8,0,0,1-8,8h-8v8a8,8,0,0,1-16,0V96h-8a8,8,0,0,1,0-16h8V72a8,8,0,0,1,16,0v8h8A8,8,0,0,1,248,88Z"/></symbol><symbol id="i-kanban" viewBox="0 0 256 256"><path d="M216,48H40a8,8,0,0,0-8,8V208a16,16,0,0,0,16,16H88a16,16,0,0,0,16-16V160h48v16a16,16,0,0,0,16,16h40a16,16,0,0,0,16-16V56A8,8,0,0,0,216,48ZM88,208H48V128H88Zm0-96H48V64H88Zm64,32H104V64h48Zm56,32H168V128h40Zm0-64H168V64h40Z"/></symbol><symbol id="i-sidebar-simple" viewBox="0 0 256 256"><path d="M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40ZM40,56H80V200H40ZM216,200H96V56H216V200Z"/></symbol><symbol id="i-list" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H40a8,8,0,0,1,0-16H216A8,8,0,0,1,224,128ZM40,72H216a8,8,0,0,0,0-16H40a8,8,0,0,0,0,16ZM216,184H40a8,8,0,0,0,0,16H216a8,8,0,0,0,0-16Z"/></symbol><symbol id="i-arrow-up-right" viewBox="0 0 256 256"><path d="M200,64V168a8,8,0,0,1-16,0V83.31L69.66,197.66a8,8,0,0,1-11.32-11.32L172.69,72H88a8,8,0,0,1,0-16H192A8,8,0,0,1,200,64Z"/></symbol><symbol id="i-check" viewBox="0 0 256 256"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></symbol><symbol id="i-hourglass" viewBox="0 0 256 256"><path d="M200,75.64V40a16,16,0,0,0-16-16H72A16,16,0,0,0,56,40V76a16.07,16.07,0,0,0,6.4,12.8L114.67,128,62.4,167.2A16.07,16.07,0,0,0,56,180v36a16,16,0,0,0,16,16H184a16,16,0,0,0,16-16V180.36a16.09,16.09,0,0,0-6.35-12.77L141.27,128l52.38-39.6A16.05,16.05,0,0,0,200,75.64ZM184,216H72V180l56-42,56,42.35Zm0-140.36L128,118,72,76V40H184Z"/></symbol><symbol id="i-pulse" viewBox="0 0 256 256"><path d="M240,128a8,8,0,0,1-8,8H204.94l-37.78,75.58A8,8,0,0,1,160,216h-.4a8,8,0,0,1-7.08-5.14L95.35,60.76,63.28,131.31A8,8,0,0,1,56,136H24a8,8,0,0,1,0-16H50.85L88.72,36.69a8,8,0,0,1,14.76.46l57.51,151,31.85-63.71A8,8,0,0,1,200,120h32A8,8,0,0,1,240,128Z"/></symbol><symbol id="i-plus" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></symbol><symbol id="i-tree-structure" viewBox="0 0 256 256"><path d="M160,112h48a16,16,0,0,0,16-16V48a16,16,0,0,0-16-16H160a16,16,0,0,0-16,16V64H128a24,24,0,0,0-24,24v32H72v-8A16,16,0,0,0,56,96H24A16,16,0,0,0,8,112v32a16,16,0,0,0,16,16H56a16,16,0,0,0,16-16v-8h32v32a24,24,0,0,0,24,24h16v16a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V160a16,16,0,0,0-16-16H160a16,16,0,0,0-16,16v16H128a8,8,0,0,1-8-8V88a8,8,0,0,1,8-8h16V96A16,16,0,0,0,160,112ZM56,144H24V112H56v32Zm104,16h48v48H160Zm0-112h48V96H160Z"/></symbol><symbol id="i-graph" viewBox="0 0 256 256"><path d="M200,152a31.84,31.84,0,0,0-19.53,6.68l-23.11-18A31.65,31.65,0,0,0,160,128c0-.74,0-1.48-.08-2.21l13.23-4.41A32,32,0,1,0,168,104c0,.74,0,1.48.08,2.21l-13.23,4.41A32,32,0,0,0,128,96a32.59,32.59,0,0,0-5.27.44L115.89,81A32,32,0,1,0,96,88a32.59,32.59,0,0,0,5.27-.44l6.84,15.4a31.92,31.92,0,0,0-8.57,39.64L73.83,165.44a32.06,32.06,0,1,0,10.63,12l25.71-22.84a31.91,31.91,0,0,0,37.36-1.24l23.11,18A31.65,31.65,0,0,0,168,184a32,32,0,1,0,32-32Zm0-64a16,16,0,1,1-16,16A16,16,0,0,1,200,88ZM80,56A16,16,0,1,1,96,72,16,16,0,0,1,80,56ZM56,208a16,16,0,1,1,16-16A16,16,0,0,1,56,208Zm56-80a16,16,0,1,1,16,16A16,16,0,0,1,112,128Zm88,72a16,16,0,1,1,16-16A16,16,0,0,1,200,200Z"/></symbol><symbol id="i-path" viewBox="0 0 256 256"><path d="M200,168a32.06,32.06,0,0,0-31,24H72a32,32,0,0,1,0-64h96a40,40,0,0,0,0-80H72a8,8,0,0,0,0,16h96a24,24,0,0,1,0,48H72a48,48,0,0,0,0,96h97a32,32,0,1,0,31-40Zm0,48a16,16,0,1,1,16-16A16,16,0,0,1,200,216Z"/></symbol><symbol id="i-ticket" viewBox="0 0 256 256"><path d="M232,104a8,8,0,0,0,8-8V64a16,16,0,0,0-16-16H32A16,16,0,0,0,16,64V96a8,8,0,0,0,8,8,24,24,0,0,1,0,48,8,8,0,0,0-8,8v32a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V160a8,8,0,0,0-8-8,24,24,0,0,1,0-48ZM32,167.2a40,40,0,0,0,0-78.4V64H88V192H32Zm192,0V192H104V64H224V88.8a40,40,0,0,0,0,78.4Z"/></symbol><symbol id="i-paperclip" viewBox="0 0 256 256"><path d="M209.66,122.34a8,8,0,0,1,0,11.32l-82.05,82a56,56,0,0,1-79.2-79.21L147.67,35.73a40,40,0,1,1,56.61,56.55L105,193A24,24,0,1,1,71,159L154.3,74.38A8,8,0,1,1,165.7,85.6L82.39,170.31a8,8,0,1,0,11.27,11.36L192.93,81A24,24,0,1,0,159,47L59.76,147.68a40,40,0,1,0,56.53,56.62l82.06-82A8,8,0,0,1,209.66,122.34Z"/></symbol><symbol id="i-lock" viewBox="0 0 256 256"><path d="M208,80H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96ZM208,208H48V96H208V208Zm-68-56a12,12,0,1,1-12-12A12,12,0,0,1,140,152Z"/></symbol><symbol id="i-hand-palm" viewBox="0 0 256 256"><path d="M188,88a27.75,27.75,0,0,0-12,2.71V60a28,28,0,0,0-41.36-24.6A28,28,0,0,0,80,44v6.71A27.75,27.75,0,0,0,68,48,28,28,0,0,0,40,76v76a88,88,0,0,0,176,0V116A28,28,0,0,0,188,88Zm12,64a72,72,0,0,1-144,0V76a12,12,0,0,1,24,0v44a8,8,0,0,0,16,0V44a12,12,0,0,1,24,0v68a8,8,0,0,0,16,0V60a12,12,0,0,1,24,0v68.67A48.08,48.08,0,0,0,120,176a8,8,0,0,0,16,0,32,32,0,0,1,32-32,8,8,0,0,0,8-8V116a12,12,0,0,1,24,0Z"/></symbol><symbol id="i-laptop" viewBox="0 0 256 256"><path d="M232,168h-8V72a24,24,0,0,0-24-24H56A24,24,0,0,0,32,72v96H24a8,8,0,0,0-8,8v16a24,24,0,0,0,24,24H216a24,24,0,0,0,24-24V176A8,8,0,0,0,232,168ZM48,72a8,8,0,0,1,8-8H200a8,8,0,0,1,8,8v96H48ZM224,192a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8v-8H224ZM152,88a8,8,0,0,1-8,8H112a8,8,0,0,1,0-16h32A8,8,0,0,1,152,88Z"/></symbol><symbol id="i-device-tablet" viewBox="0 0 256 256"><path d="M192,24H64A24,24,0,0,0,40,48V208a24,24,0,0,0,24,24H192a24,24,0,0,0,24-24V48A24,24,0,0,0,192,24ZM56,72H200V184H56Zm8-32H192a8,8,0,0,1,8,8v8H56V48A8,8,0,0,1,64,40ZM192,216H64a8,8,0,0,1-8-8v-8H200v8A8,8,0,0,1,192,216Z"/></symbol><symbol id="i-desktop" viewBox="0 0 256 256"><path d="M208,40H48A24,24,0,0,0,24,64V176a24,24,0,0,0,24,24h72v16H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16H136V200h72a24,24,0,0,0,24-24V64A24,24,0,0,0,208,40ZM48,56H208a8,8,0,0,1,8,8v80H40V64A8,8,0,0,1,48,56ZM208,184H48a8,8,0,0,1-8-8V160H216v16A8,8,0,0,1,208,184Z"/></symbol><symbol id="i-columns" viewBox="0 0 256 256"><path d="M104,32H64A16,16,0,0,0,48,48V208a16,16,0,0,0,16,16h40a16,16,0,0,0,16-16V48A16,16,0,0,0,104,32Zm0,176H64V48h40ZM192,32H152a16,16,0,0,0-16,16V208a16,16,0,0,0,16,16h40a16,16,0,0,0,16-16V48A16,16,0,0,0,192,32Zm0,176H152V48h40Z"/></symbol><symbol id="i-rows" viewBox="0 0 256 256"><path d="M208,136H48a16,16,0,0,0-16,16v40a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V152A16,16,0,0,0,208,136Zm0,56H48V152H208v40Zm0-144H48A16,16,0,0,0,32,64v40a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V64A16,16,0,0,0,208,48Zm0,56H48V64H208v40Z"/></symbol><symbol id="i-info" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm16-40a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176ZM112,84a12,12,0,1,1,12,12A12,12,0,0,1,112,84Z"/></symbol><symbol id="i-link" viewBox="0 0 256 256"><path d="M240,88.23a54.43,54.43,0,0,1-16,37L189.25,160a54.27,54.27,0,0,1-38.63,16h-.05A54.63,54.63,0,0,1,96,119.84a8,8,0,0,1,16,.45A38.62,38.62,0,0,0,150.58,160h0a38.39,38.39,0,0,0,27.31-11.31l34.75-34.75a38.63,38.63,0,0,0-54.63-54.63l-11,11A8,8,0,0,1,135.7,59l11-11A54.65,54.65,0,0,1,224,48,54.86,54.86,0,0,1,240,88.23ZM109,185.66l-11,11A38.41,38.41,0,0,1,70.6,208h0a38.63,38.63,0,0,1-27.29-65.94L78,107.31A38.63,38.63,0,0,1,144,135.71a8,8,0,0,0,16,.45A54.86,54.86,0,0,0,144,96a54.65,54.65,0,0,0-77.27,0L32,130.75A54.62,54.62,0,0,0,70.56,224h0a54.28,54.28,0,0,0,38.64-16l11-11A8,8,0,0,0,109,185.66Z"/></symbol><symbol id="i-star" viewBox="0 0 256 256"><path d="M239.18,97.26A16.38,16.38,0,0,0,224.92,86l-59-4.76L143.14,26.15a16.36,16.36,0,0,0-30.27,0L90.11,81.23,31.08,86a16.46,16.46,0,0,0-9.37,28.86l45,38.83L53,211.75a16.38,16.38,0,0,0,24.5,17.82L128,198.49l50.53,31.08A16.4,16.4,0,0,0,203,211.75l-13.76-58.07,45-38.83A16.43,16.43,0,0,0,239.18,97.26Zm-15.34,5.47-48.7,42a8,8,0,0,0-2.56,7.91l14.88,62.8a.37.37,0,0,1-.17.48c-.18.14-.23.11-.38,0l-54.72-33.65a8,8,0,0,0-8.38,0L69.09,215.94c-.15.09-.19.12-.38,0a.37.37,0,0,1-.17-.48l14.88-62.8a8,8,0,0,0-2.56-7.91l-48.7-42c-.12-.1-.23-.19-.13-.5s.18-.27.33-.29l63.92-5.16A8,8,0,0,0,103,91.86l24.62-59.61c.08-.17.11-.25.35-.25s.27.08.35.25L153,91.86a8,8,0,0,0,6.75,4.92l63.92,5.16c.15,0,.24,0,.33.29S224,102.63,223.84,102.73Z"/></symbol><symbol id="i-stack" viewBox="0 0 256 256"><path d="M230.91,172A8,8,0,0,1,228,182.91l-96,56a8,8,0,0,1-8.06,0l-96-56A8,8,0,0,1,36,169.09l92,53.65,92-53.65A8,8,0,0,1,230.91,172ZM220,121.09l-92,53.65L36,121.09A8,8,0,0,0,28,134.91l96,56a8,8,0,0,0,8.06,0l96-56A8,8,0,1,0,220,121.09ZM24,80a8,8,0,0,1,4-6.91l96-56a8,8,0,0,1,8.06,0l96,56a8,8,0,0,1,0,13.82l-96,56a8,8,0,0,1-8.06,0l-96-56A8,8,0,0,1,24,80Zm23.88,0L128,126.74,208.12,80,128,33.26Z"/></symbol><symbol id="i-terminal" viewBox="0 0 256 256"><path d="M117.31,134l-72,64a8,8,0,1,1-10.63-12L100,128,34.69,70A8,8,0,1,1,45.32,58l72,64a8,8,0,0,1,0,12ZM216,184H120a8,8,0,0,0,0,16h96a8,8,0,0,0,0-16Z"/></symbol><symbol id="i-user-circle" viewBox="0 0 256 256"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24ZM74.08,197.5a64,64,0,0,1,107.84,0,87.83,87.83,0,0,1-107.84,0ZM96,120a32,32,0,1,1,32,32A32,32,0,0,1,96,120Zm97.76,66.41a79.66,79.66,0,0,0-36.06-28.75,48,48,0,1,0-59.4,0,79.66,79.66,0,0,0-36.06,28.75,88,88,0,1,1,131.52,0Z"/></symbol><symbol id="i-download" viewBox="0 0 256 256"><path d="M240,136v64a16,16,0,0,1-16,16H32a16,16,0,0,1-16-16V136a16,16,0,0,1,16-16H72a8,8,0,0,1,0,16H32v64H224V136H184a8,8,0,0,1,0-16h40A16,16,0,0,1,240,136Zm-117.66-2.34a8,8,0,0,0,11.32,0l48-48a8,8,0,0,0-11.32-11.32L136,108.69V24a8,8,0,0,0-16,0v84.69L85.66,74.34A8,8,0,0,0,74.34,85.66ZM200,168a12,12,0,1,0-12,12A12,12,0,0,0,200,168Z"/></symbol></svg>
+<div class="doc">
+<header class="doc-h">
+  <div class="row wrap" style="gap:8px;margin-bottom:8px"><span class="tag bl mo">BOSSAPP-1574 · T11</span><span class="tag am">For your approval</span><span class="tag">Builds: T12 (Overview, Runs) · T14 (Repo)</span></div>
+  <h1>One place for the app: preview, runs, repo, Change and Build</h1>
+  <p>These wireframes put six jobs on the project page so you never leave it: see the app, see the last run that worked, see every run, read the code like on GitHub, ask for a change, and check the build. Each job takes one click from the project.</p>
+  <div class="quote">"If I go to the project the preview, last successful workflow or workflow history, repo should be displayed … commits, history, blame kind of experience in BOSS too … more or less github or bitbucket kind of experience in boss for review"</div>
+  <nav class="toc" aria-label="Screens">
+    <a href="#budget"><svg class="i" aria-hidden="true"><use href="#i-path"/></svg> Click budget</a>
+    <a href="#w1"><svg class="i" aria-hidden="true"><use href="#i-house"/></svg> W1 Overview</a>
+    <a href="#w1b"><svg class="i" aria-hidden="true"><use href="#i-warning"/></svg> W1 · no good run yet</a>
+    <a href="#w2"><svg class="i" aria-hidden="true"><use href="#i-clock-counter-clockwise"/></svg> W2 Runs</a>
+    <a href="#w3"><svg class="i" aria-hidden="true"><use href="#i-git-branch"/></svg> W3 Repo</a>
+    <a href="#w4"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg> W4 Change · Build</a>
+    <a href="#w5"><svg class="i" aria-hidden="true"><use href="#i-device-mobile"/></svg> W5 Phone</a>
+    <a href="#parity"><svg class="i" aria-hidden="true"><use href="#i-list-bullets"/></svg> Parity table</a>
+    <a href="#walk"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg> Tester walk</a>
+    <a href="#gaps"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg> Open questions</a>
+  </nav>
+  <div class="legend">
+    <span><span class="pin" style="box-shadow:none">1</span> numbered notes under each screen</span>
+    <span><svg class="i" aria-hidden="true"><use href="#i-monitor"/></svg> each screen has a width switch: 400 · 768 · 1280 · 1600</span>
+    <span><label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="pins" checked> Show notes in the screens</label></span>
+  </div>
+</header>
+
+<!-- ───────────── CLICK BUDGET ───────────── -->
+<section class="sec" id="budget">
+  <div class="sec-h"><h2>Click budget: today → with this design</h2></div>
+  <p class="lead">Measured by T10 on the real console (CLICK_AUDIT.md). Clicks start on the project page. Target: every job in 1 click from the project, at most 2 from the project list.</p>
+  <div class="tblwrap"><table class="tbl">
+    <thead><tr><th>Job</th><th>Today</th><th>Today's route</th><th>New</th><th>New route</th></tr></thead>
+    <tbody>
+      <tr><td><b>See the app</b></td><td class="mono">1 (+1 to start)</td><td>Overview › Your app › Open app</td><td class="good mono">0 / 1</td><td>The preview is the Overview hero. <b>Open</b> or <b>Restart</b> is 1 click.</td></tr>
+      <tr><td><b>Last good run</b></td><td class="bad mono">4</td><td>rail Workflows › Done › expand row</td><td class="good mono">0 / 1</td><td>A card on Overview. <b>Open run</b> is 1 click. If no run has succeeded, the card says so.</td></tr>
+      <tr><td><b>Latest run</b></td><td class="mono">3</td><td>Work › "Latest: Workflow #n" chip › full page</td><td class="good mono">1</td><td>The top row of Latest activity, or Runs › first row.</td></tr>
+      <tr><td><b>Run history</b></td><td class="mono">2</td><td>rail Workflows (leaves the project)</td><td class="good mono">1</td><td>The <b>Runs</b> tab. Back from a run returns to the list with your filters.</td></tr>
+      <tr><td><b>Change</b></td><td class="bad mono">2–5</td><td>New work, or Work › Build › cockpit › ⋯ › Change it</td><td class="good mono">1</td><td>The <b>Change</b> button in the header and on Overview. Press N anywhere.</td></tr>
+      <tr><td><b>Build</b></td><td class="mono">2–3</td><td>Code Tasks › + New build (opens New project)</td><td class="good mono">1</td><td>The <b>Build</b> chip opens the cockpit as a drawer, inside the project.</td></tr>
+      <tr><td><b>Commits</b></td><td class="mono">2</td><td>Repo &amp; knowledge › History</td><td class="good mono">1–2</td><td><b>Repo</b> › Commits</td></tr>
+      <tr><td><b>A diff</b></td><td class="mono">3</td><td>Repo &amp; knowledge › a commit (new page)</td><td class="good mono">2</td><td>Repo › Commits › a commit (the diff opens inside the tab), or Repo › Compare</td></tr>
+      <tr><td><b>Files</b></td><td class="bad mono">4</td><td>Work › Change chip › change page › Code (PR head only)</td><td class="good mono">1</td><td><b>Repo</b> opens on Code, at any branch or tag</td></tr>
+      <tr><td><b>Blame</b></td><td class="bad mono">—</td><td>not available</td><td class="good mono">2</td><td>Repo › a file › <b>Blame</b></td></tr>
+      <tr><td><b>Look → good run → diff → change</b></td><td class="bad mono">11, 4 places</td><td>project, Workflows, commit page, New work</td><td class="good mono">4, 1 place</td><td>Overview (0) › Open run (1) › its PR diff (1) › Back › Change (1) › Start (1)</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ───────────── W1 OVERVIEW ───────────── -->
+<section class="sec" id="w1">
+  <div class="sec-h"><span class="wid">W1</span><h2>Overview: the app first</h2>
+    <div class="widths" data-for="f-w1"></div></div>
+  <p class="lead">HelpDesk, with a preview running, one good run, and one run waiting on you. The top of the page answers three questions: is the app up, what last worked, and what is happening now. Every action has an icon and a tooltip. Hover a button to see its tooltip.</p>
+  <div class="stage"><div class="frame-cap" data-cap="f-w1"></div>
+  <div class="frame" id="f-w1" data-w="1600">
+    <div class="shell"><nav class="rail" data-rail></nav>
+    <div class="main"><div class="top" data-top="HelpDesk"></div>
+    <div class="body">
+      <div data-ph="hd" data-tab="overview"></div>
+
+      <div class="ovgrid three">
+        <!-- preview hero -->
+        <div class="card" style="padding:12px">
+          <div class="card-h"><span class="hico gr"><svg class="i" aria-hidden="true"><use href="#i-monitor"/></svg></span><h3>Your app</h3>
+            <span class="st-w ok"><span class="dot done" style="border-radius:50%"></span>RUNNING</span><span class="meta mono hide-s">up 2h 14m</span><span class="pin">1</span>
+            <span class="sp"></span>
+            <span class="btn s tip" data-tip="Restart the preview with the latest code (about a minute)"><svg class="i" aria-hidden="true"><use href="#i-arrow-clockwise"/></svg>Restart</span>
+            <span class="btn s p tip" data-tip="Open the app in a new tab"><svg class="i" aria-hidden="true"><use href="#i-arrow-square-out"/></svg>Open</span>
+          </div>
+          <div class="pv">
+            <div class="pv-bar"><span class="d"></span><span class="d"></span><span class="d"></span><span class="url">preview · helpdesk · main @ 011527a</span><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg></div>
+            <div class="app-hd"><span class="lg"></span>HelpDesk<span style="font-weight:500;color:#64748b;margin-left:8px">Tickets</span><span class="q">Search tickets…</span></div>
+            <div class="app-b">
+              <div class="app-side"><b>Queues</b><span>All open · 24</span><span>Urgent · 3</span><span>Breaching SLA · 2</span><span>Mine · 7</span><b style="margin-top:6px">Agents</b><span>Priya · 5</span><span>Marcus · 9</span></div>
+              <div class="app-list">
+                <div class="tk"><span class="p u">URGENT</span>Checkout fails after card retry<span class="sla late">SLA −12m</span></div>
+                <div class="tk"><span class="p h">HIGH</span>Password reset email never arrives<span class="sla">SLA 3h 40m</span></div>
+                <div class="tk"><span class="p n">NORMAL</span>Export tickets to CSV<span class="sla">SLA 1d 2h</span></div>
+                <div class="tk"><span class="p n">NORMAL</span>Dark mode for the agent inbox<span class="sla">SLA 2d</span></div>
+                <div class="tk"><span class="p h">HIGH</span>Webhook retries flood Slack<span class="sla">SLA 5h 05m</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="row wrap meta" style="margin-top:8px"><span><svg class="i" aria-hidden="true"><use href="#i-users"/></svg> Demo logins: <span class="mono">agent@helpdesk.test</span></span><span class="sp"></span>
+            <span class="btn g s tip" data-tip="The preview's own log"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>Log</span>
+            <span class="btn g s tip" data-tip="Throw the preview away and build it again from main"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg>Recreate</span>
+            <span class="btn g s tip" data-tip="The deployed app on staging"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg>Staging ↗</span></div>
+        </div>
+
+        <!-- last good run + change/build -->
+        <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+          <div class="card">
+            <div class="card-h"><span class="hico gr"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg></span><h3>Last good run</h3><span class="pin">2</span>
+              <a class="more tip" data-tip="Open this run (step map, outputs, agents)">Open run <svg class="i" aria-hidden="true"><use href="#i-caret-right"/></svg></a></div>
+            <div class="row" style="margin-bottom:2px"><b class="ell" style="font-size:var(--fs-row)">Add SLA timers to tickets</b></div>
+            <div class="row wrap meta" style="margin-bottom:12px"><span class="tag">Minor Feature</span><span class="mono">#6</span><span>·</span><span class="mono">Nov 7 · 3h 32m · $1.51</span></div>
+            <div class="lane" aria-label="Steps of the run">
+              <div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span><span class="w">Plan</span><span class="faces"><span class="face h">H</span></span></div>
+              <div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span><span class="w">Build</span><span class="faces"><span class="face b">B</span></span></div>
+              <div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span><span class="w">Review</span><span class="faces"><span class="face v">V</span></span></div>
+              <div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span><span class="w">Test</span><span class="faces"><span class="face q">Q</span></span></div>
+              <div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span><span class="w">Preview</span><span class="faces"><span class="face h">H</span></span></div>
+              <div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span><span class="w">PR</span><span class="faces"><span class="face y">Y</span></span></div>
+            </div>
+            <div class="row wrap" style="margin-top:12px;gap:6px">
+              <span class="chip tip" data-tip="Review the pull request in BOSS"><svg class="i" aria-hidden="true"><use href="#i-git-pull-request"/></svg>PR #3</span><span class="tag vi">Merged</span>
+              <span class="chip tip" data-tip="42 tests passed"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg>42 tests</span>
+              <span class="chip tip" data-tip="Browse the code as this run left it"><svg class="i" aria-hidden="true"><use href="#i-code"/></svg>Code at 011527a</span>
+            </div>
+          </div>
+          <div class="cb">
+            <div class="bigact pri tip" data-tip="Ask for a change to HelpDesk (N)"><span class="bi"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg></span><div class="ell"><b>Change</b><span class="meta sub">Describe it, BOSS builds it</span></div><span class="sp"></span><span class="kbd">N</span><span class="pin">3</span></div>
+            <div class="bigact tip" data-tip="Open build #14 (stages, log, tests)"><span class="bi b"><svg class="i" aria-hidden="true"><use href="#i-hammer"/></svg></span><div class="ell"><b>Build</b><span class="meta sub row"><span class="dot done"></span><span class="mono">#14 passing · 12m ago</span></span></div><span class="pin">4</span></div>
+          </div>
+          <!-- activity at ≤1499 -->
+          <div class="card act-below" data-act></div>
+        </div>
+
+        <!-- activity at ≥1500 -->
+        <div class="card act-col" data-act></div>
+      </div>
+
+      <div class="fold"><svg class="i" aria-hidden="true"><use href="#i-path"/></svg><b>Journey</b><span class="mono fs">Onboarded ✓ · Ready ✓ · Backlog 1 · Working 1 · Staging ✓ · Production needs you</span><span class="sp"></span><span class="btn g s">Show <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span></div>
+      <div class="fold"><svg class="i" aria-hidden="true"><use href="#i-book-open"/></svg><b>About this app</b><span class="ell fs">Ticketing for a 12-person support team: queues, SLA timers, agent inbox, Slack alerts.</span><span class="sp"></span><span class="btn g s">Show <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span></div>
+      <div class="fold"><svg class="i" aria-hidden="true"><use href="#i-robot"/></svg><b>Captain · Helm</b><span class="fs">What's next: 2 ideas · Cost this week <span class="mono">$9.40</span></span><span class="sp"></span><span class="btn g s">Show <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span></div>
+    </div></div></div>
+    <div class="actbar"><span class="btn tip" data-tip="Open build #14"><svg class="i" aria-hidden="true"><use href="#i-hammer"/></svg>Build <span class="dot done"></span></span><span class="btn p tip" data-tip="Ask for a change"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg>Change</span></div>
+  </div></div>
+  <ol class="notes">
+    <li><span class="pin">1</span><span><b>Preview hero.</b> It shows the real app in a frame. With nothing running, the frame shows <i>Start preview</i> (about a minute), and while it starts the frame shows a progress bar. <b>Open</b> and <b>Restart</b> sit on the frame. Log, Recreate and Staging are quiet links below it. This replaces the "Your app" card and keeps all its actions.</span></li>
+    <li><span class="pin">2</span><span><b>Last good run.</b> The newest run that finished green, drawn as its step lane with the agent who did each step (T5 chips), plus its PR, tests and code. One click opens the run. If no run succeeded, see W1b.</span></li>
+    <li><span class="pin">3</span><span><b>Change</b> is the one primary action. It opens the New work composer on this page (W4). It replaces "+ New work" and the cockpit's "Change it" and "Add a feature". N still opens it.</span></li>
+    <li><span class="pin">4</span><span><b>Build</b> is a status chip: a dot plus words. It opens the build cockpit as a drawer (W4). Failed is red, running pulses, and waiting for you is amber.</span></li>
+    <li><span class="pin">5</span><span><b>Latest activity</b> is a timeline: what happened, who did it, and when. The top item is always the latest run. At 1600 it is its own column; at narrower widths it moves under Change and Build.</span></li>
+    <li><span class="pin">6</span><span>Journey, About this app and Captain move below the fold, folded, and keep every action they have today. Needs you lives in the Work tab's amber badge and in the activity, so it is never shown twice.</span></li>
+  </ol>
+</section>
+
+<!-- ───────────── W1b EMPTY ───────────── -->
+<section class="sec" id="w1b">
+  <div class="sec-h"><span class="wid">W1b</span><h2>Overview when nothing has succeeded yet</h2>
+    <div class="widths" data-for="f-w1b"></div></div>
+  <p class="lead">Northgate API Gateway: 1 run, none completed, no preview running. Instead of an empty Done filter three clicks away, the card says it plainly and shows where the latest run stopped.</p>
+  <div class="stage"><div class="frame-cap" data-cap="f-w1b"></div>
+  <div class="frame" id="f-w1b" data-w="1280">
+    <div class="shell"><nav class="rail" data-rail></nav>
+    <div class="main"><div class="top" data-top="Northgate API Gateway"></div>
+    <div class="body">
+      <div data-ph="ng" data-tab="overview"></div>
+      <div class="ovgrid">
+        <div class="card" style="padding:12px">
+          <div class="card-h"><span class="hico"><svg class="i" aria-hidden="true"><use href="#i-monitor"/></svg></span><h3>Your app</h3><span class="st-w" style="color:var(--faint)"><span class="dot"></span>NOT RUNNING</span><span class="sp"></span></div>
+          <div class="empty" style="display:grid;place-items:center;min-height:230px;text-align:center;gap:8px">
+            <div style="display:flex;flex-direction:column;align-items:center;gap:10px">
+              <span class="hico" style="width:46px;height:46px;border-radius:12px"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></span>
+              <b style="font-family:var(--display);font-size:var(--fs-title)">No preview running</b>
+              <span class="meta">Starts the gateway and the mock upstreams from <span class="mono">main</span>. About a minute.</span>
+              <span class="btn p tip" data-tip="Start a preview of main (make run-staging)"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Start preview</span><span class="pin">1</span>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+          <div class="card">
+            <div class="card-h"><span class="hico am"><svg class="i" aria-hidden="true"><use href="#i-hourglass"/></svg></span><h3>No run has succeeded yet</h3><span class="pin">2</span></div>
+            <div class="meta" style="margin-bottom:10px">The only run stopped at <b style="color:var(--ink)">Build, review and test</b>: 2 of 9 checks failed.</div>
+            <div class="lane">
+              <div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span><span class="w">Research</span></div>
+              <div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span><span class="w">PRD</span></div>
+              <div class="st no"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-x"/></svg></span><span class="w">Build</span></div>
+              <div class="st"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-circle"/></svg></span><span class="w">Preview</span></div>
+              <div class="st"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-circle"/></svg></span><span class="w">Deploy</span></div>
+            </div>
+            <div class="row wrap" style="margin-top:12px;gap:8px">
+              <span class="btn s tip" data-tip="Open API Onboarding #1 at the failed step"><svg class="i" aria-hidden="true"><use href="#i-arrow-up-right"/></svg>Open the run</span>
+              <span class="btn s tip" data-tip="Run the failed step again; BOSS reads the failure first"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg>Retry step</span>
+              <span class="btn g s tip" data-tip="The two failing checks, in words"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg>Why it failed</span>
+            </div>
+          </div>
+          <div class="cb">
+            <div class="bigact pri tip" data-tip="Ask for a change to Northgate (N)"><span class="bi"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg></span><div class="ell"><b>Change</b><span class="meta sub">Describe it, BOSS builds it</span></div></div>
+            <div class="bigact tip" data-tip="Open build #2 (failed: 2 checks)"><span class="bi b" style="color:var(--red)"><svg class="i" aria-hidden="true"><use href="#i-hammer"/></svg></span><div class="ell"><b>Build</b><span class="meta sub row"><span class="dot bad"></span><span class="mono">#2 failed · 2 checks</span></span></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><span class="hico"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg></span><h3>Latest activity</h3></div>
+        <ul class="tl">
+          <li><span class="ti rd"><svg class="i" aria-hidden="true"><use href="#i-x-circle"/></svg></span><span class="tx"><b>Build #2 failed</b>: the 11th request per second got 200, expected 429 · <span class="faint">builder</span></span><span class="tm">Nov 14</span></li>
+          <li><span class="ti gr"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg></span><span class="tx"><b>PRD approved</b> by you · API onboarding case study</span><span class="tm">Nov 14</span></li>
+          <li><span class="ti bl"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></span><span class="tx"><b>API Onboarding #1 started</b> · 7 steps</span><span class="tm">Nov 14</span></li>
+        </ul>
+      </div>
+    </div></div></div>
+    <div class="actbar"><span class="btn"><svg class="i" aria-hidden="true"><use href="#i-hammer"/></svg>Build <span class="dot bad"></span></span><span class="btn p"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg>Change</span></div>
+  </div></div>
+  <ol class="notes">
+    <li><span class="pin">1</span><span>With no preview running, the hero offers one button. While the preview starts, the frame shows its live log line ("compose up · mocks ready · gateway :8080").</span></li>
+    <li><span class="pin">2</span><span><b>Honest empty state.</b> The card's heading says "No run has succeeded yet" and shows where the latest run stopped, with three ways forward. When a run is still going, it reads "First run in progress · step 3 of 7".</span></li>
+  </ol>
+</section>
+
+<!-- ───────────── W2 RUNS ───────────── -->
+<section class="sec" id="w2">
+  <div class="sec-h"><span class="wid">W2a</span><h2>Runs: every run of this project</h2>
+    <div class="widths" data-for="f-w2a"></div></div>
+  <p class="lead">This is the project's own run history, so you no longer leave for Workflows. Each row draws the run as a lane of steps, so you can see at a glance where each one stopped. The filters live in the link, so Back from a run keeps them.</p>
+  <div class="stage"><div class="frame-cap" data-cap="f-w2a"></div>
+  <div class="frame" id="f-w2a" data-w="1280">
+    <div class="shell"><nav class="rail" data-rail></nav>
+    <div class="main"><div class="top" data-top="HelpDesk" data-sub="Runs"></div>
+    <div class="body">
+      <div data-ph="hd" data-tab="runs"></div>
+      <div class="fbar">
+        <div class="seg tip" data-tip="Filter by status"><span class="on">All <span class="c">6</span></span><span><span class="dot run"></span>Running <span class="c">0</span></span><span><span class="dot you"></span>Waiting <span class="c">1</span></span><span><span class="dot done"></span>Done <span class="c">1</span></span><span><span class="dot bad"></span>Failed <span class="c">3</span></span><span><span class="dot"></span>Stopped <span class="c">1</span></span></div><span class="pin">1</span>
+        <span class="sel tip" data-tip="Filter by workflow"><svg class="i" aria-hidden="true"><use href="#i-tree-structure"/></svg>All workflows <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span>
+        <span class="search"><svg class="i" aria-hidden="true"><use href="#i-magnifying-glass"/></svg>Search runs</span>
+        <span class="sp"></span>
+        <span class="btn s tip" data-tip="Start a run of any workflow on this project"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Run a workflow</span>
+      </div>
+      <div class="rl">
+        <div class="rr hd"><span>Status</span><span>Run</span><span class="c-lane">Steps</span><span class="c-ag">Agents</span><span class="c-when">Started · took</span><span class="c-cost">Cost</span><span></span></div>
+        <div class="rr"><span class="c-st st-w wt"><span class="dot you"></span>WAITING</span>
+          <div class="ell"><div class="ttl ell">Open a draft PR bumping react-router past the advisory</div><div class="meta row"><span class="tag">Fast Fix</span><span class="mono">#7</span><span class="ell">Deploy needs you</span></div></div>
+          <span class="c-lane mini"><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="wt"></i><i></i><i></i></span>
+          <span class="c-ag faces"><span class="face b">B</span><span class="face v">V</span><span class="face y">Y</span></span>
+          <span class="c-when meta mono">Nov 7 · 5d</span><span class="c-cost meta mono">$0.84</span>
+          <span class="row" style="justify-content:flex-end;gap:4px"><span class="btn am s tip" data-tip="Approve or send back the deploy"><svg class="i" aria-hidden="true"><use href="#i-hand-palm"/></svg>You</span></span></div>
+        <div class="rr sel-row"><span class="c-st st-w ok"><span class="dot done"></span>DONE</span>
+          <div class="ell"><div class="ttl ell">Add SLA timers to tickets</div><div class="meta row"><span class="tag">Minor Feature</span><span class="mono">#6</span><span class="chip"><svg class="i" aria-hidden="true"><use href="#i-git-pull-request"/></svg>PR #3</span><span class="tag gr">last good</span></div></div>
+          <span class="c-lane mini"><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="ok"></i></span>
+          <span class="c-ag faces"><span class="face h">H</span><span class="face b">B</span><span class="face v">V</span><span class="face q">Q</span></span>
+          <span class="c-when meta mono">Nov 7 · 3h 32m</span><span class="c-cost meta mono">$1.51</span>
+          <span class="row" style="justify-content:flex-end;gap:4px"><span class="ib tip" data-tip="Run it again with the same brief"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg></span><span class="pin">2</span></span></div>
+        <div class="rr"><span class="c-st st-w no"><span class="dot bad"></span>FAILED</span>
+          <div class="ell"><div class="ttl ell">Agents can merge duplicate tickets</div><div class="meta row"><span class="tag">Minor Feature</span><span class="mono">#5</span><span class="ell">Test: 3 failing in merge_test.py</span></div></div>
+          <span class="c-lane mini"><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="no"></i><i></i><i></i></span>
+          <span class="c-ag faces"><span class="face h">H</span><span class="face b">B</span><span class="face q">Q</span></span>
+          <span class="c-when meta mono">Nov 5 · 1h 08m</span><span class="c-cost meta mono">$0.97</span>
+          <span class="row" style="justify-content:flex-end;gap:4px"><span class="ib tip" data-tip="Retry from the failed step"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg></span></span></div>
+        <div class="rr"><span class="c-st st-w no"><span class="dot bad"></span>FAILED</span>
+          <div class="ell"><div class="ttl ell">Slack alert when a ticket breaches SLA</div><div class="meta row"><span class="tag">Minor Feature</span><span class="mono">#4</span><span class="ell">Build: timed out after 45m</span></div></div>
+          <span class="c-lane mini"><i class="ok"></i><i class="no"></i><i></i><i></i><i></i><i></i></span>
+          <span class="c-ag faces"><span class="face h">H</span><span class="face b">B</span></span>
+          <span class="c-when meta mono">Nov 3 · 45m</span><span class="c-cost meta mono">$0.62</span>
+          <span class="row" style="justify-content:flex-end;gap:4px"><span class="ib tip" data-tip="Retry from the failed step"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg></span></span></div>
+        <div class="rr"><span class="c-st st-w" style="color:var(--faint)"><span class="dot"></span>STOPPED</span>
+          <div class="ell"><div class="ttl ell">Dark mode for the agent inbox</div><div class="meta row"><span class="tag">Minor Feature</span><span class="mono">#3</span><span class="ell">Stopped by you</span></div></div>
+          <span class="c-lane mini"><i class="ok"></i><i class="ok"></i><i></i><i></i><i></i><i></i></span>
+          <span class="c-ag faces"><span class="face h">H</span><span class="face b">B</span></span>
+          <span class="c-when meta mono">Nov 2 · 22m</span><span class="c-cost meta mono">$0.31</span>
+          <span class="row" style="justify-content:flex-end;gap:4px"><span class="ib tip" data-tip="Run it again"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg></span></span></div>
+        <div class="rr"><span class="c-st st-w no"><span class="dot bad"></span>FAILED</span>
+          <div class="ell"><div class="ttl ell">Onboard HelpDesk: read the repo, write the dossier</div><div class="meta row"><span class="tag">Onboarding</span><span class="mono">#1</span><span class="ell">Dossier: repo clone denied (fixed in #2)</span></div></div>
+          <span class="c-lane mini"><i class="no"></i><i></i><i></i></span>
+          <span class="c-ag faces"><span class="face h">H</span></span>
+          <span class="c-when meta mono">Oct 30 · 3m</span><span class="c-cost meta mono">$0.04</span>
+          <span class="row" style="justify-content:flex-end;gap:4px"><span class="ib tip" data-tip="Run it again"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg></span></span></div>
+      </div>
+      <div class="meta row"><span>6 runs · $4.29 in total</span><span class="sp"></span><a>All workflows in Workflows ↗</a></div>
+    </div></div></div>
+  </div></div>
+  <ol class="notes">
+    <li><span class="pin">1</span><span>The status filters are the ones from Workflows › Done/Failed, plus a workflow picker and search. The link is <span class="mono">?tab=runs&amp;status=failed&amp;wf=minor_feature</span>.</span></li>
+    <li><span class="pin">2</span><span>Each row has one quiet action: <b>Rerun</b> for a finished run, <b>Retry</b> from the failed step, or the amber <b>You</b> when a gate waits on you. Clicking the row opens the run (W2b).</span></li>
+  </ol>
+
+  <div class="sec-h" style="margin-top:26px"><span class="wid">W2b</span><h2>A run, inside the project</h2>
+    <div class="widths" data-for="f-w2b"></div></div>
+  <p class="lead">The run opens under the Runs tab, not on a separate page. <b>← Runs</b> goes back to the list with its filters, and ‹ › step to the previous or next run. The step map is the same component as today's full-page run.</p>
+  <div class="stage"><div class="frame-cap" data-cap="f-w2b"></div>
+  <div class="frame" id="f-w2b" data-w="1280">
+    <div class="shell"><nav class="rail" data-rail></nav>
+    <div class="main"><div class="top" data-top="HelpDesk" data-sub="Runs › #6"></div>
+    <div class="body">
+      <div data-ph="hd" data-tab="runs"></div>
+      <div class="row wrap" style="gap:10px">
+        <span class="btn s tip" data-tip="Back to the run list (keeps your filters)"><svg class="i" aria-hidden="true"><use href="#i-arrow-left"/></svg>Runs</span><span class="pin">1</span>
+        <span class="ib tip" data-tip="Newer run (#7)"><svg class="i" aria-hidden="true"><use href="#i-caret-left"/></svg></span><span class="ib tip" data-tip="Older run (#5)"><svg class="i" aria-hidden="true"><use href="#i-caret-right"/></svg></span>
+        <span class="st-w ok"><span class="dot done"></span>DONE</span>
+        <b style="font-family:var(--display);font-size:var(--fs-title)" class="ell">Add SLA timers to tickets</b>
+        <span class="tag">Minor Feature</span><span class="meta mono">#6 · Nov 7 08:22 · 3h 32m · $1.51</span>
+        <span class="sp"></span>
+        <span class="btn s tip" data-tip="Start this workflow again with the same brief"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg>Rerun</span>
+        <span class="btn s tip" data-tip="Ask Helm about this run"><svg class="i" aria-hidden="true"><use href="#i-chat-circle"/></svg>Ask</span>
+        <span class="ib tip" data-tip="Full screen · Copy link · Activity log · Download diagnostics"><svg class="i" aria-hidden="true"><use href="#i-dots-three"/></svg></span>
+      </div>
+      <div class="card" style="padding:10px 12px">
+        <div class="flow">
+          <span class="dot done" style="border-radius:50%;margin-right:6px"></span><span class="ar ok"></span>
+          <div class="nd ok"><b>Plan</b><span class="agchip"><span class="face h">H</span>Helm</span><span class="s">6m · $0.12</span></div><span class="ar ok"></span>
+          <div class="nd ok on"><b>Build, review and test</b><span class="agchip"><span class="face b">B</span>builder</span><span class="s">3h 02m · $1.18</span></div><span class="ar ok"></span>
+          <div class="nd ok"><b>Review</b><span class="agchip"><span class="face v">V</span>Vera</span><span class="s">9m · $0.14</span></div><span class="ar ok"></span>
+          <div class="nd ok"><b>Preview</b><span class="agchip"><span class="face h">H</span>Helm</span><span class="s">2m</span></div><span class="ar ok"></span>
+          <div class="nd ok"><b>Open PR</b><span class="agchip"><span class="face y">Y</span>You</span><span class="s">gate · 13m</span></div>
+        </div>
+      </div>
+      <div class="rv">
+        <div class="card">
+          <div class="card-h"><span class="hico gr"><svg class="i" aria-hidden="true"><use href="#i-hammer"/></svg></span><h3>Build, review and test</h3><span class="tag gr">succeeded</span><span class="sp"></span>
+            <span class="agchip tip" data-tip="Proposed by BOSS: builder holds the Go/TS build skill on this project. Changed by: nobody"><svg class="i" aria-hidden="true"><use href="#i-robot"/></svg><span class="face b">B</span>builder<span class="why">· proposed</span></span><span class="pin">2</span></div>
+          <div class="lbl" style="margin-bottom:6px">Output</div>
+          <div class="row wrap" style="gap:6px;margin-bottom:10px"><span class="chip"><svg class="i" aria-hidden="true"><use href="#i-git-pull-request"/></svg>PR #3 · Merged</span><span class="chip"><svg class="i" aria-hidden="true"><use href="#i-git-commit"/></svg>011527a</span><span class="chip"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg>42 / 42 tests</span><span class="chip"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg>Preview</span></div>
+          <div class="lbl" style="margin-bottom:6px">What changed</div>
+          <div class="row wrap" style="gap:12px;margin-bottom:10px"><span class="diffstat"><span class="a">+412</span> <span class="d">−37</span></span><span class="meta">14 files · 9 commits</span><a class="tip" data-tip="The diff, inside Repo › Compare">See the diff <svg class="i" aria-hidden="true"><use href="#i-caret-right"/></svg></a></div>
+          <div class="lbl" style="margin-bottom:6px">Learned</div>
+          <div class="meta">SLA deadlines come from priority: urgent 1h, high 4h, normal 1 business day.</div>
+          <div class="row wrap" style="margin-top:10px;gap:6px"><span class="btn s tip" data-tip="Run this step again"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg>Retry step</span><span class="btn s tip" data-tip="The full step log"><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>Log</span><span class="btn g s"><svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg>Details · 7</span></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><span class="hico vi"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg></span><h3>Who did what</h3></div>
+          <ul class="tl">
+            <li><span class="ti bl"><svg class="i" aria-hidden="true"><use href="#i-robot"/></svg></span><span class="tx"><b>Helm</b> wrote the plan: 4 tasks</span><span class="tm">08:22</span></li>
+            <li><span class="ti bl"><svg class="i" aria-hidden="true"><use href="#i-hammer"/></svg></span><span class="tx"><b>builder</b> wrote 9 commits, 42 tests</span><span class="tm">11:24</span></li>
+            <li><span class="ti vi"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg></span><span class="tx"><b>Vera</b> asked for 2 fixes, then agreed</span><span class="tm">11:33</span></li>
+            <li><span class="ti gr"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg></span><span class="tx"><b>You</b> approved the PR</span><span class="tm">11:54</span></li>
+          </ul>
+        </div>
+      </div>
+    </div></div></div>
+  </div></div>
+  <ol class="notes">
+    <li><span class="pin">1</span><span>The link <span class="mono">?tab=runs&amp;run=wfr_…&amp;step=2</span> is shareable. Back goes to the list and keeps its filters, not to Work.</span></li>
+    <li><span class="pin">2</span><span><b>Step agent chip (T5).</b> It shows who ran the step and how it was chosen: <i>proposed</i>, <i>changed by you</i> or <i>default</i>. The tooltip gives the reason.</span></li>
+  </ol>
+</section>
+
+<!-- ───────────── W3 REPO ───────────── -->
+<section class="sec" id="w3">
+  <div class="sec-h"><span class="wid">W3a</span><h2>Repo › Code: files at any branch or tag</h2>
+    <div class="widths" data-for="f-w3a"></div></div>
+  <p class="lead">Northgate API Gateway, with a local repo. The layout follows GitHub and Bitbucket: a repo and branch bar, the latest commit, a file tree, and the file. Each view reads one T13 route (named in grey under the screen). Here the branch picker is open.</p>
+  <div class="stage"><div class="frame-cap" data-cap="f-w3a"></div>
+  <div class="frame" id="f-w3a" data-w="1600">
+    <div class="shell"><nav class="rail" data-rail></nav>
+    <div class="main"><div class="top" data-top="Northgate API Gateway" data-sub="Repo"></div>
+    <div class="body">
+      <div data-ph="ng" data-tab="repo"></div>
+      <div data-rsub="code"></div>
+      <div class="rbar" style="position:relative">
+        <span class="sel tip" data-tip="This project has 2 repositories"><svg class="i" aria-hidden="true"><use href="#i-stack"/></svg>northgate-gateway <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span>
+        <span class="sel tip" data-tip="Switch branch or tag" style="border-color:var(--accent-line)"><svg class="i" aria-hidden="true"><use href="#i-git-branch"/></svg>main <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span><span class="pin">1</span>
+        <span class="meta row"><svg class="i" aria-hidden="true"><use href="#i-git-branch"/></svg><span class="mono">4</span> branches · <svg class="i" aria-hidden="true"><use href="#i-tag"/></svg><span class="mono">2</span> tags</span>
+        <span class="sp"></span>
+        <span class="search tip" data-tip="Go to file (T)" style="min-width:220px"><svg class="i" aria-hidden="true"><use href="#i-magnifying-glass"/></svg>Go to file<span class="sp"></span><span class="kbd">T</span></span>
+        <span class="btn s tip" data-tip="Search the code at this ref (regex)"><svg class="i" aria-hidden="true"><use href="#i-code"/></svg>Search code</span>
+        <span class="btn s tip" data-tip="Copy the clone command"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Clone</span>
+        <span class="btn s tree-btn tip" data-tip="Show the file tree"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Files</span>
+        <div class="menu" style="top:36px;left:200px">
+          <div class="search" style="margin:0 2px 6px;min-width:0"><svg class="i" aria-hidden="true"><use href="#i-magnifying-glass"/></svg>Find a branch or tag</div>
+          <div class="tabsm"><span class="on">Branches 4</span><span>Tags 2</span></div>
+          <div class="mi on"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg><b>main</b><span class="sp"></span><span class="tag">default</span></div>
+          <div class="mi"><svg class="i s" aria-hidden="true"><use href="#i-git-branch"/></svg><span class="mono ell">boss/code/crun_7a1e…</span><span class="sp"></span><span class="tag am">build #2</span></div>
+          <div class="mi"><svg class="i s" aria-hidden="true"><use href="#i-git-branch"/></svg><span class="mono">feat/rate-limit-429</span><span class="sp"></span><span class="chip">PR #3</span></div>
+          <div class="mi"><svg class="i s" aria-hidden="true"><use href="#i-git-branch"/></svg><span class="mono">fix/tenant-reload-race</span></div>
+          <div class="mh">Tags</div>
+          <div class="mi"><svg class="i s" aria-hidden="true"><use href="#i-tag"/></svg><span class="mono">v0.3.0</span><span class="sp"></span><span class="faint mono">Nov 12</span></div>
+        </div>
+      </div>
+      <div>
+      <div class="lc"><span class="face b">B</span><b>builder</b><span class="ell muted">Reject a broken tenant config and keep serving the last good one</span><span class="sha">4f2c9e1</span><span class="sp"></span><span class="meta mono">2h ago</span><span class="btn g s tip" data-tip="Commits on main"><svg class="i" aria-hidden="true"><use href="#i-clock-counter-clockwise"/></svg><span class="mono">37</span> commits</span></div>
+      <div class="rgrid w3" style="border-top-left-radius:0;border-top-right-radius:0">
+        <div class="tree">
+          <div class="gf"><svg class="i s" aria-hidden="true"><use href="#i-magnifying-glass"/></svg>Filter files</div>
+          <div class="n d"><svg class="i s" aria-hidden="true"><use href="#i-caret-right"/></svg><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>cmd</div>
+          <div class="n d"><svg class="i s" aria-hidden="true"><use href="#i-caret-down"/></svg><svg class="i" aria-hidden="true"><use href="#i-folder-open"/></svg>config</div>
+          <div class="n d" style="padding-left:20px"><svg class="i s" aria-hidden="true"><use href="#i-caret-right"/></svg><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>tenants</div>
+          <div class="n" style="padding-left:34px"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>gateway.yaml</div>
+          <div class="n d"><svg class="i s" aria-hidden="true"><use href="#i-caret-down"/></svg><svg class="i" aria-hidden="true"><use href="#i-folder-open"/></svg>internal</div>
+          <div class="n d" style="padding-left:20px"><svg class="i s" aria-hidden="true"><use href="#i-caret-right"/></svg><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>auth</div>
+          <div class="n d" style="padding-left:20px"><svg class="i s" aria-hidden="true"><use href="#i-caret-right"/></svg><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>config</div>
+          <div class="n d" style="padding-left:20px"><svg class="i s" aria-hidden="true"><use href="#i-caret-down"/></svg><svg class="i" aria-hidden="true"><use href="#i-folder-open"/></svg>ratelimit</div>
+          <div class="n on" style="padding-left:48px"><svg class="i" aria-hidden="true"><use href="#i-file-code"/></svg>bucket.go</div>
+          <div class="n" style="padding-left:48px"><svg class="i" aria-hidden="true"><use href="#i-file-code"/></svg>bucket_test.go</div>
+          <div class="n" style="padding-left:48px"><svg class="i" aria-hidden="true"><use href="#i-file-code"/></svg>middleware.go</div>
+          <div class="n d" style="padding-left:20px"><svg class="i s" aria-hidden="true"><use href="#i-caret-right"/></svg><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>proxy</div>
+          <div class="n d"><svg class="i s" aria-hidden="true"><use href="#i-caret-right"/></svg><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>mocks</div>
+          <div class="n d"><svg class="i s" aria-hidden="true"><use href="#i-caret-right"/></svg><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>tools/gwlint</div>
+          <div class="n"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>Makefile</div>
+          <div class="n"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>docker-compose.staging.yml</div>
+          <div class="n"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>go.mod</div>
+          <div class="n"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>README.md</div>
+        </div>
+        <div class="fv">
+          <div class="fvh"><span class="path">northgate-gateway / internal / ratelimit / <b>bucket.go</b></span><span class="ib tip" data-tip="Copy path"><svg class="i s" aria-hidden="true"><use href="#i-copy"/></svg></span><span class="sp"></span>
+            <span class="seg"><span class="on tip" data-tip="The file"><svg class="i" aria-hidden="true"><use href="#i-code"/></svg>Code</span><span class="tip" data-tip="Who last changed each line (B)"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg>Blame</span></span><span class="pin">2</span>
+            <span class="btn s tip" data-tip="Commits that changed this file"><svg class="i" aria-hidden="true"><use href="#i-clock-counter-clockwise"/></svg>History</span>
+            <span class="ib tip" data-tip="Raw file"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg></span><span class="ib tip" data-tip="Download"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg></span>
+            <span class="btn s tip" data-tip="Ask for a change to this file; opens Change with the path filled in"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg>Change</span>
+          </div>
+          <div class="fvh meta" style="border-bottom:1px solid var(--border)"><span class="mono">64 lines · 1.9 KB · Go</span><span class="sp"></span><span class="faces"><span class="face b">B</span><span class="face y">Y</span></span><span>2 contributors</span></div>
+          <div class="code" data-code="bucket"></div>
+        </div>
+        <div class="tree side3" style="border-right:0;border-left:1px solid var(--border);display:flex;flex-direction:column;gap:12px;padding:12px">
+          <div><div class="lbl" style="margin-bottom:6px">About this file</div><div class="meta">Token bucket per tenant and route. 10 requests per second, burst 10. The 11th gets 429.</div></div>
+          <div><div class="lbl" style="margin-bottom:6px">Changed in</div>
+            <div class="row meta" style="margin-bottom:4px"><span class="sha">a91d03c</span><span class="ell">Return 429 on the 11th request…</span></div>
+            <div class="row meta"><span class="sha">5be2210</span><span class="ell">Token bucket per tenant</span></div></div>
+          <div><div class="lbl" style="margin-bottom:6px">Pull requests</div>
+            <div class="row meta"><span class="chip"><svg class="i" aria-hidden="true"><use href="#i-git-pull-request"/></svg>#3</span><span class="ell">Rate limit per route</span><span class="tag gr">open</span></div></div>
+          <div><div class="lbl" style="margin-bottom:6px">Tests</div><div class="row meta"><svg class="i" aria-hidden="true"><use href="#i-file-code"/></svg><span class="mono">bucket_test.go</span><span class="tag gr">6 pass</span></div></div>
+        </div>
+      </div></div>
+      <div class="faint mono" style="font-size:var(--fs-tag)">T13: GET /repo/refs · /repo/tree?ref=main&amp;path=internal/ratelimit · /repo/file?ref=main&amp;path=…/bucket.go · /repo/search?q=</div>
+    </div></div></div>
+  </div></div>
+  <ol class="notes">
+    <li><span class="pin">1</span><span><b>Branch and tag picker</b>, like GitHub's: find-as-you-type with Branches and Tags tabs. BOSS branches carry what made them (build #2, PR #3). The repo picker appears only on multi-repo projects. The link holds <span class="mono">repo, ref, path</span>.</span></li>
+    <li><span class="pin">2</span><span><b>Code / Blame</b> is a toggle on the same file (W3b). <b>History</b> lists the commits that touched this file. <b>Change</b> opens the composer with the file named. A binary or a file over 1 MB is described rather than shown.</span></li>
+  </ol>
+
+  <!-- BLAME -->
+  <div class="sec-h" style="margin-top:26px"><span class="wid">W3b</span><h2>Repo › Blame: who changed each line, and why</h2>
+    <div class="widths" data-for="f-w3b"></div></div>
+  <p class="lead">Lines are grouped by commit. The left edge shows each commit's age, from teal (new) to grey (old). Click a commit to open its diff, or ↺ to see the file before that commit.</p>
+  <div class="stage"><div class="frame-cap" data-cap="f-w3b"></div>
+  <div class="frame" id="f-w3b" data-w="1280">
+    <div class="shell"><nav class="rail" data-rail></nav>
+    <div class="main"><div class="top" data-top="Northgate API Gateway" data-sub="Repo › bucket.go"></div>
+    <div class="body">
+      <div data-ph="ng" data-tab="repo"></div>
+      <div data-rsub="code"></div>
+      <div class="rbar"><span class="sel"><svg class="i" aria-hidden="true"><use href="#i-git-branch"/></svg>main <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span><span class="path">internal / ratelimit / <b>bucket.go</b></span><span class="sp"></span>
+        <span class="seg"><span><svg class="i" aria-hidden="true"><use href="#i-code"/></svg>Code</span><span class="on"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg>Blame</span></span>
+        <span class="btn s tip" data-tip="Commits that changed this file"><svg class="i" aria-hidden="true"><use href="#i-clock-counter-clockwise"/></svg>History</span></div>
+      <div class="rgrid">
+        <div class="tree">
+          <div class="gf"><svg class="i s" aria-hidden="true"><use href="#i-magnifying-glass"/></svg>Filter files</div>
+          <div class="n d"><svg class="i s" aria-hidden="true"><use href="#i-caret-down"/></svg><svg class="i" aria-hidden="true"><use href="#i-folder-open"/></svg>internal/ratelimit</div>
+          <div class="n on" style="padding-left:20px"><svg class="i" aria-hidden="true"><use href="#i-file-code"/></svg>bucket.go</div>
+          <div class="n" style="padding-left:20px"><svg class="i" aria-hidden="true"><use href="#i-file-code"/></svg>bucket_test.go</div>
+          <div class="n" style="padding-left:20px"><svg class="i" aria-hidden="true"><use href="#i-file-code"/></svg>middleware.go</div>
+          <div class="lbl" style="margin:14px 6px 6px">Commits in this file</div>
+          <div class="n"><span style="width:8px;height:8px;border-radius:2px;background:#2ec5c5;display:inline-block"></span><span class="mono">a91d03c</span> <span class="faint">2h</span></div>
+          <div class="n"><span style="width:8px;height:8px;border-radius:2px;background:#2b7f9a;display:inline-block"></span><span class="mono">5be2210</span> <span class="faint">3w</span></div>
+        </div>
+        <div class="fv"><div class="code" data-code="blame"></div></div>
+      </div>
+      <div class="faint mono" style="font-size:var(--fs-tag)">T13: GET /repo/blame?ref=main&amp;path=internal/ratelimit/bucket.go → per line: commit, author, date, plus ranges</div>
+    </div></div></div>
+  </div></div>
+
+  <!-- COMMITS + FILE HISTORY -->
+  <div class="sec-h" style="margin-top:26px"><span class="wid">W3c</span><h2>Repo › Commits, and a file's history</h2>
+    <div class="widths" data-for="f-w3c"></div></div>
+  <p class="lead">The commit list, filtered to one file (from History). Commits are grouped by day. Each one shows who made it, its PR or run, and its size. You can browse the code at that commit or copy its sha.</p>
+  <div class="stage"><div class="frame-cap" data-cap="f-w3c"></div>
+  <div class="frame" id="f-w3c" data-w="1280">
+    <div class="shell"><nav class="rail" data-rail></nav>
+    <div class="main"><div class="top" data-top="Northgate API Gateway" data-sub="Repo › Commits"></div>
+    <div class="body">
+      <div data-ph="ng" data-tab="repo"></div>
+      <div data-rsub="commits"></div>
+      <div class="rbar"><span class="sel"><svg class="i" aria-hidden="true"><use href="#i-git-branch"/></svg>main <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span>
+        <span class="chip tip" data-tip="Remove the file filter" style="color:var(--ink)"><svg class="i" aria-hidden="true"><use href="#i-file-code"/></svg>internal/ratelimit/bucket.go <svg class="i s" aria-hidden="true"><use href="#i-x"/></svg></span><span class="pin">1</span>
+        <span class="sel tip" data-tip="Filter by author"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg>Anyone <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span>
+        <span class="search"><svg class="i" aria-hidden="true"><use href="#i-magnifying-glass"/></svg>Search messages</span><span class="sp"></span>
+        <span class="tag" title="Follows renames">follows renames</span></div>
+      <div class="cl">
+        <div class="day"><svg class="i s" aria-hidden="true"><use href="#i-git-commit"/></svg>Commits on Dec 6, 2026</div>
+        <div class="cr"><span class="face b">B</span><div class="ell" style="flex:1"><div class="msg ell">Return 429 on the 11th request per second per route</div><div class="meta row"><b style="color:var(--ink-soft)">builder</b><span>committed 2h ago</span><span class="chip hide-s"><svg class="i" aria-hidden="true"><use href="#i-git-pull-request"/></svg>PR #3</span><span class="chip hide-s"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>API Onboarding #1</span></div></div>
+          <span class="diffstat hide-s"><span class="a">+31</span> <span class="d">−4</span></span><span class="bars hide-s"><i class="a"></i><i class="a"></i><i class="a"></i><i class="a"></i><i class="d"></i></span>
+          <span class="sha tip" data-tip="Open this commit's diff">a91d03c</span><span class="ib tip" data-tip="Copy the full sha"><svg class="i s" aria-hidden="true"><use href="#i-copy"/></svg></span><span class="ib tip" data-tip="Browse the code at this commit"><svg class="i" aria-hidden="true"><use href="#i-code"/></svg></span><span class="pin">2</span></div>
+        <div class="day"><svg class="i s" aria-hidden="true"><use href="#i-git-commit"/></svg>Commits on Nov 14, 2026</div>
+        <div class="cr"><span class="face b">B</span><div class="ell" style="flex:1"><div class="msg ell">Token bucket per tenant, refilled every 100 ms</div><div class="meta row"><b style="color:var(--ink-soft)">builder</b><span>committed Nov 14</span><span class="chip hide-s"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>API Onboarding #1</span></div></div>
+          <span class="diffstat hide-s"><span class="a">+58</span> <span class="d">−0</span></span><span class="bars hide-s"><i class="a"></i><i class="a"></i><i class="a"></i><i class="a"></i><i class="a"></i></span>
+          <span class="sha">5be2210</span><span class="ib"><svg class="i s" aria-hidden="true"><use href="#i-copy"/></svg></span><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-code"/></svg></span></div>
+        <div class="cr"><span class="face y">Y</span><div class="ell" style="flex:1"><div class="msg ell">Initial gateway: JWT check, proxy, tenants from YAML</div><div class="meta row"><b style="color:var(--ink-soft)">Paramaguru</b><span>committed Nov 13</span><span class="tag hide-s"><svg class="i s" aria-hidden="true"><use href="#i-tag"/></svg>v0.1.0</span></div></div>
+          <span class="diffstat hide-s"><span class="a">+1,204</span> <span class="d">−0</span></span><span class="bars hide-s"><i class="a"></i><i class="a"></i><i class="a"></i><i class="a"></i><i class="a"></i></span>
+          <span class="sha">e03b7d4</span><span class="ib"><svg class="i s" aria-hidden="true"><use href="#i-copy"/></svg></span><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-code"/></svg></span></div>
+      </div>
+      <div class="row meta"><span>3 commits touch this file</span><span class="sp"></span><span class="btn s">Older <svg class="i" aria-hidden="true"><use href="#i-caret-right"/></svg></span></div>
+      <div class="faint mono" style="font-size:var(--fs-tag)">T13: GET /repo/commits?ref=main&amp;path=internal/ratelimit/bucket.go&amp;skip=0 (paged with next_skip)</div>
+    </div></div></div>
+  </div></div>
+  <ol class="notes">
+    <li><span class="pin">1</span><span>The file filter is a removable chip. Without it, this is the whole branch's history, which replaces today's Repo &amp; knowledge › History list. The This app / Whole repo scope stays as a toggle on multi-app repos.</span></li>
+    <li><span class="pin">2</span><span>The sha opens the commit's diff inside the tab (W3d). <b>&lt;/&gt;</b> browses the code at that commit. The PR and run chips link back to where the commit came from.</span></li>
+  </ol>
+
+  <!-- COMPARE / COMMIT DIFF + PRs -->
+  <div class="sec-h" style="margin-top:26px"><span class="wid">W3d</span><h2>Repo › Compare: two refs, or one commit, as a diff</h2>
+    <div class="widths" data-for="f-w3d"></div></div>
+  <p class="lead">Pick a base and a compare ref. One commit is the same view with base = its parent. The files sit on the left and the unified or split diff on the right. If an open PR covers this compare, you go straight to its review.</p>
+  <div class="stage"><div class="frame-cap" data-cap="f-w3d"></div>
+  <div class="frame" id="f-w3d" data-w="1280">
+    <div class="shell"><nav class="rail" data-rail></nav>
+    <div class="main"><div class="top" data-top="Northgate API Gateway" data-sub="Repo › Compare"></div>
+    <div class="body">
+      <div data-ph="ng" data-tab="repo"></div>
+      <div data-rsub="compare"></div>
+      <div class="cmpbar">
+        <span class="sel tip" data-tip="Base"><svg class="i" aria-hidden="true"><use href="#i-git-branch"/></svg>base: main <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span><svg class="i" aria-hidden="true"><use href="#i-arrow-left"/></svg>
+        <span class="sel tip" data-tip="Compare"><svg class="i" aria-hidden="true"><use href="#i-git-branch"/></svg>compare: feat/rate-limit-429 <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span>
+        <span class="ib tip" data-tip="Swap base and compare"><svg class="i" aria-hidden="true"><use href="#i-arrows-left-right"/></svg></span>
+        <span class="ahead"><span class="tag gr mo">3 ahead</span><span class="tag mo">0 behind</span><span class="tag mo">4 files</span><span class="diffstat"><span class="a">+86</span> <span class="d">−12</span></span></span>
+        <span class="sp"></span>
+        <span class="btn p s tip" data-tip="This compare is PR #3; review it with comments and checks"><svg class="i" aria-hidden="true"><use href="#i-git-pull-request"/></svg>Review PR #3</span><span class="pin">1</span>
+      </div>
+      <div class="rgrid" style="grid-template-columns:240px minmax(0,1fr)">
+        <div class="tree">
+          <div class="lbl" style="margin:2px 6px 8px">3 commits</div>
+          <div class="n"><span class="sha">a91d03c</span><span class="ell">Return 429 on the 11th…</span></div>
+          <div class="n"><span class="sha">77c4e12</span><span class="ell">Route key = tenant+path</span></div>
+          <div class="n"><span class="sha">d0e9a51</span><span class="ell">Test: burst of 11</span></div>
+          <div class="lbl" style="margin:14px 6px 8px">4 files</div>
+          <div class="n on"><svg class="i" aria-hidden="true"><use href="#i-file-code"/></svg><span class="ell">ratelimit/bucket.go</span><span class="sp"></span><span class="diffstat"><span class="a">+31</span></span></div>
+          <div class="n"><svg class="i" aria-hidden="true"><use href="#i-file-code"/></svg><span class="ell">ratelimit/middleware.go</span><span class="sp"></span><span class="diffstat"><span class="a">+18</span></span></div>
+          <div class="n"><svg class="i" aria-hidden="true"><use href="#i-file-code"/></svg><span class="ell">ratelimit/bucket_test.go</span><span class="sp"></span><span class="diffstat"><span class="a">+29</span></span></div>
+          <div class="n"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><span class="ell">config/gateway.yaml</span><span class="sp"></span><span class="diffstat"><span class="a">+8</span> <span class="d">−12</span></span></div>
+        </div>
+        <div class="fv">
+          <div class="dfh"><span class="path"><b>internal/ratelimit/bucket.go</b></span><span class="diffstat"><span class="a">+31</span> <span class="d">−4</span></span><span class="sp"></span>
+            <span class="seg"><span class="on"><svg class="i" aria-hidden="true"><use href="#i-rows"/></svg>Unified</span><span><svg class="i" aria-hidden="true"><use href="#i-columns"/></svg>Split</span></span>
+            <span class="ib tip" data-tip="View the file at feat/rate-limit-429"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg></span><span class="ib tip" data-tip="Full screen"><svg class="i" aria-hidden="true"><use href="#i-arrow-square-out"/></svg></span></div>
+          <div data-code="diff" style="background:#0a1020;padding:4px 0;overflow-x:auto"></div>
+        </div>
+      </div>
+      <div class="card" style="padding:0">
+        <div class="card-h" style="padding:10px 12px 0"><span class="hico vi"><svg class="i" aria-hidden="true"><use href="#i-git-pull-request"/></svg></span><h3>Pull requests</h3><span class="pin">2</span><span class="sp"></span><span class="seg"><span class="on">Open 1</span><span>Merged 2</span><span>Closed 0</span></span></div>
+        <div class="prrow"><svg class="i" aria-hidden="true"><use href="#i-git-pull-request"/></svg><b class="ell">Rate limit per route: 429 on the 11th request</b><span class="mono faint">#3</span><span class="tag gr">open</span><span class="tag am">checks 8/9</span><span class="sp"></span><span class="faces"><span class="face b">B</span><span class="face v">V</span></span><span class="meta mono hide-s">2h</span><a class="tip" data-tip="Review in BOSS (/changes/…/3)">Review <svg class="i" aria-hidden="true"><use href="#i-caret-right"/></svg></a></div>
+        <div class="prrow"><svg class="i" aria-hidden="true"><use href="#i-git-pull-request"/></svg><b class="ell">Hot-reload tenants/*.yaml without restart</b><span class="mono faint">#2</span><span class="tag vi">merged</span><span class="sp"></span><span class="faces"><span class="face b">B</span></span><span class="meta mono hide-s">Nov 14</span><a>Review <svg class="i" aria-hidden="true"><use href="#i-caret-right"/></svg></a></div>
+      </div>
+      <div class="faint mono" style="font-size:var(--fs-tag)">T13: GET /repo/compare?base=main&amp;head=feat/rate-limit-429 → commits, files, unified diff, ahead/behind</div>
+    </div></div></div>
+  </div></div>
+  <ol class="notes">
+    <li><span class="pin">1</span><span>When an open PR has this base and head, <b>Review PR #3</b> opens the existing change page (Conversation, Checks, comments). The Repo tab never rebuilds review. Without a PR the button reads <b>Open a PR</b> (gated as today).</span></li>
+    <li><span class="pin">2</span><span><b>Pull requests</b> is a sub-tab of Repo (shown here under the diff to save space). It lists this project's PRs and local changes by state and links to <span class="mono">/changes/&lt;project&gt;/&lt;n&gt;</span>.</span></li>
+  </ol>
+</section>
+
+<!-- ───────────── W4 CHANGE + BUILD ───────────── -->
+<section class="sec" id="w4">
+  <div class="sec-h"><span class="wid">W4a</span><h2>Change: the composer opens on the page</h2>
+    <div class="widths" data-for="f-w4a"></div></div>
+  <p class="lead">This is today's New work composer with a shorter top. You see one box and one button. The picks BOSS made fold into a single line, and the steps show who will do each one (T5) before you start. Esc closes it and the page stays where it was.</p>
+  <div class="stage"><div class="frame-cap" data-cap="f-w4a"></div>
+  <div class="frame" id="f-w4a" data-w="1280">
+    <div class="shell"><nav class="rail" data-rail></nav>
+    <div class="main"><div class="top" data-top="HelpDesk"></div>
+    <div class="body" style="min-height:700px">
+      <div data-ph="hd" data-tab="overview"></div>
+      <div class="ovgrid"><div class="card" style="height:260px"></div><div class="card" style="height:260px"></div></div>
+    </div></div></div>
+    <div class="scrim"></div>
+    <div class="sheet" role="dialog" aria-label="Change HelpDesk">
+      <div class="row"><span class="hico"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg></span><b style="font-family:var(--display);font-size:var(--fs-title)">Change HelpDesk</b><span class="tag mo"><svg class="i s" aria-hidden="true"><use href="#i-git-branch"/></svg>onto main</span><span class="sp"></span><span class="ib tip" data-tip="Full screen"><svg class="i" aria-hidden="true"><use href="#i-arrow-square-out"/></svg></span><span class="ib tip" data-tip="Close (Esc). Your words are kept as a draft"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></span></div>
+      <div class="seg" style="align-self:flex-start"><span class="on"><svg class="i" aria-hidden="true"><use href="#i-sparkle"/></svg>Feature</span><span><svg class="i" aria-hidden="true"><use href="#i-bug"/></svg>Bug</span><span><svg class="i" aria-hidden="true"><use href="#i-ticket"/></svg>Ticket or link</span></div>
+      <div class="ta">Show the SLA countdown on each ticket in the agent inbox, red when under 15 minutes<span style="border-left:2px solid var(--accent-text);margin-left:1px"></span></div>
+      <div class="row wrap meta" style="gap:8px"><span class="btn g s tip" data-tip="Attach a file or screenshot"><svg class="i" aria-hidden="true"><use href="#i-paperclip"/></svg>Attach</span><span class="btn g s tip" data-tip="Helm asks one or two questions after reading the code"><svg class="i" aria-hidden="true"><use href="#i-chat-circle"/></svg>Talk it through</span><span class="sp"></span><span>Helm read it: touches <span class="mono">inbox/TicketRow.tsx</span>, <span class="mono">sla.ts</span></span></div>
+      <div class="lbl">Who does what <span class="pin">1</span></div>
+      <div class="lane" style="overflow:visible;position:relative">
+        <div class="st"><span class="m">1</span><span class="w">Plan</span><span class="agchip tip" data-tip="Proposed: Helm is the captain"><span class="face h">H</span>Helm</span></div>
+        <div class="st"><span class="m">2</span><span class="w">Build</span><span class="agchip tip show below" data-tip="Proposed: frontend work; Fern holds the React template" style="border-color:var(--accent-line)"><span class="face m">F</span>Fern <svg class="i s" aria-hidden="true"><use href="#i-caret-down"/></svg></span></div>
+        <div class="st"><span class="m">3</span><span class="w">Review</span><span class="agchip"><span class="face v">V</span>Vera</span></div>
+        <div class="st"><span class="m">4</span><span class="w">Test</span><span class="agchip"><span class="face q">Q</span>Quinn</span></div>
+        <div class="st"><span class="m">5</span><span class="w">Preview</span><span class="agchip"><span class="face h">H</span>Helm</span></div>
+        <div class="st wt"><span class="m">6</span><span class="w">Deploy</span><span class="agchip"><span class="face y">Y</span>You</span></div>
+      </div>
+      <details open style="border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-top:22px">
+        <summary class="meta" style="cursor:pointer;display:flex;gap:8px;align-items:center"><svg class="i" aria-hidden="true"><use href="#i-sparkle"/></svg><b style="color:var(--ink)">Picked for you</b><span class="ell">Minor Feature · Normal · Balanced · Standard · no issue</span><span class="sp"></span><span>Change <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span></summary>
+        <div class="picked" style="margin-top:8px">
+          <div class="pk"><span class="lbl">Workflow</span><b>Minor Feature</b><div class="meta">6 steps · you approve deploy</div></div>
+          <div class="pk"><span class="lbl">Priority</span><b>Normal</b><div class="meta">Marshal ranks it</div></div>
+          <div class="pk"><span class="lbl">Profile · Quality</span><b>Balanced · Standard</b></div>
+          <div class="pk"><span class="lbl">Issue · Tell</span><b>None · Console</b></div>
+        </div>
+      </details>
+      <div class="row wrap"><span class="tag mo">≈ 35 min · ≈ $16</span><span class="meta">You approve the deploy. Everything else runs.</span><span class="sp"></span>
+        <span class="btn tip" data-tip="Queue it in Next without starting"><svg class="i" aria-hidden="true"><use href="#i-list-bullets"/></svg>Add to Next</span>
+        <span class="btn p l tip" data-tip="Start (⌘↵)"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Start <span class="kbd">⌘↵</span></span></div>
+    </div>
+  </div></div>
+  <ol class="notes">
+    <li><span class="pin">1</span><span><b>Step agents (T5)</b> are shown before Start. Each chip's tooltip says why that agent was chosen. Its menu offers the other eligible agents, and a gate always shows "You". Everything else in the composer stays as it is today: the Application picker on multi-app projects, the brief card, Branch, Crew, Read first, and Also tell.</span></li>
+  </ol>
+
+  <div class="sec-h" style="margin-top:26px"><span class="wid">W4b</span><h2>Build: the cockpit as a drawer</h2>
+    <div class="widths" data-for="f-w4b"></div></div>
+  <p class="lead">The Build chip opens the latest build for this app in a drawer. The project stays behind it, and Esc closes it. The full cockpit is still one link away, in Code Tasks.</p>
+  <div class="stage"><div class="frame-cap" data-cap="f-w4b"></div>
+  <div class="frame" id="f-w4b" data-w="1280">
+    <div class="shell"><nav class="rail" data-rail></nav>
+    <div class="main"><div class="top" data-top="HelpDesk"></div>
+    <div class="body" style="min-height:700px">
+      <div data-ph="hd" data-tab="overview"></div>
+      <div class="ovgrid"><div class="card" style="height:300px"></div><div class="card" style="height:300px"></div></div>
+    </div></div></div>
+    <div class="scrim"></div>
+    <aside class="drawer" aria-label="Build 15">
+      <div class="row"><span class="hico"><svg class="i" aria-hidden="true"><use href="#i-hammer"/></svg></span><b style="font-family:var(--display);font-size:var(--fs-title)">Build #15</b><span class="st-w go"><span class="dot run"></span>RUNNING</span><span class="sp"></span>
+        <span class="sel tip" data-tip="Earlier builds and attempts">15 builds <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span><span class="ib tip" data-tip="Open the full cockpit in Code Tasks"><svg class="i" aria-hidden="true"><use href="#i-arrow-square-out"/></svg></span><span class="ib tip" data-tip="Close (Esc)"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></span></div>
+      <div class="meta">SLA countdown in the agent inbox · from Change #8 · <span class="mono">boss/code/crun_c8e2…</span></div>
+      <div class="lane">
+        <div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span><span class="w">Clone</span></div>
+        <div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span><span class="w">Code</span></div>
+        <div class="st go"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-hourglass"/></svg></span><span class="w">Test</span><span class="w2">31/42</span></div>
+        <div class="st"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-circle"/></svg></span><span class="w">Review</span></div>
+        <div class="st"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-circle"/></svg></span><span class="w">PR</span></div>
+      </div>
+      <div class="row" style="gap:12px"><div class="ring" style="background:conic-gradient(var(--teal) 0 74%,var(--border) 0)"><span>74%</span></div>
+        <div class="meta" style="flex:1">Fern is running the tests. 31 passed, 0 failed, 11 to go.<br><span class="mono">14m · $0.42 · claude-sonnet-5</span></div></div>
+      <div class="log"><span class="ok">✓</span> inbox/TicketRow.test.tsx (6)
+<span class="ok">✓</span> lib/sla.test.ts (9)
+<span class="ok">✓</span> api/tickets.test.ts (12)
+<span class="am">…</span> e2e/inbox-countdown.spec.ts</div>
+      <div class="row wrap" style="gap:8px">
+        <span class="btn tip" data-tip="Tell the builder something while it works"><svg class="i" aria-hidden="true"><use href="#i-paper-plane-right"/></svg>Steer</span>
+        <span class="btn tip" data-tip="Open the preview of this build"><svg class="i" aria-hidden="true"><use href="#i-eye"/></svg>Preview</span>
+        <span class="btn tip" data-tip="Ask for a change to what this build makes (opens Change)"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg>Change it</span>
+        <span class="sp"></span>
+        <span class="btn tip" data-tip="Stop this build (asks first)" style="color:var(--red)"><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg>Stop</span>
+        <span class="ib tip" data-tip="Retry · Ask BOSS · Activity log · Copy link · Download diagnostics · Share"><svg class="i" aria-hidden="true"><use href="#i-dots-three"/></svg></span>
+      </div>
+    </aside>
+  </div></div>
+  <ol class="notes">
+    <li><span class="pin" style="background:var(--muted)">i</span><span>The drawer reuses the cockpit's components (stations, ResultReview, logs). Its link is <span class="mono">&amp;drawer=build:&lt;id&gt;</span>, the same drawer kind the project page has today, so it is shareable. "Add a feature" becomes <b>Change it</b>, which opens W4a on this page instead of leaving for Code Tasks.</span></li>
+  </ol>
+</section>
+
+<!-- ───────────── W5 PHONE ───────────── -->
+<section class="sec" id="w5">
+  <div class="sec-h"><span class="wid">W5</span><h2>Phone (400 px): one column, actions in reach</h2></div>
+  <p class="lead">On a phone the rail becomes a menu button, the tabs scroll sideways, and Change and Build sit in a bar at the bottom. Repo shows the path as breadcrumbs, and Files opens the tree as a sheet. Blame keeps the author initials and the line.</p>
+  <div class="stage" style="display:flex;gap:18px;justify-content:center;flex-wrap:wrap">
+    <div><div class="frame-cap">Overview · 400</div>
+    <div class="frame" data-w="400" style="height:820px">
+      <div class="shell"><div class="main"><div class="top" data-top="HelpDesk"></div>
+      <div class="body">
+        <div data-ph="hd" data-tab="overview"></div>
+        <div class="card" style="padding:10px">
+          <div class="card-h"><span class="st-w ok"><span class="dot done"></span>RUNNING</span><span class="sp"></span><span class="ib tip" data-tip="Restart"><svg class="i" aria-hidden="true"><use href="#i-arrow-clockwise"/></svg></span><span class="btn s p"><svg class="i" aria-hidden="true"><use href="#i-arrow-square-out"/></svg>Open</span></div>
+          <div class="pv"><div class="pv-bar"><span class="url">preview · helpdesk</span></div>
+            <div class="app-hd"><span class="lg"></span>HelpDesk</div>
+            <div class="app-list" style="font-size:.6rem"><div class="tk"><span class="p u">URGENT</span>Checkout fails…<span class="sla late">−12m</span></div><div class="tk"><span class="p h">HIGH</span>Password reset…<span class="sla">3h 40m</span></div></div></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><span class="hico gr"><svg class="i" aria-hidden="true"><use href="#i-check-circle"/></svg></span><h3>Last good run</h3><a class="more">Open <svg class="i" aria-hidden="true"><use href="#i-caret-right"/></svg></a></div>
+          <b class="ell" style="display:block">Add SLA timers to tickets</b>
+          <div class="meta mono" style="margin-bottom:8px">#6 · Nov 7 · 3h 32m</div>
+          <div class="lane"><div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span></div><div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span></div><div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span></div><div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span></div><div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span></div><div class="st ok"><span class="m"><svg class="i s" aria-hidden="true"><use href="#i-check"/></svg></span></div></div>
+          <div class="row" style="margin-top:8px"><span class="chip"><svg class="i" aria-hidden="true"><use href="#i-git-pull-request"/></svg>PR #3</span><span class="tag vi">Merged</span></div>
+        </div>
+        <div class="card"><div class="card-h"><span class="hico"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg></span><h3>Latest</h3></div>
+          <ul class="tl"><li><span class="ti am"><svg class="i" aria-hidden="true"><use href="#i-hand-palm"/></svg></span><span class="tx"><b>Deploy needs you</b> · #7</span><span class="tm">5d</span></li><li><span class="ti vi"><svg class="i" aria-hidden="true"><use href="#i-git-pull-request"/></svg></span><span class="tx"><b>PR #3 merged</b></span><span class="tm">Nov 7</span></li></ul></div>
+      </div></div></div>
+      <div class="actbar"><span class="btn"><svg class="i" aria-hidden="true"><use href="#i-hammer"/></svg>Build <span class="dot done"></span></span><span class="btn p"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg>Change</span></div>
+    </div></div>
+
+    <div><div class="frame-cap">Runs · 400</div>
+    <div class="frame" data-w="400" style="height:820px">
+      <div class="shell"><div class="main"><div class="top" data-top="HelpDesk" data-sub="Runs"></div>
+      <div class="body">
+        <div data-ph="hd" data-tab="runs"></div>
+        <div class="fbar"><span class="sel"><svg class="i" aria-hidden="true"><use href="#i-funnel"/></svg>Failed · 3 <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span><span class="sel">All workflows <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span></div>
+        <div class="rl">
+          <div class="rr"><span class="c-st st-w no"><span class="dot bad"></span>FAILED · #5</span><div class="ell"><div class="ttl ell">Agents can merge duplicate tickets</div><div class="meta">Test: 3 failing · Nov 5</div><span class="mini" style="margin-top:4px"><i class="ok"></i><i class="ok"></i><i class="ok"></i><i class="no"></i><i></i><i></i></span></div><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg></span></div>
+          <div class="rr"><span class="c-st st-w no"><span class="dot bad"></span>FAILED · #4</span><div class="ell"><div class="ttl ell">Slack alert when a ticket breaches SLA</div><div class="meta">Build: timed out · Nov 3</div><span class="mini" style="margin-top:4px"><i class="ok"></i><i class="no"></i><i></i><i></i><i></i><i></i></span></div><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg></span></div>
+          <div class="rr"><span class="c-st st-w no"><span class="dot bad"></span>FAILED · #1</span><div class="ell"><div class="ttl ell">Onboard HelpDesk</div><div class="meta">Dossier: clone denied · Oct 30</div><span class="mini" style="margin-top:4px"><i class="no"></i><i></i><i></i></span></div><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-arrow-counter-clockwise"/></svg></span></div>
+        </div>
+      </div></div></div>
+      <div class="actbar"><span class="btn"><svg class="i" aria-hidden="true"><use href="#i-hammer"/></svg>Build <span class="dot done"></span></span><span class="btn p"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg>Change</span></div>
+    </div></div>
+
+    <div><div class="frame-cap">Repo · blame · 400</div>
+    <div class="frame" data-w="400" style="height:820px">
+      <div class="shell"><div class="main"><div class="top" data-top="Northgate API Gateway" data-sub="Repo"></div>
+      <div class="body">
+        <div data-ph="ng" data-tab="repo"></div>
+        <div data-rsub="code"></div>
+        <div class="rbar"><span class="sel"><svg class="i" aria-hidden="true"><use href="#i-git-branch"/></svg>main <svg class="i" aria-hidden="true"><use href="#i-caret-down"/></svg></span><span class="btn s"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Files</span><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-magnifying-glass"/></svg></span></div>
+        <div class="path" style="white-space:normal">internal / ratelimit / <b>bucket.go</b></div>
+        <div class="row"><span class="seg"><span><svg class="i" aria-hidden="true"><use href="#i-code"/></svg>Code</span><span class="on"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg>Blame</span></span><span class="sp"></span><span class="ib"><svg class="i" aria-hidden="true"><use href="#i-clock-counter-clockwise"/></svg></span></div>
+        <div class="rgrid" style="min-height:0"><div class="fv"><div class="code" data-code="blame-s"></div></div></div>
+      </div></div></div>
+      <div class="actbar"><span class="btn"><svg class="i" aria-hidden="true"><use href="#i-hammer"/></svg>Build <span class="dot bad"></span></span><span class="btn p"><svg class="i" aria-hidden="true"><use href="#i-pencil-simple"/></svg>Change</span></div>
+    </div></div>
+  </div>
+</section>
+
+<!-- ───────────── PARITY ───────────── -->
+<section class="sec" id="parity">
+  <div class="sec-h"><h2>Parity: everything the project page does today, and where it lives now</h2></div>
+  <p class="lead">Every tab, header action, drawer and detour from today's console, taken from the code (project-page.tsx, tab-*.tsx, drawers*.tsx, factory/cockpit.tsx, the commit and change pages). Nothing is removed. "Unchanged" means the same place and the same component.</p>
+  <div class="tblwrap"><table class="tbl">
+    <thead><tr><th>Area</th><th>Today</th><th>In this design</th><th>Screen</th></tr></thead>
+    <tbody><tr><td>Header</td><td>Project mark, name</td><td>Header (unchanged)</td><td>—</td></tr><tr><td>Header</td><td>Repo chip (opens Repo &amp; knowledge)</td><td>Header repo chip → <b>Repo › Code</b></td><td>W1</td></tr><tr><td>Header</td><td>"Add a repo" chip</td><td>Header chip → Settings › Repos (unchanged)</td><td>—</td></tr><tr><td>Header</td><td>"History" chip</td><td>Header chip → <b>Repo › Commits</b></td><td>W3c</td></tr><tr><td>Header</td><td>"Local · Publish to GitHub" chip</td><td>Unchanged (header chip + Publish sheet)</td><td>W1b</td></tr><tr><td>Header</td><td>Live URL chip (staging ↗)</td><td>Unchanged; also "Staging ↗" under the preview</td><td>W1</td></tr><tr><td>Header</td><td>Deploy chip (4 states) + Why?</td><td>Unchanged</td><td>W1</td></tr><tr><td>Header</td><td>Health chip + Why?</td><td>Unchanged</td><td>W1</td></tr><tr><td>Header</td><td>"Build failed / Waiting for your OK" tag + Why? + Next</td><td>Folded into the <b>Build</b> chip (red / amber) and Latest activity; Why? kept on the chip</td><td>W1, W4b</td></tr><tr><td>Header</td><td>Stage tag + onboarding clock</td><td>Unchanged</td><td>W1</td></tr><tr><td>Header</td><td>Captain face + <b>Ask</b></td><td>Unchanged (Ask Helm button)</td><td>W1</td></tr><tr><td>Header</td><td><b>+ New work</b> button, key <b>N</b></td><td>Renamed <b>Change</b> (same composer, same N)</td><td>W1, W4a</td></tr><tr><td>Header</td><td>⋯ Settings / Archive / Delete</td><td>Unchanged</td><td>W1</td></tr><tr><td>Tabs</td><td>Overview</td><td>Overview (preview hero first)</td><td>W1</td></tr><tr><td>Tabs</td><td>—</td><td><b>Runs</b> (new)</td><td>W2</td></tr><tr><td>Tabs</td><td>—</td><td><b>Repo</b> (new: Code, Commits, Branches, Compare, Pull requests)</td><td>W3</td></tr><tr><td>Tabs</td><td>Work (count + amber needs-you)</td><td>Work, unchanged</td><td>W1</td></tr><tr><td>Tabs</td><td>Findings · Roadmap · Deployments · Health · Settings</td><td>Unchanged</td><td>—</td></tr><tr><td>Tabs</td><td>Repo &amp; knowledge</td><td>Split: repo parts → <b>Repo</b>; dossier, docs, graph, learned → <b>Knowledge</b></td><td>W3</td></tr><tr><td>Tabs</td><td>Arrow-key tab switching</td><td>Kept, over the longer tab row (scrolls sideways under 900px)</td><td>W5</td></tr><tr><td>Overview</td><td>"Waiting for your consent — Start" card</td><td>Unchanged, above the hero when present</td><td>—</td></tr><tr><td>Overview</td><td>Started cards (Watch it, Comment)</td><td>Unchanged, above the hero when present</td><td>—</td></tr><tr><td>Overview</td><td>Journey strip + stage drawers + How it works</td><td>Folded "Journey" row below the hero; same drawers</td><td>W1</td></tr><tr><td>Overview</td><td>Tiles: Open work, Running, Staging, Cost · week</td><td>Running → Build chip + activity; Open work → Work badge; Staging → header chip; Cost → Captain fold. Tiles stay in the Journey fold</td><td>W1</td></tr><tr><td>Overview</td><td>Your app: Open app, Recreate preview, Open in new tab, Try it live</td><td>Preview hero: <b>Open</b>, <b>Restart</b>, Log, Recreate, Staging ↗; Start preview when stopped</td><td>W1, W1b</td></tr><tr><td>Overview</td><td>Needs you list / All clear</td><td>Latest activity (amber items first) + Work tab badge</td><td>W1</td></tr><tr><td>Overview</td><td>Recent work rows + All work</td><td>Latest activity timeline (rows open the same work drawer)</td><td>W1</td></tr><tr><td>Overview</td><td>This week</td><td>Captain fold</td><td>W1</td></tr><tr><td>Overview</td><td>Try it demo logins + Settings link</td><td>Under the preview ("Demo logins")</td><td>W1</td></tr><tr><td>Overview</td><td>Captain card: Change, Ask, Plan next week / Choose a captain</td><td>"Captain · Helm" fold, same buttons</td><td>W1</td></tr><tr><td>Overview</td><td>What's next: Roadmap, Accept, Rank the backlog</td><td>Captain fold</td><td>W1</td></tr><tr><td>Overview</td><td>— (last good run lived in Workflows › Done)</td><td><b>Last good run</b> card + honest empty state</td><td>W1, W1b</td></tr><tr><td>Work</td><td>New work bar</td><td>Kept; opens the same composer as <b>Change</b></td><td>W4a</td></tr><tr><td>Work</td><td>Ticket import, Waiting for BOSS, Ready to start</td><td>Unchanged</td><td>—</td></tr><tr><td>Work</td><td>Latest strip: Workflow #N, Build, Change #N, Preview</td><td>Kept; Workflow → Runs › run; Build → build drawer; Change → change page</td><td>W2b, W4b</td></tr><tr><td>Work</td><td>Filters, List/Board/Tree/Mine, row actions, re-rank, Start now</td><td>Unchanged</td><td>—</td></tr><tr><td>New work</td><td>Application, kinds, textarea, full screen, attach</td><td>Composer (W4a): unchanged</td><td>W4a</td></tr><tr><td>New work</td><td>Talk it through, Continue in Ask Helm</td><td>"Talk it through" button in the composer</td><td>W4a</td></tr><tr><td>New work</td><td>Brief card, Workflow, Priority, Profile, Quality, Deploys, Crew, Branch, Read first, Issue, Also tell</td><td>"Picked for you" fold (one line; open to change)</td><td>W4a</td></tr><tr><td>New work</td><td>Add to Next, Start (⌘↵)</td><td>Unchanged</td><td>W4a</td></tr><tr><td>New work</td><td>— (step agents only after a run starts)</td><td><b>Who does what</b> step-agent chips with swap (T5)</td><td>W4a</td></tr><tr><td>Findings</td><td>Tiles, filters, ledger, finding detail, waive/reopen/file</td><td>Unchanged</td><td>—</td></tr><tr><td>Roadmap</td><td>Plan lanes, recommendations, rec drawer, Elsewhere</td><td>Unchanged</td><td>—</td></tr><tr><td>Repo &amp; knowledge</td><td>Repositories: Add repo, access chips, Re-check</td><td><b>Repo</b> › repo picker ⋯ (Add repo, access, Re-check); also Settings › Repos</td><td>W3a</td></tr><tr><td>Repo &amp; knowledge</td><td>History list (+ Change link, All N / Fewer)</td><td><b>Repo › Commits</b> (paged, filters, PR/run chips)</td><td>W3c</td></tr><tr><td>Repo &amp; knowledge</td><td>This app / Whole repo scope (kscope)</td><td>Toggle on Repo › Commits for multi-app repos</td><td>W3c</td></tr><tr><td>Repo &amp; knowledge</td><td>Dossier, Docs &amp; decisions, Knowledge graph, Learned on the job</td><td><b>Knowledge</b> tab, unchanged</td><td>—</td></tr><tr><td>Commit page</td><td>/projects/[id]/commits/[sha]: message, author, ± , PR link, parent, layout, full screen</td><td><b>Repo › Compare</b> with base = parent (same data, inside the tab); old URL redirects</td><td>W3d</td></tr><tr><td>Change page</td><td>Code tab file tree (PR head only)</td><td><b>Repo › Code</b> at any ref; the change page keeps its Code tab</td><td>W3a</td></tr><tr><td>Change page</td><td>Overview, Conversation, Commits, Files changed, Checks</td><td>Unchanged; reached by <b>Review PR #n</b> and Repo › Pull requests</td><td>W3d</td></tr><tr><td>Deployments</td><td>Flow, environments, Redeploy, Promote, Roll back, logs, servers, history</td><td>Unchanged</td><td>—</td></tr><tr><td>Health</td><td>Watch, env health, incidents, monitoring, alerts, rules</td><td>Unchanged</td><td>—</td></tr><tr><td>Settings</td><td>All sections, danger zone, publish sheet</td><td>Unchanged</td><td>—</td></tr><tr><td>Drawers</td><td>work / run / build</td><td>Kept. run also opens in Runs (W2b); build drawer = cockpit drawer (W4b)</td><td>W2b, W4b</td></tr><tr><td>Drawers</td><td>needs, stage, env, deploy, captain, learned, rec, dossier, doc</td><td>Unchanged</td><td>—</td></tr><tr><td>Workflows area</td><td>Project-scoped run list, Done/Failed filters, run detail</td><td><b>Runs</b> tab (project scope); Workflows area unchanged for all projects</td><td>W2a</td></tr><tr><td>Workflows area</td><td>Run full page (← Work)</td><td>Run view inside Runs; <b>← Runs</b> keeps filters; full page still in ⋯</td><td>W2b</td></tr><tr><td>Code Tasks</td><td>Cockpit: Steer, Stop, Preview, attempts, ⋯ (Retry, Ask BOSS, Activity log, Copy link, Diagnostics, Share)</td><td>Build drawer, same actions; "Open the full cockpit ↗"</td><td>W4b</td></tr><tr><td>Code Tasks</td><td>Cockpit ⋯ <b>Change it</b>, <b>＋ Add a feature</b></td><td><b>Change it</b> in the drawer → composer on the project page</td><td>W4b</td></tr><tr><td>Code Tasks</td><td>+ New build (opens New project)</td><td>Unchanged in Code Tasks; on the project, building onto the app = <b>Change</b></td><td>W1</td></tr><tr><td>—</td><td>— (no blame anywhere)</td><td><b>Repo › Blame</b></td><td>W3b</td></tr><tr><td>—</td><td>— (no file history)</td><td><b>Repo › History</b> (commits filtered to a file, follows renames)</td><td>W3c</td></tr><tr><td>—</td><td>— (no branch/tag picker)</td><td><b>Repo</b> branch and tag picker</td><td>W3a</td></tr><tr><td>—</td><td>— (no code search UI)</td><td><b>Search code</b> + Go to file (T)</td><td>W3a</td></tr></tbody>
+  </table></div>
+</section>
+
+<!-- ───────────── WALK ───────────── -->
+<section class="sec" id="walk">
+  <div class="sec-h"><h2>Tester walk (for T12 and T14)</h2></div>
+  <p class="lead">An independent tester runs these steps in a browser at 400, 768, 1280 and 1600 px on the real install, clicking every control. Each step names its click budget. A step fails if it goes over budget, leaves the project, or loses a parity row.</p>
+  <div class="tblwrap"><table class="tbl">
+    <thead><tr><th>#</th><th>From</th><th>Do</th><th>Expect</th><th>Budget</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">1</td><td>Projects list</td><td>Open HelpDesk</td><td>Overview with the preview hero, Last good run, Change, Build and Latest activity all above the fold at 1280 and 1600</td><td class="mono">1</td></tr>
+      <tr><td class="mono">2</td><td>Overview</td><td>Preview <b>Open</b>; then <b>Restart</b></td><td>A new tab opens the app. Restart shows a starting state, then RUNNING</td><td class="mono">1 each</td></tr>
+      <tr><td class="mono">3</td><td>Overview</td><td>Last good run › <b>Open run</b></td><td>The run view inside Runs, with the step map and agent chips</td><td class="mono">1</td></tr>
+      <tr><td class="mono">4</td><td>Northgate Overview</td><td>Read the run card</td><td>"No run has succeeded yet", with where it stopped plus Open, Retry step and Why</td><td class="mono">0</td></tr>
+      <tr><td class="mono">5</td><td>Overview</td><td><b>Runs</b> tab › Failed › open #5 › <b>← Runs</b></td><td>Back lands on the list with Failed still selected</td><td class="mono">1 to list</td></tr>
+      <tr><td class="mono">6</td><td>Overview</td><td><b>Change</b> (and press N)</td><td>The composer opens on the page with step-agent chips. Esc closes it and keeps the draft</td><td class="mono">1</td></tr>
+      <tr><td class="mono">7</td><td>Overview</td><td><b>Build</b> chip</td><td>The cockpit drawer opens. <b>Change it</b> opens the composer. ↗ opens Code Tasks</td><td class="mono">1</td></tr>
+      <tr><td class="mono">8</td><td>Any tab</td><td><b>Repo</b></td><td>Code at the default branch, with the file tree and README</td><td class="mono">1</td></tr>
+      <tr><td class="mono">9</td><td>Repo</td><td>Branch picker › Tags › v0.3.0 › a file › <b>Blame</b></td><td>Blame at the tag. The link holds the ref and path, and reloading restores it</td><td class="mono">≤ 2 to blame</td></tr>
+      <tr><td class="mono">10</td><td>Repo › a file</td><td><b>History</b> › a sha</td><td>The commit's diff in Compare (base = parent)</td><td class="mono">2</td></tr>
+      <tr><td class="mono">11</td><td>Repo</td><td><b>Compare</b> main ↔ a PR branch › <b>Review PR</b></td><td>The existing change page for that PR</td><td class="mono">2</td></tr>
+      <tr><td class="mono">12</td><td>Repo</td><td>Press T, type <span class="mono">bucket</span>, Enter</td><td>The file opens</td><td class="mono">0 clicks</td></tr>
+      <tr><td class="mono">13</td><td>400 px</td><td>Repeat 1, 3, 6, 7 and 9 on a phone</td><td>Change and Build sit in the bottom bar, Files opens as a sheet, and the page never scrolls sideways</td><td class="mono">same</td></tr>
+      <tr><td class="mono">14</td><td>Everywhere</td><td>Hover every action</td><td>Each one has a tooltip. Every button has a phosphor icon</td><td class="mono">—</td></tr>
+      <tr><td class="mono">15</td><td>Parity table</td><td>Check each row</td><td>Each row's capability still works in its new place</td><td class="mono">—</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ───────────── GAPS ───────────── -->
+<section class="sec" id="gaps">
+  <div class="sec-h"><h2>Open questions for your approval</h2><span class="tag am">5 to decide</span></div>
+  <p class="lead">The ticket asks for an empty GAPS list before T12 and T14 start. These are the choices the design makes for you. Say yes, or change any of them.</p>
+  <div class="tblwrap"><table class="tbl">
+    <thead><tr><th>#</th><th>Question</th><th>What the design does</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">G1</td><td>Is it OK to rename "+ New work" to <b>Change</b>?</td><td>Same composer, same N key. Feature, Bug and Ticket stay inside it. Work keeps its "New work" bar.</td></tr>
+      <tr><td class="mono">G2</td><td>Is it OK to have 10 tabs, with Runs and Repo second and third?</td><td>Overview · Runs · Repo · Work · Findings · Roadmap · Knowledge · Deployments · Health · Settings. Under 900 px the row scrolls sideways.</td></tr>
+      <tr><td class="mono">G3</td><td>Can the Overview tiles, Journey and Captain cards fold below the hero?</td><td>They keep every action and are one press to open. Nothing is removed.</td></tr>
+      <tr><td class="mono">G4</td><td>What happens to the old commit page URL?</td><td><span class="mono">/projects/&lt;id&gt;/commits/&lt;sha&gt;</span> redirects to Repo › Compare with base = parent, so old links keep working.</td></tr>
+      <tr><td class="mono">G5</td><td>When does Bitbucket come?</td><td>T13 reads local and GitHub repos. A Bitbucket adapter is one more provider later. The Repo tab is provider-neutral, so it needs no UI change.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+</div>
+
+<script>
+(function(){
+  const ic=(n,c)=>'<svg class="i'+(c?' '+c:'')+'" aria-hidden="true"><use href="#i-'+n+'"/></svg>';
+  // rail
+  const rail=[['Platform'],['house','Command Center'],['Run'],['kanban','Projects',1],['code','Code Tasks'],['robot','Agents at work'],['tree-structure','Workflows'],['users','Agent Studio'],['graph','Knowledge Graph'],['shield-check','Approvals'],['stack','Infra'],['heartbeat','Observability'],['list-bullets','Activity log'],['Settings'],['gear','Setup'],['lightning','Skills & MCP'],['currency-dollar','Govern'],['user-circle','Identity']];
+  const railHtml='<div class="brand"><i></i><span>BOSS</span></div>'+rail.map(r=>r.length===1?'<div class="grp">'+r[0]+'</div>':'<a class="'+(r[2]?'on':'')+'" title="'+r[1]+'">'+ic(r[0])+'<span class="t">'+r[1]+'</span></a>').join('');
+  document.querySelectorAll('[data-rail]').forEach(e=>e.innerHTML=railHtml);
+  document.querySelectorAll('[data-top]').forEach(e=>{
+    const sub=e.dataset.sub?'<span>/</span><span>'+e.dataset.sub+'</span>':'';
+    e.innerHTML='<span class="ib hamb" title="Menu">'+ic('list')+'</span><div class="crumb"><span>Projects</span><span>/</span><b>'+e.dataset.top+'</b>'+sub+'</div><div class="jump">'+ic('magnifying-glass')+'<span class="t">Jump to…</span><span class="sp"></span><span class="kbd">⌘K</span></div><span class="st-w ok" style="white-space:nowrap"><span class="dot done" style="border-radius:50%"></span>Live</span>';
+  });
+  const P={
+    hd:{av:'HD',name:'HelpDesk',chips:'<span class="chip" title="Opens Repo › Code">'+ic('git-branch','s')+'paramg/helpdesk-ai-v3</span><span class="chip" title="Opens Repo › Commits">'+ic('clock-counter-clockwise','s')+'History</span><span class="chip" title="The staging app">'+ic('globe','s')+'staging ↗</span><span class="tag am">'+ic('hand-palm','s')+'Deploy waiting for you</span><span class="tag gr">Healthy · p95 180ms</span><span class="tag bl">Working</span>',build:'<span class="dot done"></span><span class="mono">#14</span> passing',runs:6,work:2},
+    ng:{av:'NA',name:'Northgate API Gateway',chips:'<span class="chip" title="Opens Repo › Code">'+ic('laptop','s')+'Local · northgate-gateway</span><span class="chip">'+ic('git-pull-request','s')+'Publish to GitHub</span><span class="chip" title="Opens Repo › Commits">'+ic('clock-counter-clockwise','s')+'History</span><span class="tag rd">Last deploy failed</span><span class="tag">No health yet</span><span class="tag bl">Working</span>',build:'<span class="dot bad"></span><span class="mono">#2</span> failed',runs:1,work:2}
+  };
+  const tabs=[['overview','house','Overview'],['runs','clock-counter-clockwise','Runs','runs',1],['repo','git-branch','Repo',null,1],['work','kanban','Work','work'],['findings','shield-check','Findings'],['roadmap','map-trifold','Roadmap'],['knowledge','book-open','Knowledge'],['deploy','rocket','Deployments'],['health','heartbeat','Health'],['settings','gear','Settings']];
+  document.querySelectorAll('[data-ph]').forEach(e=>{
+    const p=P[e.dataset.ph],t=e.dataset.tab;
+    const tabHtml=tabs.map(x=>{let n='';if(x[3]==='runs')n='<span class="n">'+p.runs+'</span>';if(x[3]==='work')n='<span class="n">'+p.work+'</span><span class="n am" title="2 need you">1</span>';if(x[0]==='roadmap')n='<span class="n">1</span>';return '<span class="tab'+(x[0]===t?' on':'')+(x[4]?' new':'')+'">'+ic(x[1])+x[2]+n+'</span>';}).join('');
+    e.innerHTML='<div class="ph"><span class="av">'+p.av+'</span><div class="tt"><h1>'+p.name+'</h1><div class="chips">'+p.chips+'</div></div>'+
+      '<div class="acts"><span class="btn tip" data-tip="Latest build: open the cockpit drawer">'+ic('hammer')+'Build · '+p.build+'</span>'+
+      '<span class="btn p tip" data-tip="Ask for a change (N)">'+ic('pencil-simple')+'Change</span>'+
+      '<span class="btn tip" data-tip="Ask Helm, the captain"><span class="face h">H</span>Ask</span>'+
+      '<span class="ib tip" data-tip="Settings · Archive · Delete">'+ic('dots-three')+'</span></div></div>'+
+      '<div class="tabs" style="margin-top:10px">'+tabHtml+'</div>';
+  });
+  const rs=[['code','code','Code'],['commits','git-commit','Commits','37'],['branches','git-branch','Branches','4'],['compare','arrows-left-right','Compare'],['prs','git-pull-request','Pull requests','1']];
+  document.querySelectorAll('[data-rsub]').forEach(e=>{e.innerHTML='<div class="rsub">'+rs.map(r=>'<span class="t tip'+(r[0]===e.dataset.rsub?' on':'')+'" data-tip="Repo › '+r[2]+'">'+ic(r[1])+'<span class="lbl2">'+r[2]+'</span>'+(r[3]?'<span class="n">'+r[3]+'</span>':'')+'</span>').join('')+'</div>';});
+  const act='<div class="card-h"><span class="hico">'+ic('pulse')+'</span><h3>Latest activity</h3><span class="pin">5</span><a class="more" title="All runs">Runs '+ic('caret-right')+'</a></div><ul class="tl">'+
+    '<li><span class="ti am">'+ic('hand-palm')+'</span><span class="tx"><b>Deploy needs you</b> · Fast Fix #7, react-router bump <span class="btn am s" style="margin-left:4px">Review</span></span><span class="tm">5d</span></li>'+
+    '<li><span class="ti gr">'+ic('hammer')+'</span><span class="tx"><b>Build #14 passed</b> · 42 tests · <span class="faint">Fern</span></span><span class="tm">12m</span></li>'+
+    '<li><span class="ti bl">'+ic('arrow-clockwise')+'</span><span class="tx"><b>Preview restarted</b> on <span class="mono">011527a</span> · <span class="faint">you</span></span><span class="tm">2h</span></li>'+
+    '<li><span class="ti vi">'+ic('git-pull-request')+'</span><span class="tx"><b>PR #3 merged</b> · Add SLA timers · <span class="faint">you</span></span><span class="tm">Nov 7</span></li>'+
+    '<li><span class="ti rd">'+ic('x-circle')+'</span><span class="tx"><b>#5 failed</b> at Test · merge duplicates</span><span class="tm">Nov 5</span></li></ul>';
+  document.querySelectorAll('[data-act]').forEach(e=>e.innerHTML=act);
+  // code
+  const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const hl=s=>esc(s).replace(/(\/\/.*$)|("[^"]*")|\b(package|import|type|struct|func|return|if|for|var|const|defer)\b|\b(\d+)\b|\b(time|sync|http)(?=\.)/g,(m,c,st,k,n,t)=>c?'<span class="c">'+c+'</span>':st?'<span class="s">'+st+'</span>':k?'<span class="k">'+k+'</span>':n?'<span class="n2">'+n+'</span>':'<span class="ty">'+t+'</span>');
+  const src=[
+'package ratelimit','','import (','\t"net/http"','\t"sync"','\t"time"',')','',
+'// Bucket is a token bucket for one tenant and route.',
+'// 10 requests per second, burst 10: the 11th gets 429.',
+'type Bucket struct {','\tmu       sync.Mutex','\ttokens   float64','\tlast     time.Time','\trate     float64 // tokens per second','\tcapacity float64','}','',
+'func NewBucket(rps, burst float64) *Bucket {','\treturn &Bucket{tokens: burst, last: time.Now(), rate: rps, capacity: burst}','}','',
+'// Allow takes a token, or says no.','func (b *Bucket) Allow(now time.Time) bool {','\tb.mu.Lock()','\tdefer b.mu.Unlock()','\tb.tokens += now.Sub(b.last).Seconds() * b.rate','\tif b.tokens > b.capacity {','\t\tb.tokens = b.capacity','\t}','\tb.last = now','\tif b.tokens < 1 {','\t\treturn false // caller answers 429','\t}','\tb.tokens--','\treturn true','}'];
+  const code=document.querySelectorAll('[data-code="bucket"]');
+  code.forEach(e=>e.innerHTML=src.map((l,i)=>'<div class="ln'+(i>=31&&i<=33?' hl':'')+'"><span class="no">'+(i+1)+'</span><span>'+hl(l.replace(/\t/g,'    '))+'</span></div>').join(''));
+  // blame groups: [from,to,sha,author,face,msg,date,color]
+  const G=[[0,7,'e03b7d4','Paramaguru','y','Initial gateway: JWT check, proxy…','Nov 13','#3e4d6b'],[8,9,'a91d03c','builder','b','Return 429 on the 11th request…','2h ago','#2ec5c5'],[10,20,'5be2210','builder','b','Token bucket per tenant','Nov 14','#2b7f9a'],[21,29,'5be2210','builder','b','Token bucket per tenant','Nov 14','#2b7f9a'],[30,35,'a91d03c','builder','b','Return 429 on the 11th request…','2h ago','#2ec5c5']];
+  const blame=(short)=>{let h='';G.forEach(g=>{for(let i=g[0];i<=g[1];i++){const f=i===g[0];h+='<div class="blm'+(f?' first':'')+'"><span class="age" style="background:'+g[7]+'"></span><span class="who">'+(f?'<span class="face '+g[4]+'" style="width:15px;height:15px;font-size:.42rem">'+g[3][0].toUpperCase()+'</span>'+(short?'<span class="sha" style="padding:0 4px">'+g[2]+'</span>':'<b>'+g[5]+'</b><span class="dt mono">'+g[6]+'</span><span class="tip" data-tip="View the file before this commit">'+ic('arrow-counter-clockwise','s')+'</span>'):'')+'</span><span class="no">'+(i+1)+'</span><span>'+hl(src[i].replace(/\t/g,'    '))+'</span></div>';}});return h;};
+  document.querySelectorAll('[data-code="blame"]').forEach(e=>e.innerHTML=blame(false));
+  document.querySelectorAll('[data-code="blame-s"]').forEach(e=>e.innerHTML=blame(true));
+  const D=[['hunk','','','@@ -21,14 +21,20 @@ func NewBucket(rps, burst float64) *Bucket {'],['', '21','21','// Allow takes a token, or says no.'],['del','22','','func (b *Bucket) Allow() bool {'],['add','','22','func (b *Bucket) Allow(now time.Time) bool {'],['','23','23','\tb.mu.Lock()'],['','24','24','\tdefer b.mu.Unlock()'],['del','25','','\tb.tokens = b.capacity'],['add','','25','\tb.tokens += now.Sub(b.last).Seconds() * b.rate'],['add','','26','\tif b.tokens > b.capacity {'],['add','','27','\t\tb.tokens = b.capacity'],['add','','28','\t}'],['add','','29','\tb.last = now'],['','26','30','\tif b.tokens < 1 {'],['del','27','','\t\treturn false'],['add','','31','\t\treturn false // caller answers 429'],['','28','32','\t}']];
+  document.querySelectorAll('[data-code="diff"]').forEach(e=>e.innerHTML=D.map(d=>d[0]==='hunk'?'<div class="dl hunk"><span class="no"></span><span class="no"></span><span></span><span>'+esc(d[3])+'</span></div>':'<div class="dl '+d[0]+'"><span class="no">'+d[1]+'</span><span class="no">'+d[2]+'</span><span class="mk">'+(d[0]==='add'?'+':d[0]==='del'?'−':' ')+'</span><span>'+hl(d[3].replace(/\t/g,'    '))+'</span></div>').join(''));
+  // width switch
+  document.querySelectorAll('.widths').forEach(w=>{
+    const f=document.getElementById(w.dataset.for); if(!f)return;
+    const cap=document.querySelector('[data-cap="'+w.dataset.for+'"]');
+    const set=v=>{f.dataset.w=v;w.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v));if(cap)cap.innerHTML=ic(v==='400'?'device-mobile':v==='768'?'device-tablet':v==='1280'?'laptop':'desktop')+' '+v+' px';};
+    w.innerHTML=['400','768','1280','1600'].map(v=>'<button type="button" data-v="'+v+'" title="Show at '+v+' px">'+ic(v==='400'?'device-mobile':v==='768'?'device-tablet':v==='1280'?'laptop':'desktop','s')+v+'</button>').join('');
+    w.addEventListener('click',e=>{const b=e.target.closest('button');if(b)set(b.dataset.v);});
+    set(f.dataset.w);
+  });
+  const pins=document.getElementById('pins');
+  pins.addEventListener('change',()=>document.body.classList.toggle('nopins',!pins.checked));
+})();
+</script>
+</body></html>
