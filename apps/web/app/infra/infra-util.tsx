@@ -29,10 +29,14 @@ export async function copyText(text: string): Promise<void> {
   }
 }
 
-export function CopyButton({ text, label = "Copy", testId, tip }: { text: string; label?: string; testId?: string; tip?: string }) {
+export function CopyButton({ text, label = "Copy", testId, tip, icon }: {
+  text: string; label?: string; testId?: string; tip?: string;
+  /** A Phosphor icon drawn before the label (optional). */
+  icon?: React.ReactNode;
+}) {
   return (
     <button type="button" className="ag-btn" data-testid={testId} title={tip} onClick={() => void copyText(text)}>
-      {label}
+      {icon}{label}
     </button>
   );
 }

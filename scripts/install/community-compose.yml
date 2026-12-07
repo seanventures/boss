@@ -753,6 +753,12 @@ services:
       # Defaults match config.py. An empty compose default would replace a real one with "".
       BOSS_CONFIG_DEPLOY_ROOTS: ${BOSS_CONFIG_DEPLOY_ROOTS:-}
       BOSS_CONFIG_RELOAD_COMMANDS: ${BOSS_CONFIG_RELOAD_COMMANDS:-}
+      BOSS_CONFIG_RELOAD_URLS: ${BOSS_CONFIG_RELOAD_URLS:-}
+      # Private GitHub Enterprise Servers a pasted token may be sent to (CONNECT_GITHUB.md).
+      BOSS_GITHUB_PRIVATE_SERVERS: ${BOSS_GITHUB_PRIVATE_SERVERS:-}
+      # The sandbox's executable allowlist (SANDBOX.md). The default is config.py's, word for
+      # word (engine/tests/test_a_partner_gateway_folder_is_mounted_only_when_named.py pins it).
+      BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS: ${BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS:-pnpm,npm,npx,yarn,node,python,python3,pip,pip3,uv,pytest,tox,make,cmake,ctest,mvn,mvnw,gradle,gradlew,java,javac,kotlin,go,cargo,rustc,dotnet,ruby,bundle,rake,php,composer,bazel}
       BOSS_GOVERNED_SANDBOX_PROVIDER: ${BOSS_GOVERNED_SANDBOX_PROVIDER:-local}
       BOSS_LOCAL_FENCED_BINARIES: ${BOSS_LOCAL_FENCED_BINARIES:-}
       BOSS_MICROVM_CLAIMS_FROZEN: ${BOSS_MICROVM_CLAIMS_FROZEN:-true}
@@ -1143,6 +1149,10 @@ services:
       # Defaults match config.py. An empty compose default would replace a real one with "".
       BOSS_CONFIG_DEPLOY_ROOTS: ${BOSS_CONFIG_DEPLOY_ROOTS:-}
       BOSS_CONFIG_RELOAD_COMMANDS: ${BOSS_CONFIG_RELOAD_COMMANDS:-}
+      BOSS_CONFIG_RELOAD_URLS: ${BOSS_CONFIG_RELOAD_URLS:-}
+      # The sandbox's executable allowlist (SANDBOX.md). The default is config.py's, word for
+      # word (engine/tests/test_a_partner_gateway_folder_is_mounted_only_when_named.py pins it).
+      BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS: ${BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS:-pnpm,npm,npx,yarn,node,python,python3,pip,pip3,uv,pytest,tox,make,cmake,ctest,mvn,mvnw,gradle,gradlew,java,javac,kotlin,go,cargo,rustc,dotnet,ruby,bundle,rake,php,composer,bazel}
       BOSS_GOVERNED_SANDBOX_PROVIDER: ${BOSS_GOVERNED_SANDBOX_PROVIDER:-local}
       BOSS_LOCAL_FENCED_BINARIES: ${BOSS_LOCAL_FENCED_BINARIES:-}
       BOSS_MICROVM_CLAIMS_FROZEN: ${BOSS_MICROVM_CLAIMS_FROZEN:-true}
@@ -1557,6 +1567,7 @@ services:
       BOSS_SANDBOX_ISOLATION: ${BOSS_SANDBOX_ISOLATION:-required}
       BOSS_SANDBOX_NETWORK: ${BOSS_SANDBOX_NETWORK:-enforce}
       BOSS_SANDBOX_ROOT_PATH: /var/lib/boss/sandboxes
+      BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS: ${BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS:-pnpm,npm,npx,yarn,node,python,python3,pip,pip3,uv,pytest,tox,make,cmake,ctest,mvn,mvnw,gradle,gradlew,java,javac,kotlin,go,cargo,rustc,dotnet,ruby,bundle,rake,php,composer,bazel}
       BOSS_BUILD_SERVICES_PG_PASSWORD_FILE: /run/boss-build-services/password
       BOSS_BUILD_SERVICES_SANDBOX_PORT: "5433"
     volumes:
@@ -1662,12 +1673,13 @@ services:
 secrets:
   # The extra CA for image builds (BOSS_EXTRA_CA_FILE; BOSS_BUILD_CA_FILE is its earlier name).
   # Compose reads the file on this machine; /dev/null is an empty secret, which the build ignores.
+  # Windows has no /dev/null: there BOSS_EMPTY_FILE names an empty file (scripts/install/windows).
   boss_build_ca:
-    file: ${BOSS_EXTRA_CA_FILE:-${BOSS_BUILD_CA_FILE:-/dev/null}}
+    file: ${BOSS_EXTRA_CA_FILE:-${BOSS_BUILD_CA_FILE:-${BOSS_EMPTY_FILE:-/dev/null}}}
   boss_build_npmrc:
-    file: ${BOSS_BUILD_NPMRC_FILE:-/dev/null}
+    file: ${BOSS_BUILD_NPMRC_FILE:-${BOSS_EMPTY_FILE:-/dev/null}}
   boss_build_pip_conf:
-    file: ${BOSS_BUILD_PIP_CONF_FILE:-/dev/null}
+    file: ${BOSS_BUILD_PIP_CONF_FILE:-${BOSS_EMPTY_FILE:-/dev/null}}
 
 volumes:
   boss_community_cli_home:

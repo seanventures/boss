@@ -322,7 +322,10 @@ def _judge(case: dict[str, Any], answer: dict[str, Any]) -> list[str]:
     if status is None:
         if answer.get("refused"):
             return [str(answer["error"])]
-        return [f"did not answer: {answer['error'] or 'no response'}"]
+        # IN WORDS, WITH THE FIX (target_reach, BOSSAPP-1593): never a bare "no response".
+        from .target_reach import no_response_words
+
+        return [f"did not answer: {no_response_words(case.get('url'), answer['error'] or 'no response')}"]
     wanted = case["expect_status"]
     if wanted is not None and status not in wanted:
         want = " or ".join(str(w) for w in wanted)

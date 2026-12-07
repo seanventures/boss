@@ -20,6 +20,7 @@
 import { consoleHref } from "../console-href";
 import { GatedButton } from "../../components/gated";
 import React, { useEffect, useState } from "react";
+import { Copy } from "@phosphor-icons/react";
 
 import { registerLocalPlace } from "../../lib/hardware";
 import { withKeyFile } from "../../lib/ssh-key-file";
@@ -425,6 +426,13 @@ export function HostDrawer({ projectId, actor, hostId, canWrite, onClose, onResi
               </dl>
             ) : (
               <dl className="inf-facts">
+                {/* THE HOST ID the CLI and API name a machine by (`boss targets add config --host`);
+                    the console showed it nowhere (BOSSAPP-1593). */}
+                <dt title="What boss targets add config --host and the API name this machine by">Host id</dt><dd className="inf-key-fact" data-testid="inf-host-id">
+                  <span className="inf-mono inf-trunc" data-copy="data" title={h.id}>{h.id}</span>
+                  <CopyButton text={h.id} label="Copy" icon={<Copy size={13} aria-hidden />} testId="inf-host-copy-id"
+                              tip="Copy the host id for boss targets add config --host" />
+                </dd>
                 <dt>Address</dt><dd className="inf-mono" data-copy="data">{fact(h.facts.address)}</dd>
                 <dt>User</dt><dd className="inf-mono" data-copy="data">{fact(h.facts.user)}</dd>
                 <dt>Port</dt><dd className="inf-num">{fact(h.facts.port)}</dd>

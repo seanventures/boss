@@ -1,0 +1,11 @@
+# Line endings stay LF in every checkout, Windows included.
+#
+# BOSS copies scripts, SQL and config from this tree into Linux images and bind-mounts others
+# into running containers. A Git for Windows checkout with core.autocrlf=true (its default)
+# would hand those containers CRLF files, and `#!/bin/sh` then fails as `/bin/sh^M`. The
+# Windows launchers are the exception: cmd.exe and Windows PowerShell expect CRLF.
+* text=auto eol=lf
+
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf

@@ -165,6 +165,9 @@ function ClassicSteps({ onClose, onAdvanced, initial, onBack, account = null }: 
   const recommended: How = signinReady || appFlow ? "own" : app ? "org" : "token";
   const [how, setHow] = useState<How>(initial);
   const [token, setToken] = useState("");
+  // A GITHUB ENTERPRISE SERVER the token is for (BOSSAPP-1593): its https address; empty is the
+  // install's GitHub. Sent as `server_url`; the connection keeps that server.
+  const [server, setServer] = useState("");
   const [consent, setConsent] = useState(false);
   const [step, setStep] = useState<Step>(1);
   const [signing, setSigning] = useState(false);
@@ -202,6 +205,7 @@ function ClassicSteps({ onClose, onAdvanced, initial, onBack, account = null }: 
     try {
       foundRepos(await setupWrite<TokenFound>(projectId, "repo_token", {
         token: token.trim(), accept_database_fallback: view.secrets.needs_consent ? consent : undefined,
+        ...(server.trim() ? { server_url: server.trim() } : {}),
       }, { label: "Connect GitHub" }));
     } catch (error) { setRefusal(refusalOf(error)); } finally {
       setBusy(false);
@@ -324,10 +328,26 @@ function ClassicSteps({ onClose, onAdvanced, initial, onBack, account = null }: 
                    onChange={(e) => setToken(e.target.value)}
                    onKeyDown={(e) => { if (e.key === "Enter") void next(); }} />
             {view.secrets.needs_consent ? <Consent checked={consent} onChange={setConsent} /> : null}
+            <details className="su-stack" data-testid="su-account-ghes" open={server ? true : undefined}>
+              <summary className="su-faint" title="Your company's own GitHub (GitHub Enterprise Server), not github.com">
+                GitHub Enterprise Server
+              </summary>
+              <input className="su-input" value={server} inputMode="url" autoComplete="off" spellCheck={false}
+                     placeholder="https://github.example.com" aria-label="GitHub Enterprise Server address"
+                     maxLength={300} data-testid="su-account-ghes-url"
+                     title="The server's https address. The token is checked there, and the connection stays on that server."
+                     onChange={(e) => setServer(e.target.value)} />
+            </details>
             <div className="su-line">
-              <Out href={tokenPageFor(account, typeof window !== "undefined" ? window.location.hostname : "this server")}
-                   tip="Opens GitHub's new fine-grained token page with these permissions ticked."
-                   testid="su-account-create-token">Create token</Out>
+              {server.trim() ? (
+                <span className="su-faint" data-testid="su-account-ghes-token-hint">
+                  Create the token on your server: Settings › Developer settings › Personal access tokens.
+                </span>
+              ) : (
+                <Out href={tokenPageFor(account, typeof window !== "undefined" ? window.location.hostname : "this server")}
+                     tip="Opens GitHub's new fine-grained token page with these permissions ticked."
+                     testid="su-account-create-token">Create token</Out>
+              )}
             </div>
             <ul className="su-token-perms" data-testid="su-account-token-perms" aria-label="The token's permissions">
               {TOKEN_PERMISSIONS.map(([name, level]) => <li key={name}><b>{name}</b>: {level}</li>)}

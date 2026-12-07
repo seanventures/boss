@@ -154,7 +154,8 @@ def build_setup_router(
                 return setup_actions.repository_token(
                     connection, get_settings(), body.project_id, body.token,
                     connection_id=body.connection_id,
-                    accept_database_fallback=body.accept_database_fallback, actor=actor)
+                    accept_database_fallback=body.accept_database_fallback, actor=actor,
+                    server_url=body.server_url)
             except setup_actions.SetupActionError as error:
                 fail(error)
         raise AssertionError("unreachable")

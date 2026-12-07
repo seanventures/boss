@@ -156,7 +156,8 @@ describe("Compare (W3d) and links to PR review", () => {
     await open("&rv=compare&base=main&head=feat/rate-limit-429", { prOpen: false });
     expect(tid("rp-review-pr")).toBeNull();
     expect(tid("rp-no-pr")).not.toBeNull();
-    await choose(tid("rp-cmp-head"), "fix/old");
+    await click(tid("rp-cmp-head"));
+    await click($$("[data-testid='rp-ref-item']").find((e) => e.textContent?.includes("fix/old")) ?? null);
     expect(url().get("head")).toBe("fix/old");
     await click(tid("rp-cmp-swap"));
     expect(url().get("base")).toBe("fix/old");
@@ -302,7 +303,8 @@ describe("the link rules (repo-state)", () => {
   it("reads and writes every view's link, dropping what the view does not use", () => {
     expect(readRepoState("?rv=blame&ref=v1&path=/a/b.go/").path).toBe("a/b.go");
     expect(readRepoState("?rv=nope").view).toBe("code");
-    expect(repoPatch({ view: "compare", sha: "abc1234", path: "x", ref: "main" })).toMatchObject({ rv: "compare", sha: "abc1234", path: null, ref: null, base: null });
+    // The ref rides through Compare (walk R-6: Commits after a compare stays on the picked branch).
+    expect(repoPatch({ view: "compare", sha: "abc1234", path: "x", ref: "feat" })).toMatchObject({ rv: "compare", sha: "abc1234", path: null, ref: "feat", base: null });
     expect(repoHref(P, { view: "blame", ref: "main", path: "a.go" })).toBe(`/?project_id=${P}&area=project&tab=${repoTabKey()}&rv=blame&ref=main&path=a.go`);
     expect(repoCommitHref(P, "abc1234", "rb_2")).toContain("rv=compare");
     expect(repoCommitHref(P, "abc1234", "rb_2")).toContain("sha=abc1234");

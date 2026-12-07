@@ -119,10 +119,17 @@ def build_cost(profile: dict[str, Any], in_price: float, out_price: float, *,
 def estimate(matrix: dict[str, Any], *, lanes: list[dict[str, Any]], arms: list[str],
              tasks: list[str], repeat: int, block_tokens: dict[tuple[str, str], int],
              block_sha256: Optional[dict[tuple[str, str], str]] = None,
-             budget_usd: Optional[float] = None) -> dict[str, Any]:
+             budget_usd: Optional[float] = None,
+             staffing: Optional[dict[str, dict[str, Any]]] = None,
+             skip: Optional[set[tuple[str, str]]] = None) -> dict[str, Any]:
     """Expected spend per model and arm: builds x (the lane's per-build token profile + the arm's
-    text resent on every turn) x the lane's prices. `block_tokens[(task, arm)]` is the arm's
-    text as the plans measured it. Runs nothing, reads no database."""
+    text resent on every turn) x the lane's prices, plus the staffing judgment. `block_tokens[(task,
+    arm)]` is the arm's text as the plans measured it. `staffing[task]` is the task's picks
+    ({build, review, staffed_role, cost_usd_micros}): the picks are part of the plan, so they
+    are in the spend key, and the judgment's cost (one model call per task, what it cost when it
+    was made; the run reuses the kept pick) is in the total. `skip` holds the (task, arm) cells
+    that are A byte for byte (no template fit): they are not built, so not priced. Runs nothing
+    itself."""
     rows = []
     for lane in lanes:
         prof = lane["per_build"]
@@ -130,26 +137,34 @@ def estimate(matrix: dict[str, Any], *, lanes: list[dict[str, Any]], arms: list[
         turns = float(prof.get("turns") or prof.get("model_calls") or 1)
         for arm in arms:
             usd = tokens_in = 0.0
-            for task in tasks:
+            cells = [t for t in tasks if (t, arm) not in (skip or set())]
+            for task in cells:
                 extra = float(block_tokens.get((task, arm), 0)) * turns
                 usd += build_cost(prof, inp, outp, extra_in=extra) * repeat
                 tokens_in += (float(prof.get("tokens_in") or 0) + extra) * repeat
-            builds = len(tasks) * repeat
+            builds = len(cells) * repeat
             rows.append({"model": lane["name"], "arm": arm, "builds": builds,
                          "tokens_in": int(tokens_in),
                          "tokens_out": int(float(prof.get("tokens_out") or 0) * builds),
                          "usd": round(usd, 2), "price_known": known,
                          "wall_min": round(float(prof.get("wall_min") or 0) * builds, 1)})
-    total = round(sum(r["usd"] for r in rows), 2)
+    picks = {t: {k: (staffing or {}).get(t, {}).get(k)
+                 for k in ("build", "review", "staffed_role", "cost_usd_micros")}
+             for t in tasks if t in staffing} if staffing else {}
+    staffing_usd = round(sum(int(p.get("cost_usd_micros") or 0) for p in picks.values()) / 1e6, 4)
+    total = round(sum(r["usd"] for r in rows) + staffing_usd, 2)
     plan = {"matrix": matrix.get("matrix"), "version": matrix.get("version"), "tasks": tasks,
             "arms": arms, "repeat": repeat,
             "lanes": [{k: lane.get(k) for k in ("name", "engine", "model", "price_model",
                                                 "per_build")} for lane in lanes],
-            "total_usd": total, "budget_usd": budget_usd,
+            "total_usd": total, "budget_usd": budget_usd, "staffing": picks,
+            "skip": sorted(f"{t}/{a}" for t, a in (skip or set())),
             # The text itself: a changed template, context or prompt shape is a new plan.
             "blocks": {f"{t}/{a}": h for (t, a), h in sorted((block_sha256 or {}).items())}}
     key = hashlib.sha256(json.dumps(plan, sort_keys=True, default=str).encode()).hexdigest()[:12]
     return {"rows": rows, "total_usd": total, "builds": sum(r["builds"] for r in rows),
+            "staffing_usd": staffing_usd, "staffing_calls": len(picks),
+            "skipped": sorted(f"{t}/{a}" for t, a in (skip or set()) if a in arms and t in tasks),
             "wall_hours": round(sum(r["wall_min"] for r in rows) / 60, 1), "spend_key": key,
             "per_model": {lane["name"]: round(sum(r["usd"] for r in rows
                                                   if r["model"] == lane["name"]), 2)
@@ -165,6 +180,13 @@ def render_estimate(est: dict[str, Any], arms: list[str]) -> str:
                                           for a in arms)
                      + f"{'$' + format(est['per_model'][m], '.2f'):>11}")
     unknown = sorted({r["model"] for r in est["rows"] if not r["price_known"]})
+    if est.get("skipped"):
+        lines.append("not built (no template fit: the arm is A byte for byte on these tasks): "
+                     + ", ".join(est["skipped"]))
+    if est.get("staffing_calls"):
+        lines.append(f"staffing judgment: {est['staffing_calls']} model call(s), one per task, "
+                     f"${est.get('staffing_usd', 0):.4f} (in the total; the run reuses the "
+                     "kept picks, so it asks no more)")
     lines.append(f"total ${est['total_usd']:.2f} for {est['builds']} builds, about "
                  f"{est['wall_hours']} hours of builds run one at a time")
     if unknown:
@@ -255,7 +277,8 @@ def injection_check(base: list[dict[str, Any]], cand: list[dict[str, Any]], *,
 def arm_vs_base(base: dict[str, Any], cand: dict[str, Any], *, rules: dict[str, Any],
                 rule: dict[str, Any]) -> dict[str, Any]:
     """One arm against A on one model: gain, noise, added tokens and dollars, verdict inputs."""
-    tasks = sorted(set(r["task_id"] for r in base["results"]) & set(r["task_id"] for r in cand["results"]))
+    tasks = sorted(set(r["task_id"] for r in base["results"] if not r.get("skipped"))
+                   & set(r["task_id"] for r in cand["results"] if not r.get("skipped")))
     bs, cs = stats(acceptance_rates(base["results"], tasks)), stats(acceptance_rates(cand["results"], tasks))
     cmp = compare(base, cand, rules, allow_cross_arm=True)
     out: dict[str, Any] = {"tasks": tasks, "acceptance": {"A": bs, "arm": cs},
@@ -328,16 +351,21 @@ NOT_COVERED = {
     "S": "design-panel seats (T8): a code task holds no design meeting, so only build-agent "
          "staffing is measured",
 }
-RANKER_WAIT = "waits for the ranker fix (#473): not decided"
+def no_fit_note(report: dict[str, Any]) -> str:
+    """'n of N tasks had no template fit' for an arm whose builds were A byte for byte on some
+    tasks (not built, not counted), else ''."""
+    results = report.get("results") or []
+    every = {r["task_id"] for r in results}
+    same = {r["task_id"] for r in results if r.get("same_as_baseline")}
+    return f"{len(same)} of {len(every)} tasks had no template fit" if same else ""
 
 
 def decide(reports: dict[tuple[str, str], dict[str, Any]], *, models: list[str],
-           arms: list[str], rules: dict[str, Any], rule: dict[str, Any],
-           ranker_fix: str = "present") -> list[dict[str, Any]]:
+           arms: list[str], rules: dict[str, Any], rule: dict[str, Any]
+           ) -> list[dict[str, Any]]:
     """The decision table: one row per (place, model). `reports[(model, arm)]` is that cell's
     harness-bench report. Each context arm is judged against the template arm whose tokens it
-    spends (DB against B, DC against C). With `ranker_fix` absent, S's numbers are reported
-    but S is not decided: its pick is the ranker's known-wrong one until PR #473 lands."""
+    spends (DB against B, DC against C)."""
     rows = []
     for model in models:
         base = reports.get((model, BASELINE))
@@ -345,6 +373,7 @@ def decide(reports: dict[tuple[str, str], dict[str, Any]], *, models: list[str],
             continue
         vs = {a: arm_vs_base(base, reports[(model, a)], rules=rules, rule=rule)
               for a in arms if a != BASELINE and (model, a) in reports}
+        no_fit = {a: no_fit_note(reports[(model, a)]) for a in vs}
         run_arms = [a for a in ("B", "C", "DB", "DC") if a in vs]
         if run_arms:
             ctx_of = {t: c for c, t in CONTEXT_FOR.items()}
@@ -364,12 +393,13 @@ def decide(reports: dict[tuple[str, str], dict[str, Any]], *, models: list[str],
                     decision = _context(vs[ctx[0]])
             rows.append({"place": RUN_TIME, "model": model, "decision": decision,
                          "arms": {a: vs[a] for a in run_arms},
+                         "no_fit": {a: no_fit[a] for a in run_arms if no_fit[a]},
                          **({"not_covered": NOT_COVERED["C"]} if "C" in vs else {})})
         if "S" in vs:
             rows.append({"place": DESIGN_TIME, "model": model,
-                         "decision": (RANKER_WAIT if ranker_fix != "present"
-                                      else _keep("S", vs["S"]) if vs["S"]["worth"] else "drop"),
-                         "arms": {"S": vs["S"]}, "not_covered": NOT_COVERED["S"]})
+                         "decision": _keep("S", vs["S"]) if vs["S"]["worth"] else "drop",
+                         "arms": {"S": vs["S"]}, "not_covered": NOT_COVERED["S"],
+                         "no_fit": {"S": no_fit["S"]} if no_fit["S"] else {}})
     return rows
 
 
@@ -396,6 +426,10 @@ def render_decisions(rows: list[dict[str, Any]]) -> str:
             first = False
     lines.append("~t/f: true/false review findings against the task's key, approximate (a key "
                  "entry is matched by words, not proven present in that build's diff)")
+    for row in rows:
+        for arm, note in (row.get("no_fit") or {}).items():
+            lines.append(f"no fit ({row['model']} {arm}): {note} (the judged pick was the plain "
+                         "agent: those builds are A's, not run, not counted)")
     for row in rows:
         if row.get("not_covered"):
             lines.append(f"not covered ({row['model']}): {row['not_covered']}")
@@ -438,6 +472,31 @@ def render_text_tokens(plans: dict[tuple[str, str], dict[str, Any]], tasks: list
                 cell += f" of {p['budget_tokens']}"
             cells.append(f"{cell:>15}")
         lines.append(f"  {t:<22}" + "".join(cells))
+    return "\n".join(lines)
+
+
+def render_staffing(crews: dict[str, dict[str, Any]]) -> str:
+    """Per task, per seat: the shortlist, the pick, and why (the judgment's own reason), and
+    whether it is the plain role agent's fallback (`weak`)."""
+    lines = ["staffing per task (T4's pick: word shortlist, then one model judgment):"]
+    for task, crew in crews.items():
+        j = crew.get("judgment") or {}
+        state = ("UNAVAILABLE: " + (j.get("status") or "none") + (f" ({j['reason']})"
+                                                                   if j.get("reason") else "")
+                 if not crew.get("available")
+                 else "scripted stand-in, not a judgment" if j.get("stand_in")
+                 else "judged" + (" (kept from an earlier ask)" if j.get("cached") else ""))
+        by = j.get("by") or {}
+        if by:
+            state += " by " + ", ".join(f"{k} {v}" for k, v in sorted(by.items()))
+        lines.append(f"  {task}: {state}")
+        for seat in ("build", "review"):
+            s = crew.get(f"{seat}_seat") or {}
+            pick = s.get("pick") or f"plain ({s.get('plain')})"
+            lines.append(f"    {seat}: {' > '.join(s.get('shortlist') or []) or '-'}")
+            lines.append(f"      pick {pick}{' [weak]' if s.get('weak') else ''}"
+                         + (f", suggested {s['suggested']}" if s.get("suggested") else "")
+                         + f": {s.get('why') or '-'}")
     return "\n".join(lines)
 
 

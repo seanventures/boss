@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from ..production import is_production_environment
 
+import json
 import re
 from statistics import median
 from typing import Any, Mapping, Optional
@@ -732,21 +733,128 @@ def _change_state(connection: Connection, run: Mapping[str, Any]) -> Optional[st
     return state if state in (pr_merge.MERGED, pr_merge.CLOSED) else "open"
 
 
+def _declares_an_app(run: Mapping[str, Any]) -> bool:
+    """A build that SAYS it makes an app: a person's new-app door (app_scope.NEW_APP_KEY) or a
+    benchmark app (its own recorded identity)."""
+    from ..app_scope import declared_new_app
+
+    fctx = _as_mapping(run.get("finalize_ctx"))
+    bench = fctx.get("qa_benchmark")
+    return declared_new_app(fctx) or bool(isinstance(bench, Mapping) and bench.get("id"))
+
+
+def _as_mapping(value: Any) -> Mapping[str, Any]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return value if isinstance(value, Mapping) else {}
+
+
+def _repo_of(run: Mapping[str, Any]) -> str:
+    spec = _as_mapping(run.get("spec"))
+    return f"{str(spec.get('owner') or '').lower()}/{str(spec.get('repo') or '').lower()}"
+
+
+def _project_title(connection: Connection, project_id: str) -> str:
+    if not hasattr(connection, "execute"):
+        return ""          # a duck-typed run reader (engine tests) has no projects table
+    return str(connection.execute(text("SELECT name FROM projects WHERE id = :p"),
+                                  {"p": project_id}).scalar() or "").strip()
+
+
+def _root_of(run: Mapping[str, Any]) -> str:
+    return str(_as_mapping(run.get("finalize_ctx")).get("root_run_id") or run.get("id") or "")
+
+
+def first_lineages(connection: Connection, project_id: str) -> dict[str, str]:
+    """{owner/repo: the root run of the FIRST lineage built in that repository} over ALL the
+    project's non-internal builds, whatever their status — never only the newest window, where a
+    busy project's oldest visible run is a dependency bump, not its app (review of #480)."""
+    from ..code_task_service import _internal_run_prefixes, is_internal_run
+
+    if hasattr(connection, "list_runs"):        # a duck-typed run reader (engine tests)
+        runs = [r for r in connection.list_runs(project_id, 1_000_000) if not is_internal_run(r)]
+        out: dict[str, str] = {}
+        for run in reversed(runs):              # newest first: the last one seen is the oldest
+            out.setdefault(_repo_of(run), _root_of(run))
+        return out
+    params: dict[str, Any] = {"p": project_id}
+    clauses = []
+    for i, prefix in enumerate(_internal_run_prefixes()):
+        clauses.append(f"lower(coalesce(title, '')) NOT LIKE :pre{i}")
+        params[f"pre{i}"] = f"{prefix}%"
+    rows = connection.execute(text(
+        "SELECT DISTINCT ON (repo_key) repo_key, root FROM ("
+        " SELECT lower(coalesce(spec->>'owner', '')) || '/' || lower(coalesce(spec->>'repo', ''))"
+        "   AS repo_key, COALESCE(finalize_ctx->>'root_run_id', id) AS root, created_at, id"
+        " FROM code_task_runs WHERE project_id = :p"
+        + "".join(f" AND {c}" for c in clauses) +
+        ") firsts ORDER BY repo_key, created_at ASC, id ASC"), params).mappings().all()
+    return {str(r["repo_key"]): str(r["root"]) for r in rows}
+
+
+def _lineage_head(connection: Connection, project_id: str, root: str) -> Optional[dict[str, Any]]:
+    """The run New work builds onto for a lineage: its newest finished build, else its newest."""
+    if hasattr(connection, "list_runs"):
+        mine = [r for r in connection.list_runs(project_id, 1_000_000) if _root_of(r) == root]
+        done = [r for r in mine if str(r.get("status") or "") in ("completed", "succeeded")]
+        return dict((done or mine)[0]) if (done or mine) else None
+    from ..run_payload import lean_finalize_ctx
+
+    row = connection.execute(text(
+        "SELECT id, project_id, title, status, spec, " + lean_finalize_ctx() + ", created_at "
+        "FROM code_task_runs WHERE project_id = :p AND (id = :r OR finalize_ctx->>'root_run_id' = :r) "
+        "ORDER BY (status IN ('completed', 'succeeded')) DESC, created_at DESC LIMIT 1"),
+        {"p": project_id, "r": root}).mappings().first()
+    return dict(row) if row else None
+
+
 def app_choices(connection: Connection, project_id: str) -> list[dict[str, str]]:
-    """The project's apps with a finished build, grouped the way every app view groups runs
-    (factory_view.group_into_apps over the non-internal window), newest first: {run_id, app},
-    run_id being the app's newest completed build."""
+    """THE PROJECT'S REAL APPS, newest first: {run_id, app}, run_id being the run New work builds
+    onto (the lineage's newest finished build, else its newest).
+
+    A LINEAGE IS NOT AN APP BY BEING A LINEAGE (UI walk 2026-12-07, P-1: HelpDesk's New work
+    listed "Open draft PR bumping esbuild" and "Start the dependencycve workflow to…" as five
+    apps and held Start). An app is
+      * the FIRST lineage built in each repository of the project (`first_lineages`, over every
+        build ever, not the window), even while its builds have all failed; or
+      * a lineage a person declared a NEW app (New work › Create a new app, a template's New
+        app, a launch into an existing project: app_scope.NEW_APP_KEY) with a finished build,
+        or a benchmark app.
+    Every other lineage is a CHANGE to its repository's app (a dependency bump, a fast fix, an
+    agent's task) and is never offered. Every new-app door declares itself (since 2026-11-27);
+    an OLDER undeclared second app in the same repository is not offered either — its own page
+    still names its build (`app=`), which app_anchor takes.
+
+    When the project has exactly one app it is called by the PROJECT'S name ("Change HelpDesk
+    onto main"), never a run's sentence. Groups are read the way every app view reads them
+    (factory_view.group_into_apps over the non-internal window)."""
     from ..code_task_service import is_internal_run, list_code_task_runs
     from ..factory_view import FLOOR_RUNS, app_name, group_into_apps
 
     runs = [r for r in list_code_task_runs(connection, project_id, FLOOR_RUNS,
                                            exclude_internal=True) if not is_internal_run(r)]
-    out: list[dict[str, str]] = []
+    firsts = set(first_lineages(connection, project_id).values())
+    found: set[str] = set()
+    kept: list[tuple[bool, Mapping[str, Any]]] = []
     for group in group_into_apps(runs):
+        roots = {_root_of(r) for r in group}
+        first = bool(roots & firsts)
         built = [r for r in group if str(r.get("status") or "") in ("completed", "succeeded")]
-        if built:
-            out.append({"run_id": str(built[0]["id"]), "app": app_name(built[0])})
-    return out
+        if first:
+            found |= roots & firsts
+            kept.append((True, built[0] if built else group[0]))
+        elif built and any(_declares_an_app(r) for r in group):
+            kept.append((False, built[0]))
+    for root in sorted(firsts - found):        # a first app older than the window
+        head = _lineage_head(connection, project_id, root)
+        if head is not None:
+            kept.append((True, head))
+    title = _project_title(connection, project_id) if len(kept) == 1 else ""
+    return [{"run_id": str(run["id"]), "app": title if title and first else app_name(run)}
+            for first, run in kept]
 
 
 def work_anchor(connection: Connection, project_id: str, app: Optional[str],
@@ -770,7 +878,12 @@ def work_anchor(connection: Connection, project_id: str, app: Optional[str],
                                            "Create a new app.")
         if not choices:
             return None
-        handle = choices[0]["run_id"]
+        try:
+            return app_anchor(connection, project_id, choices[0]["run_id"])
+        except AnchorClosed:
+            # THE ONLY APP'S CHANGE WAS CLOSED: nobody named it, so there is no change to refuse
+            # building onto — the work is a change to the project's branch (Start stays open).
+            return None
     return app_anchor(connection, project_id, handle)
 
 

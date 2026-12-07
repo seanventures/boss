@@ -119,7 +119,7 @@ export const createRegistryTarget = (projectId: string, actor: string, f: Record
  *  directory, its reload and health URL) — main.py create_config_target_endpoint, the route
  *  `boss targets add config` calls too. A run waiting on this target resumes by itself. */
 export const createConfigTarget = (projectId: string, actor: string, f: { app_name: string; environment: string;
-  directory: string; health_url: string; reload_command?: string | null; host_id?: string | null }) =>
+  directory: string; health_url: string; reload_command?: string | null; reload_url?: string | null; host_id?: string | null }) =>
   send<{ target_id?: string; resumed?: string[] }>("POST", `/v1/projects/${enc(projectId)}/config-targets`, { actor, ...f },
     P("infra-target-add", "Create"));
 
