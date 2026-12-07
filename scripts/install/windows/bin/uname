@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# BOSS on Windows: `uname -s` says `Windows` instead of MINGW64_NT-10.0-xxxxx, so the scripts
+# can test for it the way they test for Darwin and Linux. Everything else is /usr/bin/uname's.
+# See ../env.sh.
+/usr/bin/uname "$@" | sed -E 's/(MINGW|MSYS|CYGWIN)[A-Za-z0-9_]*-[0-9.]+(-[0-9]+)?/Windows/g'
+exit "${PIPESTATUS[0]}"

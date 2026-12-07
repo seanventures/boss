@@ -11,8 +11,9 @@
  *                  replacing what the target declared) and the credential bound as `ssh_key`
  *   Cloud account  App, Repository, Environment, Account, Kind, Ref, Domains, Secrets
  *                  → POST /v1/deployments (the registry target)
- *   Config folder  App, Environment, Directory, Health URL, Reload command, VM (this machine
- *                  unless a verified VM is picked) → POST /v1/projects/{id}/config-targets —
+ *   Config folder  App, Environment, Directory, Health URL, Reload command, Reload URL, VM (this
+ *                  machine unless a verified VM is picked; its host id shown with Copy, for
+ *                  `boss targets add config --host`) → POST /v1/projects/{id}/config-targets —
  *                  where a system's CONFIGURATION deploys ("Onboard a config file"); the same
  *                  route as `boss targets add config`. A run waiting on "No production target
  *                  for <app>" resumes by itself once it exists (Demo video 2 practice run).
@@ -22,14 +23,16 @@
  */
 import { GatedButton } from "../../components/gated";
 import React, { useEffect, useState } from "react";
+import { Copy } from "@phosphor-icons/react";
 
 import type { Rack } from "../../lib/infra-view";
+import { healthUrlHint, reloadUrlProblem } from "../../lib/config-target";
 import { DEFAULT_MANIFEST_PATH, targetFormProblem } from "../../lib/stack-deploy";
 import { showToast } from "../client-forms";
 import {
   afterWrite, bindSecret, createConfigTarget, createRegistryTarget, createStackTarget, listRepositories, read, updateTarget,
 } from "./infra-actions";
-import { ErrorLine } from "./infra-util";
+import { CopyButton, ErrorLine } from "./infra-util";
 import { Sheet } from "./kit";
 import { useSecrets } from "./secrets-sheet";
 
@@ -55,6 +58,10 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
   const [suggested, setSuggested] = useState("");
   const [accounts, setAccounts] = useState<{ id: string; provider: string; account_label: string }[]>([]);
   const { secrets } = useSecrets(more ? projectId : "");
+  // Config folder: the VM picked (its host id is shown for the CLI) and the health URL as typed
+  // (a loopback address is said before Create).
+  const [cfgVm, setCfgVm] = useState("");
+  const [health, setHealth] = useState("");
 
   useEffect(() => {
     void listRepositories(projectId).then((r) => {
@@ -112,10 +119,13 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
     if (kind === "config") {
       if (!v("app_name") || !v("directory") || !v("health_url")) { setError("App, directory and health URL"); return; }
       if (!v("directory").startsWith("/")) { setError("Directory is an absolute path, such as /srv/gateway/tenants."); return; }
+      const reloadProblem = reloadUrlProblem(v("reload_url"));
+      if (reloadProblem) { setError(reloadProblem); return; }
       setBusy(true);
       const r = await createConfigTarget(projectId, actor, {
         app_name: v("app_name"), environment: v("environment") || "staging", directory: v("directory"),
-        health_url: v("health_url"), reload_command: v("reload_command") || null, host_id: v("host_id") || null,
+        health_url: v("health_url"), reload_command: v("reload_command") || null, reload_url: v("reload_url") || null,
+        host_id: v("host_id") || null,
       });
       setBusy(false);
       if (!r.ok) { setError(r.error); return; }
@@ -213,7 +223,7 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
                   {["staging", "production"].map((e) => <option key={e} value={e}>{e}</option>)}
                 </select></label>
               <label className="inf-field" title="Files travel over SSH under the VM's pinned key; this machine writes locally"><span>VM</span>
-                <select name="host_id" defaultValue="" data-testid="inf-target-config-vm">
+                <select name="host_id" value={cfgVm} onChange={(e) => setCfgVm(e.target.value)} data-testid="inf-target-config-vm">
                   <option value="">This machine</option>
                   {vms.map((h) => <option key={h.id} value={h.id}>{h.name}{h.address ? `, ${h.address}` : ""}</option>)}
                 </select></label>
@@ -221,11 +231,26 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
             <div className="inf-form-row">
               <label className="inf-field" title="Absolute path of the config directory on the target"><span>Directory</span>
                 <input name="directory" required placeholder="/srv/gateway/tenants" autoComplete="off" spellCheck={false} data-testid="inf-target-config-dir" /></label>
-              <label className="inf-field" title="Must answer 200 after the reload"><span>Health URL</span>
-                <input name="health_url" required placeholder="https://gateway.example.com/readyz" autoComplete="off" spellCheck={false} data-testid="inf-target-config-health" /></label>
-              <label className="inf-field" title="Optional: run in the directory after the files are written"><span>Reload command</span>
-                <input name="reload_command" placeholder="optional" autoComplete="off" spellCheck={false} data-testid="inf-target-config-reload" /></label>
+              <label className="inf-field" title="Must answer 200 after the reload; the only host contract tests and the Acceptance Agent may reach"><span>Health URL</span>
+                <input name="health_url" required placeholder="https://gateway.example.com/readyz" autoComplete="off" spellCheck={false}
+                       onChange={(e) => setHealth(e.target.value)} data-testid="inf-target-config-health" /></label>
             </div>
+            {healthUrlHint(health) ? (
+              <p className="inf-muted" role="note" data-testid="inf-target-config-health-hint">{healthUrlHint(health)}</p>
+            ) : null}
+            <div className="inf-form-row">
+              <label className="inf-field" title="Optional: must be one of BOSS_CONFIG_RELOAD_COMMANDS; run in the directory after the files are written"><span>Reload command</span>
+                <input name="reload_command" placeholder="optional" autoComplete="off" spellCheck={false} data-testid="inf-target-config-reload" /></label>
+              <label className="inf-field" title="Optional: BOSS POSTs here after writing the files. Loopback, the target's own host, or one of BOSS_CONFIG_RELOAD_URLS"><span>Reload URL</span>
+                <input name="reload_url" placeholder="optional, https://192.0.2.10:8443/-/reload" autoComplete="off" spellCheck={false} data-testid="inf-target-config-reload-url" /></label>
+            </div>
+            {cfgVm ? (
+              <p className="inf-muted" data-testid="inf-target-config-host-id">
+                <span title="For boss targets add config --host">Host id </span>
+                <code className="inf-mono" data-copy="data">{cfgVm}</code>{" "}
+                <CopyButton text={cfgVm} label="Copy" icon={<Copy size={13} aria-hidden />} testId="inf-target-config-host-copy" tip="Copy the host id for boss targets add config --host" />
+              </p>
+            ) : null}
           </>
         ) : (
           <>

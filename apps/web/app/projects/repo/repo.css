@@ -38,7 +38,14 @@
 .rp-blame-b .rp-av { width: 16px; height: 16px; font-size: var(--fs-tag); }
 .rp-blame-b .lr-icon { width: 18px; height: 18px; }
 .rp .lr-seg button { display: inline-flex; align-items: center; gap: 4px; }
-.rp-bl-who .lr-link { min-width: 0; flex: 1 1 auto; text-align: left; }
+/* A long commit message is cut inside its gutter, never painted over the age, the line number or
+   the code (walk R-2): the box has a fixed width (a table cell's max-width does not bind its
+   content), every part but the message keeps its size, and the message ellipsizes with the whole
+   text in its tooltip. */
+.rp-blame-b td.rp-bl-c { overflow: hidden; }
+.rp-bl-who { width: calc(16rem - 16px); max-width: calc(16rem - 16px); overflow: hidden; }
+.rp-bl-who > * { flex: none; }
+.rp-bl-who .lr-link { min-width: 0; flex: 1 1 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* commits, branches, pull requests: one row shape */
 .rp-commits { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -70,6 +77,7 @@
   .rp-views > button { padding: 6px 10px; }
   .rp-goto, .rp-search { flex: 1 1 100%; min-width: 0; }
   .rp-blame-b td.rp-bl-c { width: 3.25rem; max-width: 3.25rem; }
+  .rp-bl-who { width: calc(3.25rem - 16px); max-width: calc(3.25rem - 16px); }
   .rp-bl-who .lr-link, .rp-bl-who .lr-icon, .rp-hide-phone { display: none; }
   .rp-latest-m { display: none; }
   .rp-cmp-l select { max-width: 9rem; }
@@ -115,3 +123,38 @@
 }
 /* the tree's own row rule (.lr-tree li button) sizes every button in a row: not this one */
 .rp .lr-tree li[data-act] > button.rp-row-act { flex: none; width: 22px; height: 22px; padding: 0; margin-left: auto; justify-content: center; border-radius: 6px; }
+
+/* the refusal (walk P-2/P-3): the way forward as styled actions, never a bare bar */
+.rp-refused-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Walk R-4: the file fills its column; the About rail takes room only when it is there (a folder's
+   README has none). The file's header keeps one row at desktop widths: the path gives way first. */
+.rp-filewrap:not([data-rail]) { grid-template-columns: minmax(0, 1fr); }
+.rp-file > .lr-file-h { flex-wrap: nowrap; }
+.rp-file > .lr-file-h > * { flex: none; }
+.rp-file > .lr-file-h > .gr-crumb-w { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.rp-file > .lr-file-h > .cs-spacer { flex: 1 1 0; min-width: 0; }
+.rp-file > .lr-file-h > [data-testid="rp-file-meta"] { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1100px) {
+  .rp-file > .lr-file-h { flex-wrap: wrap; }
+}
+
+/* Walk R-7: a long branch name never pushes Search code and Go to file onto a row of their own. */
+.rp-bar .rp-ref-n { max-width: 10rem; }
+.rp-search { min-width: 8rem; }
+.rp-goto { min-width: 9rem; }
+
+/* Walk R-8, R-12: find a commit by its message; a search hit is a row that opens the file at its
+   line, its match marked, and that line is marked in the file. */
+.rp-msg-find { flex: 0 1 14rem; min-width: 8rem; margin: 0; }
+.rp-hit { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; cursor: pointer; border-radius: 6px; }
+.rp-hit:hover, .rp-hit:focus-visible { background: var(--surface-3); }
+.rp-hit-n { flex: none; min-width: 3ch; text-align: right; }
+.rp-mark { background: var(--amber-soft); color: var(--ink); border-radius: 3px; padding: 0 1px; }
+.rp .cs-ln[data-hit] td { background: var(--amber-soft); }
+.rp-cmp .rp-ref .lr-btn { gap: 6px; }
+@media (max-width: 760px) {
+  .rp-msg-find { flex: 1 1 100%; }
+}
+.rp-cred { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+@media (max-width: 760px) { .rp-cred { white-space: normal; } }

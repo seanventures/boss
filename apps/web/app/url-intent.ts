@@ -184,7 +184,11 @@ export function consoleHref(
  * Approvals and Projects), and a new project's page is a different place from the one that
  * linked to it.
  */
-export const AREA_ONE_SHOT_PARAMS = ["focus", "open"] as const;
+export const AREA_ONE_SHOT_PARAMS = ["focus", "open",
+  // AN AREA'S OWN PLACE (UI walk 2026-12-07, P-14): Workflows' `tab=library` rode into Approvals
+  // and Agent Studio, and the project page's Runs filters into the next area. Its tab, drawer,
+  // section and list filters belong to the area that wrote them.
+  "tab", "drawer", "section", "status", "flow", "rq", "run"] as const;
 
 /** Set `area` on `params`; when it is a different area, drop the previous area's instructions. */
 export function moveToArea(params: URLSearchParams, area: string): URLSearchParams {

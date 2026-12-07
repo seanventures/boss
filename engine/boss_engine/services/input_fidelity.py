@@ -326,6 +326,20 @@ def sibling_answers(root: Path, input_path: str, output_path: str) -> list[str]:
                   and _subject(p) == subject)
 
 
+def config_error(file: str, exc: BaseException) -> dict:
+    """A broken `.boss/` setting, as the record keeps it: the file and what is wrong with it (a
+    YAML error says only where — never the file's content, which may hold a secret)."""
+    said = str(exc).strip() or type(exc).__name__
+    return {"file": file, "message": said[:300]}
+
+
+def config_error_words(err: Mapping[str, Any]) -> str:
+    """The run's sentence for a broken `.boss/` setting: what, and what to do."""
+    return (f"the repository's checker settings are broken: {err.get('message')}. Fix "
+            f"{err.get('file')} on the default branch (`boss check-onboarding` checks it), "
+            "merge it, then start a new run")
+
+
 def contract(spec: Mapping[str, Any], instructions: str, root: Any, *,
              trusted: Optional[Callable[[str], Optional[str]]] = None) -> Optional[dict]:
     """The remediation this build is held to, with the BASE snapshot (input text, the output as
@@ -401,12 +415,22 @@ def contract(spec: Mapping[str, Any], instructions: str, root: Any, *,
                 *([_clean_path(declared.get("original_path"))]
                   if isinstance(declared, Mapping) and declared.get("original_path") else []),
                 read=trusted)
-            if trusted is not None and _validators.for_path(root, c["output"], c["input"]) \
-                    not in (None, repo_v):
-                pending.append({"file": _validators.FILE, "applied": False})
-        except Exception:  # noqa: BLE001 — a broken file is said on the record, not raised
+        except Exception as exc:  # noqa: BLE001 — a broken file is said on the record, not raised
             logger.info("input_fidelity: %s not read", _validators.FILE, exc_info=True)
             repo_v = None
+            # A SETUP ERROR THE PERSON MUST SEE (BOSSAPP-1593): it was only logged, and the run
+            # went on to the merge with no checker at all. Said on the record (run_validation),
+            # the run page and the report; "Checks pass?" stops the run before any merge.
+            c["config_error"] = config_error(_validators.FILE, exc)
+        if trusted is not None and repo_v is not None:
+            # A DIFFERENT DECLARATION ON THE BRANCH is a pending change, never applied; one that
+            # does not parse there is pending too (it never replaces the base branch's).
+            try:
+                branch_v = _validators.for_path(root, c["output"], c["input"])
+            except Exception:  # noqa: BLE001
+                branch_v = False
+            if branch_v not in (None, repo_v):
+                pending.append({"file": _validators.FILE, "applied": False})
         if repo_v:
             c["validator"] = repo_v
     # THE RULESET (.boss/rulesets/*.yaml, SPEC §4): P-levels, autofix policy and the guides the
@@ -420,8 +444,9 @@ def contract(spec: Mapping[str, Any], instructions: str, root: Any, *,
                 change = _rulesets.unapplied(root, vname, c["ruleset"])
                 if change:
                     pending.append(change)
-        except Exception:  # noqa: BLE001 — a broken ruleset is said, never guessed
+        except Exception as exc:  # noqa: BLE001 — a broken ruleset is said, never guessed
             logger.info("input_fidelity: ruleset %s not read", vname, exc_info=True)
+            c.setdefault("config_error", config_error(f"{_rulesets.DIR}/{vname}.yaml", exc))
     if isinstance(c.get("validator"), Mapping) and c["validator"].get("rejected"):
         # AN INFERRED COMMAND THE SANDBOX CANNOT RUN, and nothing declared: said on the record
         # (run_validation), never run to fail without a reason.
@@ -1123,6 +1148,11 @@ def run_validation(root: Any, c: Mapping[str, Any],
                     could_not = {"phase": "after", "reason": said, "exit": exits["after"]}
         if c.get("validator_rejected") and not (v.get("check") or v.get("fix")):
             error = f"no validator could run: {c['validator_rejected']}"
+        if isinstance(c.get("config_error"), Mapping):
+            # A BROKEN .boss/ SETTING outranks whatever the checker said: the run was not held
+            # to the rules the repository meant (BOSSAPP-1593).
+            error = config_error_words(c["config_error"])
+            could_not = None
         out_text = _read(root / c["output"])
         guard = _v.substituted(root, c, out_text, _data_files(root))
     except Exception as exc:  # noqa: BLE001 — a record that could not be made says why
@@ -1135,6 +1165,8 @@ def run_validation(root: Any, c: Mapping[str, Any],
                     after_raw=after_raw, commands=commands, exits=exits, out_text=out_text,
                     auto_text=auto_text, ruleset=ruleset, guard=guard, error=error,
                     could_not_run=could_not)
+    if isinstance(c.get("config_error"), Mapping):
+        rec["config_error"] = dict(c["config_error"])
     rec["_auto_text"] = auto_text            # enforce_autofix reads it; never stored
     # Justification only (check's added-key rule reads the fix hints); never stored.
     rec["_hints"] = [{"rule": f.get("rule_id"), "severity": f.get("native_severity"),

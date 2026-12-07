@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # boss — run one BOSS Community install's lifecycle from any directory.
 #
 # install.sh puts a small `boss` command on PATH that records the install directory and runs
@@ -167,11 +170,19 @@ Commands:
                       preview first and act for the count shown (asked, or --yes; --dry-run
                       only previews); purge needs --reason and is kept in the audit log.
                       --json prints the API's JSON for scripts. Signed by a person, like review
-  targets list | targets add config --app NAME --env staging|production --dir PATH --health-url URL
+  targets list | targets hosts | targets add config --app NAME --env staging|production --dir PATH --health-url URL
                       Where this project deploys (scripts/install/boss_targets.py): list its
-                      deploy targets, or add a config folder target ([--reload-command CMD]
-                      [--reload-url URL] [--host HOST_ID]). A run waiting on that target
-                      resumes by itself. Signed by a person, like review; --json for scripts.
+                      deploy targets or its machines and their host ids, or add a config folder
+                      target ([--reload-command CMD] [--reload-url URL] [--host ID|NAME|ADDRESS]).
+                      A run waiting on that target resumes by itself. Signed by a person, like
+                      review; --json for scripts.
+  check-onboarding [PATH] [--project P] [--default-branch] [--json]
+                      Check a repository's .boss/ files before an onboarding run
+                      (scripts/install/boss_check_onboarding.py): validators.yaml, the rulesets
+                      and contract_tests.yaml, read by BOSS's own readers with this install's
+                      sandbox allowlist, plus the project's config targets. PATH is a working
+                      copy (default: here); --default-branch checks what is merged. Runs
+                      nothing. Exit 1 when there are errors. Signed by a person.
   qa fault CASE --project P [--app A]
                       The test plan's fault cases, one command each (scripts/install/qa_fault.py):
                       clone a LOCAL test project, break its app the way ENT-CASE describes
@@ -266,11 +277,11 @@ boss_sudo_scope_safe() {
   _boss_docker_endpoint="$(docker context inspect default --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" || return 1
   [ "$_boss_docker_endpoint" = unix:///var/run/docker.sock ]
 }
-# A Mac has no sudo fallback: there, "Docker is unavailable" means Docker Desktop or the Colima
+# A Mac or Windows has no sudo fallback: there, "Docker is unavailable" means Docker Desktop or the Colima
 # profile is not running (or DOCKER_CONTEXT names another daemon). Say that, not the sudo text.
 # Prints the guidance and returns 0 on macOS; returns 1 elsewhere (the caller then goes on).
 boss_docker_unavailable_hint() {
-  [ "$(uname -s 2>/dev/null)" = Darwin ] || return 1
+  case "$(uname -s 2>/dev/null)" in Darwin|Windows) ;; *) return 1 ;; esac
   _boss_docker_context="$(docker context show 2>/dev/null || true)"
   echo "Docker is not running for the selected context${_boss_docker_context:+ ($_boss_docker_context)}. Start Docker Desktop, or your Colima profile (colima start <profile>), check 'docker context ls' and 'docker info', then run this again. See docs/community/COLIMA.md." >&2
   return 0
@@ -298,18 +309,20 @@ compose() {
   # The -f files come from the one resolver every lifecycle path uses (engine inner-sandbox
   # overlay when .env opts in; docs/community/ENGINE_SANDBOX.md).
   local BOSS_COMPOSE_FILES=(-f "$COMPOSE_FILE")
-  if [[ -f "$INSTALL_DIR/scripts/install/compose_files.sh" ]]; then
-    # shellcheck source=compose_files.sh
-    source "$INSTALL_DIR/scripts/install/compose_files.sh"
-    boss_compose_files "$INSTALL_DIR" "$ENV_FILE" || die "fix BOSS_ENGINE_INNER_SANDBOX in $ENV_FILE (above), then run this again."
-  fi
-  # `up` (re)creates the worker: its memory cap goes into .env first when absent (BOSSAPP-1540),
-  # measured on the Docker resolved above. Read-only commands never get here with `up`.
+  # The compose verb, known before the files are resolved: a stop or a down never fails on a
+  # refused BOSS_CONFIG_TARGET_DIRS folder (compose_files.sh).
   local _verb="" _a _skip=0
   for _a in "$@"; do
     if [[ "$_skip" -eq 1 ]]; then _skip=0; continue; fi
     case "$_a" in --profile) _skip=1 ;; -*) ;; *) _verb="$_a"; break ;; esac
   done
+  if [[ -f "$INSTALL_DIR/scripts/install/compose_files.sh" ]]; then
+    # shellcheck source=compose_files.sh
+    source "$INSTALL_DIR/scripts/install/compose_files.sh"
+    BOSS_COMPOSE_VERB="$_verb" boss_compose_files "$INSTALL_DIR" "$ENV_FILE" || die "fix $ENV_FILE (above), then run this again."
+  fi
+  # `up` (re)creates the worker: its memory cap goes into .env first when absent (BOSSAPP-1540),
+  # measured on the Docker resolved above. Read-only commands never get here with `up`.
   if [[ "$_verb" == up && -f "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" ]]; then
     BOSS_DOCKER_CMD="${DOCKER[*]}" bash "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" "$ENV_FILE" || true
   fi
@@ -1235,8 +1248,24 @@ install_ollama() {
         return 1
       }
       ;;
+    Windows)
+      if ! command -v winget >/dev/null 2>&1; then
+        printf '  ✗ Install Ollama for Windows from https://ollama.com/download and open it once, then run: '"$(hint_command)"' connect --install-ollama\n'
+        return 1
+      fi
+      # Pinned to one package: the exact id Ollama.Ollama (-e: no fuzzy or name match) from the
+      # community `winget` source only, so another configured source cannot answer for that id.
+      # The version is the latest, as with brew and Ollama's Linux script.
+      printf 'Installing Ollama with winget (package id Ollama.Ollama, exact, from the winget source)...\n'
+      winget install --id Ollama.Ollama --exact --source winget --accept-package-agreements --accept-source-agreements </dev/null || {
+        printf '  ✗ winget install Ollama.Ollama failed; the reason is above. Retry: '"$(hint_command)"' connect --install-ollama\n'
+        return 1
+      }
+      # winget does not change this shell's PATH; the app lands in the user's Programs folder.
+      [[ -z "${LOCALAPPDATA:-}" ]] || PATH="$(cygpath -u "$LOCALAPPDATA")/Programs/Ollama:$PATH"
+      ;;
     *)
-      printf '  ✗ BOSS can set up Ollama on Linux and macOS only. Install it from https://ollama.com/download, then: '"$(hint_command)"' connect ollama\n'
+      printf '  ✗ BOSS can set up Ollama on Linux, macOS and Windows only. Install it from https://ollama.com/download, then: '"$(hint_command)"' connect ollama\n'
       return 1
       ;;
   esac
@@ -1283,6 +1312,17 @@ start_ollama() {
         brew services start ollama </dev/null >/dev/null || true
       elif [[ -d /Applications/Ollama.app ]]; then
         open -a Ollama || true
+      else
+        start_ollama_serve
+      fi
+      ;;
+    Windows)
+      # The Ollama app serves on 127.0.0.1:11434, which Docker Desktop's host.docker.internal
+      # reaches. Start the app when it is installed; otherwise a background `ollama serve`.
+      local app=""
+      [[ -z "${LOCALAPPDATA:-}" ]] || app="$(cygpath -u "$LOCALAPPDATA")/Programs/Ollama/ollama app.exe"
+      if [[ -n "$app" && -f "$app" ]]; then
+        "$app" >/dev/null 2>&1 </dev/null &
       else
         start_ollama_serve
       fi
@@ -1878,6 +1918,8 @@ git_remote_base() {
 credential_helper() {
   if [[ -n "${BOSS_GIT_CREDENTIAL_HELPER:-}" ]]; then printf '%s' "$BOSS_GIT_CREDENTIAL_HELPER"; return; fi
   if [[ "$(host_os)" == Darwin ]]; then printf 'osxkeychain'; return; fi
+  # Git for Windows ships Git Credential Manager, which keeps it in Windows Credential Manager.
+  if [[ "$(host_os)" == Windows ]]; then printf 'manager'; return; fi
   if [[ -x "$(git --exec-path 2>/dev/null)/git-credential-libsecret" ]] || command -v git-credential-libsecret >/dev/null 2>&1; then
     printf 'libsecret'; return
   fi
@@ -2004,6 +2046,7 @@ print(next(iter(hits), ""))
   if [[ "$open_it" -eq 1 ]]; then
     if command -v code >/dev/null 2>&1; then code "$dir" || true
     elif [[ "$(host_os)" == Darwin ]]; then open "$dir" || true
+    elif [[ "$(host_os)" == Windows ]]; then explorer.exe "$(cygpath -w "$dir")" || true
     fi
   fi
 }
@@ -2204,6 +2247,21 @@ cmd_targets() {
     python3 "$SELF_DIR/boss_targets.py" "${args[@]+"${args[@]}"}"
 }
 
+cmd_check_onboarding() {
+  need_install
+  local project="${BOSS_PROJECT:-}" args=() token
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --project) project="${2:?--project needs an id}"; shift 2 ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  [[ -n "$project" ]] || project="$(project_from_remote)"
+  token="$(person_token)" || exit 1
+  printf '%s\n' "$token" | BOSS_RUNS_API="$(api_url)" BOSS_RUNS_PROJECT="$project" \
+    python3 "$SELF_DIR/boss_check_onboarding.py" "${args[@]+"${args[@]}"}"
+}
+
 cmd_mcp() {
   if [[ "${1:-}" == companion ]]; then
     shift
@@ -2266,6 +2324,7 @@ case "$COMMAND" in
   qa) cmd_qa "$@" ;;
   runs) cmd_runs "$@" ;;
   targets) cmd_targets "$@" ;;
+  check-onboarding) cmd_check_onboarding "$@" ;;
   version|--version) cmd_version ;;
   *) printf 'boss: unknown command %s\n\n' "$COMMAND" >&2; usage >&2; exit 2 ;;
 esac

@@ -2,8 +2,13 @@
 """`boss targets`: where this project deploys, listed and added from a terminal.
 
     boss targets list [--json]
+    boss targets hosts [--json]
     boss targets add config --app NAME --env staging|production --dir ABS_PATH --health-url URL
-                            [--reload-command CMD] [--reload-url URL] [--host HOST_ID] [--json]
+                            [--reload-command CMD] [--reload-url URL] [--host HOST] [--json]
+
+`--host` is a Fleet host's id (dh_…, `boss targets hosts` lists them, and Infra › Fleet › the
+machine › Host id copies one), its name, or its address; a name or address that matches more
+than one machine is refused with the ids to choose from.
 
 Every command takes --project (else the working copy's project, else BOSS_PROJECT).
 
@@ -94,6 +99,45 @@ def cmd_list(boss: Boss, args) -> int:
     return 0
 
 
+def _hosts(boss: Boss, project: str) -> tuple[int, Any]:
+    return boss.call("GET", "/v1/deployment-hosts", query=[("project_id", project)])
+
+
+def cmd_hosts(boss: Boss, args) -> int:
+    code, body = _hosts(boss, args.project)
+    if code != 200:
+        return fail(body, code, args.json)
+    if args.json:
+        print(json.dumps(body))
+        return 0
+    hosts = (body or {}).get("hosts") or []
+    if not hosts:
+        print("No machines yet. Add one: Infra › Fleet › + Add › Host.")
+        return 0
+    for h in hosts:
+        print(f"{h.get('id')}\t{h.get('name')}\t{h.get('address')}\t{h.get('status')}")
+    return 0
+
+
+def resolve_host(boss: Boss, project: str, wanted: str) -> tuple[Optional[str], Optional[str]]:
+    """(host id, None), or (None, why): an id passes as given; a name or address is looked up in
+    GET /v1/deployment-hosts and must match exactly one machine."""
+    if wanted.startswith("dh_"):
+        return wanted, None
+    code, body = _hosts(boss, project)
+    if code != 200:
+        return None, said(body, code)
+    hosts = (body or {}).get("hosts") or []
+    hits = [h for h in hosts if wanted in (str(h.get("name") or ""), str(h.get("address") or ""))]
+    if len(hits) == 1:
+        return str(hits[0].get("id")), None
+    if not hits:
+        return None, (f"no machine is named or addressed {wanted!r}. `boss targets hosts` lists "
+                      "them (or use the Host id from Infra › Fleet).")
+    return None, (f"{wanted!r} matches {len(hits)} machines: "
+                  + ", ".join(str(h.get("id")) for h in hits) + ". Pass one id with --host.")
+
+
 def cmd_add(boss: Boss, args) -> int:
     if args.kind != "config":
         print("boss: only config targets are added here; add an app target in Infra › Fleet › "
@@ -105,8 +149,17 @@ def cmd_add(boss: Boss, args) -> int:
         return EXIT_REFUSED
     body: dict[str, Any] = {"app_name": args.app, "environment": args.env,
                             "directory": args.dir, "health_url": args.health_url}
+    host_id = None
+    if args.host:
+        host_id, why = resolve_host(boss, args.project, args.host)
+        if why:
+            if args.json:
+                print(json.dumps({"error": why, "status": 0}))
+            else:
+                print(f"boss: {why}", file=sys.stderr)
+            return EXIT_REFUSED
     for key, value in (("reload_command", args.reload_command), ("reload_url", args.reload_url),
-                       ("host_id", args.host)):
+                       ("host_id", host_id)):
         if value:
             body[key] = value
     code, answer = boss.call(
@@ -131,6 +184,7 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument("--json", action="store_true", help="print the API's JSON")
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("list", parents=[common], help="list this project's deploy targets")
+    sub.add_parser("hosts", parents=[common], help="list the Fleet machines and their host ids")
     add = sub.add_parser("add", parents=[common], help="add a deploy target")
     add.add_argument("kind", choices=["config"], help="config: a config directory")
     add.add_argument("--app", required=True, help="the system's name, e.g. 'Northgate Gateway'")
@@ -140,7 +194,9 @@ def parser() -> argparse.ArgumentParser:
                      help="the URL that must answer 200 after a reload")
     add.add_argument("--reload-command", dest="reload_command", default="")
     add.add_argument("--reload-url", dest="reload_url", default="")
-    add.add_argument("--host", default="", help="a verified Fleet host (dh_…); empty = this machine")
+    add.add_argument("--host", default="",
+                     help="a verified Fleet host: its id (dh_…), name or address; empty = this "
+                          "machine")
     return p
 
 
@@ -155,7 +211,7 @@ def main(argv: Optional[list] = None, *, stdin=None) -> int:
         print("boss: no token on stdin (boss targets is started by boss.sh).", file=sys.stderr)
         return EXIT_REFUSED
     boss = Boss(os.environ.get("BOSS_RUNS_API") or "http://127.0.0.1:8000", token)
-    handler = {"list": cmd_list, "add": cmd_add}[args.command]
+    handler = {"list": cmd_list, "hosts": cmd_hosts, "add": cmd_add}[args.command]
     try:
         return handler(boss, args)
     except KeyboardInterrupt:

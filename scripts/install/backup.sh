@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # Back up a running or safely stopped Community install before an upgrade or data purge.
 set -euo pipefail
 umask 077
@@ -27,6 +30,15 @@ S3_ENDPOINT_URL="${BOSS_BACKUP_S3_ENDPOINT_URL:-}"
 SESSION_KEYS_FILE=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ARCHIVE_HELPER="$SCRIPT_DIR/backup_archive.py"
+# WINDOWS: mkdir -m 700 means nothing to NTFS; give a directory this script just created an
+# owner-only ACL that what it holds inherits (scripts/install/windows_acl.py). The key files
+# themselves get theirs from backup_archive.py. A no-op on macOS and Linux.
+win_private_dir() {
+  case "$(uname -s 2>/dev/null)" in
+    Windows) python3 "$SCRIPT_DIR/windows_acl.py" secure "$1" >/dev/null || {
+      echo "Could not make $1 private (owner-only NTFS permissions); the reason is above." >&2; exit 1; } ;;
+  esac
+}
 
 usage() {
   cat <<'EOF'
@@ -227,11 +239,11 @@ boss_sudo_scope_safe() {
   _boss_docker_endpoint="$(docker context inspect default --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" || return 1
   [ "$_boss_docker_endpoint" = unix:///var/run/docker.sock ]
 }
-# A Mac has no sudo fallback: there, "Docker is unavailable" means Docker Desktop or the Colima
+# A Mac or Windows has no sudo fallback: there, "Docker is unavailable" means Docker Desktop or the Colima
 # profile is not running (or DOCKER_CONTEXT names another daemon). Say that, not the sudo text.
 # Prints the guidance and returns 0 on macOS; returns 1 elsewhere (the caller then goes on).
 boss_docker_unavailable_hint() {
-  [ "$(uname -s 2>/dev/null)" = Darwin ] || return 1
+  case "$(uname -s 2>/dev/null)" in Darwin|Windows) ;; *) return 1 ;; esac
   _boss_docker_context="$(docker context show 2>/dev/null || true)"
   echo "Docker is not running for the selected context${_boss_docker_context:+ ($_boss_docker_context)}. Start Docker Desktop, or your Colima profile (colima start <profile>), check 'docker context ls' and 'docker info', then run this again. See docs/community/COLIMA.md." >&2
   return 0
@@ -338,6 +350,7 @@ fi
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP="$BACKUP_ROOT/boss-$STAMP-$$"
 mkdir -m 700 "$BACKUP"
+win_private_dir "$BACKUP"
 trap 'rm -rf "$BACKUP"' EXIT
 # Temporary inspection material stays inside the private incomplete archive.
 SESSION_KEYS_FILE="$BACKUP/.excluded-sessions.json"

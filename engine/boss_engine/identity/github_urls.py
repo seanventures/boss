@@ -274,6 +274,83 @@ def _untagged(token: object, target: str, where: str) -> None:
             "it with its host (github_urls.tag)")
 
 
+#: GitHub Enterprise Servers on a private network a token may be sent to (`.env`, comma-separated
+#: host names or addresses, exact). Empty: a name must resolve to public addresses only.
+PRIVATE_SERVERS_ENV = "BOSS_GITHUB_PRIVATE_SERVERS"
+
+
+class UnsafeServerAddress(CrossHostCredential):
+    """A GitHub server name resolved to an address a token is never sent to (loopback,
+    link-local / cloud metadata, multicast, unspecified), or to a private one the operator did
+    not list in BOSS_GITHUB_PRIVATE_SERVERS."""
+
+
+def private_servers() -> frozenset[str]:
+    return frozenset(h.strip().lower() for h in os.environ.get(PRIVATE_SERVERS_ENV, "").split(",")
+                     if h.strip())
+
+
+def address_problem(host: str, address: str) -> Optional[str]:
+    """Why a token may not go to ``address`` (what ``host`` resolved to), or None. The rule the
+    console's paste and every connect apply alike (BOSSAPP-1593)."""
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return f"{host} resolved to {address!r}, which is not an address"
+    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        return f"{host} resolves to {ip}, a loopback or link-local address; a token is never sent there"
+    if not ip.is_global and host.lower() not in private_servers() and str(ip) not in private_servers():
+        return (f"{host} resolves to {ip}, a private address; list it in {PRIVATE_SERVERS_ENV} "
+                "if it is your GitHub Enterprise Server")
+    return None
+
+
+def needs_address_check(host: str) -> bool:
+    """A NAME a GitHub credential is sent to that could be re-pointed (DNS rebinding): not
+    github.com's own hosts, not the install's own configured GitHub (the operator's .env), and
+    not an address literal (nothing to rebind)."""
+    import ipaddress
+
+    h = (host or "").lower().rstrip(".").strip("[]")
+    if not h or h in PUBLIC_HOSTS:
+        return False
+    try:
+        ipaddress.ip_address(h)
+        return False
+    except ValueError:
+        pass
+    from urllib.parse import urlsplit
+
+    install = {(urlsplit(u).hostname or "").lower() for u in (install_api_base(), web_base())}
+    return h not in install
+
+
+def checked_addresses(host: str, port: int = 443) -> list[str]:
+    """The addresses ``host`` resolves to NOW, each held to `address_problem` (raises
+    UnsafeServerAddress); [] when the name does not resolve (the request fails on its own)."""
+    import socket
+
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        return []
+    out: list[str] = []
+    for info in infos:
+        address = str(info[4][0])
+        why = address_problem(host, address)
+        if why:
+            import logging
+
+            logging.getLogger("boss.github.credentials").warning(
+                "github.unsafe_address_refused host=%s address=%s", host, address)
+            raise UnsafeServerAddress(why)
+        if address not in out:
+            out.append(address)
+    return out
+
+
 def check_send(token: object, url: object, *, where: str = "http") -> None:
     """THE send-point check. Call it wherever a GitHub token is put on the wire (an HTTP request,
     a git credential header): raises :class:`CrossHostCredential` (and logs/audits it) when the
@@ -285,6 +362,10 @@ def check_send(token: object, url: object, *, where: str = "http") -> None:
         _refuse(token, target, where)
     if not isinstance(token, GitHubCredential):
         _untagged(token, target, where)
+    # WHERE THE NAME POINTS NOW, not only when it was pasted (DNS rebinding, review of #484).
+    host = target.rsplit(":", 1)[0] if target.count(":") == 1 else target
+    if needs_address_check(host):
+        checked_addresses(host)
 
 
 def account_type(raw: object) -> Optional[str]:

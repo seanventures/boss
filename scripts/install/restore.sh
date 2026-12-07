@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # Restore a complete private archive into a fresh, explicitly named local stack.
 set -euo pipefail
 umask 077
@@ -121,11 +124,11 @@ boss_sudo_scope_safe() {
   _boss_docker_endpoint="$(docker context inspect default --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" || return 1
   [ "$_boss_docker_endpoint" = unix:///var/run/docker.sock ]
 }
-# A Mac has no sudo fallback: there, "Docker is unavailable" means Docker Desktop or the Colima
+# A Mac or Windows has no sudo fallback: there, "Docker is unavailable" means Docker Desktop or the Colima
 # profile is not running (or DOCKER_CONTEXT names another daemon). Say that, not the sudo text.
 # Prints the guidance and returns 0 on macOS; returns 1 elsewhere (the caller then goes on).
 boss_docker_unavailable_hint() {
-  [ "$(uname -s 2>/dev/null)" = Darwin ] || return 1
+  case "$(uname -s 2>/dev/null)" in Darwin|Windows) ;; *) return 1 ;; esac
   _boss_docker_context="$(docker context show 2>/dev/null || true)"
   echo "Docker is not running for the selected context${_boss_docker_context:+ ($_boss_docker_context)}. Start Docker Desktop, or your Colima profile (colima start <profile>), check 'docker context ls' and 'docker info', then run this again. See docs/community/COLIMA.md." >&2
   return 0
