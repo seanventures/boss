@@ -1218,8 +1218,9 @@ def stored_proposal(connection: Connection, project_id: str, version_id: str, ke
     try:
         with connection.begin_nested():
             row = connection.execute(text(
-                f"SELECT proposal FROM {TABLE} WHERE project_id = :p AND workflow_version_id = :v "
-                "AND brief_hash = :k AND fingerprint = :f"),
+                f"UPDATE {TABLE} SET used_at = now() WHERE project_id = :p "
+                "AND workflow_version_id = :v AND brief_hash = :k AND fingerprint = :f "
+                "RETURNING proposal"),
                 {"p": project_id, "v": version_id, "k": key, "f": print_}).scalar()
     except Exception:  # noqa: BLE001 — no table yet: nothing kept
         return None
@@ -1238,7 +1239,7 @@ def store_proposal(connection: Connection, project_id: str, version_id: str, key
                 f"INSERT INTO {TABLE} (id, project_id, workflow_version_id, brief_hash, "
                 "fingerprint, proposal) VALUES (:id, :p, :v, :k, :f, CAST(:j AS JSONB)) "
                 "ON CONFLICT (project_id, workflow_version_id, brief_hash, fingerprint) DO UPDATE "
-                "SET proposal = EXCLUDED.proposal, created_at = now()"),
+                "SET proposal = EXCLUDED.proposal, created_at = now(), used_at = now()"),
                 {"id": make_id("wss"), "p": project_id, "v": version_id, "k": key, "f": print_,
                  "j": json.dumps(proposal, default=str)})
     except Exception:  # noqa: BLE001 — a judgment not kept is judged again next time
@@ -1317,8 +1318,9 @@ def _inherited(connection: Connection, project_id: str, parent_run_id: Optional[
     if set((staffing.get("steps") or {})) != {str(s.get("id")) for s in spec.get("steps") or []
                                               if isinstance(s, dict) and s.get("id")}:
         return None
-    if staffing.get("settled") == "rule" and staffing.get("restaff") != "done":
-        return None
+    if staffing.get("settled") == "rule" and staffing.get("restaff") == "pending" \
+            and not _stale_pending(staffing):
+        return None  # its own judgment is still landing: the child starts plain, re-staffed
     return {**staffing, "settled": "inherited", "inherited_from": parent_run_id}
 
 
@@ -1386,17 +1388,18 @@ def _pinned(spec: dict[str, Any], steps: dict[str, Any], keep: set[str]) -> dict
 
 
 def _covered(connection: Connection, project_id: str, run_id: str, role_key: str) -> bool:
-    """May `role_key` act on this run under the authority recorded on it? An agent outside
-    the run's grant is never moved onto a step after the person consented."""
+    """May `role_key` act on this run under the grant recorded on it? A step never moves to an
+    agent the person did not consent to: a run with no grant, or an agent with no identity, is
+    refused too (the step stays as it is, plain)."""
     try:
         from ..identity import consent, grants, runs
 
         acting = consent.recorded_authority(connection, run_id)
         if acting is None or not acting.grant_id:
-            return True
+            return False
         agent_id = runs.agent_for_role(connection, project_id, role_key)
         if not agent_id:
-            return True
+            return False
         g = grants.load(acting.grant_id, db=connection)
         return g is not None and grants.is_live(g) and agent_id in set(g.agent_ids)
     except Exception:  # noqa: BLE001 — unsure is no
@@ -1421,13 +1424,24 @@ def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
         staffing = run_input.get(RUN_STAFFING)
         if not isinstance(staffing, dict) or staffing.get("restaff") != "pending":
             return {"status": "skipped", "reason": "nothing pending"}
+        if _stale_pending(staffing):
+            # Left pending by a restart: the run keeps its plain role agents.
+            with connection.begin_nested():
+                connection.execute(text(
+                    "UPDATE workflow_runs SET input = jsonb_set(input, :path, '\"expired\"') "
+                    "WHERE id = :r AND project_id = :p"),
+                    {"path": "{" + RUN_STAFFING + ",restaff}", "r": run_id, "p": project_id})
+            connection.commit()
+            return {"status": "skipped", "reason": "pending too long"}
         version_id = str(run["workflow_version_id"])
         version = workflows._version_row(connection, project_id, version_id)  # noqa: SLF001
         spec = workflows._published_spec(  # noqa: SLF001
             version["spec"], workflows.project_roster(connection, project_id))
         brief = brief_of(run_input)
-        card = run_input.get(step_agents.RUN_STEP_AGENTS)
-        card = set(card) if isinstance(card, dict) else set()
+        card_map = run_input.get(step_agents.RUN_STEP_AGENTS)
+        card_map = {str(k): str(v or "").strip().lower() for k, v in card_map.items()} \
+            if isinstance(card_map, dict) else {}
+        card = set(card_map)
         started = {str(s) for s in connection.execute(text(_STARTED_SQL),
                                                       {"r": run_id, "p": project_id}).scalars()}
         old = dict(staffing.get("steps") or {})
@@ -1463,18 +1477,11 @@ def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
             started |= {str(s) for s in connection.execute(
                 text(_STARTED_SQL), {"r": run_id, "p": project_id}).scalars()}
             steps = dict(now_staffing.get("steps") or {})
-            moved = []
+            moved: list[str] = []
             if _judged(judged):
-                for sid, entry in (judged.get("steps") or {}).items():
-                    if sid in started or sid in card or sid not in steps:
-                        continue
-                    agent = entry.get("agent")
-                    if agent and agent != steps[sid].get("agent") \
-                            and not _covered(connection, project_id, run_id, agent):
-                        continue
-                    if entry != steps[sid]:
-                        moved.append(sid)
-                    steps[sid] = entry
+                steps, moved = apply_judgment(
+                    spec, steps, judged.get("steps") or {}, started=started, card=card_map,
+                    covered=lambda agent: _covered(connection, project_id, run_id, agent))
             now_staffing.update({"steps": steps, "restaff": "done" if _judged(judged)
                                  else str(status or "undecided"),
                                  "model": judged.get("model") or now_staffing.get("model"),
@@ -1489,6 +1496,61 @@ def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
             emit_event(connection, project_id, "workflow.run_restaffed", "boss",
                        "workflow_run", run_id, {"moved": moved, "status": status})
     return {"status": status, "moved": moved}
+
+
+def apply_judgment(spec: dict[str, Any], steps: dict[str, Any], judged: dict[str, Any], *,
+                   started: set[str], card: dict[str, str],
+                   covered: Callable[[str], bool]) -> tuple[dict[str, Any], list[str]]:
+    """THE RE-STAFF'S APPLY, pure: `steps` (the run's entries) with the judged entries applied
+    where they may be, and which steps moved. Never a step that started, never one the start
+    card named, never onto an agent `covered` refuses. Then SEPARATION OF DUTIES is checked
+    against the agents every step will FINALLY have — started and refused steps keep their
+    plain agent, a card's step its card agent — and any applied entry that puts one agent on
+    both a build and a check step of this run is dropped, until none crosses."""
+    sides = {str(st.get("id")): _side(_capability(st)[0]) for st in spec.get("steps") or []
+             if isinstance(st, dict) and st.get("id")}
+    applied: dict[str, Any] = {}
+    for sid, entry in judged.items():
+        if sid in started or sid in card or sid not in steps or entry == steps[sid]:
+            continue
+        agent = entry.get("agent")
+        if agent and agent != steps[sid].get("agent") and not covered(agent):
+            continue
+        applied[sid] = entry
+
+    def final(sid: str) -> str:
+        if sid in card and card[sid]:
+            return card[sid]
+        return str(((applied.get(sid) or steps.get(sid)) or {}).get("agent") or "")
+
+    while True:
+        on = {"build": set(), "check": set()}
+        for sid, side in sides.items():
+            if side and final(sid):
+                on[side].add((final(sid), sid))
+        crossing = next((sid for sid in sorted(applied) if sides.get(sid)
+                         and any(agent == final(sid) and other != sid for agent, other in
+                                 on["check" if sides[sid] == "build" else "build"])), None)
+        if crossing is None:
+            break
+        applied.pop(crossing)
+    out = {**steps, **applied}
+    return out, sorted(applied)
+
+
+#: A run left `restaff: pending` longer than this (a restart lost its thread) keeps its plain
+#: role agents: it is never re-staffed late, and a child run inherits it as it is.
+STALE_PENDING_MINUTES = 30
+
+
+def _stale_pending(staffing: dict[str, Any]) -> bool:
+    if staffing.get("restaff") != "pending":
+        return False
+    try:
+        at = datetime.fromisoformat(str(staffing.get("at")))
+    except ValueError:
+        return True
+    return (datetime.now(timezone.utc) - at).total_seconds() > STALE_PENDING_MINUTES * 60
 
 
 def _json_dumps(value: Any) -> str:

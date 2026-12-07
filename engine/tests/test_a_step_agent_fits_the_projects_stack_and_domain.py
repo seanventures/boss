@@ -442,6 +442,7 @@ def test_a_slow_judgment_starts_plain_and_lands_after_the_commit(pg_engine, comm
         return _ui_b(c, s, p, b, close)
 
     monkeypatch.setattr(ss, "ask_model", slow)
+    monkeypatch.setattr(ss, "_covered", lambda *a: True)  # the person's grant covers them
     began = time.monotonic()
     given = ss.settle_for_start(pg_engine, _real(), pid, run_input=BRIEF, workflow_key="spd",
                                 wait_s=0.2)
@@ -459,6 +460,7 @@ def test_a_slow_judgment_starts_plain_and_lands_after_the_commit(pg_engine, comm
 
 def _plain_run(pg_engine, pid, version_id, monkeypatch, run_input=BRIEF):
     monkeypatch.setattr(ss, "after_start", lambda *a, **k: None)
+    monkeypatch.setattr(ss, "_covered", lambda *a: True)  # the person's grant covers them
     run_id = _start(pg_engine, pid, version_id, run_input)
     assert _staffing(pg_engine, run_id)["restaff"] == "pending"
     return run_id
@@ -563,3 +565,101 @@ def test_a_judged_specialist_runs_as_proposed_and_is_consented_to(pg_engine, com
         roles, _, _ = consent.workflow_needs(conn, pid, {"steps": [build]}, stored)
     assert (ran["agent"], ran["how"]) == ("ui_engineer_b", "proposed")
     assert "ui_engineer_b" in roles
+
+
+# ── The re-staff's apply: separation of duties on the agents steps will FINALLY have ─────────
+
+SOD_SPEC = {"steps": [{"id": "build", "kind": "capability", "binding": {"capability": "build"}},
+                      {"id": "review", "kind": "capability", "binding": {"capability": "review"}},
+                      {"id": "research", "kind": "capability",
+                       "binding": {"capability": "research"}}]}
+PLAIN_STEPS = {"build": {"agent": "engineering_captain", "how": "default", "weak": True},
+               "review": {"agent": "qa", "how": "default", "weak": True},
+               "research": {"agent": "pm", "how": "default", "weak": True}}
+SWAP = {"build": {"agent": "frontend_engineer", "how": "model"},
+        "review": {"agent": "engineering_captain", "how": "model"},
+        "research": {"agent": "first_principles_researcher", "how": "model"}}
+
+
+def _apply(*, started=(), card=None, refuse=()):
+    return ss.apply_judgment(SOD_SPEC, dict(PLAIN_STEPS), SWAP, started=set(started),
+                             card=card or {}, covered=lambda agent: agent not in refuse)
+
+
+def test_the_judgment_applies_whole_when_nothing_crosses():
+    steps, moved = _apply()
+    assert moved == ["build", "research", "review"]
+    assert steps["review"]["agent"] == "engineering_captain"
+    assert steps["build"]["agent"] == "frontend_engineer"
+
+
+def test_a_build_that_started_mid_judgment_keeps_its_reviewer_off_it():
+    """The build started with the plain captain while the judgment ran: the judged review by
+    that same captain would check its own build, so it is dropped."""
+    steps, moved = _apply(started={"build"})
+    assert steps["build"]["agent"] == "engineering_captain"
+    assert steps["review"]["agent"] == "qa" and "review" not in moved
+    assert "research" in moved, "a step on neither side still moves"
+
+
+def test_a_refused_move_never_lets_the_plain_builder_review():
+    steps, moved = _apply(refuse={"frontend_engineer"})
+    assert steps["build"]["agent"] == "engineering_captain"
+    assert steps["review"]["agent"] == "qa" and moved == ["research"]
+
+
+def test_a_start_card_builder_is_never_the_judged_reviewer():
+    steps, moved = _apply(card={"build": "engineering_captain"})
+    assert "build" not in moved and steps["review"]["agent"] == "qa"
+
+
+def test_applying_twice_changes_nothing():
+    once, _ = _apply()
+    twice, moved = ss.apply_judgment(SOD_SPEC, once, SWAP, started=set(), card={},
+                                     covered=lambda agent: True)
+    assert twice == once and moved == []
+
+
+class _Grant:
+    def __init__(self, agents):
+        self.agent_ids = agents
+
+
+@pytest.mark.parametrize("authority, agent, grant, ok", [
+    (None, "agt_fe", None, False),                       # no authority recorded on the run
+    ("no_grant", "agt_fe", None, False),                 # a run with no grant
+    ("grant", None, _Grant(["agt_fe"]), False),          # an agent with no identity
+    ("grant", "agt_fe", _Grant(["agt_qa"]), False),      # the agent left (was never in) the grant
+    ("grant", "agt_fe", _Grant(["agt_fe"]), True),
+], ids=["no-authority", "no-grant", "no-identity", "outside-the-grant", "covered"])
+def test_a_step_moves_only_to_an_agent_the_person_consented_to(monkeypatch, authority, agent,
+                                                              grant, ok):
+    from boss_engine.identity import consent, grants, runs
+    from boss_engine.identity.lineage import Acting
+
+    acting = None if authority is None else Acting(
+        principal_id="usr_1", org_id="org_1",
+        grant_id="grt_1" if authority == "grant" else None)
+    monkeypatch.setattr(consent, "recorded_authority", lambda db, run_id: acting)
+    monkeypatch.setattr(runs, "agent_for_role", lambda db, p, r: agent)
+    monkeypatch.setattr(grants, "load", lambda gid, db=None: grant)
+    monkeypatch.setattr(grants, "is_live", lambda g: True)
+    assert ss._covered(None, "p", "wfr_1", "frontend_engineer") is ok  # noqa: SLF001
+
+
+def test_a_pending_restaff_left_by_a_restart_ages_out():
+    from datetime import datetime, timedelta, timezone
+
+    old = (datetime.now(timezone.utc) - timedelta(minutes=ss.STALE_PENDING_MINUTES + 1))
+    assert ss._stale_pending({"restaff": "pending", "at": old.isoformat()})  # noqa: SLF001
+    assert not ss._stale_pending({"restaff": "pending",  # noqa: SLF001
+                                  "at": datetime.now(timezone.utc).isoformat()})
+    assert not ss._stale_pending({"restaff": "done", "at": old.isoformat()})  # noqa: SLF001
+
+
+def test_kept_judgments_age_out_with_their_prompt_text():
+    from boss_engine.services import telemetry_retention
+
+    policy = telemetry_retention.POLICY_BY_KEY["step_staffing_proposals"]
+    assert (policy.table, policy.ts, policy.default_days) == ("step_staffing_proposals",
+                                                              "used_at", 30)

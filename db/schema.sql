@@ -3468,8 +3468,13 @@ CREATE TABLE IF NOT EXISTS step_staffing_proposals (
   fingerprint TEXT NOT NULL,
   proposal JSONB NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- Touched on every reuse; telemetry_retention deletes rows unused for 30 days (and with
+  -- them the prompt text a proposal carries).
+  used_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (project_id, workflow_version_id, brief_hash, fingerprint)
 );
+CREATE INDEX IF NOT EXISTS idx_step_staffing_proposals_used
+  ON step_staffing_proposals(used_at);
 
 -- Model-agnostic agent toolchain intake. Third-party prompts, hooks, MCP
 -- configuration, commands, and scripts are untrusted supply-chain inputs.
