@@ -71,6 +71,7 @@ The console, the Metatron terminal, the CLI, and MCP call the same API. [How the
 ## Where to go next
 
 - [Documentation](https://boss.sean.network/docs/)
+- [Onboard partner configs on your own API gateway](docs/community/ONBOARD_PARTNER_CONFIGS.md): the "Onboard a config file" workflow on your gateway's repository.
 - The [fifteen example workflows](examples/README.md). Installing an example, or an agent definition, does not start work.
 - [Contributing](CONTRIBUTING.md)
 - [Apache License 2.0](LICENSE). Other components keep their own licenses ([notices](THIRD-PARTY-NOTICES.md)).

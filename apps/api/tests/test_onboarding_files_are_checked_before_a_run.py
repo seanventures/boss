@@ -83,6 +83,68 @@ def test_the_guides_templates_pass():
     assert not _levels(report, "error") and not _levels(report, "warning")
 
 
+def _guide_yaml_blocks():
+    import re
+    guide = (REPO / "docs/community/ONBOARD_PARTNER_CONFIGS.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```yaml\n(.*?)```", guide, re.S)
+    first = {b.split(":", 1)[0]: b for b in reversed(blocks)}
+    return guide, first
+
+
+def test_the_guide_on_disk_passes_and_names_the_check():
+    """The templates as the guide prints them (not a copy) pass, and the guide names the check
+    a reader runs before a run: the CLI, its --default-branch form and the endpoint."""
+    guide, blocks = _guide_yaml_blocks()
+    files = {".boss/validators.yaml": blocks["validators"],
+             ".boss/rulesets/gateway.yaml": blocks["ruleset"],
+             ".boss/contract_tests.yaml": blocks["cases"]}
+    report = _check(files, paths=["tools/partner_lint.py", "config/partners/x.yaml", *files])
+    assert report["ok"] is True, report["problems"]
+    assert not _levels(report, "error") and not _levels(report, "warning")
+    for words in ("boss check-onboarding", "--default-branch",
+                  "POST /v1/projects/{id}/onboarding/check", "onboard_config_file",
+                  "api_gateway_onboarding__retired", "BOSS_CONFIG_TARGET_DIRS",
+                  "/var/lib/boss/config-targets/", "BOSS_GITHUB_PRIVATE_SERVERS",
+                  "BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS", "BOSS_CONFIG_RELOAD_URLS"):
+        assert words in guide, words
+
+
+def _flags(parser):
+    """Every option string an argparse parser (and its subparsers) accepts."""
+    import argparse
+    out = set()
+    for action in parser._actions:
+        out.update(action.option_strings)
+        if isinstance(action, argparse._SubParsersAction):
+            for sub in action.choices.values():
+                out |= _flags(sub)
+    return out
+
+
+def _script(name):
+    spec = importlib.util.spec_from_file_location(
+        f"_guide_{name}", REPO / "scripts/install" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_every_flag_the_guide_uses_exists_in_the_cli():
+    """The guide's `boss check-onboarding` and `boss targets` flags are the CLIs' own."""
+    guide, _ = _guide_yaml_blocks()
+    check = _flags(_script("boss_check_onboarding").parser())
+    targets = _flags(_script("boss_targets").parser())
+    for flag in ("--project", "--default-branch", "--json"):
+        assert flag in guide and flag in check, flag
+    for flag in ("--project", "--app", "--env", "--dir", "--health-url", "--reload-url",
+                 "--host", "--json"):
+        assert flag in targets, flag
+    for flag in ("--app", "--env", "--dir", "--health-url", "--reload-url", "--host"):
+        assert flag in guide, flag
+    assert "boss targets hosts" in guide and "hosts" in _script("boss_targets").parser() \
+        ._subparsers._group_actions[0].choices
+
+
 def test_a_validators_file_that_does_not_parse_is_an_error_with_its_line():
     report = _check({**GOOD, ".boss/validators.yaml": "validators:\n  - id: x\n    run: [a\n"})
     assert report["ok"] is False

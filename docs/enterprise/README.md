@@ -14,6 +14,9 @@ does not do is said plainly. **BOSS holds no security certification** (no SOC 2,
 | [VULNERABILITY_DISCLOSURE.md](VULNERABILITY_DISCLOSURE.md) | How to report a vulnerability; root pointer is [SECURITY.md](../../SECURITY.md) |
 | [SUPPORT_AND_SLA.md](SUPPORT_AND_SLA.md) | **Draft** support model with the decisions still open |
 
+To run partner config onboarding on your own API gateway, follow
+[Onboard partner configs on your own API gateway](../community/ONBOARD_PARTNER_CONFIGS.md).
+
 The shorter pack for a guided preview is
 [docs/security/SECURITY_REVIEW_PACK.md](../security/SECURITY_REVIEW_PACK.md); where the two differ,
 this pack is the newer check of the code.
