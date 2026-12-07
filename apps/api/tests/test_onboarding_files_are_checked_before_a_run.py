@@ -109,6 +109,42 @@ def test_the_guide_on_disk_passes_and_names_the_check():
         assert words in guide, words
 
 
+def _flags(parser):
+    """Every option string an argparse parser (and its subparsers) accepts."""
+    import argparse
+    out = set()
+    for action in parser._actions:
+        out.update(action.option_strings)
+        if isinstance(action, argparse._SubParsersAction):
+            for sub in action.choices.values():
+                out |= _flags(sub)
+    return out
+
+
+def _script(name):
+    spec = importlib.util.spec_from_file_location(
+        f"_guide_{name}", REPO / "scripts/install" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_every_flag_the_guide_uses_exists_in_the_cli():
+    """The guide's `boss check-onboarding` and `boss targets` flags are the CLIs' own."""
+    guide, _ = _guide_yaml_blocks()
+    check = _flags(_script("boss_check_onboarding").parser())
+    targets = _flags(_script("boss_targets").parser())
+    for flag in ("--project", "--default-branch", "--json"):
+        assert flag in guide and flag in check, flag
+    for flag in ("--project", "--app", "--env", "--dir", "--health-url", "--reload-url",
+                 "--host", "--json"):
+        assert flag in targets, flag
+    for flag in ("--app", "--env", "--dir", "--health-url", "--reload-url", "--host"):
+        assert flag in guide, flag
+    assert "boss targets hosts" in guide and "hosts" in _script("boss_targets").parser() \
+        ._subparsers._group_actions[0].choices
+
+
 def test_a_validators_file_that_does_not_parse_is_an_error_with_its_line():
     report = _check({**GOOD, ".boss/validators.yaml": "validators:\n  - id: x\n    run: [a\n"})
     assert report["ok"] is False

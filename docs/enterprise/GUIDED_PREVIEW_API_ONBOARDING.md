@@ -28,7 +28,7 @@ What the **Onboard a config file** workflow uses:
 | Contract tests | `.boss/contract_tests.yaml` in the gateway repository | What staging must answer |
 | Northgate sample | `tests/e2e/fixtures/northgate-gateway/` | The three files filled in, with partner files |
 
-An older workflow spec, `packages/specpack/workflows/api_gateway_onboarding.yaml`, is still seeded into every project as **Northgate API Gateway Onboarding**. Use **Onboard a config file** instead.
+An older workflow spec, `packages/specpack/workflows/api_gateway_onboarding.yaml` (**Northgate API Gateway Onboarding**), is retired (`retired: true`). A new project does not get it. In a project that has it, BOSS takes it out of **Workflows** and renames its key `api_gateway_onboarding__retired`; its past runs are kept and still open. Use **Onboard a config file**. The Library's **API gateway onboarding** template, an editable copy of **Onboard a config file**, takes over the freed key `api_gateway_onboarding`.
 
 Reference material, **not loaded by BOSS's pack loader** (`specpack.list_available_packs` reads only `packs/*.yaml`) and not used by the workflow:
 

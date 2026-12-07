@@ -193,7 +193,10 @@ cases:
 
 ### Check the files before a run
 
-From a working copy of the repository, or against what is merged on the default branch:
+Run this on the install machine, where the `boss` command is installed. It needs the install's `.env` and compose file, so a working copy you check must be on that machine too. On another machine, use `--default-branch`, which reads what is merged.
+
+It signs as you, with a personal access token (`boss_pat_…`) made in **Account › Access tokens**. It reads `BOSS_TOKEN` or the token `boss login` kept. Otherwise it asks for one on the terminal. `<project>` is the project's id, the one in the console's address bar. Inside a working copy made with `boss clone`, you can leave `--project` out.
+
 
 ```bash
 boss check-onboarding --project <project>                    # this folder
@@ -213,7 +216,7 @@ A target is the directory a gateway reads partner files from, plus a health URL.
 BOSS_CONFIG_DEPLOY_ROOTS=/srv/gateway
 ```
 
-A target's directory must sit under one of these roots (comma-separated). If your gateway needs a reload command, list it too, one per line: `BOSS_CONFIG_RELOAD_COMMANDS=...`. BOSS runs only commands that match exactly. A reload URL must be a loopback address, the target's own host, or one of `BOSS_CONFIG_RELOAD_URLS` (comma-separated exact URLs). A gateway that watches its directory needs no reload.
+A target's directory must sit under one of these roots (comma-separated). If your gateway needs a reload command, list it too: `BOSS_CONFIG_RELOAD_COMMANDS=nginx -s reload`. For several commands, write a JSON list on the one line: `BOSS_CONFIG_RELOAD_COMMANDS=["cmd a","cmd b"]`. BOSS runs only commands that match exactly. A reload URL must be a loopback address, the target's own host, or one of `BOSS_CONFIG_RELOAD_URLS` (comma-separated exact URLs). A gateway that watches its directory needs no reload.
 
 **Then add each gateway's machine.** In **Infra › Fleet**, click **+ Add › Host**, and follow [Deploy an app](DEPLOY_A_STACK.md) to verify the SSH connection. Choose the machine, not **This machine**: on an install, **This machine** is BOSS's own container, which your gateway cannot read.
 
