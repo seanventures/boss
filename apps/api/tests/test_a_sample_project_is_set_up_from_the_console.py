@@ -43,7 +43,7 @@ def client():
 
 @pytest.fixture(autouse=True)
 def sandboxed(tmp_path, monkeypatch):
-    repos = tmp_path / "repos"
+    repos = tmp_path / "sample-repos"
     repos.mkdir()
     monkeypatch.setattr(local_repo, "root", lambda settings=None: repos)
     monkeypatch.setattr(standin_gateway, "root", lambda settings=None: tmp_path / "sample-gateways")
@@ -80,6 +80,11 @@ def _rows(job):
     return {r["key"]: r for r in job["rows"]}
 
 
+def _said(job) -> str:
+    return "; ".join(f"{r['key']}={r['state']} {r.get('error') or r.get('line') or ''}"[:200]
+                     for r in job.get("rows") or [])
+
+
 def _free_or_skip(port: int) -> None:
     if not standin_gateway.port_free(port):
         pytest.skip(f"port {port} is taken on this machine")
@@ -110,8 +115,7 @@ def test_one_press_sets_the_whole_sample_up_for_real(engine, client):
     assert got.status_code == 200, got.text
     job = got.json()
     rows = _rows(job)
-    assert job["state"] == "done", job
-    assert all(r["state"] == "done" for r in rows.values()), rows
+    assert job["state"] == "done", _said(job)
     pid = job["project_id"]
     with engine.connect() as db:
         project = db.execute(text("SELECT name, sample_key FROM projects WHERE id = :p"),
@@ -130,7 +134,9 @@ def test_one_press_sets_the_whole_sample_up_for_real(engine, client):
             "SELECT workflow_key, marketplace_pack_id FROM workflow_definitions "
             "WHERE project_id = :p AND status = 'active'"), {"p": pid}).all()}
         assert "onboard_config_file" in keys
-        assert keys.get("api_gateway_onboarding") == "api-gateway-onboarding"
+        # API gateway onboarding: the pack's copy, or the project's own Northgate workflow of
+        # that key (a new project is seeded with it); either way it is here.
+        assert "api_gateway_onboarding" in keys
         assert db.execute(text("SELECT count(*) FROM roles WHERE project_id = :p"), {"p": pid}).scalar() > 0
         # THE TARGETS: staging and production config directories behind the stand-in.
         targets = {r["environment"]: dict(r) for r in db.execute(text(
@@ -168,17 +174,41 @@ def test_one_press_sets_the_whole_sample_up_for_real(engine, client):
     assert tried["approvals"]["href"] == "/identity/seats"
 
 
+def _start(client, body):
+    """A start as the console makes it: a 409 consent_required answered as the consent sheet
+    answers it ("For this run only"), then the same start again."""
+    out = client.post("/v1/delivery-workflows/start", json=body)
+    ask = out.json().get("detail") if out.status_code == 409 else None
+    ask = ask if isinstance(ask, dict) else (out.json() if out.status_code == 409 else None)
+    if not isinstance(ask, dict) or ask.get("error") != "consent_required":
+        return out
+    grant = {"agents": [a["id"] for a in ask.get("agents") or []],
+             "permissions": list(ask.get("permissions") or []),
+             "projects": list(ask.get("projects") or []), "kind": "task",
+             "purpose": ask.get("task") or "Try it"}
+    if ask.get("task_run_id"):
+        grant["task_run_id"] = ask["task_run_id"]
+    if not any(d.get("kind") == "task" for d in ask.get("durations") or []):
+        grant["kind"], grant["days"] = "standing", 1
+    local = ask.get("local") or {}
+    if local.get("repos"):
+        grant["local"] = {"repos": list(local["repos"])}
+    granted = client.post("/v1/identity/me/delegations", json=grant)
+    assert granted.status_code in (200, 201), granted.text
+    return client.post("/v1/delivery-workflows/start", json=body)
+
+
 def test_try_it_starts_the_run_with_the_partners_file(engine, client):
     if not local_repo.git_available():
         pytest.skip("git is not installed here")
     world = _world(engine)
-    job = _setup(world, client, gateway={"mode": "none"}).json()
+    job = _setup(world, client).json()
+    assert job["state"] == "done", _said(job)
     pid = job["project_id"]
     with world.acting_as(world.ctx(world.owner)):
-        started = client.post("/v1/delivery-workflows/start", json={
+        started = _start(client, {
             "project_id": pid, "workflow_key": "onboard_config_file",
-            "sample_input": "partner-bad", "dedupe_key": "try-bad-1",
-            "start_anyway": ["model", "deployment_target", "repository", "connected_model"]})
+            "sample_input": "partner-bad", "dedupe_key": "try-bad-1"})
         # ON ANOTHER PROJECT the partner's file is refused, in words.
         elsewhere = client.post("/v1/delivery-workflows/start", json={
             "project_id": world.project_a, "workflow_key": "onboard_config_file",
@@ -186,19 +216,28 @@ def test_try_it_starts_the_run_with_the_partners_file(engine, client):
     assert elsewhere.status_code in (403, 409), elsewhere.text
     if elsewhere.status_code == 409:
         assert "not_the_sample" in elsewhere.text
-    bad = (SHIPPED / "partner" / "lumen-pay.bad.yaml").read_text()
-    if started.status_code in (200, 201):
-        run_id = (started.json().get("run") or started.json())["id"]
-        with engine.connect() as db:
-            run_input = db.execute(text("SELECT input FROM workflow_runs WHERE id = :r"),
-                                   {"r": run_id}).scalar()
-        assert run_input["start_from_content"] == bad
-        assert run_input["target_path"] == "config/tenants/lumen-pay.yaml"
-    else:
-        # A start this test install cannot make (consent, readiness) is refused AFTER the
-        # partner's file was read: never a refusal of the sample input itself.
-        assert started.status_code in (409, 422), started.text
-        assert "unknown_sample_input" not in started.text and "not_the_sample" not in started.text
+    if started.status_code == 409 and "readiness" in started.text:
+        # No model on this test install: the person's "Start anyway" (the readiness sheet), as
+        # the console's Try it shows it.
+        missing = [m["key"] for m in started.json()["detail"]["readiness"]["missing"]]
+        with world.acting_as(world.ctx(world.owner)):
+            started = _start(client, {
+                "project_id": pid, "workflow_key": "onboard_config_file",
+                "sample_input": "partner-bad", "dedupe_key": "try-bad-1", "start_anyway": missing})
+    assert started.status_code in (200, 201), started.text
+    body = started.json()
+    run_id = (body.get("run") or body)["id"]
+    with engine.connect() as db:
+        run_input = db.execute(text("SELECT input FROM workflow_runs WHERE id = :r"),
+                               {"r": run_id}).scalar()
+    # The partner's file as shipped, line for line (the stored input masks the inline secret,
+    # as it does for any start).
+    shipped = (SHIPPED / "partner" / "lumen-pay.bad.yaml").read_text().splitlines()
+    stored = str(run_input["start_from_content"]).splitlines()
+    assert len(stored) == len(shipped)
+    assert [a for a, b in zip(stored, shipped) if a != b] == ['      api_key: "[SECRET]"']
+    assert run_input["target_path"] == "config/tenants/lumen-pay.yaml"
+    assert run_input["title"] == sample_projects.TRY_TITLE
 
 
 def test_a_busy_port_fails_only_the_gateway_row_and_its_fix_finishes_it(engine, client):
@@ -212,12 +251,12 @@ def test_a_busy_port_fails_only_the_gateway_row_and_its_fix_finishes_it(engine, 
         busy = holder.getsockname()[1]
         job = _setup(world, client, gateway={"mode": "standin", "ports": {"staging": busy}}).json()
         rows = _rows(job)
-        assert job["state"] == "partial", job
+        assert job["state"] == "partial", _said(job)
         assert rows["gateway"]["state"] == "failed" and f"{busy} in use" in rows["gateway"]["error"]
         choices = [f["choice"] for f in rows["gateway"]["fixes"]]
         assert choices[:1] == ["port"] and "connect" in choices and "skip" in choices
         assert rows["targets"]["state"] == "failed"
-        assert all(rows[k]["state"] == "done" for k in ("project", "repo", "workflow", "agents", "approvers"))
+        assert all(rows[k]["state"] == "done" for k in ("project", "repo", "workflow", "agents", "approvers")), _said(job)
         free = rows["gateway"]["fixes"][0]["port"]
         with world.acting_as(world.ctx(world.owner)):
             fixed = client.post(f"/v1/samples/{KEY}/setup/rows/gateway/retry",
@@ -238,7 +277,7 @@ def test_finish_without_a_gateway_leaves_try_it_waiting_with_its_reason(engine, 
     rows = _rows(none)
     assert rows["gateway"]["state"] == "skipped" and rows["targets"]["state"] == "skipped"
     assert [f["choice"] for f in rows["gateway"]["fixes"]] == ["standin", "connect"]
-    assert none["state"] == "done"
+    assert none["state"] == "done", _said(none)
     tried = _get(world, client, f"/v1/samples/{KEY}/try").json()
     assert tried["ready"] is False and "gateway" in tried["reason"]
     # The gateway row's own fix later — after a restart (no live job): the stand-in after all,

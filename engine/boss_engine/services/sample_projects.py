@@ -12,7 +12,7 @@ same service function and after the same permission check, never a direct write:
   workflow   POST /v1/delivery-workflows/catalogue/install + the pack install (workflow_marketplace)
   agents     the pack's role agents and their Passports (shipped_cast, passports)
   gateway    the bundled stand-in (standin_gateway), or the person's own gateway, preflighted
-  targets    POST /v1/projects/{p}/config-targets (config_deploy.add_config_target)
+  targets    POST /v1/projects/{p}/config-targets (config_deploy.create_config_target + the resume)
   approvers  PUT /v1/identity/seats/{seat} (approvals.set_seat), only for a VACANT seat, and only
              ever the person setting the sample up: an agent never names an approver it controls.
              Production still needs approvers who did not start the run; the sample asks the
@@ -209,6 +209,57 @@ def existing_project(connection: Any, org_id: str, key: str) -> Optional[dict[st
             "created_at": created.isoformat() if hasattr(created, "isoformat") else created}
 
 
+def add_config_target(connection: Any, settings: Any, project_id: str, environment: str, *,
+                      directory: str, reload_url: str, health_url: str, actor: str) -> dict[str, Any]:
+    """What POST /v1/projects/{p}/config-targets does after its permission check (the caller
+    checked deployment_target:manage, and deployment:production for production): the target
+    made by config_deploy.create_config_target, and any run waiting on it resumed now."""
+    from . import config_deploy
+
+    created = config_deploy.create_config_target(
+        connection, settings, project_id=project_id, app_name=GATEWAY_APP,
+        environment=environment, directory=directory, reload_url=reload_url or None,
+        health_url=health_url, actor=actor)
+    point = connection.begin_nested()
+    try:
+        from . import deploy_target_preflight
+
+        created["resumed"] = deploy_target_preflight.target_added(connection, project_id)
+        point.commit()
+    except Exception:  # noqa: BLE001 — the watcher's probe finds it either way
+        point.rollback()
+        created["resumed"] = []
+    return created
+
+
+def repoint_target(connection: Any, target_id: str, *, reload_url: Optional[str],
+                   health_url: str, actor: str) -> None:
+    """Point a sample's config target at its stand-in again (it moved to another port or
+    address): its reload and health URLs only, the same row, audited."""
+    import json
+
+    from .config_deploy import TARGET_KIND, _loads
+    from .core import emit_event
+
+    row = connection.execute(text("SELECT project_id, required_resources FROM deployment_targets "
+                                  "WHERE id = :i FOR UPDATE"), {"i": target_id}).mappings().first()
+    if row is None:
+        return
+    resources = []
+    for res in _loads(row["required_resources"], []) or []:
+        if isinstance(res, dict) and res.get("kind") == TARGET_KIND:
+            res = {**res, "reload_url": reload_url or None}
+        resources.append(res)
+    connection.execute(text(
+        "UPDATE deployment_targets SET required_resources = CAST(:r AS JSONB), "
+        "health_checks = CAST(:h AS JSONB), domains = CAST(:d AS JSONB), status = 'active', "
+        "updated_at = now() WHERE id = :i"),
+        {"r": json.dumps(resources), "d": json.dumps([health_url]),
+         "h": json.dumps([{"url": health_url, "expected_status": 200}]), "i": target_id})
+    emit_event(connection, str(row["project_id"]), "deployment_target.repointed", actor,
+               "deployment_target", target_id, {"health_url": health_url, "reload_url": reload_url})
+
+
 def _target(connection: Any, project_id: str, environment: str) -> Optional[dict[str, Any]]:
     row = connection.execute(text(
         "SELECT id, status, health_checks, required_resources FROM deployment_targets "
@@ -376,6 +427,15 @@ def _step_workflow(ctx: Context, job: Job) -> str:
     _checked(ctx, P.WORKFLOW_INSTALL.value, job.project_id)
     with begin(ctx.engine) as c:
         seed(c, job.project_id, actor=ctx.actor, only=frozenset({WORKFLOW_KEY}))
+        # The project's own API gateway onboarding workflow (the specpack's Northgate one every
+        # new project is seeded with) holds the pack copy's key: the sample keeps it, and Try it
+        # runs Onboard a config file either way. Never a failed row for a workflow that is here.
+        theirs = c.execute(text(
+            "SELECT name FROM workflow_definitions WHERE project_id = :p AND workflow_key = :k "
+            "AND marketplace_pack_id IS DISTINCT FROM :pk"),
+            {"p": job.project_id, "k": "api_gateway_onboarding", "pk": GATEWAY_PACK}).scalar()
+        if theirs:
+            return f"Onboard a config file ready · {theirs} · already here"
         try:
             got = install_pack(c, job.project_id, GATEWAY_PACK, ctx.actor)
         except workflow_marketplace.MarketplaceError as error:
@@ -501,16 +561,15 @@ def _step_targets(ctx: Context, job: Job) -> str:
                 old_reload, old_health = _target_urls(have)
                 if (old_reload or "") != reload_url or (old_health or "") != health_url \
                         or have.get("status") != "active":
-                    config_deploy.repoint_target(c, str(have["id"]), reload_url=reload_url or None,
-                                                 health_url=health_url, actor=ctx.actor)
+                    repoint_target(c, str(have["id"]), reload_url=reload_url or None,
+                                   health_url=health_url, actor=ctx.actor)
                     said.append(f"{env} pointed at the gateway")
                 else:
                     said.append(f"{env} already here")
                 continue
             try:
-                config_deploy.add_config_target(c, ctx.settings, job.project_id, {
-                    "app_name": GATEWAY_APP, "environment": env, "directory": directory,
-                    "reload_url": reload_url, "health_url": health_url}, actor=ctx.actor)
+                add_config_target(c, ctx.settings, job.project_id, env, directory=directory,
+                                  reload_url=reload_url, health_url=health_url, actor=ctx.actor)
             except config_deploy.ConfigDeployError as error:
                 raise StepFailed(f"{env}: {error}"[:300]) from None
             said.append(f"{env} added")
@@ -586,6 +645,19 @@ def _step_for(job: Job, key: str) -> Callable[..., str]:
 
 # ── running a job ─────────────────────────────────────────────────────────────────────────────
 
+def _with_deadlock_retry(step: Callable[[], str], tries: int = 4) -> str:
+    """A row's step again when Postgres picked it as a deadlock's victim (the identity epoch
+    bump a Passport makes can cross another writer's): each step is idempotent."""
+    for attempt in range(tries):
+        try:
+            return step()
+        except Exception as exc:  # noqa: BLE001
+            if attempt + 1 >= tries or "deadlock detected" not in str(exc).lower():
+                raise
+            time.sleep(0.2 * (attempt + 1))
+    raise RuntimeError("unreachable")
+
+
 def _run_row(ctx: Context, job: Job, row: Row) -> None:
     with job.lock:
         row.state, row.error, row.fixes = "running", "", []
@@ -593,7 +665,7 @@ def _run_row(ctx: Context, job: Job, row: Row) -> None:
                     "repo": "Committing the sample's code on this machine",
                     "knowledge": "Loading the sample into the Knowledge Graph"}.get(row.key, "Working")
     try:
-        line = _step_for(job, row.key)(ctx, job)
+        line = _with_deadlock_retry(lambda: _step_for(job, row.key)(ctx, job))
         state, error, fixes = "done", "", []
     except StepSkipped as skipped:
         line, state, error, fixes = str(skipped), "skipped", "", skipped.fixes
@@ -601,11 +673,11 @@ def _run_row(ctx: Context, job: Job, row: Row) -> None:
         line, state, error, fixes = str(owner), "owner", "", []
     except StepFailed as failed:
         line, state, error, fixes = "", "failed", failed.error, failed.fixes
-    except Exception as error:  # noqa: BLE001 — a row fails in words; the others go on
+    except Exception as exc:  # noqa: BLE001 — a row fails in words; the others go on
         log.warning("sample %s row %s failed", job.key, row.key, exc_info=True)
         line, state = "", "failed"
-        error = (_permission_words(error) if getattr(error, "status_code", None)
-                 else f"{type(error).__name__}: {error}")[:300]
+        error = (_permission_words(exc) if getattr(exc, "status_code", None)
+                 else f"{type(exc).__name__}: {exc}")[:300]
         fixes = [{"choice": "retry", "label": "Retry"}]
     with job.lock:
         row.state, row.line, row.error, row.fixes = state, line, error, fixes
@@ -1030,7 +1102,6 @@ def repoint_moved(engine: Any, settings: Any, moved: list[dict[str, Any]]) -> in
     """At boot, after resume_all: a stand-in whose address changed has its targets pointed at
     the new one (the same row, its URLs only)."""
     from ..db import begin
-    from . import config_deploy
 
     n = 0
     for got in moved:
@@ -1039,7 +1110,7 @@ def repoint_moved(engine: Any, settings: Any, moved: list[dict[str, Any]]) -> in
         with begin(engine) as c:
             have = _target(c, got["project_id"], got["environment"])
             if have is not None:
-                config_deploy.repoint_target(c, str(have["id"]), reload_url=got["reload_url"],
-                                             health_url=got["health_url"], actor="boss")
+                repoint_target(c, str(have["id"]), reload_url=got["reload_url"],
+                                   health_url=got["health_url"], actor="boss")
                 n += 1
     return n

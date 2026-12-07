@@ -365,62 +365,6 @@ def create_config_target(connection: Connection, settings: Settings, *, project_
             "health_url": health_url, "reload_command": reload_command, "reload_url": reload_url}
 
 
-def add_config_target(connection: Connection, settings: Settings, project_id: str,
-                      payload: Mapping[str, Any], *, actor: str) -> dict[str, Any]:
-    """POST /v1/projects/{p}/config-targets, after its permission check: the body read as the
-    route reads it, the target made, and any run waiting on it resumed now (never failing the
-    add: the watcher's probe finds it either way). The console's sample setup calls this same
-    function after checking the same permissions, so a sample's targets are made exactly as a
-    person's are. Raises ConfigDeployError (a 422 in words)."""
-    try:
-        expected = int(payload.get("health_expected_status") or 200)
-    except (TypeError, ValueError):
-        raise ConfigDeployError("health_expected_status is a number such as 200.") from None
-    created = create_config_target(
-        connection, settings, project_id=project_id,
-        app_name=str(payload.get("app_name") or "").strip(),
-        environment=str(payload.get("environment") or "staging").strip() or "staging",
-        directory=str(payload.get("directory") or "").strip(),
-        host_id=(str(payload.get("host_id") or "").strip() or None),
-        reload_command=(str(payload.get("reload_command") or "").strip() or None),
-        reload_url=(str(payload.get("reload_url") or "").strip() or None),
-        health_url=(str(payload.get("health_url") or "").strip() or None),
-        health_expected_status=expected, actor=actor)
-    point = connection.begin_nested()
-    try:
-        from . import deploy_target_preflight
-
-        created["resumed"] = deploy_target_preflight.target_added(connection, project_id)
-        point.commit()
-    except Exception:  # noqa: BLE001
-        point.rollback()
-        created["resumed"] = []
-    return created
-
-
-def repoint_target(connection: Connection, target_id: str, *, reload_url: Optional[str],
-                   health_url: str, actor: str) -> None:
-    """Point a config target at its gateway's address again (a sample's stand-in that moved to
-    another port or address): its reload and health URLs only, the same row, audited."""
-    row = connection.execute(text("SELECT project_id, required_resources FROM deployment_targets "
-                                  "WHERE id = :i FOR UPDATE"), {"i": target_id}).mappings().first()
-    if row is None:
-        return
-    resources = []
-    for res in _loads(row["required_resources"], []) or []:
-        if isinstance(res, dict) and res.get("kind") == TARGET_KIND:
-            res = {**res, "reload_url": reload_url or None}
-        resources.append(res)
-    connection.execute(text(
-        "UPDATE deployment_targets SET required_resources = CAST(:r AS JSONB), "
-        "health_checks = CAST(:h AS JSONB), domains = CAST(:d AS JSONB), status = 'active', "
-        "updated_at = now() WHERE id = :i"),
-        {"r": json.dumps(resources), "d": json.dumps([health_url]),
-         "h": json.dumps([{"url": health_url, "expected_status": 200}]), "i": target_id})
-    emit_event(connection, str(row["project_id"]), "deployment_target.repointed", actor,
-               "deployment_target", target_id, {"health_url": health_url, "reload_url": reload_url})
-
-
 def _add_target_words(app: str, environment: str, *, lead: bool = True) -> str:
     """How a person adds a config target, in the console and on the command line: never a tool's
     name (video 2 practice run: the panel said "create_config_target makes one")."""

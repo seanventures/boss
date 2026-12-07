@@ -91,6 +91,14 @@ def this_host() -> str:
         address = socket.gethostbyname(socket.gethostname())
     except OSError:
         address = ""
+    if not address or address.startswith("127.") or address == "::1":
+        # NEVER LOOPBACK when anything else exists: the Acceptance sandbox may reach the run's
+        # target, never loopback (a loopback health URL stops Acceptance up front). The address
+        # this machine would leave by — a UDP "connect" sends nothing.
+        with contextlib.suppress(OSError):
+            with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) as s:
+                s.connect(("192.0.2.1", 9))
+                address = s.getsockname()[0] or address
     return address or "127.0.0.1"
 
 
