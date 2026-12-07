@@ -114,7 +114,6 @@ def test_one_press_sets_the_whole_sample_up_for_real(engine, client):
     got = _setup(world, client)
     assert got.status_code == 200, got.text
     job = got.json()
-    rows = _rows(job)
     assert job["state"] == "done", _said(job)
     pid = job["project_id"]
     with engine.connect() as db:
