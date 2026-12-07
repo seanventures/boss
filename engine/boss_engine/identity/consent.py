@@ -797,6 +797,7 @@ def _agents(db: Any, project_id: str, role_keys: list[str]):
     upgraded = False
     for rk in role_keys:
         aid = runs.agent_for_role(db, project_id, rk)
+        seat = aid   # the first answer: a re-resolve that finds nothing never turns a refusal off
         p = passports.get(aid, db=db) if aid else None
         if p is None and aid and not upgraded:
             upgraded = True
@@ -805,7 +806,11 @@ def _agents(db: Any, project_id: str, role_keys: list[str]):
                 # In its OWN transaction: the caller's is about to roll back on 409
                 # consent_required, and the Passports must outlive it for the grant to name them.
                 _upgrade_committed(db, org)
-                p = passports.get(aid, db=db)
+                # The upgrade may have JOINED this seat to its role's one identity in the org
+                # (agent_merge.attach_seat: a new project's default seat gets no Passport of its
+                # own): resolve again, or the Passport is looked up under the bare seat.
+                aid = runs.agent_for_role(db, project_id, rk)
+                p = passports.get(aid, db=db) if aid else None
                 if p is None:
                     # A project made in THIS transaction (Easy Mode creates the project and starts
                     # its first build in one go, 2026-11-18): its roles are not visible to another
@@ -813,9 +818,10 @@ def _agents(db: Any, project_id: str, role_keys: list[str]):
                     # this transaction rolls back, the project and its agents go with it.
                     passports.upgrade_from_roles(org_id=org, db=db,
                                                  default_sponsor=_first_owner(db, org))
-            p = passports.get(aid, db=db)
+                    aid = runs.agent_for_role(db, project_id, rk)
+            p = passports.get(aid, db=db) if aid else None
         if p is None:
-            if aid and lineage._enforced():  # noqa: SLF001
+            if (aid or seat) and lineage._enforced():  # noqa: SLF001
                 raise AgentWithoutPassport(rk)
             return None
         out.append(p)
