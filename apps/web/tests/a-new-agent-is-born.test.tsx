@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installAgentWorldApi, type Call } from "./_helpers/agent-world-api";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const { AgentQuickCreate, bornFromFor, birthPersona } = await import("../app/agent-quick-create");
+const { AgentQuickCreate, bornFromFor, birthPersona, freeAgentName } = await import("../app/agent-quick-create");
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -256,6 +256,12 @@ describe("From template: a shipped role keeps its face", () => {
     // The Blank form, named and described like the template, on a key no agent has.
     expect(($('[data-testid="aq-name"]') as HTMLInputElement).value).toBe("Integration Validator 2");
     expect(($('[data-testid="aq-purpose"]') as HTMLTextAreaElement).value).toBe("Checks the integration end to end");
+  });
+
+  it("freeAgentName keys a long name as the Blank form does (64 characters)", () => {
+    const long = "A".repeat(70);
+    expect(freeAgentName(long, new Set(["a".repeat(64)]))).toBe(`${"A".repeat(56)} 2`);
+    expect(freeAgentName("QA", new Set())).toBe("QA");
   });
 
   it("the search field and the division filter are the console's own controls, with icons on every action (walk A-1)", async () => {

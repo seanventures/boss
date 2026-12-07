@@ -23,7 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RepoTab } from "../app/projects/repo/repo-tab";
 import { EMPTY_TREE, distinctRepos, filterMessages, markHits, readRepoState, repoPatch } from "../app/projects/repo/repo-state";
-import { $, $$, click, mountAs, stubFetch, tid, type, unmount, type Call } from "./_helpers/multirepo-fixtures";
+import { $, $$, choose, click, mountAs, stubFetch, tid, type, unmount, type Call } from "./_helpers/multirepo-fixtures";
 import { P, SHA, answer, ctx } from "./_helpers/repo-fixtures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -180,5 +180,29 @@ describe("the P2s of the walk (R-6, R-8 … R-13)", () => {
   it("R-13: About this file says plainly when its opening comment has no summary", async () => {
     await open("&path=go.mod", answer);
     expect(tid("rp-about-said")?.textContent).toBe("No summary in its opening comment.");
+  });
+});
+
+describe("review of #476", () => {
+  it("switching repository starts on its default branch: the old repo's ref is dropped", async () => {
+    await open("&ref=feat/rate-limit-429&path=go.mod", answer);
+    expect(url().get("ref")).toBe("feat/rate-limit-429");
+    await choose(tid("rp-repo"), "rb_2");
+    expect(url().get("repo")).toBe("rb_2");
+    expect(url().get("ref")).toBeNull();
+    expect(url().get("path")).toBeNull();
+  });
+
+  it("a copy read with the build credential says so, quietly, with why in its tooltip (the kind only)", async () => {
+    await open("", (c) => (c.path === `/v1/projects/${P}/repo/refs`
+      ? { body: { ...(answer(c)!.body as object), credential_kind: "build" } } : answer(c)));
+    const note = tid("rp-cred-build")!;
+    expect(note.textContent).toBe("read with the build credential");
+    expect(note.className).toContain("cs-faint");
+    expect(note.getAttribute("title")).toContain("Settings › Repos");
+    expect(note.querySelector("svg")).not.toBeNull();
+    unmount();
+    await open("", answer);
+    expect(tid("rp-cred-build")).toBeNull();
   });
 });

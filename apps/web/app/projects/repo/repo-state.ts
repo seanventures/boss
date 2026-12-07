@@ -292,7 +292,6 @@ export function prCounts(prs: RepoPr[]): { open: number; merged: number; closed:
 export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /** One commit as a compare: base = its first parent (a root commit has none). */
-
 export async function parentOf(projectId: string, repo: string | null, sha: string): Promise<string | null> {
   const h = await repoApi.commits(projectId, repo, sha, "", 0, 1);
   return h.items[0]?.parents?.[0] ?? null;

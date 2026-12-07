@@ -535,9 +535,11 @@ export function roleLabel(key: string): string {
 /** A name whose key no agent has yet: the template's own, else "<name> 2", "<name> 3"… A new agent
  *  from a template is a new agent, so it never lands on the shared role's key. */
 export function freeAgentName(name: string, taken: Set<string>): string {
-  const keyOf = (n: string) => { const k = n.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""); return k && !/^[a-z]/.test(k) ? `agent_${k}` : k; };
+  const keyOf = (n: string) => { const k = n.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""); return (k && !/^[a-z]/.test(k) ? `agent_${k}` : k).slice(0, 64); };
   if (!taken.has(keyOf(name))) return name;
-  for (let i = 2; i < 100; i += 1) if (!taken.has(keyOf(`${name} ${i}`))) return `${name} ${i}`;
+  // The number must survive the 64-character key, so a long name gives way to it.
+  const stem = name.trim().slice(0, 56).trim();
+  for (let i = 2; i < 100; i += 1) if (!taken.has(keyOf(`${stem} ${i}`))) return `${stem} ${i}`;
   return `${name} ${Date.now() % 1000}`;
 }
 

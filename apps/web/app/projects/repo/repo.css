@@ -156,3 +156,5 @@
 @media (max-width: 760px) {
   .rp-msg-find { flex: 1 1 100%; }
 }
+.rp-cred { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+@media (max-width: 760px) { .rp-cred { white-space: normal; } }

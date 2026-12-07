@@ -462,6 +462,9 @@ class GitRepo:
         self.worktree = worktree
         #: The project binding it was opened for (open_repo), else None.
         self.binding: Optional[dict[str, Any]] = None
+        #: Which kind of credential fetched this copy ("connection" | "install" | "app" |
+        #: "build"); never the credential itself. None for a local repository.
+        self.credential_kind: Optional[str] = None
 
     @classmethod
     def for_checkout(cls, root: str, *, label: str = "") -> "GitRepo":
@@ -976,20 +979,21 @@ def _install_tokens(settings: Any) -> set[str]:
 
 def binding_credential(c: Any, settings: Any, project_id: str,
                        row: dict[str, Any]) -> tuple[str, str, str]:
-    """(token, api base, kind) a repo read fetches with: ONLY the binding's own connection's
-    credential (review of #455). The resolver the builds use (github_access_for) tries the
-    install's BOSS_GITHUB_TOKEN first, so a project binding someone else's private repository
-    would have been fetched with the install's token and served. Here:
+    """(token, api base, kind) a repo read fetches with. The binding's own connection's
+    credential comes first (review of #455: the builds' resolver tries the install's
+    BOSS_GITHUB_TOKEN first, so a project binding someone else's private repository would have
+    been fetched with the install's token and served). The rules:
 
       * the connection must be the binding's own, belong to this project, and be healthy;
       * a credential that IS the install's (an env reference to BOSS_GITHUB_TOKEN, or the Setup
         App's `identity_github:app`) is used only on a single-organisation install
         (single_org_install), where install and tenant are the same party;
-      * anything else — no connection, no resolvable secret — is refused (403), never a fallback.
-      * a binding whose own credential cannot be read falls back to the credential its builds
-        use (builds_credential), on a single-organisation install only.
+      * when the connection's own credential cannot be read, a single-organisation install falls
+        back to the credential its builds use (builds_credential), for this host only;
+      * otherwise (no connection; an unreadable secret on a multi-organisation install; a builds'
+        credential for another host) the read is refused (403).
     `kind` ("connection" | "install" | "app" | "build") keys the mirror with the credential it
-    used."""
+    used, and is reported on every read (described: `credential_kind`), never the credential."""
     from ..identity import github_urls
     from .github_connections import (
         GitHubConnectionNotFoundError, GitHubConnectionService, GitHubConnectionStateError,
@@ -1153,7 +1157,12 @@ def _github_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any]
     """The binding's own mirror (every branch and tag); see the rules above."""
     url, env, api_base, kind = github_mirror_access(c, settings, project_id, row)
     path = browse_mirror_path(settings, api_base, row.get("connection_id"), row["id"], kind)
-    return lambda: _open_mirror(path, row, url, env)
+
+    def opener() -> GitRepo:
+        repo = _open_mirror(path, row, url, env)
+        repo.credential_kind = kind
+        return repo
+    return opener
 
 
 #: How each host's repository is opened: a function, called inside the transaction, returning
@@ -1206,8 +1215,10 @@ def foreign_local_bindings(c: Any) -> list[dict[str, Any]]:
 
 def described(repo: GitRepo, body: dict[str, Any]) -> dict[str, Any]:
     """A read's answer, with which repository it read and whether that copy may be behind."""
-    return {"repository": repo.binding or {"full_name": repo.label},
-            "stale": repo.stale, **body}
+    out = {"repository": repo.binding or {"full_name": repo.label}, "stale": repo.stale, **body}
+    if repo.credential_kind:
+        out["credential_kind"] = repo.credential_kind   # the KIND only, never token material
+    return out
 
 
 __all__ = [

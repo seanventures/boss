@@ -23,7 +23,7 @@
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowClockwise, ArrowsLeftRight, CaretDown, ClockCounterClockwise, Code, Copy, FileCode, FolderOpen, GearSix, GitBranch, GitCommit, Hammer, Info, TestTube,
+  ArrowClockwise, ArrowsLeftRight, CaretDown, ClockCounterClockwise, Code, Copy, FileCode, FolderOpen, GearSix, GitBranch, Key, GitCommit, Hammer, Info, TestTube,
   GitPullRequest, MagnifyingGlass, PencilSimple, Tag, UserList, X,
 } from "@phosphor-icons/react";
 import type {
@@ -165,13 +165,17 @@ function RepoInner({ ctx, fallback }: { ctx: PxCtx; fallback: React.ReactNode })
           <label className="rp-repo" title="Which repository of this project">
             <FolderOpen size={14} aria-hidden />
             <select className="gr-select" aria-label="Repository" data-testid="rp-repo" value={st.repo ?? r.repository.id ?? r.repository.full_name}
-                    onChange={(e) => go({ view: st.view === "blame" ? "code" : st.view, repo: e.target.value })}>
+                    onChange={(e) => go({ view: st.view === "blame" ? "code" : st.view, repo: e.target.value, ref: null })}>
               {distinctRepos(r.repositories).map((x) => <option key={x.id ?? x.full_name} value={x.id ?? x.full_name}>{x.full_name}{x.role ? ` · ${x.role}` : ""}</option>)}
             </select>
           </label>) : <span className="rp-name cs-mono" data-testid="rp-name" title={r.repository.full_name}>{r.repository.full_name.split("/").pop()}</span>}
         {st.view !== "compare" && st.view !== "pulls" ? (
           <RefPicker refs={r} current={ref} links={blinks.data?.branches ?? {}} onPick={(name) => go({ ...st, view: st.view === "branches" ? "code" : st.view, ref: name === r.default_branch ? null : name })} />) : null}
         {about.data ? <ClonePop about={about.data} /> : null}
+        {(r as { credential_kind?: string }).credential_kind === "build" ? (
+          <span className="cs-faint cs-small rp-cred" data-testid="rp-cred-build"
+                title="This project's GitHub connection has no credential BOSS can read, so this copy was fetched with the one its builds use. Fix the connection in Settings › Repos.">
+            <Key size={12} aria-hidden />read with the build credential</span>) : null}
         {r.stale ? <span className="lr-tag" data-tone="amber" title="The host did not answer; this is the last copy BOSS read" data-testid="rp-stale">last copy</span> : null}
         <nav className="px-seg rp-views" aria-label="Repo views">
           {VIEWS.map((v) => {

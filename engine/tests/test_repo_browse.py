@@ -437,6 +437,30 @@ def test_the_source_tools_refuse_another_projects_local_repository():
     assert builtin._project_repository_bound(Ctx(), "p1", "local_p1/app") is True
 
 
+def test_a_read_says_which_kind_of_credential_fetched_it_never_the_credential(
+        monkeypatch, tmp_path, fixture_repo):
+    """Review of #476: the builds' fallback is visible — every read names the credential KIND."""
+    from boss_engine.services import local_repo
+
+    monkeypatch.setattr(local_repo, "root", lambda settings=None: tmp_path)
+    monkeypatch.setattr(repo_browse, "github_mirror_access",
+                        lambda *a: ("file:///nowhere.git", {"GIT_SECRET": "x"}, "https://api.github.com",
+                                    "build"))
+    monkeypatch.setattr(repo_browse, "_open_mirror",
+                        lambda path, row, url, env: GitRepo(fixture_repo["bare"], label="acme/web"))
+
+    class Rows(_Bindings):
+        rows = [{"id": "b-gh", "full_name": "acme/web", "owner": "acme", "name": "web",
+                 "host": "github", "role": "primary", "default_branch": "main",
+                 "connection_id": "ghc_1"}]
+    repo = repo_browse.locate(Rows(), None, "p1")()
+    body = repo_browse.described(repo, {"x": 1})
+    assert body["credential_kind"] == "build"
+    assert "GIT_SECRET" not in str(body) and "nowhere" not in str(body)
+    local = repo_browse.described(GitRepo(fixture_repo["bare"], label="local"), {})
+    assert "credential_kind" not in local
+
+
 def test_locating_a_github_repository_fetches_nothing_until_it_is_opened(monkeypatch, tmp_path):
     """Major 2: the transaction phase (locate) never touches the network."""
     from boss_engine.services import local_repo
