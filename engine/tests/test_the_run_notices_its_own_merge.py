@@ -167,6 +167,43 @@ def test_the_merge_job_moves_a_waiting_merge_step_at_once(eng, project, world,
     assert steps["merge"]["status"] == "succeeded" and _shipped(steps), steps
 
 
+def test_a_merge_that_lands_during_the_steps_first_look_moves_it_on_the_next_wake(
+        eng, project, world, monkeypatch):  # noqa: F811
+    """THE LOST WAKE (onboarding chain e2e, merge gate on a loaded laptop): the Release manager
+    decides the merge card ~0.5 s after the build raises it, so BOSS's merge commits while the
+    merge step's first look is still open. `on_merge_landed` then sees no `waiting` step and
+    moves nothing; the step commits `waiting` with a fresh `looked_at`, and every wake that
+    followed (the build's record, the card executed) hit the 30 s GitHub throttle in
+    `_follow_merge` and was dropped — the run sat ~40 s until a recheck past it. BOSS's own
+    record is read on every wake; within the throttle, with no time passing, the run ships."""
+    with eng.begin() as c:
+        crun, url, dec = _build(c, project)
+    run, fake = _start(eng, world, project, crun, url)
+    monkeypatch.setattr(runner, "_perform_capability", fake)
+    monkeypatch.setattr(runner, "_unmerged_build",       # no host to ask: BOSS's record only
+                        lambda *a, **k: None)
+    steps = _drive(eng, world, project, run["id"],
+                   until=lambda s: s.get("merge", {}).get("status") == "waiting")
+    assert steps["merge"]["status"] == "waiting", steps["merge"]
+    with eng.begin() as c:
+        # The merge job's second transaction, but its scan for waiting steps ran before the
+        # step's `waiting` committed: the record is written, nothing is moved.
+        create_artifact(c, world["settings"], project, None, "merge_result", "Merge result",
+                        {"decision_id": dec, "pull_request_url": url, "merged": True,
+                         "merged_sha": "ecfff6ede3261a53cc6efba6185ab1ebf887ea16",
+                         "pull_request_number": 35})
+        assert _steps(c, run["id"])["merge"]["status"] == "waiting"
+    # No clock moves: every look below is inside _MERGE_LOOK_SECONDS of the step's own.
+    steps = _drive(eng, world, project, run["id"], until=_shipped)
+    assert steps["merge"]["status"] == "succeeded", steps["merge"]
+    assert _shipped(steps), steps
+    with eng.begin() as c:
+        by = c.execute(text("SELECT data->>'by' FROM events WHERE project_id = :p "
+                            "AND event_type = 'workflow.merge_landed' AND entity_id = :r"),
+                       {"p": project, "r": run["id"]}).scalars().all()
+    assert by == ["record"], by
+
+
 def test_the_merge_job_and_the_step_read_the_one_merged_record():
     import inspect
 
