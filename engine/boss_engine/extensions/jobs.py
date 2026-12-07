@@ -130,6 +130,7 @@ def run_due(engine: Any, *, holder: str = HOLDER, now: Optional[datetime] = None
             event_grace_seconds: float = 2.0) -> list[dict[str, Any]]:
     """One tick: every due job (and event pump) this process wins, run. Returns what ran."""
     from ..db import background
+    from ..services import projects_archive
     from . import broker, events
     from .registry import list_installed
 
@@ -156,7 +157,11 @@ def run_due(engine: Any, *, holder: str = HOLDER, now: Optional[datetime] = None
                 ran.append({"extension": ext.extension_id, "job": job.name, "ok": outcome.ok,
                             "error": outcome.error})
             if manifest.has("events.subscribe"):
-                for project_id in sorted(p for p, row in ext.projects.items() if row.get("enabled")):
+                # An archived project's events are not pumped to an extension: no new work.
+                with engine.begin() as c:
+                    live = projects_archive.live_ids(
+                        c, sorted(p for p, row in ext.projects.items() if row.get("enabled")))
+                for project_id in live:
                     key = f"events:{project_id}"
                     with engine.begin() as c:
                         ensure_row(c, ext.extension_id, key, now)

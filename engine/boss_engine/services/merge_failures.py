@@ -28,6 +28,8 @@ from typing import Any, Optional
 
 from sqlalchemy import text
 
+from . import projects_archive
+
 log = logging.getLogger(__name__)
 
 NOT_MERGEABLE = "not_mergeable"
@@ -376,7 +378,8 @@ def retry_refused_handoffs(engine: Any, settings: Any, *, project_id: Optional[s
             "AND CAST(recommendation->'merge_failed'->'handoff_refused'->>'attempts' AS int) <= :n "
             "AND COALESCE(recommendation->'merge_failed'->'handoff_refused'->>'next_at', '') <= :now "
             "AND recommendation->'merge_failed'->'handoff_refused'->>'next_at' IS NOT NULL "
-            "AND (CAST(:p AS text) IS NULL OR project_id = :p) ORDER BY updated_at LIMIT :lim"),
+            "AND (CAST(:p AS text) IS NULL OR project_id = :p) AND "
+            + projects_archive.live_sql("decisions.project_id") + " ORDER BY updated_at LIMIT :lim"),
             {"k": NOT_MERGEABLE, "n": HANDOFF_RETRIES, "now": now, "p": project_id,
              "lim": limit}).scalars().all()
     for decision_id in ids:
@@ -662,8 +665,8 @@ def recover_orphaned_conflicts(engine: Any, settings: Any, *, project_id: Option
             "AND (CAST(:p AS text) IS NULL OR d.project_id = :p) "
             "AND EXISTS (SELECT 1 FROM events e WHERE e.project_id = d.project_id "
             "  AND e.entity_id = d.id AND e.event_type = 'decision.withdrawn' "
-            "  AND e.actor = :who AND e.data->>'why' = :why) "
-            "ORDER BY d.updated_at DESC LIMIT :n"),
+            "  AND e.actor = :who AND e.data->>'why' = :why) AND "
+            + projects_archive.live_sql("d.project_id") + " ORDER BY d.updated_at DESC LIMIT :n"),
             {"k": NOT_MERGEABLE, "days": reach_days, "p": project_id, "n": limit,
              "who": ORPHAN_ACTOR, "why": ORPHAN_WHY}).scalars().all()
     for decision_id in ids:

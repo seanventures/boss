@@ -1426,11 +1426,20 @@ def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
             return {"status": "skipped", "reason": "nothing pending"}
         if _stale_pending(staffing):
             # Left pending by a restart: the run keeps its plain role agents.
+            # Read whole and written whole under the row lock: run data encryption seals the
+            # run input, so an in-SQL jsonb_set would merge plaintext into ciphertext (design §5).
             with connection.begin_nested():
+                locked = connection.execute(text(
+                    "SELECT input FROM workflow_runs WHERE id = :r AND project_id = :p FOR UPDATE"),
+                    {"r": run_id, "p": project_id}).scalar()
+                locked = dict(locked) if isinstance(locked, dict) else {}
+                expired = dict(locked.get(RUN_STAFFING) or {})
+                expired["restaff"] = "expired"
                 connection.execute(text(
-                    "UPDATE workflow_runs SET input = jsonb_set(input, :path, '\"expired\"') "
+                    "UPDATE workflow_runs SET input = CAST(:i AS JSONB) "
                     "WHERE id = :r AND project_id = :p"),
-                    {"path": "{" + RUN_STAFFING + ",restaff}", "r": run_id, "p": project_id})
+                    {"i": _json_dumps({**locked, RUN_STAFFING: expired}),
+                     "r": run_id, "p": project_id})
             connection.commit()
             return {"status": "skipped", "reason": "pending too long"}
         version_id = str(run["workflow_version_id"])
@@ -1486,10 +1495,11 @@ def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
                                  else str(status or "undecided"),
                                  "model": judged.get("model") or now_staffing.get("model"),
                                  "restaffed": moved})
+            # The input read whole under FOR UPDATE above, written whole (sealed at rest, §5).
             connection.execute(text(
-                "UPDATE workflow_runs SET input = jsonb_set(input, :path, CAST(:s AS JSONB)) "
+                "UPDATE workflow_runs SET input = CAST(:i AS JSONB) "
                 "WHERE id = :r AND project_id = :p"),
-                {"path": "{" + RUN_STAFFING + "}", "s": _json_dumps(now_staffing),
+                {"i": _json_dumps({**current, RUN_STAFFING: now_staffing}),
                  "r": run_id, "p": project_id})
             from .core import emit_event
 

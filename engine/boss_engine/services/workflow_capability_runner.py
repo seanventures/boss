@@ -7994,12 +7994,20 @@ def on_merge_landed(connection: Connection, project_id: str, pull_request_url: s
                 {"p": project_id, "u": pull_request_url}).scalars().all()]
             if not builds:
                 return []
-            steps = connection.execute(
-                text("SELECT id, output->'await'->>'id' AS build, "
-                     "output->'await'->>'decision_id' AS decision FROM workflow_step_runs "
-                     "WHERE project_id = :p AND status = 'waiting' "
-                     "AND output->'await'->>'kind' = :k AND output->'await'->>'id' = ANY(:b)"),
-                {"p": project_id, "k": MERGE_AWAIT_KIND, "b": builds}).mappings().all()
+            # The await is read from the whole output in Python: run data encryption seals the
+            # step output, so an in-SQL key read would match ciphertext (design §5).
+            steps = []
+            for row in connection.execute(
+                    text("SELECT id, output FROM workflow_step_runs "
+                         "WHERE project_id = :p AND status = 'waiting'"),
+                    {"p": project_id}).mappings().all():
+                output = row["output"]
+                output = json.loads(output) if isinstance(output, str) else (output or {})
+                wait = output.get("await") if isinstance(output, dict) else None
+                if (isinstance(wait, dict) and wait.get("kind") == MERGE_AWAIT_KIND
+                        and str(wait.get("id") or "") in builds):
+                    steps.append({"id": row["id"], "build": str(wait.get("id")),
+                                  "decision": wait.get("decision_id")})
             from . import pr_merge
 
             for step in steps:

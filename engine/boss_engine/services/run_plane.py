@@ -189,7 +189,9 @@ WAIT_MAX_MS = 30_000
 SWEEP_SECONDS = 5.0
 WAKE_KINDS = ("agent.run_admitted", "agent.run_queued")
 
-_CANDIDATES = text("""
+#: `{live}`: AN ARCHIVED PROJECT RUNS NOTHING (claim_for_host fills it from projects_archive, as
+#: jobs.claim_job does): its jobs stay queued.
+_CANDIDATES_SQL = """
     SELECT id, project_id, kind, status, payload, allocation_id, resource_units, target,
            attempt, max_attempts
       FROM jobs
@@ -197,11 +199,12 @@ _CANDIDATES = text("""
        AND run_after <= now()
        AND (status IN ('queued', 'failed_retryable')
             OR (status IN ('leased', 'running') AND lease_expires_at <= now()))
+       AND {live}
      ORDER BY CASE status WHEN 'leased' THEN 0 WHEN 'running' THEN 0
                           WHEN 'failed_retryable' THEN 1 ELSE 2 END,
               priority ASC, created_at ASC
      LIMIT :n
-     FOR UPDATE SKIP LOCKED""")
+     FOR UPDATE SKIP LOCKED"""
 
 #: This host's serving replicas and their free slots — BOSS's own count: the slots the
 #: deployment gives a replica, less the leases it holds right now (a lease that ended without
@@ -475,8 +478,11 @@ def claim_for_host(connection: Any, settings: Any, host_id: str, *,
     runs: list = []
     jobs = _jobs(settings)
     skipped: set = set()
+    from . import projects_archive
+
+    candidates = text(_CANDIDATES_SQL.format(live=projects_archive.live_sql("jobs.project_id")))
     while targets and len(runs) < capacity:
-        batch = [dict(j) for j in connection.execute(_CANDIDATES, {
+        batch = [dict(j) for j in connection.execute(candidates, {
             "targets": targets, "n": capacity - len(runs) + len(skipped)}).mappings().all()
             if j["id"] not in skipped]
         if not batch:
