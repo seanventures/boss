@@ -49,6 +49,11 @@ jobs:
       BOSS_TEST_PG_URL: postgresql://boss:boss@localhost:5432
       TEST_TIER_SUITES: engine,api
       TEST_TIER_RUN_TIMEOUT: "900"
+      # Three API shards, not the runner's cores/2 = 2: the two-shard split ran one shard at
+      # 803-817 s of the 900 s budget on main, and it crossed the budget (killed, "did not
+      # finish") once the multi-app build test reached its build. The engine suite finishes
+      # before the API shards start, so a third shard costs no CPU contention with it.
+      TEST_TIER_SHARDS: "3"
       TEST_TIER_OUT: ${{ github.workspace }}/.tier-out
     steps:
       - uses: actions/checkout@v4
