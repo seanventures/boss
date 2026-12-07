@@ -1,6 +1,6 @@
 """The Runs tab's buckets and words (BOSSAPP-1575, project_experience/runs.py), without a database.
 
-Every run lands in exactly one of running · waiting · done · failed · stopped, from the very
+Every run lands in exactly one of running · stalled · waiting · done · failed · stopped, from the very
 state and status the Work tab gives it; a GOOD run is completed or merged, never a cancelled one.
 """
 from boss_engine.services.project_experience import runs
@@ -8,8 +8,11 @@ from boss_engine.services.project_experience import runs
 
 def test_each_state_and_status_has_one_bucket():
     assert runs.bucket_of({"state": "needs_you", "status": "waiting"}) == "waiting"
-    for state in ("planned", "running", "stalled"):
+    for state in ("planned", "running"):
         assert runs.bucket_of({"state": state, "status": "running"}) == "running"
+    # P-6 (UI walk 2026-12-07): a run that stopped moving is Stalled on Runs too, as on the
+    # Overview and the Work tab — never counted as Running work.
+    assert runs.bucket_of({"state": "stalled", "status": "running"}) == "stalled"
     assert runs.bucket_of({"state": "done", "status": "completed"}) == "done"
     assert runs.bucket_of({"state": "done", "status": "merged"}) == "done"
     # A cancelled run is "done" on the Work tab, but it never succeeded: Stopped.

@@ -102,8 +102,8 @@ def test_every_run_newest_first_with_its_bucket_and_never_a_test_run(world, clie
     assert buckets == {story["running"]: "running", story["waiting"]: "waiting",
                        story["stopped"]: "stopped", story["failed"]: "failed",
                        story["new_good"]: "done", story["old_good"]: "done"}
-    assert got["counts"] == {"all": 6, "running": 1, "waiting": 1, "done": 2, "failed": 1,
-                             "stopped": 1}
+    assert got["counts"] == {"all": 6, "running": 1, "stalled": 0, "waiting": 1, "done": 2,
+                             "failed": 1, "stopped": 1}
     assert got["total"] == 6 and got["enabled"] is True
 
 
@@ -123,6 +123,10 @@ def test_the_last_good_run_is_the_newest_completed_one(world, client, story):
     got = _runs(world, client, story["id"])
     assert got["last_good"]["id"] == story["new_good"]
     assert got["latest"]["id"] == story["running"]
+    # P-5 (UI walk 2026-12-07): the card's proof — who did each step, the tests, the code.
+    good = got["last_good"]
+    assert "tests" in good and "code_sha" in good
+    assert any((step.get("agent") or {}).get("name") or step.get("you") for step in good["steps"])
 
 
 def test_the_last_good_run_is_found_beyond_the_page(world, client, story):

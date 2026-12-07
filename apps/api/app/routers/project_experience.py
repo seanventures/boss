@@ -322,6 +322,10 @@ class NewWorkBody(BaseModel):
     notify_channel: Optional[str] = None
     #: The Issue chip: {"mode": "create"} files the work in the project's tracker first.
     issue: Optional[dict[str, Any]] = None
+    #: WHO DOES WHAT, as the person left it on the composer's chips (W4a): {step_id: role_key}.
+    #: Run input `step_agents`, applied by step_agents.with_run_agent — a gate, an agent the
+    #: workflow itself names, or an agent not on duty here is never replaced by it.
+    step_agents: Optional[dict[str, str]] = None
 
 
 def _brief_fields(payload: "NewWorkBody", said: str) -> dict[str, Any]:
@@ -505,6 +509,16 @@ def project_new_work(project_id: str, payload: NewWorkBody, request: Request) ->
         # CREATE A NEW APP, the person's choice: its build starts from the default branch and
         # another app's unmerged branch in the repository never stops it (app_scope).
         run_input["new_app"] = True
+    if payload.step_agents:
+        named_steps = {str(k).strip(): str(v).strip().lower()
+                       for k, v in payload.step_agents.items()
+                       if str(k).strip() and str(v).strip()}
+        if len(named_steps) > 60 or any(len(k) > 120 or len(v) > 120
+                                       for k, v in named_steps.items()):
+            raise HTTPException(status_code=422, detail={
+                "error": "bad_step_agents", "message": "step_agents is {step id: agent role}."})
+        if named_steps:
+            run_input["step_agents"] = named_steps
     picked_profile = new_work.chosen_profile(payload.profile)
     if picked_profile:
         run_input["profile"] = picked_profile

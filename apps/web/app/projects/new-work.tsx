@@ -29,7 +29,7 @@ import { createPortal } from "react-dom";
 import {
   ArrowSquareOut, ArrowsIn, ArrowsOut, ArrowsVertical, Bug, CaretDoubleUp, CaretDown, ChatCircleDots, Check, Database, Equals, File as FileIcon,
   FileCode, FilePy, FileTs, FileTsx, GitBranch, GitMerge, GithubLogo, Globe, Graph, Hammer, Link as LinkIcon, ListPlus, MagnifyingGlass,
-  PaperPlaneTilt, Paperclip, Play, Plus, PlusCircle, RocketLaunch, Sparkle, Ticket, Trash, UserCircle, X,
+  CaretUp, Gear, PaperPlaneTilt, Paperclip, PencilSimpleLine, Play, Plus, PlusCircle, RocketLaunch, SlidersHorizontal, Sparkle, Ticket, Trash, UserCircle, X,
 } from "@phosphor-icons/react";
 
 import { GatedButton, useGate } from "../../components/gated";
@@ -42,7 +42,7 @@ import {
 } from "../../lib/project-experience";
 import { FX_WORK_PLAN } from "../../lib/project-experience-fixtures";
 import {
-  MAX_BRIEF_CHARS, PRIORITIES, PRIORITY_WORDS, addToNext, anchorWords, briefLength, issueIsBug, issueLinkIn, newDraftId, parsePlanDetail, planDetailPath, readDraft, startNewWork,
+  MAX_BRIEF_CHARS, PRIORITIES, PRIORITY_WORDS, addToNext, anchorWords, composerApp, pickedWords, briefLength, issueIsBug, issueLinkIn, newDraftId, parsePlanDetail, planDetailPath, readDraft, startNewWork,
   QUALITY_RANK, readingWords, understand, writeDraft, type Brief, type QualityPresetKey, type ChatMsg, type IssueChoice, type IssueRead, type PlanDetail, type Priority, type Understanding,
 } from "../../lib/new-work";
 import { BriefCard, Marked, type BriefRow } from "./brief-card";
@@ -135,6 +135,10 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const [kind, setKind] = useState<Kind>(prefill?.kind ?? restored?.kind ?? "feature");
   const [text, setText] = useState(prefill?.fromBar && restored ? `${restored.text}${prefill.text ?? ""}` : prefill?.text ?? restored?.text ?? "");
   const [back, setBack] = useState(Boolean(restored));
+  // PICKED FOR YOU folds into one line (W4a); "Change" opens the chips.
+  const [pickedOpen, setPickedOpen] = useState(false);
+  // WHO DOES WHAT, changed on a chip (W4a): {step id: role key}, sent with Start.
+  const [stepPicks, setStepPicks] = useState<Record<string, string>>({});
   const [chat, setChat] = useState<ChatMsg[]>(restored?.chat ?? []);
   const [brief, setBrief] = useState<Brief | null>(restored?.brief ?? null);
   const [status, setStatus] = useState<Status>(restored?.brief ? "ready" : "idle");
@@ -392,6 +396,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     ...(newApp ? { new_app: true } : anchorApp || p?.anchor?.runId ? { app: anchorApp || p?.anchor?.runId } : { infer_app: true }),
     ...(runProfile ? { profile: runProfile } : {}),
     ...(barPick && barPick !== projectBar ? { quality_bar: barPick } : {}),
+    ...(Object.keys(stepPicks).length ? { step_agents: stepPicks } : {}),
   });
   const locked = Boolean(refusal) && unaccepted(refusal, startAnyway).length > 0;
   // THE BRIEF'S LENGTH (AR-21): never cut; a counter near the limit, Start held past it.
@@ -399,6 +404,8 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   // AN APP THAT IS NOT THIS PROJECT'S holds Start: it never quietly builds on main instead.
   const anchor = p?.anchor ?? null;
   const anchorBad = Boolean(p?.anchorError);
+  // SEVERAL APPS AND NONE PICKED: not an error, a question the Application picker answers here.
+  const view = composerApp({ appChoices: p?.appChoices ?? [], appPick, anchorError: p?.anchorError ?? "", anchor });
   const start = async () => {
     const t = words();
     if (!text.trim() || busy || locked || len.over || anchorBad) return;
@@ -443,7 +450,10 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     if (!text.trim() || busy || len.over || anchorApp) return;
     setBusy("next"); setSaid({ text: "" });
     try {
-      const r = await addToNext(pid, kind, words(), fields([]));
+      // Add to Next keeps no step agents: the plan route takes the work, not its staffing.
+      const forNext: Parameters<typeof addToNext>[3] = { ...fields([]) };
+      delete forNext.step_agents;
+      const r = await addToNext(pid, kind, words(), forNext);
       if (!r.ok) { setSaid({ text: r.error ?? "It wasn't added.", tone: "red" }); return; }
       const at = typeof r.body?.position === "number" ? r.body.position : null;
       writeDraft(pid, null);
@@ -538,7 +548,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
         <input ref={picker} type="file" multiple hidden onChange={(e) => { void attach(e.target.files); e.target.value = ""; }} />
       </div>
       <div className="px-nw-in-foot">
-        <span><ArrowsVertical size={11} aria-hidden /> {Math.max(1, lines(text))} line{lines(text) === 1 ? "" : "s"} · grows</span><span aria-hidden>·</span>
+        <span><ArrowsVertical size={11} aria-hidden /> {Math.max(1, lines(text))} line{Math.max(1, lines(text)) === 1 ? "" : "s"} · grows</span><span aria-hidden>·</span>
         <span>⇧↵ new line · ⌘↵ start</span>
         <span className="px-spacer" />
         {len.count ? <span className="px-nw-count" data-testid="px-nw-count" data-over={len.over || undefined}>{len.count}</span> : null}
@@ -812,6 +822,11 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     </div>
   );
 
+  const pickedLine = pickedWords({
+    workflow: wfName, priority: PRIORITY_WORDS[priority.v], profile: profileWords(runProfile),
+    quality: qbar ? qbar.presets.find((x) => x.key === runBar)?.label ?? runBar : "",
+    issue: issueChoice.mode === "create" ? "creates an issue" : linked ? "issue linked" : "no issue",
+  });
   const showPlan = Boolean(b) || Boolean(p);
   const planBox = showPlan ? (
     <div className="px-nw-plan">
@@ -831,16 +846,17 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     <div className="px-sheet-wrap px-nw-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div ref={sheet} className="px-sheet px-nw" data-full={full ? "" : undefined} data-editor={editor ? "" : undefined} role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="px-composer">
         <div className="px-sheet-h px-nw-head">
-          <span className="px-ico" data-c="teal" aria-hidden><PlusCircle size={16} /></span>
-          <h2 id={titleId}>New work</h2>
+          <span className="px-ico" data-c="teal" aria-hidden><PencilSimpleLine size={16} /></span>
+          {/* W4a: "Change HelpDesk onto main" — the one primary action's own name (G1). */}
+          <h2 id={titleId} className="px-nw-title" data-testid="px-nw-title">{newApp ? "New app" : "Change"}
+            {!newApp ? <span className="px-nw-onto" title={anchor ? `Builds onto ${anchor.app}'s branch ${anchor.branch}` : "Builds onto this project's branch"}>
+              {" "}{anchor?.app || ctx.overview.project.name} onto {anchor?.branch || repo?.branch || "main"}</span> : null}</h2>
           {anchorApp || anchor || anchorBad ? (
             // AN APP'S DOOR (AR-20): which app, which branch and which change Start builds onto.
-            <span className="px-tag" data-testid="px-nw-anchor" data-tone={anchorBad ? "red" : undefined}
-                  title={anchor ? `Builds onto ${anchor.app}'s branch ${anchor.branch} and its open change, as Change it does` : anchorBad ? p?.anchorError : "Finding the app…"}>
-              <GitBranch size={11} aria-hidden /> {anchor ? anchorWords(anchor) : anchorBad ? p?.anchorError : "finding the app…"}</span>
-          ) : (
-            <span className="px-tag px-hide-phone" title="Builds onto this project's branch"><GitBranch size={11} aria-hidden /> {ctx.overview.project.name} · its branch</span>
-          )}
+            <span className="px-tag px-nw-anchor" data-testid="px-nw-anchor" data-tone={view.choose ? "amber" : anchorBad ? "red" : undefined}
+                  title={anchor ? `Builds onto ${anchor.app}'s branch ${anchor.branch} and its open change, as Change it does` : view.choose ? view.held : anchorBad ? p?.anchorError : "Finding the app…"}>
+              <GitBranch size={11} aria-hidden /> <span className="px-ell">{anchor ? anchorWords(anchor) : view.choose ? "Pick the app" : anchorBad ? p?.anchorError : "finding the app…"}</span></span>
+          ) : null}
           {back ? <span className="px-faint px-hide-phone" style={{ fontSize: ".56rem" }} data-testid="px-nw-back">Your draft is back ·{" "}
             <button type="button" className="px-linkbtn" onClick={() => { setText(""); setChat([]); setBrief(null); setStatus("idle"); setConfirmed(false); setFromChat([]); setBack(false); lastRead.current = ""; writeDraft(pid, null); }}>Clear</button></span> : null}
           <span className="px-spacer" />
@@ -849,15 +865,21 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
           <button type="button" className="px-icon-btn" onClick={onClose} title="Close (Esc) · your words are kept as a draft" aria-label="Close" data-testid="px-nw-close"><X size={15} /></button>
         </div>
         <div className="px-nw-body">
-          <label>Application
-            <select className="px-input" aria-label="Application to change" value={appPick} onChange={(event) => setAppPick(event.target.value)}>
-              <option value="">{p?.appChoices?.length === 1 ? `Use ${p.appChoices[0].app}` : p?.appChoices?.length ? "Choose an application" : "No app yet: build a new one"}</option>
-              {anchorApp && !p?.appChoices?.some((item) => item.runId === anchorApp) ? <option value={anchorApp}>{anchor?.app || anchorApp}</option> : null}
-              {p?.appChoices?.map((item) => <option key={item.runId} value={item.runId}>{item.app}</option>)}
-              <option value="__new__">Create a new app</option>
-            </select>
-          </label>
           <div className="px-nw-main px-nw-top">
+            {view.picker ? (
+              // THE APPLICATION PICKER, only where there is a choice (W4a): several apps, an app
+              // named by its door, or a new app asked for (so it can be undone).
+              <label className="px-nw-app" data-testid="px-nw-app" data-choose={view.choose ? "" : undefined}>
+                <span className="px-lbl">Application</span>
+                <select className="px-input" aria-label="Application to change" value={appPick} onChange={(event) => setAppPick(event.target.value)} data-testid="px-nw-app-select">
+                  <option value="">{p?.appChoices?.length === 1 ? `Use ${p.appChoices[0].app}` : p?.appChoices?.length ? "Choose an application" : `${ctx.overview.project.name} (this project's branch)`}</option>
+                  {anchorApp && !p?.appChoices?.some((item) => item.runId === anchorApp) ? <option value={anchorApp}>{anchor?.app || anchorApp}</option> : null}
+                  {p?.appChoices?.map((item) => <option key={item.runId} value={item.runId}>{item.app}</option>)}
+                  <option value="__new__">Create a new app</option>
+                </select>
+                {view.choose ? <span className="px-nw-app-ask" data-testid="px-nw-app-ask">{view.held}</span> : null}
+              </label>
+            ) : null}
             {kinds}
             {showWords || wordsOpen ? box_ : folded}
             <NewWorkTicket resolved={resolved} workflow={picked.v} onWorkflow={(v) => setPicked({ v, by: "you" })} projectId={pid} />
@@ -881,9 +903,24 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
           </div>
           {side}
           <div className="px-nw-main px-nw-bot">
-            <div className="px-row"><span className="px-lbl">Picked for you</span><span className="px-faint" style={{ fontSize: ".54rem" }}>from the kind and the brief · click to change</span></div>
-            {defs}
-            {planBox}
+            {steps.length ? <WhoDoesWhat steps={steps} crew={p?.crew ?? []} picks={stepPicks}
+                                         onPick={(id, role) => setStepPicks((x) => { const n = { ...x }; if (role) n[id] = role; else delete n[id]; return n; })} /> : null}
+            <div className="px-row px-nw-picked" data-testid="px-nw-picked">
+              <span className="px-lbl">Picked for you</span>
+              <span className="px-ell px-nw-picked-line" data-testid="px-nw-picked-line" title={pickedLine}>{pickedLine}</span>
+              <span className="px-spacer" />
+              {!view.picker ? (
+                <button type="button" className="px-btn" data-size="s" onClick={() => setAppPick("__new__")} data-testid="px-nw-new-app"
+                        title="Build a separate app in this project instead of changing this one"><PlusCircle size={12} aria-hidden /> New app</button>
+              ) : null}
+              <button type="button" className="px-btn" data-size="s" aria-expanded={pickedOpen} aria-controls="px-nw-defs-box" onClick={() => setPickedOpen((v) => !v)}
+                      data-testid="px-nw-picked-toggle" title={pickedOpen ? "Fold the picks back into one line" : "Change the workflow, priority, profile, quality, issue, tell or target"}>
+                {pickedOpen ? <CaretUp size={12} aria-hidden /> : <SlidersHorizontal size={12} aria-hidden />} {pickedOpen ? "Done" : "Change"}</button>
+            </div>
+            <div id="px-nw-defs-box" className="px-nw-defs-box" hidden={!pickedOpen} data-testid="px-nw-defs-box">{defs}{steps.length ? planBox : null}</div>
+            {/* Who does what (above) is the plan when the workflow's steps are known (W4a); the
+                station strip folds in with the other picks, still one press away. */}
+            {steps.length ? null : planBox}
             {refusal ? (
               <div className="px-nw-refused" data-testid="px-compose-readiness">
                 <ReadinessPanel readiness={refusal} accepted={startAnyway} onAccept={setStartAnyway} projectId={pid} />
@@ -898,8 +935,8 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
           <span className="px-spacer" />
           {len.over || anchorBad ? (
             // WHY START IS HELD, right above it (AR-21 / AR-20): never a silent cut or a silent main.
-            <span className="px-nw-held" role="alert" data-testid="px-nw-held">
-              {len.over ? len.message : `${p?.anchorError ?? "That app is not in this project"}. Open New work from the app's own page.`}</span>
+            <span className="px-nw-held" role="alert" data-testid="px-nw-held" data-tone={!len.over && view.choose ? "amber" : undefined}>
+              {len.over ? len.message : view.held}</span>
           ) : null}
           <GatedButton permission="workflow_run:start" projectId={pid} className="px-btn" data-testid="px-nw-next"
                        title={anchorApp ? "Add to Next does not keep the app yet: Start builds it onto the app now" : "Adds it to Planned, ranked by Marshal, without starting"}
@@ -916,6 +953,66 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   );
   // Above the whole console (the rail too), like every sheet: a portal on the body.
   return typeof document === "undefined" ? modal : createPortal(modal, document.body);
+}
+
+/**
+ * WHO DOES WHAT (W4a, T5): each step of the workflow Start runs, with the agent who does it —
+ * or You at a gate — shown BEFORE Start. A chip's tooltip says why that agent: the workflow's
+ * step names it, or this project's crew fills the seat.
+ */
+export function WhoDoesWhat({ steps, crew = [], picks = {}, onPick }: {
+  steps: { id: string; label: string; you: boolean; approve: string; agent: Agent | null; swappable?: boolean; why?: string }[];
+  crew?: Agent[]; picks?: Record<string, string>; onPick?: (stepId: string, role: string | null) => void;
+}) {
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <div className="px-nw-who-does" data-testid="px-nw-who">
+      <span className="px-lbl">Who does what</span>
+      <ol className="px-nw-who-list">
+        {steps.map((s, i) => {
+          const picked = picks[s.id] ? crew.find((c) => c.role_key === picks[s.id]) ?? null : null;
+          const agent = picked ?? s.agent;
+          const who = s.you ? "You" : agent?.name ?? "BOSS picks";
+          const why = s.you ? `You approve ${s.approve || s.label.toLowerCase()} here; nothing passes this gate without you`
+            : picked ? `${picked.name}: changed by you for this run`
+            : agent ? `${agent.name}${agent.role ? ` (${agent.role})` : ""}: ${s.why || "the step's agent"}`
+            : s.why || "BOSS picks the agent when the step starts";
+          const canSwap = Boolean(onPick) && !s.you && s.swappable !== false && crew.length > 0;
+          const key = `${s.id}-${i}`;
+          const body = (
+            <>
+              <span className="px-nw-who-n" aria-hidden>{i + 1}</span>
+              <span className="px-nw-who-step">{s.label}</span>
+              {s.you ? <Face agent={{ name: "You" }} size={16} /> : agent ? <Face agent={agent} size={16} /> : <Gear size={13} aria-hidden />}
+              <span className="px-nw-who-name">{who}</span>
+              {picked ? <span className="px-nw-who-by" title="Changed by you">you</span> : null}
+              {canSwap ? <CaretDown size={10} aria-hidden /> : null}
+            </>
+          );
+          return (
+            <li key={key} className="px-nw-who-chip" data-you={s.you ? "" : undefined} data-picked={picked ? "" : undefined} data-testid="px-nw-who-chip">
+              {canSwap ? (
+                <button type="button" className="px-nw-who-btn" title={`${i + 1}. ${s.label} · ${why} · press to put another agent on it`} aria-haspopup="menu"
+                        aria-expanded={open === key} onClick={() => setOpen((v) => (v === key ? null : key))} data-testid={`px-nw-who-swap-${s.id}`}>{body}</button>
+              ) : <span className="px-nw-who-btn" title={`${i + 1}. ${s.label} · ${why}`}>{body}</span>}
+              {open === key && onPick ? (
+                <span className="px-nw-who-menu" role="menu" aria-label={`Who does ${s.label}`} data-testid={`px-nw-who-menu-${s.id}`}>
+                  {crew.map((c) => (
+                    <button key={c.role_key} type="button" role="menuitemradio" aria-checked={(picks[s.id] ?? s.agent?.role_key) === c.role_key}
+                            title={c.role ? `${c.name} · ${c.role}` : c.name}
+                            onClick={() => { onPick(s.id, c.role_key === s.agent?.role_key ? null : c.role_key); setOpen(null); }}>
+                      <Face agent={c} size={16} /> <span className="px-ell">{c.name}</span>
+                      {c.role_key === s.agent?.role_key ? <small className="px-faint">usual</small> : null}
+                    </button>
+                  ))}
+                </span>
+              ) : null}
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
 }
 
 /** "the PRD, the deploy ×2": what a person approves, each once, with how often. */

@@ -102,6 +102,33 @@ function useWide(): boolean {
 
 type ReviewProps = { projectId: string; draftId: string; onBack: () => void };
 
+/**
+ * A DESIGN THAT ISN'T HERE (UI walk 2026-12-07, D-1): a styled empty state with its icon, what
+ * happened in words, and the ways on — the Library, Approvals (where a waiting design's card
+ * lives) and, for a fault that is not "not found", Try again. Never a plain red line.
+ */
+export function DesignMissing({ status, error, onBack, onRetry }: { status: number; error: string; onBack: () => void; onRetry: () => void }) {
+  const gone = status === 404 || /not found/i.test(error);
+  return (
+    <section className="wd-missing" role="status" data-testid="design-load-error" data-kind={gone ? "missing" : "failed"}>
+      <span className="wd-missing-ico" aria-hidden>{gone ? <TreeStructure weight="duotone" /> : <Warning weight="duotone" />}</span>
+      <h2 className="wd-missing-h">{gone ? "This design isn't here" : "This design could not be loaded"}</h2>
+      <p className="wd-missing-line">{gone
+        ? "It may have been approved into the library, rejected, or the link is old. Designs waiting for you are on Approvals."
+        : `BOSS answered: ${error}. Try again, or open the library.`}</p>
+      <div className="wd-missing-acts">
+        <button type="button" className="wf-btn wf-btn-primary" onClick={onBack} data-tip="Every workflow in this project's library" data-testid="design-back">
+          <Books aria-hidden /> Workflow library</button>
+        <a className="wf-btn wf-btn-secondary" href={linkTo({ area: "decisions" })} data-tip="Approvals: a design waiting for you has its card there"
+           data-testid="design-approvals" onClick={(e) => { if (!plainClick(e)) return; e.preventDefault(); navigate({ area: "decisions", design: null }); }}>
+          <UserCheck aria-hidden /> Approvals</a>
+        {!gone ? <button type="button" className="wf-btn wf-btn-secondary" onClick={onRetry} data-tip="Ask BOSS for this design again" data-testid="design-retry">
+          <ArrowCounterClockwise aria-hidden /> Try again</button> : null}
+      </div>
+    </section>
+  );
+}
+
 /** One draft's review. Keyed by the draft: Back/Forward between two drafts mounts a fresh screen,
  *  so an edit (or a reject reason) made on one is never shown on, or approved as, the other. */
 export function DesignReview(props: ReviewProps) {
@@ -115,6 +142,7 @@ function DesignReviewScreen({ projectId, draftId, onBack }: ReviewProps) {
   const gate = useGate("workflow:publish", projectId);
   const [design, setDesign] = useState<WorkflowDesignDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadStatus, setLoadStatus] = useState(0);
   const [showDiff, setShowDiff] = useState(false);
   const [editing, setEditing] = useState(false);
   const [edited, setEdited] = useState<Spec | null>(null);
@@ -130,7 +158,7 @@ function DesignReviewScreen({ projectId, draftId, onBack }: ReviewProps) {
 
   const load = useCallback(async () => {
     const got = await getDesign(projectId, draftId);
-    if (got.ok) { setDesign(got.data); setLoadError(null); } else setLoadError(got.error);
+    if (got.ok) { setDesign(got.data); setLoadError(null); } else { setLoadError(got.error); setLoadStatus(got.status); }
   }, [projectId, draftId]);
   useEffect(() => { void load(); }, [load]);
 
@@ -156,9 +184,7 @@ function DesignReviewScreen({ projectId, draftId, onBack }: ReviewProps) {
   if (loadError && !design) {
     return (
       <div className="wd" data-testid="design-review">
-        <button type="button" className="wf-btn wf-btn-ghost" onClick={onBack} data-tip="Back to the library"
-                data-testid="design-back"><ArrowLeft aria-hidden /> Workflows</button>
-        <p className="wf-field-error" role="alert" data-testid="design-load-error">Could not load this design: {loadError}</p>
+        <DesignMissing status={loadStatus} error={loadError} onBack={onBack} onRetry={() => void load()} />
       </div>
     );
   }

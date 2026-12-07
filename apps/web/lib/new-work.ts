@@ -134,7 +134,11 @@ export async function understand(projectId: string, body: UnderstandBody, ms = 5
 
 // ── Helm's plan, in detail (the Workflow chip, the other chips' defaults) ──────────────────────
 /** A workflow step; `approve` is what a person approves there ("the PRD", "the deploy"). */
-export type Step = { id: string; label: string; you: boolean; approve: string; agent: Agent | null };
+export type Step = { id: string; label: string; you: boolean; approve: string; agent: Agent | null;
+  /** The chip may name another agent for this run (never a gate, never a workflow-named agent). */
+  swappable?: boolean;
+  /** Why this agent: the chip's tooltip, in the engine's words. */
+  why?: string };
 export type OptionDetail = { key: string; steps: number; approvals: string[]; minutes: number | null; usd: number | null; was: string };
 export type Target = { id: string; label: string; environment: string; app: string; url: string; port: number | null; prod: boolean };
 export type NwDefaults = {
@@ -177,6 +181,8 @@ export type PlanDetail = WorkPlan & {
   /** Only when an app was asked for: the anchor, or why that app is not one of this project's. */
   anchor?: Anchor | null; anchorError?: string;
   appChoices?: { runId: string; app: string }[];
+  /** The agents on duty a chip may put on a step (W4a). */
+  crew?: Agent[];
 };
 
 /** THE BRIEF'S LIMIT (AR-21): the engine's MAX_DIRECTIVE (services/project_experience/add_project.py)
@@ -236,7 +242,9 @@ export const parsePlanDetail = (v: unknown): PlanDetail => {
     ...("anchor" in x ? { anchor: parseAnchor(x.anchor) } : {}),
     ...(s(x.anchor_error) ? { anchorError: s(x.anchor_error) } : {}),
     appChoices: a(x.app_choices).map((item) => ({ runId: s(o(item).run_id), app: s(o(item).app) })),
-    steps: a(x.steps).map((z) => ({ id: s(o(z).id), label: s(o(z).label), you: o(z).you === true, approve: s(o(z).approve), agent: parseAgent(o(z).agent) })).filter((z) => z.label),
+    steps: a(x.steps).map((z) => ({ id: s(o(z).id), label: s(o(z).label), you: o(z).you === true, approve: s(o(z).approve), agent: parseAgent(o(z).agent),
+                                    swappable: o(z).swappable === true, why: s(o(z).why) })).filter((z) => z.label),
+    crew: a(x.crew).map(parseAgent).filter((z): z is Agent => Boolean(z)),
     optionDetail,
     defaults: d ? {
       tracker: tracker && s(tracker.provider) ? { provider: s(tracker.provider), name: s(tracker.name), where: s(tracker.where), connected: tracker.connected === true } : null,
@@ -269,6 +277,8 @@ export type StartFields = {
   quality_bar?: string;
   /** Execution lane (BOSSAPP-799): quick fix vs full workflow vs auto triage. */
   lane?: "auto" | "quick" | "full";
+  /** WHO DOES WHAT, as the person changed it on the chips (W4a): {step id: agent role}. Start only. */
+  step_agents?: Record<string, string>;
 };
 
 /** The body Start and Add to Next send: the words, the confirmed brief, the chips. */
@@ -287,6 +297,7 @@ export function workBody(kind: WorkKind, text: string, f: StartFields): R {
     ...(f.profile ? { profile: f.profile } : {}),
     ...(f.quality_bar ? { quality_bar: f.quality_bar } : {}),
     ...(f.lane && f.lane !== "auto" ? { lane: f.lane } : {}),
+    ...(f.step_agents && Object.keys(f.step_agents).length ? { step_agents: f.step_agents } : {}),
   };
 }
 
@@ -382,4 +393,27 @@ export function keepNewWorkDraft(projectId: string, text: string, kind: WorkKind
     notify: "", issue: { mode: "none" }, workflow: "", at: Date.now(),
   });
   return true;
+}
+
+// ── THE COMPOSER'S APP (UI walk 2026-12-07, P-1) ────────────────────────────────────────────────
+/** What the composer shows about the app Start builds onto. The engine offers only REAL apps
+ *  (new_work.app_choices: each repository's first app, and apps a person declared new), so a
+ *  project with one app never shows the picker. `choose`: several apps and none picked — a
+ *  question the picker on this page answers, never "go to another page". `held`: why Start
+ *  waits, in words a person acts on here. */
+export function composerApp(x: { appChoices: { runId: string; app: string }[]; appPick: string; anchorError: string; anchor: Anchor | null }): {
+  picker: boolean; choose: boolean; held: string;
+} {
+  const several = x.appChoices.length > 1;
+  const choose = several && !x.appPick && Boolean(x.anchorError);
+  const names = x.appChoices.slice(0, 3).map((c) => c.app).join(", ");
+  const held = choose
+    ? `This project has ${x.appChoices.length} apps (${names}${x.appChoices.length > 3 ? ", …" : ""}). Pick the one this changes under Application, or Create a new app.`
+    : x.anchorError ? `${x.anchorError}. Pick another app under Application, or Create a new app.` : "";
+  return { picker: several || Boolean(x.appPick) || Boolean(x.anchorError), choose, held };
+}
+
+/** "Minor Feature · Normal · Balanced · Standard · no issue": the picks folded into one line (W4a). */
+export function pickedWords(x: { workflow: string; priority: string; profile: string; quality: string; issue: string }): string {
+  return [x.workflow, x.priority, x.profile, x.quality, x.issue].map((w) => w.trim()).filter(Boolean).join(" · ");
 }

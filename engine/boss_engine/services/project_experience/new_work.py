@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from ..production import is_production_environment
 
+import json
 import re
 from statistics import median
 from typing import Any, Mapping, Optional
@@ -427,6 +428,7 @@ def steps(connection: Connection, project_id: str, spec: Mapping[str, Any],
     its Steps list: {id, label, you (a person approves here), agent?}. Fan-out and join markers
     are not steps anyone does."""
     from ..command_center import is_marker_step
+    from ..step_agents import is_default_captain, is_gate, named_agent
     from ..workflow_capabilities import CAPABILITIES, prd_auto_approved
 
     prd_auto = prd_auto_approved()
@@ -442,10 +444,32 @@ def steps(connection: Connection, project_id: str, spec: Mapping[str, Any],
         who = _who(step)
         # The panel's PRD waits on a person while auto-approval is off (the strip's own rule).
         you = _gated(step, prd_auto) or (cap == "meeting" and not prd_auto)
+        # WHO DOES WHAT, SWAPPABLE BEFORE START (W4a, T5): the composer's chip may name another
+        # agent for this run (run input step_agents, step_agents.with_run_agent) — never on a
+        # gate, and never over an agent the workflow itself names (only a soft default yields).
+        named = named_agent(step)
+        swappable = (not you and not is_gate(step)
+                     and (not named or is_default_captain(step)))
         out.append({"id": str(step.get("id") or ""), "capability": cap, "label": str(label),
                     "you": you, **({"approve": _APPROVES.get(cap) or f"Approve {str(label).lower()}"}
                                    if you else {}),
-                    **({"agent": face(roster, who)} if who else {})})
+                    **({"agent": face(roster, who)} if who else {}),
+                    "swappable": swappable,
+                    "why": ("the workflow names this agent for the step" if named and not
+                            is_default_captain(step) else "the step's usual agent; you can change it"
+                            if named else "BOSS picks the agent when the step starts")})
+    return out
+
+
+def crew(roster: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The agents a person may put on a step before Start: this project's agents on duty."""
+    out = []
+    for key, row in sorted(roster.items(), key=lambda kv: str(kv[1].get("name") or kv[0]).lower()):
+        if str(row.get("lifecycle") or "active") != "active" or key == "human":
+            continue
+        found = face(roster, key)
+        if found:
+            out.append({**found, "role": row.get("role")})
     return out
 
 
@@ -678,6 +702,8 @@ def plan(connection: Connection, project_id: str, kind: str = "feature",
                        "href": href(project_id, area="delivery_workflows", tab="library", wf=key)}
     out["nodes"] = strip(connection, project_id, spec)
     out["steps"] = steps(connection, project_id, spec, roster)
+    if detail:
+        out["crew"] = crew(roster)
     out["estimate"] = estimate(connection, project_id, key, spec)
     return out
 
@@ -732,21 +758,85 @@ def _change_state(connection: Connection, run: Mapping[str, Any]) -> Optional[st
     return state if state in (pr_merge.MERGED, pr_merge.CLOSED) else "open"
 
 
+def _declares_an_app(run: Mapping[str, Any]) -> bool:
+    """A build that SAYS it makes an app: a person's new-app door (app_scope.NEW_APP_KEY) or a
+    benchmark app (its own recorded identity)."""
+    from ..app_scope import declared_new_app
+
+    fctx = _as_mapping(run.get("finalize_ctx"))
+    bench = fctx.get("qa_benchmark")
+    return declared_new_app(fctx) or bool(isinstance(bench, Mapping) and bench.get("id"))
+
+
+def _as_mapping(value: Any) -> Mapping[str, Any]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return value if isinstance(value, Mapping) else {}
+
+
+def _repo_of(run: Mapping[str, Any]) -> str:
+    spec = _as_mapping(run.get("spec"))
+    return f"{str(spec.get('owner') or '').lower()}/{str(spec.get('repo') or '').lower()}"
+
+
+def _project_title(connection: Connection, project_id: str) -> str:
+    if not hasattr(connection, "execute"):
+        return ""          # a duck-typed run reader (engine tests) has no projects table
+    return str(connection.execute(text("SELECT name FROM projects WHERE id = :p"),
+                                  {"p": project_id}).scalar() or "").strip()
+
+
 def app_choices(connection: Connection, project_id: str) -> list[dict[str, str]]:
-    """The project's apps with a finished build, grouped the way every app view groups runs
-    (factory_view.group_into_apps over the non-internal window), newest first: {run_id, app},
-    run_id being the app's newest completed build."""
+    """THE PROJECT'S REAL APPS with a finished build, newest first: {run_id, app}, run_id being
+    the app's newest completed build.
+
+    Runs are grouped the way every app view groups them (factory_view.group_into_apps over the
+    non-internal window), but A LINEAGE IS NOT AN APP BY BEING A LINEAGE (UI walk 2026-12-07,
+    P-1: HelpDesk's New work listed "Open draft PR bumping esbuild" and "Start the dependencycve
+    workflow to…" as five apps and held Start until one was picked). An app is
+      * the FIRST app built in each repository of the project (the repository's app, which every
+        later change in that repository changes), or
+      * a lineage a person declared a NEW app (New work › Create a new app, a template's New
+        app, a launch into an existing project: app_scope.NEW_APP_KEY), or a benchmark app.
+    Every other lineage is a CHANGE to its repository's app (a dependency bump, a fast fix, an
+    agent's task) and is never offered as an app to build onto. Every new-app door declares
+    itself (since 2026-11-27), so an undeclared fresh lineage beside an app is such a change.
+    An older undeclared app in the same repository is still reached from its own page (`app=`
+    names its build; app_anchor takes any build of the project).
+
+    When the project has exactly one app it is called by the PROJECT'S name ("Change HelpDesk
+    onto main"), never a run's sentence."""
     from ..code_task_service import is_internal_run, list_code_task_runs
     from ..factory_view import FLOOR_RUNS, app_name, group_into_apps
 
     runs = [r for r in list_code_task_runs(connection, project_id, FLOOR_RUNS,
                                            exclude_internal=True) if not is_internal_run(r)]
-    out: list[dict[str, str]] = []
+    order = {id(r): i for i, r in enumerate(runs)}
+
+    def age(run: Mapping[str, Any]) -> tuple:
+        """Sorts oldest first: created_at when known, else the list's order (newest first)."""
+        made = run.get("created_at")
+        return (str(made) if made is not None else "", -order.get(id(run), 0))
+
+    groups = []
     for group in group_into_apps(runs):
         built = [r for r in group if str(r.get("status") or "") in ("completed", "succeeded")]
         if built:
-            out.append({"run_id": str(built[0]["id"]), "app": app_name(built[0])})
-    return out
+            groups.append((group, built, min(group, key=age)))
+    founding: dict[str, int] = {}
+    for index, (_group, _built, oldest) in enumerate(groups):
+        repo = _repo_of(oldest)
+        if repo not in founding or age(oldest) < age(groups[founding[repo]][2]):
+            founding[repo] = index
+    kept = [(index, built) for index, (group, built, _o) in enumerate(groups)
+            if index in founding.values() or any(_declares_an_app(r) for r in group)]
+    title = _project_title(connection, project_id) if len(kept) == 1 else ""
+    return [{"run_id": str(built[0]["id"]),
+             "app": title if title and index in founding.values() else app_name(built[0])}
+            for index, built in kept]
 
 
 def work_anchor(connection: Connection, project_id: str, app: Optional[str],
@@ -770,7 +860,12 @@ def work_anchor(connection: Connection, project_id: str, app: Optional[str],
                                            "Create a new app.")
         if not choices:
             return None
-        handle = choices[0]["run_id"]
+        try:
+            return app_anchor(connection, project_id, choices[0]["run_id"])
+        except AnchorClosed:
+            # THE ONLY APP'S CHANGE WAS CLOSED: nobody named it, so there is no change to refuse
+            # building onto — the work is a change to the project's branch (Start stays open).
+            return None
     return app_anchor(connection, project_id, handle)
 
 
