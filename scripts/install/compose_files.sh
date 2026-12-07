@@ -54,6 +54,18 @@ boss_compose_files() {
     [[ -f "$personal" ]] || { echo "Configured host companion overlay is missing: $personal" >&2; return 1; }
     BOSS_COMPOSE_FILES+=(-f "$personal")
   fi
+  # Host folders "This machine" config targets write into (BOSS_CONFIG_TARGET_DIRS, opt-in):
+  # config_target_dirs.sh validates them and writes the overlay; unset, nothing is added.
+  local ct_abs ct_out
+  ct_abs="$(cd "$dir" && pwd -P)" || return 1
+  if [[ -f "$ct_abs/scripts/install/config_target_dirs.sh" ]]; then
+    # shellcheck source=config_target_dirs.sh
+    source "$ct_abs/scripts/install/config_target_dirs.sh"
+    ct_out="$(boss_config_target_overlay "$ct_abs" "$env_file")" || {
+      echo "Fix BOSS_CONFIG_TARGET_DIRS in $env_file (above). docs/community/DEPLOY_CONFIG.md" >&2
+      return 1; }
+    [[ -z "$ct_out" ]] || BOSS_COMPOSE_FILES+=(-f "${prefix}.boss/config-targets.compose.yml")
+  fi
   mode="$(boss_engine_sandbox_mode "$env_file")" || return 1
   [[ "$mode" != off ]] || return 0
   abs="$(cd "$dir" && pwd -P)" || return 1

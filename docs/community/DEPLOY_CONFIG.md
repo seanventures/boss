@@ -11,6 +11,8 @@ BOSS_CONFIG_DEPLOY_ROOTS=/srv/northgate              # comma-separated; a target
 BOSS_CONFIG_RELOAD_COMMANDS=kill -HUP $(cat gateway.pid)   # one per line (or a JSON list); exact matches only
 ```
 
+`BOSS_CONFIG_RELOAD_URLS` (comma-separated exact URLs) lists the reload hooks a target may call besides loopback and its own host. All three settings reach BOSS's containers on an install; change `.env`, then run `boss update`.
+
 With no roots set, no config target can be made. A target outside the roots is refused when it is created, when a deployment is planned and again on the machine, against the directory's resolved path (a symlink cannot walk it out). A reload command must be one of the listed commands; a reload URL must be loopback, the target's own host, or listed in `BOSS_CONFIG_RELOAD_URLS`; and a target with any reload is created by a person, never an agent. Config targets are made only with `create_config_target`: `POST /v1/deployments` and the `deployment.target.register` skill refuse `config_dir`. A deployment to production always waits for a person, whatever production's policy says.
 
 ## The target
@@ -25,6 +27,50 @@ create_config_target  app_name="Northgate Gateway"  environment=staging
 ```
 
 `host_id` names a verified Fleet host (files travel over SSH under the host's pinned key). Without one the directory is on the machine BOSS runs on, which is what a demo gateway in the same compose project needs. One target per app and environment, like any other.
+
+In the console: **Infra › Fleet › + Add › App target › Config folder** has every field: App, Environment, VM, Directory, Health URL, Reload command and Reload URL. Picking a VM shows its **host id** (`dh_…`) with **Copy**, and each machine's drawer lists its host id under FACTS. From a terminal, `boss targets hosts` lists them, and `boss targets add config … --host` takes a host id, a machine's name or its address.
+
+**The health URL must be reachable from BOSS's checks.** The contract tests and the Acceptance Agent may reach only the health URL's host. The Acceptance Agent's sealed sandbox can never reach a loopback address. On an install, `localhost` is BOSS's own container, not the machine your gateway runs on. Use the gateway machine's own address, or `host.docker.internal` for a gateway on the install machine. The form says so as soon as you type a loopback address. A run with a loopback staging target stops its Acceptance step at once and gives this fix, instead of trying every item and getting "no response".
+
+## A folder on the install machine
+
+On an install, BOSS runs in containers. A target with no VM ("This machine") writes inside BOSS's container, which a gateway on the same machine cannot read. To give BOSS a folder on the install machine, name it in `.env`:
+
+```
+BOSS_CONFIG_TARGET_DIRS=/srv/gateway                # comma-separated host folders, at most 8
+```
+
+Then run `boss update`. Each folder is mounted read-write into BOSS's api and worker at a fixed path, `/var/lib/boss/config-targets/<folder name>`, and becomes a deploy root. You do not also need `BOSS_CONFIG_DEPLOY_ROOTS` for it. A target's directory is the path inside BOSS, below the folder:
+
+| On the install machine | Directory in the target |
+| --- | --- |
+| `/srv/gateway/staging/partners` | `/var/lib/boss/config-targets/gateway/staging/partners` |
+| `/srv/gateway/production/partners` | `/var/lib/boss/config-targets/gateway/production/partners` |
+
+The directory must be below the folder, not the folder itself, because the kept previous versions go beside it. BOSS writes as uid 100, group 102. On Linux, let that group write the folder, for example `sudo chgrp -R 102 /srv/gateway && sudo chmod -R g+rwX /srv/gateway`.
+
+Nothing is mounted unless you name a folder. `boss update` refuses, and says why, if a folder:
+
+- is not an absolute path to an existing folder;
+- has a character other than letters, digits and `. _ + - /`;
+- is inside a hidden folder;
+- is too wide (`/`, `/srv`, `/home`, `/opt` and the like): name the gateway's own folder;
+- is in a system tree (`/etc`, `/usr`, `/var/lib/docker`, `/run`, `/System` and the like);
+- is your home folder or a folder above it;
+- is BOSS's install folder, a folder inside it, or a folder above it.
+
+The folder's resolved path is the one checked and mounted, so a symlink cannot point it elsewhere. Two folders with the same name are refused, because each is mounted by its name. `scripts/install/config_target_dirs.sh <install folder>` shows what would be mounted.
+
+## Check the repository's files before a run
+
+```
+boss check-onboarding [PATH] --project <project>      # a working copy (default: here)
+boss check-onboarding --default-branch --project <project>
+```
+
+This reads `.boss/validators.yaml`, `.boss/rulesets/*.yaml` and `.boss/contract_tests.yaml` with the same readers a run uses, together with this install's sandbox allowlist and the project's config targets. It runs nothing. Each problem is listed with its fix, and the command exits 1 when there is an error. Errors include a file that does not parse, a `run` the sandbox refuses, a script that is not in the repository, a ruleset that is named but missing, a contract test with a `url`, and a loopback health URL. The console and API use the same check: `POST /v1/projects/{id}/onboarding/check`.
+
+If a run finds `.boss/validators.yaml` or its ruleset broken, it stops before the merge. The run page and its report then say **Checker settings broken**, with the file, the line and the fix. If the repository's checker could not run, for example because a module is missing, the file was not judged. The run goes on to a person's merge. The run page, the merge card and every later card, production included, say **Not validated here** and give the reason.
 
 ## Deploy, then promote
 

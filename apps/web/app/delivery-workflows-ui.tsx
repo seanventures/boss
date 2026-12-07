@@ -80,6 +80,7 @@ import { forEachProgress } from "../lib/workflow-for-each";
 import { LearnedStrip } from "./knowledge/learned-strip";
 import { FULL_PAGE, PAGE_PARAM, readFullPage } from "./workflows/full-page";
 import { RunWorkLine } from "./workflows/run-work-line";
+import { RunChecksNotice } from "./workflows/run-checks-notice";
 import { projectHref } from "../lib/project-experience";
 
 // Moved to app/workflows/ (Workflow Studio, phase 0); re-exported so existing imports hold.
@@ -2093,6 +2094,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
           </button>)}
         </header>
         {noticeFor(fullRun)}
+        <RunChecksNotice steps={fullRun.steps} />
         <LearnedStrip people projectId={runProject(fullRun, projectId)} actor={actor} runId={fullRun.id}
                       live={!/^(succeeded|completed|failed|cancelled|canceled|deadlettered)$/.test(fullRun.status)} />
         {pathFor(fullRun, true)}
@@ -2228,6 +2230,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
             </button>
             <RunTagChips tags={run.tags} onPick={pickTag} />
             {noticeFor(run)}
+            <RunChecksNotice steps={run.steps} />
             {open ? <LearnedStrip people projectId={runProject(run, projectId)} actor={actor} runId={run.id} live={!/^(succeeded|completed|failed|cancelled|canceled|deadlettered)$/.test(run.status)} /> : null}
             {open ? pathFor(run) : null}
           </article>

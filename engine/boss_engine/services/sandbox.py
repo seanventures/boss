@@ -18,6 +18,7 @@ import contextlib
 import logging
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -163,6 +164,58 @@ def looks_like_shell(command: str) -> bool:
     return _looks_like_shell(command)
 
 
+#: Never an allowlist entry, whatever BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS says: a shell
+#: (sandbox commands run WITHOUT one, and an allowed shell would run any line) or a way to run
+#: as someone else or to run whatever it is handed.
+NEVER_ALLOWED = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh",
+                           "env", "sudo", "su", "doas", "xargs", "nohup", "eval", "exec"})
+#: An entry is a program name looked up on PATH (`gwlint`) or an absolute path to one program
+#: (`/opt/partner-tools/bin/lint`): letters, digits and `._+-` only — no shell metacharacters,
+#: no spaces, no `..`, no relative path.
+_ALLOW_ENTRY = re.compile(
+    r"^(?:[A-Za-z0-9][A-Za-z0-9._+-]*|(?:/[A-Za-z0-9._+-]+)+)$")
+
+
+def allowlist_entry_problem(entry: str) -> Optional[str]:
+    """Why one BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS entry is not used, or None."""
+    word = str(entry or "").strip()
+    if not _ALLOW_ENTRY.match(word):
+        return (f"{word!r} is not a program name or an absolute path (letters, digits and . _ + -"
+                " only; no spaces, shell characters or relative paths)")
+    if word.startswith("/") and any(part in (".", "..") for part in word.split("/")):
+        return f"{word!r} is not a normalised absolute path"
+    if Path(word).name in NEVER_ALLOWED:
+        return (f"{word!r} would run anything it is handed (a shell or a way to become another "
+                "user), so it is never allowed")
+    return None
+
+
+def allowed_executables(settings) -> frozenset[str]:
+    """THE ONE READING of BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS: its entries that pass
+    `allowlist_entry_problem`; the rest are dropped and logged, never half-honoured. Every
+    check of a sandbox command reads this (the coding agent's tools, EphemeralSandbox.run,
+    validation, the onboarding check)."""
+    raw = str(getattr(settings, "sandbox_validation_allowed_commands", "") or "")
+    kept: set[str] = set()
+    for item in raw.split(","):
+        word = item.strip()
+        if not word:
+            continue
+        problem = allowlist_entry_problem(word)
+        if problem:
+            _log.warning("sandbox allowlist entry ignored: %s", problem)
+            continue
+        kept.add(word)
+    return frozenset(kept)
+
+
+def allowlist_problems(settings) -> list[str]:
+    """Every entry of the allowlist that is not used, and why (said by `boss check-onboarding`)."""
+    raw = str(getattr(settings, "sandbox_validation_allowed_commands", "") or "")
+    return [p for item in raw.split(",") if item.strip()
+            for p in [allowlist_entry_problem(item.strip())] if p]
+
+
 def assert_allowed_executable(executable: str, settings) -> None:
     """Validate one executable name against the sandbox allowlist.
 
@@ -172,16 +225,16 @@ def assert_allowed_executable(executable: str, settings) -> None:
     not have.
     """
     candidate = executable[2:] if executable.startswith("./") else executable
+    allowed = allowed_executables(settings)
+    if candidate.startswith("/") and candidate in allowed:
+        # AN ABSOLUTE PATH THE OPERATOR LISTED, exactly as listed (a partner's linter
+        # installed outside PATH); any other path is still refused below.
+        return
     if "/" in candidate or "\\" in candidate or candidate.startswith(".."):
         raise SandboxError(
             "Sandbox commands must use allowlisted executable names or repo-local "
             "wrappers (./mvnw, ./gradlew), not arbitrary paths."
         )
-    allowed = {
-        item.strip()
-        for item in settings.sandbox_validation_allowed_commands.split(",")
-        if item.strip()
-    }
     if candidate not in allowed:
         if candidate in _SHELL_BUILTINS or _looks_like_shell(executable):
             raise SandboxError(

@@ -244,12 +244,9 @@ class SandboxValidationAdapter:
             raise SandboxValidationConfigurationError(
                 "Validation commands must use allowlisted executable names, not paths."
             )
-        allowed = {
-            item.strip()
-            for item in self.settings.sandbox_validation_allowed_commands.split(",")
-            if item.strip()
-        }
-        if executable not in allowed:
+        from .sandbox import allowed_executables
+
+        if executable not in allowed_executables(self.settings):
             raise SandboxValidationConfigurationError(
                 f"Validation executable is not allowlisted: {executable}"
             )

@@ -1872,6 +1872,9 @@ class Settings(BaseSettings):
     # CONFIG DEPLOYS (config_deploy, BOSSAPP-1140): the directory roots a config_dir target may write
     # under, comma-separated absolute paths. Empty (the default): no config target can be made.
     config_deploy_roots: str = Field(default="", alias="BOSS_CONFIG_DEPLOY_ROOTS")
+    # Host folders mounted for "This machine" config targets (BOSS_CONFIG_TARGET_DIRS in .env;
+    # scripts/install/config_target_dirs.sh sets this to their paths inside BOSS). Each is a root.
+    config_target_mounts: str = Field(default="", alias="BOSS_CONFIG_TARGET_MOUNTS")
     # The exact reload commands a config_dir target may run after writing its files, one per
     # line (or a JSON list). A command not listed here is refused; a reload is always set by a
     # person.

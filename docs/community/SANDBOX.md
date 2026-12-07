@@ -28,6 +28,15 @@ Set these in `.env`, then restart (`boss update`).
 | `BOSS_SANDBOX_ISOLATION` | `required` (default) | A build never runs as BOSS's own user. |
 | | `auto` | Isolate when possible; otherwise run unisolated, with a warning in the log. |
 | | `off` | Never isolate. |
+| `BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS` | comma-separated programs | The programs a sandbox command (a build's checks, a repository's checker in `.boss/validators.yaml`) may start with. The default lists the usual toolchains: `python3`, `node`, `npm`, `go`, `java`, `make`, `mvn`, `gradle` and others. Setting it **replaces** the list, so keep the defaults you use. |
+
+**The allowlist is strict.** An entry is a program name found on `PATH` (`gwlint`) or an absolute path to one program (`/opt/partner-tools/bin/lint`), made of letters, digits and `. _ + -`. An absolute path is allowed only exactly as listed. An entry with a space, a shell character (`; | & $ > <` and so on), a relative path or `..` is ignored, and so is a shell or a way to run as someone else (`sh`, `bash`, `zsh`, `env`, `sudo`, `su`, `xargs`, …). Each ignored entry is written to the log, and `boss check-onboarding` lists it. The command itself still runs without a shell. The program must also exist in BOSS's image, or under a root in `BOSS_LOCAL_FENCED_BINARIES`.
+
+For example, a partner linter installed at `/opt/partner-tools/bin/lint`:
+
+```
+BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS=pnpm,npm,npx,node,python3,pip,pytest,make,go,java,mvn,gradle,/opt/partner-tools/bin/lint
+```
 
 ## A skill's command runs in the same fence
 

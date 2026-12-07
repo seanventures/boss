@@ -753,6 +753,10 @@ services:
       # Defaults match config.py. An empty compose default would replace a real one with "".
       BOSS_CONFIG_DEPLOY_ROOTS: ${BOSS_CONFIG_DEPLOY_ROOTS:-}
       BOSS_CONFIG_RELOAD_COMMANDS: ${BOSS_CONFIG_RELOAD_COMMANDS:-}
+      BOSS_CONFIG_RELOAD_URLS: ${BOSS_CONFIG_RELOAD_URLS:-}
+      # The sandbox's executable allowlist (SANDBOX.md). The default is config.py's, word for
+      # word (test_a_design_partners_gateway_settings_reach_the_container pins it).
+      BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS: ${BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS:-pnpm,npm,npx,yarn,node,python,python3,pip,pip3,uv,pytest,tox,make,cmake,ctest,mvn,mvnw,gradle,gradlew,java,javac,kotlin,go,cargo,rustc,dotnet,ruby,bundle,rake,php,composer,bazel}
       BOSS_GOVERNED_SANDBOX_PROVIDER: ${BOSS_GOVERNED_SANDBOX_PROVIDER:-local}
       BOSS_LOCAL_FENCED_BINARIES: ${BOSS_LOCAL_FENCED_BINARIES:-}
       BOSS_MICROVM_CLAIMS_FROZEN: ${BOSS_MICROVM_CLAIMS_FROZEN:-true}
@@ -1143,6 +1147,10 @@ services:
       # Defaults match config.py. An empty compose default would replace a real one with "".
       BOSS_CONFIG_DEPLOY_ROOTS: ${BOSS_CONFIG_DEPLOY_ROOTS:-}
       BOSS_CONFIG_RELOAD_COMMANDS: ${BOSS_CONFIG_RELOAD_COMMANDS:-}
+      BOSS_CONFIG_RELOAD_URLS: ${BOSS_CONFIG_RELOAD_URLS:-}
+      # The sandbox's executable allowlist (SANDBOX.md). The default is config.py's, word for
+      # word (test_a_design_partners_gateway_settings_reach_the_container pins it).
+      BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS: ${BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS:-pnpm,npm,npx,yarn,node,python,python3,pip,pip3,uv,pytest,tox,make,cmake,ctest,mvn,mvnw,gradle,gradlew,java,javac,kotlin,go,cargo,rustc,dotnet,ruby,bundle,rake,php,composer,bazel}
       BOSS_GOVERNED_SANDBOX_PROVIDER: ${BOSS_GOVERNED_SANDBOX_PROVIDER:-local}
       BOSS_LOCAL_FENCED_BINARIES: ${BOSS_LOCAL_FENCED_BINARIES:-}
       BOSS_MICROVM_CLAIMS_FROZEN: ${BOSS_MICROVM_CLAIMS_FROZEN:-true}
@@ -1557,6 +1565,7 @@ services:
       BOSS_SANDBOX_ISOLATION: ${BOSS_SANDBOX_ISOLATION:-required}
       BOSS_SANDBOX_NETWORK: ${BOSS_SANDBOX_NETWORK:-enforce}
       BOSS_SANDBOX_ROOT_PATH: /var/lib/boss/sandboxes
+      BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS: ${BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS:-pnpm,npm,npx,yarn,node,python,python3,pip,pip3,uv,pytest,tox,make,cmake,ctest,mvn,mvnw,gradle,gradlew,java,javac,kotlin,go,cargo,rustc,dotnet,ruby,bundle,rake,php,composer,bazel}
       BOSS_BUILD_SERVICES_PG_PASSWORD_FILE: /run/boss-build-services/password
       BOSS_BUILD_SERVICES_SANDBOX_PORT: "5433"
     volumes:
