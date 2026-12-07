@@ -334,6 +334,8 @@ export function Library(props: LibraryProps) {
   // STANDARDS FOLD TO A COUNT while the project has none of its own (wireframes A6): the BOSS
   // packs fill the page; the standards are seeded anyway.
   const [standardsOpen, setStandardsOpen] = useState<boolean | null>(null);
+  // With the org's BOSS samples off, nothing fills an empty Library: Standards open.
+  const [bossShown, setBossShown] = useState(true);
   useEffect(() => {
     setNow(Date.now());
     const t = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -419,7 +421,7 @@ export function Library(props: LibraryProps) {
     await load();
   };
 
-  const showStandards = query.trim() ? true : (standardsOpen ?? groups.yours.length > 0);
+  const showStandards = query.trim() ? true : (standardsOpen ?? (groups.yours.length > 0 || !bossShown));
 
   const cardProps = {
     ...props, now, selected, liveRuns, onToggle: toggle, onDelete: async (w: WorkflowSummary) => {
@@ -538,7 +540,8 @@ export function Library(props: LibraryProps) {
 
           {query.trim() ? null : (
             <BossPacks projectId={projectId} hasOwn={groups.yours.length > 0} examples={props.examples}
-                       onStart={props.onStart} onOpen={props.onOpen} onLibraryChanged={() => void load()} />
+                       onStart={props.onStart} onOpen={props.onOpen} onLibraryChanged={() => void load()}
+                       onEnabled={setBossShown} />
           )}
 
           {groups.standards.length || props.uninstalledStandards ? (
@@ -547,6 +550,7 @@ export function Library(props: LibraryProps) {
                 <span>Standards{showStandards ? "" : ` · ${groups.standards.length}`}</span>
                 {query.trim() ? null : (
                   <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" data-testid="wf-lib-standards-toggle"
+                          title={showStandards ? "Fold the standards to a count" : "Show the standards BOSS seeds in every project"}
                           aria-expanded={showStandards} onClick={() => setStandardsOpen(!showStandards)}>
                     {showStandards ? <CaretDown size={12} weight="bold" aria-hidden /> : <CaretRight size={12} weight="bold" aria-hidden />}
                     {showStandards ? "Hide" : "Show"}

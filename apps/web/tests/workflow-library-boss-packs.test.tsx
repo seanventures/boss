@@ -18,7 +18,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const gate = { allowed: true, reason: "", needsStepUp: false };
-vi.mock("../components/identity/identity-provider", () => ({ useCan: () => gate }));
+/** Permissions the person lacks (each useCan answers for its own). */
+const denied = new Set<string>();
+vi.mock("../components/identity/identity-provider", () => ({
+  useCan: (permission: string) => denied.has(permission)
+    ? { allowed: false, reason: `Needs ${permission}`, needsStepUp: false }
+    : permission === "workflow:install" ? gate : { allowed: true, reason: "", needsStepUp: false },
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const { BossPacks, orderPacks, lockLine, addedLine } = await import("../app/workflows/library-boss-packs");
@@ -62,7 +68,7 @@ const PREVIEW = (packId: string, over: Obj = {}) => ({
                         name: "The workflow", new: true, standard: false,
                         steps: [{ title: "Investigate", person: false }, { title: "Decide", person: true }] }],
           agents: [{ key: "sre", name: "SRE", new: false }, { key: "aml_analyst", name: "AML Analyst", new: true }],
-          skills: [{ id: "model.generate_text", new: true }], rules: null,
+          skills: [{ id: "model.generate_text", new: true, owner: ownerSkills }], rules: null,
           ontology_packs: [] },
   needs: [], samples: packId === "banking-aml" ? [{ key: "aml", label: "AML sample", detail: "Alerts." }] : [],
   clash: [], ...over,
@@ -72,6 +78,7 @@ let writes: Obj[] = [];
 let samplesOn = true;
 let clash = false;
 let failInstallAfterSample = false;
+let ownerSkills = false;
 
 function fakeFetch(input: unknown, init?: RequestInit): Promise<Response> {
   const url = new URL(String(input), "http://console.test");
@@ -104,7 +111,9 @@ function fakeFetch(input: unknown, init?: RequestInit): Promise<Response> {
       state: body.pack_id === "banking-aml" && !body.with_samples ? "waiting" : "added",
       installed: [{ key, definition_id: "d1",
                     waiting: body.pack_id === "banking-aml" && !body.with_samples ? "needs the kyc connector(s)" : null }],
-      created: { definitions: ["d1"], ontology_packs: [], roles: ["aml_analyst"] },
+      created: { definitions: ["d1"], ontology_packs: [], roles: ["aml_analyst"],
+                 replaced: body.on_clash === "replace" ? [{ definition_id: "d9", key: "incident_response" }] : [] },
+      add_id: "padd_1", owner_needs: ownerSkills ? ["model.generate_text"] : [],
       samples: body.with_samples ? [{ sample: "aml", label: "AML sample" }] : [],
     }));
   }
@@ -130,6 +139,8 @@ beforeEach(() => {
   samplesOn = true;
   clash = false;
   failInstallAfterSample = false;
+  ownerSkills = false;
+  denied.clear();
   gate.allowed = true;
   gate.reason = "";
   window.localStorage.clear();
@@ -190,8 +201,11 @@ describe("A · an empty project: every BOSS pack fills the page", () => {
 
   it("shows nothing when the org's BOSS samples switch is off", async () => {
     samplesOn = false;
-    await mount();
+    const onEnabled = vi.fn();
+    await mount({ onEnabled });
     expect($('[data-testid="wf-boss-packs"]')).toBeNull();
+    // The Library is told, and opens its Standards (nothing else fills an empty page).
+    expect(onEnabled).toHaveBeenCalledWith(false);
   });
 });
 
@@ -268,8 +282,9 @@ describe("E · Undo", () => {
     await click($('[data-testid="wf-boss-add-go"]'));
     await click($('[data-testid="wf-boss-toast-undo"]'));
     const undo = writes.find((w) => w.action === "market_uninstall")!;
+    // Only the id the server recorded the Add under: never a list of ids to remove.
     expect(undo).toEqual({ action: "market_uninstall", project_id: "p1", pack_id: "sre-helpdesk",
-                           undo: { definitions: ["d1"], ontology_packs: [], roles: ["aml_analyst"] } });
+                           add_id: "padd_1" });
     expect($('[data-testid="wf-boss-toast"]')).toBeNull();
     expect($('[data-testid="wf-boss-add-sre-helpdesk"]')).not.toBeNull();
   });
@@ -309,6 +324,37 @@ describe("F · errors and limits", () => {
     expect(installs()[0].on_clash).toBe("replace");
   });
 
+  it("Replace mine is locked without workflow:delete, and says so", async () => {
+    clash = true;
+    denied.add("workflow:delete");
+    await mount();
+    await click($('[data-testid="wf-boss-add-sre-helpdesk"]'));
+    expect(($('[data-testid="wf-boss-clash-replace"]') as HTMLInputElement).disabled).toBe(true);
+    await click($('[data-testid="wf-boss-add-go"]'));
+    expect(installs()[0].on_clash).toBe("keep_both");
+  });
+
+  it("without knowledge:manage the sample is locked and Use my connectors is the default", async () => {
+    denied.add("knowledge:manage");
+    await mount();
+    await click($('[data-testid="wf-boss-add-banking-aml"]'));
+    expect(($('[data-testid="wf-boss-choice-sample"]') as HTMLInputElement).disabled).toBe(true);
+    expect(($('[data-testid="wf-boss-choice-connectors"]') as HTMLInputElement).checked).toBe(true);
+    await click($('[data-testid="wf-boss-add-go"]'));
+    expect(installs()[0].with_samples).toBeUndefined();
+  });
+
+  it("a skill only an Owner may turn on is marked, and the toast says what waits for an Owner", async () => {
+    ownerSkills = true;
+    await mount();
+    await click($('[data-testid="wf-boss-add-sre-helpdesk"]'));
+    expect($('[data-owner="true"]')?.textContent).toContain("needs an Owner");
+    expect($('[data-testid="wf-boss-owner-note"]')).not.toBeNull();
+    await click($('[data-testid="wf-boss-add-go"]'));
+    expect($('[data-testid="wf-boss-toast"]')?.textContent).toContain("1 skill wait for an Owner");
+    expect($('[data-testid="wf-boss-toast-undo"]')?.title).toContain("skills turned on, steps and sample data stay");
+  });
+
   it("without workflow:install the cards show and Add is locked with who can add", async () => {
     gate.allowed = false;
     gate.reason = "Needs workflow:install · owners and admins can add";
@@ -320,6 +366,16 @@ describe("F · errors and limits", () => {
   });
 });
 
+describe("waiting on an Owner", () => {
+  it("offers Finish adding, which opens the confirm", async () => {
+    PACKS = PACKS.map((x) => x.id === "sre-helpdesk" ? { ...x, state: "waiting", installed: true,
+      waiting: ["Needs an Owner to turn on: email.send_real_guarded"] } : x);
+    await mount();
+    await click($('[data-testid="wf-boss-finish-sre-helpdesk"]'));
+    expect($('[data-testid="wf-boss-dialog"]')).not.toBeNull();
+  });
+});
+
 describe("words", () => {
   it("orders by fit, then ready before locked; says the lock and the toast in few words", () => {
     const ordered = orderPacks(fresh() as never).map((x) => x.id);
@@ -327,7 +383,7 @@ describe("words", () => {
     expect(lockLine(fresh()[2] as never)).toBe("Needs the AML sample");
     expect(addedLine({ pack_id: "x", name: "AML", version: "1", state: "added", keys: ["a"],
                        created: { definitions: [], ontology_packs: [], roles: [] },
-                       samples: ["AML sample"], waiting: [] }, null))
+                       samples: ["AML sample"], waiting: [], add_id: "x", owner_needs: [] }, null))
       .toBe("Added AML · 1 workflow · AML sample loaded");
   });
 });

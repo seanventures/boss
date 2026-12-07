@@ -85,8 +85,9 @@ def test_add_then_undo_removes_only_what_it_added(world, client, engine, owner):
         body = added.json()
         assert body["state"] == "added" and body["created"]["definitions"]
         assert _items(client, project)[0]["sre-helpdesk"]["state"] == "added"
+        assert body["add_id"]
         undone = client.post(UNINSTALL, json={"project_id": project, "pack_id": "sre-helpdesk",
-                                              "undo": body["created"]})
+                                              "add_id": body["add_id"]})
         assert undone.status_code == 200, undone.text
         assert _items(client, project)[0]["sre-helpdesk"]["state"] == "ready"
         # Remove from project: the ordinary uninstall.
@@ -152,3 +153,69 @@ def test_the_boss_samples_switch_turns_the_library_packs_off_and_on(world, clien
         on = client.put("/v1/settings/boss_samples", json={"project_id": project, "value": "on"})
         assert on.status_code == 200, on.text
         assert _items(client, project)[1] is True
+
+
+def _operator(world, project):
+    person = world.person(f"pk-op-{uuid4().hex[:4]}")
+    world.bind(person, "operator", project=project)
+    return person
+
+
+def test_an_operator_cannot_turn_skills_on_by_adding_a_pack(world, client, engine):
+    """workflow:install is not skill:manage: an Operator's Add of the everyday pack turns no skill
+    on and gives none to an agent; the workflows needing them wait for an Owner."""
+    project = _project(world, engine)
+    operator = _operator(world, project)
+    with engine.begin() as c:
+        before = {str(k) for k in c.execute(text(
+            "SELECT skill_id FROM project_skills WHERE project_id = :p AND enabled"),
+            {"p": project}).scalars()}
+        from boss_engine.services import workflow_pack_manifests as manifests
+
+        wanted = {(r, k) for item in manifests.items("everyday_team_workflows")
+                  for r, ks in (item.get("grants") or {}).items() for k in ks}
+        held_before = manifests.held_grants(c, project)
+    with world.acting_as(world.ctx(operator)):
+        seen = client.post(INSTALL, json={"project_id": project, "pack_id": "everyday-team-workflows",
+                                          "dry_run": True})
+        assert seen.status_code == 200, seen.text
+        assert any(k["owner"] for k in seen.json()["adds"]["skills"])
+        r = client.post(INSTALL, json={"project_id": project, "pack_id": "everyday-team-workflows"})
+        assert r.status_code == 200, r.text
+        assert r.json()["owner_needs"] and r.json()["state"] == "waiting"
+    with engine.begin() as c:
+        after = {str(k) for k in c.execute(text(
+            "SELECT skill_id FROM project_skills WHERE project_id = :p AND enabled"),
+            {"p": project}).scalars()}
+        assert after == before
+        # None of the pack's own grants was given (an agent's shipped spec may still hold some).
+        given = (manifests.held_grants(c, project) - held_before) & wanted
+        assert not {g for g in given if g[1] not in before}, given
+
+
+def test_replace_mine_needs_workflow_delete_and_a_sample_needs_knowledge_manage(world, client, engine):
+    project = _project(world, engine)
+    operator = _operator(world, project)
+    with engine.begin() as c:
+        workflows.create_definition(c, project_id=project, workflow_key="incident_response",
+                                    name="Our incidents", description="", actor="ceo",
+                                    namespace=workflows.PRODUCT_NAMESPACE)
+    with world.acting_as(world.ctx(operator)):
+        r = client.post(INSTALL, json={"project_id": project, "pack_id": "sre-helpdesk",
+                                       "on_clash": "replace"})
+        assert r.status_code == 403, r.text
+        assert "workflow:delete" in r.text
+        s = client.post(INSTALL, json={"project_id": project, "pack_id": "banking-aml",
+                                       "with_samples": ["aml"]})
+        assert s.status_code == 403, s.text
+    with engine.begin() as c:
+        assert c.execute(text("SELECT status FROM workflow_definitions WHERE project_id = :p "
+                              "AND workflow_key = 'incident_response'"), {"p": project}).scalar() == "active"
+
+
+def test_undo_takes_only_an_add_id_the_server_recorded(world, client, engine, owner):
+    project = _project(world, engine)
+    with world.acting_as(world.ctx(owner)):
+        r = client.post(UNINSTALL, json={"project_id": project, "pack_id": "sre-helpdesk",
+                                         "add_id": "padd_made_up"})
+    assert r.status_code == 404, r.text

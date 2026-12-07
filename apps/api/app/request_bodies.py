@@ -1201,8 +1201,8 @@ class WorkflowPackBody(ProjectBody):
     with_samples: list[str] | None = None
     #: install: a workflow of the same key is here — keep_both | replace.
     on_clash: str | None = None
-    #: uninstall: undo one Add — the `created` its install returned (only that is removed).
-    undo: dict[str, Any] | None = None
+    #: uninstall: undo one Add — the `add_id` its install returned (only that Add's work).
+    add_id: str | None = None
 
 
 class WorkflowPackUpdateBody(ProjectBody):

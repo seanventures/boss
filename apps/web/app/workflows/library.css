@@ -734,6 +734,8 @@ button.wf-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .wf-boss-arrow { color: var(--faint); font-size: var(--fs-meta); }
 .wf-boss-skills { display: flex; flex-wrap: wrap; gap: 4px; }
 .wf-boss-skill { padding: 1px 7px; border-radius: var(--r-sm); background: var(--surface-3); font: var(--fs-meta)/1.5 var(--mono); color: var(--ink-soft); }
+.wf-boss-skill[data-owner] { color: var(--amber); }
+.wf-boss-opt:has(input:disabled) { opacity: .6; cursor: not-allowed; }
 .wf-boss-opts { display: flex; flex-direction: column; gap: 8px; }
 .wf-boss-opt {
   display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid var(--border);

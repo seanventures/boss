@@ -22,7 +22,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowArcLeft, ArrowClockwise, ArrowUpRight, CaretDown, CaretRight, Check, CheckCircle, Database, Detective,
-  DotsThree, DownloadSimple, EyeSlash, FileText, Flask, Heartbeat, Hourglass, Info, Lightning, ListChecks,
+  DotsThree, DownloadSimple, EyeSlash, Rocket, FileText, Flask, Heartbeat, Hourglass, Info, Lightning, ListChecks,
   LockSimple, Package, Play, Plug, PlugsConnected, Robot, Scales, ShieldCheck, Trash, TreeStructure, UsersThree,
   Warning, X,
 } from "@phosphor-icons/react";
@@ -84,7 +84,16 @@ export function addedLine(done: PackAdded, preview: PackPreview | null): string 
   return [`Added ${done.name || preview?.name || done.pack_id}`, count(done.keys.length, "workflow"),
           agentsNew ? count(agentsNew, "agent") : "", skillsNew ? count(skillsNew, "skill") : "",
           ...done.samples.map((s) => `${s} loaded`),
-          done.state === "waiting" ? "waiting for connectors" : ""].filter(Boolean).join(" · ");
+          done.created.replaced?.length ? "yours retired (Undo puts it back)" : "",
+          done.owner_needs?.length ? `${count(done.owner_needs.length, "skill")} wait for an Owner`
+            : done.state === "waiting" ? "waiting for connectors" : ""].filter(Boolean).join(" · ");
+}
+
+/** What Undo takes back, and what stays (it never pretends to undo more). */
+export function undoTip(done: PackAdded): string {
+  return ["Removes the workflows this added", done.created.ontology_packs.length ? "and its knowledge kinds" : "",
+          done.created.replaced?.length ? "and puts yours back" : "",
+          "· agents, skills turned on, steps and sample data stay"].filter(Boolean).join(" ");
 }
 
 const HIDE_KEY = (projectId: string) => `boss:library:hide-boss-packs:${projectId}`;
@@ -109,6 +118,8 @@ export type BossPacksProps = {
   onLibraryChanged: () => void;
   /** Flow 2 (sample projects): set up the sample project with this pack. Absent: no button. */
   onSetupSample?: (packId: string) => void;
+  /** The org's BOSS samples switch, once read (the Library opens Standards when it is off). */
+  onEnabled?: (enabled: boolean) => void;
 };
 
 export function BossPacks(props: BossPacksProps) {
@@ -127,11 +138,14 @@ export function BossPacks(props: BossPacksProps) {
   const lockedReason = installGate.allowed ? null
     : (installGate.reason || "Needs workflow:install · owners and admins can add");
 
+  const enabledRef = useRef(props.onEnabled);
+  enabledRef.current = props.onEnabled;
   const load = useCallback(async () => {
     try {
       const shelf = await fetchLibraryShelf(projectId);
       setPacks(shelf.items.filter((p) => p.source === "boss"));
       setEnabled(shelf.bossSamples);
+      enabledRef.current?.(shelf.bossSamples);
       setFailed("");
     } catch (e) {
       setFailed(couldNot("load BOSS workflows", reasonOf(e)));
@@ -169,7 +183,7 @@ export function BossPacks(props: BossPacksProps) {
   const undo = async () => {
     if (!toast) return;
     try {
-      await undoPackAdd(projectId, toast.done.pack_id, toast.done.created);
+      await undoPackAdd(projectId, toast.done.pack_id, toast.done.add_id);
       setToast(null);
       setToastError("");
       await changed();
@@ -191,7 +205,7 @@ export function BossPacks(props: BossPacksProps) {
       ) : null}
       {toast ? (
         <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" data-testid="wf-boss-toast-undo"
-                title="Removes only what this added. Agents and sample data stay." onClick={() => void undo()}>
+                title={undoTip(toast.done)} onClick={() => void undo()}>
           <ArrowArcLeft size={13} aria-hidden /> Undo
         </button>
       ) : null}
@@ -240,7 +254,7 @@ export function BossPacks(props: BossPacksProps) {
           <span className="wf-lib-spacer" />
           {hasOwn ? (
             <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" data-testid="wf-boss-less"
-                    onClick={() => setExpanded(false)}>
+                    title="Back to one strip of what is left to add" onClick={() => setExpanded(false)}>
               <CaretDown size={12} weight="bold" aria-hidden /> Fewer
             </button>
           ) : null}
@@ -327,6 +341,7 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
   const missing = missingConnectors(p);
+  const ownerWaiting = p.waiting.some((w) => w.includes("Needs an Owner"));
   const canRemove = (state === "added" || state === "waiting" || state === "update") && p.kind !== "standards";
 
   const remove = async () => {
@@ -403,6 +418,13 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
               <DownloadSimple size={13} aria-hidden /> {mini ? "Get sample & add" : `Load ${p.samples?.[0]?.label ?? "sample"} & add`}
             </button>
           )
+        ) : state === "waiting" && ownerWaiting ? (
+          <button type="button" className="wf-btn wf-btn-sm" data-testid={`wf-boss-finish-${p.id}`}
+                  disabled={Boolean(lockedReason)}
+                  title={lockedReason ?? `${p.waiting.find((w) => w.includes("Owner"))} · an Owner's Add turns them on`}
+                  onClick={onAdd}>
+            <LockSimple size={13} aria-hidden /> Finish adding
+          </button>
         ) : state === "waiting" ? (
           p.kind === "standards" ? null : (
             <button type="button" className="wf-btn wf-btn-sm" data-testid={`wf-boss-open-${p.id}`}
@@ -435,7 +457,7 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
           <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" data-testid={`wf-boss-sample-${p.id}`}
                   title="A new project with this pack, its sample data and targets"
                   onClick={() => onSetupSample(p.id)}>
-            Set up the sample project
+            <Rocket size={13} aria-hidden /> Set up the sample project
           </button>
         ) : null}
         {canRemove ? (
@@ -470,7 +492,8 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
                   data-testid={`wf-boss-remove-go-${p.id}`} onClick={() => void remove()}>
             <Trash size={13} aria-hidden /> {busy ? "Removing…" : "Remove"}
           </button>
-          <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" onClick={() => setAsking(false)}>Cancel</button>
+          <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" title="Keep it in this project"
+                  onClick={() => setAsking(false)}>Cancel</button>
         </div>
       ) : null}
       {said ? <p className="wf-pack-said" role="alert" data-tone="error">{said}</p> : null}
@@ -489,7 +512,11 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
 }) {
   const [preview, setPreview] = useState<PackPreview | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [choice, setChoice] = useState<Choice>("sample");
+  // LOADING A SAMPLE WRITES THE KNOWLEDGE GRAPH (knowledge:manage); REPLACE MINE RETIRES A
+  // TEAM'S WORKFLOW (workflow:delete). Without them the choice is locked, and says who can.
+  const sampleGate = useCan("knowledge:manage");
+  const deleteGate = useCan("workflow:delete");
+  const [choice, setChoice] = useState<Choice>(sampleGate.allowed ? "sample" : "connectors");
   const [clash, setClash] = useState<"keep_both" | "replace">("keep_both");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; samplesLoaded: string[] } | null>(null);
@@ -601,7 +628,12 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
                           tag={tagOf(preview.adds.skills.filter((s) => s.new).length, preview.adds.skills.length)}
                           title={preview.adds.skills.map((s) => s.id).join(", ")}>
                     <span className="wf-boss-skills">
-                      {preview.adds.skills.slice(0, 6).map((s) => <span key={s.id} className="wf-boss-skill">{s.id}</span>)}
+                      {preview.adds.skills.slice(0, 6).map((s) => (
+                        <span key={s.id} className="wf-boss-skill" data-owner={s.owner || undefined}
+                              title={s.owner ? "Needs an Owner to turn on; workflows using it wait" : undefined}>
+                          {s.id}{s.owner ? " · needs an Owner" : ""}
+                        </span>
+                      ))}
                       {preview.adds.skills.length > 6 ? <span className="wf-boss-skill">+{preview.adds.skills.length - 6}</span> : null}
                     </span>
                   </AddRow>
@@ -614,7 +646,8 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
                 ) : null}
                 {preview.needs.map((n) => (
                   <AddRow key={n.key} icon={n.key.startsWith("mcp:") ? <Plug size={14} /> : <Database size={14} />}
-                          label="Needs" warn={!n.ok} tag={n.ok ? (n.note === "added" ? "ADDED" : "READY") : "NEEDS"}
+                          label={n.optional ? "To run" : "Needs"} warn={!n.ok}
+                          tag={n.ok ? (n.note === "added" ? "ADDED" : "READY") : n.optional ? "YOURS" : "NEEDS"}
                           title={n.detail ?? n.label}>
                     <span data-user-text>{n.label}{n.ok ? "" : ` · ${n.note ?? "not set up"}`}</span>
                   </AddRow>
@@ -627,8 +660,11 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
                 <>
                   <span className="wf-boss-lbl">Get what it needs</span>
                   <div className="wf-boss-opts" role="radiogroup" aria-label="Get what it needs">
-                    <label className="wf-boss-opt" data-on={choice === "sample" || undefined}>
+                    <label className="wf-boss-opt" data-on={choice === "sample" || undefined}
+                           title={sampleGate.allowed ? undefined
+                             : "Needs knowledge:manage · owners and admins can load a sample"}>
                       <input type="radio" name="wf-boss-choice" checked={choice === "sample"}
+                             disabled={!sampleGate.allowed}
                              data-testid="wf-boss-choice-sample" onChange={() => setChoice("sample")} />
                       <span><b>{samples.length > 1 ? `Load ${samples.length} samples` : `Load the ${samples[0]?.label ?? "sample"}`}</b>
                         <em data-user-text>{samples.map((s) => s.detail).join(" ")}</em></span>
@@ -652,13 +688,21 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
                              data-testid="wf-boss-clash-keep" onChange={() => setClash("keep_both")} />
                       <span><b>Keep both</b><em>Adds BOSS's copy as {clashes[0].key}_2</em></span>
                     </label>
-                    <label className="wf-boss-opt" data-on={clash === "replace" || undefined}>
+                    <label className="wf-boss-opt" data-on={clash === "replace" || undefined}
+                           title={deleteGate.allowed ? undefined
+                             : "Needs workflow:delete · owners and admins can replace"}>
                       <input type="radio" name="wf-boss-clash" checked={clash === "replace"}
+                             disabled={!deleteGate.allowed}
                              data-testid="wf-boss-clash-replace" onChange={() => setClash("replace")} />
-                      <span><b>Replace mine</b><em>Yours is removed; retired if it has run</em></span>
+                      <span><b>Replace mine</b><em>Yours is retired and kept; Undo puts it back</em></span>
                     </label>
                   </div>
                 </>
+              ) : null}
+              {preview.adds.skills.some((k) => k.owner) ? (
+                <p className="wf-boss-note" data-testid="wf-boss-owner-note">
+                  <LockSimple size={13} aria-hidden /> Skills marked "needs an Owner" stay off; the workflows using them wait for an Owner.
+                </p>
               ) : null}
               <p className="wf-boss-note"><Info size={13} aria-hidden /> Adds to this project. Takes BOSS updates until you change it. Nothing runs until you start it.</p>
             </div>

@@ -40,11 +40,14 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture(scope="module")
 def eng():
     engine = create_engine(TEST_DB, future=True)
-    try:
-        with engine.begin() as c:
-            c.execute(text("SELECT 1 FROM workflow_definitions LIMIT 1"))
-    except Exception as error:                      # pragma: no cover
-        pytest.skip(f"boss_test unavailable: {error}")
+    # THE SCHEMA, APPLIED HERE: on a fresh test database this file runs (it never skips because
+    # another suite has not created the tables yet).
+    from boss_engine.config import get_settings
+    from boss_engine.db import ensure_schema
+
+    ensure_schema(engine, get_settings())
+    with engine.begin() as c:
+        c.execute(text("SELECT 1 FROM workflow_definitions LIMIT 1"))
     return engine
 
 
@@ -165,7 +168,7 @@ def test_use_my_connectors_adds_a_locked_pack_as_waiting_and_undo_takes_it_back(
     with eng.begin() as c:
         item = _listed(c, project)["banking-aml"]
         assert item["state"] == "waiting"
-        market.undo(c, project, "banking-aml", result["created"], "ceo")
+        market.undo(c, project, "banking-aml", result["add_id"], "ceo")
         assert not has_pack(c, project_id=project, pack_id="banking-aml")
         assert _listed(c, project)["banking-aml"]["state"] == "needs"
 
@@ -176,16 +179,17 @@ def test_undo_removes_only_what_that_add_made(eng, project):
         result = market.add_pack(c, project, "sre-helpdesk", "ceo")
         assert result["created"]["definitions"]
         assert "incident_response" in _keys(c, project)
-        out = market.undo(c, project, "sre-helpdesk", result["created"], "ceo")
+        # UNDO TAKES ONLY THE SERVER'S RECORD OF THE ADD: an id it never made is not found, and
+        # another pack's Add is refused.
+        with pytest.raises(market.MarketplaceNotFound):
+            market.undo(c, project, "sre-helpdesk", "padd_not_an_add", "ceo")
+        with pytest.raises(market.MarketplaceError):
+            market.undo(c, project, "banking-dq", result["add_id"], "ceo")
+        out = market.undo(c, project, "sre-helpdesk", result["add_id"], "ceo")
         assert [r["key"] for r in out["removed"]] == ["incident_response"]
         assert _keys(c, project) == before
-        # An id that is not this pack's is refused, and nothing is removed.
-        other = next(iter(c.execute(text(
-            "SELECT id FROM workflow_definitions WHERE project_id = :p AND is_catalogue LIMIT 1"),
-            {"p": project}).scalars()))
         with pytest.raises(market.MarketplaceError):
-            market.undo(c, project, "sre-helpdesk", {"definitions": [other]}, "ceo")
-        assert _keys(c, project) == before
+            market.undo(c, project, "sre-helpdesk", result["add_id"], "ceo")   # once only
 
 
 def test_a_name_clash_is_refused_kept_both_or_replaced(eng, project):
@@ -197,18 +201,25 @@ def test_a_name_clash_is_refused_kept_both_or_replaced(eng, project):
         assert [x["key"] for x in seen["clash"]] == ["incident_response"]
         with pytest.raises(market.MarketplaceError):
             market.install(c, project, "sre-helpdesk", "ceo")
-        kept = market.install(c, project, "sre-helpdesk", "ceo", on_clash="keep_both")
+        kept = market.add_pack(c, project, "sre-helpdesk", "ceo", on_clash="keep_both")
         assert [r["key"] for r in kept["installed"]] == ["incident_response_2"]
         assert {"incident_response", "incident_response_2"} <= _keys(c, project)
-        market.undo(c, project, "sre-helpdesk", kept["created"], "ceo")
-        replaced = market.install(c, project, "sre-helpdesk", "ceo", on_clash="replace")
+        market.undo(c, project, "sre-helpdesk", kept["add_id"], "ceo")
+        replaced = market.add_pack(c, project, "sre-helpdesk", "ceo", on_clash="replace")
         assert [r["key"] for r in replaced["installed"]] == ["incident_response"]
         row = c.execute(text("SELECT marketplace_pack_id FROM workflow_definitions "
                              "WHERE id = :d"), {"d": replaced["installed"][0]["definition_id"]}
                         ).scalar()
         assert row == "sre-helpdesk"
-        assert c.execute(text("SELECT count(*) FROM workflow_definitions WHERE id = :d "
-                              "AND status <> 'retired'"), {"d": mine["id"]}).scalar() == 0
+        # YOURS IS RETIRED, NOT DELETED, and Undo puts it back under its own key.
+        aside = c.execute(text("SELECT workflow_key, status FROM workflow_definitions WHERE id = :d"),
+                          {"d": mine["id"]}).mappings().one()
+        assert aside["status"] == "retired" and aside["workflow_key"].startswith("incident_response_replaced")
+        out = market.undo(c, project, "sre-helpdesk", replaced["add_id"], "ceo")
+        assert out["restored"] == ["incident_response"]
+        back = c.execute(text("SELECT workflow_key, status FROM workflow_definitions WHERE id = :d"),
+                         {"d": mine["id"]}).mappings().one()
+        assert (back["workflow_key"], back["status"]) == ("incident_response", "active")
 
 
 def test_the_boss_samples_switch_is_on_by_default_and_turns_off(eng, project):
@@ -242,5 +253,65 @@ def test_undo_after_a_sample_load_takes_back_the_workflow_the_sample_seeded(eng,
     with eng.begin() as c:
         result = market.add_pack(c, project, "banking-aml", "ceo", with_samples=("aml",))
         assert result["state"] == "added" and result["created"]["definitions"]
-        market.undo(c, project, "banking-aml", result["created"], "ceo")
+        market.undo(c, project, "banking-aml", result["add_id"], "ceo")
         assert "aml_alert_investigation" not in _keys(c, project)
+
+
+def _enabled(c, project) -> set[str]:
+    return {str(k) for k in c.execute(text(
+        "SELECT skill_id FROM project_skills WHERE project_id = :p AND enabled"),
+        {"p": project}).scalars()}
+
+
+def test_an_add_without_owner_rights_turns_nothing_on_and_waits(eng, project):
+    with eng.begin() as c:
+        before = _enabled(c, project)
+        needs = market.privileged_needs(c, project, "everyday-team-workflows")
+        assert needs, "the everyday pack turns skills on"
+        seen = market.preview(c, project, "everyday-team-workflows", may_enable=False)
+        assert any(k["owner"] for k in seen["adds"]["skills"])
+        result = market.add_pack(c, project, "everyday-team-workflows", "operator",
+                                 may_enable=False)
+        assert _enabled(c, project) == before, "an Add without skill:manage enabled skills"
+        assert result["owner_needs"] and result["state"] == "waiting"
+        waiting = [r for r in result["installed"] if r.get("waiting")]
+        assert waiting and all("Needs an Owner" in r["waiting"] for r in waiting if r.get("owner"))
+        # A sync never turns them on either.
+        market.sync_shipped(c, project_ids=[project])
+        assert _enabled(c, project) == before
+        assert _listed(c, project)["everyday-team-workflows"]["state"] == "waiting"
+
+
+def test_the_boot_sync_never_turns_a_skill_back_on_nor_recreates_a_step(eng, project):
+    from boss_engine.services.skill_registry import disable_skill
+
+    with eng.begin() as c:
+        before = _enabled(c, project)
+        market.add_pack(c, project, "everyday-team-workflows", "ceo")
+        turned_on = sorted(_enabled(c, project) - before)    # what this Add turned on
+        assert turned_on
+        for skill in turned_on:
+            disable_skill(c, project, skill, "owner")
+        label = "Read the meeting"
+        c.execute(text("DELETE FROM workflow_custom_steps WHERE project_id = :p AND label = :l"),
+                  {"p": project, "l": label})
+        market.sync_shipped(c, project_ids=[project])
+        market.publish_waiting(c, project)
+        assert not (set(turned_on) & _enabled(c, project)), "a sync turned an Owner's 'off' back on"
+        assert not c.execute(text("SELECT 1 FROM workflow_custom_steps WHERE project_id = :p "
+                                  "AND label = :l"), {"p": project, "l": label}).first()
+
+
+def test_the_samples_switch_reads_off_however_it_is_written():
+    for word in ("off", "OFF", "false", "0", "no", " No "):
+        assert market.parse_switch(word) is False, word
+    for word in ("on", "true", "1", "yes", None, ""):
+        assert market.parse_switch(word) is True, word
+
+
+def test_regulatory_says_it_runs_on_a_regulation_without_locking(eng, project):
+    with eng.begin() as c:
+        item = _listed(c, project)["banking-regulatory"]
+    need = next(n for n in item["needs"] if n["key"] == "knowledge:regulation")
+    assert need["optional"] is True and "Knowledge Graph" in need["detail"]
+    assert item["state"] == "ready"

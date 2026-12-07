@@ -132,7 +132,10 @@ export type MarketPack = { id: string; source: "boss" | "org"; name: string; sum
 export type PackState = "ready" | "needs" | "waiting" | "added" | "update";
 export type PackNeed = { key: string; label: string; ok: boolean; note: string | null;
   detail?: string | null;
-  fix?: { kind: "sample"; keys: string[] } | { kind: "connector"; name: string } | null };
+  /** Said in the confirm, never a lock: a document the team adds to run it. */
+  optional?: boolean;
+  fix?: { kind: "sample"; keys: string[] } | { kind: "connector"; name: string }
+    | { kind: "knowledge"; area: string } | null };
 export type PackSample = { key: string; label: string; detail: string };
 export type PackRules = { pack: string; name: string; count: number; schema: boolean;
   rulebook: string; includes: string[] };
@@ -141,16 +144,22 @@ export type PackPreview = { pack_id: string; name: string; version: string; stat
   adds: { workflows: { key: string; name: string; new: boolean; standard: boolean;
                        steps: { title: string; person: boolean }[] }[];
           agents: { key: string; name: string; new: boolean }[];
-          skills: { id: string; new: boolean }[];
+          /** `owner`: new here, and the person may not turn it on (skill:manage): it stays off. */
+          skills: { id: string; new: boolean; owner?: boolean }[];
           rules: PackRules | null;
           ontology_packs: { pack_id: string; new: boolean }[] };
   needs: PackNeed[]; samples: PackSample[];
   clash: { key: string; name: string; definition_id: string }[] };
 /** What one Add made (install's `created`): exactly what Undo removes. */
-export type PackCreated = { definitions: string[]; ontology_packs: string[]; roles: string[] };
+export type PackCreated = { definitions: string[]; ontology_packs: string[]; roles: string[];
+  replaced?: { definition_id: string; key: string }[] };
 export type PackAdded = { pack_id: string; name: string; version: string; state: "added" | "waiting";
   keys: string[]; created: PackCreated; samples: string[];
-  waiting: { key: string; reason: string }[] };
+  waiting: { key: string; reason: string }[];
+  /** The server's record of this Add: Undo sends only this. */
+  add_id: string;
+  /** Skills and grants left for an Owner (the workflows needing them wait). */
+  owner_needs: string[] };
 /** A project of the org a person may add a Library workflow to. */
 export type LibraryProject = { id: string; name: string };
 export type InstalledAct = "take" | "take_keep" | "dismiss";

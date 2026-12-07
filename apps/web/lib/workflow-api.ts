@@ -14,7 +14,7 @@ import { apiWrite } from "./api-write";
 import { designsFrom, type DesignsInfo } from "./pipeline-model";
 import type {
   BlockDef, Capability, ControlDef, CheckResult, CustomStepDef, EditorMeta, InstalledAct, InstalledFrom,
-  LibraryProject, MarketPack, PackAdded, PackCreated, PackNeed, PackPreview, PackRules, PackSample, PackState,
+  LibraryProject, MarketPack, PackAdded, PackNeed, PackPreview, PackRules, PackSample, PackState,
   Palette, Problem, PublishedPack, PublishRequest, PublishResult, RosterAgent, Spec, StandardAct,
   StandardChange, StandardState, Suggestion, WorkflowSummary,
 } from "./workflow-editor-types";
@@ -432,9 +432,10 @@ function toNeed(raw: unknown): PackNeed {
   const row = asObj(raw);
   const fix = row.fix && typeof row.fix === "object" ? asObj(row.fix) : null;
   return { key: str(row.key), label: str(row.label), ok: row.ok === true, note: str(row.note) || null,
-           detail: str(row.detail) || null,
+           detail: str(row.detail) || null, ...(row.optional === true ? { optional: true } : {}),
            fix: !fix ? null : fix.kind === "sample" ? { kind: "sample", keys: strings(fix.keys) }
-             : fix.kind === "connector" ? { kind: "connector", name: str(fix.name) } : null };
+             : fix.kind === "connector" ? { kind: "connector", name: str(fix.name) }
+               : fix.kind === "knowledge" ? { kind: "knowledge", area: str(fix.area) || "knowledge" } : null };
 }
 
 function toSample(raw: unknown): PackSample {
@@ -469,7 +470,8 @@ export async function previewPack(projectId: string, packId: string): Promise<Pa
         const row = asObj(a);
         return { key: str(row.key), name: str(row.name) || str(row.key), new: row.new === true };
       }),
-      skills: list(adds.skills).map((k) => ({ id: str(asObj(k).id), new: asObj(k).new === true }))
+      skills: list(adds.skills).map((k) => ({ id: str(asObj(k).id), new: asObj(k).new === true,
+                                              owner: asObj(k).owner === true }))
         .filter((k) => k.id),
       rules: toRules(adds.rules),
       ontology_packs: list(adds.ontology_packs).map((o) => ({ pack_id: str(asObj(o).pack_id), new: asObj(o).new === true })),
@@ -521,15 +523,19 @@ export async function addPack(projectId: string, packId: string,
     state: body.state === "waiting" ? "waiting" : "added",
     keys: installed.map((i) => str(i.key)).filter(Boolean),
     created: { definitions: strings(created.definitions), ontology_packs: strings(created.ontology_packs),
-               roles: strings(created.roles) },
+               roles: strings(created.roles),
+               replaced: list(created.replaced).map((r) => ({ definition_id: str(asObj(r).definition_id),
+                                                              key: str(asObj(r).key) })) },
+    add_id: str(body.add_id), owner_needs: strings(body.owner_needs),
     samples: list(body.samples).map((x) => str(asObj(x).label) || str(asObj(x).sample)).filter(Boolean),
     waiting: installed.filter((i) => str(i.waiting)).map((i) => ({ key: str(i.key), reason: str(i.waiting) })),
   };
 }
 
-/** Undo one Add: removes only what it created (its workflows, the knowledge kinds it added). */
-export async function undoPackAdd(projectId: string, packId: string, created: PackCreated): Promise<void> {
-  await send("POST", { action: "market_uninstall", project_id: projectId, pack_id: packId, undo: created });
+/** Undo one Add, by the id the server recorded it under: removes only what it created (its
+ *  workflows, the knowledge kinds it added) and puts back a workflow of yours it replaced. */
+export async function undoPackAdd(projectId: string, packId: string, addId: string): Promise<void> {
+  await send("POST", { action: "market_uninstall", project_id: projectId, pack_id: packId, add_id: addId });
 }
 
 /** Every pack this project can install: BOSS's, then its org's, newest first. */

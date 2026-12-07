@@ -46,6 +46,13 @@ def load(dir_name: str) -> dict[str, Any]:
     return copy.deepcopy(_load(dir_name, str(_root())))
 
 
+def items(dir_name: str, only: Optional[set[str]] = None) -> list[dict[str, Any]]:
+    """The pack's workflows (copies), or only those whose key is in `only` — the boot sync asks
+    for one at a time and copies nothing else."""
+    pack = _load(dir_name, str(_root()))
+    return [copy.deepcopy(w) for w in pack["workflows"] if only is None or w["key"] in only]
+
+
 def _labels(item: dict[str, Any]) -> dict[str, str]:
     return {str(s["label"]): str(s.get("skill_id") or "") for s in item.get("custom_steps") or []}
 
@@ -114,34 +121,89 @@ def _enable_skill(connection: Connection, project_id: str, skill_id: str,
     return None
 
 
+def held_grants(connection: Connection, project_id: str) -> set[tuple[str, str]]:
+    return {(str(r), str(k)) for r, k in connection.execute(
+        text("SELECT role_key, skill_id FROM role_skills WHERE project_id = :p"),
+        {"p": project_id}).all()}
+
+
+def privileged(connection: Connection, project_id: str,
+               item: dict[str, Any]) -> dict[str, list[str]]:
+    """What adding this workflow would turn on that is an OWNER's act, not a workflow install:
+    {skills: [skills not enabled here], grants: ["role:skill" not held]}. Enabling a skill
+    project-wide is skill:manage; giving one to an agent is agent_ability:assign. An Add by a
+    person without both does neither (`prepare(may_enable=False)`)."""
+    enabled = enabled_skills(connection, project_id)
+    held = held_grants(connection, project_id)
+    return {"skills": [s for s in skills(item) if s not in enabled],
+            "grants": [f"{r}:{k}" for r, ks in (item.get("grants") or {}).items()
+                       for k in ks if (r, k) not in held]}
+
+
+def step_keys(connection: Connection, project_id: str, item: dict[str, Any]) -> Optional[dict[str, str]]:
+    """The project's step key for each of the workflow's custom steps, by label — READ ONLY (the
+    boot sync and publish_waiting). None when one is missing here: nothing is recreated."""
+    have = {str(r["label"]): str(r["step_key"]) for r in connection.execute(
+        text("SELECT label, step_key FROM workflow_custom_steps WHERE project_id = :p"),
+        {"p": project_id}).mappings()}
+    keys = {}
+    for step in item.get("custom_steps") or []:
+        label = str(step["label"])
+        if label not in have:
+            return None
+        keys[label] = have[label]
+    return keys
+
+
 def prepare(connection: Connection, project_id: str, item: dict[str, Any],
-            actor: str) -> tuple[dict[str, Any], list[str]]:
-    """What the workflow stands on, made here: its skills enabled, its agents installed and given
-    their skills, its custom steps defined. Returns (spec with step keys, notes) — a note is
-    something that could not be done here, in words (an install without email), never a
-    failure: the workflow is still added and its readiness says what is missing at Start."""
+            actor: str, *, may_enable: bool = True) -> tuple[dict[str, Any], list[str], list[str]]:
+    """What the workflow stands on, made here — ONLY when a person adds the pack: its agents
+    installed, its custom steps defined, and, when `may_enable` (the person holds skill:manage
+    and agent_ability:assign), its skills enabled and given to its agents.
+
+    Returns (spec with step keys, notes, owner_needs): a note is something that could not be
+    done here, in words; `owner_needs` names the skills and grants left for an Owner (the
+    workflow is added Waiting on them)."""
     from . import workflow_custom_steps as custom_steps
     from .shipped_cast import install_roles
     from .skill_definitions import SkillDefinitionError, assign_skill_to_role
 
     notes: list[str] = []
-    for skill_id in skills(item):
-        try:
-            with connection.begin_nested():
-                why = _enable_skill(connection, project_id, skill_id, actor)
-        except Exception as error:  # noqa: BLE001 — said, never why the pack fails
-            why = f"{skill_id}: {error}"[:200]
-        if why:
-            notes.append(why)
-    install_roles(connection, project_id, roles(item), actor=actor)
-    for role, held in (item.get("grants") or {}).items():
-        for skill_id in held:
+    owner: list[str] = []
+    gaps = privileged(connection, project_id, item)
+    if may_enable:
+        for skill_id in gaps["skills"]:
+            try:
+                with connection.begin_nested():
+                    why = _enable_skill(connection, project_id, skill_id, actor)
+            except Exception as error:  # noqa: BLE001 — said, never why the pack fails
+                why = f"{skill_id}: {error}"[:200]
+            if why:
+                notes.append(why)
+    else:
+        owner += gaps["skills"]
+        notes += [f"Ask an Owner to enable {s}" for s in gaps["skills"]]
+    if may_enable:
+        install_roles(connection, project_id, roles(item), actor=actor)
+    else:
+        # NO NEW AGENTS EITHER: an agent comes with the skills its spec holds. A step whose
+        # agent is not here runs as Auto until an Owner's Add brings it.
+        have = {str(k) for k in connection.execute(
+            text("SELECT role_key FROM roles WHERE project_id = :p"), {"p": project_id}).scalars()}
+        notes += [f"Ask an Owner to add the agent {r}" for r in roles(item) if r not in have]
+    if may_enable:
+        for grant in gaps["grants"]:
+            role, skill_id = grant.split(":", 1)
             try:
                 with connection.begin_nested():
                     assign_skill_to_role(connection, project_id=project_id, actor=actor,
                                          role_key=role, skill_id=skill_id)
             except (SkillDefinitionError, Exception) as error:  # noqa: BLE001
                 notes.append(f"{role} cannot hold {skill_id} here: {error}"[:240])
+    else:
+        owner += [g for g in gaps["grants"] if g.split(":", 1)[1] not in owner]
+        notes += [f"Ask an Owner to give {g.split(':', 1)[0]} the skill {g.split(':', 1)[1]}"
+                  for g in gaps["grants"]]
     by_label = {str(s["label"]): s for s in custom_steps.list_steps(connection, project_id)}
     keys: dict[str, str] = {}
     for step in item.get("custom_steps") or []:
@@ -157,7 +219,7 @@ def prepare(connection: Connection, project_id: str, item: dict[str, Any],
                 produces=step.get("produces"), knowledge=str(step.get("knowledge") or ""),
                 actor=actor)
         keys[label] = str(found["step_key"])
-    return resolve(item, keys), notes
+    return resolve(item, keys), notes, owner
 
 
 def resolve(item: dict[str, Any], keys: dict[str, str]) -> dict[str, Any]:

@@ -300,13 +300,18 @@ def _latest_version(connection: Connection, pack_id: str, version: str) -> list[
 
 
 def _shipped_workflows(connection: Connection, project_id: str, shipped: ShippedPack,
-                       present: frozenset[str], *, prepare: bool,
-                       actor: str = "boss") -> list[dict[str, Any]]:
+                       present: frozenset[str], *, mode: str = "show", actor: str = "boss",
+                       only_key: Optional[str] = None,
+                       may_enable: bool = True) -> list[dict[str, Any]]:
     """A BOSS pack's workflows, each {key, name, description, spec, entry?, item?, standard}:
     its catalogue entries and templates (pack copies), the gated standards it stands for
-    (`standard`), and a data pack's workflows (`item`). `prepare` makes what a data pack's
-    workflow stands on (skills, agents, steps: workflow_pack_manifests.prepare) and returns the
-    spec it publishes; without it the spec is for showing only and nothing is written."""
+    (`standard`), and a data pack's workflows (`item`).
+
+    For a data pack, `mode` says what its spec is: "show" (titled for the Library, nothing
+    written), "resolve" (the project's step keys, READ ONLY: the boot sync, publish_waiting,
+    Review update — a workflow whose steps are gone here is left out, nothing is recreated or
+    re-enabled), or "prepare" (ONLY a person's Add: workflow_pack_manifests.prepare, with
+    skills enabled and granted only when `may_enable`). `only_key`: just that workflow."""
     from .workflow_catalogue import CATALOGUE, entry_spec, _staffed_for
 
     out: list[dict[str, Any]] = []
@@ -324,21 +329,31 @@ def _shipped_workflows(connection: Connection, project_id: str, shipped: Shipped
     if shipped.manifest:
         from . import workflow_pack_manifests as manifests
 
-        for item in manifests.load(shipped.manifest)["workflows"]:
-            if prepare:
-                spec, notes = manifests.prepare(connection, project_id, item, actor)
+        wanted = {only_key, re.sub(r"_\d+$", "", only_key)} if only_key else None
+        for item in manifests.items(shipped.manifest, wanted):
+            owner: list[str] = []
+            notes: list[str] = []
+            if mode == "prepare":
+                spec, notes, owner = manifests.prepare(connection, project_id, item, actor,
+                                                       may_enable=may_enable)
                 spec = _staff(spec, _present_roles(connection, project_id))
+            elif mode == "resolve":
+                keys = manifests.step_keys(connection, project_id, item)
+                if keys is None:
+                    continue
+                spec = _staff(manifests.resolve(item, keys), present)
             else:
-                spec, notes = manifests.display_spec(item), []
+                spec = manifests.display_spec(item)
             out.append({"key": item["key"], "name": item["name"],
                         "description": item.get("description") or "", "spec": spec,
-                        "entry": None, "item": item, "notes": notes, "standard": False})
+                        "entry": None, "item": item, "notes": notes, "owner": owner,
+                        "standard": False})
     return out
 
 
 def _pack_contents(connection: Connection, project_id: str, pack_id: str,
-                   *, for_install: bool = True, prepare: bool = False,
-                   actor: str = "boss") -> dict[str, Any]:
+                   *, for_install: bool = True, mode: str = "show", actor: str = "boss",
+                   only_key: Optional[str] = None, may_enable: bool = True) -> dict[str, Any]:
     """{id, source, name, summary, publisher, version, org pack row?, workflows: [{key, name,
     description, spec}]} — the specs staffed for THIS project."""
     present = _present_roles(connection, project_id)
@@ -349,7 +364,8 @@ def _pack_contents(connection: Connection, project_id: str, pack_id: str,
             "summary": shipped.summary, "publisher": BOSS_PUBLISHER, "version": shipped.version,
             "tags": list(shipped.tags), "shipped": shipped, "row": None,
             "workflows": _shipped_workflows(connection, project_id, shipped, present,
-                                            prepare=prepare, actor=actor),
+                                            mode=mode, actor=actor, only_key=only_key,
+                                            may_enable=may_enable),
         }
     row = _org_pack(connection, _org_of(connection, project_id), pack_id)
     if row is None or (for_install and row["status"] != "published"):
@@ -455,6 +471,16 @@ SAMPLES: dict[str, tuple[str, str]] = {
 }
 
 
+#: WHAT A PACK RUNS ON THAT IS THE TEAM'S OWN DOCUMENT, not something Add can supply: said in
+#: the confirm, never a lock (the pack adds; a run asks for the document).
+KNOWLEDGE_NEEDS: dict[str, tuple[tuple[str, str, str], ...]] = {
+    "banking-regulatory": (("knowledge:regulation", "A regulation in Knowledge Graph",
+                            "Add a regulation in Knowledge Graph › Documents; a run traces it."),),
+    "rulebook-extraction": (("knowledge:rulebook", "A rulebook in Knowledge Graph",
+                             "Upload a rulebook in Knowledge Graph › Documents; a run reads it."),),
+}
+
+
 def load_pack_sample(connection: Connection, project_id: str, sample_key: str,
                      actor: str) -> dict[str, Any]:
     """FLOW 2 CALLS THIS. Load one Knowledge Graph sample a locked pack needs (`SAMPLES`), as
@@ -494,6 +520,10 @@ def _needs(connection: Connection, project_id: str, contents: dict[str, Any]) ->
                         "ok": True, "note": None if have else "added",
                         "detail": f"The {pack} ontology pack: the kinds its steps read and "
                                   "write." + ("" if have else " Adding the pack adds it.")})
+    for key, label, detail in KNOWLEDGE_NEEDS.get(shipped.pack_id if shipped else "", ()):
+        out.append({"key": key, "label": label, "ok": False, "optional": True,
+                    "note": "add one to run it", "detail": detail,
+                    "fix": {"kind": "knowledge", "area": "knowledge"}})
     sample = list(shipped.samples) if shipped else []
     for wf in contents["workflows"]:
         entry = wf.get("entry") or {}
@@ -767,7 +797,7 @@ def pack_state(connection: Connection, project_id: str, contents: dict[str, Any]
     needs: a connector is missing and the pack has a sample that brings it (the locked card).
     waiting: added, and something it calls is still missing (published once it exists)."""
     shipped: Optional[ShippedPack] = contents.get("shipped")
-    missing = [n for n in needs if not n.get("ok")]
+    missing = [n for n in needs if not n.get("ok") and not n.get("optional")]
     if shipped and shipped.standard_keys:
         have = standards_here(connection, project_id, shipped.standard_keys)
         if set(shipped.standard_keys) <= set(have):
@@ -888,13 +918,16 @@ ON_CLASH = ("keep_both", "replace")
 
 
 def install(connection: Connection, project_id: str, pack_id: str,
-            actor: str, *, on_clash: Optional[str] = None) -> dict[str, Any]:
+            actor: str, *, on_clash: Optional[str] = None,
+            may_enable: bool = True) -> dict[str, Any]:
     """Copy a pack's workflows into the project's own workflows. Idempotent: an installed pack
     is brought to its current version (a modified copy is offered it), a waiting one retried.
 
     A workflow of the same key that is not this pack's copy is refused, unless `on_clash` says
-    what to do: `keep_both` adds the pack's copy under `<key>_2`, `replace` removes yours first
-    (retired when it has runs). A pack of gated standards (`standard_keys`) adds what it can
+    what to do: `keep_both` adds the pack's copy under `<key>_2`, `replace` RETIRES yours under
+    `<key>_replaced_<n>` (kept, with its runs; Undo puts it back). `may_enable` False (the person
+    lacks skill:manage / agent_ability:assign): a data pack's workflow that needs a skill turned
+    on or given is added WAITING on an Owner instead. A pack of gated standards (`standard_keys`) adds what it can
     (its ontology packs) and seeds the standards whose needs are met; the rest wait.
 
     Returns {pack_id, name, version, installed: [...], state, created: {definitions,
@@ -909,11 +942,19 @@ def install(connection: Connection, project_id: str, pack_id: str,
         raise MarketplaceError(f"'{contents['name']}' has no workflows to install.")
     # REFUSE BEFORE WRITING: a workflow of the same key that is not this pack's copy.
     rename: dict[str, str] = {}
+    replaced: list[dict[str, str]] = []
     for clash in clashes(connection, project_id, contents):
         if on_clash == "keep_both":
             rename[clash["key"]] = _free_key(connection, project_id, clash["key"])
         elif on_clash == "replace":
-            workflows.delete_definition(connection, project_id, clash["definition_id"], actor)
+            # RETIRED, NOT DELETED: the team's workflow and its runs stay, under a key of its own,
+            # and Undo of this Add puts it back.
+            aside = _free_key(connection, project_id, f"{clash['key']}_replaced")
+            connection.execute(
+                text("UPDATE workflow_definitions SET workflow_key = :k, status = 'retired', "
+                     "updated_at = now() WHERE id = :id"),
+                {"k": aside, "id": clash["definition_id"]})
+            replaced.append({"definition_id": clash["definition_id"], "key": clash["key"]})
         else:
             raise MarketplaceError(
                 f"This project already has a workflow '{clash['name']}' ({clash['key']}), so "
@@ -925,7 +966,8 @@ def install(connection: Connection, project_id: str, pack_id: str,
             {"p": project_id, "k": rename.get(wf["key"], wf["key"])}).mappings().first()
         if row is not None and row.get("marketplace_pack_id") == contents["id"]:
             existing[wf["key"]] = dict(row)
-    created: dict[str, list[str]] = {"definitions": [], "ontology_packs": [], "roles": []}
+    created: dict[str, Any] = {"definitions": [], "ontology_packs": [], "roles": [],
+                               "replaced": replaced}
     shipped: Optional[ShippedPack] = contents.get("shipped")
     if shipped:
         # WHAT THE PACK'S STEPS STAND ON comes with it: the ontology kinds its contracts read,
@@ -939,10 +981,13 @@ def install(connection: Connection, project_id: str, pack_id: str,
                 created["ontology_packs"].append(pack)
         from .shipped_cast import install_roles
 
-        wanted = [r for r in _pack_roles(contents)]
+        # A data pack's agents come with skills its specs hold: only an Owner's Add brings them
+        # (workflow_pack_manifests.prepare); a catalogue pack's role agents install as before.
+        wanted = [] if (shipped.manifest and not may_enable) else list(_pack_roles(contents))
         if wanted:
             created["roles"] = list(install_roles(connection, project_id, wanted, actor=actor))
-        contents = _pack_contents(connection, project_id, pack_id, prepare=True, actor=actor)
+        contents = _pack_contents(connection, project_id, pack_id, mode="prepare", actor=actor,
+                                  may_enable=may_enable)
     results = []
     notes: list[str] = []
     standards = [wf for wf in contents["workflows"] if wf.get("standard")]
@@ -989,6 +1034,18 @@ def install(connection: Connection, project_id: str, pack_id: str,
                 connection.execute(
                     text("UPDATE workflow_definitions SET status = 'active', updated_at = now() "
                          "WHERE id = :id"), {"id": definition_id})
+        if wf.get("owner"):
+            # WAITING ON AN OWNER: the workflow is here, nothing it needs was turned on by
+            # someone who may not; an Owner's Add (or Skills) finishes it.
+            reason = ("Needs an Owner to turn on: "
+                      + ", ".join(sorted({o.split(":", 1)[-1] for o in wf["owner"]})))[:1000]
+            connection.execute(
+                text("UPDATE workflow_definitions SET marketplace_waiting = :w, updated_at = now() "
+                     "WHERE id = :id"), {"w": reason, "id": definition_id})
+            results.append({"key": key, "name": wf["name"], "definition_id": definition_id,
+                            "version_id": None, "waiting": reason, "offered": False,
+                            "owner": wf["owner"]})
+            continue
         shipped_result = _ship(connection, project_id, definition_id, wf["spec"],
                                contents["version"], actor, wait_when_blocked=bool(shipped))
         results.append({"key": key, "name": wf["name"], "definition_id": definition_id,
@@ -999,7 +1056,8 @@ def install(connection: Connection, project_id: str, pack_id: str,
     waiting = [r for r in results if r.get("waiting")]
     return {"pack_id": contents["id"], "name": contents["name"], "version": contents["version"],
             "installed": results, "state": "waiting" if waiting else "added",
-            "created": created, "notes": notes[:20]}
+            "created": created, "notes": notes[:20],
+            "owner_needs": sorted({o for r in results for o in r.get("owner") or []})}
 
 
 def is_installed(connection: Connection, project_id: str, pack_id: str) -> bool:
@@ -1082,7 +1140,8 @@ def answer_update(connection: Connection, project_id: str, definition_id: str, a
 def _resync(connection: Connection, row: dict[str, Any], actor: str,
             offer_only: bool = False) -> Optional[dict]:
     contents = _pack_contents(connection, str(row["project_id"]), str(row["marketplace_pack_id"]),
-                              for_install=False, prepare=True, actor=actor)
+                              for_install=False, mode="resolve", actor=actor,
+                              only_key=str(row["workflow_key"]))
     key = str(row["workflow_key"])
     wf = next((w for w in contents["workflows"] if w["key"] == key), None)
     if wf is None:
@@ -1091,6 +1150,14 @@ def _resync(connection: Connection, row: dict[str, Any], actor: str,
         wf = next((w for w in contents["workflows"] if w["key"] == base), None)
     if wf is None:
         return None
+    if wf.get("item"):
+        from . import workflow_pack_manifests as manifests
+
+        gaps = manifests.privileged(connection, str(row["project_id"]), wf["item"])
+        if (gaps["skills"] or gaps["grants"]) and not row.get("active_version_id"):
+            # STILL WAITING ON AN OWNER: a sync never turns a skill on or gives one.
+            return {"version_id": None, "waiting": row.get("marketplace_waiting"),
+                    "offered": False, "changed": False}
     return _ship(connection, str(row["project_id"]), str(row["id"]), wf["spec"],
                  contents["version"], actor, wait_when_blocked=contents["source"] == "boss",
                  offer_only=offer_only)
@@ -1292,7 +1359,24 @@ def _person_step(step: dict[str, Any]) -> bool:
         str(step.get("kind") or "") in ("human", "decision", "gate", "approval")
 
 
-def preview(connection: Connection, project_id: str, pack_id: str) -> dict[str, Any]:
+def privileged_needs(connection: Connection, project_id: str, pack_id: str) -> list[str]:
+    """Skills adding this pack would turn on, and agent grants it would give, that are not here
+    yet: an OWNER's acts (skill:manage, agent_ability:assign), not a workflow install's. The API
+    lets an Add do them only for a person who holds both."""
+    shipped = SHIPPED_PACKS.get(pack_id)
+    if not shipped or not shipped.manifest:
+        return []
+    from . import workflow_pack_manifests as manifests
+
+    out: list[str] = []
+    for item in manifests.items(shipped.manifest):
+        gaps = manifests.privileged(connection, project_id, item)
+        out += [x for x in gaps["skills"] + gaps["grants"] if x not in out]
+    return out
+
+
+def preview(connection: Connection, project_id: str, pack_id: str, *,
+            may_enable: bool = True) -> dict[str, Any]:
     """WHAT ADDING THE PACK WOULD DO HERE, writing nothing (the confirm, wireframes C/D):
 
         {pack_id, name, version, state, dry_run: true,
@@ -1329,7 +1413,10 @@ def preview(connection: Connection, project_id: str, pack_id: str) -> dict[str, 
             "workflows": out_workflows,
             "agents": [{"key": a["key"], "name": a["name"], "new": not a["present"]}
                        for a in agents],
-            "skills": _skills(connection, project_id, contents, agents),
+            # A NEW skill is an Owner's to turn on: for someone who may not, it says so, and
+            # the Add leaves the workflows needing it Waiting.
+            "skills": [{**k, "owner": bool(k["new"] and not may_enable)}
+                       for k in _skills(connection, project_id, contents, agents)],
             "rules": pack_rules(contents["id"]),
             "ontology_packs": [{"pack_id": p, "new": not has_pack(connection, project_id=project_id,
                                                                   pack_id=p)}
@@ -1344,7 +1431,7 @@ def preview(connection: Connection, project_id: str, pack_id: str) -> dict[str, 
 
 def add_pack(connection: Connection, project_id: str, pack_id: str, actor: str, *,
              with_samples: tuple[str, ...] | list[str] = (), on_clash: Optional[str] = None,
-             dry_run: bool = False) -> dict[str, Any]:
+             dry_run: bool = False, may_enable: bool = True) -> dict[str, Any]:
     """FLOW 2 CALLS THIS: install pack `pack_id` on project `project_id`, first loading the
     samples that give it what it needs (`with_samples`, keys of `SAMPLES`, in order).
 
@@ -1353,7 +1440,7 @@ def add_pack(connection: Connection, project_id: str, pack_id: str, actor: str, 
     and Retry resumes at the install.) `dry_run` returns `preview`. Returns install's result
     plus `samples`: [{sample, label, result}]."""
     if dry_run:
-        return preview(connection, project_id, pack_id)
+        return preview(connection, project_id, pack_id, may_enable=may_enable)
     shipped = SHIPPED_PACKS.get(pack_id)
     before = standards_before(connection, project_id, pack_id)
     loaded = []
@@ -1362,8 +1449,10 @@ def add_pack(connection: Connection, project_id: str, pack_id: str, actor: str, 
             raise workflows.WorkflowValidationError(
                 f"'{key}' is not a sample of '{pack_id}'.")
         loaded.append(load_pack_sample(connection, project_id, key, actor))
-    result = install(connection, project_id, pack_id, actor, on_clash=on_clash)
-    return {**with_seeded_by_samples(connection, project_id, pack_id, before, result),
+    result = install(connection, project_id, pack_id, actor, on_clash=on_clash,
+                     may_enable=may_enable)
+    result = with_seeded_by_samples(connection, project_id, pack_id, before, result)
+    return {**result, "add_id": record_add(connection, project_id, pack_id, result, actor),
             "samples": loaded}
 
 
@@ -1391,12 +1480,61 @@ def with_seeded_by_samples(connection: Connection, project_id: str, pack_id: str
     return {**result, "created": {**created, "definitions": ids}}
 
 
-def undo(connection: Connection, project_id: str, pack_id: str, created: dict[str, Any],
+def _place(connection: Connection, project_id: str) -> dict[str, Any]:
+    row = connection.execute(
+        text("SELECT w.org_id, p.workspace_id FROM projects p JOIN workspaces w "
+             "ON w.id = p.workspace_id WHERE p.id = :p"), {"p": project_id}).mappings().first()
+    if row is None:
+        raise MarketplaceNotFound(f"project '{project_id}' was not found.")
+    return dict(row)
+
+
+ADD_RECEIPT = "pack-add:"
+UNDO_RECEIPT = "pack-undo:"
+
+
+def record_add(connection: Connection, project_id: str, pack_id: str,
+               result: dict[str, Any], actor: str) -> str:
+    """Write down what one Add created (a receipt, server-side) and return its id: Undo takes
+    only that id, never a list of ids from the caller."""
+    from .receipts import ReceiptService
+
+    add_id = make_id("padd")
+    place = _place(connection, project_id)
+    ReceiptService().record_completed(
+        connection, str(place["org_id"]), str(place["workspace_id"]), project_id,
+        ADD_RECEIPT + add_id, "workflow.pack_add", {"pack_id": pack_id, "actor": actor},
+        {"pack_id": pack_id, "created": result.get("created") or {}})
+    return add_id
+
+
+def _recorded_add(connection: Connection, project_id: str, add_id: str) -> dict[str, Any]:
+    raw = connection.execute(
+        text("SELECT result FROM receipts WHERE project_id = :p AND dedupe_key = :k "
+             "AND effect_kind = 'workflow.pack_add'"),
+        {"p": project_id, "k": ADD_RECEIPT + str(add_id or "")}).scalar()
+    found = _json(raw, None)
+    if not isinstance(found, dict):
+        raise MarketplaceNotFound("There is no such Add to undo in this project.")
+    return found
+
+
+def undo(connection: Connection, project_id: str, pack_id: str, add_id: str,
          actor: str) -> dict[str, Any]:
-    """Undo one Add: remove ONLY what that add created (`created`, as install returned it) — the
-    workflow definitions it made (refused while one has a run going; retired when it has run)
-    and the ontology packs it added. Agents and loaded sample data stay. Every id is checked
-    against the pack: an Undo can never remove anything else."""
+    """Undo one Add (`add_id`, as the install returned it): remove ONLY what that Add created,
+    as recorded server-side (record_add) — the workflow definitions it made (refused while one
+    has a run going), the ontology packs it added, and a workflow of yours it replaced comes
+    back. Agents, skills turned on, custom steps and loaded sample data stay. Once only."""
+    from .receipts import ReceiptService
+
+    recorded = _recorded_add(connection, project_id, add_id)
+    if recorded.get("pack_id") != pack_id:
+        raise MarketplaceError("That Add was of another pack.")
+    if connection.execute(
+            text("SELECT 1 FROM receipts WHERE project_id = :p AND dedupe_key = :k"),
+            {"p": project_id, "k": UNDO_RECEIPT + str(add_id)}).first():
+        raise MarketplaceError("That Add was already undone.")
+    created = recorded.get("created") or {}
     shipped = SHIPPED_PACKS.get(pack_id)
     standard_keys = set(shipped.standard_keys) if shipped else set()
     ids = [str(i) for i in (created or {}).get("definitions") or [] if i]
@@ -1446,9 +1584,29 @@ def undo(connection: Connection, project_id: str, pack_id: str, created: dict[st
             if pack in shipped.all_ontology_packs:
                 rollback_project_pack(connection, project_id=project_id, pack_id=pack)
                 rolled.append(pack)
+    restored = []
+    for item in created.get("replaced") or []:
+        # YOURS, BACK: retired aside by Replace mine, under its own key again.
+        taken = connection.execute(
+            text("SELECT 1 FROM workflow_definitions WHERE project_id = :p AND workflow_key = :k "
+                 "AND id <> :id"), {"p": project_id, "k": item["key"], "id": item["definition_id"]}).first()
+        if taken:
+            continue
+        connection.execute(
+            text("UPDATE workflow_definitions SET workflow_key = :k, status = 'active', "
+                 "updated_at = now() WHERE id = :id AND project_id = :p"),
+            {"k": item["key"], "id": item["definition_id"], "p": project_id})
+        restored.append(item["key"])
+    place = _place(connection, project_id)
+    ReceiptService().record_completed(
+        connection, str(place["org_id"]), str(place["workspace_id"]), project_id,
+        UNDO_RECEIPT + str(add_id), "workflow.pack_add_undo", {"pack_id": pack_id},
+        {"removed": removed, "ontology_packs": rolled, "restored": restored})
     emit_event(connection, project_id, "workflow.pack_add_undone", actor, "workflow_pack",
-               pack_id, {"pack_id": pack_id, "removed": removed, "ontology_packs": rolled})
-    return {"pack_id": pack_id, "removed": removed, "ontology_packs": rolled}
+               pack_id, {"pack_id": pack_id, "removed": removed, "ontology_packs": rolled,
+                         "restored": restored})
+    return {"pack_id": pack_id, "removed": removed, "ontology_packs": rolled,
+            "restored": restored}
 
 
 def samples_enabled(connection: Connection, project_id: str) -> bool:
@@ -1458,4 +1616,12 @@ def samples_enabled(connection: Connection, project_id: str) -> bool:
     from . import project_settings as ps
 
     value = ps.effective(connection, project_id, get_settings(), "boss_samples")
-    return str(value or "on").strip().lower() != "off"
+    return parse_switch(value)
+
+
+def parse_switch(value: Any) -> bool:
+    """An on/off value as BOSS_SAMPLES or the knob holds it: off, false, 0, no (any case) are
+    off; anything else, and nothing at all, is on."""
+    if value is None or isinstance(value, bool):
+        return value is not False
+    return str(value).strip().lower() not in ("off", "false", "0", "no")
