@@ -797,6 +797,7 @@ def _agents(db: Any, project_id: str, role_keys: list[str]):
     upgraded = False
     for rk in role_keys:
         aid = runs.agent_for_role(db, project_id, rk)
+        seat = aid   # the first answer: a re-resolve that finds nothing never turns a refusal off
         p = passports.get(aid, db=db) if aid else None
         if p is None and aid and not upgraded:
             upgraded = True
@@ -820,7 +821,7 @@ def _agents(db: Any, project_id: str, role_keys: list[str]):
                     aid = runs.agent_for_role(db, project_id, rk)
             p = passports.get(aid, db=db) if aid else None
         if p is None:
-            if aid and lineage._enforced():  # noqa: SLF001
+            if (aid or seat) and lineage._enforced():  # noqa: SLF001
                 raise AgentWithoutPassport(rk)
             return None
         out.append(p)

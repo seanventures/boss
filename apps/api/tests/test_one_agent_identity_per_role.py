@@ -356,6 +356,30 @@ def test_a_seat_with_no_identity_and_no_sponsor_is_still_refused(world, monkeypa
         assert passports.get(seat, db=db) is None
 
 
+def test_a_seat_gone_after_the_upgrade_is_still_refused(world, monkeypatch):
+    """Fail closed: if the re-resolve after the upgrade finds no agent (the seat was removed in
+    between), the role is refused under enforce, never read as "identity does not apply"."""
+    from boss_engine.identity import consent, lineage
+
+    owner = _owner(world)
+    seed_agents(world, projects=1, roles=ROLES[:1], sponsor=owner)
+    monkeypatch.setattr(lineage, "_enforced", lambda: True)
+    monkeypatch.setattr(consent, "_first_owner", lambda db, org: owner.id)
+    seat, project = _new_seat(world)
+    calls = []
+    real = runs.agent_for_role
+
+    def first_only(db, project_id, role_key):
+        calls.append(role_key)
+        return real(db, project_id, role_key) if len(calls) == 1 else None
+
+    monkeypatch.setattr(runs, "agent_for_role", first_only)
+    with world.engine.begin() as db:
+        with pytest.raises(consent.AgentWithoutPassport):
+            consent._agents(db, project, [ROLES[0]])  # noqa: SLF001
+    assert len(calls) >= 2, "the agent was resolved again after the upgrade"
+
+
 def test_a_customised_seat_is_its_own_identity_and_says_so(world):
     owner = _owner(world)
     seed_agents(world, projects=2, roles=ROLES[:1], sponsor=owner)
