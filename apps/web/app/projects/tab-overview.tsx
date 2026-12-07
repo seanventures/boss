@@ -26,6 +26,7 @@ import { whenLocal } from "../../lib/local-time";
 import type { PxCtx } from "./project-page";
 import { StartedCards } from "./started-cards";
 import { ChangeLink } from "../change-link";
+import { changeRef } from "../../lib/repo-links";
 import { GitHubWait } from "../../components/github-wait";
 import { ExtensionSlots } from "../extension-frame";
 import { addFeaturePatch } from "../../lib/compose-links";
@@ -369,7 +370,7 @@ export function activityWord(w: WorkItem): string {
   if (w.resolved) return w.resolved.words;
   if (w.replaced_by) return "Replaced by a later build";
   if (w.state === "done" && w.status === "cancelled") return "Stopped";
-  if (w.state === "done") return w.links.pr ? `PR #${w.links.pr.number} ${w.links.merged_pr ? "merged" : "opened"}` : "Done";
+  if (w.state === "done") return w.links.pr ? `${changeRef(w.links.pr.external_url, w.links.pr.number)} ${w.links.merged_pr ? "merged" : "opened"}` : "Done";
   return WORK_WORDS[w.state];
 }
 
