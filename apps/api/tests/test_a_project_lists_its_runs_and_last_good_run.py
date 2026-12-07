@@ -164,6 +164,15 @@ def test_filters_by_bucket_workflow_and_words(world, client, story):
     assert flows and flows[0]["key"] == "minor_feature" and flows[0]["count"] == 6
 
 
+def test_the_stalled_filter_is_a_real_bucket(world, client, story):
+    """P-6 (UI walk 2026-12-07): the Runs tab's Stalled chip asks the real route; it answers 200,
+    lists only stalled runs, and counts them apart from Running."""
+    got = _runs(world, client, story["id"], status="stalled")
+    assert got["status"] == "stalled"
+    assert all(i["bucket"] == "stalled" for i in got["items"])
+    assert set(got["counts"]) == {"all", "running", "stalled", "waiting", "done", "failed", "stopped"}
+
+
 def test_an_unknown_bucket_is_refused(world, client, story):
     with world.acting_as(world.ctx(world.owner)):
         r = client.get(f"/v1/projects/{story['id']}/runs", params={"status": "exploded"})

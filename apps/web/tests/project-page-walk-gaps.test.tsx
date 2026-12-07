@@ -329,3 +329,123 @@ describe("D-1: a designed workflow that isn't here", () => {
     act(() => { root.unmount(); }); host.remove();
   });
 });
+
+// ── every control → its real route, its error path, and a reload ──────────────────────────────
+describe("controls call their real routes and say what happened", () => {
+  const ONE = { app_choices: [{ run_id: "crun_hd", app: "HelpDesk" }],
+                anchor: { run_id: "crun_hd", app: "HelpDesk", branch: "main", pr_number: 3, pr_url: null, pr_state: "merged", mode: "new_change" } };
+
+  it("Change › Start: POST /v1/projects/{id}/work builds onto the app, the composer closes and says it started", async () => {
+    const calls = engine(() => ONE);
+    await openComposer();
+    await type(tid("px-compose-text"), "Show the SLA countdown");
+    await press(start());
+    const sent = calls.find((c) => c.method === "POST" && c.path === `/v1/projects/${P}/work`);
+    expect(sent?.body).toMatchObject({ kind: "feature", text: "Show the SLA countdown", app: "crun_hd" });
+    expect(tid("px-composer")).toBeNull();
+    expect(tid("px-said")?.textContent ?? "").toMatch(/Started/);
+  });
+
+  it("Change › Start refused by the server: the composer stays open with the server's words, the draft kept", async () => {
+    stubFetch((c: Call) => {
+      if (c.method === "POST" && c.path === `/v1/projects/${P}/work`) return { status: 500, body: { error: "boom", message: "The start door is down" } };
+      if (c.method === "GET" && c.path === `/v1/projects/${P}/work/plan`) return { body: { ...FX_WORK_PLAN, steps: STEPS, crew: [], ...ONE } };
+      if (c.method === "POST") return { body: { status: "empty" } };
+      const m = c.path.match(/^\/v1\/projects\/([^/]+)\/(overview|work|knowledge|deployments|onboarding|settings|health)$/);
+      if (m) return { body: ({ overview: FX_OVERVIEW, work: FX_WORK, knowledge: FX_KNOWLEDGE, deployments: FX_DEPLOYMENTS,
+                               onboarding: { ...FX_ONBOARDING, state: "ready" }, settings: FX_SETTINGS, health: FX_HEALTH } as Record<string, unknown>)[m[2]] };
+      return undefined;
+    });
+    await openComposer();
+    await type(tid("px-compose-text"), "Show the SLA countdown");
+    await press(start());
+    expect(tid("px-composer")).not.toBeNull();
+    expect(tid("px-composer")!.textContent).toMatch(/start door is down|didn.t start/i);
+    expect((tid("px-compose-text") as HTMLTextAreaElement).value).toBe("Show the SLA countdown");
+    expect(start().disabled).toBe(false);
+  });
+
+  it("New app › Start: POST …/work with new_app, never an app", async () => {
+    const calls = engine((q) => (q.get("new_app") ? { app_choices: ONE.app_choices, anchor: null } : ONE));
+    await openComposer();
+    await press(tid("px-nw-new-app"));
+    expect(tid("px-nw-title")!.textContent).toBe("New app");
+    await type(tid("px-compose-text"), "A wiki for the support team");
+    await press(start());
+    const sent = calls.find((c) => c.method === "POST" && c.path === `/v1/projects/${P}/work`);
+    expect(sent?.body).toMatchObject({ new_app: true });
+    expect((sent?.body as Record<string, unknown>).app).toBeUndefined();
+  });
+
+  it("a door that names a build (the drawer's Change it, `app=`) reads the plan for it and Start sends it", async () => {
+    const calls = engine((q) => ({ app_choices: FIVE, anchor: q.get("app")
+      ? { run_id: q.get("app"), app: "Lead Inbox", branch: "boss/code/crun_app1", pr_number: 4, pr_url: null, pr_state: "open", mode: "continue" } : null }));
+    window.history.replaceState(null, "", `/?org=org_1&project_id=${P}&area=project&compose=1&app=crun_app1`);
+    await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
+    await settle(12);
+    expect(calls.some((c) => c.path.endsWith("/work/plan") && new URLSearchParams(c.search).get("app") === "crun_app1")).toBe(true);
+    expect(tid("px-nw-title")!.textContent).toBe("Change Lead Inbox onto boss/code/crun_app1");
+    await type(tid("px-compose-text"), "Add dark mode");
+    await press(start());
+    expect(calls.find((c) => c.method === "POST" && c.path === `/v1/projects/${P}/work`)?.body).toMatchObject({ app: "crun_app1" });
+  });
+
+  it("Last good run › Open run: the run opens in Runs, and a reload of that link opens it again", async () => {
+    engine(() => ({}));
+    window.history.replaceState(null, "", `/?org=org_1&project_id=${P}&area=project`);
+    await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
+    await settle(12);
+    await press(tid("px-ov-lastgood-open"));
+    const q = new URLSearchParams(window.location.search);
+    expect([q.get("tab"), q.get("run")]).toEqual(["runs", FX_RUNS.last_good.id]);
+    expect(tid("px-run-view")).not.toBeNull();
+    const link = window.location.search;
+    unmount();                                   // a reload: a fresh page on the same link
+    window.history.replaceState(null, "", `/${link}`);
+    engine(() => ({}));
+    await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
+    await settle(12);
+    expect(tid("px-run-view")).not.toBeNull();
+  });
+
+  it("Runs › Stalled and search ask GET …/runs with status and q; a reload keeps both", async () => {
+    const calls = engine(() => ({}));
+    window.history.replaceState(null, "", `/?org=org_1&project_id=${P}&area=project&tab=runs&status=stalled&rq=bump`);
+    await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
+    await settle(12);
+    const asked = calls.filter((c) => c.path === `/v1/projects/${P}/runs`).map((c) => new URLSearchParams(c.search));
+    expect(asked.some((p) => p.get("status") === "stalled" && p.get("q") === "bump")).toBe(true);
+    expect((tid("px-runs-search") as HTMLInputElement).value).toBe("bump");
+    expect(tid("px-runs-f-stalled")!.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("Runs when the server fails: a Failed card whose Retry asks again", async () => {
+    let n = 0;
+    stubFetch((c: Call) => {
+      if (c.path === `/v1/projects/${P}/runs`) { n += 1; return n === 1 ? { status: 500, body: { error: "boom", message: "down" } } : { body: FX_RUNS }; }
+      const m = c.path.match(/^\/v1\/projects\/([^/]+)\/(overview|work|knowledge|deployments|onboarding|settings|health)$/);
+      if (m) return { body: ({ overview: FX_OVERVIEW, work: FX_WORK, knowledge: FX_KNOWLEDGE, deployments: FX_DEPLOYMENTS,
+                               onboarding: { ...FX_ONBOARDING, state: "ready" }, settings: FX_SETTINGS, health: FX_HEALTH } as Record<string, unknown>)[m[2]] };
+      return undefined;
+    });
+    window.history.replaceState(null, "", `/?org=org_1&project_id=${P}&area=project&tab=runs`);
+    await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
+    await settle(12);
+    expect(tid("px-runs-list")).toBeNull();
+    const retry = [...document.querySelectorAll("[data-testid='px-runs'] button")].find((b) => /try again|retry/i.test(b.textContent ?? ""));
+    await press(retry ?? null);
+    await settle(8);
+    expect(n).toBeGreaterThan(1);
+    expect(tid("px-runs-list")).not.toBeNull();
+  });
+
+  it("Build chip: opens this build's cockpit in a drawer on the page (drawer=cockpit:<build>)", async () => {
+    engine(() => ({}));
+    window.history.replaceState(null, "", `/?org=org_1&project_id=${P}&area=project`);
+    await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
+    await settle(12);
+    const chip = tid("px-head-build") ?? tid("px-ov-build");
+    await press(chip);
+    expect(new URLSearchParams(window.location.search).get("drawer")).toMatch(/^cockpit:crun_/);
+  });
+});

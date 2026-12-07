@@ -110,3 +110,27 @@ def test_step_agents_that_are_not_a_map_of_steps_are_refused(world, client, proj
             "step_agents": {f"s{i}": "qa" for i in range(61)}})
     assert r.status_code == 422, r.text
     assert "step_agents" in r.text
+
+
+def test_change_it_from_a_build_really_starts_a_run_on_that_app(world, client, engine, project,  # noqa: F811
+                                                                monkeypatch):
+    """The Build drawer's Change it (and the project page's Change with one app) goes through the
+    real start door with the app named: the run is recorded, stamped onto that app's build."""
+    from boss_engine.identity import grants
+
+    monkeypatch.setattr(grants, "repo_guard_active", lambda *a, **k: False)
+    first, bump = _ids(2)
+    _build(engine, project, first, "HelpDesk", minutes_ago=600)
+    _build(engine, project, bump, "Open draft PR bumping esbuild", minutes_ago=100)
+    with world.acting_as(world.ctx(world.owner)):
+        r = _start(client, project, {"kind": "feature", "text": "Show the SLA countdown.",
+                                     "app": bump})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+    stamped = _stamped(engine, run_id)
+    # A bump's build is not an app: naming it builds onto ITS lineage, never a fresh main build
+    # that pretends the bump was the app — and the run is on record (a reload lists it).
+    assert stamped.get("extends_run_id") == bump
+    with world.acting_as(world.ctx(world.owner)):
+        listed = client.get(f"/v1/projects/{project}/runs", params={"q": run_id})
+    assert listed.status_code == 200 and any(i["id"] == run_id for i in listed.json()["items"])
