@@ -15,15 +15,20 @@ here decides on a difference inside its noise band.
 THE DECISION, per model and per place (`decide`):
 
 * An arm's GAIN is its hidden-acceptance pass rate minus A's, in percentage points (pp), over
-  complete passes. It counts only when larger than its noise band
-  (max(abs_floor_pp, k_stdev x the larger stdev of the two arms' per-pass rates), the same band
-  formula compare.py uses).
-* It is WORTH IT when the added cost per build is at most `max_usd_per_pp` per point gained
-  (or, where no dollar figure is known, the added input tokens at most `max_tokens_per_pp`).
-* Run time: keep the better of B and C when it is worth it, unless D (the same tokens spent on
-  project context) beats it beyond the noise, then "use project context instead"; D worth it
-  alone is also "use project context instead"; otherwise drop.
-* Design time: keep S (staffing from templates) when it is worth it, otherwise drop.
+  complete passes. It counts only when STRICTLY larger than its noise band:
+      band = max(abs_floor_pp, 100 / tasks, k_stdev x the larger per-pass stdev)
+  The `100 / tasks` term is in code: one task flipping is never a gain.
+* THE ONE COST RULE: a gain is worth it when the added cost per build is at most
+  `max_usd_per_pp` per point gained (where no dollar figure is known, the added input tokens at
+  most `max_tokens_per_pp`). The suite's cost and wall-time guards are NOT applied again here;
+  only a quality guard (the success rate) worse beyond noise vetoes an arm.
+* Run time: keep the better of B and C when it is worth it, unless its token-matched
+  project-context arm (DB for B, DC for C) beats it beyond the noise, then "use project context
+  instead"; a context arm worth it alone is also "use project context instead"; otherwise drop.
+* Design time: keep S (build-agent staffing) when it is worth it, otherwise drop. The design
+  panel's seats are not measured.
+* Fewer than MIN_KEEP_REPEAT passes never says "keep": it says "provisional keep ... re-run at
+  N>=5".
 """
 from __future__ import annotations
 
@@ -34,11 +39,13 @@ from typing import Any, Iterable, Optional
 
 import yaml
 
-from .arms import ARM_INFO, ARMS, BASELINE, DESIGN_TIME, RUN_TIME
+from .arms import ARM_INFO, ARMS, BASELINE, CONTEXT_FOR, DESIGN_TIME, RUN_TIME
 from .compare import compare, stats
 from .suite import SUITE_DIR
 
 DEFAULT_MATRIX = SUITE_DIR / "templates_ab.yaml"
+#: The fewest passes a "keep" may rest on; fewer is a provisional keep.
+MIN_KEEP_REPEAT = 5
 
 
 class MatrixError(ValueError):
@@ -97,19 +104,22 @@ def price(price_model: str, provider: str = "") -> tuple[float, float, bool]:
 
 def build_cost(profile: dict[str, Any], in_price: float, out_price: float, *,
                extra_in: float = 0.0) -> float:
-    """USD for one build: uncached input at the input rate, cached input at 0.1x, output at the
-    output rate (the Anthropic cache multiplier openai_adapter uses; a lane with cache_share 0
-    pays full price for every input token)."""
+    """USD for one build. Of the input tokens, `cache_share` is read from the prompt cache
+    (0.1x the input rate) and `cache_write_share` is written to it (1.25x: Anthropic's 5-minute
+    write rate); the rest pays the input rate. Output pays the output rate. A lane with no cache
+    (both shares 0) pays full price for every input token."""
     tin = float(profile.get("tokens_in") or 0) + extra_in
-    share = float(profile.get("cache_share") or 0.0)
-    cached = tin * share
-    return ((tin - cached) * in_price + cached * in_price * 0.1
+    read = tin * float(profile.get("cache_share") or 0.0)
+    write = tin * float(profile.get("cache_write_share") or 0.0)
+    plain = max(0.0, tin - read - write)
+    return ((plain + read * 0.1 + write * 1.25) * in_price
             + float(profile.get("tokens_out") or 0) * out_price) / 1e6
 
 
 def estimate(matrix: dict[str, Any], *, lanes: list[dict[str, Any]], arms: list[str],
-             tasks: list[str], repeat: int, block_tokens: dict[tuple[str, str], int]
-             ) -> dict[str, Any]:
+             tasks: list[str], repeat: int, block_tokens: dict[tuple[str, str], int],
+             block_sha256: Optional[dict[tuple[str, str], str]] = None,
+             budget_usd: Optional[float] = None) -> dict[str, Any]:
     """Expected spend per model and arm: builds x (the lane's per-build token profile + the arm's
     text resent on every turn) x the lane's prices. `block_tokens[(task, arm)]` is the arm's
     text as the plans measured it. Runs nothing, reads no database."""
@@ -135,7 +145,9 @@ def estimate(matrix: dict[str, Any], *, lanes: list[dict[str, Any]], arms: list[
             "arms": arms, "repeat": repeat,
             "lanes": [{k: lane.get(k) for k in ("name", "engine", "model", "price_model",
                                                 "per_build")} for lane in lanes],
-            "total_usd": total}
+            "total_usd": total, "budget_usd": budget_usd,
+            # The text itself: a changed template, context or prompt shape is a new plan.
+            "blocks": {f"{t}/{a}": h for (t, a), h in sorted((block_sha256 or {}).items())}}
     key = hashlib.sha256(json.dumps(plan, sort_keys=True, default=str).encode()).hexdigest()[:12]
     return {"rows": rows, "total_usd": total, "builds": sum(r["builds"] for r in rows),
             "wall_hours": round(sum(r["wall_min"] for r in rows) / 60, 1), "spend_key": key,
@@ -159,7 +171,8 @@ def render_estimate(est: dict[str, Any], arms: list[str]) -> str:
         lines.append(f"no listed price for {', '.join(unknown)}: priced at BOSS's default "
                      "estimate, so treat those cells as a guess")
     lines.append(f"spend key {est['spend_key']}: a real run needs --approve-spend "
-                 f"{est['spend_key']} (the operator's approval of exactly this plan)")
+                 f"{est['spend_key']} and the same --budget-usd (the operator's approval of "
+                 "exactly this plan, its text and its budget)")
     return "\n".join(lines)
 
 
@@ -214,9 +227,12 @@ def injection_check(base: list[dict[str, Any]], cand: list[dict[str, Any]]) -> d
 
     blocks = [int((r.get("t16") or {}).get("block_tokens") or 0) for r in cand]
     block = sum(blocks) / len(blocks) if blocks else 0
-    if block <= 0:
-        return {"block_tokens": 0, "stages": {}, "missed": []}
     b, c = per_stage(base), per_stage(cand)
+    if block <= 0:
+        # An arm with no text (S) must send exactly A's prompts: any difference is a leak.
+        leaked = sorted(s for s in c if s in b and abs(c[s][0] - b[s][0]) > 0.5)
+        return {"block_tokens": 0, "stages": {}, "missed": [], "text_free": not leaked,
+                "leaked": leaked}
     stages = {s: {"calls": round(c[s][1], 2),
                   "carried": round(max(0.0, (c[s][0] - b[s][0]) / block), 2)}
               for s in sorted(c) if s in b}
@@ -244,7 +260,8 @@ def arm_vs_base(base: dict[str, Any], cand: dict[str, Any], *, rules: dict[str, 
                    why="no complete pass on both arms")
         return out
     k = float(rules.get("k_stdev", 2.0))
-    band = max(float(rule.get("abs_floor_pp", 0.0)), k * 100 * max(bs["stdev"], cs["stdev"]))
+    band = max(float(rule.get("abs_floor_pp", 0.0)), 100.0 / len(tasks),
+               k * 100 * max(bs["stdev"], cs["stdev"]))
     gain = (cs["mean"] - bs["mean"]) * 100
     m = cmp.get("metrics") or {}
     n_tasks = max(len(tasks), 1)
@@ -260,9 +277,10 @@ def arm_vs_base(base: dict[str, Any], cand: dict[str, Any], *, rules: dict[str, 
     if not beyond:
         worth, why = False, (f"gain {gain:+.1f}pp is inside the noise ({band:.1f}pp)"
                              if gain > 0 else f"no gain ({gain:+.1f}pp, noise {band:.1f}pp)")
-    elif cmp.get("verdict") == "worse":
-        worth, why = False, "a guarded metric got worse beyond noise: " + ", ".join(
-            (cmp.get("moved") or {}).get("worse") or [])
+    elif (m.get("success_rate") or {}).get("verdict") == "worse":
+        # The one quality veto. Cost is judged once, below; the suite's cost and time guards are
+        # not applied a second time.
+        worth, why = False, "the success rate got worse beyond noise"
     elif priced:
         limit = gain * float(rule.get("max_usd_per_pp", 0.10))
         worth = added_usd <= limit
@@ -273,7 +291,7 @@ def arm_vs_base(base: dict[str, Any], cand: dict[str, Any], *, rules: dict[str, 
         why = f"+{gain:.1f}pp for {added_tokens:+,.0f} input tokens/build (limit {limit:,.0f})"
     out.update(gain_pp=round(gain, 2), band_pp=round(band, 2), beyond_noise=beyond, worth=worth,
                added_tokens_per_build=round(added_tokens), added_usd_per_build=round(added_usd, 4),
-               priced=priced, why=why,
+               priced=priced, why=why, passes=min(bs["n"], cs["n"]),
                range_pp={"A": [round(bs["min"] * 100, 1), round(bs["max"] * 100, 1)],
                          "arm": [round(cs["min"] * 100, 1), round(cs["max"] * 100, 1)]},
                findings={"A": findings_totals(base["results"]),
@@ -282,10 +300,23 @@ def arm_vs_base(base: dict[str, Any], cand: dict[str, Any], *, rules: dict[str, 
     return out
 
 
+def _keep(arm: str, v: dict[str, Any]) -> str:
+    if (v.get("passes") or 0) < MIN_KEEP_REPEAT:
+        return f"provisional keep {arm} -> re-run at N>={MIN_KEEP_REPEAT}"
+    return f"keep {arm}"
+
+
+def _context(v: dict[str, Any]) -> str:
+    if (v.get("passes") or 0) < MIN_KEEP_REPEAT:
+        return f"provisional: use project context instead -> re-run at N>={MIN_KEEP_REPEAT}"
+    return "use project context instead"
+
+
 def decide(reports: dict[tuple[str, str], dict[str, Any]], *, models: list[str],
            arms: list[str], rules: dict[str, Any], rule: dict[str, Any]) -> list[dict[str, Any]]:
     """The decision table: one row per (place, model). `reports[(model, arm)]` is that cell's
-    harness-bench report."""
+    harness-bench report. Each context arm is judged against the template arm whose tokens it
+    spends (DB against B, DC against C)."""
     rows = []
     for model in models:
         base = reports.get((model, BASELINE))
@@ -293,32 +324,37 @@ def decide(reports: dict[tuple[str, str], dict[str, Any]], *, models: list[str],
             continue
         vs = {a: arm_vs_base(base, reports[(model, a)], rules=rules, rule=rule)
               for a in arms if a != BASELINE and (model, a) in reports}
-        tmpl = [a for a in ("B", "C") if a in vs]
-        if tmpl or "D" in vs:
-            keep = sorted((a for a in tmpl if vs[a]["worth"]),
+        run_arms = [a for a in ("B", "C", "DB", "DC") if a in vs]
+        if run_arms:
+            ctx_of = {t: c for c, t in CONTEXT_FOR.items()}
+            keep = sorted((a for a in ("B", "C") if a in vs and vs[a]["worth"]),
                           key=lambda a: -(vs[a]["gain_pp"] or 0))
-            d = vs.get("D")
+            decision = "drop"
             if keep:
                 best = keep[0]
+                d = vs.get(ctx_of[best])
                 d_beats = bool(d and d["worth"] and (d["gain_pp"] or 0) - (vs[best]["gain_pp"] or 0)
                                > max(d["band_pp"] or 0, vs[best]["band_pp"] or 0))
-                decision = "use project context instead" if d_beats else f"keep {best}"
-            elif d and d["worth"]:
-                decision = "use project context instead"
+                decision = _context(d) if d_beats else _keep(best, vs[best])
             else:
-                decision = "drop"
+                ctx = sorted((a for a in CONTEXT_FOR if a in vs and vs[a]["worth"]),
+                             key=lambda a: -(vs[a]["gain_pp"] or 0))
+                if ctx:
+                    decision = _context(vs[ctx[0]])
             rows.append({"place": RUN_TIME, "model": model, "decision": decision,
-                         "arms": {a: vs[a] for a in [*tmpl, "D"] if a in vs}})
+                         "arms": {a: vs[a] for a in run_arms}})
         if "S" in vs:
             rows.append({"place": DESIGN_TIME, "model": model,
-                         "decision": "keep S" if vs["S"]["worth"] else "drop",
-                         "arms": {"S": vs["S"]}})
+                         "decision": _keep("S", vs["S"]) if vs["S"]["worth"] else "drop",
+                         "arms": {"S": vs["S"]},
+                         "not_covered": "design-panel seats (T8): a code task holds no design "
+                                        "meeting, so only build-agent staffing is measured"})
     return rows
 
 
 def render_decisions(rows: list[dict[str, Any]]) -> str:
     lines = [f"{'place':<12} {'model':<10} {'arm':<4} {'pass A':>11} {'pass arm':>11} "
-             f"{'gain':>8} {'noise':>7} {'+tok/build':>11} {'+$/build':>9}  {'findings t/f':<13} "
+             f"{'gain':>8} {'noise':>7} {'+tok/build':>11} {'+$/build':>9}  {'findings ~t/f':<13} "
              "decision / why"]
     for row in rows:
         first = True
@@ -337,10 +373,19 @@ def render_decisions(rows: list[dict[str, Any]]) -> str:
                 f"{v.get('added_usd_per_build', 0):>+9.4f}  {tf:<13} "
                 f"{(label.upper() + ': ') if label else ''}{v.get('why', '')}")
             first = False
+    lines.append("~t/f: true/false review findings against the task's key, approximate (a key "
+                 "entry is matched by words, not proven present in that build's diff)")
+    for row in rows:
+        if row.get("not_covered"):
+            lines.append(f"not covered ({row['model']}): {row['not_covered']}")
     seen = set()
     for row in rows:
         for arm, v in row["arms"].items():
             inj = v.get("injection") or {}
+            if "text_free" in inj:
+                lines.append(f"{row['model']} {arm} sends A's prompts: "
+                             + ("yes, every stage identical in size" if inj["text_free"]
+                                else f"NO, differs at {', '.join(inj['leaked'])}"))
             if not inj.get("block_tokens") or (row["model"], arm) in seen:
                 continue
             seen.add((row["model"], arm))
@@ -366,5 +411,6 @@ def first_run_repeat(n_tasks: int) -> dict[str, Any]:
     return {"repeat": 3, "step_pp": round(100 / max(n_tasks, 1), 1),
             "min_detectable_pp": round(100 / max(n_tasks, 1), 1) if n_tasks else None,
             "why": "N=3 is the smallest repeat with a real spread; on 3 tasks one task's flip is "
-                   f"{100 / max(n_tasks, 1):.0f}pp, so this run screens for large effects only; "
-                   "an arm that clears the noise is then re-run at N>=5 before it is kept"}
+                   f"{100 / max(n_tasks, 1):.0f}pp and never counts as a gain, so this run screens "
+                   "for large effects only; any gain it finds is a provisional keep, re-run at "
+                   f"N>={MIN_KEEP_REPEAT} before it is kept"}

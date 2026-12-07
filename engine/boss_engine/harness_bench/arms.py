@@ -4,19 +4,26 @@ The question: do agent templates (packages/specpack/agents/agency, their SKILL.m
 improve quality, where, and on which models? Five arms, measured on the same tasks through the
 same governed pipeline (scripts/harness_bench.py `ab`, matrix.py):
 
-    A  plain role agent, no template text                                (the baseline)
-    B  the template's PERSONA prose only                                 run time
-    C  the template's PROCEDURAL parts only (checklists, deliverables,   run time
-       success metrics) plus its skills and MCP tools, no persona prose
-    D  the same token budget as B or C (the larger), spent on PROJECT    run time
-       CONTEXT instead: code-graph facts, conventions, past findings       (the alternative)
-    S  STAFFING only: the templates choose the build agent (T4's ranker)  design time
-       and the design panel's specialist seats (T8's rule); no template
-       text in any prompt
+    A   plain role agent, no template text                               (the baseline)
+    B   the template's PERSONA prose only                                run time
+    C   the template's PROCEDURAL parts only (checklists, deliverables,  run time
+        success metrics) and the names of its skills and MCP tools, no persona prose
+    DB  B's token budget spent on PROJECT CONTEXT instead: code-graph    run time
+        facts, conventions, past findings                                  (B's alternative)
+    DC  the same at C's token budget                                      (C's alternative)
+    S   BUILD-AGENT STAFFING only: T4's ranker picks the build agent      design time
+        from the templates; the build runs as that agent's shipped role,
+        with no template text and nothing installed
 
-TWO PLACES, MEASURED APART. Design time (S) is a template used to decide WHO works: which agent
-runs the build, who sits on the panel. Run time (B, C, D) is text injected into EVERY model call
-of the build. The decision table (matrix.decide) is per place and per model.
+TWO PLACES, MEASURED APART. Design time (S) is a template used to decide WHO builds. Run time
+(B, C, DB, DC) is text injected into EVERY model call of the build. The decision table
+(matrix.decide) is per place and per model. The design panel's seats (T8) are NOT measured: a
+code task holds no design meeting.
+
+THE SAME BASELINE FOR EVERY ARM. Nothing is installed on the bench project for any arm: no
+template, no playbook skill, no MCP grant. A, B, C, DB and DC run as BOSS's default builder; S
+alone runs as the role it staffed (the shipped role, no template on it), because who builds is
+what S changes. So each arm differs from A only in the text it names, or, for S, the agent.
 
 THE ONE SEAM. A run-time arm's text goes into the build's shared task-context block
 (governed_code_task_service._render_ctx_block), which every stage of the pipeline sends
@@ -30,6 +37,7 @@ the fixture tree from disk.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import re
 import threading
 from pathlib import Path
@@ -37,7 +45,9 @@ from typing import Any, Iterable, Iterator, Optional
 
 import yaml
 
-ARMS = ("A", "B", "C", "D", "S")
+ARMS = ("A", "B", "C", "DB", "DC", "S")
+#: Each project-context arm and the template arm whose token budget it spends.
+CONTEXT_FOR = {"DB": "B", "DC": "C"}
 BASELINE = "A"
 DESIGN_TIME, RUN_TIME = "design_time", "run_time"
 PLACES = (DESIGN_TIME, RUN_TIME)
@@ -47,13 +57,15 @@ ARM_INFO: dict[str, dict[str, Any]] = {
           "text": False, "staffed": False},
     "B": {"place": RUN_TIME, "label": "template persona prose only",
           "text": True, "staffed": False},
-    "C": {"place": RUN_TIME, "label": "template checklists, deliverables, success metrics, "
-                                     "skills and MCP tools; no persona",
-          "text": True, "staffed": True},
-    "D": {"place": RUN_TIME, "label": "the same token budget spent on project context",
+    "C": {"place": RUN_TIME, "label": "template checklists, deliverables, success metrics and "
+                                     "the names of its skills and MCP tools; no persona",
           "text": True, "staffed": False},
-    "S": {"place": DESIGN_TIME, "label": "templates choose the build agent and panel seats; "
-                                       "no template text",
+    "DB": {"place": RUN_TIME, "label": "B's token budget spent on project context",
+           "text": True, "staffed": False},
+    "DC": {"place": RUN_TIME, "label": "C's token budget spent on project context",
+           "text": True, "staffed": False},
+    "S": {"place": DESIGN_TIME, "label": "build-agent staffing only: no template text, "
+                                       "nothing installed (panel seats not measured)",
           "text": False, "staffed": True},
 }
 
@@ -114,12 +126,12 @@ def injecting(block: str) -> Iterator[None]:
             _ACTIVE["block"] = before
 
 
-def render_block(arm: str, body: str) -> str:
-    """How an arm's text sits in the task context: fenced and labelled as guidance."""
+def render_block(body: str) -> str:
+    """How an arm's text sits in the task context: fenced as guidance, the same shape for every
+    arm, and never saying it is a benchmark (the model must not know it is being measured)."""
     if not body.strip():
         return ""
-    return (f"\n=== AGENT GUIDANCE (benchmark arm {arm}) ===\n{body.strip()}\n"
-            "=== END AGENT GUIDANCE ===\n")
+    return f"\n=== AGENT GUIDANCE ===\n{body.strip()}\n=== END AGENT GUIDANCE ===\n"
 
 
 # ── the templates ────────────────────────────────────────────────────────────────────────────
@@ -233,42 +245,62 @@ def catalogue_pool(settings: Any, role_keys: Iterable[str]) -> list[dict[str, An
     return [t for t in agent_templates.catalogue(settings) if t["role_key"] in wanted]
 
 
-def staff(settings: Any, brief: str, *, build_roles: Iterable[str], review_roles: Iterable[str],
-          panel_roles: Iterable[str] = (), max_specialists: int = 2) -> dict[str, Any]:
+def staff(settings: Any, brief: str, *, build_roles: Iterable[str],
+          review_roles: Iterable[str], tree: Optional[Path] = None) -> dict[str, Any]:
     """Who the templates would put on this task: the build agent and the reviewer, each by
-    step_staffing.rank (T4: TF-IDF fit of the template to the brief and the step), and the
-    design panel's specialist seats by T8's rule (best brief fit, ties seat nobody).
-    Deterministic and free."""
+    step_staffing.rank (T4: TF-IDF fit of the template to the brief and the step).
+    Deterministic and free. `build_role` is the shipped role the build template was written for:
+    the agent S runs the build as."""
     from ..services import step_staffing
 
     weights = step_staffing._idf(settings)  # noqa: SLF001 — the ranker's own catalogue weights
 
     def best(roles, step):
-        pool = [_as_agent(t) for t in catalogue_pool(settings, roles)]
+        templates = catalogue_pool(settings, roles)
+        pool = [_as_agent(t) for t in templates]
         ranked = step_staffing.rank(brief, step, pool, weights=weights)
-        return ranked[0] if ranked else None, ranked[:4]
+        role = next((t["role_key"] for t in templates if ranked and t["id"] == ranked[0]["role_key"]),
+                    None)
+        return (ranked[0]["role_key"] if ranked else None), role, ranked[:4]
 
-    build, build_alts = best(build_roles, {"id": "implement", "label": "implement the change"})
-    review, review_alts = best(review_roles, {"id": "review_code", "label": "review the change"})
-    panel_pool = [_as_agent(t) for t in catalogue_pool(settings, panel_roles)] if panel_roles else []
-    seats = []
-    if panel_pool and brief.strip():
-        ranked = [r for r in step_staffing.rank(brief, {"id": "brief"}, panel_pool, weights=weights)
-                  if r["brief_fit"] > 0]
-        if len(ranked) > max_specialists and \
-                ranked[max_specialists - 1]["score"] == ranked[max_specialists]["score"]:
-            ranked = [r for r in ranked if r["score"] > ranked[max_specialists]["score"]]
-        seats = ranked[:max_specialists]
-    from ..services.workflow_design import CORE_SEATS
-
-    return {"build": build["role_key"] if build else None,
-            "review": review["role_key"] if review else None,
+    build, build_role, build_alts = best(build_roles, {"id": "implement",
+                                                       "label": "implement the change"})
+    review, _, review_alts = best(review_roles, {"id": "review_code", "label": "review the change"})
+    return {"build": build, "build_role": build_role, "review": review,
             "build_ranked": build_alts, "review_ranked": review_alts,
-            "panel": {"core": [c[0] for c in CORE_SEATS],
-                      "specialists": [s["role_key"] for s in seats]}}
+            "staffed": staff_build(settings, brief, build_roles=build_roles, tree=tree,
+                                   weights=weights)}
 
 
-# ── project context (arm D) ──────────────────────────────────────────────────────────────────
+def staff_build(settings: Any, brief: str, *, build_roles: Iterable[str],
+                tree: Optional[Path], weights: Any = None) -> dict[str, Any]:
+    """Arm S's pick: who T4 would put on the build. With the ranker fix (PR #473:
+    `step_staffing.stack_of_tree` and `choose`) the fixture's stack is passed and `choose`
+    applies the stack, domain and surface checks, falling back to the plain agent (None) with
+    `weak` set. Without it, the best-ranked template, as before, and the record says the fix is
+    absent. {template, role, weak, suggested, ranker_fix}."""
+    from ..services import step_staffing
+
+    templates = catalogue_pool(settings, build_roles)
+    pool = [_as_agent(t) for t in templates]
+    step = {"id": "implement", "label": "implement the change"}
+    role_of = {t["id"]: t["role_key"] for t in templates}
+    fixed = hasattr(step_staffing, "choose") and hasattr(step_staffing, "stack_of_tree")
+    if fixed and tree is not None:
+        ranked = step_staffing.rank(brief, step, pool, weights=weights,
+                                    stack=step_staffing.stack_of_tree(tree))
+        pick = step_staffing.choose(ranked)
+        template = pick.get("agent")
+        return {"template": template, "role": role_of.get(template) if template else None,
+                "weak": bool(pick.get("weak")), "suggested": pick.get("suggested"),
+                "ranker_fix": "present"}
+    ranked = step_staffing.rank(brief, step, pool, weights=weights)
+    template = ranked[0]["role_key"] if ranked else None
+    return {"template": template, "role": role_of.get(template) if template else None,
+            "weak": None, "suggested": None, "ranker_fix": "absent"}
+
+
+# ── project context (arms DB and DC) ─────────────────────────────────────────────────────────
 
 _WORD = re.compile(r"[a-z][a-z0-9]{2,}")
 
@@ -329,7 +361,7 @@ def _conventions(root: Path, task: dict[str, Any], fixture: dict[str, Any]) -> l
 
 def project_context(root: Path, task: dict[str, Any], fixture: dict[str, Any], budget: int, *,
                     findings: Iterable[str] = ()) -> str:
-    """Arm D's text: at most `budget` tokens of what BOSS knows about the PROJECT, never about the
+    """Arms DB and DC's text: at most `budget` tokens of what BOSS knows about the PROJECT, never about the
     agent. In order: the code graph (every code file's definitions, imports and endpoints),
     the conventions (test command and layout, module system, the README), past review findings
     on this project, then the source of the files the brief's words point at most, until the
@@ -361,15 +393,14 @@ def arm_plan(arm: str, *, settings: Any, task: dict[str, Any], fixture_root: Pat
              fixture: dict[str, Any], staffing_cfg: dict[str, Any],
              sections: Optional[dict[str, list[str]]] = None, max_block_tokens: int = 3000,
              findings: Iterable[str] = ()) -> dict[str, Any]:
-    """What `arm` does on `task`: {arm, place, block, block_tokens, role_template, staffing,
-    templates, sections, skills, mcp}. `block` is what goes into every model call ('' for A
-    and S); `role_template` is the template whose agent the build runs as (C and S)."""
+    """What `arm` does on `task`: {arm, place, block, block_tokens, budget_tokens, run_as,
+    staffing, templates, sections}. `block` is what goes into every model call ('' for A and S);
+    `run_as` is the role the build runs as (S only; None = BOSS's default builder, as A)."""
     if arm not in ARMS:
         raise ValueError(f"unknown arm {arm!r}: one of {', '.join(ARMS)}")
     brief = f"{task.get('title', '')}\n{task.get('instructions', '')}"
     crew = staff(settings, brief, build_roles=staffing_cfg.get("build_roles") or (),
-                 review_roles=staffing_cfg.get("review_roles") or (),
-                 panel_roles=staffing_cfg.get("panel_roles") or ())
+                 review_roles=staffing_cfg.get("review_roles") or (), tree=fixture_root)
     root = Path(settings.specpack_root)
     picked = {seat: load_template(root, crew[seat]) for seat in ("build", "review") if crew.get(seat)}
     parts = {seat: template_parts(t, sections) for seat, t in picked.items()}
@@ -386,20 +417,28 @@ def arm_plan(arm: str, *, settings: Any, task: dict[str, Any], fixture_root: Pat
                 out.append(f"--- {picked[seat]['name']} ({who[seat]}) ---\n{body.strip()}")
         return truncate_tokens("\n\n".join(out), max_block_tokens)
 
-    persona, procedural = compose("persona"), compose("procedural")
-    budget = max(estimate_tokens(persona), estimate_tokens(procedural))
-    body = {"A": "", "S": "", "B": persona, "C": procedural,
-            "D": project_context(fixture_root, task, fixture, budget, findings=findings)}[arm]
-    block = render_block(arm, body)
+    text = {"B": compose("persona"), "C": compose("procedural")}
+    budget = None
+    if arm in CONTEXT_FOR:
+        # Token-matched to ITS template arm, so "use project context instead" is judged at
+        # equal tokens.
+        budget = estimate_tokens(text[CONTEXT_FOR[arm]])
+        body = project_context(fixture_root, task, fixture, budget, findings=findings)
+    else:
+        body = text.get(arm, "")
+    block = render_block(body)
     return {
         "arm": arm, "place": ARM_INFO[arm]["place"], "label": ARM_INFO[arm]["label"],
         "block": block, "block_tokens": estimate_tokens(block),
-        "budget_tokens": budget if arm == "D" else None,
-        "role_template": crew.get("build") if ARM_INFO[arm]["staffed"] else None,
-        "staffing": crew, "templates": {s: t["id"] for s, t in picked.items()},
-        "sections": {s: p["sections"] for s, p in parts.items()},
-        "skills": sorted({x for p in parts.values() for x in p["skills"]}) if arm == "C" else [],
-        "mcp": sorted({x for p in parts.values() for x in p["mcp"]}) if arm == "C" else [],
+        "block_sha256": hashlib.sha256(block.encode()).hexdigest(),
+        "budget_tokens": budget,
+        # S runs as the role its pick was written for; a pick of "the plain agent" (the ranker
+        # fix's fallback) is BOSS's default builder, as A.
+        "run_as": crew["staffed"]["role"] if ARM_INFO[arm]["staffed"] else None,
+        "staffing": crew,
+        "templates": ({s: t["id"] for s, t in picked.items()} if arm in ("B", "C")
+                      else {"build": crew["staffed"]["template"]} if arm == "S" else {}),
+        "sections": {s: p["sections"] for s, p in parts.items()} if arm in ("B", "C") else {},
     }
 
 

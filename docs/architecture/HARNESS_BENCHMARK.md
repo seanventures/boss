@@ -358,28 +358,32 @@ not part of the suite's sha256, so editing it never invalidates a baseline.
 
 ### The arms
 
-| Arm | Place | What the model gets |
+| Arm | Place | What changes from A |
 |---|---|---|
-| A | baseline | the plain role agent: no template text |
-| B | run time | the template's persona prose only: the YAML system prompt, the playbook's intro, identity, voice and memory sections |
-| C | run time | the procedural parts only: the job, rules, output contract, and the playbook's rules, deliverables, workflow and success-metric sections, plus the template's skills and MCP tools. The build also runs as the template's agent |
-| D | run time | the same token budget as B or C (whichever is larger), spent on project context: the KG extractor's code graph of the fixture (`knowledge.code_index.extract`), its conventions, past review findings, then the source of the files the brief points at |
-| S | design time | staffing only: the templates choose the build agent (T4's `step_staffing.rank`) and the design panel's specialist seats (T8's rule). The build runs as that agent, with no template text in any prompt |
+| A | baseline | nothing: BOSS's default builder, no template text |
+| B | run time | the template's persona prose: the YAML system prompt, the playbook's intro, identity, voice and memory sections |
+| C | run time | the procedural parts: the job, rules, output contract, and the playbook's rules, deliverables, workflow and success-metric sections, plus the names of the template's skills and MCP tools |
+| DB | run time | B's token budget spent on project context: the KG extractor's code graph of the fixture (`knowledge.code_index.extract`), its conventions, past review findings, then the source of the files the brief points at |
+| DC | run time | the same, at C's token budget |
+| S | design time | build-agent staffing only: T4's `step_staffing.rank` picks the build template, and the build runs as the shipped role it was written for. No template text, nothing installed |
 
-- **Which template.** B and C take their text from the templates S would staff: the best-ranked
-  build template among the build kin's role keys, and the best reviewer among the reviewer
-  seats' role keys (`staffing` in the matrix). The arm's record says which sections went in and
-  which were left out (mission statements, capability claims and governance boilerplate are in
-  no arm).
+- **One baseline.** The A/B installs nothing on the bench project for any arm: no template, no
+  playbook guide skill, no MCP grant. A, B, C, DB and DC run as BOSS's default builder. S alone
+  runs as the role it staffed, because who builds is what S changes. No arm's or task's text can
+  reach another's prompts through the project.
+- **Which template.** B and C take their text from the template S staffs and the best-ranked
+  reviewer (`staffing` in the matrix). The arm's record says which sections went in and which
+  were left out (mission statements, capability claims and governance boilerplate are in no arm).
 - **The one seam.** A run-time arm's text goes into the build's shared task-context block
   (`governed_code_task_service._render_ctx_block`), which every stage sends. It is also added to
   the acceptance check (`acceptance_gate.acceptance_prompt`), the one stage that does not send
-  that block. Only the bench sets it (`arms.injecting`); unset, both prompts are byte for byte
-  what they were.
+  that block. It is fenced the same way for every arm (`=== AGENT GUIDANCE ===`) and never says
+  it is a benchmark. Only the bench sets it (`arms.injecting`); unset, both prompts are byte for
+  byte what they were.
 - **Coverage is checked.** The table prints, per stage, how many calls carried the text, from
-  the input tokens each stage sent against A's. On the scripted engine this is exact: every
-  stage carries it. An implement repair round and the UI quality pass resume the
-  implementer's session, which already holds it; the table says so.
+  the input tokens each stage sent against A's. On the scripted engine this is exact. An implement
+  repair round and the UI quality pass resume the implementer's session, which already holds the
+  text; the table says so. For S it checks the reverse: every stage sends exactly A's prompt.
 
 ### Measures and the decision
 
@@ -387,28 +391,32 @@ Each (model, arm) is one harness-bench run stored like any other. Each build is 
 run measured on these:
 
 - the hidden-acceptance pass rate;
-- review findings, true and false where the task has a key (`review_keys`);
+- review findings, true and false where the task has a key (`review_keys`). These counts are
+  approximate: a key entry is matched by words, not proven present in that build's diff;
 - prompt and completion tokens;
 - cost and wall time;
 - the suite's other measures.
 
 The decision table has one row per place (design time, run time) and model:
 
-- **A gain** is the arm's hidden-acceptance pass rate minus A's, in points. It counts only beyond
-  `max(abs_floor_pp, k_stdev x the larger per-pass stdev)`, which is compare.py's band formula.
-  A gain inside it is reported as such.
-- **Worth it** means the added cost per build is at most `max_usd_per_pp` per point gained, or,
-  where no price is known, the added input tokens are at most `max_tokens_per_pp` per point.
-  A guarded metric that gets worse beyond noise vetoes the arm.
-- **Run time:** keep the better of B and C when it is worth it, unless D beats it beyond the
-  noise; then the row says "use project context instead". D worth it on its own also says that.
-  Otherwise the row says drop.
-- **Design time:** keep S when it is worth it; otherwise drop.
+- **A gain** is the arm's hidden-acceptance pass rate minus A's, in points. It counts only
+  strictly beyond `max(abs_floor_pp, 100 / tasks, k_stdev x the larger per-pass stdev)`. The
+  `100 / tasks` term is in code: one task flipping is never a gain.
+- **The one cost rule.** A gain is worth it when the added cost per build is at most
+  `max_usd_per_pp` per point gained, or, where no price is known, the added input tokens are at
+  most `max_tokens_per_pp` per point. The suite's cost and wall-time guards are not applied a
+  second time. Only the success rate getting worse beyond noise vetoes an arm.
+- **Run time:** keep the better of B and C when it is worth it, unless its token-matched context
+  arm (DB for B, DC for C) beats it beyond the noise; then the row says "use project context
+  instead". A context arm worth it on its own also says that. Otherwise the row says drop.
+- **Design time:** keep S when it is worth it; otherwise drop. The design panel's seats (T8) are
+  not measured, and the table says so.
+- **Fewer than 5 passes never says keep.** It says "provisional keep → re-run at N>=5".
 
 ### Running it
 
 ```bash
-scripts/harness-bench ab --estimate                       # spend per model and arm; runs nothing
+scripts/harness-bench ab --estimate --budget-usd <usd>   # spend per model and arm; runs nothing
 scripts/harness-bench ab --dry-run                        # every lane on the scripted engine, $0
 scripts/harness-bench ab --approve-spend <key> --budget-usd <usd> --allow-unisolated   # real
 ```
@@ -416,11 +424,14 @@ scripts/harness-bench ab --approve-spend <key> --budget-usd <usd> --allow-unisol
 - **`--estimate`** multiplies, for every cell:
   - each lane's per-build token profile (`per_build` in the matrix);
   - plus the arm's measured text, re-sent on every turn;
-  - by BOSS's own price table (`openai_adapter.price_for_model`).
-  It ends with a **spend key** that names exactly that plan.
-- **A real run** is refused unless `--approve-spend` matches the key: the operator approves the
-  spend, and a changed plan has a new key. It also needs `--budget-usd`, the credential of every
-  lane (the claude CLI's sign-in, `OPENROUTER_API_KEY`) and `--allow-unisolated` on a laptop.
+  - by BOSS's own price table (`openai_adapter.price_for_model`). Cache reads cost 0.1x the input
+    rate and cache writes 1.25x.
+  It ends with a **spend key** naming exactly that plan: its cells, the sha256 of every arm's
+  text and the budget.
+- **A real run** is refused unless `--approve-spend` matches the key and `--budget-usd` is the
+  one estimated: the operator approves the spend, and a changed plan, text or budget has a new
+  key. It also needs the credential of every lane (the claude CLI's sign-in,
+  `OPENROUTER_API_KEY`) and `--allow-unisolated` on a laptop.
 - **`--dry-run`** runs the whole matrix through the real pipeline on the scripted engine, on a
   `boss_test*` database. It plays a reviewer BLOCKER on `svc-double-booking`, so the findings
   plumbing is exercised. That finding is about nothing real, so it must score false.
@@ -431,42 +442,44 @@ scripts/harness-bench ab --approve-spend <key> --budget-usd <usd> --allow-unisol
 ### The first real run
 
 The first run is the suite's fix on each realistic project (`ui-merge-duplicates`,
-`svc-double-booking`, `be-redelivery`) × 5 arms × 3 models (the configured Claude engine,
-DeepSeek and Qwen through OpenRouter) × **N = 3** = 135 builds.
+`svc-double-booking`, `be-redelivery`) × 6 arms × 3 models (the configured Claude engine,
+DeepSeek and Qwen through OpenRouter) × **N = 3** = 162 builds.
 
 - N = 3 is the smallest repeat with a real spread.
-- On 3 tasks, one task flipping moves the pass rate 33 points, so this run screens for large
-  effects only.
-- An arm that clears the noise is re-run at N ≥ 5 before it is kept.
+- On 3 tasks, one task flipping moves the pass rate 33 points and never counts as a gain, so
+  this run screens for large effects only.
+- Anything it finds is a provisional keep, re-run at N ≥ 5.
 
-| Model | A | B | C | D | S | Total |
-|---|---|---|---|---|---|---|
-| claude (claude-opus-5-5 prices) | $23.22 | $24.49 | $26.81 | $26.53 | $23.22 | $124.27 |
-| deepseek (deepseek-chat) | $3.99 | $4.28 | $4.82 | $4.75 | $3.99 | $21.83 |
-| qwen (qwen-2.5-coder-32b) | $12.43 | $13.41 | $15.18 | $14.97 | $12.43 | $68.42 |
-| **Total** | | | | | | **$214.52**, about 41 hours of builds |
+| Model | A | B | C | DB | DC | S | Total |
+|---|---|---|---|---|---|---|---|
+| claude (claude-opus-5-5 prices) | $28.26 | $29.91 | $32.91 | $29.86 | $32.54 | $28.26 | $181.74 |
+| deepseek (deepseek-chat) | $3.99 | $4.28 | $4.81 | $4.27 | $4.75 | $3.99 | $26.09 |
+| qwen (qwen-2.5-coder-32b) | $12.43 | $13.41 | $15.18 | $13.38 | $14.96 | $12.43 | $81.79 |
+| **Total** | | | | | | | **$289.62**, about 50 hours of builds |
 
 The profiles behind it:
 
-- **Claude:** 2.0M input tokens per build (85% from cache), 35k output and 150 turns. That is
-  about $2.6 per build, inside the $2–4 measured for these tasks.
-- **The open-model lanes:** 1.5M input tokens, no prompt cache and 120 turns. With no cache,
-  the estimate counts too much rather than too little.
+- **Claude:** 2.0M input tokens per build (80% read from cache, 10% written to it), 35k output
+  and 150 turns. That is about $3.1 per build, inside the $2–4 measured for these tasks.
+- **The open-model lanes:** 1.5M input tokens, no prompt cache and 120 turns. With no cache, the
+  estimate counts too much rather than too little.
 - **Template text:** at most 3,000 tokens per arm, re-sent on every turn.
 
 ### Limits
 
-- **Design time is staffing only.** On the code-task level, S changes who the build runs as:
-  that agent's held MCP servers and its review signatures. The design panel's seats are chosen
-  and recorded, but a code task holds no design meeting, so measuring the panel's effect needs a
-  workflow-level run. The bench has none yet.
+- **Design time is build-agent staffing only.** On the code-task level, S changes who the build
+  runs as. A code task holds no design meeting, so the design panel's seats (T8) are not
+  measured: that needs a workflow-level run, which the bench does not have yet.
+- **C names its skills and MCP tools; it does not grant them.** Installing them would put the
+  template's whole playbook on a shared role and into other arms' prompts.
 - **The staffing pool is the catalogue.** The ranker sees every template written for the kin's
   role keys, not a project's hired agents. For a shopping-list fix it picks the Blender add-on
-  engineer, and B, C and S inherit that pick. This is itself a finding about T4's ranker on
-  catalogue words alone.
-- **Review keys are a first cut.** A finding is true when it names a key defect and false when
-  it blocks on nothing in the key. A key entry does not prove the defect was present in that
-  build's diff.
+  engineer, and B and C take their text from that pick. With T4's ranker fix (PR #473:
+  `step_staffing.stack_of_tree` and `choose`), S passes the fixture's stack and picks with
+  `choose()`, which falls back to the plain agent (the default builder, as A) with a weak-fit
+  flag. On a base without the fix, S keeps the best-ranked template and the report says
+  "ranker fix absent".
+- **Review keys are a first cut.** True and false counts are approximate.
 - **Token counts across engines.** Compare the open-model lanes on `cost_usd`, as above.
 
 ## Limits today

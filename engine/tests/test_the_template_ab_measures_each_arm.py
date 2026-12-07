@@ -66,30 +66,101 @@ def test_persona_and_procedure_never_mix():
 
 def test_each_arm_carries_only_its_own_text(plans):
     assert plans["A"]["block"] == "" and plans["S"]["block"] == ""
-    for a in ("B", "C", "D"):
-        assert plans[a]["block"].startswith(f"\n=== AGENT GUIDANCE (benchmark arm {a}) ===")
+    for a in ("B", "C", "DB", "DC"):
+        # One shape for every arm, and nothing telling the model it is being measured.
+        assert plans[a]["block"].startswith("\n=== AGENT GUIDANCE ===\n")
+        assert plans[a]["block"].endswith("\n=== END AGENT GUIDANCE ===\n")
+        assert "benchmark" not in plans[a]["block"].lower()
     assert "Rules:" in plans["C"]["block"] and "MCP tools:" in plans["C"]["block"]
-    assert "Rules:" not in plans["B"]["block"]
-    assert "PROJECT CODE GRAPH" in plans["D"]["block"] and "Rules:" not in plans["D"]["block"]
-    # D is the project at the budget of the larger template arm, never more.
-    assert 0 < plans["D"]["budget_tokens"] <= max(plans["B"]["block_tokens"],
-                                                  plans["C"]["block_tokens"])
-    assert plans["D"]["block_tokens"] <= plans["D"]["budget_tokens"] + 30
-    # Only the staffed arms run as the template's agent; S and C use the same pick.
-    assert plans["A"]["role_template"] is None and plans["B"]["role_template"] is None
-    assert plans["S"]["role_template"] == plans["C"]["role_template"] == plans["S"]["staffing"]["build"]
-    assert plans["S"]["staffing"]["panel"]["core"] == ["pm", "chief_architect", "acceptance_agent",
-                                                       "security_reviewer"]
+    assert "Rules:" not in plans["B"]["block"] and "MCP tools:" not in plans["B"]["block"]
+    for a in ("DB", "DC"):
+        assert "PROJECT CODE GRAPH" in plans[a]["block"] and "Rules:" not in plans[a]["block"]
+    # Each context arm is token-matched to ITS template arm.
+    for ctx, tmpl in arms.CONTEXT_FOR.items():
+        assert plans[ctx]["budget_tokens"] == arms.estimate_tokens(
+            plans[tmpl]["block"][len("\n=== AGENT GUIDANCE ===\n"):-len("\n=== END AGENT GUIDANCE ===\n")])
+        assert plans[ctx]["block_tokens"] <= plans[ctx]["budget_tokens"] + 20
+    assert plans["DB"]["budget_tokens"] < plans["DC"]["budget_tokens"]
+    # Only S changes who builds: the shipped role its staffed template was written for.
+    for a in ("A", "B", "C", "DB", "DC"):
+        assert plans[a]["run_as"] is None
+    staffed = plans["S"]["staffing"]["staffed"]
+    assert plans["S"]["run_as"] == staffed["role"]
+    assert staffed["role"] is None or staffed["role"] in STAFFING["build_roles"]
+    assert staffed["ranker_fix"] in ("present", "absent")
+
+
+def test_arm_s_uses_the_ranker_fix_when_the_base_has_it(monkeypatch, suite):
+    """With step_staffing.choose and stack_of_tree (PR #473) S passes the fixture's stack and
+    picks with choose(); without them it keeps the best-ranked template and says so."""
+    from boss_engine.services import step_staffing
+
+    task = next(t for t in suite["tasks"] if t["id"] == TASK)
+    fx = suite["fixtures"][task["fixture"]]
+    seen = {}
+    real_rank = step_staffing.rank
+
+    def rank(*a, stack=None, **k):
+        seen["stack"] = stack
+        return real_rank(*a, **k)
+
+    monkeypatch.setattr(step_staffing, "rank", rank)
+    monkeypatch.setattr(step_staffing, "stack_of_tree", lambda root: {"languages": ["js"]},
+                        raising=False)
+    monkeypatch.setattr(step_staffing, "choose",
+                        lambda ranked, default="": {"agent": None, "weak": True,
+                                                    "suggested": ranked[0]["role_key"]},
+                        raising=False)
+    plan = arms.arm_plan("S", settings=get_settings(), task=task,
+                         fixture_root=resolve(suite, fx["path"]), fixture=fx,
+                         staffing_cfg=STAFFING)
+    assert seen["stack"] == {"languages": ["js"]}
+    assert plan["staffing"]["staffed"]["ranker_fix"] == "present"
+    # The fix's fallback is the plain agent: S then runs as BOSS's default builder, like A.
+    assert plan["run_as"] is None and plan["staffing"]["staffed"]["weak"] is True
+    monkeypatch.delattr(step_staffing, "choose")
+    plan = arms.arm_plan("S", settings=get_settings(), task=task,
+                         fixture_root=resolve(suite, fx["path"]), fixture=fx,
+                         staffing_cfg=STAFFING)
+    assert plan["staffing"]["staffed"]["ranker_fix"] == "absent" and plan["run_as"]
+
+
+def test_every_arm_sends_exactly_its_own_text_and_installs_nothing(plans):
+    """The prompt each arm's build sends, exactly: A's context plus the arm's block, nothing
+    else. And the A/B installs nothing on the bench project (no template, no playbook guide
+    skill), so no arm's or task's text can reach another's prompts through the project."""
+    from boss_engine.services import acceptance_gate
+    from boss_engine.services.governed_code_task_service import _render_ctx_block
+
+    def ctx():
+        return _render_ctx_block("t", "do it", ["c"])
+
+    def acc():
+        return acceptance_gate.acceptance_prompt([], title="t", stack={}, tree="a.js")
+
+    base_ctx, base_acc = ctx(), acc()
+    end = "\n=== END TASK CONTEXT ===\n\n"
+    for a, plan in plans.items():
+        with arms.injecting(plan["block"]):
+            got_ctx, got_acc = ctx(), acc()
+        assert got_ctx == base_ctx[:-len(end)] + plan["block"] + end, a
+        assert got_acc == base_acc + plan["block"], a
+        if a in ("A", "S"):
+            assert got_ctx == base_ctx and got_acc == base_acc
+    runner = (ROOT / "scripts" / "harness_bench.py").read_text()
+    body = runner[runner.index("def cmd_ab("):runner.index("def build_parser(")]
+    assert "seed_template" not in runner and "seed_template" not in body
+    assert "_install_role" in body and "_upsert_role_spec" in runner
 
 
 def test_project_context_never_reads_what_the_benchmark_holds(suite, plans):
     held = resolve(suite, f"acceptance/{TASK}")
     for path in held.rglob("*"):
         if path.is_file():
-            assert path.name not in plans["D"]["block"]
+            assert path.name not in plans["DC"]["block"]
     solution = resolve(suite, f"solutions/{TASK}") / "src" / "bookings.js"
     clash_line = "return a.start < b.end && b.start < a.end;"
-    assert clash_line in solution.read_text() and clash_line not in plans["D"]["block"]
+    assert clash_line in solution.read_text() and clash_line not in plans["DC"]["block"]
 
 
 # ── the one seam ─────────────────────────────────────────────────────────────────────────────
@@ -100,7 +171,7 @@ def test_the_text_reaches_every_stage_only_while_the_bench_sets_it():
 
     before = _render_ctx_block("t", "do it", ["c"])
     accept_before = acceptance_gate.acceptance_prompt([], title="t", stack={}, tree="a.js")
-    block = arms.render_block("B", "MARKER-1579")
+    block = arms.render_block("MARKER-1579")
     with arms.injecting(block):
         assert "MARKER-1579" in _render_ctx_block("t", "do it", ["c"])
         assert "MARKER-1579" in acceptance_gate.acceptance_prompt([], title="t", stack={},
@@ -133,7 +204,7 @@ def test_the_estimate_prices_each_cell_and_keys_the_plan():
     cfg = matrix.load_matrix()
     lanes = cfg["models"]
     tasks = cfg["tasks"]
-    blocks = {(t, a): {"A": 0, "B": 1000, "C": 3000, "D": 3000, "S": 0}[a]
+    blocks = {(t, a): {"A": 0, "B": 1000, "C": 3000, "DB": 1000, "DC": 3000, "S": 0}[a]
               for t in tasks for a in cfg["arms"]}
     est = matrix.estimate(cfg, lanes=lanes, arms=cfg["arms"], tasks=tasks, repeat=3,
                           block_tokens=blocks)
@@ -149,6 +220,23 @@ def test_the_estimate_prices_each_cell_and_keys_the_plan():
     other = matrix.estimate(cfg, lanes=lanes, arms=cfg["arms"], tasks=tasks, repeat=4,
                             block_tokens=blocks)
     assert again["spend_key"] == est["spend_key"] != other["spend_key"]
+    # The key names the text and the budget too.
+    texts = {k: "a" * 64 for k in blocks}
+    keyed = matrix.estimate(cfg, lanes=lanes, arms=cfg["arms"], tasks=tasks, repeat=3,
+                            block_tokens=blocks, block_sha256=texts, budget_usd=100)
+    changed = {**texts, (tasks[0], "C"): "b" * 64}
+    assert keyed["spend_key"] != matrix.estimate(
+        cfg, lanes=lanes, arms=cfg["arms"], tasks=tasks, repeat=3, block_tokens=blocks,
+        block_sha256=changed, budget_usd=100)["spend_key"]
+    assert keyed["spend_key"] != matrix.estimate(
+        cfg, lanes=lanes, arms=cfg["arms"], tasks=tasks, repeat=3, block_tokens=blocks,
+        block_sha256=texts, budget_usd=200)["spend_key"]
+
+
+def test_claude_cache_writes_cost_more_than_reads():
+    prof = {"tokens_in": 1_000_000, "tokens_out": 0, "cache_share": 0.8, "cache_write_share": 0.1}
+    # 100k plain + 800k read at 0.1x + 100k written at 1.25x = 305k input-rate tokens.
+    assert matrix.build_cost(prof, 4.0, 20.0) == pytest.approx(0.305 * 4.0)
 
 
 def test_the_matrix_names_real_tasks_and_at_least_two_open_models():
@@ -212,42 +300,68 @@ def _decide(cells):
                                                        rules=RULES, rule=RULE)}
 
 
-def test_a_gain_beyond_noise_worth_its_tokens_is_kept():
-    rows = _decide({"A": _report("A", [1, 1, 1]), "B": _report("B", [1, 1, 1], tokens=12_000),
-                    "C": _report("C", [3, 3, 3], cost=1.05, tokens=20_000),
-                    "D": _report("D", [1, 1, 1]), "S": _report("S", [1, 1, 1])})
+def test_a_gain_beyond_noise_worth_its_tokens_is_kept_only_after_five_passes():
+    cells = {"A": [1] * 5, "B": [1] * 5, "C": [3] * 5, "DB": [1] * 5, "DC": [1] * 5, "S": [1] * 5}
+    rows = _decide({a: _report(a, p, cost=1.05 if a == "C" else 1.0) for a, p in cells.items()})
     assert rows["run_time"]["decision"] == "keep C"
     assert rows["run_time"]["arms"]["C"]["gain_pp"] == pytest.approx(66.67, abs=0.01)
     assert rows["design_time"]["decision"] == "drop"
+    three = _decide({"A": _report("A", [1, 1, 1]), "C": _report("C", [3, 3, 3], cost=1.05)})
+    assert three["run_time"]["decision"] == "provisional keep C -> re-run at N>=5"
+
+
+def test_one_task_flipping_is_never_a_gain():
+    rows = _decide({"A": _report("A", [1] * 5), "B": _report("B", [2] * 5, cost=1.0)})
+    b = rows["run_time"]["arms"]["B"]
+    assert rows["run_time"]["decision"] == "drop" and not b["beyond_noise"]
+    assert b["band_pp"] == pytest.approx(100 / 3, abs=0.01)
 
 
 def test_a_gain_inside_the_noise_is_dropped_and_said_so():
-    rows = _decide({"A": _report("A", [1, 2, 1]), "C": _report("C", [2, 1, 3])})
+    rows = _decide({"A": _report("A", [0, 3, 0]), "C": _report("C", [3, 0, 3])})
     c = rows["run_time"]["arms"]["C"]
     assert rows["run_time"]["decision"] == "drop"
     assert c["gain_pp"] > 0 and not c["beyond_noise"] and "inside the noise" in c["why"]
 
 
-def test_a_gain_not_worth_its_cost_is_dropped():
-    rows = _decide({"A": _report("A", [1, 1, 1]), "B": _report("B", [2, 2, 2], cost=10.0)})
-    assert rows["run_time"]["decision"] == "drop"
-    assert rows["run_time"]["arms"]["B"]["beyond_noise"]
+def test_cost_is_judged_once_by_the_matrix_rule():
+    # +66pp for +$5/build: under the matrix rule ($0.10/pp -> $6.67) it is worth it, though the
+    # suite's +15% cost guard would have failed it. That guard is not applied twice.
+    rows = _decide({"A": _report("A", [1] * 5), "B": _report("B", [3] * 5, cost=6.0)})
+    assert rows["run_time"]["decision"] == "keep B"
+    rows = _decide({"A": _report("A", [1] * 5), "B": _report("B", [3] * 5, cost=10.0)})
+    assert rows["run_time"]["decision"] == "drop" and rows["run_time"]["arms"]["B"]["beyond_noise"]
 
 
-def test_project_context_that_beats_the_template_wins():
-    rows = _decide({"A": _report("A", [0, 0, 0]), "C": _report("C", [1, 1, 1]),
-                    "D": _report("D", [3, 3, 3])})
+def test_project_context_is_judged_at_its_template_arms_tokens():
+    rows = _decide({"A": _report("A", [0] * 5), "C": _report("C", [2] * 5),
+                    "DC": _report("DC", [3] * 5), "DB": _report("DB", [0] * 5)})
+    assert rows["run_time"]["decision"] == "keep C"   # DC's +33pp over C is one flip: noise
+    rows = _decide({"A": _report("A", [0] * 5), "C": _report("C", [2] * 5),
+                    "DB": _report("DB", [3] * 5), "DC": _report("DC", [2] * 5)})
+    assert rows["run_time"]["decision"] == "keep C"   # DB is B's budget, not C's
+    rows = _decide({"A": _report("A", [0] * 5), "B": _report("B", [0] * 5),
+                    "DB": _report("DB", [2] * 5)})
     assert rows["run_time"]["decision"] == "use project context instead"
-    rows = _decide({"A": _report("A", [0, 0, 0]), "B": _report("B", [0, 0, 0]),
-                    "D": _report("D", [2, 2, 2])})
-    assert rows["run_time"]["decision"] == "use project context instead"
 
 
-def test_staffing_is_judged_apart_at_design_time():
-    rows = _decide({"A": _report("A", [1, 1, 1]), "S": _report("S", [2, 2, 2])})
+def test_staffing_is_judged_apart_and_the_panel_is_not_claimed():
+    rows = _decide({"A": _report("A", [1] * 5), "S": _report("S", [3] * 5)})
     assert rows["design_time"]["decision"] == "keep S" and "run_time" not in rows
+    assert "design-panel seats" in rows["design_time"]["not_covered"]
     text = matrix.render_decisions(list(rows.values()))
-    assert "design_time" in text and "KEEP S" in text
+    assert "design_time" in text and "KEEP S" in text and "not covered" in text
+    assert "approximate" in text
+
+
+def test_an_arm_without_text_must_send_as_prompts():
+    base, cand = _report("A", [3]), _report("S", [3])
+    for r in base["results"] + cand["results"]:
+        r["calls"] = {"by_stage": {"implement": {"calls": 1, "tokens_in": 1000}}}
+    assert matrix.injection_check(base["results"], cand["results"])["text_free"]
+    cand["results"][0]["calls"]["by_stage"]["implement"]["tokens_in"] = 1900
+    got = matrix.injection_check(base["results"], cand["results"])
+    assert not got["text_free"] and got["leaked"] == ["implement"]
 
 
 def test_the_injection_check_names_a_stage_the_text_missed():

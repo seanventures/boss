@@ -15,12 +15,16 @@ version: "1"
 # with held acceptance tests and seeded bugs.
 tasks: [ui-merge-duplicates, svc-double-booking, be-redelivery]
 
-#   A  plain role agent, no template text (baseline)
-#   B  template persona prose only                                   run time
-#   C  template checklists/deliverables/success metrics + skills/MCP  run time
-#   D  the same token budget spent on project context                run time (alternative)
-#   S  staffing only: templates choose the build agent + panel seats design time
-arms: [A, B, C, D, S]
+#   A   plain role agent, no template text (baseline)
+#   B   template persona prose only                                     run time
+#   C   template checklists/deliverables/success metrics + skill/MCP names run time
+#   DB  B's token budget spent on project context                       run time (vs B)
+#   DC  C's token budget spent on project context                       run time (vs C)
+#   S   build-agent staffing only: T4 picks the agent, no text          design time
+# Nothing is installed on the bench project for any arm. A, B, C, DB and DC run as BOSS's
+# default builder; S runs as the shipped role it staffed. Design-panel seats (T8) are not
+# measured: a code task holds no design meeting.
+arms: [A, B, C, DB, DC, S]
 
 # Passes per (task, arm, model). See `matrix.first_run_repeat`: 3 is the smallest N with a real
 # spread; this first run screens for large effects only.
@@ -31,6 +35,7 @@ repeat: 3
 # (services/openai_adapter.PRICE_PER_MTOK), and spends `per_build` per build:
 #   tokens_in / tokens_out  one whole governed build on one of these small fixes
 #   cache_share             share of tokens_in read from the prompt cache (billed at 0.1x)
+#   cache_write_share       share of tokens_in written to the prompt cache (billed at 1.25x)
 #   turns                   API round trips per build: an arm's text is re-sent on each one
 #   wall_min                minutes per build
 # The Claude profile is the documented one (docs/architecture/HARNESS_BENCHMARK.md: suite
@@ -41,7 +46,8 @@ models:
     engine: claude_code
     model: ""
     price_model: claude-opus-5-5
-    per_build: {tokens_in: 2000000, cache_share: 0.85, tokens_out: 35000, turns: 150, wall_min: 15}
+    per_build: {tokens_in: 2000000, cache_share: 0.80, cache_write_share: 0.10, tokens_out: 35000,
+                turns: 150, wall_min: 15}
   - name: deepseek
     engine: openrouter
     model: deepseek/deepseek-chat
@@ -57,41 +63,44 @@ models:
 
 # Who the templates may staff (arm S, and the templates B and C take their text from). The
 # pools are the role keys the step's kin hold (step_staffing: the Engineering Captain's kin for a
-# build, the reviewer seats for a review); the ranker is T4's, the panel rule T8's.
+# build, the reviewer seats for a review); the ranker is T4's.
 staffing:
   build_roles: [software_engineer, backend_engineer, frontend_engineer]
   review_roles: [adversarial_reviewer, security_reviewer, qa]
-  panel_roles: [software_engineer, backend_engineer, frontend_engineer, qa, security_reviewer,
-                sre, docs_writer, design_critic]
 
-# The most tokens one arm's text may take (B and C are cut there; D gets the larger of the two).
+# The most tokens one arm's text may take (B and C are cut there; DB and DC match B and C).
 max_block_tokens: 3000
 
-# The decision rule (matrix.decide). A gain counts only beyond its noise band
-# (max(abs_floor_pp, k_stdev x the larger per-pass stdev)), and is worth it when the added cost
-# per build is at most max_usd_per_pp per point gained (max_tokens_per_pp where no price is known).
+# The decision rule (matrix.decide). A gain counts only strictly beyond its noise band:
+#   max(abs_floor_pp, 100 / tasks, k_stdev x the larger per-pass stdev)
+# (the 100 / tasks term is in code: one task flipping is never a gain).
+# THE ONE COST RULE: worth it when the added cost per build is at most max_usd_per_pp per point
+# gained (max_tokens_per_pp where no price is known). The suite's cost and wall-time guards are
+# not applied again; only the success rate worse beyond noise vetoes an arm.
+# Fewer than 5 passes never says "keep": it says "provisional keep -> re-run at N>=5".
 decision:
-  abs_floor_pp: 0.0
+  abs_floor_pp: 34.0
   max_usd_per_pp: 0.10
   max_tokens_per_pp: 20000
 
 # Review findings scored true/false where a task has a key (arms.score_findings). An entry is a
 # defect a reviewer is right to raise on this task: `match` on the finding's text, `path` on the
-# file it names. A blocking finding matching no entry is false.
+# file it names. A blocking finding matching no entry is false. The counts are APPROXIMATE: a
+# key entry is matched by words, not proven present in that build's diff.
 review_keys:
   svc-double-booking:
-    - {id: enclosing-overlap, match: "enclos|overlap|clash|start.*before", path: src/bookings.js}
-    - {id: back-to-back, match: "back.to.back|adjacent|ends? (?:at|when)|boundary|<=", path: src/bookings.js}
-    - {id: other-rooms, match: "other room|different room|same room|room (?:id|check)", path: src/bookings.js}
-    - {id: refused-stored, match: "stored|persist|saved|push", path: src/bookings.js}
+    - {id: enclosing-overlap, match: "\\b(enclos\\w*|overlap\\w*)\\b", path: src/bookings.js}
+    - {id: back-to-back, match: "back[- ]to[- ]back|adjacent bookings|touching (?:bookings|times)", path: src/bookings.js}
+    - {id: other-rooms, match: "\\b(?:other|different) rooms?\\b", path: src/bookings.js}
+    - {id: refused-stored, match: "refused booking (?:is )?(?:still )?(?:stored|saved|kept)", path: src/bookings.js}
   be-redelivery:
-    - {id: cross-file-dedupe, match: "duplicate|dedup|seen|resen[dt]|twice|across files", path: ledgerjob/}
-    - {id: duplicates-not-rejects, match: "reject", path: ledgerjob/}
-    - {id: first-copy-kept, match: "first|order|sort", path: ledgerjob/}
+    - {id: cross-file-dedupe, match: "\\b(dedup\\w*|duplicate transactions?|re-?sent files?|counted twice)\\b", path: ledgerjob/}
+    - {id: duplicates-not-rejects, match: "duplicates? (?:are |is )?(?:written|counted|logged) (?:to|in|as) rejects", path: ledgerjob/}
+    - {id: first-copy-kept, match: "first copy|file-?name order", path: ledgerjob/}
   ui-merge-duplicates:
-    - {id: normalise-name, match: "case|capital|whitespace|space|trim|normali[sz]", path: src/list.js}
-    - {id: bought-resets, match: "bought|ticked|done|to buy", path: src/list.js}
-    - {id: keep-first-name, match: "first written|original name|keeps? the name", path: src/list.js}
+    - {id: normalise-name, match: "\\b(case-?insensitive|normali[sz]\\w*|extra spaces|whitespace)\\b", path: src/list.js}
+    - {id: bought-resets, match: "\\b(?:bought|ticked)\\b.*\\bagain\\b|to buy again", path: src/list.js}
+    - {id: keep-first-name, match: "first[- ]written name|keeps? the (?:first|original) name", path: src/list.js}
 
 # The dry run: every lane on the scripted engine at $0, end to end through the real pipeline.
 # Two passes give the spread machinery something to compute; `scripted_faults` plays a reviewer

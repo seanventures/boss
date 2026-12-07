@@ -998,16 +998,22 @@ def _ab_plans(matrix_cfg: dict[str, Any], suite: dict[str, Any], tasks: list[dic
     return plans
 
 
-def _seed_staffed(world: "World", settings: Any, template_id: str) -> tuple[Optional[str], str]:
-    """Install the staffed template's agent on the bench project (agent_studio.seed_template, as
-    the console's install does: no model call, no tool acquired) and return the role it runs as."""
-    from boss_engine.services.agent_studio import AgentStudioService
+def _install_role(world: "World", settings: Any, role_key: str) -> tuple[Optional[str], str]:
+    """Give the bench project the SHIPPED role S staffed, so a build can run as it: the role's
+    own RoleSpec only (specpack), as an older project gets a missing built-in role. No template,
+    no playbook skill, no MCP grant is installed, for any arm: nothing an arm does can reach
+    another arm's or task's prompts through the project."""
+    from boss_engine.services.specpack import SpecPackService
 
     try:
         with world.engine.begin() as c:
-            seeded = AgentStudioService(settings).seed_template(c, world.project, template_id,
-                                                                "harness-bench")
-        return str(seeded.get("role_key") or "") or None, "installed"
+            if c.execute(world.text("SELECT 1 FROM roles WHERE project_id = :p AND role_key = :r"),
+                         {"p": world.project, "r": role_key}).first():
+                return role_key, "already on the project"
+            pack = SpecPackService(settings)
+            pack._upsert_role_spec(c, world.project, role_key,  # noqa: SLF001
+                                   pack.load_role_spec(role_key), "harness-bench")
+        return role_key, "shipped role installed (no template)"
     except Exception as exc:  # noqa: BLE001 — the arm then runs unstaffed, and says so
         return None, f"{type(exc).__name__}: {exc}"[:300]
 
@@ -1055,16 +1061,20 @@ def cmd_ab(args: argparse.Namespace) -> int:
         f"arm(s) x {len(lanes)} model(s) x {repeat} = {len(task_ids) * len(arms) * len(lanes) * repeat} builds")
     print(mx.arms_note(arms), flush=True)
     for (tid, arm), p in sorted(plans.items()):
-        if arm in ("B", "C", "D", "S"):
+        if arm != arms_mod.BASELINE:
             say(f"  {tid} {arm}: {p['block_tokens']} tokens of text"
-                + (f" (D budget {p['budget_tokens']})" if p.get("budget_tokens") else "")
-                + (f", runs as {p['role_template']}" if p.get("role_template") else "")
-                + (f", templates {p['templates']}" if arm in ("B", "C") else "")
-                + (f", panel specialists {p['staffing']['panel']['specialists']}" if arm == "S" else ""))
+                + (f" (budget {p['budget_tokens']})" if p.get("budget_tokens") else "")
+                + (f", runs as {p['run_as'] or 'the default builder'} (staffed: "
+                   f"{p['templates'].get('build') or 'the plain agent'}"
+                   f"{', weak fit' if p['staffing']['staffed'].get('weak') else ''}; ranker fix "
+                   f"{p['staffing']['staffed']['ranker_fix']})" if arm == "S" else "")
+                + (f", templates {p['templates']}" if arm in ("B", "C") else ""))
     block_tokens = {k: int(v["block_tokens"]) for k, v in plans.items()}
     if args.estimate or not args.dry_run:
         est = mx.estimate(cfg, lanes=lanes, arms=arms, tasks=task_ids, repeat=repeat,
-                          block_tokens=block_tokens)
+                          block_tokens=block_tokens,
+                          block_sha256={k: v["block_sha256"] for k, v in plans.items()},
+                          budget_usd=args.budget_usd)
         why_n = mx.first_run_repeat(len(task_ids))
         if args.estimate:
             print(mx.render_estimate(est, arms), flush=True)
@@ -1111,10 +1121,10 @@ def cmd_ab(args: argparse.Namespace) -> int:
         world = World(db_url, work)
         staffed: dict[str, tuple[Optional[str], str]] = {}
         for p in plans.values():
-            tid = p.get("role_template")
-            if tid and tid not in staffed:
-                staffed[tid] = _seed_staffed(world, run_settings, tid)
-                say(f"staffed agent {tid}: {staffed[tid][1]} (runs as {staffed[tid][0]})")
+            role = p.get("run_as")
+            if role and role not in staffed:
+                staffed[role] = _install_role(world, run_settings, role)
+                say(f"staffed role {role}: {staffed[role][1]}")
         for lane in lanes:
             harness = "scripted" if args.dry_run else lane["engine"]
             model = None if args.dry_run else (lane.get("model") or None)
@@ -1123,7 +1133,8 @@ def cmd_ab(args: argparse.Namespace) -> int:
                 arm_cfg = {"t16_arm": arm, "lane": lane["name"],
                            "lane_engine": lane["engine"], "lane_model": lane.get("model"),
                            "plans": {tid: {k: plans[(tid, arm)][k] for k in
-                                           ("block_tokens", "templates", "role_template")}
+                                           ("block_tokens", "block_sha256", "templates",
+                                            "run_as")}
                                      for tid in task_ids}}
                 config, fp = run_config(suite=suite, engine_spec=harness, model=model,
                                         level="delegate", settings=run_settings, overrides={},
@@ -1150,9 +1161,9 @@ def cmd_ab(args: argparse.Namespace) -> int:
                                  "iteration": iteration, "skipped": True, "success": False,
                                  "error": "the budget was spent"}
                         else:
-                            role, staffing_state = (None, "not staffed")
-                            if plan.get("role_template"):
-                                role, staffing_state = staffed.get(plan["role_template"],
+                            role, staffing_state = (None, "BOSS's default builder")
+                            if plan.get("run_as"):
+                                role, staffing_state = staffed.get(plan["run_as"],
                                                                    (None, "not installed"))
                             faults = ((dry.get("scripted_faults") or {}).get(task["id"]) or []
                                       if args.dry_run else [])
@@ -1206,11 +1217,18 @@ def cmd_ab(args: argparse.Namespace) -> int:
                      rule=cfg.get("decision") or {})
     print("", flush=True)
     print(mx.render_decisions(rows), flush=True)
+    if "S" in arms:
+        fix = sorted({p["staffing"]["staffed"]["ranker_fix"] for p in plans.values()})
+        say("arm S staffing: ranker fix " + "/".join(fix)
+            + ("" if fix == ["present"] else " (T4's stack/domain checks, PR #473, are not on "
+               "this base: S used the best-ranked template)"))
     summary = {"matrix": cfg["matrix"], "version": cfg["version"], "dry_run": bool(args.dry_run),
                "tasks": task_ids, "arms": arms, "models": [lane["name"] for lane in lanes],
                "repeat": repeat, "boss_sha": boss_sha, "boss_dirty": dirty,
                "wall_s": round(time.monotonic() - t_start, 1),
                "spent_usd": spent_micros / 1e6, "decisions": rows,
+               "ranker_fix": sorted({p["staffing"]["staffed"]["ranker_fix"]
+                                     for p in plans.values()}),
                "plans": {f"{t}/{a}": {k: v for k, v in p.items() if k != "block"}
                          for (t, a), p in plans.items()},
                "reports": {f"{m}-{a}": str(out_dir / f"{m}-{a}.json") for (m, a) in reports}}
