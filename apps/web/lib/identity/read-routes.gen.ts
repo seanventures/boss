@@ -720,6 +720,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["projects/{}/repositories", "repository:read"],
   ["projects/{}/residency-pins/{}", "project:read"],
   ["projects/{}/rulesets", "code_task:read"],
+  ["projects/{}/runs", "workflow_run:read"],
   ["projects/{}/settings", "project:read"],
   ["projects/{}/start", "project:read"],
   ["projects/{}/suite", "project:read"],

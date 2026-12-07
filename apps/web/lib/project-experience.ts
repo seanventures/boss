@@ -37,12 +37,21 @@ export type StepState = "done" | "now" | "waiting" | "todo" | "failed" | "skippe
 export type WorkState = "planned" | "running" | "stalled" | "needs_you" | "done" | "failed";
 export type Health = "healthy" | "degraded" | "down" | "unknown";
 
-export const TABS = ["overview", "work", "findings", "roadmap", "knowledge", "deployments", "health", "settings"] as const;
+/** THE PROJECT PAGE'S TABS (BOSSAPP-1575, G2): Runs and Repo second and third; Repo & knowledge
+ *  split into Repo and Knowledge. Behind BOSS_PROJECT_PAGE_V2 (overview `page.v2`, on by
+ *  default); off, the page keeps its eight tabs (LEGACY_TABS) and their words. */
+export const TABS = ["overview", "runs", "repo", "work", "findings", "roadmap", "knowledge", "deployments", "health", "settings"] as const;
 export type Tab = (typeof TABS)[number];
 export const TAB_WORDS: Record<Tab, string> = {
-  overview: "Overview", work: "Work", findings: "Findings", roadmap: "Roadmap", knowledge: "Repo & knowledge",
+  overview: "Overview", runs: "Runs", repo: "Repo", work: "Work", findings: "Findings", roadmap: "Roadmap", knowledge: "Knowledge",
   deployments: "Deployments", health: "Health", settings: "Settings",
 };
+export const LEGACY_TABS: readonly Tab[] = ["overview", "work", "findings", "roadmap", "knowledge", "deployments", "health", "settings"];
+/** The tabs the page draws, in order, and each one's word. */
+export function tabsFor(v2: boolean): readonly Tab[] { return v2 ? TABS : LEGACY_TABS; }
+export function tabWord(t: Tab, v2: boolean): string { return !v2 && t === "knowledge" ? "Repo & knowledge" : TAB_WORDS[t]; }
+/** Is the new project page on (overview `page.v2`)? An engine that does not say is on. */
+export function pageV2(ov: { page?: { v2: boolean } | null } | null | undefined): boolean { return ov?.page?.v2 !== false; }
 export const toTab = (v: unknown): Tab => (TABS as readonly string[]).includes(String(v)) ? (v as Tab) : "overview";
 
 // ── tolerant readers ─────────────────────────────────────────────────────────────────────────
@@ -403,6 +412,8 @@ export type Overview = {
   try_it: { url: string; demo_logins: DemoLogin[] } | null;
   /** YOUR APP (engine your_app.py): the app, which version it shows, its preview's state. */
   app?: YourApp | null;
+  /** The page's shape (BOSS_PROJECT_PAGE_V2): v2 draws the preview hero, Runs, Repo, Change and Build. */
+  page?: { v2: boolean };
   /** ABOUT THIS APP (engine explained.about): the PRD's summary, criteria, approval, spec link. */
   about?: About | null;
   week: { at: string; label: string; kind: string; href: string; detail?: string; sha7?: string }[];
@@ -966,6 +977,7 @@ export const parseOverview = (v: unknown): Overview => {
     try_it: Object.keys(ti).length ? { url: s(ti.url), demo_logins: a(ti.demo_logins).map(parseLogin) } : null,
     app: parseYourApp(x.app),
     about: parseAbout(x.about),
+    page: { v2: o(x.page).v2 !== false },
     // A week's event opens its record in the console (a PR's build, a deploy), else where it lives.
     // sha7 is the deploy's short commit when the engine sent one. Never derived from another field.
     week: a(x.week).map((w) => {
@@ -977,6 +989,58 @@ export const parseOverview = (v: unknown): Overview => {
   };
 };
 export const parseWork = (v: unknown): WorkList => ({ items: a(o(v).items).map(parseWorkItem).filter((w) => w.id) });
+
+// ── the Runs tab (BOSSAPP-1575) ──────────────────────────────────────────────────────────────
+
+export const RUN_BUCKETS = ["running", "waiting", "done", "failed", "stopped"] as const;
+export type RunBucket = (typeof RUN_BUCKETS)[number];
+export const RUN_BUCKET_WORDS: Record<RunBucket | "all", string> = {
+  all: "All", running: "Running", waiting: "Waiting", done: "Done", failed: "Failed", stopped: "Stopped",
+};
+/** One run: the Work tab's own row for it, plus its filter bucket, how long it took and where it stopped. */
+/** One of a run's own actions (workflow_run_actions): Rerun, or Retry on its stopped step. */
+export type RunRowAction = { key: "rerun" | "retry_step"; label: string; enabled: boolean; reason: string; step_id: string; title: string };
+export type RunRow = WorkItem & {
+  bucket: RunBucket; took_s: number | null; workflow_key: string; completed_at: string;
+  /** The row's quiet actions, as the run offers them (enabled or not, and why). */
+  actions: RunRowAction[];
+  stopped_at: { step_id: string; name: string; state: string; sub: string; index: number; of: number } | null;
+};
+export type Runs = {
+  enabled: boolean; items: RunRow[]; counts: Record<RunBucket | "all", number>;
+  workflows: { key: string; name: string; count: number }[];
+  last_good: RunRow | null; latest: RunRow | null; total: number | null; cost_usd: number;
+};
+export const parseRunRow = (v: unknown): RunRow => {
+  const x = o(v); const st = o(x.stopped_at);
+  return {
+    ...parseWorkItem(v), bucket: oneOf(x.bucket, RUN_BUCKETS, "failed"), took_s: nn(x.took_s),
+    workflow_key: s(x.workflow_key), completed_at: s(x.completed_at),
+    actions: a(x.actions).map((y) => o(y)).filter((y) => y.key === "rerun" || y.key === "retry_step")
+      .map((y) => ({ key: y.key as RunRowAction["key"], label: s(y.label), enabled: y.enabled === true, reason: s(y.reason), step_id: s(y.step_id), title: s(y.title) })),
+    stopped_at: s(st.name) || s(st.step_id) ? { step_id: s(st.step_id), name: s(st.name, s(st.step_id)), state: s(st.state), sub: s(st.sub), index: n(st.index), of: n(st.of) } : null,
+  };
+};
+export const parseRuns = (v: unknown): Runs => {
+  const x = o(v); const c = o(x.counts);
+  const row = (y: unknown) => (s(o(y).id) ? parseRunRow(y) : null);
+  return {
+    enabled: x.enabled !== false, items: a(x.items).map(parseRunRow).filter((r) => r.id),
+    counts: { all: n(c.all), running: n(c.running), waiting: n(c.waiting), done: n(c.done), failed: n(c.failed), stopped: n(c.stopped) },
+    workflows: a(x.workflows).map((w) => ({ key: s(o(w).key), name: s(o(w).name, s(o(w).key)), count: n(o(w).count) })).filter((w) => w.key),
+    last_good: row(x.last_good), latest: row(x.latest), total: nn(x.total), cost_usd: n(x.cost_usd),
+  };
+};
+/** "3h 32m" · "45m" · "2d 4h" (a run's duration in words; nothing for an unknown one). */
+export function tookWords(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || seconds < 0) return "";
+  const m = Math.round(seconds / 60);
+  if (m < 1) return "<1m";
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ${String(m % 60).padStart(2, "0")}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
 
 const tri = (v: unknown): boolean | null => (v === true ? true : v === false ? false : null);
 export const parseKnowledge = (v: unknown): Knowledge => {
@@ -1257,6 +1321,15 @@ export const PX_PATHS = {
   planMove: (id: string, item: string) => `/v1/projects/${enc(id)}/plan/${enc(item)}`,
   settings: (id: string) => `/v1/projects/${enc(id)}/settings`,
   health: (id: string) => `/v1/projects/${enc(id)}/health`,
+  /** The Runs tab and the Last good run card (BOSSAPP-1575): run history, filtered, and the last good run. */
+  runs: (id: string, f: { status?: string; wf?: string; q?: string; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (f.status && f.status !== "all") q.set("status", f.status);
+    if (f.wf) q.set("wf", f.wf);
+    if (f.q) q.set("q", f.q);
+    if (f.limit !== undefined) q.set("limit", String(f.limit));
+    return `/v1/projects/${enc(id)}/runs${q.toString() ? `?${q}` : ""}`;
+  },
   jump: (q: string, projectId?: string) => `/v1/jump?${new URLSearchParams({ q, ...(projectId ? { project_id: projectId } : {}) })}`,
   /** Existing (§6): the roadmap reads ambient's stored recommendations; works with the preview off. */
   roadmap: (id: string) => `/v1/ambient/roadmap?${new URLSearchParams({ project_id: id, status: "open", limit: "30" })}`,

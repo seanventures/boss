@@ -17,7 +17,10 @@ vi.mock("next/navigation", () => ({
 
 import { ProjectPage } from "../app/projects/project-page";
 import { circleBox, docKey, layoutGraph, overlaps, stackIcon } from "../app/projects/tab-knowledge";
-import { FX_KNOWLEDGE, FX_OVERVIEW, FX_SETTINGS, FX_WORK, FX_ONBOARDING, FX_DEPLOYMENTS, FX_HEALTH, FX_SUMMARY } from "../lib/project-experience-fixtures";
+import { FX_KNOWLEDGE, FX_OVERVIEW as FX_OVERVIEW_V2, FX_SETTINGS, FX_WORK, FX_ONBOARDING, FX_DEPLOYMENTS, FX_HEALTH, FX_SUMMARY } from "../lib/project-experience-fixtures";
+// The page before BOSSAPP-1575 (BOSS_PROJECT_PAGE_V2 off): its layout stays tested here; the new
+// page (preview hero, Runs, Repo, Change, Build, folds) is tests/px-project-page-v2.test.tsx.
+const FX_OVERVIEW = { ...FX_OVERVIEW_V2, page: { v2: false } };
 import { parseKnowledge } from "../lib/project-experience";
 import { $$, mountAs, stubFetch, tid, unmount, type Call } from "./_helpers/multirepo-fixtures";
 

@@ -87,7 +87,7 @@ describe("Overview cards load or fail on their own (04 states)", () => {
     const { FX_OVERVIEW } = await import("../lib/project-experience-fixtures");
     const { parseOverview } = await import("../lib/project-experience");
     const { OverviewTab } = await import("../app/projects/tab-overview");
-    const ov = parseOverview({ ...FX_OVERVIEW, errors: { tile_cost: "Couldn't load (OperationalError)", needs_you: "Couldn't load", captain: "x" } });
+    const ov = parseOverview({ ...FX_OVERVIEW, page: { v2: false }, errors: { tile_cost: "Couldn't load (OperationalError)", needs_you: "Couldn't load", captain: "x" } });
     const refreshed: string[] = [];
     const ctx = { projectId: "helpdesk", actor: "ceo", orgId: null, overview: ov, demo: false, work: null, workState: "ready" as const,
                   refreshWork: () => undefined, refreshOverview: () => refreshed.push("overview"), onboarding: null,

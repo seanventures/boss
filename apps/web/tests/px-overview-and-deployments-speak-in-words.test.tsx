@@ -32,6 +32,8 @@ const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 
 const OVERVIEW = {
   ...FX_OVERVIEW,
+  // The page before BOSSAPP-1575 (switch off); the new page: tests/px-project-page-v2.test.tsx.
+  page: { v2: false },
   roadmap_count: 5,
   journey: [
     { key: "onboarding", label: "Onboarded", state: "done", sub: "Nov 2", detail: "Onboarded Nov 2 — FastAPI · React", href: "?project_id=helpdesk-ai-demo&area=project&drawer=stage%3Aonboarding" },

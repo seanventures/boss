@@ -19,8 +19,11 @@ vi.mock("next/navigation", () => ({
 import { ProjectsHome } from "../app/projects/projects-home";
 import { ProjectPage } from "../app/projects/project-page";
 import {
-  FX_DEPLOYMENTS, FX_HEALTH, FX_KNOWLEDGE, FX_ONBOARDING, FX_OVERVIEW, FX_ROADMAP, FX_SETTINGS, FX_SUMMARY, FX_WORK,
+  FX_DEPLOYMENTS, FX_HEALTH, FX_KNOWLEDGE, FX_ONBOARDING, FX_OVERVIEW as FX_OVERVIEW_V2, FX_ROADMAP, FX_SETTINGS, FX_SUMMARY, FX_WORK,
 } from "../lib/project-experience-fixtures";
+// The page before BOSSAPP-1575 (BOSS_PROJECT_PAGE_V2 off): its layout stays tested here; the new
+// page (preview hero, Runs, Repo, Change, Build, folds) is tests/px-project-page-v2.test.tsx.
+const FX_OVERVIEW = { ...FX_OVERVIEW_V2, page: { v2: false } };
 import { $$, mountAs, stubFetch, tid, unmount, type Call } from "./_helpers/multirepo-fixtures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

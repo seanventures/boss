@@ -30,7 +30,6 @@ import { isLocalRepo, repoHref } from "../../lib/repo-links";
 import type { PxCtx } from "./project-page";
 import { AddRepoDrawer } from "./add-repo";
 import { RepoHistory } from "./repo-history";
-import { RepoTab } from "./repo/repo-tab";
 
 /** THIS APP OR THE WHOLE REPO (BOSSAPP-931): `?kscope=repo` on the page's URL, so the tab and its
  *  drawers read the same scope; the engine's default is this app. */
@@ -39,7 +38,7 @@ export const knowledgeScopeFromUrl = (search = typeof window === "undefined" ? "
   return v === "repo" ? "repo" : v === "app" ? "app" : undefined;
 };
 
-const useKnowledge = (projectId: string, fast = false, scope?: "app" | "repo") =>
+export const useKnowledge = (projectId: string, fast = false, scope?: "app" | "repo") =>
   usePxRead<Knowledge>(PX_PATHS.knowledge(projectId, scope), parseKnowledge, { everyMs: fast ? 5_000 : 60_000, demo: () => parseKnowledge(FX_KNOWLEDGE) });
 
 /** The switch: "This app · Whole repo". Shown only when the repository holds other apps. */
@@ -58,7 +57,10 @@ export function ScopeSwitch({ scope, onPick }: { scope: KnowledgeScope; onPick: 
   );
 }
 
-export function KnowledgeTab({ ctx }: { ctx: PxCtx }) {
+/** `withRepo` (the page before BOSSAPP-1575): the default branch's history sits under the
+ *  repositories. On the new page the history is the Repo tab's (T14); the repositories card
+ *  (Add repo, access, Re-check) stays here on both. */
+export function KnowledgeTab({ ctx, withRepo = true }: { ctx: PxCtx; withRepo?: boolean }) {
   const [fast, setFast] = useState(false);
   const [scope, setScope] = useState<"app" | "repo" | undefined>(() => knowledgeScopeFromUrl());
   const read = useKnowledge(ctx.projectId, fast, scope);
@@ -68,7 +70,7 @@ export function KnowledgeTab({ ctx }: { ctx: PxCtx }) {
   const graphHref = `?area=knowledge&project_id=${encodeURIComponent(ctx.projectId)}`;
   return (
     <div className="px-stack" data-testid="px-knowledge">
-      <ReadGate read={read} what="Repo & knowledge" missing={
+      <ReadGate read={read} what={withRepo ? "Repo & knowledge" : "Knowledge"} missing={
         <>
           <Repos ctx={ctx} repos={ctx.overview.project.repos.map((r) => ({ ...r, binding_id: "", checked: { ...r.access }, last_push: "", via: "", deploys_to: "" }))} />
           <div className="px-card"><Empty icon={Graph} tone="violet" title="The dossier didn't load"
@@ -78,10 +80,10 @@ export function KnowledgeTab({ ctx }: { ctx: PxCtx }) {
       }>
         {(k) => (
           <>
+            {/* The repositories (Add repo, access, Re-check) stay here on both pages; the history
+                was this tab's until the project page got its Repo tab (BOSSAPP-1575, T14). */}
             <Repos ctx={ctx} repos={k.repos.length ? k.repos : []} onChecked={read.refresh} />
-            {/* T14: the Repo tab (files, commits, blame, compare) until T12 gives it its own tab;
-                the old History list only when the install turns repo browsing off. */}
-            <RepoTab ctx={ctx} fallback={<RepoHistory projectId={ctx.projectId} />} />
+            {withRepo ? <RepoHistory projectId={ctx.projectId} /> : null}
             <ScopeSwitch scope={k.scope} onPick={pick} />
             <div className="px-split px-kn-split">
               <div className="px-stack">
@@ -105,7 +107,7 @@ export function KnowledgeTab({ ctx }: { ctx: PxCtx }) {
 const accessState = (v: boolean | null): StepState => (v === true ? "done" : v === false ? "failed" : "todo");
 const accessWord = (v: boolean | null, what: string) => (v === true ? `${what}: checked, OK` : v === false ? `${what}: the last check failed` : `${what}: not checked yet`);
 
-function Repos({ ctx, repos, onChecked }: { ctx: PxCtx; repos: KnowledgeRepo[]; onChecked?: () => void }) {
+export function Repos({ ctx, repos, onChecked }: { ctx: PxCtx; repos: KnowledgeRepo[]; onChecked?: () => void }) {
   const [busy, setBusy] = useState("");
   const [said, setSaid] = useState<{ text: string; tone?: "red" | "green" }>({ text: "" });
   // 06-01: Add repo opens today's Import-a-repo picker on this page (add-repo.tsx).

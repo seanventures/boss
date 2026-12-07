@@ -931,3 +931,34 @@ button.px-h-num:focus-visible { outline: 2px solid var(--accent-text); outline-o
 [data-testid="px-work-rows"] .px-wk-card .px-fl { padding: 2px 0 0; }
 [data-testid="px-work-rows"] .px-wk-card .px-fl-n { font-size: var(--fs-tag); padding: 1px 0.4375rem; border-width: 1px; }
 [data-testid="px-work-rows"] .px-fl-n[data-t="waiting"] { background: var(--surface-3); border-color: var(--ink); color: var(--ink); }
+
+/* THE NEW PROJECT PAGE (BOSSAPP-1575). Change and Build in a bar at the bottom on a phone (W5);
+   the cockpit drawer's body is the cockpit's own layout; the hero's split folds to one column. */
+.px-phone-bar { display: none; }
+.px-cockpit-body { padding: 0; }
+.px-fold-t { width: 100%; text-align: left; font: inherit; color: inherit; background: transparent; border: 0; padding: 0; cursor: pointer; }
+.px-fold-t:hover b { color: var(--accent); }
+.px-fold-t:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+.px-ov-hero { align-items: stretch; }
+@media (max-width: 760px) {
+  .px[data-v2] { padding-bottom: 64px; }
+  .px[data-v2] .px-head [data-testid="px-head-new-work"], .px[data-v2] [data-testid="px-ov-act"] { display: none; }
+  .px-phone-bar { display: flex; gap: 8px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; padding: 8px 16px;
+    background: var(--base); border-top: 1px solid var(--border); justify-content: flex-end; }
+  .px-phone-bar > * { flex: 1; justify-content: center; }
+}
+/* The preview hero (W1): the running app framed, its actions on the frame. */
+.px-hero-frame { position: relative; border: 1px solid var(--border-strong); border-radius: 10px; overflow: hidden; background: var(--surface-2);
+  aspect-ratio: 16 / 9; max-height: 20rem; margin-bottom: 8px; }
+.px-hero-frame > iframe { width: 100%; height: 100%; border: 0; display: block; background: var(--base); }
+.px-hero-empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 16px; }
+.px-hero-foot { gap: 10px; }
+@media (max-width: 760px) { .px-hero-frame { aspect-ratio: 4 / 5; } }
+/* The header keeps Ask, Build and Change on the title's row from 1000px up (W1 at 1280): the
+   title shrinks and its chips wrap under the name instead. */
+@media (min-width: 1000px) {
+  .px[data-v2] .px-head { flex-wrap: nowrap; }
+  .px[data-v2] .px-head > .px-title { flex: 1 1 auto; }
+  .px[data-v2] .px-head > :not(.px-title) { flex: none; }
+}
+.px-pv-hero { display: flex; flex-direction: column; }

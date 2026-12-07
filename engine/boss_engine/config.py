@@ -113,6 +113,10 @@ class Settings(BaseSettings):
     # propose an agent for each step from the prompt, the project's agents and their templates,
     # recorded on the run. Off: every run starts with the workflow's own agents. On by default.
     step_staffing_enabled: bool = Field(default=True, alias="BOSS_STEP_STAFFING")
+    # THE PROJECT PAGE (BOSSAPP-1575, project_experience/runs.py): the Overview's preview hero,
+    # last good run, Runs and Repo tabs, one-click Change and Build. Off: the page as it was
+    # (8 tabs, "+ New work", the old Overview; the commit page stays its own page). On by default.
+    project_page_v2_enabled: bool = Field(default=True, alias="BOSS_PROJECT_PAGE_V2")
     # The one model judgment over each step's shortlist (step_staffing.ask_model). Off: every
     # staffable step runs as its plain role agent, flagged weak. On by default.
     step_staffing_judgment_enabled: bool = Field(default=True,

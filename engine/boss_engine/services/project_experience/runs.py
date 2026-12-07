@@ -1,0 +1,198 @@
+"""THE PROJECT'S RUNS (BOSSAPP-1575, T12): run history and the last good run, by project.
+
+GET /v1/projects/{id}/runs?status=&wf=&q=&limit=
+
+The Runs tab and the Overview's "Last good run" card read this one view. Each row is the very
+Work row the Work tab draws for a workflow run (work._run_items: same title, state, steps, PR,
+cost and faces), plus the bucket the Runs filters use:
+
+    running   planned, running or stalled
+    waiting   a gate, a merge or a question waits on a person
+    done      completed or merged (a GOOD run)
+    failed    failed, timed out, halted
+    stopped   cancelled by a person
+
+Each row carries `actions`: its Rerun and Retry step as the run itself offers them (enabled or
+not, and why), so the row's buttons and the server's refusal are one decision.
+
+`last_good` is the newest run whose status is completed or merged, even when it is older than
+the page listed; None when no run has succeeded (the card says so, never an empty filter).
+Test runs are never listed. A run on a work item the viewer may not read is left out (`hidden`).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterable, Optional
+
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+
+from . import work as work_service
+from .common import agents
+
+BUCKETS = ("running", "waiting", "done", "failed", "stopped")
+GOOD = ("completed", "merged")
+MAX_LIMIT = 200
+
+Hidden = Callable[[Iterable[str]], set]
+
+
+def bucket_of(item: dict[str, Any]) -> str:
+    """A run row's filter bucket (the Workflows area's Done/Failed, plus Running, Waiting and
+    Stopped)."""
+    state, status = str(item.get("state") or ""), str(item.get("status") or "")
+    if state == "needs_you":
+        return "waiting"
+    if state in ("planned", "running", "stalled"):
+        return "running"
+    if status in GOOD:
+        return "done"
+    if status == "cancelled":
+        return "stopped"
+    return "failed"
+
+
+def _took_s(item: dict[str, Any]) -> Optional[int]:
+    def at(v: Any) -> Optional[datetime]:
+        try:
+            d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    start, end = at(item.get("created_at")), at(item.get("completed_at"))
+    if start is None or end is None or end < start:
+        return None
+    return int((end - start).total_seconds())
+
+
+def _stopped_at(item: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Where a run that did not finish green stopped: its failed (else waiting, else current)
+    step, by name, with that step's own sentence."""
+    steps = [s for s in item.get("steps") or [] if isinstance(s, dict)]
+    for want in ("failed", "waiting", "now"):
+        hit = next((s for s in steps if s.get("state") == want), None)
+        if hit is not None:
+            done = sum(1 for s in steps if s.get("state") == "done")
+            return {"step_id": hit.get("id"), "name": hit.get("name"), "state": want,
+                    "sub": hit.get("sub"), "index": done + 1, "of": len(steps)}
+    return None
+
+
+def _row(item: dict[str, Any]) -> dict[str, Any]:
+    bucket = bucket_of(item)
+    return {**item, "bucket": bucket, "took_s": _took_s(item),
+            "stopped_at": None if bucket == "done" else _stopped_at(item)}
+
+
+def _visible(rows: list[dict[str, Any]], hidden: Optional[Hidden]) -> list[dict[str, Any]]:
+    if hidden is None:
+        return rows
+    linked = [str(r["work_item_id"]) for r in rows if r.get("work_item_id")]
+    gone = hidden(linked) if linked else set()
+    return [r for r in rows if not (r.get("work_item_id") and str(r["work_item_id"]) in gone)]
+
+
+def _items(connection: Connection, project_id: str, limit: int,
+           only: Optional[list[str]] = None) -> list[dict[str, Any]]:
+    now = datetime.now(timezone.utc)
+    roster = agents(connection, project_id)
+    standalone = work_service._standalone_groups(connection, project_id, limit)
+    found = work_service._run_items(connection, project_id, limit, roster, now, standalone,
+                                    work_service._horizon(), only=only)
+    work_service._with_why(connection, found)
+    work_service._in_plain_words(found)
+    return found
+
+
+#: The quiet row actions the Runs tab offers (W2a): Rerun a finished run, Retry its stopped step.
+ROW_ACTIONS = ("rerun", "retry_step")
+
+
+def _with_actions(connection: Connection, project_id: str, rows: list[dict[str, Any]]) -> None:
+    """Each row's Rerun and Retry step, as the run's own actions say them (workflow_run_actions:
+    the one decision every operation on a run enforces; batched, a few queries per page). A
+    Retry is the enabled one on its stopped step, else the first offered."""
+    if not rows:
+        return
+    from ..workflow_run_actions import actions_for
+
+    offered = actions_for(connection, project_id, [str(r["id"]) for r in rows])
+    for r in rows:
+        mine = [a for a in offered.get(str(r["id"]), []) if a.get("key") in ROW_ACTIONS]
+        rerun = next((a for a in mine if a["key"] == "rerun"), None)
+        retries = [a for a in mine if a["key"] == "retry_step"]
+        retry = next((a for a in retries if a.get("enabled")), retries[0] if retries else None)
+        r["actions"] = [a for a in (rerun, retry) if a is not None]
+
+
+def _newest_good_id(connection: Connection, project_id: str) -> Optional[str]:
+    row = connection.execute(text(
+        "SELECT r.id FROM workflow_runs r JOIN workflow_definitions d "
+        "ON d.id = r.workflow_definition_id WHERE r.project_id = :p AND d.namespace = 'product' "
+        "AND COALESCE(r.mode, 'normal') <> 'test' AND r.status = ANY(:good) "
+        "ORDER BY r.created_at DESC LIMIT 1"), {"p": project_id, "good": list(GOOD)}).first()
+    return str(row[0]) if row else None
+
+
+def _total(connection: Connection, project_id: str) -> int:
+    return int(connection.execute(text(
+        "SELECT count(*) FROM workflow_runs r JOIN workflow_definitions d "
+        "ON d.id = r.workflow_definition_id WHERE r.project_id = :p AND d.namespace = 'product' "
+        "AND COALESCE(r.mode, 'normal') <> 'test'"), {"p": project_id}).scalar() or 0)
+
+
+def matching(rows: list[dict[str, Any]], *, status: Optional[str] = None,
+             wf: Optional[str] = None, q: Optional[str] = None) -> list[dict[str, Any]]:
+    out = rows
+    if status and status != "all":
+        out = [r for r in out if r["bucket"] == status]
+    if wf:
+        out = [r for r in out if str(r.get("workflow_key") or "") == wf]
+    if q:
+        needle = q.strip().lower()
+        out = [r for r in out if needle in " ".join(str(r.get(k) or "") for k in (
+            "label", "title", "workflow", "detail", "id")).lower()
+            or needle == f"#{r.get('run_number')}"]
+    return out
+
+
+def view(connection: Connection, project_id: str, *, status: Optional[str] = None,
+         wf: Optional[str] = None, q: Optional[str] = None, limit: int = 60,
+         hidden: Optional[Hidden] = None, enabled: bool = True) -> dict[str, Any]:
+    """The project's run history (newest first, filtered) with counts per bucket, the
+    workflows it ran, and the last good run."""
+    if status and status not in ("all",) + BUCKETS:
+        raise ValueError(f"status must be one of all, {', '.join(BUCKETS)}.")
+    limit = max(0, min(int(limit), MAX_LIMIT))
+    base = {"enabled": enabled, "project_id": project_id, "status": status or "all",
+            "wf": wf or None, "q": q or None}
+    if limit == 0:
+        return {**base, "items": [], "counts": {}, "workflows": [], "last_good": None,
+                "latest": None, "total": None, "listed": 0}
+    rows = _visible([_row(i) for i in _items(connection, project_id, limit)], hidden)
+    counts = {"all": len(rows), **{b: 0 for b in BUCKETS}}
+    flows: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        counts[r["bucket"]] += 1
+        key = str(r.get("workflow_key") or "")
+        if key:
+            f = flows.setdefault(key, {"key": key, "name": r.get("workflow") or key, "count": 0})
+            f["count"] += 1
+    _with_actions(connection, project_id, rows)
+    good = next((r for r in rows if r["bucket"] == "done"), None)
+    if good is None:
+        gid = _newest_good_id(connection, project_id)
+        if gid:
+            older = _visible([_row(i) for i in _items(connection, project_id, 1, only=[gid])],
+                             hidden)
+            _with_actions(connection, project_id, older)
+            good = older[0] if older else None
+    listed = matching(rows, status=status, wf=wf, q=q)
+    return {**base, "items": listed, "counts": counts,
+            "workflows": sorted(flows.values(), key=lambda f: -f["count"]),
+            "last_good": good, "latest": rows[0] if rows else None,
+            "total": _total(connection, project_id), "listed": len(rows),
+            "cost_usd": round(sum(float(r.get("cost_usd") or 0) for r in listed), 2)}
+
+
+__all__ = ["BUCKETS", "bucket_of", "matching", "view"]

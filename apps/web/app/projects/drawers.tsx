@@ -7,6 +7,7 @@
  *   needs:<id>    what waits on you and why, with its action
  *   stage:<key>   a journey stage (and stage:how — how the journey reads)
  *   env:<key>     an environment's full picture;  deploy:<id>  one deploy
+ *   cockpit:<id>  a build's cockpit (factory/cockpit.tsx), inside the project
  * Prose lives here, never on the page.
  */
 import { FailedActions } from "./build-failed";
@@ -24,6 +25,7 @@ import { FullToggle, WorkPanel } from "./work-panel";
 import { Drawer, Empty, Face, Flow, HEALTH_WORD, Ico, PxLink, STATE_WORD, Spark, Tag } from "./kit";
 import { ActionButton } from "./tab-overview";
 import { CaptainDrawer } from "./captain-drawer";
+import { CockpitDrawer } from "./run-cards";
 import { DecisionActs, NeedsBody, StageBody, stageIcon } from "./drawers-more";
 
 /** Each Needs-you item's icon, by what it asks (as on Overview). */
@@ -56,6 +58,8 @@ export function DrawerHost({ ctx, drawer, onClose }: { ctx: PxCtx; drawer: { kin
   // The full dossier, a doc and Add doc (screen 06): Repo & knowledge's own drawers.
   if (drawer.kind === "dossier" || drawer.kind === "doc") return <KnowledgeDrawer ctx={ctx} drawer={drawer} onClose={onClose} />;
   if (drawer.kind === "captain") return <CaptainDrawer ctx={ctx} onClose={onClose} />;
+  // THE BUILD COCKPIT, INSIDE THE PROJECT (BOSSAPP-1575, W4b): `cockpit:<build id>`.
+  if (drawer.kind === "cockpit" && drawer.id) return <CockpitDrawer ctx={ctx} buildId={drawer.id} onClose={onClose} />;
   if (drawer.kind === "learned") {
     const w = findWork(ctx.work?.items ?? [], drawer.id) ?? ctx.overview.recent_work.find((x) => x.id === drawer.id);
     return (
