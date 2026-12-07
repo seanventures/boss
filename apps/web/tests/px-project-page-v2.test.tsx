@@ -140,7 +140,8 @@ describe("the parts", () => {
     expect(stoppedWords(runs.items.find((r) => r.id === "wfr_38")!)).toBe("Test: 3 failing in merge_test.py");
     expect(stoppedWords(runs.items.find((r) => r.id === "wfr_43")!)).toBe("Deploy needs you");
     expect(latestBuild(FX_WORK.items as never)).toMatchObject({ id: "crun_43", state: "needs_you" });
-    expect(buildChipWords(latestBuild(FX_WORK.items as never))).toBe("Build · waiting for you");
+    // The chip says when, too (P-8): "Build · waiting for you · 3h".
+    expect(buildChipWords(latestBuild(FX_WORK.items as never))).toMatch(/^Build · waiting for you( · .+)?$/);
     expect(buildChipWords(null)).toBe("No build yet");
     expect(readRunsUrl("?tab=runs&status=failed&flow=minor_feature&rq=dup&run=wfr_1")).toEqual({ status: "failed", flow: "minor_feature", q: "dup", run: "wfr_1" });
     expect(readRunsUrl("?status=bogus").status).toBe("all");
@@ -160,7 +161,7 @@ describe("W1 Overview: the app first", () => {
     expect(tid("px-ov-lastgood-meta")!.textContent).toContain("3h 32m");
     expect(tid("px-ov-lastgood-pr")!.getAttribute("href")).toBe("https://github.com/acme/helpdesk/pull/3");
     expect(tid("px-ov-change")!.textContent).toContain("Change");
-    expect(tid("px-ov-build")!.textContent).toBe("Build · waiting for you");
+    expect(tid("px-ov-build")!.textContent).toMatch(/^Build · waiting for you( · .+)?$/);
     expect(document.getElementById("px-ov-rw")!.textContent).toBe("Latest activity");
     // Folded by default (G3): their cards are not drawn until opened.
     expect(tid("px-tiles")).toBeNull();

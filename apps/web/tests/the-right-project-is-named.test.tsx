@@ -42,6 +42,11 @@ describe("the right project is named", () => {
   it("moving to another area drops focus and open; staying keeps them", () => {
     const away = moveToArea(new URLSearchParams("area=setup&focus=repository&open=add&org=o1"), "decisions");
     expect(Object.fromEntries(away)).toEqual({ area: "decisions", org: "o1" });
+    // P-14: an area's tab and list filters stay with it; the project and org ride along.
+    const fromWorkflows = moveToArea(new URLSearchParams("area=delivery_workflows&tab=library&org=o1&project_id=p1"), "decisions");
+    expect(Object.fromEntries(fromWorkflows)).toEqual({ area: "decisions", org: "o1", project_id: "p1" });
+    const fromRuns = moveToArea(new URLSearchParams("area=project&tab=runs&status=failed&rq=bump&run=wfr_1&drawer=x"), "skills");
+    expect(Object.fromEntries(fromRuns)).toEqual({ area: "skills" });
     const stay = moveToArea(new URLSearchParams("area=setup&focus=repository&open=add"), "setup");
     expect(stay.get("focus")).toBe("repository");
   });

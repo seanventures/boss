@@ -73,6 +73,9 @@ MIRROR_TTL_SECONDS = 60
 #: Bytes git reads to decide "binary" (git's own heuristic: a NUL in the first 8000).
 _BINARY_PROBE = 8000
 
+#: Git's empty tree: the base a repository's first commit is compared against (its whole tree is
+#: what it added). Git knows this object without it being stored.
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 _REF = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/\-]{0,249}$")
 _SHA = re.compile(r"^[0-9a-f]{7,40}$")
 
@@ -459,6 +462,9 @@ class GitRepo:
         self.worktree = worktree
         #: The project binding it was opened for (open_repo), else None.
         self.binding: Optional[dict[str, Any]] = None
+        #: Which kind of credential fetched this copy ("connection" | "install" | "app" |
+        #: "build"); never the credential itself. None for a local repository.
+        self.credential_kind: Optional[str] = None
 
     @classmethod
     def for_checkout(cls, root: str, *, label: str = "") -> "GitRepo":
@@ -731,14 +737,24 @@ class GitRepo:
     def compare(self, base: Any, head: Any) -> dict[str, Any]:
         """What `head` has that `base` does not, as GitHub's compare reads it: commits base..head,
         the files and unified diff since their merge base, and how far each is ahead."""
-        base_sha, head_sha = self.resolve(base), self.resolve(head)
-        merge_base = self.git(["merge-base", base_sha, head_sha], check=False).strip() or None
-        since = merge_base or base_sha
-        counts = self.git(["rev-list", "--left-right", "--count", f"{base_sha}...{head_sha}"],
-                          check=False).split()
-        behind, ahead = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (0, 0)
+        head_sha = self.resolve(head)
+        if str(base or "").strip().lower() == EMPTY_TREE:
+            # THE FIRST COMMIT (walk R-3): compared with the empty tree, as GitHub shows a root
+            # commit — every file it added — instead of "no parent to compare with".
+            base_sha, merge_base, since = EMPTY_TREE, None, EMPTY_TREE
+            behind = 0
+            ahead = int(self.git(["rev-list", "--count", head_sha], check=False).strip() or 0)
+            span = [head_sha]
+        else:
+            base_sha = self.resolve(base)
+            merge_base = self.git(["merge-base", base_sha, head_sha], check=False).strip() or None
+            since = merge_base or base_sha
+            counts = self.git(["rev-list", "--left-right", "--count",
+                               f"{base_sha}...{head_sha}"], check=False).split()
+            behind, ahead = (int(counts[0]), int(counts[1])) if len(counts) == 2 else (0, 0)
+            span = [f"{base_sha}..{head_sha}"]
         log = self.git(["log", f"--max-count={COMPARE_COMMITS_CAP}",
-                        "--format=%H%x1f%an%x1f%aI%x1f%s%x1e", f"{base_sha}..{head_sha}"])
+                        "--format=%H%x1f%an%x1f%aI%x1f%s%x1e", *span])
         commits = []
         for record in log.split("\x1e"):
             parts = record.strip("\n").split("\x1f")
@@ -963,17 +979,21 @@ def _install_tokens(settings: Any) -> set[str]:
 
 def binding_credential(c: Any, settings: Any, project_id: str,
                        row: dict[str, Any]) -> tuple[str, str, str]:
-    """(token, api base, kind) a repo read fetches with: ONLY the binding's own connection's
-    credential (review of #455). The resolver the builds use (github_access_for) tries the
-    install's BOSS_GITHUB_TOKEN first, so a project binding someone else's private repository
-    would have been fetched with the install's token and served. Here:
+    """(token, api base, kind) a repo read fetches with. The binding's own connection's
+    credential comes first (review of #455: the builds' resolver tries the install's
+    BOSS_GITHUB_TOKEN first, so a project binding someone else's private repository would have
+    been fetched with the install's token and served). The rules:
 
       * the connection must be the binding's own, belong to this project, and be healthy;
       * a credential that IS the install's (an env reference to BOSS_GITHUB_TOKEN, or the Setup
         App's `identity_github:app`) is used only on a single-organisation install
         (single_org_install), where install and tenant are the same party;
-      * anything else — no connection, no resolvable secret — is refused (403), never a fallback.
-    `kind` ("connection" | "install" | "app") keys the mirror with the credential it used."""
+      * when the connection's own credential cannot be read, a single-organisation install falls
+        back to the credential its builds use (builds_credential), for this host only;
+      * otherwise (no connection; an unreadable secret on a multi-organisation install; a builds'
+        credential for another host) the read is refused (403).
+    `kind` ("connection" | "install" | "app" | "build") keys the mirror with the credential it
+    used, and is reported on every read (described: `credential_kind`), never the credential."""
     from ..identity import github_urls
     from .github_connections import (
         GitHubConnectionNotFoundError, GitHubConnectionService, GitHubConnectionStateError,
@@ -1021,8 +1041,39 @@ def binding_credential(c: Any, settings: Any, project_id: str,
                              "repo reads on a multi-organisation install.")
             kind = "install"
     if not token:
-        raise refuse("its credential could not be read here.")
+        # THE SAME CREDENTIAL A BUILD OF THIS PROJECT CLONES WITH (build_credential). Builds on
+        # this very binding worked while the Repo tab said "cannot read": a build resolves the
+        # App installation, the install's token, the project's registered credential and the
+        # Setup App in turn, and this read stopped at the first. On a single-organisation
+        # install, where the install and the tenant are the same party, the read now asks the
+        # builds' resolver for what it would use; on a multi-organisation install the install's
+        # credentials stay off-limits (#455) and the refusal says where to fix it.
+        single = single_org_install(c) if single is None else single
+        if single:
+            token = builds_credential(c, settings, project_id, row, api_base)
+            kind = "build"
+    if not token:
+        raise refuse("its saved credential could not be read here. Re-save it in Settings › "
+                     "Repos, or test the connection there.")
     return str(token), api_base, kind
+
+
+def builds_credential(c: Any, settings: Any, project_id: str, row: dict[str, Any],
+                      api_base: str) -> str:
+    """The token a build of this project clones `row`'s repository with (github_connections
+    .build_credential: one decision for builds and reads), or "" when it holds none for THIS
+    host: a token that belongs to another GitHub host is never sent to this one."""
+    from ..identity import github_urls
+    from .github_connections import build_credential
+
+    try:
+        with c.begin_nested():
+            token, base = build_credential(c, settings, project_id, row["owner"], row["name"])
+    except Exception:  # noqa: BLE001 — no credential is an answer; the caller refuses
+        return ""
+    if not token or github_urls.api_base(base) != github_urls.api_base(api_base):
+        return ""
+    return str(token)
 
 
 def github_mirror_access(c: Any, settings: Any, project_id: str,
@@ -1106,7 +1157,12 @@ def _github_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any]
     """The binding's own mirror (every branch and tag); see the rules above."""
     url, env, api_base, kind = github_mirror_access(c, settings, project_id, row)
     path = browse_mirror_path(settings, api_base, row.get("connection_id"), row["id"], kind)
-    return lambda: _open_mirror(path, row, url, env)
+
+    def opener() -> GitRepo:
+        repo = _open_mirror(path, row, url, env)
+        repo.credential_kind = kind
+        return repo
+    return opener
 
 
 #: How each host's repository is opened: a function, called inside the transaction, returning
@@ -1159,8 +1215,10 @@ def foreign_local_bindings(c: Any) -> list[dict[str, Any]]:
 
 def described(repo: GitRepo, body: dict[str, Any]) -> dict[str, Any]:
     """A read's answer, with which repository it read and whether that copy may be behind."""
-    return {"repository": repo.binding or {"full_name": repo.label},
-            "stale": repo.stale, **body}
+    out = {"repository": repo.binding or {"full_name": repo.label}, "stale": repo.stale, **body}
+    if repo.credential_kind:
+        out["credential_kind"] = repo.credential_kind   # the KIND only, never token material
+    return out
 
 
 __all__ = [

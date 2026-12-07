@@ -123,6 +123,10 @@ def _default_tier(origin: str, uname: str) -> str:
     ("", "Linux", "prod"), ("http://localhost:3000", "Linux", "prod"),
     ("https://boss.example.com", "Darwin", "prod"),
     ("http://localhost.example.com", "Darwin", "prod"),
+    # Windows (Docker Desktop, `uname -s` as scripts/install/windows/bin/uname reports it) is a
+    # desktop like a Mac; a public origin is still prod.
+    ("", "Windows", "dev"), ("http://localhost:3000", "Windows", "dev"),
+    ("https://boss.example.com", "Windows", "prod"),
 ])
 def test_the_installer_never_writes_a_blank_tier(origin, uname, tier):
     assert _default_tier(origin, uname) == tier

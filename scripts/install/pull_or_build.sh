@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # BOSSAPP-940 (Kiro gap 7) — Lighter first install: pull prebuilt published images by default,
 # keeping source builds as an explicit option (--from-source or BOSS_BUILD_FROM_SOURCE=1) and
 # falling back cleanly to scripts/install/build_images.sh if a prebuilt image cannot be pulled.

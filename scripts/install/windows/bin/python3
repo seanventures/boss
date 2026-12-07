@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# BOSS on Windows: run the real Python with BOSS's sitecustomize (LF output). See ../env.sh.
+if [ -z "${BOSS_WINDOWS_PYTHON:-}" ]; then
+  echo "BOSS needs Python 3.9 or newer for Windows (python.org or 'winget install Python.Python.3.12'). The Microsoft Store alias does not count." >&2
+  exit 127
+fi
+_pyshim="$(cygpath -w "$BOSS_WINDOWS_PYSHIM")"
+export PYTHONPATH="${_pyshim}${PYTHONPATH:+;$PYTHONPATH}"
+exec "$BOSS_WINDOWS_PYTHON" "$@"

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # THE ONE COMPOSE-FILE RESOLVER. Every path that creates or recreates BOSS's containers (boss.sh,
 # install.sh, upgrade.sh, rollback.sh, restore.sh, remote.sh update, checkup.sh --repair,
 # self_fix_installer.py, mcp_access.py) gets its `-f` arguments here, so an install's opt-ins

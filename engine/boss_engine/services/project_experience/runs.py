@@ -6,7 +6,9 @@ The Runs tab and the Overview's "Last good run" card read this one view. Each ro
 Work row the Work tab draws for a workflow run (work._run_items: same title, state, steps, PR,
 cost and faces), plus the bucket the Runs filters use:
 
-    running   planned, running or stalled
+    running   planned or running (moving now)
+    stalled   started, but nothing has moved for a long while (the Work tab's and the Overview's
+              own `stalled` state: one status for one run everywhere, UI walk 2026-12-07 P-6)
     waiting   a gate, a merge or a question waits on a person
     done      completed or merged (a GOOD run)
     failed    failed, timed out, halted
@@ -30,7 +32,7 @@ from sqlalchemy.engine import Connection
 from . import work as work_service
 from .common import agents
 
-BUCKETS = ("running", "waiting", "done", "failed", "stopped")
+BUCKETS = ("running", "stalled", "waiting", "done", "failed", "stopped")
 GOOD = ("completed", "merged")
 MAX_LIMIT = 200
 
@@ -43,7 +45,9 @@ def bucket_of(item: dict[str, Any]) -> str:
     state, status = str(item.get("state") or ""), str(item.get("status") or "")
     if state == "needs_you":
         return "waiting"
-    if state in ("planned", "running", "stalled"):
+    if state == "stalled":
+        return "stalled"
+    if state in ("planned", "running"):
         return "running"
     if status in GOOD:
         return "done"
@@ -125,6 +129,89 @@ def _with_actions(connection: Connection, project_id: str, rows: list[dict[str, 
         r["actions"] = [a for a in (rerun, retry) if a is not None]
 
 
+def _json(value: Any) -> Any:
+    if isinstance(value, str):
+        import json
+
+        try:
+            return json.loads(value)
+        except ValueError:
+            return {}
+    return value
+
+
+def step_agents_of(connection: Connection, project_id: str, run_id: str,
+                   roster: Optional[dict[str, Any]] = None) -> dict[str, dict[str, Any]]:
+    """{step id: {agent, how, you}} — WHO DID EACH STEP of one run, the same answer the run's own
+    step map gives (command_center.step_agent: picked / named / default / person), newest
+    iteration of each step."""
+    from ..command_center import step_agent
+    from .common import face
+
+    found = connection.execute(text(
+        "SELECT v.spec FROM workflow_runs r JOIN workflow_versions v ON v.id = r.workflow_version_id "
+        "WHERE r.id = :r AND r.project_id = :p"), {"r": run_id, "p": project_id}).scalar()
+    spec = _json(found) or {}
+    by_id = {str(x.get("id")): x for x in spec.get("steps") or [] if isinstance(x, dict)}
+    roster = roster if roster is not None else agents(connection, project_id)
+    names = {k: str(v.get("name") or "") for k, v in roster.items()}
+    out: dict[str, dict[str, Any]] = {}
+    for r in connection.execute(text(
+            "SELECT DISTINCT ON (step_id) step_id, step_kind, status, output FROM workflow_step_runs "
+            "WHERE workflow_run_id = :r ORDER BY step_id, iteration DESC, created_at DESC"),
+            {"r": run_id}).mappings():
+        sid = str(r["step_id"])
+        who = step_agent(by_id.get(sid, {}), {"status": r["status"], "step_kind": r["step_kind"],
+                                               "output": _json(r["output"]) or {}}, names)
+        if who.get("how") == "person":
+            out[sid] = {"agent": None, "how": "person", "you": True}
+        elif who.get("role_key"):
+            out[sid] = {"agent": face(roster, who["role_key"]), "how": who.get("how"), "you": False}
+    return out
+
+
+def good_facts(connection: Connection, project_id: str, row: dict[str, Any],
+               roster: Optional[dict[str, Any]] = None) -> None:
+    """THE LAST GOOD RUN'S PROOF (W1 ②, UI walk 2026-12-07 P-5): each step's agent, its tests
+    (the build's own verify run, needs.tests_of) and the code it left ("Code at 011527a": the
+    sha BOSS merged, pr_merge). Facts on record only; a missing one is left out, never guessed."""
+    from .needs import tests_of
+    from .. import pr_merge
+
+    rid = str(row.get("id") or "")
+    if not rid:
+        return
+    try:
+        with connection.begin_nested():
+            who = step_agents_of(connection, project_id, rid, roster)
+    except Exception:  # noqa: BLE001 — the lane still draws without its faces
+        who = {}
+    for step in row.get("steps") or []:
+        if isinstance(step, dict) and str(step.get("id")) in who:
+            step.update(who[str(step["id"])])
+    row["tests"], row["code_sha"] = None, None
+    try:
+        with connection.begin_nested():
+            build = connection.execute(text(
+                "SELECT pull_request_url, decision_id FROM code_task_runs WHERE project_id = :p "
+                "AND finalize_ctx->>'workflow_run_id' = :r AND pull_request_url IS NOT NULL "
+                "ORDER BY created_at DESC LIMIT 1"), {"p": project_id, "r": rid}).mappings().first()
+            pr_url = (build or {}).get("pull_request_url")
+            if not pr_url:
+                links = row.get("links") if isinstance(row.get("links"), dict) else {}
+                pr = links.get("pr") if isinstance(links.get("pr"), dict) else {}
+                pr_url = pr.get("external_url")
+            tests = tests_of(connection, project_id, pr_url) if pr_url else None
+            sha = ""
+            if build and build.get("decision_id"):
+                sha = pr_merge.merged_shas(connection, project_id, [str(build["decision_id"])]).get(
+                    str(build["decision_id"]), "")
+    except Exception:  # noqa: BLE001 — the card still draws; a fact it cannot read is left out
+        return
+    row["tests"] = tests
+    row["code_sha"] = str(sha or "")[:40] or None
+
+
 def _newest_good_id(connection: Connection, project_id: str) -> Optional[str]:
     row = connection.execute(text(
         "SELECT r.id FROM workflow_runs r JOIN workflow_definitions d "
@@ -187,6 +274,10 @@ def view(connection: Connection, project_id: str, *, status: Optional[str] = Non
                              hidden)
             _with_actions(connection, project_id, older)
             good = older[0] if older else None
+    if good is not None:
+        good = dict(good)
+        good["steps"] = [dict(x) if isinstance(x, dict) else x for x in good.get("steps") or []]
+        good_facts(connection, project_id, good)
     listed = matching(rows, status=status, wf=wf, q=q)
     return {**base, "items": listed, "counts": counts,
             "workflows": sorted(flows.values(), key=lambda f: -f["count"]),
@@ -195,4 +286,4 @@ def view(connection: Connection, project_id: str, *, status: Optional[str] = Non
             "cost_usd": round(sum(float(r.get("cost_usd") or 0) for r in listed), 2)}
 
 
-__all__ = ["BUCKETS", "bucket_of", "matching", "view"]
+__all__ = ["BUCKETS", "bucket_of", "good_facts", "matching", "step_agents_of", "view"]

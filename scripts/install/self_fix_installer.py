@@ -1260,10 +1260,19 @@ def _platform() -> str:
     return (os.environ.get("BOSS_SELF_FIX_PLATFORM") or sys.platform).lower()
 
 
+def _windows() -> bool:
+    return _platform().startswith("win")
+
+
 def _service_dir() -> Path:
     override = os.environ.get("BOSS_SELF_FIX_SERVICE_DIR")
     if override:
         return Path(override)
+    if _windows():
+        # The user's Startup folder: Windows runs what is in it at sign-in, no administrator
+        # needed (a Task Scheduler logon trigger needs one).
+        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
     if _platform().startswith("darwin"):
         return Path.home() / "Library" / "LaunchAgents"
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
@@ -1292,6 +1301,8 @@ def legacy_unit(host: Host) -> tuple[Optional[Path], str]:
     its --dir is this install, "other" when it runs another install's watcher, "unreadable" when
     it cannot be parsed, which is never treated as ours) — or (None, "") when there is none."""
     darwin = _platform().startswith("darwin")
+    if _windows():  # no release wrote a global-name watcher on Windows
+        return None, ""
     legacy = _service_dir() / (f"{SERVICE_LABEL}.plist" if darwin else SYSTEMD_UNIT)
     if not legacy.is_file():
         return None, ""
@@ -1321,6 +1332,8 @@ def service_files(host: Host) -> tuple[Path, str]:
     if host._api:
         args += ["--api", host._api]
     args.append("watch")
+    if _windows():
+        return _windows_service_file(host, label, args[1:], log)
     if _platform().startswith("darwin"):
         from xml.sax.saxutils import escape
 
@@ -1362,10 +1375,75 @@ WantedBy=default.target
     return _service_dir() / f"{label}.service", body
 
 
+def _windows_pidfile(path: Path) -> Path:
+    """Where the watcher records its process id: never beside the script, because Windows opens
+    every file in the Startup folder at sign-in."""
+    if os.environ.get("BOSS_SELF_FIX_SERVICE_DIR"):
+        return path.with_suffix(".pid")
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    state = Path(local) / "BOSS"
+    state.mkdir(parents=True, exist_ok=True)
+    return state / f"{path.stem}.pid"
+
+
+def _windows_service_file(host: Host, label: str, args: list[str], log: Path) -> tuple[Path, str]:
+    """WINDOWS: a VBScript in the Startup folder that starts the watcher with no window. It runs
+    Git Bash with BOSS's Windows host layer (scripts/install/windows/env.sh), because a fix's
+    install runs the bash installer; a loop restarts `watch` 30 s after it stops, like systemd's
+    Restart=always. Git Bash records its Windows process id so remove can stop it."""
+    path = _service_dir() / f"{label}.vbs"
+    env_sh = Path(__file__).resolve().parent / "windows" / "env.sh"
+    posix = [Path(a).as_posix() if Path(a).is_absolute() else a for a in args]
+    watch = " ".join(shlex.quote(a) for a in posix)
+    pidfile = shlex.quote(_windows_pidfile(path).as_posix())
+    script = (f". {shlex.quote(env_sh.as_posix())} && cat /proc/$$/winpid > {pidfile} && "
+              f"while :; do python3 {watch} >> {shlex.quote(log.as_posix())} 2>&1; sleep 30; done")
+    bash = os.environ.get("BOSS_WINDOWS_BASH") or r"C:\Program Files\Git\bin\bash.exe"
+    command = f'"{bash}" -c "{script}"'.replace('"', '""')
+    body = "".join(line + "\r\n" for line in (
+        f"' BOSS self-installer ({label}): installs the BOSS self-fixes a person approved.",
+        "' Written by scripts/install/self_fix_installer.py; `boss self-fix watch --remove-service` removes it.",
+        f'CreateObject("WScript.Shell").Run "{command}", 0, False'))
+    return path, body
+
+
+def _windows_watcher_pid(path: Path) -> Optional[str]:
+    """The process id in this watcher's pid file, but only while that process is still the
+    watcher: Git Bash (bash.exe) whose command line names this unit (the pid file it wrote is
+    called after the unit). Windows reuses process ids, so a pid file left from an earlier sign-in
+    can name an unrelated process; that id is never returned, and so never force-killed."""
+    try:
+        pid = _windows_pidfile(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not (pid.isascii() and pid.isdigit()):  # "²" or "٣" pass isdigit() alone
+        return None
+    code, said = _ctl(["tasklist", "/FI", f"PID eq {pid}", "/FI", "IMAGENAME eq bash.exe",
+                       "/NH", "/FO", "CSV"])
+    if code != 0 or f'"{pid}"' not in said:
+        return None
+    probe = (f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}'; "
+             f"if ($p -and $p.Name -ieq 'bash.exe' -and $p.CommandLine -like '*{path.stem}*') "
+             "{ 'boss-watcher' }")
+    code, said = _ctl(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", probe])
+    return pid if code == 0 and "boss-watcher" in said else None
+
+
+def _windows_running(path: Path) -> bool:
+    return _windows_watcher_pid(path) is not None
+
+
 def _stop_unit(path: Path) -> None:
-    """Stop one watcher unit and delete its file (launchd agent or systemd --user unit)."""
+    """Stop one watcher unit and delete its file (launchd agent, systemd --user unit, or the
+    Windows Startup-folder script)."""
     uid = str(os.getuid()) if hasattr(os, "getuid") else "0"
-    if _platform().startswith("darwin"):
+    if _windows():
+        pidfile = _windows_pidfile(path)
+        pid = _windows_watcher_pid(path)
+        if pid:
+            _ctl(["taskkill", "/PID", pid, "/T", "/F"])
+        pidfile.unlink(missing_ok=True)
+    elif _platform().startswith("darwin"):
         _ctl(["launchctl", "bootout", f"gui/{uid}/{path.stem}"])
     else:
         _ctl(["systemctl", "--user", "disable", "--now", path.name])
@@ -1397,8 +1475,11 @@ def cmd_service(host: Host, action: str) -> int:
             host.out("The self-installer is not set up as a service (run `boss self-fix watch "
                      "--install-service`).")
             return 1
-        code, said = (_ctl(["launchctl", "print", f"gui/{uid}/{shown.stem}"]) if darwin
-                      else _ctl(["systemctl", "--user", "is-active", shown.name]))
+        if _windows():
+            code = 0 if _windows_running(shown) else 1
+        else:
+            code, said = (_ctl(["launchctl", "print", f"gui/{uid}/{shown.stem}"]) if darwin
+                          else _ctl(["systemctl", "--user", "is-active", shown.name]))
         host.out(f"The self-installer service is {'running' if code == 0 else 'not running'} "
                  f"({shown}).")
         return 0 if code == 0 else 1
@@ -1407,7 +1488,7 @@ def cmd_service(host: Host, action: str) -> int:
         for unit in (path, legacy):
             if unit is not None:
                 _stop_unit(unit)
-        if not darwin:
+        if not darwin and not _windows():
             _ctl(["systemctl", "--user", "daemon-reload"])
         host.out("The self-installer service is removed; approved fixes now wait for "
                  "`boss self-fix install SFX`.")
@@ -1426,7 +1507,19 @@ def cmd_service(host: Host, action: str) -> int:
     tmp.write_text(body, encoding="utf-8")
     os.chmod(tmp, 0o644)
     tmp.replace(path)
-    if darwin:
+    if _windows():
+        # Start it now (Windows starts it at the next sign-in by itself); a changed script
+        # replaces the watcher that is running.
+        pid = _windows_watcher_pid(path)
+        if pid:
+            if not changed:
+                code, said = 0, ""
+            else:
+                _ctl(["taskkill", "/PID", pid, "/T", "/F"])
+                code, said = _ctl(["wscript.exe", str(path)])
+        else:
+            code, said = _ctl(["wscript.exe", str(path)])
+    elif darwin:
         _ctl(["launchctl", "bootout", f"gui/{uid}/{label}"])
         code, said = _ctl(["launchctl", "bootstrap", f"gui/{uid}", str(path)])
     else:

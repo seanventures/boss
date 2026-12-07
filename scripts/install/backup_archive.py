@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import hashlib
 import hmac
 import io
@@ -40,8 +41,31 @@ def fail(message):
     raise ValueError(message)
 
 
+def _on_windows():
+    return os.name == 'nt'
+
+
+@functools.lru_cache(maxsize=None)
+def _windows_acl():
+    """scripts/install/windows_acl.py, loaded by path (this file is also loaded by path)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('boss_windows_acl', Path(__file__).with_name('windows_acl.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def shared_mode(path):
+    """Whether other users may read PATH. Windows has no POSIX mode bits (every file reports
+    0o666), so there the file's NTFS ACL decides (windows_acl.shared: refused when other accounts
+    are granted, or when it cannot be verified outside %USERPROFILE%)."""
+    if _on_windows():
+        return _windows_acl().shared(path)
+    return bool(path.stat().st_mode & 0o077)
+
+
 def private_file(path):
-    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
+    if path.is_symlink() or not path.is_file() or shared_mode(path):
         fail(f'Expected a private regular file: {path.name}')
 
 
@@ -50,6 +74,11 @@ def _write_private_bytes(path: Path, data: bytes) -> None:
     tmp = path.parent / f'.{path.name}.writing.{os.getpid()}'
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        if _on_windows():
+            # mode 0o600 means nothing to NTFS: make the still-empty file owner-only first.
+            os.close(fd)
+            _windows_acl().secure(tmp)
+            fd = os.open(tmp, os.O_WRONLY | os.O_TRUNC)
         with os.fdopen(fd, 'wb') as handle:
             handle.write(data)
         os.chmod(tmp, 0o600)
@@ -239,6 +268,16 @@ def ensure_key_file(key_dir: Path, *, forbidden_root: Path | None = None) -> Pat
         return key_file
     encoded = base64.b64encode(os.urandom(32)) + b'\n'
     fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    if _on_windows():
+        # Owner-only NTFS ACL on the still-empty file before the key is written. A file it
+        # could not secure is removed, so a later run never finds an empty, shared key file.
+        os.close(fd)
+        try:
+            _windows_acl().secure(key_file)
+        except BaseException:
+            key_file.unlink(missing_ok=True)
+            raise
+        fd = os.open(key_file, os.O_WRONLY | os.O_TRUNC)
     with os.fdopen(fd, 'wb') as handle:
         handle.write(encoded)
     os.chmod(key_file, 0o600)
@@ -768,7 +807,7 @@ def _validate_common_metadata(root: Path, manifest: dict) -> None:
 
 def validate(root, manifest=None):
     root = Path(root)
-    if root.is_symlink() or not root.is_dir() or root.stat().st_mode & 0o077:
+    if root.is_symlink() or not root.is_dir() or shared_mode(root):
         fail('Backup directory must be private and must not be a symlink.')
     if manifest is None:
         private_file(root / 'manifest.json')

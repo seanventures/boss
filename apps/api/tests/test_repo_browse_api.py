@@ -382,6 +382,54 @@ def test_the_bindings_own_connection_credential_is_what_a_read_fetches_with(
     assert token == own_token and kind == "connection" and "api.github.com" in api_base
 
 
+@pytest.mark.parametrize("credential_ref", ["secret:none", "identity_github:app"])
+def test_a_read_uses_the_credential_builds_use_when_its_own_cannot_be_read(
+        world, project, engine, monkeypatch, credential_ref):
+    """Walk P-2 (P0): builds on a GitHub project worked while its Repo tab said "its credential
+    could not be read here". On a single-organisation install the read asks the builds' own
+    resolver (github_connections.build_credential) instead of stopping at the first source."""
+    from boss_engine.services import github_connections
+
+    p = project
+    build_token = "ghp_" + "Bld" * 12
+    asked: list[tuple[str, str, str]] = []
+
+    def build_credential(c, settings, project_id, owner, repo):
+        asked.append((project_id, owner, repo))
+        return build_token, "https://api.github.com"
+
+    monkeypatch.setattr(github_connections, "build_credential", build_credential)
+    monkeypatch.setattr(repo_browse, "single_org_install", lambda c: True)
+    from boss_engine.identity import github_setup
+    monkeypatch.setattr(github_setup, "control_plane_token", lambda c, o, n: None)
+    _bind_github(engine, p["pid"], "acme/built")
+    with engine.begin() as db:
+        db.execute(text("UPDATE github_connections SET credential_ref = :r WHERE id = :c"),
+                   {"r": credential_ref, "c": f"ghc_{p['pid']}"})
+        row = repo_browse.binding_for(db, p["pid"], "acme/built")
+        token, api_base, kind = repo_browse.binding_credential(db, get_settings(), p["pid"], row)
+    assert token == build_token and kind == "build" and "api.github.com" in api_base
+    assert asked == [(p["pid"], "acme", "built")]
+
+
+def test_a_builds_credential_for_another_host_is_never_used_for_a_read(
+        world, project, engine, monkeypatch):
+    from boss_engine.services import github_connections
+
+    p = project
+    monkeypatch.setattr(github_connections, "build_credential",
+                        lambda *a: ("ghp_" + "Ghe" * 12, "https://ghe.example.test/api/v3"))
+    monkeypatch.setattr(repo_browse, "single_org_install", lambda c: True)
+    _bind_github(engine, p["pid"], "acme/elsewhere")
+    with engine.begin() as db:
+        db.execute(text("UPDATE github_connections SET credential_ref = 'secret:none' "
+                        "WHERE id = :c"), {"c": f"ghc_{p['pid']}"})
+        row = repo_browse.binding_for(db, p["pid"], "acme/elsewhere")
+        with pytest.raises(repo_browse.RepoBrowseError) as refused:
+            repo_browse.binding_credential(db, get_settings(), p["pid"], row)
+    assert refused.value.status == 403 and "Settings › Repos" in str(refused.value)
+
+
 def test_the_boot_audit_names_bindings_of_another_projects_local_repository(engine, world,
                                                                             project):
     from boss_engine.services.repo_browse import foreign_local_bindings

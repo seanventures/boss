@@ -19,12 +19,16 @@ export function shownArea(opts: {
   requested: string | null;
   /** The last area opened on the area page. */
   stored: string | null;
+  /** `?project_id=` on the area page: a link that names a project and no area opens THAT
+   *  project's page, never the last area used (UI walk 2026-12-07, P-13). */
+  projectId?: string | null;
   known: readonly string[];
   fallback: string;
 }): string | null {
   const ok = (id: string | null): id is string => !!id && opts.known.includes(id);
   if (opts.routeMode) return ok(opts.routeArea) ? opts.routeArea : null;
   if (ok(opts.requested)) return opts.requested;
+  if (!opts.requested && opts.projectId?.trim() && ok("project")) return "project";
   if (ok(opts.stored)) return opts.stored;
   return opts.fallback;
 }
