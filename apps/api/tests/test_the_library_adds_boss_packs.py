@@ -219,3 +219,21 @@ def test_undo_takes_only_an_add_id_the_server_recorded(world, client, engine, ow
         r = client.post(UNINSTALL, json={"project_id": project, "pack_id": "sre-helpdesk",
                                          "add_id": "padd_made_up"})
     assert r.status_code == 404, r.text
+
+
+def test_an_add_of_one_project_cannot_be_undone_through_another(world, client, engine, owner):
+    """add_id names a project's own Add (object kind workflow_pack_add): sent with another
+    project's id it is refused, and the Add stays."""
+    project_a = _project(world, engine)
+    project_b = _project(world, engine)
+    with world.acting_as(world.ctx(owner)):
+        added = client.post(INSTALL, json={"project_id": project_a, "pack_id": "sre-helpdesk"})
+        assert added.status_code == 200, added.text
+        add_id = added.json()["add_id"]
+        across = client.post(UNINSTALL, json={"project_id": project_b, "pack_id": "sre-helpdesk",
+                                              "add_id": add_id})
+        assert across.status_code in (403, 404), across.text
+        assert _items(client, project_a)[0]["sre-helpdesk"]["state"] == "added"
+        own = client.post(UNINSTALL, json={"project_id": project_a, "pack_id": "sre-helpdesk",
+                                           "add_id": add_id})
+        assert own.status_code == 200, own.text
