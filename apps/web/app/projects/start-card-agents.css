@@ -96,3 +96,17 @@ button.sca-why:hover { color: var(--ink); }
   .sca-pick { top: auto; bottom: 0; left: 0; right: 0; transform: none; width: auto; max-height: 82vh; border-radius: 14px 14px 0 0;
     padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
 }
+
+/* 1440 and up (the 1600 frame): the expanded panel sits in the modal's right column. */
+.sca-slot:empty { display: none; }
+.sca-side { margin: 0 0 12px; }
+.sca-side .sca-panel { margin-top: 0; }
+.sca-side .sca-row { grid-template-columns: 22px minmax(0, 1fr) auto 30px; }
+.sca-side .sca-row > .sca-n { grid-column: 1; grid-row: 1; }
+.sca-side .sca-row > .sca-step { grid-column: 2 / 3; grid-row: 1; }
+.sca-side .sca-row > .sca-tag { grid-column: 3 / 4; grid-row: 1; }
+.sca-side .sca-row > .sca-act { grid-column: 4 / 5; grid-row: 1 / 4; align-self: start; }
+.sca-side .sca-row > .sca-who { grid-column: 2 / 4; grid-row: 2; }
+.sca-side .sca-row > .sca-why { grid-column: 2 / 4; grid-row: 3; }
+.sca-side .sca-reason, .sca-side .sca-warn { grid-column: 1 / -1; }
+.sca-model { font-family: var(--font-mono, ui-monospace, monospace); letter-spacing: .04em; flex: none; }

@@ -55,7 +55,8 @@ const NAMES: Record<string, string> = { frontend_engineer: "Frontend Engineer", 
                                         engineering_captain: "Engineering Captain", adversarial_reviewer: "Adversarial Reviewer", qa_engineer: "QA Engineer" };
 
 /** The engine's card, as the route answers it, for the swaps asked. */
-function card(picks: Record<string, string>, opts: { canStart?: boolean; canAdd?: boolean; refuse?: string; weak?: boolean } = {}) {
+function card(picks: Record<string, string>, opts: { canStart?: boolean; canAdd?: boolean; refuse?: string; weak?: boolean; off?: boolean } = {}) {
+  if (opts.off) return { enabled: false, available: false, steps: [], start_agents: {}, refused: [] };
   const refused = opts.refuse && picks.build === opts.refuse
     ? [{ step_id: "build", role_key: opts.refuse, reason: `${NAMES[opts.refuse]} cannot run Build: Passport lacks repo:write` }] : [];
   const build = refused.length ? "" : picks.build ?? "";
@@ -68,6 +69,7 @@ function card(picks: Record<string, string>, opts: { canStart?: boolean; canAdd?
                blocked_by: "passport", blocked_why: "Passport lacks repo:write", boss_pick: false, is_default: false, template: null } as never);
   return {
     enabled: true, available: true, can_start: opts.canStart ?? true, can_add_agents: opts.canAdd ?? true, pending: false,
+    ask: opts.canStart === false ? ["Avery Owner"] : [],
     refused, start_agents: build ? { build, preview: build } : {},
     counts: { steps: 4, agents: 2, staffed: 3, you: 1, moved: build ? 2 : 1, weak: opts.weak ? 1 : 0 },
     model: { connected: true, asked: true, status: "decided", cached: false, steps: 1 },
@@ -149,6 +151,8 @@ describe("in New work", () => {
     expect(tid("sca-panel")).not.toBeNull();
     expect(tid("sca-who-build")?.textContent).toContain("Frontend Engineer");
     expect(tid("sca-row-build")?.getAttribute("data-tag")).toBe("prompt");
+    expect(tid("sca-model-build")?.textContent).toBe("MODEL"); // G4: the model's decision says so
+    expect(sent.judge).toBe(true); // Helm read the words: the card may ask the model
     await press(tid("sca-why-build"));
     expect(tid("sca-reason-build")?.textContent).toContain("the screen is UI work");
     expect(tid("sca-reason-build")?.textContent).toContain("Fits the prompt");
@@ -221,13 +225,22 @@ describe("in New work", () => {
   });
 });
 
-function Harness(props: { onPicks?: (p: Record<string, string>) => void }) {
-  const [picks, setPicks] = useState<Record<string, string>>({});
+function Harness(props: { onPicks?: (p: Record<string, string>) => void; initial?: Record<string, string> }) {
+  const [picks, setPicks] = useState<Record<string, string>>(props.initial ?? {});
   return <StartCardAgents projectId={P} actor="ceo" body={{ kind: "feature", text: WORDS }} planSteps={[]} picks={picks}
                           onPicks={(p) => { setPicks(p); props.onPicks?.(p); }} />;
 }
 
 describe("on its own", () => {
+  it("off or nothing to staff: no line, and a restored swap is dropped so Start never sends it", async () => {
+    engine({ off: true });
+    const onPicks = vi.fn();
+    await mountAs(<Harness initial={{ build: "backend_engineer" }} onPicks={onPicks} />, "owner");
+    await wait(700);
+    expect(tid("sca-chip")).toBeNull();
+    expect(onPicks).toHaveBeenLastCalledWith({});
+  });
+
   it("read-only: View, every reason, no swap", async () => {
     engine({ canStart: false });
     await mountAs(<Harness />, "viewer");
@@ -235,6 +248,7 @@ describe("on its own", () => {
     expect(tid("sca-chip")?.textContent).toContain("View");
     await press(tid("sca-chip"));
     expect(tid("sca-readonly")?.textContent).toContain("workflow:run:start");
+    expect(tid("sca-ask")?.textContent).toBe("Avery Owner"); // G9: whom to ask
     expect(tid("sca-swap-build")).toBeNull();
     await press(tid("sca-why-build"));
     expect(tid("sca-reason-build")?.textContent).toContain("the screen is UI work");

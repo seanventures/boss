@@ -1807,13 +1807,15 @@ def start_from_proposal(connection, *, project_id: str, conversation_id: str, ac
         or proposal.get("input_schema"))}
     run_input = {k: _typed(kinds.get(k, "text"), v) for k, v in run_input.items()}
     named = {a["step_id"]: a["role_key"] for a in proposal.get("agents") or [] if a.get("role_key")}
-    if named:
-        run_input["step_agents"] = named
     started = starter({
         "project_id": project_id, "actor": actor, "workflow_key": proposal["workflow_key"],
         "input": run_input, "start_anyway": list(start_anyway or []),
         # One card, one run: a second press replays the first start.
         "dedupe_key": f"converse:{proposal_id}",
+        # WHO RUNS EACH STEP, beside the input, never in it: the door checks them the way New
+        # work's swaps are checked (start_card_staffing.start_agents) and records only those
+        # (workflows.start_run `card_agents`; input.step_agents is server-only).
+        **({"step_agents": named} if named else {}),
     })
     run = started.get("run") or {}
     run_id = str(run.get("id") or run.get("run_id") or "")

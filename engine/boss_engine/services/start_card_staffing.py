@@ -69,7 +69,9 @@ class PickRefused(ValueError):
 
 
 def enabled(settings: Any) -> bool:
-    return bool(getattr(settings, "start_card_agents_enabled", True)) and T4.enabled(settings)
+    """The start card's agents. With T4's proposal off (BOSS_STEP_STAFFING) the card still shows
+    each step's own agent and checks a swap: the rule's plan, no prompt, no model."""
+    return bool(getattr(settings, "start_card_agents_enabled", True))
 
 
 # ── What a step is, for the card ─────────────────────────────────────────────────────────────
@@ -151,8 +153,11 @@ def eligibility(step: dict[str, Any], agents: list[dict[str, Any]], passport: Ca
     out: dict[str, tuple[str, str]] = {}
     if binding.get("agent_work"):
         active = [a for a in agents if a["lifecycle"] == "active"]
-        pool = {a["role_key"] for a in step_agents._agent_work_pool(step, active)}  # noqa: SLF001
         skills, mcp = step_agents.step_scope(step)
+        # A step scoped to skills or servers is run only by an agent holding all of them; one
+        # scoped to nothing can be run by any agent on duty (as a named agent runs it).
+        pool = ({a["role_key"] for a in step_agents._agent_work_pool(step, active)}  # noqa: SLF001
+                if skills or mcp else {a["role_key"] for a in active})
         need = ", ".join(skills + mcp) or "a skill"
         for a in agents:
             key = a["role_key"]
@@ -267,7 +272,22 @@ def apply_picks(spec: dict[str, Any], entries: dict[str, dict[str, Any]],
             if other == sid or not other_side or other_side == side:
                 continue
             pinned.add(other)
-            if final[other].get("agent") != role:
+            entry = final[other]
+            if not entry.get("agent") and entry.get("how") == "at_run_time" \
+                    and other in swappable_ids:
+                # AN AGENT STEP SETTLED WHEN IT RUNS could pick the swapped agent then: it is
+                # pinned now to its best other holder, so no run-time pick can cross the line.
+                alt = next((r for r in ranked.get(other, []) if r != role
+                            and not eligible.get(other, {}).get(r, ("x",))[0]
+                            and not _crosses(r, other, sides, final)), None)
+                if alt:
+                    entry.update({"agent": alt, "how": "moved", "previous": None,
+                                  "why": f"pinned to {name(alt)}: {name(role)} has "
+                                         f"{labels.get(sid, sid)} in this run, and whoever "
+                                         "builds never checks"})
+                    moved.add(other)
+                continue
+            if acting(other, final, sides) != role:
                 continue
             if other in valid:
                 refused.append({"step_id": sid, "role_key": role, "reason":
@@ -306,9 +326,19 @@ def apply_picks(spec: dict[str, Any], entries: dict[str, dict[str, Any]],
     return final, start, refused
 
 
+def acting(sid: str, final: dict[str, dict[str, Any]], sides: dict[str, str]) -> str:
+    """Who will act on a step for separation of duties: its agent, or — a BUILD step left with
+    nobody named — the default builder it resolves to at run time."""
+    entry = final.get(sid) or {}
+    agent = str(entry.get("agent") or "")
+    if not agent and sides.get(sid) == "build":
+        agent = str(entry.get("default") or "")
+    return agent
+
+
 def _crosses(role: str, sid: str, sides: dict[str, str], final: dict[str, dict[str, Any]]) -> bool:
     side = sides.get(sid)
-    return bool(side) and any(final[o].get("agent") == role for o, s in sides.items()
+    return bool(side) and any(acting(o, final, sides) == role for o, s in sides.items()
                               if s and s != side and o != sid)
 
 
@@ -373,7 +403,7 @@ def _proposal(engine: Any, settings: Any, project_id: str, run_input: dict[str, 
             return got, False
         plain = T4._settle(engine, settings, project_id, brief, workflow_key=workflow_key,  # noqa: SLF001
                            work_class=work_class, decide=None)
-        return plain, bool(T4.judgment_enabled(settings))
+        return plain, bool(T4.enabled(settings) and T4.judgment_enabled(settings))
     return T4._settle(engine, settings, project_id, brief, workflow_key=workflow_key,  # noqa: SLF001
                       work_class=work_class, decide=None), False
 
@@ -423,6 +453,10 @@ def build(connection: Connection, settings: Any, project_id: str, spec: dict[str
              and s.get("id")}
     rows = [r for r in plan_steps(connection, project_id, spec, roster) if r["id"] in by_id]
     labels = {r["id"]: r["label"] for r in rows}
+    if not proposal.get("steps") and not T4.enabled(settings):
+        # T4's proposal is off: the rule's plan of each step's own agent (no prompt, no model).
+        proposal = T4.plan(spec, "", agents, settings=settings, passport=passport,
+                           model_ready=False)
     entries = {sid: dict(e) for sid, e in (proposal.get("steps") or {}).items()
                if isinstance(e, dict)}
     for r in rows:
@@ -526,7 +560,7 @@ def _candidates(ranked: list[dict[str, Any]], eligible: dict[str, tuple[str, str
         blocked, why = eligible.get(key, ("skill", "Not an agent of this project"))
         if not blocked and _crosses(key, sid, sides, final):
             other = next((labels.get(o, o) for o, s in sides.items() if s and s != sides.get(sid)
-                          and final[o].get("agent") == key), "")
+                          and acting(o, final, sides) == key), "")
             blocked, why = "sod", (f"Has {other} in this run: whoever builds never checks")
         template = a.get("template") or {}
         out.append({
@@ -584,23 +618,28 @@ def _signals(mine: Optional[dict[str, Any]], entry: dict[str, Any], agents: list
 
 def start_agents(engine: Any, settings: Any, project_id: str, *, run_input: dict[str, Any],
                  workflow_key: str = "", work_class: str = "",
-                 picks: dict[str, str]) -> dict[str, str]:
+                 picks: dict[str, str], drop_refused: bool = False) -> dict[str, str]:
     """What Start records as `input.step_agents` for these swaps: decided HERE, by the server,
     from the same proposal the card showed (the stored judgment, never a new model call).
-    Raises PickRefused with every reason when any swap cannot be made."""
+    Raises PickRefused with every reason when any swap cannot be made — or, `drop_refused` (a
+    conversation's card, whose picks a model proposed), leaves those steps to BOSS's proposal."""
     clean = {str(k): str(v or "").strip().lower() for k, v in (picks or {}).items()
              if str(k).strip()}
     if not clean:
         return {}
     if not enabled(settings):
+        if drop_refused:
+            return {}
         raise PickRefused([{"step_id": k, "role_key": v, "reason": "Agents are not swapped on "
                             "the start card here (BOSS_START_CARD_AGENTS is off)"}
                            for k, v in clean.items()])
     made = card(engine, settings, project_id, run_input=run_input, workflow_key=workflow_key,
                 work_class=work_class, picks=clean, may_judge=False)
     if not made.get("available"):
+        if drop_refused:
+            return {}
         raise PickRefused([{"step_id": k, "role_key": v, "reason": str(made.get("reason"))}
                            for k, v in clean.items()])
-    if made["refused"]:
+    if made["refused"] and not drop_refused:
         raise PickRefused(made["refused"])
     return dict(made["start_agents"])

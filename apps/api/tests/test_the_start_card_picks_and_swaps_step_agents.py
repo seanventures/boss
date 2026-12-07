@@ -236,6 +236,7 @@ def test_a_viewer_sees_the_picks_never_asks_the_model_and_cannot_start(world, cl
         card = _card(client, project)
         assert card["available"] and card["can_start"] is False and card["may_judge"] is False
         assert card["can_add_agents"] is False
+        assert card["ask"], "G9: the card names whom to ask"
         assert _row(card, "build")["agent"], "the picks are shown read-only"
         assert step_staffing.ask_model.calls == [], "a viewer never makes the model be asked"
         r = client.post(f"/v1/projects/{project}/work",
@@ -253,6 +254,88 @@ def test_the_switch_off_shows_no_card_and_refuses_a_swap(world, client, project,
                         json={"kind": "feature", "text": UI,
                               "step_agents": {"build": "backend_engineer"}})
         assert r.status_code == 422 and "BOSS_START_CARD_AGENTS" in r.json()["detail"]["message"]
+
+
+def test_no_other_door_writes_step_agents_unchecked(world, client, engine, project,
+                                                    monkeypatch):
+    """input.step_agents is server-only: the generic start door drops a caller's own, and a
+    conversation's card goes through the same check (a pick the run cannot make is dropped)."""
+    with world.acting_as(world.ctx(world.owner)):
+        card = _card(client, project)
+        other_work = next(c["role_key"] for c in _row(card, "build")["candidates"]
+                          if c["blocked_by"] == "skill")
+        raw = _start_door(client, project, {"directive": UI, "title": "Sales dashboard",
+                                            "step_agents": {"build": other_work}})
+    assert raw.status_code == 200, raw.text
+    stored = _run_input(engine, raw.json()["run"]["id"])
+    assert step_agents.RUN_STEP_AGENTS not in stored, "a caller's step_agents never reach the run"
+    with world.acting_as(world.ctx(world.owner)):
+        started = _converse_start(client, project,
+                                  {"build": "backend_engineer", "preview": other_work}, monkeypatch)
+    stored = _run_input(engine, started["run"]["id"])
+    assert stored[step_agents.RUN_STEP_AGENTS]["build"] == "backend_engineer"
+    assert other_work not in stored[step_agents.RUN_STEP_AGENTS].values()
+
+
+def _start_door(client, project, run_input):
+    body = {"project_id": project, "workflow_key": "minor_feature", "input": run_input}
+    r = client.post("/v1/delivery-workflows/start", json=body)
+    for _ in range(4):
+        if r.status_code != 409:
+            return r
+        if not _consent(client, r):
+            body = {**body, "start_anyway": sorted(set(body.get("start_anyway") or [])
+                                                   | set(_missing(r)))}
+        r = client.post("/v1/delivery-workflows/start", json=body)
+    return r
+
+
+def _converse_start(client, project, picks, monkeypatch):
+    """POST /v1/conversations/{id}/start, the real route and its real starter (the start door
+    with the card's agents checked); only the conversation's own rows are stood in for: the
+    proposal hands the starter what agent_converse.start_from_proposal hands it."""
+    def from_proposal(connection, *, project_id, actor, starter, start_anyway=None, **_):
+        return starter({"project_id": project_id, "actor": actor, "workflow_key": "minor_feature",
+                        "input": {"directive": UI, "title": "Sales dashboard"},
+                        "start_anyway": list(start_anyway or []),
+                        "dedupe_key": f"converse:{uuid.uuid4().hex[:8]}", "step_agents": picks})
+
+    monkeypatch.setattr(main._converse, "start_from_proposal", from_proposal)
+    body = {"project_id": project, "proposal_id": "prp_x"}
+    r = client.post("/v1/conversations/cnv_x/start", json=body)
+    for _ in range(4):
+        if r.status_code != 409:
+            break
+        if not _consent(client, r):
+            body = {**body, "start_anyway": sorted(set(body.get("start_anyway") or [])
+                                                   | set(_missing(r)))}
+        r = client.post("/v1/conversations/cnv_x/start", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_refused_swap_files_no_tracker_issue(world, client, project, monkeypatch):
+    from boss_engine.services.project_experience import new_work
+
+    filed = []
+    monkeypatch.setattr(new_work, "create_issue", lambda *a, **k: filed.append(k) or {})
+    with world.acting_as(world.ctx(world.owner)):
+        r = client.post(f"/v1/projects/{project}/work",
+                        json={"kind": "feature", "text": UI, "issue": {"mode": "create"},
+                              "step_agents": {"build": "nobody_here"}})
+    assert r.status_code == 422, r.text
+    assert filed == [], "the swap is checked before anything is written"
+
+
+def test_typing_never_asks_the_model_and_a_burst_is_throttled(world, client, project):
+    with world.acting_as(world.ctx(world.owner)):
+        typing = _card(client, project, judge=False)
+        assert typing["model"]["status"] != "decided" and step_staffing.ask_model.calls == []
+        first = _card(client, project, text=UI + " Weekly.")
+        assert first["model"]["status"] == "decided" and len(step_staffing.ask_model.calls) == 1
+        burst = _card(client, project, text=UI + " Weekly, by team.")
+        assert len(step_staffing.ask_model.calls) == 1, "one judgment per person per window"
+        assert burst["pending"] is True, "the console reads it again shortly"
 
 
 # ── The re-plan, pure ────────────────────────────────────────────────────────────────────────
@@ -288,3 +371,21 @@ def test_apply_picks_follows_moves_and_refuses_across_sides():
     eligible["review"] = dict(ok)
     final, _, _ = start_card_staffing.apply_picks(_spec(), entries, {"preview": "be"}, **kw)
     assert final["build"]["agent"] == "fe" and "no longer follows" in final["preview"]["why"]
+
+
+def test_a_build_left_on_auto_counts_its_default_builder_and_a_run_time_check_is_pinned():
+    spec = {"steps": [{"id": "build", "kind": "capability", "binding": {"capability": "build"}},
+                      {"id": "review", "kind": "capability",
+                       "binding": {"capability": "review", "agent_work": True}}]}
+    entries = {"build": {"agent": None, "how": "default", "default": "ec"},
+               "review": {"agent": None, "how": "at_run_time"}}
+    ok = {"ec": ("", ""), "qa": ("", ""), "be": ("", "")}
+    kw = dict(swappable_ids={"build", "review"}, eligible={"build": dict(ok), "review": dict(ok)},
+              ranked={"build": ["ec", "be"], "review": ["ec", "qa"]}, names={},
+              labels={"build": "Build", "review": "Review"})
+    # Nobody swapped: the default builder still never reviews (it is the build side's agent).
+    sides = {"build": "build", "review": "check"}
+    assert start_card_staffing._crosses("ec", "review", sides, entries)  # noqa: SLF001
+    # Swapping the build to be pins the run-time review to someone who is not be.
+    final, start, refused = start_card_staffing.apply_picks(spec, entries, {"build": "be"}, **kw)
+    assert refused == [] and final["review"]["agent"] in ("ec", "qa") and start["review"] != "be"

@@ -26,13 +26,15 @@ export type TemplateOffer = { templateId: string; name: string; division: string
 export type CardStep = {
   id: string; label: string; you: boolean; approve: string; agent: Agent | null; how: string; tag: StepTag;
   why: string; whyShort: string; defaultKey: string; follows: string; previous: string; swappable: boolean;
-  lockedWhy: string; weak: boolean; bestFit: number | null; suggest: TemplateOffer | null; signals: Signal[];
+  lockedWhy: string; weak: boolean; defaultAgent: Agent | null; bestFit: number | null; suggest: TemplateOffer | null; signals: Signal[];
   candidates: Candidate[]; templates: TemplateOffer[];
 };
 export type Refused = { stepId: string; roleKey: string; reason: string };
 export type AgentsCard = {
   enabled: boolean; available: boolean; reason: string; steps: CardStep[]; startAgents: Record<string, string>;
   refused: Refused[]; pending: boolean; canStart: boolean; canAddAgents: boolean;
+  /** G9: whom a person who cannot start work asks (the project's owners, names only). */
+  ask: string[];
   counts: { steps: number; agents: number; staffed: number; you: number; moved: number; weak: number };
   model: { connected: boolean; asked: boolean; status: string; cached: boolean; steps: number };
 };
@@ -57,7 +59,7 @@ export function parseCard(v: unknown): AgentsCard {
         id: s(y.id), label: s(y.label), you: y.you === true, approve: s(y.approve), agent: parseAgent(y.agent), how: s(y.how),
         tag: (TAGS as string[]).includes(s(y.tag)) ? (s(y.tag) as StepTag) : "default",
         why: s(y.why), whyShort: s(y.why_short), defaultKey: s(y.default), follows: s(y.follows), previous: s(y.previous),
-        swappable: y.swappable === true, lockedWhy: s(y.locked_why), weak: y.weak === true,
+        swappable: y.swappable === true, lockedWhy: s(y.locked_why), weak: y.weak === true, defaultAgent: parseAgent(y.default_agent),
         bestFit: typeof y.best_fit === "number" ? y.best_fit : null, suggest: offer(y.suggest_template),
         signals: a(y.signals).map((g) => ({ kind: s(o(g).kind), label: s(o(g).label), value: s(o(g).value) })),
         candidates: a(y.candidates).map((q): Candidate => {
@@ -77,6 +79,7 @@ export function parseCard(v: unknown): AgentsCard {
     startAgents: Object.fromEntries(Object.entries(o(x.start_agents)).map(([k, w]) => [k, s(w)])),
     refused: a(x.refused).map((r) => ({ stepId: s(o(r).step_id), roleKey: s(o(r).role_key), reason: s(o(r).reason) })),
     pending: x.pending === true, canStart: x.can_start !== false, canAddAgents: x.can_add_agents === true,
+    ask: a(x.ask).map((v) => s(v)).filter(Boolean),
     counts: { steps: n(c.steps), agents: n(c.agents), staffed: n(c.staffed), you: n(c.you), moved: n(c.moved), weak: n(c.weak) },
     model: { connected: m.connected === true, asked: m.asked === true, status: s(m.status), cached: m.cached === true, steps: n(m.steps) },
   };

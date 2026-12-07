@@ -458,6 +458,28 @@ def _may(request: Request, permission: str, project_id: str) -> bool:
 class StaffingBody(NewWorkBody):
     #: The words as typed so far (may be empty: the defaults are shown).
     text: str = Field("", max_length=_MAX_BRIEF)
+    #: The console's word that the words are settled (Helm read them, or the box lost focus):
+    #: only then may the decision model be asked. Typing sends false: the rule's pick shows.
+    judge: bool = True
+
+
+#: A person's card may ask the model at most once per this many seconds per project; a call
+#: inside the window shows what is already judged, or the rule's pick (it never waits).
+JUDGE_EVERY_S = 6.0
+_JUDGED_AT: dict[tuple[str, str], float] = {}
+
+
+def _may_judge_now(actor: str, project_id: str) -> bool:
+    import time
+
+    now = time.monotonic()
+    for key in [k for k, at in _JUDGED_AT.items() if now - at > 600]:
+        _JUDGED_AT.pop(key, None)
+    last = _JUDGED_AT.get((actor, project_id))
+    if last is not None and now - last < JUDGE_EVERY_S:
+        return False
+    _JUDGED_AT[(actor, project_id)] = now
+    return True
 
 
 @router.post("/v1/projects/{project_id}/work/staffing")
@@ -495,12 +517,27 @@ def project_work_staffing(project_id: str, payload: StaffingBody,
         title, briefed = _run_words(payload, said, kind, page["name"], link=link)
         run_input = _with_inputs(payload, chosen, {"title": title, "work_kind": kind, **briefed})
     may_start = _may(request, P.WORKFLOW_RUN_START, project_id)
+    judge = may_start and bool(said) and payload.judge \
+        and _may_judge_now(_actor(request), project_id)
     out = start_card_staffing.card(
         _engine, _settings, project_id, run_input=run_input,
         picks={str(k): str(v) for k, v in (payload.step_agents or {}).items()},
-        may_judge=may_start and bool(said), **_start_keys(chosen))
+        may_judge=judge, **_start_keys(chosen))
+    if may_start and said and payload.judge and not judge \
+            and (out.get("model") or {}).get("status") != "decided":
+        # Asked again inside the window: the console reads it again shortly (it never waits).
+        out["pending"] = True
     out["can_start"] = may_start
     out["can_add_agents"] = _may(request, P.AGENT_PUBLISH, project_id)
+    if not may_start:
+        # G9: whom to ask — the project's owners, who hold workflow:run:start (names only).
+        from boss_engine.services.ticket_reach import owner_names
+
+        try:
+            with begin(_engine) as connection:
+                out["ask"] = owner_names(connection, project_id)
+        except Exception:  # noqa: BLE001 — the card still says what is needed
+            out["ask"] = []
     return out
 
 
@@ -600,6 +637,12 @@ def project_new_work(project_id: str, payload: NewWorkBody, request: Request) ->
     issue = new_work.issue_of(payload.source_ref, link, repo) or (
         new_work.issue_of_ticket(ticket) if ticket else None)
     title, briefed = _run_words(payload, said, kind, page["name"], link=link, ticket=ticket)
+    run_input: dict[str, Any] = _with_inputs(payload, chosen,
+                                             {"title": title, "work_kind": kind, **briefed})
+    # THE START CARD'S SWAPS, checked BEFORE anything is written (a tracker issue, a run): a
+    # refused swap is a 422 that leaves nothing behind.
+    card_agents = (_card_agents(project_id, run_input, chosen, payload.step_agents)
+                   if payload.step_agents else None)
     # THE ISSUE CHIP's "create": the work is filed in the project's tracker first, so the run,
     # its row and its pull request carry the issue. A tracker that refuses never stops Start.
     issue_error = None
@@ -611,8 +654,6 @@ def project_new_work(project_id: str, payload: NewWorkBody, request: Request) ->
         issue_error = made.get("error")
         if issue:
             link = issue["external_url"]
-    run_input: dict[str, Any] = _with_inputs(payload, chosen,
-                                             {"title": title, "work_kind": kind, **briefed})
     if repo:
         run_input["repository"] = repo
     if anchor:
@@ -645,10 +686,8 @@ def project_new_work(project_id: str, payload: NewWorkBody, request: Request) ->
         body["accept"] = list(payload.accept)
     if payload.dedupe_key:
         body["dedupe_key"] = payload.dedupe_key
-    if payload.step_agents:
-        # THE START CARD'S SWAPS: decided by the server from the proposal the card showed.
-        run_input["step_agents"] = _card_agents(project_id, run_input, chosen, payload.step_agents)
-    started = start_delivery_workflow(WorkflowStartBody(**body), ticket=ticket or {})
+    started = start_delivery_workflow(WorkflowStartBody(**body), ticket=ticket or {},
+                                      card_agents=card_agents or None)
     run_id = str(((started or {}).get("run") or {}).get("id") or "")
     with begin(_engine) as connection:
         if run_id and payload.source_ref:

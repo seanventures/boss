@@ -380,10 +380,13 @@ def _real():
 def _start(pg_engine, pid, version_id, run_input, **kw):
     from boss_engine.services import workflows
 
+    run_input = dict(run_input)
+    # A start card's swaps go in as the door passes them (input.step_agents is server-only).
+    card = run_input.pop(step_agents_key(), None)
     with pg_engine.begin() as conn:
-        run = workflows.start_run(conn, project_id=pid, actor="ceo", input_data=dict(run_input),
+        run = workflows.start_run(conn, project_id=pid, actor="ceo", input_data=run_input,
                                   dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",
-                                  workflow_version_id=version_id, **kw)
+                                  workflow_version_id=version_id, card_agents=card, **kw)
     return run["id"]
 
 

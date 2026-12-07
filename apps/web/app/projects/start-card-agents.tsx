@@ -16,6 +16,7 @@
  * Every number, reason and refusal comes from POST /v1/projects/{id}/work/staffing.
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowCounterClockwise, ArrowsLeftRight, CaretDown, CaretRight, CaretUp, Check, Eye, HandPalm, Hourglass, Info, Lock,
   MagnifyingGlass, Plus, Sparkle, Users, Warning, X,
@@ -47,7 +48,23 @@ const BLOCK_ICON = { sod: ArrowsLeftRight, skill: Info, passport: Lock, paused: 
 /** What the modal hands the card: the plan's steps (shown while the card loads, E). */
 export type PlanStepLite = { id: string; label: string; you: boolean; agent: Agent | null };
 
-export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSteps, escRef }: {
+/** At 1600 (G): the expanded panel takes the modal's right column (`wide`) from this width up. */
+const WIDE = "(min-width: 1440px)";
+
+function useWide(): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia(WIDE);
+    setOn(mq.matches);
+    const hear = () => setOn(mq.matches);
+    mq.addEventListener?.("change", hear);
+    return () => mq.removeEventListener?.("change", hear);
+  }, []);
+  return on;
+}
+
+export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSteps, escRef, wide }: {
   projectId: string; actor: string;
   /** What Start would send (null: hold the last card — Helm is still reading the words). */
   body: R | null;
@@ -55,7 +72,10 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
   planSteps: PlanStepLite[];
   /** The modal's Esc asks this first: true when the card closed one of its own layers. */
   escRef?: React.MutableRefObject<(() => boolean) | null>;
+  /** The modal's right column: at 1440px and up the expanded panel is drawn there (G). */
+  wide?: HTMLElement | null;
 }) {
+  const isWide = useWide();
   const [card, setCard] = useState<AgentsCard | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -113,8 +133,15 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
     return () => { escRef.current = null; };
   }, [escRef, make, swap, open]);
 
+  // Off, or nothing to staff: a swap kept in a restored draft is dropped, so Start never sends
+  // a stale map (the door would refuse it).
+  const off = Boolean(card && (!card.enabled || !card.available));
+  useEffect(() => {
+    if (off && Object.keys(picksRef.current).length) onPicks({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [off]);
   // Off (BOSS_START_CARD_AGENTS), or no workflow runs for this work: no line at all.
-  if (card && (!card.enabled || !card.available)) return null;
+  if (off) return null;
   const ro = card ? !card.canStart : false;
   const steps = card?.steps ?? [];
   const weak = steps.filter((s) => s.weak && !kept.includes(s.id));
@@ -158,7 +185,7 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
           <CaretUp size={12} aria-hidden /><span className="px-hide-phone">Collapse</span><span className="sca-only-phone">Done</span></button>
       </div>
       {ro ? (
-        <p className="sca-ro" data-testid="sca-readonly"><Eye size={14} aria-hidden /><span><b>View only.</b> You can see who would do each step. Starting work and swapping agents needs <span className="px-mono">workflow:run:start</span>; ask a project owner.</span></p>
+        <p className="sca-ro" data-testid="sca-readonly"><Eye size={14} aria-hidden /><span><b>View only.</b> You can see who would do each step. Starting work and swapping agents needs <span className="px-mono">workflow:run:start</span>; {card?.ask.length ? <>ask <b data-testid="sca-ask">{card.ask.join(", ")}</b>.</> : "ask a project owner."}</span></p>
       ) : null}
       {note ? <p className="sca-note" role="alert" data-testid="sca-refused"><Warning size={13} aria-hidden /> Not kept: {note}</p> : null}
       {error && !card ? <p className="sca-note" role="alert" data-testid="sca-error"><Warning size={13} aria-hidden /> The picks could not be read ({error}). Start staffs the run as usual.</p> : null}
@@ -191,7 +218,7 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
     <div className="sca" data-open={open ? "" : undefined}>
       {chip}
       {open ? <div className="sca-veil" aria-hidden onClick={() => setOpen(false)} /> : null}
-      {panel}
+      {panel && wide && isWide ? createPortal(<div className="sca sca-side" data-open="">{panel}</div>, wide) : panel}
       {swapping ? (
         <Picker step={swapping} picked={picks[swapping.id]} projectId={projectId} canMake={card?.canAddAgents ?? false}
                 onPick={(role) => { pick(swapping.id, role); setSwap(null); }}
@@ -227,6 +254,7 @@ function Row({ n, s, ro, open, onWhy, picked, onSwap, onBack, kept, onKeep, onMa
       {s.swappable || !s.lockedWhy ? (
         <button type="button" className="sca-why" onClick={onWhy} aria-expanded={open} title="Full reason" data-testid={`sca-why-${s.id}`}>
           {s.weak && !kept ? <Warning size={12} className="sca-amber" aria-hidden /> : null}
+          {s.how === "model" ? <span className="px-tag sca-model" data-tone="violet" title="Settled by the decision model (one batched call)" data-testid={`sca-model-${s.id}`}>MODEL</span> : null}
           <span className="px-ell">{s.whyShort || "why"}</span>{open ? <CaretDown size={11} aria-hidden /> : <CaretRight size={11} aria-hidden />}
         </button>
       ) : (
@@ -358,7 +386,7 @@ function MakeSheet({ step, templateId, projectId, actor, onTemplate, onMade, onC
           <TemplateAgentForm key={templateId} projectId={projectId} actor={actor} templateId={templateId} onCancel={onClose}
                              onMade={(m) => onMade(m.role_key)} />
         ) : null}
-        <p className="sca-ro"><Info size={14} aria-hidden /><span>Created on this project and picked for <b>{step.label}</b> in this run. Other runs rank it like any agent.</span></p>
+        <p className="sca-ro" data-testid="sca-make-preset"><Info size={14} aria-hidden /><span>Its Passport preset is the template&apos;s base role{step.defaultKey ? <>, the same kind of work as <b>{step.defaultAgent?.name ?? step.defaultKey}</b></> : null}: it can run {step.label} and nothing more. Created on this project and picked for <b>{step.label}</b> in this run; other runs rank it like any agent.</span></p>
       </div>
     </>
   );
