@@ -210,6 +210,89 @@ def test_a_judgment_is_asked_once_and_kept(tmp_path, suite):
     assert not (tmp_path / "other.json").exists()
 
 
+def _judged(build, review):
+    def judge(close):
+        out = {}
+        for c in close:
+            want = build if c["step_id"] == "build" else review
+            out[c["step_id"]] = (want if want == "plain" else
+                                 [x["role_key"] for x in c["candidates"]
+                                  if x["role_key"] != c["plain"]][0])
+        return {"status": "decided", "assignments": out, "reasons": {}, "suggestions": {},
+                "by": {"engine": "claude_code", "model": "m-1"}}
+    return judge
+
+
+@pytest.mark.parametrize("build,review,same", [
+    ("plain", "plain", {"B", "C", "DB", "DC", "S"}),
+    ("plain", "pick", {"S"}),
+    ("pick", "plain", set()),
+])
+def test_an_arm_with_no_template_fit_is_the_baseline_and_is_not_built(suite, build, review,
+                                                                       same):
+    task, fx, root = _task(suite)
+    plan = {a: arms.arm_plan(a, settings=get_settings(), task=task, fixture_root=root,
+                             fixture=fx, staffing_cfg=STAFFING, decide=_judged(build, review))
+            for a in arms.ARMS}
+    assert {a for a, p in plan.items() if p["same_as_baseline"]} == same
+    for a in same:
+        assert plan[a]["block"] == "" and plan[a]["run_as"] is None
+    # Not priced, so not in the spend, and the key moves.
+    cfg = matrix.load_matrix()
+    lanes = cfg["models"][:1]
+    blocks = {(TASK, a): p["block_tokens"] for a, p in plan.items()}
+    skip = {(TASK, a) for a in same}
+    est = matrix.estimate(cfg, lanes=lanes, arms=list(arms.ARMS), tasks=[TASK], repeat=1,
+                          block_tokens=blocks, skip=skip)
+    cells = {r["arm"]: r for r in est["rows"]}
+    assert all(cells[a]["builds"] == 0 and cells[a]["usd"] == 0 for a in same)
+    assert cells["A"]["builds"] == 1
+    if same:
+        assert est["spend_key"] != matrix.estimate(
+            cfg, lanes=lanes, arms=list(arms.ARMS), tasks=[TASK], repeat=1,
+            block_tokens=blocks)["spend_key"]
+        assert "no template fit" in matrix.render_estimate(est, list(arms.ARMS))
+
+
+def test_tasks_with_no_fit_are_left_out_of_the_gain_and_said():
+    base = _report("A", [1] * 5)
+    cand = _report("S", [3] * 5)
+    for r in cand["results"]:
+        if r["task_id"] == "t3":
+            r.update(skipped=True, same_as_baseline=True)
+    rows = {r["place"]: r for r in matrix.decide({("m", "A"): base, ("m", "S"): cand},
+                                                 models=["m"], arms=["A", "S"], rules=RULES,
+                                                 rule=RULE)}
+    s = rows["design_time"]["arms"]["S"]
+    assert s["tasks"] == ["t1", "t2"]
+    assert rows["design_time"]["no_fit"] == {"S": "1 of 3 tasks had no template fit"}
+    assert "1 of 3 tasks had no template fit" in matrix.render_decisions(list(rows.values()))
+
+
+def test_the_estimate_counts_judgment_calls_only_for_judged_tasks():
+    cfg = matrix.load_matrix()
+    est = matrix.estimate(cfg, lanes=cfg["models"][:1], arms=["A"], tasks=cfg["tasks"],
+                          repeat=1, block_tokens={}, staffing={})
+    assert est["staffing_calls"] == 0 and "staffing judgment" not in matrix.render_estimate(
+        est, ["A"])
+
+
+def test_the_staffing_record_names_the_model_that_judged(suite):
+    task, fx, root = _task(suite)
+    crew = arms.staff(get_settings(), arms.task_brief(task), build_roles=STAFFING["build_roles"],
+                      review_roles=STAFFING["review_roles"], tree=root,
+                      decide=_judged("pick", "pick"))
+    assert crew["judgment"]["by"] == {"engine": "claude_code", "model": "m-1"}
+    assert "by engine claude_code, model m-1" in matrix.render_staffing({TASK: crew})
+
+
+def test_a_real_run_never_asks_the_model_before_the_key(tmp_path):
+    """The real run reads kept judgments only: a missing one refuses before anything is paid."""
+    done = _bench("--models", "deepseek", "--arms", "A,B", "--repeat", "1", "--approve-spend",
+                  "000000000000", "--budget-usd", "1", tmp_path=tmp_path)
+    assert done.returncode == 2 and "run --estimate first" in done.stderr
+
+
 def test_the_dry_runs_stand_in_says_it_is_not_a_judgment(suite):
     task, fx, root = _task(suite)
     crew = arms.staff(get_settings(), arms.task_brief(task), build_roles=STAFFING["build_roles"],

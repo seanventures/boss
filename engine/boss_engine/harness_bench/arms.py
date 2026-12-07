@@ -294,7 +294,8 @@ def scripted_stand_in(close: list[dict[str, Any]]) -> dict[str, Any]:
                       if c["role_key"] != item.get("plain")), "plain")
         picks[item["step_id"]], reasons[item["step_id"]] = first, STAND_IN
     return {"status": "decided", "assignments": picks, "reasons": reasons, "suggestions": {},
-            "reason": STAND_IN, "stand_in": True, "cost_usd_micros": 0}
+            "reason": STAND_IN, "stand_in": True, "cost_usd_micros": 0,
+            "by": {"engine": "scripted stand-in"}}
 
 
 class JudgmentCache:
@@ -333,10 +334,11 @@ class JudgmentCache:
 
     def wrap(self, brief: str, stack: Optional[dict[str, Any]],
              ask: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]],
-             *, fallback: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]] = None
+             *, fallback: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]] = None,
+             missing: str = "no judgment cached for this task and no model to ask here"
              ) -> Callable[[list[dict[str, Any]]], dict[str, Any]]:
         """The judgment for one task: from the cache, else `ask` (kept when decided), else
-        `fallback` (the dry run's stand-in), else "no_model"."""
+        `fallback` (the dry run's stand-in), else "no_model" saying `missing`."""
         from ..services.step_staffing import _judgment_key  # noqa: PLC2701 — the one key
 
         def decide(close: list[dict[str, Any]]) -> dict[str, Any]:
@@ -353,8 +355,7 @@ class JudgmentCache:
                 return answer
             if fallback is not None:
                 return dict(fallback(close))
-            return {"status": "no_model", "reason": "no judgment cached for this task and no "
-                    "model to ask here"}
+            return {"status": "no_model", "reason": missing}
 
         return decide
 
@@ -390,7 +391,8 @@ def staff(settings: Any, brief: str, *, build_roles: Iterable[str],
         "judgment": {"status": status, "reason": model.get("reason") or "",
                      "cached": bool(model.get("cached")),
                      "cost_usd_micros": int(model.get("cost_usd_micros") or 0),
-                     "stand_in": model.get("reason") == STAND_IN},
+                     "stand_in": model.get("reason") == STAND_IN,
+                     "by": dict(model.get("by") or {})},
         "available": status == "decided"}
     role_of = {t["id"]: t["role_key"] for seat in pools.values() for t in seat}
     for seat, step in SEATS:
@@ -558,6 +560,7 @@ def arm_plan(arm: str, *, settings: Any, task: dict[str, Any], fixture_root: Pat
     else:
         body = text.get(arm, "")
     block = render_block(body)
+    run_as = crew["staffed"]["role"] if ARM_INFO[arm]["staffed"] else None
     return {
         "arm": arm, "place": ARM_INFO[arm]["place"], "label": ARM_INFO[arm]["label"],
         "block": block, "block_tokens": estimate_tokens(block),
@@ -565,7 +568,12 @@ def arm_plan(arm: str, *, settings: Any, task: dict[str, Any], fixture_root: Pat
         "budget_tokens": budget,
         # S runs as the role its pick was written for; a pick of the plain role agent (the
         # judgment's fallback, `weak`) is BOSS's default builder, as A.
-        "run_as": crew["staffed"]["role"] if ARM_INFO[arm]["staffed"] else None,
+        "run_as": run_as,
+        # NO TEMPLATE FIT: an arm that sends no text and runs as the default builder is A,
+        # byte for byte (every seat judged plain; for S, the build seat). Its builds are not
+        # run, paid or counted: the decision row says how many tasks had no fit.
+        "same_as_baseline": bool(arm != BASELINE and not unavailable and not block
+                                 and run_as is None),
         "staffing": crew,
         "templates": ({s: t["id"] for s, t in picked.items()} if arm in ("B", "C")
                       else {"build": crew["staffed"]["template"]} if arm == "S" else {}),

@@ -900,11 +900,12 @@ def ask_model(connection: Connection, settings: Any, project_id: str, brief: str
         return {"status": "decided", "assignments": dict(args.get("assignments") or {}),
                 "reasons": dict(args.get("reasons") or {}),
                 "suggestions": dict(args.get("suggestions") or {}),
-                "reason": decision.reason or "", "cost_usd_micros": decision.cost_usd_micros}
+                "reason": decision.reason or "", "cost_usd_micros": decision.cost_usd_micros,
+                "by": dict(decision.by or {})}
     if decision.decided:
         return {"status": "decided", "assignments": {}, "reasons": {}, "suggestions": {},
                 "reason": decision.reason or "kept the defaults",
-                "cost_usd_micros": decision.cost_usd_micros}
+                "cost_usd_micros": decision.cost_usd_micros, "by": dict(decision.by or {})}
     if decision.status == NO_MODEL:
         return {"status": "no_model", "reason": decision.error or "no model answered"}
     return {"status": "undecided", "reason": decision.reason or decision.question or ""}
@@ -1184,6 +1185,10 @@ def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
         out["model"]["cached"] = True
     if answer.get("cost_usd_micros"):
         out["model"]["cost_usd_micros"] = int(answer["cost_usd_micros"])
+    if isinstance(answer.get("by"), dict) and answer["by"]:
+        # Which model (and route) judged: recorded, never part of a cache key.
+        out["model"]["by"] = {k: str(v) for k, v in answer["by"].items()
+                              if isinstance(v, (str, int, float))}
     if status != "decided":
         for item in close:
             out["steps"][item["step_id"]]["why"] += (
