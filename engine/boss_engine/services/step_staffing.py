@@ -40,6 +40,29 @@ mission, outcomes, team and its LINKED template — against the brief and agains
 small prior for the catalogue default (so a specialist must earn the step from the brief) and a
 small bonus or malus from its own finished and failed runs of this step on this project.
 
+A SPECIALIST MUST FIT THE PROJECT, NOT ONE WORD OF THE PROMPT. Given the whole Agency catalogue, the
+words alone gave a web shopping-list fix to the Blender Add-on Engineer: "adding an item" shared
+the one word "add" with "Add-on", and nothing else spoke. So before words count, three facts the
+project and the catalogue already hold are checked (`fit`), and no word list decides any of them:
+
+* STACK — the languages the project is built in (its dossier, else the code graph's files, read
+  by start_project.detect) against the languages a template is written for (stacks' own
+  registry over its name and description). A template tied to another stack is a MISMATCH.
+* DOMAIN — the catalogue's divisions, each the centroid of its templates' words. The candidates'
+  HOME division is where the catalogue's templates for their roles mostly are (Engineering for
+  the builders): its templates do the step's ordinary work, whatever the product is about (a
+  "Sales dashboard" is still engineering). A template from ANOTHER division is a specialist of
+  that domain, and a MISMATCH unless the prompt is about it: the prompt fits that division at
+  least DOMAIN_SHARE of the division it fits best (a Game Development template on a shopping
+  list is not).
+* SURFACE — a template written for the Frontend (Backend) Engineer fits a project that is a web
+  UI (backend code with no web UI), and gets SURFACE_BONUS.
+
+A mismatched candidate ranks below every other, and never takes a step. A specialist takes a
+step from the default only on a STRONG fit (its surface, or a brief fit of STRONG_FIT); when
+nothing fits that well, the plain role agent (the default) keeps the step and the entry says
+`weak`, with the best fitting template as `suggested` (the start card, T5, offers it).
+
 * One candidate, no brief, or a clear lead: the rule decides (`default`, `ranked`, `only_holder`).
 * Two or more within CLOSE_MARGIN of each other: those steps are put to the decision model in
   ONE batched call for the whole workflow (never one per step), bounded to MAX_MODEL_STEPS
@@ -101,6 +124,23 @@ MAX_MODEL_STEPS = 12
 MODEL_CHOICES = 4
 #: How many alternatives a proposal lists for a start card's swap.
 ALTERNATIVES = 4
+#: A division is a domain of the prompt when the prompt fits it at least this share of the
+#: division it fits best; below DOMAIN_FLOOR the prompt names no domain and none is checked.
+DOMAIN_SHARE = 0.6
+DOMAIN_FLOOR = 0.02
+#: A template written for the project's surface (a web UI, or backend code with none): its head
+#: start. The project's shape is structural evidence, so it is worth more than a close call; and
+#: a default that does not fit the surface when another candidate does loses its own head start
+#: (DEFAULT_PRIOR only stops a specialist winning on WORDS).
+SURFACE_BONUS = DEFAULT_PRIOR + 2 * CLOSE_MARGIN
+#: The least brief fit that moves a step to a specialist without a structural fit.
+STRONG_FIT = 0.08
+#: The surface a template is written for, by the BOSS role it names (version.role_key).
+ROLE_SURFACES = {"frontend_engineer": "ui", "backend_engineer": "backend"}
+#: A project that runs as a web page or app (start_project.detect) is a web UI; one with code and
+#: no web UI is backend work (a service, a job, a library).
+UI_RUNS_AS = ("Web page", "Web app")
+SURFACE_LABELS = {"ui": "a web UI", "backend": "backend code"}
 
 #: The words of a run's input that are its prompt.
 BRIEF_KEYS = ("title", "directive", "instructions", "brief", "description", "idea", "goal")
@@ -215,23 +255,39 @@ def step_words(step: dict[str, Any]) -> list[str]:
 def rank(brief: str, step: dict[str, Any], candidates: Iterable[dict[str, Any]], *,
          default: str = "", experience: Optional[dict[str, tuple[int, int]]] = None,
          settings: Any = None, weights: Optional[tuple[dict[str, float], float]] = None,
-         ) -> list[dict[str, Any]]:
+         stack: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
     """THE RANKER, pure: `candidates` best first, as [{role_key, score, brief_fit, step_fit,
-    signals}]. Deterministic: equal scores keep the default first, then role_key order.
+    fit, mismatch, signals}]. Deterministic: a MISMATCH (`fit`) is always after every other
+    candidate; equal scores keep the default first, then role_key order.
 
+    `fit` is "mismatch" (another stack or domain: `mismatch` says why), "strong" (written for the
+    project's surface, or a brief fit of STRONG_FIT) or "weak". `stack` is the project's
+    {languages, surfaces} (`project_stack`, `stack_of_paths`); None or empty checks no stack.
+    The catalogue (for domains and templates' stacks) is `settings`', else get_settings()'s.
     `experience` is {role_key: (finished, failed)} for this step on this project."""
     idf, unseen = weights if weights is not None else _idf(settings)
     want = _unit(_words(brief), idf, unseen) if brief.strip() else {}
     need = _unit(step_words(step), idf, unseen)
+    book = _book(settings)
+    candidates = list(candidates)
+    domains = _domains(want, book, _home_division(candidates, book))
+    verdicts = [fit(agent, stack=stack, domains=domains, book=book) for agent in candidates]
+    surfaced = any(v["surface"] and not v["mismatch"] for v in verdicts)
     out: list[dict[str, Any]] = []
-    for agent in candidates:
+    for agent, verdict in zip(candidates, verdicts):
         key = str(agent["role_key"])
         mine = _unit(agent_words(agent), idf, unseen)
         brief_fit = _cos(want, mine) if want else 0.0
         step_fit = _cos(need, mine)
         score = brief_fit + STEP_WEIGHT * step_fit
         signals = [f"fits the brief {brief_fit:.2f}", f"fits the step {step_fit:.2f}"]
-        if key == default:
+        if verdict["surface"]:
+            score += SURFACE_BONUS
+            signals.append(f"written for {SURFACE_LABELS[verdict['surface']]}, as this project is")
+        if key == default and surfaced and not verdict["surface"]:
+            signals.append("the workflow's default, but another agent is written for this "
+                           "project's surface")
+        elif key == default:
             score += DEFAULT_PRIOR
             signals.append("the workflow's default for this step")
         done, failed = (experience or {}).get(key, (0, 0))
@@ -241,10 +297,200 @@ def rank(brief: str, step: dict[str, Any], candidates: Iterable[dict[str, Any]],
         template = agent.get("template") if isinstance(agent.get("template"), dict) else {}
         if template.get("name"):
             signals.append(f"template: {template['name']}")
+        signals += verdict["mismatch"]
+        strength = ("mismatch" if verdict["mismatch"] else
+                    "strong" if verdict["surface"] or brief_fit >= STRONG_FIT else "weak")
         out.append({"role_key": key, "score": round(score, 4), "brief_fit": round(brief_fit, 4),
-                    "step_fit": round(step_fit, 4), "signals": signals})
-    out.sort(key=lambda c: (-c["score"], c["role_key"] != default, c["role_key"]))
+                    "step_fit": round(step_fit, 4), "fit": strength,
+                    "mismatch": verdict["mismatch"], "template": template.get("name") or None,
+                    "signals": signals})
+    out.sort(key=lambda c: (c["fit"] == "mismatch", -c["score"], c["role_key"] != default,
+                            c["role_key"]))
     return out
+
+
+# ── Does a candidate fit the project? (stack, domain, surface) ───────────────────────────────
+
+
+def _book(settings: Any) -> dict[str, Any]:
+    """The catalogue as `fit` reads it: each template by id and by name, and each division's
+    centroid and label. Empty with no catalogue: nothing is then checked."""
+    try:
+        from . import agent_templates
+
+        if settings is None:
+            from ..config import get_settings
+
+            settings = get_settings()
+        root = agent_templates._root(settings)  # noqa: SLF001
+        templates = agent_templates._catalogue(root)  # noqa: SLF001
+        role_divisions: dict[str, Counter] = {}
+        for t in templates:
+            role_divisions.setdefault(t["role_key"], Counter())[t["division"]] += 1
+        return {"by_id": {t["id"]: t for t in templates}, "role_divisions": role_divisions,
+                "by_name": {t["name"].strip().lower(): t for t in templates},
+                "labels": {t["division"]: t["division_label"] for t in templates},
+                "centroids": agent_templates.division_centroids(root)}
+    except Exception:  # noqa: BLE001 — no catalogue: words alone, as before
+        _log.debug("step staffing: no template catalogue for fit", exc_info=True)
+        return {}
+
+
+def _home_division(candidates: list[dict[str, Any]], book: dict[str, Any]) -> str:
+    """The division the catalogue's templates for the candidates' roles mostly come from: the
+    step's ordinary kind of work (Engineering for the builders). '' with no catalogue."""
+    roles = set()
+    for agent in candidates:
+        entry = _template_of(agent, book)
+        roles.add(str(entry.get("role_key") or "") if entry else str(agent.get("role_key") or ""))
+    counts: Counter = Counter()
+    for role in roles:
+        counts.update((book.get("role_divisions") or {}).get(role) or {})
+    return max(sorted(counts), key=lambda d: counts[d]) if counts else ""
+
+
+def _domains(want: dict[str, float], book: dict[str, Any], home: str) -> dict[str, Any]:
+    """The prompt's domain: {fits: {division: fit}, best: division, home: division} — or {} when
+    the prompt is about no division clearly enough (below DOMAIN_FLOOR) to check one."""
+    centroids = book.get("centroids") or {}
+    if not want or not centroids:
+        return {}
+    fits = {d: _cos(want, c) for d, c in centroids.items()}
+    best = max(fits, key=lambda d: (fits[d], d))
+    if fits[best] < DOMAIN_FLOOR:
+        return {}
+    return {"fits": fits, "best": best, "home": home}
+
+
+def _template_of(agent: dict[str, Any], book: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The catalogue entry an agent's linked template is (by id, by name), or a catalogue
+    template standing as an agent (role_key = its id). None: a plain role agent."""
+    template = agent.get("template") if isinstance(agent.get("template"), dict) else None
+    by_id = book.get("by_id") or {}
+    if template:
+        found = by_id.get(str(template.get("template_id") or "")) or \
+            (book.get("by_name") or {}).get(str(template.get("name") or "").strip().lower())
+        if found:
+            return found
+    return by_id.get(str(agent.get("role_key") or ""))
+
+
+def fit(agent: dict[str, Any], *, stack: Optional[dict[str, Any]], domains: dict[str, Any],
+        book: dict[str, Any]) -> dict[str, Any]:
+    """{mismatch: [why, ...], surface: "ui" | "backend" | ""} for one candidate. Only a
+    TEMPLATE says what stack, domain and surface an agent is for: a plain role agent is a
+    generalist and is never a mismatch."""
+    entry = _template_of(agent, book)
+    if entry is None:
+        return {"mismatch": [], "surface": ""}
+    why: list[str] = []
+    theirs = set(entry.get("languages") or ())
+    ours = set((stack or {}).get("languages") or ())
+    if theirs and ours and not theirs & ours:
+        why.append(f"written for {', '.join(sorted(theirs))}; this project is "
+                   f"{', '.join(sorted(ours))}")
+    if domains:
+        fits, best = domains["fits"], domains["best"]
+        division = entry.get("division") or ""
+        if division != domains.get("home") and division in fits \
+                and fits[division] < DOMAIN_SHARE * fits[best]:
+            labels = book.get("labels") or {}
+            why.append(f"a {labels.get(division, division)} specialist; this prompt is about "
+                       f"{labels.get(best, best)}")
+    surface = ROLE_SURFACES.get(str(entry.get("role_key") or ""), "")
+    surfaces = set((stack or {}).get("surfaces") or ())
+    return {"mismatch": why, "surface": surface if surface in surfaces else ""}
+
+
+def _language_key(label: Any) -> str:
+    """A language as start_project names it ("JavaScript", "C#") as stacks' registry keys it."""
+    from . import stacks
+
+    word = str(label or "").strip()
+    if not word:
+        return ""
+    found = stacks.languages_named(word) + stacks.unsupported_named(word)
+    return found[0] if found else stacks._normalise_language(word)  # noqa: SLF001
+
+
+def stack_of_paths(paths: Iterable[str]) -> dict[str, Any]:
+    """A project's stack from its file list alone (start_project.detect, the importer's own
+    reading): {languages: [registry keys], surfaces: ["ui"] | ["backend"] | []}."""
+    from .ambient.dossier import languages
+    from .start_project import detect
+
+    paths = [str(p) for p in paths]
+    facts = detect(paths)
+    found = [facts.get("language")] + [row["language"] for row in languages(paths)]
+    langs = sorted({k for k in (_language_key(x) for x in found if x) if k})
+    return {"languages": langs, "surfaces": _surfaces(facts.get("runs_as"), bool(langs))}
+
+
+def _surfaces(runs_as: Any, has_code: bool) -> list[str]:
+    if runs_as in UI_RUNS_AS:
+        return ["ui"]
+    return ["backend"] if has_code else []
+
+
+def stack_of_tree(root: Any) -> dict[str, Any]:
+    """`stack_of_paths` over a checkout on disk (a benchmark fixture, a kept checkout)."""
+    from pathlib import Path
+
+    from .ambient.dossier import list_files
+
+    return stack_of_paths(list_files(Path(root)))
+
+
+def project_stack(connection: Connection, project_id: str) -> dict[str, Any]:
+    """The project's stack from what BOSS already read: every repository's dossier (Discovery),
+    else the code graph's file list. {} when neither has been read: no stack is checked."""
+    langs: set[str] = set()
+    surfaces: set[str] = set()
+    try:
+        with connection.begin_nested():
+            rows = connection.execute(text(
+                "SELECT DISTINCT ON (repo) facts FROM project_dossiers WHERE project_id = :p "
+                "ORDER BY repo, built_at DESC"), {"p": project_id}).scalars().all()
+        for facts in rows:
+            facts = facts if isinstance(facts, dict) else {}
+            stack = facts.get("stack") if isinstance(facts.get("stack"), dict) else {}
+            for label in [stack.get("language")] + [row.get("language") for row in
+                                                    facts.get("languages") or []
+                                                    if isinstance(row, dict)]:
+                if label and _language_key(label):
+                    langs.add(_language_key(label))
+            surfaces.update(_surfaces(stack.get("runs_as"), bool(langs)))
+        if not rows:
+            with connection.begin_nested():
+                paths = connection.execute(text(
+                    "SELECT name FROM kg_nodes WHERE project_id = :p AND kind = 'file' "
+                    "AND valid_to IS NULL LIMIT 5000"), {"p": project_id}).scalars().all()
+            if paths:
+                return stack_of_paths(str(p) for p in paths if p)
+    except Exception:  # noqa: BLE001 — nothing read yet: no stack is checked
+        _log.debug("step staffing: no stack read for %s", project_id, exc_info=True)
+        return {}
+    return {"languages": sorted(langs), "surfaces": sorted(surfaces)} if langs or surfaces else {}
+
+
+def eligible(ranked: list[dict[str, Any]], default: str = "") -> list[dict[str, Any]]:
+    """The candidates that may take a step, best first: never a mismatch, and a specialist other
+    than the default only on a STRONG fit."""
+    return [r for r in ranked if r["fit"] == "strong"
+            or (r["role_key"] == default and r["fit"] != "mismatch")]
+
+
+def choose(ranked: list[dict[str, Any]], default: str = "") -> dict[str, Any]:
+    """Who takes a step from `ranked` (best first): {agent, weak, suggested}. The best
+    `eligible` candidate; with none, the plain role agent (`default`, or None: the step's own
+    role). `weak` is True when no candidate fits strongly, and `suggested` is then the best
+    candidate that is not a mismatch (the template a start card may offer), or None."""
+    ok = eligible(ranked, default)
+    agent = ok[0]["role_key"] if ok else (default or None)
+    weak = not any(r["fit"] == "strong" for r in ranked)
+    suggested = next((r["role_key"] for r in ranked if r["fit"] != "mismatch"
+                      and r["role_key"] != agent), None) if weak else None
+    return {"agent": agent, "weak": weak, "suggested": suggested}
 
 
 def is_close(ranked: list[dict[str, Any]]) -> bool:
@@ -261,8 +507,10 @@ def rank_for_brief(connection: Connection, settings: Any, project_id: str, brief
               if a["lifecycle"] == "active" and (a.get("template") or not linked_only)]
     if not agents or not brief.strip():
         return []
-    ranked = rank(brief, {"id": "brief"}, agents, settings=settings)
-    ranked = [r for r in ranked if r["brief_fit"] > 0]
+    ranked = rank(brief, {"id": "brief"}, agents, settings=settings,
+                  stack=project_stack(connection, project_id))
+    # A seat is for a specialist who fits the prompt, never one of another stack or domain.
+    ranked = [r for r in ranked if r["brief_fit"] > 0 and r["fit"] != "mismatch"]
     if len(ranked) > limit and ranked[limit - 1]["score"] == ranked[limit]["score"]:
         ranked = [r for r in ranked if r["score"] > ranked[limit]["score"]]
     return ranked[:limit]
@@ -402,18 +650,41 @@ def _experience(connection: Connection, project_id: str) -> dict[str, dict[str, 
 
 
 def _entry(agent: Optional[str], how: str, why: str, *, default: str = "",
-           alternatives: Iterable[dict[str, Any]] = (), score: Optional[float] = None
-           ) -> dict[str, Any]:
+           alternatives: Iterable[dict[str, Any]] = (), score: Optional[float] = None,
+           weak: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     out: dict[str, Any] = {"agent": agent or None, "how": how, "why": why,
                            "default": default or None,
                            "alternatives": [dict(a) for a in alternatives][:ALTERNATIVES]}
     if score is not None:
         out["score"] = score
+    if weak:
+        # Nothing on this project fits the prompt strongly: the plain role agent runs the step,
+        # and a start card (T5) may offer the best fitting template instead.
+        out.update(weak)
+    return out
+
+
+def _weak(ranked: list[dict[str, Any]], agent: Optional[str]) -> Optional[dict[str, Any]]:
+    """{weak, suggested, suggested_template} when no candidate fits strongly, else None."""
+    picked = choose(ranked, agent or "")
+    if not picked["weak"]:
+        return None
+    best = next((r for r in ranked if r["role_key"] == picked["suggested"]), None)
+    return {"weak": True, "suggested": picked["suggested"],
+            "suggested_template": (best or {}).get("template")}
+
+
+def _weak_why(ranked: list[dict[str, Any]]) -> str:
+    mismatched = [r for r in ranked if r["fit"] == "mismatch"]
+    out = "no agent here fits this prompt's stack and domain clearly"
+    if mismatched:
+        out += f" ({mismatched[0]['role_key']}: {mismatched[0]['mismatch'][0]})"
     return out
 
 
 def _alternatives(ranked: list[dict[str, Any]], picked: str) -> list[dict[str, Any]]:
-    return [{"role_key": r["role_key"], "score": r["score"], "why": "; ".join(r["signals"][:2])}
+    return [{"role_key": r["role_key"], "score": r["score"], "fit": r["fit"],
+             "why": "; ".join(r["mismatch"][:1] or r["signals"][:2])}
             for r in ranked if r["role_key"] != picked]
 
 
@@ -480,6 +751,7 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
                 settings: Any, weights: tuple[dict[str, float], float], model_ready: bool = True,
                 leader: Optional[dict[str, Any]] = None,
                 exclude: frozenset[str] = frozenset(),
+                stack: Optional[dict[str, Any]] = None,
                 ) -> tuple[dict[str, Any], Optional[list[dict[str, Any]]]]:
     """(the entry, the ranked candidates when the rule cannot call it — else None).
 
@@ -522,16 +794,22 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
         if len(pool) == 1:
             return _entry(pool[0]["role_key"], "only_holder",
                           "the only agent on duty holding what this step needs"), None
-        ranked = rank(brief, step, pool, experience=exp, weights=weights)
-        if brief.strip() and not is_close(ranked):
-            top = ranked[0]
+        ranked = rank(brief, step, pool, experience=exp, weights=weights, settings=settings,
+                      stack=stack)
+        ok = eligible(ranked)
+        if brief.strip() and ok and not is_close(ok):
+            top = ok[0]
             return _entry(top["role_key"], "ranked", _ranked_why(top, ranked, ""),
                           alternatives=_alternatives(ranked, top["role_key"]),
                           score=top["score"]), None
+        if brief.strip() and not ok:
+            return _entry(None, "at_run_time", f"{_weak_why(ranked)}; one is picked when it "
+                          "runs", alternatives=_alternatives(ranked, ""),
+                          weak=_weak(ranked, None)), None
         return _entry(None, "at_run_time",
                       "several agents hold what this step needs and none stands out; one is "
                       "picked when it runs", alternatives=_alternatives(ranked, "")), \
-            ranked if brief.strip() else None
+            ok if brief.strip() else None
 
     cap_key, cap = _capability(step)
     default = named if named and named != step_agents.HUMAN else ""
@@ -560,8 +838,16 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
             return _entry(None, "default", f"{default}, this step's default, is on the other "
                           "side of this run (whoever builds never checks); it runs on Auto",
                           default=default), None
-        ranked = rank(brief, step, pool, experience=exp, weights=weights)
-        top = ranked[0]
+        ranked = rank(brief, step, pool, experience=exp, weights=weights, settings=settings,
+                      stack=stack)
+        ok = eligible(ranked)
+        if not ok:
+            return _entry(None, "default", f"{default}, this step's default, is on the other "
+                          f"side of this run (whoever builds never checks), and "
+                          f"{_weak_why(ranked)}; it runs on Auto", default=default,
+                          alternatives=_alternatives(ranked, ""),
+                          weak=_weak(ranked, None)), None
+        top = ok[0]
         return _entry(top["role_key"], "ranked",
                       f"{default}, the default, is on the other side of this run (whoever builds "
                       f"never checks); {_ranked_why(top, ranked, '')}", default=default,
@@ -573,20 +859,29 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
     if not pool or [a["role_key"] for a in pool] == [default]:
         return _entry(default, "default", "the workflow's default; no other agent on this "
                       "project does this kind of work", default=default), None
-    ranked = rank(brief, step, pool, default=default, experience=exp, weights=weights)
-    if not is_close(ranked):
-        top = ranked[0]
+    ranked = rank(brief, step, pool, default=default, experience=exp, weights=weights,
+                  settings=settings, stack=stack)
+    # A mismatch never takes the step, and a specialist moves it from the default only on a
+    # strong fit: with nothing fitting, the plain role agent keeps it and says `weak`.
+    ok = eligible(ranked, default)
+    weak = _weak(ranked, default)
+    if not ok or weak:  # weak: nothing is strong, so `ok` is at most the default itself
+        return _entry(default, "default", f"the workflow's default; {_weak_why(ranked)}",
+                      default=default, alternatives=_alternatives(ranked, default),
+                      weak=weak), None
+    if not is_close(ok):
+        top = ok[0]
         how = "default" if top["role_key"] == default else "ranked"
-        return _entry(top["role_key"], how, _ranked_why(top, ranked, default), default=default,
+        return _entry(top["role_key"], how, _ranked_why(top, ok, default), default=default,
                       alternatives=_alternatives(ranked, top["role_key"]),
-                      score=top["score"]), None
-    near = {r["role_key"] for r in ranked if ranked[0]["score"] - r["score"] < CLOSE_MARGIN}
-    pick = default if default in near else ranked[0]["role_key"]
+                      score=top["score"], weak=weak), None
+    near = {r["role_key"] for r in ok if ok[0]["score"] - r["score"] < CLOSE_MARGIN}
+    pick = default if default in near else ok[0]["role_key"]
     return _entry(pick, "default" if pick == default else "ranked",
                   "the workflow's default; the closest agents are too near to call by rule"
                   if pick == default else
                   f"the closest fit by rule, too near {', '.join(sorted(near - {pick}))} to call",
-                  default=default, alternatives=_alternatives(ranked, pick)), ranked
+                  default=default, alternatives=_alternatives(ranked, pick)), ok
 
 
 def _follow(default: str, leader: Optional[dict[str, Any]], active: list[dict[str, Any]],
@@ -700,6 +995,7 @@ def propose(connection: Connection, settings: Any, project_id: str, spec: dict[s
 
     return plan(spec, brief, _profiles(connection, settings, project_id), settings=settings,
                 passport=_Passports(connection, project_id),
+                stack=project_stack(connection, project_id) if brief.strip() else {},
                 experience=_experience(connection, project_id) if brief.strip() else {},
                 model_ready=bool(model_ready), decide=one_call)
 
@@ -709,7 +1005,7 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
          experience: Optional[dict[str, dict[str, tuple[int, int]]]] = None,
          model_ready: bool = True,
          decide: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]] = None,
-         enabled_: bool = True) -> dict[str, Any]:
+         enabled_: bool = True, stack: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """THE PROPOSAL, over agents already read (`_profiles`): pure, so the staffing matrix is
     tested without a database. `decide(close_steps)` is the ONE batched call, made only when a
     step is close; None is "no model answered"."""
@@ -743,7 +1039,7 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
         return _staff_step(step, brief=brief, agents=agents, passport=passport,
                            experience=experience or {}, settings=settings, weights=weights,
                            model_ready=model_ready, leader=leader,
-                           exclude=other(_capability(step)[0]))
+                           exclude=other(_capability(step)[0]), stack=stack)
 
     for step in spec.get("steps") or []:
         if not isinstance(step, dict) or not step.get("id"):
