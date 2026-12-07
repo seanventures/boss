@@ -2573,11 +2573,17 @@ def _render_ctx_block(title, instructions, criteria, *, service: bool = False,
     from .agent_baseline import BUILD_PRIMER
 
     pe_block = f"\n{pe_context.strip()}\n" if (pe_context and pe_context.strip()) else ""
+    # THE TEMPLATE A/B's RUN-TIME SEAM (BOSSAPP-1579, harness_bench/arms.py): the benchmark's
+    # arm text, sent with every stage's model call. Empty unless the harness benchmark set it
+    # for the build it is running in its own process: an install never sets it.
+    from ..harness_bench.arms import active_block as _bench_arm_block
+
+    arm_block = _bench_arm_block()
     return (
         "=== TASK CONTEXT (shared verbatim across all pipeline stages) ===\n"
         f"{BUILD_PRIMER}"
         f"TASK: {title}\n\n{instructions}\n\nACCEPTANCE CRITERIA:\n{crit}\n"
-        f"{standards}{references}{pe_block}\n"
+        f"{standards}{references}{pe_block}{arm_block}\n"
         "=== END TASK CONTEXT ===\n\n"
     )
 
