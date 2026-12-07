@@ -194,7 +194,9 @@ describe("a build's page keeps what its old page said", () => {
   it("＋ Add a feature is on the header, and opens Project › New work on this app (BOSSAPP-989)", async () => {
     await mount(view());
     const add = $('[data-testid="fx-add-feature"]') as HTMLAnchorElement;
-    expect(add?.textContent).toBe("＋ Add a feature");
+    // A phosphor icon now, never a "＋" glyph (UI walk 2026-12-07, P-7).
+    expect(add?.textContent?.trim()).toBe("Add a feature");
+    expect(add?.querySelector("svg")).not.toBeNull();
     const href = new URLSearchParams(add.getAttribute("href")!.replace(/^\?/, ""));
     expect(href.get("area")).toBe("project");
     expect([href.get("tab"), href.get("compose")]).toEqual(["work", "1"]);

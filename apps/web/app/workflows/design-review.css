@@ -164,3 +164,16 @@
   .wd-steps, .wd-meet { padding: 12px; }
   .wd-fit-more { display: none; }
 }
+
+/* A design that isn't here (D-1): the console's empty state — icon, heading, a line, the ways on. */
+.wd-missing { display: grid; justify-items: center; gap: 10px; text-align: center; padding: 40px 16px; margin: 12px 0;
+  border: 1px dashed var(--border-strong); border-radius: 14px; background: var(--surface-2); }
+.wd-missing-ico { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.wd-missing[data-kind="failed"] .wd-missing-ico { color: var(--amber); background: color-mix(in srgb, var(--amber) 12%, transparent); }
+.wd .wd-missing-ico svg { width: 24px; height: 24px; }
+.wd-missing-h { margin: 0; font-size: var(--fs-title, 1rem); font-weight: 650; color: var(--ink); }
+.wd-missing-line { margin: 0; max-width: 46ch; font-size: var(--fs-meta, .8rem); color: var(--muted); }
+.wd-missing-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
+@media (max-width: 480px) { .wd-missing-acts > * { flex: 1 1 100%; justify-content: center; } }
+.wd-missing a.wf-btn, .wd-missing a.wf-btn:hover { text-decoration: none; }

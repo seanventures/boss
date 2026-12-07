@@ -1,6 +1,6 @@
 """The Runs tab's buckets and words (BOSSAPP-1575, project_experience/runs.py), without a database.
 
-Every run lands in exactly one of running · waiting · done · failed · stopped, from the very
+Every run lands in exactly one of running · stalled · waiting · done · failed · stopped, from the very
 state and status the Work tab gives it; a GOOD run is completed or merged, never a cancelled one.
 """
 from boss_engine.services.project_experience import runs
@@ -8,8 +8,11 @@ from boss_engine.services.project_experience import runs
 
 def test_each_state_and_status_has_one_bucket():
     assert runs.bucket_of({"state": "needs_you", "status": "waiting"}) == "waiting"
-    for state in ("planned", "running", "stalled"):
+    for state in ("planned", "running"):
         assert runs.bucket_of({"state": state, "status": "running"}) == "running"
+    # P-6 (UI walk 2026-12-07): a run that stopped moving is Stalled on Runs too, as on the
+    # Overview and the Work tab — never counted as Running work.
+    assert runs.bucket_of({"state": "stalled", "status": "running"}) == "stalled"
     assert runs.bucket_of({"state": "done", "status": "completed"}) == "done"
     assert runs.bucket_of({"state": "done", "status": "merged"}) == "done"
     # A cancelled run is "done" on the Work tab, but it never succeeded: Stopped.
@@ -65,3 +68,21 @@ def test_a_run_on_a_work_item_the_viewer_may_not_read_is_left_out():
     # No linked work item: nothing to ask; no viewer filter: every row.
     assert runs._visible([{"id": "r3", "work_item_id": None}], lambda ids: 1 / 0) == [{"id": "r3", "work_item_id": None}]
     assert runs._visible(rows, None) == rows
+
+
+def test_the_last_good_runs_proof_never_breaks_the_card():
+    """Review of #480: a fact the card cannot read (the build lookup, its tests, the merged sha)
+    is left out — tests and code_sha None — and the row still answers."""
+    import contextlib
+
+    class Broken:
+        def begin_nested(self):
+            return contextlib.nullcontext()
+
+        def execute(self, *_a, **_k):
+            raise RuntimeError("no such table")
+
+    row = {"id": "wfr_1", "steps": [{"id": "plan", "name": "Plan"}], "links": {}}
+    runs.good_facts(Broken(), "p", row, roster={})
+    assert row["tests"] is None and row["code_sha"] is None
+    assert row["steps"] == [{"id": "plan", "name": "Plan"}]

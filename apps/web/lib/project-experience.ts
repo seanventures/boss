@@ -306,6 +306,8 @@ export type WorkStep = {
   id: string; name: string; kind: string; capability: string | null; stage: StageKey; state: StepState;
   started_at: string; completed_at: string; sub: string;
   waiting_on_person?: boolean;
+  /** WHO DID IT (runs.step_agents_of, on the last good run): the agent, or `you` at a gate. */
+  agent?: Agent | null; you?: boolean; how?: string;
   /** The screens the step's own record opens: its panel meeting, its build, its deploy. */
   refs: { meeting?: string; build?: string; deploy?: string };
 };
@@ -742,6 +744,8 @@ const parseWorkStep = (v: unknown): WorkStep => {
     stage: oneOf(x.stage, STAGE_KEYS, "build"), state: oneOf(x.state, STEP_STATES, "todo"),
     started_at: s(x.started_at), completed_at: s(x.completed_at), sub: s(x.sub),
     ...(x.waiting_on_person === true ? { waiting_on_person: true } : {}),
+    ...(x.agent !== undefined ? { agent: parseAgent(x.agent) } : {}),
+    ...(x.you === true ? { you: true } : {}), ...(s(x.how) ? { how: s(x.how) } : {}),
     refs: { ...(s(r.meeting) ? { meeting: s(r.meeting) } : {}), ...(s(r.build) ? { build: s(r.build) } : {}), ...(s(r.deploy) ? { deploy: s(r.deploy) } : {}) },
   };
 };
@@ -992,10 +996,11 @@ export const parseWork = (v: unknown): WorkList => ({ items: a(o(v).items).map(p
 
 // ── the Runs tab (BOSSAPP-1575) ──────────────────────────────────────────────────────────────
 
-export const RUN_BUCKETS = ["running", "waiting", "done", "failed", "stopped"] as const;
+/** One status per run everywhere (P-6): `stalled` is the Work row's own state, never Running. */
+export const RUN_BUCKETS = ["running", "stalled", "waiting", "done", "failed", "stopped"] as const;
 export type RunBucket = (typeof RUN_BUCKETS)[number];
 export const RUN_BUCKET_WORDS: Record<RunBucket | "all", string> = {
-  all: "All", running: "Running", waiting: "Waiting", done: "Done", failed: "Failed", stopped: "Stopped",
+  all: "All", running: "Running", stalled: "Stalled", waiting: "Waiting", done: "Done", failed: "Failed", stopped: "Stopped",
 };
 /** One run: the Work tab's own row for it, plus its filter bucket, how long it took and where it stopped. */
 /** One of a run's own actions (workflow_run_actions): Rerun, or Retry on its stopped step. */
@@ -1005,7 +1010,15 @@ export type RunRow = WorkItem & {
   /** The row's quiet actions, as the run offers them (enabled or not, and why). */
   actions: RunRowAction[];
   stopped_at: { step_id: string; name: string; state: string; sub: string; index: number; of: number } | null;
+  /** The last good run's proof (runs.good_facts): its build's tests and the commit BOSS merged. */
+  tests?: { passed: boolean; count: number | null; state: string } | null;
+  code_sha?: string | null;
 };
+/** ONE NAME FOR ONE RUN (P-5): the run's own title, as its run view says it; the short label only
+ *  when it has none. The Overview card, the Runs row and Latest activity all say this. */
+export function runName(r: { title?: string; label: string }): string {
+  return (r.title ?? "").trim() || r.label;
+}
 export type Runs = {
   enabled: boolean; items: RunRow[]; counts: Record<RunBucket | "all", number>;
   workflows: { key: string; name: string; count: number }[];
@@ -1018,6 +1031,8 @@ export const parseRunRow = (v: unknown): RunRow => {
     workflow_key: s(x.workflow_key), completed_at: s(x.completed_at),
     actions: a(x.actions).map((y) => o(y)).filter((y) => y.key === "rerun" || y.key === "retry_step")
       .map((y) => ({ key: y.key as RunRowAction["key"], label: s(y.label), enabled: y.enabled === true, reason: s(y.reason), step_id: s(y.step_id), title: s(y.title) })),
+    ...(x.tests && typeof x.tests === "object" ? { tests: { passed: o(x.tests).passed === true, count: nn(o(x.tests).count), state: s(o(x.tests).state) } } : {}),
+    ...(s(x.code_sha) ? { code_sha: s(x.code_sha) } : {}),
     stopped_at: s(st.name) || s(st.step_id) ? { step_id: s(st.step_id), name: s(st.name, s(st.step_id)), state: s(st.state), sub: s(st.sub), index: n(st.index), of: n(st.of) } : null,
   };
 };
@@ -1026,7 +1041,7 @@ export const parseRuns = (v: unknown): Runs => {
   const row = (y: unknown) => (s(o(y).id) ? parseRunRow(y) : null);
   return {
     enabled: x.enabled !== false, items: a(x.items).map(parseRunRow).filter((r) => r.id),
-    counts: { all: n(c.all), running: n(c.running), waiting: n(c.waiting), done: n(c.done), failed: n(c.failed), stopped: n(c.stopped) },
+    counts: { all: n(c.all), running: n(c.running), stalled: n(c.stalled), waiting: n(c.waiting), done: n(c.done), failed: n(c.failed), stopped: n(c.stopped) },
     workflows: a(x.workflows).map((w) => ({ key: s(o(w).key), name: s(o(w).name, s(o(w).key)), count: n(o(w).count) })).filter((w) => w.key),
     last_good: row(x.last_good), latest: row(x.latest), total: nn(x.total), cost_usd: n(x.cost_usd),
   };

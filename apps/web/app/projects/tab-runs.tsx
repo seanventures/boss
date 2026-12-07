@@ -15,11 +15,11 @@
 import React, { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
-  ArrowClockwise, ArrowCounterClockwise, ArrowLeft, ArrowSquareOut, CaretLeft, CaretRight, ChatCircleDots, ClockCounterClockwise, HandPalm, MagnifyingGlass, TreeStructure,
+  ArrowClockwise, ArrowCounterClockwise, ArrowLeft, ArrowSquareOut, CaretLeft, CaretRight, ChatCircleDots, ClockCounterClockwise, FunnelSimpleX, HandPalm, MagnifyingGlass, PencilSimple, TreeStructure,
 } from "@phosphor-icons/react";
 
 import {
-  PX_PATHS, RUN_BUCKETS, RUN_BUCKET_WORDS, parseRuns, pxHref, tookWords, usePxRead, workWhen, writePxUrl,
+  PX_PATHS, RUN_BUCKETS, RUN_BUCKET_WORDS, parseRuns, pxHref, runName, tookWords, usePxRead, workWhen, writePxUrl,
   type RunBucket, type RunRow, type RunRowAction, type Runs,
 } from "../../lib/project-experience";
 import { FX_RUNS } from "../../lib/project-experience-fixtures";
@@ -29,9 +29,31 @@ import { get as dwGet, post as dwPost } from "../workflows/delivery-api";
 import { GatedButton } from "../../components/gated";
 import type { PxCtx } from "./project-page";
 
-export const BUCKET_TONE: Record<RunBucket, "green" | "amber" | "red" | "teal" | "idle"> = {
-  running: "teal", waiting: "amber", done: "green", failed: "red", stopped: "idle",
+/** How long the Runs search waits after the last key before the list follows (P-11). */
+export const SEARCH_PAUSE_MS = 300;
+
+/** The Runs footer (W2a): "6 runs · $4.29 in total", and says so when no cost is on record. */
+export function runsFoot(count: number, usd: number): string {
+  const runs = `${count} run${count === 1 ? "" : "s"}`;
+  if (!count) return runs;
+  return usd > 0 ? `${runs} · $${usd.toFixed(2)} in total` : `${runs} · no cost recorded yet`;
+}
+
+const BUCKET_TIPS: Record<RunBucket, string> = {
+  running: "Runs moving now", stalled: "Runs that started but have not moved for a long while",
+  waiting: "Runs waiting on a person", done: "Runs that finished green", failed: "Runs that failed or timed out", stopped: "Runs a person stopped",
 };
+
+export const BUCKET_TONE: Record<RunBucket, "green" | "amber" | "red" | "teal" | "idle"> = {
+  running: "teal", stalled: "amber", waiting: "amber", done: "green", failed: "red", stopped: "idle",
+};
+
+/** The address keys that belong to the Runs tab alone. */
+export const RUNS_URL_KEYS = ["status", "flow", "rq", "run"] as const;
+/** The patch that drops them, for a move to any other tab. */
+export function leaveRunsUrl(): Record<string, null> {
+  return Object.fromEntries(RUNS_URL_KEYS.map((k) => [k, null]));
+}
 
 /** The Runs tab's place in the address. */
 export type RunsUrl = { status: RunBucket | "all"; flow: string; q: string; run: string };
@@ -68,7 +90,12 @@ export function openRun(ctx: PxCtx, runId: string): void {
 /** A run's step lane: each step as a node (done · now · waiting · failed · todo). */
 export function RunLane({ r, testid }: { r: RunRow; testid?: string }) {
   const steps = r.steps ?? [];
-  if (steps.length) return <Flow testid={testid} nodes={steps.map((s) => ({ label: s.name, state: s.state, title: s.sub || s.name }))} />;
+  // WHO DID EACH STEP (W1 ②): the agent's face on its step, and its name in the tooltip.
+  if (steps.length) return <Flow testid={testid} nodes={steps.map((s) => ({
+    label: s.name, state: s.state,
+    icon: s.you ? <Face agent={{ name: "You" }} size={14} /> : s.agent ? <Face agent={s.agent} size={14} /> : undefined,
+    title: [s.name, s.you ? "You" : s.agent?.name, s.sub].filter(Boolean).join(" · "),
+  }))} />;
   if (r.flow.length) return <Flow testid={testid} nodes={r.flow.map((f) => ({ label: f.label, state: f.state }))} />;
   return null;
 }
@@ -77,7 +104,7 @@ export function stoppedWords(r: RunRow): string {
   if (!r.stopped_at) return "";
   const where = r.stopped_at.name;
   if (r.bucket === "waiting") return `${where} needs you`;
-  if (r.bucket === "running") return r.stopped_at.of ? `${where} · step ${r.stopped_at.index} of ${r.stopped_at.of}` : where;
+  if (r.bucket === "running" || r.bucket === "stalled") return r.stopped_at.of ? `${where} · step ${r.stopped_at.index} of ${r.stopped_at.of}` : where;
   if (r.bucket === "stopped") return `Stopped at ${where}`;
   return r.stopped_at.sub ? `${where}: ${r.stopped_at.sub}` : `Stopped at ${where}`;
 }
@@ -94,6 +121,13 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
   const u = useRunsUrl();
   const [typed, setTyped] = useState(u.q);
   useEffect(() => { setTyped(u.q); }, [u.q]);
+  // SEARCH AS YOU TYPE (P-11): the list follows the words after a short pause; Enter is instant.
+  useEffect(() => {
+    const want = typed.trim();
+    if (want === u.q) return;
+    const t = setTimeout(() => writePxUrl({ drawer: null, rq: want || null }, "replace"), SEARCH_PAUSE_MS);
+    return () => clearTimeout(t);
+  }, [typed, u.q]);
   const read = usePxRead<Runs>(PX_PATHS.runs(ctx.projectId, { status: u.status, wf: u.flow, q: u.q, limit: 100 }), parseRuns, { everyMs: 15_000, demo: () => demoRuns(u) });
   const set = (patch: Record<string, string | null>, mode: "push" | "replace" = "push") => writePxUrl({ drawer: null, ...patch }, mode);
   const runs = read.data;
@@ -102,9 +136,9 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
     <div className="px-stack" data-testid="px-runs">
       <div className="px-row px-wrap" style={{ justifyContent: "space-between" }}>
         <span className="px-filters" role="group" aria-label="Show runs" data-testid="px-runs-filters">
-          {(["all", ...RUN_BUCKETS] as const).map((b) => (
+          {(["all", ...RUN_BUCKETS] as const).filter((b) => b !== "stalled" || u.status === b || (runs?.counts.stalled ?? 0) > 0).map((b) => (
             <button key={b} type="button" className="px-filter" aria-pressed={u.status === b} data-testid={`px-runs-f-${b}`}
-                    title={b === "all" ? "Every run of this project" : `Runs that are ${RUN_BUCKET_WORDS[b].toLowerCase()}`}
+                    title={b === "all" ? "Every run of this project" : BUCKET_TIPS[b]}
                     onClick={() => set({ status: b === "all" ? null : b })}>
               {RUN_BUCKET_WORDS[b]} <span className="px-mono">{runs?.counts[b] ?? 0}</span></button>
           ))}
@@ -121,7 +155,7 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
           <form className="px-row" style={{ gap: 4 }} role="search" onSubmit={(e) => { e.preventDefault(); set({ rq: typed.trim() || null }, "replace"); }}>
             <MagnifyingGlass size={13} aria-hidden />
             <input className="px-input" style={{ width: 160 }} placeholder="Search runs" value={typed} aria-label="Search runs" data-testid="px-runs-search"
-                   title="Words in the run's name or workflow, or #N; Enter searches" onChange={(e) => setTyped(e.target.value)} />
+                   title="Words in the run's name or workflow, or #N; the list follows as you type" onChange={(e) => setTyped(e.target.value)} />
           </form>
         </span>
       </div>
@@ -131,6 +165,10 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
         : <Loading rows={4} label="Loading runs" />)
         : runs.items.length ? (
           <section className="px-card" aria-label="Runs" style={{ padding: 0 }}>
+            {/* W2a: the columns, named once above the rows. */}
+            <div className="px-runs-head px-hide-phone" aria-hidden data-testid="px-runs-head">
+              <span>Status</span><span>Run · steps</span><span>Agents · started · took · cost</span><span /><span />
+            </div>
             <div role="list" data-testid="px-runs-list">
               {runs.items.map((r) => <RunListRow key={r.id} r={r} ctx={ctx} onOpen={() => set({ run: r.id })} onActed={read.refresh} />)}
             </div>
@@ -138,13 +176,14 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
         ) : (
           <Empty icon={ClockCounterClockwise} title={u.status !== "all" || u.flow || u.q ? "No runs match" : "No runs yet"} testid="px-runs-empty"
                  line={u.status !== "all" || u.flow || u.q ? "Try All, or another workflow." : "A run starts when you press Change, or when a workflow runs on this project."}>
-            {u.status !== "all" || u.flow || u.q ? <button type="button" className="px-btn" data-testid="px-runs-clear" onClick={() => set({ status: null, flow: null, rq: null })}>Show all runs</button>
-              : <button type="button" className="px-btn" data-kind="primary" onClick={() => ctx.newWork?.()}>Change</button>}
+            {u.status !== "all" || u.flow || u.q ? <button type="button" className="px-btn" data-testid="px-runs-clear" title="Clear the filters and the search"
+                                                            onClick={() => set({ status: null, flow: null, rq: null })}><FunnelSimpleX size={13} aria-hidden /> Show all runs</button>
+              : <button type="button" className="px-btn" data-kind="primary" title="Describe a change; BOSS builds it (N)" onClick={() => ctx.newWork?.()}><PencilSimple size={13} weight="bold" aria-hidden /> Change</button>}
           </Empty>
         )}
       {runs ? (
         <div className="px-row px-faint" style={{ fontSize: "var(--fs-meta)", justifyContent: "space-between" }} data-testid="px-runs-foot">
-          <span>{runs.items.length} run{runs.items.length === 1 ? "" : "s"}{runs.cost_usd ? ` · $${runs.cost_usd.toFixed(2)} in total` : ""}</span>
+          <span data-testid="px-runs-total">{runsFoot(runs.items.length, runs.cost_usd)}</span>
           <a href={pxHref(`?project_id=${encodeURIComponent(ctx.projectId)}&area=delivery_workflows`)} data-testid="px-runs-all-workflows"
              title="Every run, of every project, in Workflows">All workflows in Workflows <ArrowSquareOut size={10} aria-hidden /></a>
         </div>
@@ -202,12 +241,11 @@ export function RunRowActions({ r, ctx, onActed }: { r: RunRow; ctx: PxCtx; onAc
 
 function RunListRow({ r, ctx, onOpen, onActed }: { r: RunRow; ctx: PxCtx; onOpen: () => void; onActed?: () => void }) {
   return (
-    <div role="listitem" className="px-wk" data-s={r.state} data-testid={`px-runs-row-${r.id}`} onClick={onOpen}
-         style={{ cursor: "pointer", gridTemplateColumns: "auto minmax(0, 1fr) auto auto auto" }}>
+    <div role="listitem" className="px-wk px-runs-row" data-s={r.state} data-testid={`px-runs-row-${r.id}`} onClick={onOpen}>
       <Tag tone={BUCKET_TONE[r.bucket]}>{RUN_BUCKET_WORDS[r.bucket]}</Tag>
       <span style={{ minWidth: 0 }}>
         <button type="button" className="px-wk-t px-ell" style={{ display: "block", maxWidth: "100%" }} data-testid={`px-runs-open-${r.id}`}
-                title={`Open this run — ${r.title || r.label}`} onClick={(e) => { e.stopPropagation(); onOpen(); }}>{r.label}</button>
+                title={`Open this run — ${runName(r)}`} onClick={(e) => { e.stopPropagation(); onOpen(); }}>{runName(r)}</button>
         <span className="px-wk-sub">
           <span>{r.workflow}{r.run_number ? ` #${r.run_number}` : ""}</span>
           {r.links.pr ? <span className="px-mono">PR #{r.links.pr.number}</span> : null}
@@ -248,9 +286,9 @@ function RunView({ ctx, runId, list }: { ctx: PxCtx; runId: string; list: RunRow
       <div className="px-row px-wrap">
         <button type="button" className="px-btn" data-size="s" data-testid="px-run-back" title="Back to the runs, with your filters" onClick={() => go(null)}>
           <ArrowLeft size={13} weight="bold" aria-hidden /> Runs</button>
-        <button type="button" className="px-icon-btn" data-testid="px-run-prev" disabled={!prev} aria-label="Newer run" title={prev ? `Newer: ${prev.label}` : "No newer run"} onClick={() => prev && go(prev.id)}>
+        <button type="button" className="px-icon-btn" data-testid="px-run-prev" disabled={!prev} aria-label="Newer run" title={prev ? `Newer: ${runName(prev)}` : "No newer run"} onClick={() => prev && go(prev.id)}>
           <CaretLeft size={14} aria-hidden /></button>
-        <button type="button" className="px-icon-btn" data-testid="px-run-next" disabled={!next} aria-label="Older run" title={next ? `Older: ${next.label}` : "No older run"} onClick={() => next && go(next.id)}>
+        <button type="button" className="px-icon-btn" data-testid="px-run-next" disabled={!next} aria-label="Older run" title={next ? `Older: ${runName(next)}` : "No older run"} onClick={() => next && go(next.id)}>
           <CaretRight size={14} aria-hidden /></button>
         {shown ? <Tag tone={BUCKET_TONE[shown.bucket]}>{RUN_BUCKET_WORDS[shown.bucket]}</Tag> : null}
         {shown ? <span className="px-faint px-mono" style={{ fontSize: "var(--fs-meta)" }}>{[shown.workflow + (shown.run_number ? ` #${shown.run_number}` : ""), workWhen(shown), tookWords(shown.took_s)].filter(Boolean).join(" · ")}</span> : null}
