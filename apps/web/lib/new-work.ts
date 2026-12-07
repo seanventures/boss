@@ -134,11 +134,7 @@ export async function understand(projectId: string, body: UnderstandBody, ms = 5
 
 // ── Helm's plan, in detail (the Workflow chip, the other chips' defaults) ──────────────────────
 /** A workflow step; `approve` is what a person approves there ("the PRD", "the deploy"). */
-export type Step = { id: string; label: string; you: boolean; approve: string; agent: Agent | null;
-  /** The chip may name another agent for this run (never a gate, never a workflow-named agent). */
-  swappable?: boolean;
-  /** Why this agent: the chip's tooltip, in the engine's words. */
-  why?: string };
+export type Step = { id: string; label: string; you: boolean; approve: string; agent: Agent | null };
 export type OptionDetail = { key: string; steps: number; approvals: string[]; minutes: number | null; usd: number | null; was: string };
 export type Target = { id: string; label: string; environment: string; app: string; url: string; port: number | null; prod: boolean };
 export type NwDefaults = {
@@ -181,8 +177,6 @@ export type PlanDetail = WorkPlan & {
   /** Only when an app was asked for: the anchor, or why that app is not one of this project's. */
   anchor?: Anchor | null; anchorError?: string;
   appChoices?: { runId: string; app: string }[];
-  /** The agents on duty a chip may put on a step (W4a). */
-  crew?: Agent[];
 };
 
 /** THE BRIEF'S LIMIT (AR-21): the engine's MAX_DIRECTIVE (services/project_experience/add_project.py)
@@ -242,9 +236,7 @@ export const parsePlanDetail = (v: unknown): PlanDetail => {
     ...("anchor" in x ? { anchor: parseAnchor(x.anchor) } : {}),
     ...(s(x.anchor_error) ? { anchorError: s(x.anchor_error) } : {}),
     appChoices: a(x.app_choices).map((item) => ({ runId: s(o(item).run_id), app: s(o(item).app) })),
-    steps: a(x.steps).map((z) => ({ id: s(o(z).id), label: s(o(z).label), you: o(z).you === true, approve: s(o(z).approve), agent: parseAgent(o(z).agent),
-                                    swappable: o(z).swappable === true, why: s(o(z).why) })).filter((z) => z.label),
-    crew: a(x.crew).map(parseAgent).filter((z): z is Agent => Boolean(z)),
+    steps: a(x.steps).map((z) => ({ id: s(o(z).id), label: s(o(z).label), you: o(z).you === true, approve: s(o(z).approve), agent: parseAgent(o(z).agent) })).filter((z) => z.label),
     optionDetail,
     defaults: d ? {
       tracker: tracker && s(tracker.provider) ? { provider: s(tracker.provider), name: s(tracker.name), where: s(tracker.where), connected: tracker.connected === true } : null,
@@ -277,8 +269,6 @@ export type StartFields = {
   quality_bar?: string;
   /** Execution lane (BOSSAPP-799): quick fix vs full workflow vs auto triage. */
   lane?: "auto" | "quick" | "full";
-  /** WHO DOES WHAT, as the person changed it on the chips (W4a): {step id: agent role}. Start only. */
-  step_agents?: Record<string, string>;
 };
 
 /** The body Start and Add to Next send: the words, the confirmed brief, the chips. */
@@ -297,7 +287,6 @@ export function workBody(kind: WorkKind, text: string, f: StartFields): R {
     ...(f.profile ? { profile: f.profile } : {}),
     ...(f.quality_bar ? { quality_bar: f.quality_bar } : {}),
     ...(f.lane && f.lane !== "auto" ? { lane: f.lane } : {}),
-    ...(f.step_agents && Object.keys(f.step_agents).length ? { step_agents: f.step_agents } : {}),
   };
 }
 

@@ -45,7 +45,7 @@ class _Runs:
         self.runs = runs
 
     def list_runs(self, project_id, limit):
-        return self.runs
+        return self.runs[:limit]
 
 
 def _run(run_id, title, status="completed", **fctx):
@@ -54,17 +54,47 @@ def _run(run_id, title, status="completed", **fctx):
 
 
 def test_choices_group_runs_into_apps_as_every_app_view_does():
-    """A follow-up build of an app is the same app (its lineage), a failed-only app is not a
-    choice, and BOSS's own housekeeping builds are never offered. A second app in the same
-    repository is an app when a person declared it one (new_app)."""
-    runs = [_run("crun_b2", "Lead Inbox", root_run_id="crun_b1", new_app=True),
+    """A follow-up build of an app is the same app (its lineage), a failed-only lineage that is
+    not the repository's first is not a choice, and BOSS's own housekeeping builds are never
+    offered.
+
+    LEGACY UNDECLARED SECOND APP (behaviour change, UI walk 2026-12-07): Lead Inbox was built
+    beside Order Board in the same repository before new-app doors declared themselves. It is no
+    longer offered in New work's picker — only the repository's first app is; Lead Inbox's own
+    page still builds onto it (`app=` names its build)."""
+    runs = [_run("crun_b2", "Lead Inbox", root_run_id="crun_b1"),
             _run("crun_c1", "Ticket Desk", status="failed"),
             _run("crun_q1", "Captain: QUALITY IMPROVE PASS"),
+            _run("crun_b1", "Lead Inbox"),
+            _run("crun_a1", "Order Board")]
+    choices = new_work.app_choices(_Runs(runs), "p")
+    assert [c["run_id"] for c in choices] == ["crun_a1"]
+
+
+def test_a_declared_second_app_in_the_same_repository_is_offered():
+    runs = [_run("crun_b2", "Lead Inbox", root_run_id="crun_b1", new_app=True),
             _run("crun_b1", "Lead Inbox", new_app=True),
             _run("crun_a1", "Order Board")]
     choices = new_work.app_choices(_Runs(runs), "p")
     assert [c["run_id"] for c in choices] == ["crun_b2", "crun_a1"]
     assert [c["app"] for c in choices] == ["Lead Inbox", "Order Board"]
+
+
+def test_the_first_app_is_found_beyond_the_newest_window():
+    """Review of #480: on a busy project the 200 newest builds are all changes; the app built
+    first is older than the window and is still THE app — never the oldest bump in view."""
+    bumps = [_run(f"crun_bump{i:03d}", f"Open draft PR bumping dep {i}") for i in range(250)]
+    runs = bumps + [_run("crun_app2", "HelpDesk", root_run_id="crun_app1"),
+                    _run("crun_app1", "HelpDesk")]
+    choices = new_work.app_choices(_Runs(runs), "p")
+    assert [c["run_id"] for c in choices] == ["crun_app2"]
+
+
+def test_a_first_app_whose_builds_all_failed_is_still_the_app():
+    runs = [_run("crun_bump", "Open draft PR bumping esbuild"),
+            _run("crun_app2", "HelpDesk", status="failed", root_run_id="crun_app1"),
+            _run("crun_app1", "HelpDesk", status="failed")]
+    assert [c["run_id"] for c in new_work.app_choices(_Runs(runs), "p")] == ["crun_app2"]
 
 
 def test_a_change_to_the_repository_is_not_an_app():

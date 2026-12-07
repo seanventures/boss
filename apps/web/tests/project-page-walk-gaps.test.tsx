@@ -5,8 +5,8 @@
  *
  *   P-1   Change lists REAL apps only (the engine's app_choices) and never sends the person to
  *         "the app's own page": one app → no picker, Start open; several → the picker asks here.
- *   P-4   the composer is "Change <app> onto <branch>", Picked for you folds into one line, and
- *         Who does what shows each step's agent before Start — swappable, sent as step_agents.
+ *   P-4   the composer is "Change <app> onto <branch>" and Picked for you folds into one line.
+ *         Step agents and swaps are T5's start card (#483), mounted here once it lands.
  *   P-5   the Last good run says the run's own title, each step's agent, its tests and its code.
  *   P-6   a run that stopped moving is Stalled on Runs too (one status, one source).
  *   P-7   the build chip says the build's own word (Blocked), and the drawer's Change it opens
@@ -30,13 +30,12 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { ProjectPage } from "../app/projects/project-page";
-import { WhoDoesWhat } from "../app/projects/new-work";
 import { buildChipWords, buildWord, latestBuild, testsWords } from "../app/projects/run-cards";
 import { RUNS_URL_KEYS, leaveRunsUrl, runsFoot, SEARCH_PAUSE_MS } from "../app/projects/tab-runs";
 import { activityWord } from "../app/projects/tab-overview";
 import { DesignMissing } from "../app/workflows/design-review";
 import { stopReasonParts } from "../app/workflows/stop-reason";
-import { composerApp, pickedWords, parsePlanDetail, workBody } from "../lib/new-work";
+import { composerApp, pickedWords } from "../lib/new-work";
 import { RUN_BUCKETS, parseRuns, runName, type WorkItem } from "../lib/project-experience";
 import { shownArea } from "../lib/shell-heading";
 import { moveToArea } from "../app/url-intent";
@@ -68,11 +67,10 @@ const pick = async (el: Element | null, value: string) => {
 
 const HELM = { name: "Helm", role_key: "engineering_captain", avatar: {} };
 const FERN = { name: "Fern", role_key: "frontend_engineer", avatar: {} };
-const VERA = { name: "Vera", role_key: "adversarial_reviewer", avatar: {} };
 const STEPS = [
-  { id: "plan", label: "Plan", you: false, agent: HELM, swappable: false, why: "the workflow names this agent for the step" },
-  { id: "build", label: "Build", you: false, agent: FERN, swappable: true, why: "the step's usual agent; you can change it" },
-  { id: "deploy", label: "Deploy", you: true, approve: "the deploy", swappable: false },
+  { id: "plan", label: "Plan", you: false, agent: HELM },
+  { id: "build", label: "Build", you: false, agent: FERN },
+  { id: "deploy", label: "Deploy", you: true, approve: "the deploy" },
 ];
 const FIVE = ["Order Board", "Lead Inbox", "Ticket Desk", "Wiki", "Chat"].map((app, i) => ({ run_id: `crun_app${i}`, app }));
 
@@ -80,7 +78,7 @@ function engine(plan: (search: URLSearchParams) => Record<string, unknown>) {
   return stubFetch((c: Call) => {
     if (c.method === "GET" && c.path === `/v1/projects/${P}/work/plan`) {
       const q = new URLSearchParams(c.search);
-      return { body: { ...FX_WORK_PLAN, steps: STEPS, crew: [HELM, FERN, VERA], kind: q.get("kind"), ...plan(q) } };
+      return { body: { ...FX_WORK_PLAN, steps: STEPS, kind: q.get("kind"), ...plan(q) } };
     }
     if (c.method === "POST" && c.path === `/v1/projects/${P}/work/understand`) return { body: { status: "empty" } };
     if (c.method === "GET" && c.path === `/v1/projects/${P}/runs`) return { body: FX_RUNS };
@@ -149,47 +147,19 @@ describe("P-1: Change builds onto this project's real app, from this page", () =
 });
 
 describe("P-4: the composer reads like W4a", () => {
-  it("Picked for you is one line, opened by Change; Who does what shows each step's agent before Start", async () => {
+  it("Picked for you is one line, opened by Change; no agent swap here (T5's start card owns it, #483)", async () => {
     engine(() => ({ app_choices: [], anchor: null }));
     await openComposer();
     expect(tid("px-nw-picked-line")!.textContent).toMatch(/Normal/);
     expect(tid("px-nw-defs-box")!.hasAttribute("hidden")).toBe(true);
     await press(tid("px-nw-picked-toggle"));
     expect(tid("px-nw-defs-box")!.hasAttribute("hidden")).toBe(false);
-    const chips = [...document.querySelectorAll("[data-testid='px-nw-who-chip']")].map((c) => c.textContent);
-    expect(chips).toEqual(["1PlanHelm", "2BuildFern", "3DeployYou"]);
-    // A workflow-named step and a gate cannot be swapped; a soft default can.
-    expect(tid("px-nw-who-swap-plan")).toBeNull();
-    expect(tid("px-nw-who-swap-deploy")).toBeNull();
-    expect(tid("px-nw-who-swap-build")).not.toBeNull();
-  });
-
-  it("a swapped step agent goes with Start as step_agents (never with Add to Next)", async () => {
-    const calls = engine(() => ({ app_choices: [], anchor: null }));
-    await openComposer();
-    await type(tid("px-compose-text"), "Add CSV export");
-    await press(tid("px-nw-who-swap-build"));
-    const vera = [...tid("px-nw-who-menu-build")!.querySelectorAll("button")].find((b) => b.textContent?.includes("Vera"));
-    await press(vera ?? null);
-    expect([...document.querySelectorAll("[data-testid='px-nw-who-chip']")][1].textContent).toContain("Vera");
-    await press(start());
-    const sent = calls.find((c) => c.method === "POST" && c.path === `/v1/projects/${P}/work`);
-    expect((sent?.body as Record<string, unknown>)?.step_agents).toEqual({ build: "adversarial_reviewer" });
-  });
-
-  it("WhoDoesWhat says why in each tooltip; pickedWords folds the picks", () => {
-    const host = document.createElement("div"); document.body.appendChild(host);
-    const root: Root = createRoot(host);
-    act(() => { root.render(<WhoDoesWhat steps={STEPS as never} />); });
-    const tips = [...host.querySelectorAll(".px-nw-who-btn")].map((b) => b.getAttribute("title") ?? "");
-    expect(tips[0]).toContain("the workflow names this agent");
-    expect(tips[2]).toContain("You approve the deploy");
-    act(() => { root.unmount(); }); host.remove();
+    expect(tid("px-nw-who")).toBeNull();
     expect(pickedWords({ workflow: "Minor Feature", priority: "Normal", profile: "Balanced", quality: "Standard", issue: "no issue" }))
       .toBe("Minor Feature · Normal · Balanced · Standard · no issue");
-    expect(workBody("feature", "x", { brief: null, priority: "normal", notify: "", issue: { mode: "none" }, step_agents: { build: "qa" } }).step_agents).toEqual({ build: "qa" });
-    expect(parsePlanDetail({ steps: STEPS, crew: [HELM] }).crew?.[0].name).toBe("Helm");
   });
+
+
 });
 
 // ── P-5 / P-6 / P-10 / P-11: the last good run and Runs ──────────────────────────────────────
@@ -349,7 +319,7 @@ describe("controls call their real routes and say what happened", () => {
   it("Change › Start refused by the server: the composer stays open with the server's words, the draft kept", async () => {
     stubFetch((c: Call) => {
       if (c.method === "POST" && c.path === `/v1/projects/${P}/work`) return { status: 500, body: { error: "boom", message: "The start door is down" } };
-      if (c.method === "GET" && c.path === `/v1/projects/${P}/work/plan`) return { body: { ...FX_WORK_PLAN, steps: STEPS, crew: [], ...ONE } };
+      if (c.method === "GET" && c.path === `/v1/projects/${P}/work/plan`) return { body: { ...FX_WORK_PLAN, steps: STEPS, ...ONE } };
       if (c.method === "POST") return { body: { status: "empty" } };
       const m = c.path.match(/^\/v1\/projects\/([^/]+)\/(overview|work|knowledge|deployments|onboarding|settings|health)$/);
       if (m) return { body: ({ overview: FX_OVERVIEW, work: FX_WORK, knowledge: FX_KNOWLEDGE, deployments: FX_DEPLOYMENTS,
@@ -447,5 +417,38 @@ describe("controls call their real routes and say what happened", () => {
     const chip = tid("px-head-build") ?? tid("px-ov-build");
     await press(chip);
     expect(new URLSearchParams(window.location.search).get("drawer")).toMatch(/^cockpit:crun_/);
+  });
+});
+
+// ── review of #480 ────────────────────────────────────────────────────────────────────────────
+describe("review of #480", () => {
+  it("a link into another area carries its params through switchAreaWith, never a bare boss:navigate", async () => {
+    const { readFileSync, readdirSync, statSync } = await import("node:fs");
+    const { join, relative } = await import("node:path");
+    const root = join(__dirname, "..");
+    const files: string[] = [];
+    const walk = (d: string) => {
+      for (const n of readdirSync(d)) {
+        if (n === "node_modules" || n.startsWith(".") || n === "tests") continue;
+        const p = join(d, n);
+        if (statSync(p).isDirectory()) walk(p); else if (/\.tsx?$/.test(n)) files.push(p);
+      }
+    };
+    for (const d of ["app", "lib", "components"]) walk(join(root, d));
+    // AREA_ONE_SHOT_PARAMS (url-intent.ts) are dropped by the shell's area switch; only
+    // switchAreaWith writes the new area FIRST so its params survive. A `boss:navigate` naming an
+    // area is that switch — allowed only where no params ride with it (AreaLink) or in the helper.
+    const allowed = new Set(["app/url-intent.ts", "app/area-link.tsx"]);
+    const offenders = files.filter((f) => /["']boss:navigate["']\s*,\s*\{\s*detail\s*:/.test(readFileSync(f, "utf-8")))
+      .map((f) => relative(root, f)).filter((f) => !allowed.has(f));
+    expect(offenders).toEqual([]);
+  });
+
+  it("the stop reason's colours are tokens, never a raw hex", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const css = readFileSync(join(__dirname, "..", "app", "globals.css"), "utf-8");
+    const rules = css.split("\n").filter((l) => /dw-stop-(reason|ico|more)/.test(l) || /^\s+(padding|background).*d29922/.test(l));
+    expect(rules.join("\n")).not.toMatch(/#[0-9a-f]{3,6}\b/i);
   });
 });

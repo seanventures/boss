@@ -68,3 +68,21 @@ def test_a_run_on_a_work_item_the_viewer_may_not_read_is_left_out():
     # No linked work item: nothing to ask; no viewer filter: every row.
     assert runs._visible([{"id": "r3", "work_item_id": None}], lambda ids: 1 / 0) == [{"id": "r3", "work_item_id": None}]
     assert runs._visible(rows, None) == rows
+
+
+def test_the_last_good_runs_proof_never_breaks_the_card():
+    """Review of #480: a fact the card cannot read (the build lookup, its tests, the merged sha)
+    is left out — tests and code_sha None — and the row still answers."""
+    import contextlib
+
+    class Broken:
+        def begin_nested(self):
+            return contextlib.nullcontext()
+
+        def execute(self, *_a, **_k):
+            raise RuntimeError("no such table")
+
+    row = {"id": "wfr_1", "steps": [{"id": "plan", "name": "Plan"}], "links": {}}
+    runs.good_facts(Broken(), "p", row, roster={})
+    assert row["tests"] is None and row["code_sha"] is None
+    assert row["steps"] == [{"id": "plan", "name": "Plan"}]

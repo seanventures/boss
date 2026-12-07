@@ -29,7 +29,7 @@ import { createPortal } from "react-dom";
 import {
   ArrowSquareOut, ArrowsIn, ArrowsOut, ArrowsVertical, Bug, CaretDoubleUp, CaretDown, ChatCircleDots, Check, Database, Equals, File as FileIcon,
   FileCode, FilePy, FileTs, FileTsx, GitBranch, GitMerge, GithubLogo, Globe, Graph, Hammer, Link as LinkIcon, ListPlus, MagnifyingGlass,
-  CaretUp, Gear, PaperPlaneTilt, Paperclip, PencilSimpleLine, Play, Plus, PlusCircle, RocketLaunch, SlidersHorizontal, Sparkle, Ticket, Trash, UserCircle, X,
+  CaretUp, PaperPlaneTilt, Paperclip, PencilSimpleLine, Play, Plus, PlusCircle, RocketLaunch, SlidersHorizontal, Sparkle, Ticket, Trash, UserCircle, X,
 } from "@phosphor-icons/react";
 
 import { GatedButton, useGate } from "../../components/gated";
@@ -137,8 +137,6 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const [back, setBack] = useState(Boolean(restored));
   // PICKED FOR YOU folds into one line (W4a); "Change" opens the chips.
   const [pickedOpen, setPickedOpen] = useState(false);
-  // WHO DOES WHAT, changed on a chip (W4a): {step id: role key}, sent with Start.
-  const [stepPicks, setStepPicks] = useState<Record<string, string>>({});
   const [chat, setChat] = useState<ChatMsg[]>(restored?.chat ?? []);
   const [brief, setBrief] = useState<Brief | null>(restored?.brief ?? null);
   const [status, setStatus] = useState<Status>(restored?.brief ? "ready" : "idle");
@@ -396,7 +394,6 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     ...(newApp ? { new_app: true } : anchorApp || p?.anchor?.runId ? { app: anchorApp || p?.anchor?.runId } : { infer_app: true }),
     ...(runProfile ? { profile: runProfile } : {}),
     ...(barPick && barPick !== projectBar ? { quality_bar: barPick } : {}),
-    ...(Object.keys(stepPicks).length ? { step_agents: stepPicks } : {}),
   });
   const locked = Boolean(refusal) && unaccepted(refusal, startAnyway).length > 0;
   // THE BRIEF'S LENGTH (AR-21): never cut; a counter near the limit, Start held past it.
@@ -450,10 +447,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     if (!text.trim() || busy || len.over || anchorApp) return;
     setBusy("next"); setSaid({ text: "" });
     try {
-      // Add to Next keeps no step agents: the plan route takes the work, not its staffing.
-      const forNext: Parameters<typeof addToNext>[3] = { ...fields([]) };
-      delete forNext.step_agents;
-      const r = await addToNext(pid, kind, words(), forNext);
+      const r = await addToNext(pid, kind, words(), fields([]));
       if (!r.ok) { setSaid({ text: r.error ?? "It wasn't added.", tone: "red" }); return; }
       const at = typeof r.body?.position === "number" ? r.body.position : null;
       writeDraft(pid, null);
@@ -903,8 +897,6 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
           </div>
           {side}
           <div className="px-nw-main px-nw-bot">
-            {steps.length ? <WhoDoesWhat steps={steps} crew={p?.crew ?? []} picks={stepPicks}
-                                         onPick={(id, role) => setStepPicks((x) => { const n = { ...x }; if (role) n[id] = role; else delete n[id]; return n; })} /> : null}
             <div className="px-row px-nw-picked" data-testid="px-nw-picked">
               <span className="px-lbl">Picked for you</span>
               <span className="px-ell px-nw-picked-line" data-testid="px-nw-picked-line" title={pickedLine}>{pickedLine}</span>
@@ -917,10 +909,8 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
                       data-testid="px-nw-picked-toggle" title={pickedOpen ? "Fold the picks back into one line" : "Change the workflow, priority, profile, quality, issue, tell or target"}>
                 {pickedOpen ? <CaretUp size={12} aria-hidden /> : <SlidersHorizontal size={12} aria-hidden />} {pickedOpen ? "Done" : "Change"}</button>
             </div>
-            <div id="px-nw-defs-box" className="px-nw-defs-box" hidden={!pickedOpen} data-testid="px-nw-defs-box">{defs}{steps.length ? planBox : null}</div>
-            {/* Who does what (above) is the plan when the workflow's steps are known (W4a); the
-                station strip folds in with the other picks, still one press away. */}
-            {steps.length ? null : planBox}
+            <div id="px-nw-defs-box" className="px-nw-defs-box" hidden={!pickedOpen} data-testid="px-nw-defs-box">{defs}</div>
+            {planBox}
             {refusal ? (
               <div className="px-nw-refused" data-testid="px-compose-readiness">
                 <ReadinessPanel readiness={refusal} accepted={startAnyway} onAccept={setStartAnyway} projectId={pid} />
@@ -953,66 +943,6 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   );
   // Above the whole console (the rail too), like every sheet: a portal on the body.
   return typeof document === "undefined" ? modal : createPortal(modal, document.body);
-}
-
-/**
- * WHO DOES WHAT (W4a, T5): each step of the workflow Start runs, with the agent who does it —
- * or You at a gate — shown BEFORE Start. A chip's tooltip says why that agent: the workflow's
- * step names it, or this project's crew fills the seat.
- */
-export function WhoDoesWhat({ steps, crew = [], picks = {}, onPick }: {
-  steps: { id: string; label: string; you: boolean; approve: string; agent: Agent | null; swappable?: boolean; why?: string }[];
-  crew?: Agent[]; picks?: Record<string, string>; onPick?: (stepId: string, role: string | null) => void;
-}) {
-  const [open, setOpen] = useState<string | null>(null);
-  return (
-    <div className="px-nw-who-does" data-testid="px-nw-who">
-      <span className="px-lbl">Who does what</span>
-      <ol className="px-nw-who-list">
-        {steps.map((s, i) => {
-          const picked = picks[s.id] ? crew.find((c) => c.role_key === picks[s.id]) ?? null : null;
-          const agent = picked ?? s.agent;
-          const who = s.you ? "You" : agent?.name ?? "BOSS picks";
-          const why = s.you ? `You approve ${s.approve || s.label.toLowerCase()} here; nothing passes this gate without you`
-            : picked ? `${picked.name}: changed by you for this run`
-            : agent ? `${agent.name}${agent.role ? ` (${agent.role})` : ""}: ${s.why || "the step's agent"}`
-            : s.why || "BOSS picks the agent when the step starts";
-          const canSwap = Boolean(onPick) && !s.you && s.swappable !== false && crew.length > 0;
-          const key = `${s.id}-${i}`;
-          const body = (
-            <>
-              <span className="px-nw-who-n" aria-hidden>{i + 1}</span>
-              <span className="px-nw-who-step">{s.label}</span>
-              {s.you ? <Face agent={{ name: "You" }} size={16} /> : agent ? <Face agent={agent} size={16} /> : <Gear size={13} aria-hidden />}
-              <span className="px-nw-who-name">{who}</span>
-              {picked ? <span className="px-nw-who-by" title="Changed by you">you</span> : null}
-              {canSwap ? <CaretDown size={10} aria-hidden /> : null}
-            </>
-          );
-          return (
-            <li key={key} className="px-nw-who-chip" data-you={s.you ? "" : undefined} data-picked={picked ? "" : undefined} data-testid="px-nw-who-chip">
-              {canSwap ? (
-                <button type="button" className="px-nw-who-btn" title={`${i + 1}. ${s.label} · ${why} · press to put another agent on it`} aria-haspopup="menu"
-                        aria-expanded={open === key} onClick={() => setOpen((v) => (v === key ? null : key))} data-testid={`px-nw-who-swap-${s.id}`}>{body}</button>
-              ) : <span className="px-nw-who-btn" title={`${i + 1}. ${s.label} · ${why}`}>{body}</span>}
-              {open === key && onPick ? (
-                <span className="px-nw-who-menu" role="menu" aria-label={`Who does ${s.label}`} data-testid={`px-nw-who-menu-${s.id}`}>
-                  {crew.map((c) => (
-                    <button key={c.role_key} type="button" role="menuitemradio" aria-checked={(picks[s.id] ?? s.agent?.role_key) === c.role_key}
-                            title={c.role ? `${c.name} · ${c.role}` : c.name}
-                            onClick={() => { onPick(s.id, c.role_key === s.agent?.role_key ? null : c.role_key); setOpen(null); }}>
-                      <Face agent={c} size={16} /> <span className="px-ell">{c.name}</span>
-                      {c.role_key === s.agent?.role_key ? <small className="px-faint">usual</small> : null}
-                    </button>
-                  ))}
-                </span>
-              ) : null}
-            </li>
-          );
-        })}
-      </ol>
-    </div>
-  );
 }
 
 /** "the PRD, the deploy ×2": what a person approves, each once, with how often. */

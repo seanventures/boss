@@ -428,7 +428,6 @@ def steps(connection: Connection, project_id: str, spec: Mapping[str, Any],
     its Steps list: {id, label, you (a person approves here), agent?}. Fan-out and join markers
     are not steps anyone does."""
     from ..command_center import is_marker_step
-    from ..step_agents import is_default_captain, is_gate, named_agent
     from ..workflow_capabilities import CAPABILITIES, prd_auto_approved
 
     prd_auto = prd_auto_approved()
@@ -444,32 +443,10 @@ def steps(connection: Connection, project_id: str, spec: Mapping[str, Any],
         who = _who(step)
         # The panel's PRD waits on a person while auto-approval is off (the strip's own rule).
         you = _gated(step, prd_auto) or (cap == "meeting" and not prd_auto)
-        # WHO DOES WHAT, SWAPPABLE BEFORE START (W4a, T5): the composer's chip may name another
-        # agent for this run (run input step_agents, step_agents.with_run_agent) — never on a
-        # gate, and never over an agent the workflow itself names (only a soft default yields).
-        named = named_agent(step)
-        swappable = (not you and not is_gate(step)
-                     and (not named or is_default_captain(step)))
         out.append({"id": str(step.get("id") or ""), "capability": cap, "label": str(label),
                     "you": you, **({"approve": _APPROVES.get(cap) or f"Approve {str(label).lower()}"}
                                    if you else {}),
-                    **({"agent": face(roster, who)} if who else {}),
-                    "swappable": swappable,
-                    "why": ("the workflow names this agent for the step" if named and not
-                            is_default_captain(step) else "the step's usual agent; you can change it"
-                            if named else "BOSS picks the agent when the step starts")})
-    return out
-
-
-def crew(roster: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """The agents a person may put on a step before Start: this project's agents on duty."""
-    out = []
-    for key, row in sorted(roster.items(), key=lambda kv: str(kv[1].get("name") or kv[0]).lower()):
-        if str(row.get("lifecycle") or "active") != "active" or key == "human":
-            continue
-        found = face(roster, key)
-        if found:
-            out.append({**found, "role": row.get("role")})
+                    **({"agent": face(roster, who)} if who else {})})
     return out
 
 
@@ -702,8 +679,6 @@ def plan(connection: Connection, project_id: str, kind: str = "feature",
                        "href": href(project_id, area="delivery_workflows", tab="library", wf=key)}
     out["nodes"] = strip(connection, project_id, spec)
     out["steps"] = steps(connection, project_id, spec, roster)
-    if detail:
-        out["crew"] = crew(roster)
     out["estimate"] = estimate(connection, project_id, key, spec)
     return out
 
@@ -789,54 +764,97 @@ def _project_title(connection: Connection, project_id: str) -> str:
                                   {"p": project_id}).scalar() or "").strip()
 
 
-def app_choices(connection: Connection, project_id: str) -> list[dict[str, str]]:
-    """THE PROJECT'S REAL APPS with a finished build, newest first: {run_id, app}, run_id being
-    the app's newest completed build.
+def _root_of(run: Mapping[str, Any]) -> str:
+    return str(_as_mapping(run.get("finalize_ctx")).get("root_run_id") or run.get("id") or "")
 
-    Runs are grouped the way every app view groups them (factory_view.group_into_apps over the
-    non-internal window), but A LINEAGE IS NOT AN APP BY BEING A LINEAGE (UI walk 2026-12-07,
-    P-1: HelpDesk's New work listed "Open draft PR bumping esbuild" and "Start the dependencycve
-    workflow to…" as five apps and held Start until one was picked). An app is
-      * the FIRST app built in each repository of the project (the repository's app, which every
-        later change in that repository changes), or
+
+def first_lineages(connection: Connection, project_id: str) -> dict[str, str]:
+    """{owner/repo: the root run of the FIRST lineage built in that repository} over ALL the
+    project's non-internal builds, whatever their status — never only the newest window, where a
+    busy project's oldest visible run is a dependency bump, not its app (review of #480)."""
+    from ..code_task_service import _internal_run_prefixes, is_internal_run
+
+    if hasattr(connection, "list_runs"):        # a duck-typed run reader (engine tests)
+        runs = [r for r in connection.list_runs(project_id, 1_000_000) if not is_internal_run(r)]
+        out: dict[str, str] = {}
+        for run in reversed(runs):              # newest first: the last one seen is the oldest
+            out.setdefault(_repo_of(run), _root_of(run))
+        return out
+    params: dict[str, Any] = {"p": project_id}
+    clauses = []
+    for i, prefix in enumerate(_internal_run_prefixes()):
+        clauses.append(f"lower(coalesce(title, '')) NOT LIKE :pre{i}")
+        params[f"pre{i}"] = f"{prefix}%"
+    rows = connection.execute(text(
+        "SELECT DISTINCT ON (repo_key) repo_key, root FROM ("
+        " SELECT lower(coalesce(spec->>'owner', '')) || '/' || lower(coalesce(spec->>'repo', ''))"
+        "   AS repo_key, COALESCE(finalize_ctx->>'root_run_id', id) AS root, created_at, id"
+        " FROM code_task_runs WHERE project_id = :p"
+        + "".join(f" AND {c}" for c in clauses) +
+        ") firsts ORDER BY repo_key, created_at ASC, id ASC"), params).mappings().all()
+    return {str(r["repo_key"]): str(r["root"]) for r in rows}
+
+
+def _lineage_head(connection: Connection, project_id: str, root: str) -> Optional[dict[str, Any]]:
+    """The run New work builds onto for a lineage: its newest finished build, else its newest."""
+    if hasattr(connection, "list_runs"):
+        mine = [r for r in connection.list_runs(project_id, 1_000_000) if _root_of(r) == root]
+        done = [r for r in mine if str(r.get("status") or "") in ("completed", "succeeded")]
+        return dict((done or mine)[0]) if (done or mine) else None
+    from ..run_payload import lean_finalize_ctx
+
+    row = connection.execute(text(
+        "SELECT id, project_id, title, status, spec, " + lean_finalize_ctx() + ", created_at "
+        "FROM code_task_runs WHERE project_id = :p AND (id = :r OR finalize_ctx->>'root_run_id' = :r) "
+        "ORDER BY (status IN ('completed', 'succeeded')) DESC, created_at DESC LIMIT 1"),
+        {"p": project_id, "r": root}).mappings().first()
+    return dict(row) if row else None
+
+
+def app_choices(connection: Connection, project_id: str) -> list[dict[str, str]]:
+    """THE PROJECT'S REAL APPS, newest first: {run_id, app}, run_id being the run New work builds
+    onto (the lineage's newest finished build, else its newest).
+
+    A LINEAGE IS NOT AN APP BY BEING A LINEAGE (UI walk 2026-12-07, P-1: HelpDesk's New work
+    listed "Open draft PR bumping esbuild" and "Start the dependencycve workflow to…" as five
+    apps and held Start). An app is
+      * the FIRST lineage built in each repository of the project (`first_lineages`, over every
+        build ever, not the window), even while its builds have all failed; or
       * a lineage a person declared a NEW app (New work › Create a new app, a template's New
-        app, a launch into an existing project: app_scope.NEW_APP_KEY), or a benchmark app.
+        app, a launch into an existing project: app_scope.NEW_APP_KEY) with a finished build,
+        or a benchmark app.
     Every other lineage is a CHANGE to its repository's app (a dependency bump, a fast fix, an
-    agent's task) and is never offered as an app to build onto. Every new-app door declares
-    itself (since 2026-11-27), so an undeclared fresh lineage beside an app is such a change.
-    An older undeclared app in the same repository is still reached from its own page (`app=`
-    names its build; app_anchor takes any build of the project).
+    agent's task) and is never offered. Every new-app door declares itself (since 2026-11-27);
+    an OLDER undeclared second app in the same repository is not offered either — its own page
+    still names its build (`app=`), which app_anchor takes.
 
     When the project has exactly one app it is called by the PROJECT'S name ("Change HelpDesk
-    onto main"), never a run's sentence."""
+    onto main"), never a run's sentence. Groups are read the way every app view reads them
+    (factory_view.group_into_apps over the non-internal window)."""
     from ..code_task_service import is_internal_run, list_code_task_runs
     from ..factory_view import FLOOR_RUNS, app_name, group_into_apps
 
     runs = [r for r in list_code_task_runs(connection, project_id, FLOOR_RUNS,
                                            exclude_internal=True) if not is_internal_run(r)]
-    order = {id(r): i for i, r in enumerate(runs)}
-
-    def age(run: Mapping[str, Any]) -> tuple:
-        """Sorts oldest first: created_at when known, else the list's order (newest first)."""
-        made = run.get("created_at")
-        return (str(made) if made is not None else "", -order.get(id(run), 0))
-
-    groups = []
+    firsts = set(first_lineages(connection, project_id).values())
+    found: set[str] = set()
+    kept: list[tuple[bool, Mapping[str, Any]]] = []
     for group in group_into_apps(runs):
+        roots = {_root_of(r) for r in group}
+        first = bool(roots & firsts)
         built = [r for r in group if str(r.get("status") or "") in ("completed", "succeeded")]
-        if built:
-            groups.append((group, built, min(group, key=age)))
-    founding: dict[str, int] = {}
-    for index, (_group, _built, oldest) in enumerate(groups):
-        repo = _repo_of(oldest)
-        if repo not in founding or age(oldest) < age(groups[founding[repo]][2]):
-            founding[repo] = index
-    kept = [(index, built) for index, (group, built, _o) in enumerate(groups)
-            if index in founding.values() or any(_declares_an_app(r) for r in group)]
+        if first:
+            found |= roots & firsts
+            kept.append((True, built[0] if built else group[0]))
+        elif built and any(_declares_an_app(r) for r in group):
+            kept.append((False, built[0]))
+    for root in sorted(firsts - found):        # a first app older than the window
+        head = _lineage_head(connection, project_id, root)
+        if head is not None:
+            kept.append((True, head))
     title = _project_title(connection, project_id) if len(kept) == 1 else ""
-    return [{"run_id": str(built[0]["id"]),
-             "app": title if title and index in founding.values() else app_name(built[0])}
-            for index, built in kept]
+    return [{"run_id": str(run["id"]), "app": title if title and first else app_name(run)}
+            for first, run in kept]
 
 
 def work_anchor(connection: Connection, project_id: str, app: Optional[str],

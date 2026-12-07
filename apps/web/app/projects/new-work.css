@@ -56,7 +56,6 @@
 .px-nw-h { font-family: var(--display); font-size: var(--fs-ui); }
 .px.px-nw-portal { display: contents; }
 .px-nw-msgs { flex: 1 1 0; min-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; scrollbar-width: thin; }
-.px-nw-who { display: flex; align-items: center; gap: 6px; font-size: var(--fs-tag); color: var(--faint); }
 .px-nw-msg { max-width: 92%; padding: 8px 11px; border-radius: 12px; font-size: var(--fs-meta); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .px-nw-msg[data-ask] { font-weight: 700; color: var(--ink); }
 .px-nw-sys { align-self: center; font-size: var(--fs-tag); color: var(--green); display: inline-flex; gap: 4px; align-items: center; text-align: center; }
@@ -176,8 +175,8 @@
 @media (prefers-reduced-motion: reduce) {
 }
 
-/* ── W4a: "Change HelpDesk onto main", the app picker only where there is a choice, Who does
-   what before Start, Picked for you in one line (UI walk 2026-12-07, P-1 / P-4) ─────────── */
+/* ── W4a: "Change HelpDesk onto main", the app picker only where there is a choice, Picked
+   for you in one line (UI walk 2026-12-07, P-1 / P-4). Step agents: T5's start card (#483). ── */
 .px-nw-head { min-width: 0; }
 .px-nw-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .px-nw-onto { font-weight: 500; color: var(--muted); }
@@ -190,31 +189,9 @@
 .px-nw-held[data-tone="amber"] { color: var(--amber); }
 .px-nw-picked { gap: 8px; flex-wrap: nowrap; min-width: 0; }
 .px-nw-picked-line { min-width: 0; font-size: var(--fs-meta); color: var(--ink-soft); }
-.px-nw-who-does { display: flex; flex-direction: column; gap: 6px; }
-.px-nw-who-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
-.px-nw-who-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 4px; border-radius: 999px; border: 1px solid var(--border-strong);
-  background: var(--surface); font-size: var(--fs-tag); color: var(--ink-soft); max-width: 100%; min-width: 0; }
-.px-nw-who-chip[data-you] { border-color: color-mix(in srgb, var(--amber) 55%, transparent); background: color-mix(in srgb, var(--amber) 8%, var(--surface)); }
-.px-nw-who-n { width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: .5rem; font-weight: 700;
-  background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
-.px-nw-who-step { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.px-nw-who-name { font-weight: 600; color: var(--ink); white-space: nowrap; }
 @media (max-width: 760px) {
   .px-nw-picked { flex-wrap: wrap; }
   .px-nw-picked-line { flex: 1 1 100%; order: 1; }
   .px-nw-anchor { max-width: 100%; }
 }
-.px-nw-who-chip { position: relative; padding: 0; }
-.px-nw-who-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 4px; border: 0; background: transparent; border-radius: 999px;
-  font: inherit; color: inherit; min-width: 0; max-width: 100%; }
-button.px-nw-who-btn { cursor: pointer; }
-button.px-nw-who-btn:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.px-nw-who-chip[data-picked] { border-color: var(--accent-line); background: var(--accent-soft); }
-.px-nw-who-by { font-size: .5rem; font-weight: 700; text-transform: uppercase; color: var(--accent-text); }
-.px-nw-who-menu { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; min-width: 190px; max-width: min(280px, 80vw); max-height: 260px; overflow: auto;
-  display: flex; flex-direction: column; padding: 4px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface);
-  box-shadow: 0 10px 30px color-mix(in srgb, var(--ink) 18%, transparent); }
-.px-nw-who-menu button { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 0; border-radius: 7px; background: transparent;
-  font: inherit; font-size: var(--fs-meta); color: var(--ink); text-align: left; cursor: pointer; min-width: 0; }
-.px-nw-who-menu button:hover, .px-nw-who-menu button[aria-checked="true"] { background: var(--accent-soft); }
 .px-nw-defs-box:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }

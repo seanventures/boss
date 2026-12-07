@@ -9807,7 +9807,7 @@ details[open] > .skill-form-summary::before { transform: rotate(90deg); }
    first sentence only, the rest behind More — never a wall of amber prose with raw ids. */
 .dw-stopped .dw-stop-reason { display: flex; align-items: flex-start; gap: 6px; flex-wrap: wrap; margin: 0; color: var(--ink-soft);
   padding: 6px 10px; border-left: 3px solid var(--amber, var(--boss-c-d29922)); border-radius: 4px;
-  background: color-mix(in srgb, var(--amber, #d29922) 7%, transparent); overflow-wrap: anywhere; }
+  background: color-mix(in srgb, var(--amber, var(--boss-c-d29922)) 7%, transparent); overflow-wrap: anywhere; }
 .dw-stop-reason > span { flex: 1 1 240px; min-width: 0; }
 .dw-stop-ico { flex: none; margin-top: 2px; color: var(--amber, var(--boss-c-d29922)); }
 .dw-stop-more { display: inline-flex; align-items: center; gap: 3px; flex: none; }

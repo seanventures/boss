@@ -5,8 +5,8 @@
        project's REAL apps: each repository's first app and the apps a person declared new; a
        dependency bump or a fix started fresh in that repository is a change to its app. One app
        is called by the project's name and New work builds onto it without asking.
-* P-4  Who does what: the plan's steps say which a person may swap before Start (never a gate),
-       the plan lists the crew on duty, and Start carries the person's picks as `step_agents`.
+* Change from the project page and the Build drawer's Change it really start a run on the app
+  they name, through the one start door; the run is on record (Runs lists it).
 """
 from __future__ import annotations
 
@@ -80,36 +80,23 @@ def test_a_declared_new_app_is_an_app_and_then_new_work_asks_which(world, client
     assert _plan(world, client, project, app=board)["anchor"]["run_id"] == board
 
 
-def test_the_plan_says_who_does_each_step_and_who_may_take_it(world, client, project):  # noqa: F811
-    got = _plan(world, client, project)
-    assert got["steps"], got
-    for step in got["steps"]:
-        assert isinstance(step["swappable"], bool) and step["why"]
-        if step["you"]:
-            assert step["swappable"] is False          # a gate is a person's, always
-    crew = got["crew"]
-    assert crew and all(c["name"] and c["role_key"] != "human" for c in crew)
-
-
-def test_start_carries_the_step_agents_the_person_chose(world, client, engine, project,  # noqa: F811
-                                                        monkeypatch):
-    from boss_engine.identity import grants
-
-    monkeypatch.setattr(grants, "repo_guard_active", lambda *a, **k: False)
-    with world.acting_as(world.ctx(world.owner)):
-        r = _start(client, project, {"kind": "feature", "text": "Add CSV export.",
-                                     "step_agents": {"build": "QA "}})
-    assert r.status_code == 200, r.text
-    assert _stamped(engine, r.json()["run_id"]).get("step_agents") == {"build": "qa"}
-
-
-def test_step_agents_that_are_not_a_map_of_steps_are_refused(world, client, project):  # noqa: F811
-    with world.acting_as(world.ctx(world.owner)):
-        r = client.post(f"/v1/projects/{project}/work", json={
-            "kind": "feature", "text": "Add CSV export.",
-            "step_agents": {f"s{i}": "qa" for i in range(61)}})
-    assert r.status_code == 422, r.text
-    assert "step_agents" in r.text
+def test_the_first_app_is_found_past_the_newest_200_builds(world, client, engine, project):  # noqa: F811
+    """Review of #480: 210 newer bumps fill the window (FLOOR_RUNS=200); the app built first in
+    the repository is still THE app, and no bump becomes one."""
+    first, = _ids(1)
+    _build(engine, project, first, "HelpDesk", minutes_ago=100_000)
+    with engine.begin() as db:
+        db.execute(text(
+            "INSERT INTO code_task_runs (id, project_id, status, phase, title, spec, state, "
+            "finalize_ctx, created_at) SELECT 'crun_bump' || lpad(g::text, 16, '0'), :p, "
+            "'completed', 'done', 'Open draft PR bumping dep ' || g, "
+            "CAST(:s AS JSONB), '{}'::jsonb, '{}'::jsonb, now() - make_interval(mins => g) "
+            "FROM generate_series(1, 210) g"),
+            {"p": project, "s": json.dumps({"owner": "acme", "repo": "helpdesk-ai-v3",
+                                            "instructions": "bump"})})
+    ids = [c["run_id"] for c in _plan(world, client, project)["app_choices"]]
+    assert first in ids
+    assert not [i for i in ids if i.startswith("crun_bump")]
 
 
 def test_change_it_from_a_build_really_starts_a_run_on_that_app(world, client, engine, project,  # noqa: F811

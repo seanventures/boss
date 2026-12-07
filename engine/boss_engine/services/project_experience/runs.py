@@ -189,19 +189,25 @@ def good_facts(connection: Connection, project_id: str, row: dict[str, Any],
     for step in row.get("steps") or []:
         if isinstance(step, dict) and str(step.get("id")) in who:
             step.update(who[str(step["id"])])
-    build = connection.execute(text(
-        "SELECT pull_request_url, decision_id FROM code_task_runs WHERE project_id = :p "
-        "AND finalize_ctx->>'workflow_run_id' = :r AND pull_request_url IS NOT NULL "
-        "ORDER BY created_at DESC LIMIT 1"), {"p": project_id, "r": rid}).mappings().first()
-    pr_url = (build or {}).get("pull_request_url")
-    if not pr_url:
-        pr = ((row.get("links") or {}).get("pr") or {}) if isinstance(row.get("links"), dict) else {}
-        pr_url = pr.get("external_url") if isinstance(pr, dict) else None
-    tests = tests_of(connection, project_id, pr_url) if pr_url else None
-    sha = ""
-    if build and build.get("decision_id"):
-        sha = pr_merge.merged_shas(connection, project_id, [str(build["decision_id"])]).get(
-            str(build["decision_id"]), "")
+    row["tests"], row["code_sha"] = None, None
+    try:
+        with connection.begin_nested():
+            build = connection.execute(text(
+                "SELECT pull_request_url, decision_id FROM code_task_runs WHERE project_id = :p "
+                "AND finalize_ctx->>'workflow_run_id' = :r AND pull_request_url IS NOT NULL "
+                "ORDER BY created_at DESC LIMIT 1"), {"p": project_id, "r": rid}).mappings().first()
+            pr_url = (build or {}).get("pull_request_url")
+            if not pr_url:
+                links = row.get("links") if isinstance(row.get("links"), dict) else {}
+                pr = links.get("pr") if isinstance(links.get("pr"), dict) else {}
+                pr_url = pr.get("external_url")
+            tests = tests_of(connection, project_id, pr_url) if pr_url else None
+            sha = ""
+            if build and build.get("decision_id"):
+                sha = pr_merge.merged_shas(connection, project_id, [str(build["decision_id"])]).get(
+                    str(build["decision_id"]), "")
+    except Exception:  # noqa: BLE001 — the card still draws; a fact it cannot read is left out
+        return
     row["tests"] = tests
     row["code_sha"] = str(sha or "")[:40] or None
 
