@@ -1,0 +1,101 @@
+/* Try a sample — the gallery and its setup (BOSSAPP-1592; sample-gallery.tsx). Built on the Add a
+   project sheet (add-project.css: npx-*) and the console's tokens; type scale = the Workflows page. */
+
+.npx-sheet.smp-sheet { width: min(56rem, calc(100vw - 32px)); }
+.npx-sheet.smp-sheet[data-view="gallery"] { width: min(86rem, calc(100vw - 32px)); }
+.smp-body { display: flex; flex-direction: column; gap: 14px; padding: 16px 20px; min-width: 0; }
+.smp-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.smp-wrap { flex-wrap: wrap; }
+.smp-ico { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-text); flex: none; }
+.smp-lbl { font-family: var(--mono); font-size: var(--fs-label); letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.smp-meta { margin: 0; font-size: var(--fs-meta); color: var(--muted); display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.smp-hl { font-family: var(--display); font-size: var(--fs-title); font-weight: 700; color: var(--ink); }
+.smp-sub2 { margin: 2px 0 0; color: var(--muted); font-size: var(--fs-body); }
+.smp-red { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); border-color: transparent; }
+.smp-amber-t { color: var(--amber); }
+
+.smp-sheet .npx-btn[data-kind="primary"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.smp-sheet .npx-btn[data-kind="primary"]:hover { background: var(--accent-press); }
+.smp-sheet a.npx-btn { text-decoration: none; color: inherit; font-size: var(--fs-ui); }
+.smp-sheet .npx-btn { font: inherit; font-size: var(--fs-ui); cursor: pointer; }
+
+/* H · the gallery: 5 at 1600, 3 at 1280, 2 at 768, 1 at 400 */
+.smp-gal { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.smp-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 14px; cursor: pointer; text-align: left;
+  border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-2); color: var(--ink-soft); }
+.smp-card:hover { border-color: var(--accent-line); }
+.smp-card[data-on] { border-color: var(--accent-line); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent-line); }
+.smp-nm { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-title); font-weight: 600; color: var(--ink); }
+.smp-ln { margin: 0; font-size: var(--fs-body); line-height: 1.45; color: var(--muted); }
+.smp-cr { display: flex; flex-wrap: wrap; gap: 4px; }
+.smp-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
+
+/* I / M · confirm */
+.smp-two { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 18px; }
+.smp-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.smp-adds { display: flex; flex-direction: column; gap: 4px; }
+.smp-add { display: grid; grid-template-columns: auto 6.5rem minmax(0, 1fr) auto; align-items: center; gap: 10px; min-width: 0;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.smp-add[data-state="warn"] { border-color: color-mix(in srgb, var(--amber) 45%, transparent); }
+.smp-add[data-state="failed"] { border-color: color-mix(in srgb, var(--red) 50%, transparent); }
+.smp-add[data-state="running"] { border-color: var(--accent-line); }
+.smp-hico { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; background: var(--surface-2); color: var(--muted); }
+.smp-add[data-state="done"] .smp-hico, .smp-add[data-state="ok"] .smp-hico { color: var(--green); background: var(--green-soft); }
+.smp-add[data-state="failed"] .smp-hico { color: var(--red); }
+.smp-k { font-size: var(--fs-row); font-weight: 600; color: var(--ink); }
+.smp-v { font-size: var(--fs-body); color: var(--ink-soft); min-width: 0; overflow-wrap: anywhere; }
+.smp-st { justify-self: end; }
+.smp-fix { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.smp-chips { display: flex; flex-direction: column; gap: 6px; }
+.smp-cchip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--border-strong);
+  border-radius: 10px; background: var(--surface); color: var(--ink-soft); font-size: var(--fs-ui); text-decoration: none; }
+.smp-cchip b { display: inline-flex; align-items: center; gap: 4px; color: var(--ink); font-weight: 600; }
+.smp-ck { font-size: var(--fs-meta); color: var(--faint); min-width: 5.5rem; }
+.smp-amber { border-color: color-mix(in srgb, var(--amber) 45%, transparent); }
+.smp-amber b { color: var(--amber); }
+.smp-ro { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); color: var(--muted); font-size: var(--fs-body); }
+.smp-connect { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 8px; align-items: end; grid-column: 1 / -1; }
+.smp-connect label { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-meta); color: var(--muted); min-width: 0; }
+.smp-connect input { width: 100%; box-sizing: border-box; font-size: var(--fs-ui); }
+.smp-col .smp-connect { grid-template-columns: minmax(0, 1fr); }
+
+/* J · progress */
+.smp-progress { display: flex; flex-direction: column; gap: 10px; }
+.smp-bar { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.smp-bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.smp-bar[data-failed] i { background: var(--amber); }
+
+/* K / L3 · done, exists */
+.smp-done { display: flex; flex-direction: column; gap: 12px; }
+.smp-done-h { display: flex; gap: 12px; align-items: center; }
+.smp-big { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--green-soft); color: var(--green); flex: none; }
+.smp-big-acc { background: var(--accent-soft); color: var(--accent-text); }
+.smp-tries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.smp-try { display: flex; flex-direction: column; gap: 8px; padding: 14px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-2); min-width: 0; }
+.smp-try .npx-primary { align-self: flex-start; }
+.smp-flow { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: var(--fs-meta); color: var(--muted); }
+.smp-step { padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); }
+.smp-step[data-you] { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, transparent); background: var(--amber-soft); }
+.smp-warnline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent); background: var(--amber-soft); color: var(--ink-soft); font-size: var(--fs-body); }
+.smp-warnline > svg { color: var(--amber); flex: none; }
+.smp-tx { flex: 1 1 14rem; min-width: 0; }
+.smp-links { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.smp-more-wrap { position: relative; }
+.smp-menu { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; display: flex; flex-direction: column; min-width: 14rem;
+  padding: 6px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-lg); }
+
+@media (max-width: 1500px) { .smp-gal { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 1100px) {
+  .smp-gal { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .smp-two { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .smp-gal, .smp-tries { grid-template-columns: minmax(0, 1fr); }
+  .smp-body { padding: 12px 14px; }
+  .smp-add { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .smp-add .smp-v { grid-column: 2 / -1; }
+  .smp-fix { grid-column: 1 / -1; }
+  .smp-connect { grid-template-columns: minmax(0, 1fr); }
+  .smp-ck { min-width: 0; }
+}

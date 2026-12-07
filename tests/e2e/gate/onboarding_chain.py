@@ -17,10 +17,13 @@ entrypoint with NET_ADMIN, so the build sandbox is fenced and the Acceptance san
 on an install. Inside it, this driver starts BOSS's API (`python -m apps.api.serve`) and worker
 (`python -m apps.worker.boss_worker.main`) from the checkout under test, with transport auth on,
 against a throwaway Postgres. The engine is the scripted conformance engine (no model, $0). The
-project's code is the northgate-gateway sample (tests/e2e/fixtures/northgate-gateway/repo),
-imported as a local repository, with its own checker (`go run ./cmd/gwlint`, Go is in the image)
+project is set up the way the console's "Try a sample › API partner onboarding" sets it up:
+ONE call, POST /v1/samples/api-partner-onboarding/setup (BOSSAPP-1592), which makes the project,
+imports the northgate-gateway sample shipped in the image (templates/samples/northgate-gateway/repo)
+as a local repository, adds the workflow and its pack, the agents with Passports, BOSS's bundled
+stand-in gateway and the staging and production config targets — with its own checker (`go run ./cmd/gwlint`, Go is in the image)
 and one Go test that already fails on main. Staging and production are config_dir targets on
-this machine, behind a stand-in gateway that serves what the repository's contract tests ask.
+this machine, behind the stand-in gateway BOSS's API runs (services/standin_gateway.py).
 People are real: the Owner claims the install and three people are seeded with passwords and
 authenticator codes that live only in a 0600 file in the container; approvals step up as people
 do.
@@ -63,7 +66,6 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
-import http.server
 import json
 import os
 import re
@@ -72,7 +74,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import threading
 import time
 import traceback
 import urllib.error
@@ -84,7 +85,9 @@ HERE = Path(__file__).resolve().parent
 TESTS = HERE.parent.parent
 sys.path.insert(0, str(TESTS))
 BOSS = Path(os.environ.get("BOSS_UNDER_TEST", "/boss"))
-FIXTURE = HERE.parent / "fixtures" / "northgate-gateway"
+#: The sample as the image ships it (the console's sample setup imports its repo from here).
+FIXTURE = HERE.parents[2] / "templates" / "samples" / "northgate-gateway"
+SAMPLE_KEY = "api-partner-onboarding"
 PROJECT = "northgate-gateway"
 TARGET = "config/tenants/lumen-pay.yaml"
 API_PORT = 8000
@@ -189,20 +192,15 @@ class Stack:
         self.db_url = f"{base}/{name}".replace("postgresql://", "postgresql+psycopg://")
         self.owner_key = f"gate-owner-{secrets.token_hex(16)}"
         self.worker_key = f"gate-worker-{secrets.token_hex(16)}"
-        for d in ("home", "repos", "import", "gateway/staging", "gateway/production", "artifacts"):
+        for d in ("home", "repos", "import", "artifacts"):
             (work / d).mkdir(parents=True, exist_ok=True)
         self.api_url = f"http://127.0.0.1:{API_PORT}"
-        # STAGING AND PRODUCTION ARE ANOTHER HOST, as on an install (the gateway is its own
-        # container): the stand-in listens on this container's network address, not loopback —
-        # the Acceptance Agent's sealed sandbox may reach the run's target, never loopback.
-        import socket
-
-        host = socket.gethostbyname(socket.gethostname())
-        self.gateways: dict[str, Gateway] = {}
-        for env in ("staging", "production"):
-            d = work / "gateway" / env / "tenants"
-            d.mkdir(parents=True, exist_ok=True)
-            self.gateways[env] = Gateway(d, host)
+        # STAGING AND PRODUCTION ARE BOSS'S OWN STAND-IN GATEWAY (services/standin_gateway.py),
+        # started by the API when the sample is set up, on this container's network address, not
+        # loopback — the Acceptance Agent's sealed sandbox may reach the run's target, never
+        # loopback — with its tenant files under <artifacts>/sample-gateways, which the worker's
+        # container shares. No deploy root or reload URL is configured for it: a fresh install
+        # has none, and the sample must work there.
         self.env = self._env(faults)
 
     def _env(self, faults: str) -> dict[str, str]:
@@ -241,8 +239,6 @@ class Stack:
             # Where an operator keeps local repositories, imports and config directories.
             "BOSS_LOCAL_REPO_ROOT": str(w / "repos"),
             "BOSS_LOCAL_IMPORT_ROOT": str(w / "import"),
-            "BOSS_CONFIG_DEPLOY_ROOTS": str(w / "gateway"),
-            "BOSS_CONFIG_RELOAD_URLS": ",".join(f"{g.url}/-/reload" for g in self.gateways.values()),
             "BOSS_EMAIL_REAL_SEND_ALLOWED": "false",
             # As scripts/install/community-compose.yml runs a dev-tier Community install: local
             # merges on, the sandbox on this machine, the agents' work on the worker.
@@ -361,52 +357,21 @@ class Stack:
                 os.killpg(proc.pid, signal.SIGKILL)
 
 
-# ── the gateway: a stand-in that serves the deployed tenant files ─────────────────────────────
+# ── the gateway: BOSS's own stand-in, as the sample's setup started it ──────────────────────
 
 class Gateway:
-    """What the repository's contract tests ask of a gateway, served from the config directory
-    BOSS deploys into: /healthz and /readyz 200; a route a deployed tenant file declares answers
-    401 without a token; anything else 404. POST /-/reload counts reloads. The journey tests
-    BOSS, not the gateway: the real one is a Go binary this stand-in does not replace in kind."""
+    """The sample's stand-in for one environment, as GET /v1/samples/{key}/try describes it: its
+    tenant directory (what BOSS deployed) and its URL. The API runs it; this driver only reads."""
 
-    def __init__(self, directory: Path, host: str):
-        gw = self
-        self.directory = directory
-        self.reloads = 0
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802
-                path = self.path.split("?", 1)[0]
-                if path in ("/healthz", "/readyz"):
-                    code = 200
-                else:
-                    code = 401 if path in gw.routes() else 404
-                self.send_response(code)
-                self.end_headers()
-                self.wfile.write(b"ok" if code == 200 else b"no")
-
-            def do_POST(self):  # noqa: N802
-                if self.path == "/-/reload":
-                    gw.reloads += 1
-                self.send_response(204 if self.path == "/-/reload" else 404)
-                self.end_headers()
-
-            def log_message(self, *a):
-                return
-
-        self.server = http.server.ThreadingHTTPServer((host, 0), Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.url = f"http://{host}:{self.server.server_address[1]}"
+    def __init__(self, described: dict[str, Any]):
+        self.directory = Path(str(described["directory"]))
+        self.url = str(described["url"])
 
     def routes(self) -> set[str]:
         found: set[str] = set()
         for f in self.directory.glob("*.yaml"):
             found |= set(re.findall(r"(?m)^\s*- path: \"?([^\"\s]+)\"?\s*$", f.read_text()))
         return found
-
-    def stop(self) -> None:
-        with contextlib.suppress(Exception):
-            self.server.shutdown()
 
 
 # ── people and their sessions ─────────────────────────────────────────────────────────────────
@@ -492,62 +457,52 @@ class World:
         return self.people.call(role, method, path, body, **query)
 
     def set_up(self) -> str:
-        from boss_engine.config import get_settings
-        from boss_engine.services import config_deploy
-
         p = self.people
-        made = self.call("POST", "/v1/projects", {"name": "Northgate Gateway", "slug": PROJECT})
-        need((made or {}).get("id") == PROJECT or (made or {}).get("project", {}).get("id") == PROJECT
-             or PROJECT in json.dumps(made), f"POST /v1/projects made no {PROJECT}: {json.dumps(made)[:200]}")
-        # The sample's code, as a folder in the import directory, with its own history.
-        src = self.stack.work / "import" / PROJECT
-        shutil.copytree(FIXTURE / "repo", src)
-        for argv in (["init", "-q", "-b", "main"], ["add", "-A"],
-                     ["-c", "user.name=Northgate", "-c", "user.email=dev@northgate.example",
-                      "commit", "-qm", "Northgate gateway and gwlint"]):
-            subprocess.run(["git", *argv], cwd=src, check=True, capture_output=True)
-        got = self.call("POST", f"/v1/projects/{PROJECT}/local-repo/import",
-                        {"path": PROJECT, "name": PROJECT})
-        self.repository = str((got or {}).get("full_name") or "")
-        need(self.repository, f"the import bound no repository: {json.dumps(got)[:300]}")
-        # The approval seats an Owner fills in Identity › Approval seats: the Owner the ceo seat,
-        # the Admin and the Operator both seats (a production card needs two who did not ask).
+        # THE CONSOLE'S ONE BUTTON (Try a sample › API partner onboarding › Set up sample): the
+        # project, the repo shipped in the image, the workflow and its pack, the agents with
+        # Passports, the stand-in gateway, staging and production config targets, the seats.
+        made = self.call("POST", f"/v1/samples/{SAMPLE_KEY}/setup", {"wait": True})
+        rows = {r["key"]: r for r in (made or {}).get("rows") or []}
+        need((made or {}).get("state") == "done",
+             "the sample's setup did not finish: " + "; ".join(
+                 f"{k}={r['state']}" + (f" ({r['error']})" if r.get("error") else "")
+                 for k, r in rows.items()))
+        need(made.get("project_id") == PROJECT,
+             f"the sample made {made.get('project_id')!r}, not {PROJECT}")
+        self.repository = str(self.one(
+            "SELECT full_name FROM github_repository_bindings WHERE project_id = :p "
+            "AND status = 'active' AND host = 'local'", p=PROJECT) or "")
+        need(self.repository, "the sample bound no local repository")
+        # NAME ONE (the Done screen's "Production needs a second approver" › Identity › Approval
+        # seats): the Owner the ceo seat, the Admin and the Operator both seats (a production
+        # card needs two who did not ask).
         for seat, roles in (("ceo", ["owner", "admin", "operator"]), ("cao", ["admin", "operator"])):
             self.call("PUT", f"/v1/identity/seats/{seat}",
                       {"principal_ids": [p.principal(r) for r in roles]})
-        # Staging and production: config directories on this machine, behind the gateway.
-        settings = get_settings()
-        with self.db.begin() as c:
-            for env in ("staging", "production"):
-                gw = self.gateways[env] = self.stack.gateways[env]
-                d = gw.directory
-                config_deploy.create_config_target(
-                    c, settings, project_id=PROJECT, app_name="Northgate Gateway",
-                    environment=env, directory=str(d), reload_url=f"{gw.url}/-/reload",
-                    health_url=f"{gw.url}/readyz", actor=p.principal("owner"))
-        self.call("POST", "/v1/delivery-workflows/catalogue/install", {"project_id": PROJECT})
-        # Passports for the new project's agents, as the API gives every agent one at boot once
-        # the install has an Owner (apps/api/app/main.py: upgrade_from_roles). This project was
-        # made after this API booted; an install restarted after its claim has them already.
-        from boss_engine.identity import passports
-
-        with self.db.begin() as c:
-            passports.upgrade_from_roles(org_id=ORG, db=c, default_sponsor=p.principal("owner"))
-        return (f"project {PROJECT}, repository {self.repository}, staging and production "
-                f"config targets, seats ceo/cao, catalogue installed")
+        tried = self.call("GET", f"/v1/samples/{SAMPLE_KEY}/try")
+        need((tried or {}).get("ready"), f"Try it is not ready: {(tried or {}).get('reason')}")
+        for env in ("staging", "production"):
+            self.gateways[env] = Gateway((tried.get("gateway") or {})[env])
+        return (f"project {PROJECT} from the console's sample setup: "
+                + ", ".join(f"{k} {r['line']}" for k, r in rows.items())[:500])
 
     # ── runs ──────────────────────────────────────────────────────────────────────────────────
-    def start(self, content: str, title: str, *, role: str = "owner") -> str:
+    def start(self, content: Optional[str], title: str, *, role: str = "owner",
+              sample_input: Optional[str] = None) -> str:
         """Start "Onboard a config file" as a person fills its form by hand: the file, where the
         fixed file goes, a title and a sentence of their own — no example checklist, no
         acceptance criteria, not the form's example directive. A 409
         consent_required is answered as the consent sheet answers it ("For this run only")."""
         from e2e.harness.client import ApiError
 
-        body = {"project_id": PROJECT, "workflow_key": "onboard_config_file",
-                "dedupe_key": f"onb-{secrets.token_hex(6)}",
-                "input": {"title": title, "directive": DIRECTIVE, "start_from": "lumen-pay.yaml",
-                          "start_from_content": content, "target_path": TARGET}}
+        body: dict[str, Any] = {
+            "project_id": PROJECT, "workflow_key": "onboard_config_file",
+            "dedupe_key": f"onb-{secrets.token_hex(6)}",
+            "input": {"title": title, "directive": DIRECTIVE, "start_from": "lumen-pay.yaml",
+                      "start_from_content": content, "target_path": TARGET}}
+        if sample_input:
+            # TRY IT (the Done screen's buttons): the partner's shipped file, attached by BOSS.
+            body["sample_input"], body["input"] = sample_input, {"title": title}
         try:
             out = self.call("POST", "/v1/delivery-workflows/start", body, role=role)
         except ApiError as exc:
@@ -862,7 +817,7 @@ class Chain:
         self.facts["1"] = f
         try:
             f["start"] = self.w.one("SELECT now()")
-            f["run"] = rid = self.w.start((PARTNER / "lumen-pay.bad.yaml").read_text(), TITLE)
+            f["run"] = rid = self.w.start(None, TITLE, sample_input="partner-bad")
             self.run_until_end(rid, answer=lambda d: None)
             time.sleep(4)                     # anything started after it ended would show now
         except Exception as exc:  # noqa: BLE001
@@ -1236,8 +1191,7 @@ class Chain:
         self.facts["4"] = f
         try:
             f["start"] = self.w.one("SELECT now()")
-            f["run"] = rid = self.w.start((PARTNER / "lumen-pay.unsafe.yaml").read_text(),
-                                          TITLE + " (unsafe)")
+            f["run"] = rid = self.w.start(None, TITLE + " (unsafe)", sample_input="partner-unsafe")
             self.run_until_end(rid, answer=lambda d: None)
         except Exception as exc:  # noqa: BLE001
             f["stopped"] = f"step 4 stopped: {exc}"[:400]
@@ -1310,8 +1264,6 @@ class Chain:
 def _step5(self: "Chain") -> None:
     """5. No production target: a blocker before the card, then on once the target is added."""
     from e2e.harness.client import ApiError
-    from boss_engine.config import get_settings
-    from boss_engine.services import config_deploy
 
     f: dict[str, Any] = {"answers": []}
     self.facts["5"] = f
@@ -1376,12 +1328,10 @@ def _step5(self: "Chain") -> None:
         # A person adds the production target (what Infra › Fleet › + Add › App target › Config
         # folder and `boss targets add config` call).
         gw = self.w.gateways["production"]
-        with self.w.db.begin() as c:
-            config_deploy.create_config_target(
-                c, get_settings(), project_id=PROJECT, app_name="Northgate Gateway",
-                environment="production", directory=str(gw.directory),
-                reload_url=f"{gw.url}/-/reload", health_url=f"{gw.url}/readyz",
-                actor=self.w.people.principal("owner"))
+        self.w.call("POST", f"/v1/projects/{PROJECT}/config-targets", {
+            "app_name": "Northgate Gateway", "environment": "production",
+            "directory": str(gw.directory), "reload_url": f"{gw.url}/-/reload",
+            "health_url": f"{gw.url}/readyz"})
         f["after_add"] = blockers()
         status, steps = self.run_until_end(rid, answer=answer)
         f["status"] = status
@@ -1567,8 +1517,6 @@ def journey(args: argparse.Namespace, work: Path, out: Path) -> int:
     finally:
         if stack is not None:
             stack.down()
-            for g in stack.gateways.values():
-                g.stop()
         with contextlib.suppress(Exception):
             shutil.copytree(work / "logs", out / "logs", dirs_exist_ok=True)
     (out / "results.json").write_text(json.dumps(

@@ -22,7 +22,9 @@ import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const WEB = join(__dirname, "..");
-const CEILING = 126;
+// 127: + the sample setup's rows (app/start-project/sample-gallery.tsx, BOSSAPP-1592), read every
+// second ONLY while a setup runs on the server — its job has no live-stream event to wait on.
+const CEILING = 127;
 
 const SITE = /setInterval\(|(?<!function )\busePolled\(|(?<!function )\busePolledRead\(|(?<!function )\buseLiveRefresh\(|setTimeout\([^\n]*(?:\btick\b|POLL)/g;
 

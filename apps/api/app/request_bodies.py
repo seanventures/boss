@@ -160,6 +160,9 @@ class WorkflowStartBody(ProjectBody):
     from_discovery: str | None = None
     dedupe_key: str | None = None
     sample: bool | None = None
+    #: Try it on the API partner onboarding sample (BOSSAPP-1592): the shipped partner file
+    #: attached as the run's input (services/sample_projects.try_input).
+    sample_input: str | None = Field(default=None, pattern=r"^partner-(bad|corrected|unsafe)$")
     #: Readiness keys the operator was shown missing and chose to start without — "I will add
     #: the deployment host before the release". Anything missing that is not named still
     #: refuses (see workflow_readiness.refuse_unless_ready).

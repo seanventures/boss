@@ -65,6 +65,8 @@ import { InUseBlock, InUseTag, PlanBoxes, egressOf, ownFields, usedBy, type InUs
 import { BriefCard, Marked, type BriefRow } from "../projects/brief-card";
 import { knowledgePresetHref } from "./start-sheet";
 import { SAMPLE, SampleNeeds, useSampleStart } from "./sample-start";
+import { SampleGallery, useSampleList } from "./sample-gallery";
+import { sampleFromUrl } from "../../lib/samples";
 import "./start-project.css";
 import "./add-project.css";
 
@@ -617,6 +619,20 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
   const sample = useSampleStart({ homeId, go, words: (e) => refusalText(e), setError,
                                   setBusy: (b) => setBusy((cur) => (b ? "sample" : cur === "sample" ? null : cur)) });
   const runSample = () => { setRefusal(null); void sample.run(); };
+  // TRY A SAMPLE OPENS THE GALLERY (BOSSAPP-1592, wireframe G): Hello world pre-selected (↵
+  // still starts it), the API partner onboarding and banking samples beside it. With the "BOSS
+  // samples" switch off, or the list unreadable, the chip starts Hello world as before.
+  const samples = useSampleList();
+  const galleryOn = !!samples && samples.enabled;
+  const [gallery, setGallery] = useState<{ key: string | null } | null>(null);
+  const askedGallery = useRef(false);
+  useEffect(() => {
+    if (askedGallery.current || !galleryOn || startKind !== "sample") return;
+    askedGallery.current = true;
+    setGallery({ key: sampleFromUrl() });
+  }, [galleryOn, startKind]);
+  const pressSample = () => { if (galleryOn) { setError(null); setGallery({ key: null }); } else runSample(); };
+  const galleryPresets = galleryOn ? samples.items.filter((i) => i.kind !== "app") : [];
   // A "Try a sample" door opens the sheet with the sample chip lit: one press starts it. A link
   // never creates anything by being opened.
   const pickPreset = async (p: Preset) => {
@@ -648,6 +664,8 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
   const createRef = useRef(create);
   createRef.current = create;
   useAreaKeydown((e) => {
+    // The sample gallery, open over this sheet, has its own keys (Esc, ↵, ⌘↵).
+    if (gallery && galleryOn) return;
     // Esc belongs to whatever sits on top: "Confirm it's you", a popover (it stops the key), the
     // full-screen editor, then the sheet. The words stay (the draft).
     if (e.key === "Escape" && !busy && !e.defaultPrevented && !document.querySelector("[data-testid='step-up-sheet']")) {
@@ -706,9 +724,10 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
       ) : null}
       <span className="npx-spacer" />
       <GatedButton permission="project:create" className="npx-pchip" data-testid="ap-sample" disabled={!!busy} data-lit={startKind === "sample" || undefined}
-                   title={`Starts now: ${SAMPLE.name} · ${SAMPLE.stack === "node" ? "Node" : SAMPLE.stack} · Small workflow · ≈ 8 min`}
-                   onClick={() => void runSample()}>
-        <Flask size={13} aria-hidden />{busy === "sample" ? "Starting…" : "Try a sample"} <Play size={11} weight="fill" aria-hidden />
+                   title={galleryOn ? "An app, an API gateway, or banking data: BOSS sets it up, you try it"
+                     : `Starts now: ${SAMPLE.name} · ${SAMPLE.stack === "node" ? "Node" : SAMPLE.stack} · Small workflow · ≈ 8 min`}
+                   onClick={() => pressSample()}>
+        <Flask size={13} aria-hidden />{busy === "sample" ? "Starting…" : "Try a sample"} {galleryOn ? <CaretRight size={11} aria-hidden /> : <Play size={11} weight="fill" aria-hidden />}
       </GatedButton>
       <button type="button" className="npx-x" aria-label="Close" title="Close (Esc)" data-testid="ap-close" disabled={!!busy} onClick={onClose}><X size={16} weight="bold" aria-hidden /></button>
     </div>
@@ -737,7 +756,15 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
               </>
             ) : (
               <div className="npx-presets" data-testid="ap-presets">
-                {allPresets().map((p) => (
+                {/* THE BANKING SAMPLES ARE GALLERY CARDS (G12): project, Knowledge Graph sample and
+                    pack in one action; the knowledge-graph presets stay only with samples off. */}
+                {galleryPresets.map((it) => (
+                  <GatedButton key={it.key} permission="project:create" className="npx-opt" data-testid={`ap-preset-sample-${it.key}`} disabled={!!busy}
+                               title={it.line} onClick={() => { setWays(null); setGallery({ key: it.key }); }}>
+                    <b>{it.title}</b><small>{it.existing ? "sample · you have it" : `sample · ${it.minutes} min`}</small>
+                  </GatedButton>
+                ))}
+                {allPresets().filter((p) => !galleryOn || p.kind !== "knowledge_graph").map((p) => (
                   <GatedButton key={p.key} permission="project:create" className="npx-opt" data-testid={`ap-preset-${p.key}`} disabled={!!busy}
                                title={p.kind === "knowledge_graph" ? "A knowledge-graph project, opened on its sample" : "A project with this brief, ready to Start"}
                                onClick={() => void pickPreset(p)}>
@@ -969,6 +996,14 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
       ) : null}
     </div>
   );
+  if (gallery && galleryOn) {
+    return (
+      <SampleGallery list={samples} homeId={homeId} initialKey={gallery.key} go={go}
+                     onClose={onClose} onBack={() => setGallery(null)}
+                     helloWorld={{ run: runSample, busy: busy === "sample", refusal: sample.refusal,
+                                   accepted: sample.accepted, accept: sample.accept, error }} />
+    );
+  }
   return typeof document === "undefined" ? sheet : createPortal(sheet, document.body);
 }
 

@@ -269,6 +269,10 @@ def mount_platform_routers(app: FastAPI) -> None:
     from .add_project import router as add_project_router
 
     app.include_router(add_project_router)
+    # Sample projects from the console (BOSSAPP-1592): the gallery, one-button setup, Try it.
+    from .samples import router as samples_router
+
+    app.include_router(samples_router)
     # Easy Mode (BOSSAPP-1274): launch a project, with attachments (BOSSAPP-1275).
     from .factory_launch import router as factory_launch_router
 

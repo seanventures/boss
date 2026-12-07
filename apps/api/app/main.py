@@ -1541,6 +1541,19 @@ async def lifespan(_: FastAPI):
     except Exception as exc:  # noqa: BLE001 — a diagnostic must never stop the API booting
         print(f"[lifespan] stall watch not armed: {exc}")
 
+    # THE SAMPLES' STAND-IN GATEWAYS (BOSSAPP-1592) start again with the API, on their recorded
+    # ports; a target whose stand-in moved to another address is pointed at it.
+    try:
+        from boss_engine.services import sample_projects as _samples, standin_gateway as _standins
+
+        _resumed = _standins.resume_all(settings)
+        if _resumed:
+            _moved = _samples.repoint_moved(engine, settings, _resumed)
+            print(f"[lifespan] sample stand-in gateways started: {len(_resumed)}"
+                  + (f" ({_moved} target(s) pointed at a new address)" if _moved else ""))
+    except Exception as exc:  # noqa: BLE001 — a sample's gateway never stops the API booting
+        print(f"[lifespan] sample stand-in gateways not started: {type(exc).__name__}")
+
     # BOSSAPP-1576 review: a binding naming ANOTHER project's local repository (written before
     # binding creation refused it) is reported at boot, never deleted; reads already refuse it.
     try:
@@ -9620,44 +9633,19 @@ def create_config_target_endpoint(project_id: str, payload: open_bodies.ConfigTa
     payload = payload.payload()
     if not database_is_reachable(engine):
         raise HTTPException(status_code=503, detail="Postgres is not reachable.")
-    from boss_engine.services.config_deploy import ConfigDeployError, create_config_target
+    from boss_engine.services.config_deploy import ConfigDeployError, add_config_target
 
-    try:
-        expected = int(payload.get("health_expected_status") or 200)
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=422, detail={
-            "headline": "health_expected_status is a number such as 200.", "action": "",
-            "message": "health_expected_status is a number such as 200."}) from None
     with begin(engine) as connection:
         actor = require_project_write_actor(
             connection, project_id, payload.get("actor"), "providerops_manage")
         try:
-            created = create_config_target(
-                connection, settings, project_id=project_id,
-                app_name=str(payload.get("app_name") or "").strip(),
-                environment=str(payload.get("environment") or "staging").strip() or "staging",
-                directory=str(payload.get("directory") or "").strip(),
-                host_id=(str(payload.get("host_id") or "").strip() or None),
-                reload_command=(str(payload.get("reload_command") or "").strip() or None),
-                reload_url=(str(payload.get("reload_url") or "").strip() or None),
-                health_url=(str(payload.get("health_url") or "").strip() or None),
-                health_expected_status=expected, actor=actor)
+            # THE ONE PATH a config target is added by: this route, and the console's sample
+            # setup (services/sample_projects.py), which checks the same permissions first.
+            return add_config_target(connection, settings, project_id, payload, actor=actor)
         except ConfigDeployError as exc:
             raise HTTPException(status_code=422, detail={
                 "headline": exc.headline, "action": exc.action,
                 "message": f"{exc.headline} {exc.action}".strip()}) from None
-        # A RUN WAITING ON THIS TARGET RESUMES NOW, not at the watcher's next probe. Never
-        # fails the request: the watcher's probe finds it either way.
-        point = connection.begin_nested()
-        try:
-            from boss_engine.services import deploy_target_preflight
-
-            created["resumed"] = deploy_target_preflight.target_added(connection, project_id)
-            point.commit()
-        except Exception:  # noqa: BLE001
-            point.rollback()
-            created["resumed"] = []
-    return created
 
 
 @app.patch("/v1/deployment-targets/{target_id}")
@@ -28826,7 +28814,7 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
     except _run_tags.RunTagError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     if payload.get("agreement_content_hash") or payload.get("agreement_binding_token"):
-        if any(payload.get(key) for key in ("from_run", "from_discovery", "replaces_run", "rerun_of", "sample")):
+        if any(payload.get(key) for key in ("from_run", "from_discovery", "replaces_run", "rerun_of", "sample", "sample_input")):
             raise HTTPException(409, "This agreement is for new work. Review a separate intent before adopting or replacing work.")
         # A first-work agreement cannot acquire hidden adoption/extension fields through
         # the existing start handler's input normalization.
@@ -28976,6 +28964,19 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
             # alternative is a run against an app that does not exist.
             raise HTTPException(status_code=409, detail=why_no_sample(str(wanted or "")))
         run_input = {**chosen, **run_input}
+
+    # TRY IT ON A SAMPLE (BOSSAPP-1592): the partner's shipped file, attached as if the partner
+    # had sent it. Only on the org's API partner onboarding sample, for its onboarding workflow.
+    if payload.get("sample_input"):
+        from boss_engine.services import sample_projects as _samples
+
+        with _tx() as connection:
+            try:
+                tried = _samples.try_input(connection, project_id, workflow_key,
+                                           str(payload.get("sample_input")))
+            except _samples.SampleError as error:
+                raise HTTPException(status_code=error.status, detail=error.body()) from None
+        run_input = {**tried, **run_input}
 
     # BUILD ONTO AN APP THAT EXISTS. `extends_run_id` names a build of the app; every build
     # step of this run then continues that app — its branch, its repository, its lineage — and

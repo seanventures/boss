@@ -219,7 +219,7 @@ no fence, exactly as on an install (laptop run 9: Acceptance retried for 53 min 
 share the work directory as an install's services share their volumes. The driver runs in the
 API container (transport auth on, a throwaway Postgres), with the scripted
 conformance engine (no model, $0) and the e2e model stub for chat surfaces. The project's code is
-the northgate-gateway sample (`tests/e2e/fixtures/northgate-gateway/repo`, its own `.boss`
+the northgate-gateway sample (`templates/samples/northgate-gateway/repo`, set up through `POST /v1/samples/api-partner-onboarding/setup` as the console does, its own `.boss`
 validators, ruleset and contract tests, one Go test that already fails on main), imported as a
 local repository. Staging and production are `config_dir` targets behind a stand-in gateway on the
 container's network address. The Owner claims the install; an Admin and an Operator are seeded

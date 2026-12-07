@@ -377,6 +377,46 @@ def import_code(c: Any, settings: Any, project_id: str, *, name: str, actor: str
             "branches": described.get("branches") or []}
 
 
+def import_shipped_sample(c: Any, settings: Any, project_id: str, *, name: str, source: Path,
+                          actor: str, replace: bool = False) -> dict[str, Any]:
+    """A SAMPLE'S CODE, SHIPPED IN THE IMAGE (templates/samples/<sample>/repo), imported as the
+    project's local repository with one initial commit made here, on the server: the import a
+    person makes from a folder (import_code), without the folder having to be in the import
+    directory or a git repository first (BOSSAPP-1592). `replace` puts it back as shipped
+    (the sample's Reset to start): the old local repository goes, the binding is kept."""
+    _require_git()
+    if not Path(source).is_dir():
+        raise LocalProjectError(f"The sample's code is not in this install ({Path(source).name}).",
+                                404, "sample_code_missing")
+    if replace:
+        delete_local_repo(project_id, settings)
+    tmp = Path(tempfile.mkdtemp(prefix="boss-sample-import-"))
+    try:
+        copy = tmp / local_repo.clean_name(name)
+        shutil.copytree(source, copy, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        try:
+            described = local_repo.import_tree(project_id, name, copy, settings=settings,
+                                               keep_history=False, origin="sample")
+        except local_repo.LocalRepoError as error:
+            raise LocalProjectError(str(error), 409) from None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    bound = bind(c, project_id, described, actor=actor, origin="import")
+    try:
+        from .deployment_fleet import ensure_local_host
+
+        with c.begin_nested():
+            ensure_local_host(c, project_id, actor=actor)
+    except Exception:  # noqa: BLE001 — schema-partial unit tests
+        pass
+    emit_event(c, project_id, "project.local_code_imported", actor, "project", project_id,
+               {"repository": described["full_name"], "history": "new", "sample": True,
+                "replaced": bool(replace)})
+    return {**bound, "history": "new", "files": len(local_repo.list_paths(
+        local_repo.bare_path(described["owner"], described["repo"], settings),
+        described.get("default_branch") or "main"))}
+
+
 # ── the onboarding agent's machine checks (BOSSAPP-924, backend) ──────────────────────────────
 
 def _disk_free_gb(path: Path) -> Optional[float]:
