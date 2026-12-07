@@ -243,6 +243,9 @@ _GOVERNANCE_ACTIONS = frozenset({
     "review_entitlement_sources", "configure_supported_channel",
     "reclassify_or_configure_approved_boundary_adapter", "set_BOSS_INFRA_REAL_PROVISION_ALLOWED",
     "github.community.merge_authorization", "github.community.dispatch_plan",
+    # A workflow BOSS designed joins the library only on a person's own approval (BOSSAPP-1572):
+    # never a delegate key, whatever kinds its grant names.
+    "approve_designed_workflow",
 })
 _MAIN_MERGE_ACTIONS = frozenset({"approve_change_set", "github.community.merge_authorization"})
 

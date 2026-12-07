@@ -33,7 +33,8 @@ advisory lock. While it runs the project already runs the best standard, and its
 WHAT IT LEAVES. A drafted workflow is stored UNPUBLISHED: a `draft` workflow definition (hidden
 from the library and never startable) and a `workflow_design_drafts` row with the spec and its
 provenance (brief, fit, base, meeting, cost, models, caps hit, who proposed each step). Nothing
-is granted, published or mapped here; a person approving it is T9.
+is granted, published or mapped here. A person approves or rejects it on the decision card
+`finalize` raises for it (T9, services/workflow_design_review.py).
 """
 from __future__ import annotations
 
@@ -1477,58 +1478,77 @@ def finalize(connection: Connection, settings: Any, run_id: str) -> dict[str, An
             work_items.on_run_completed(connection, settings, kind="meeting", run_id=run_id)
     except Exception:  # noqa: BLE001
         pass
+    decision_id = None
+    if outcome == AWAITING_APPROVAL:
+        # THE CARD A PERSON ANSWERS (T9, BOSSAPP-1572): raised through the decision machinery,
+        # behind the switch. A card that cannot be raised never fails the finalize: the draft
+        # waits on the project's Designed workflows list, which raises it on approval.
+        try:
+            from . import workflow_design_review
+
+            with connection.begin_nested():
+                decision_id = workflow_design_review.raise_card(connection, settings,
+                                                                project_id, draft_id)
+        except Exception:  # noqa: BLE001
+            _log.warning("workflow design %s: approval card not raised", run_id, exc_info=True)
     return {"outcome": outcome, "draft_id": draft_id, "definition_id": definition_id,
             "design_artifact_id": design_artifact_id, "minutes_artifact_id": minutes_id,
-            "meeting_id": meeting_id}
+            "meeting_id": meeting_id, "decision_id": decision_id}
 
 
 class ApprovalRefused(PermissionError):
-    """Only a person holding workflow:publish publishes a workflow BOSS designed."""
+    """Only a person holding workflow:publish publishes a workflow BOSS designed, and only on an
+    approving decision of the card raised for it."""
 
 
 PUBLISH_PERMISSION = "workflow:publish"
 
 
 def publish_approved_draft(connection: Connection, project_id: str, definition_id: str, *,
-                           actor: str, spec: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """THE ONE DOOR A DESIGNED WORKFLOW IS PUBLISHED THROUGH (review B1; T9's approval calls it).
+                           actor: str, decision_id: str,
+                           spec: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """THE ONE DOOR A DESIGNED WORKFLOW IS PUBLISHED THROUGH (review B1; T9, BOSSAPP-1572).
 
-    Only a PERSON who holds `workflow:publish` at this project may: an agent, a job or `boss`
-    never (quality_bar.is_person_actor), and under enforced identity the request's own principal
-    must be that person with the permission (the PDP decides). Publishes the draft's stored spec
-    (or the one given) with the mandatory gates re-applied from provenance, and marks the draft
-    row approved.
-
-    TODO(T9, epic BOSSAPP-1563): take the request's real principal rather than an `actor` string
-    (under legacy identity a person-shaped name is all that is checked), and when `spec`
-    differs from the draft a person reviewed, either refuse it or record the difference (the
-    diff against the reviewed spec, who changed it) on the provenance row before publishing."""
-    from ..identity import lineage, viewer
+    Publishes only on an APPROVING DECISION: `decision_id` must be the card raised for this
+    draft (`workflow_design_review.ACTION`), already approved, and approved by `actor`. The actor
+    must be a person who may manage workflows here (`workflow_design_review.require_approver`):
+    under enforced identity the request's own principal holding workflow:publish (the PDP
+    decides), otherwise a member with workflow_manage; an agent, a job or `boss` never.
+    Publishes the draft's stored spec, or the person's edit `workflow_design_review.check_edit`
+    already checked (its diff is recorded on the version's provenance by the caller), with the
+    mandatory gates re-applied from provenance. The draft row is locked here; the caller moves
+    it to approved."""
+    from . import workflow_design_review as review
     from . import workflows
-    from .quality_bar import is_person_actor
 
-    who = str(actor or "").strip()
-    if not is_person_actor(who):
-        raise ApprovalRefused("only a person may approve a workflow BOSS designed")
-    allowed = viewer.decide(project_id, PUBLISH_PERMISSION, db=connection)
-    if allowed is not None:
-        principal = getattr(lineage.current_context(), "principal", None)
-        if (not allowed or principal is None or not principal.is_person
-                or str(principal.id) != who):
-            raise ApprovalRefused(f"approving it needs {PUBLISH_PERMISSION} at this project")
+    try:
+        review.require_approver(connection, project_id, actor)
+    except review.NotAPerson as refused:
+        raise ApprovalRefused(str(refused)) from refused
     row = connection.execute(text(
-        "SELECT id, spec FROM workflow_design_drafts WHERE project_id = :p "
+        "SELECT id, spec, decision_id FROM workflow_design_drafts WHERE project_id = :p "
         "AND workflow_definition_id = :d AND status = 'pending' "
         "ORDER BY created_at DESC LIMIT 1 FOR UPDATE"),
         {"p": project_id, "d": definition_id}).mappings().first()
     if row is None:
         raise workflows.WorkflowNotFoundError("No designed workflow waits for approval here.")
-    version = workflows.publish_version(
+    decision = connection.execute(text(
+        "SELECT status, approved_by, recommendation->>'action' AS action, "
+        "recommendation->>'draft_id' AS draft_id FROM decisions "
+        "WHERE id = :d AND project_id = :p"),
+        {"d": str(decision_id or ""), "p": project_id}).mappings().first()
+    if (decision is None or decision["action"] != review.ACTION
+            or str(decision["draft_id"] or "") != str(row["id"])
+            or str(row.get("decision_id") or "") != str(decision_id)):
+        raise ApprovalRefused("A designed workflow is published only by approving the card "
+                              "raised for it.")
+    if decision["status"] != "approved" or str(decision["approved_by"] or "") != str(actor):
+        raise ApprovalRefused("A designed workflow is published only once a person approved "
+                              "its card.")
+    return workflows.publish_version(
         connection, project_id=project_id, definition_id=definition_id,
-        spec=dict(spec if spec is not None else row["spec"]), actor=who, approved_draft=True)
-    connection.execute(text("UPDATE workflow_design_drafts SET status = 'approved', "
-                            "updated_at = now() WHERE id = :i"), {"i": row["id"]})
-    return version
+        spec=dict(spec if spec is not None else row["spec"]), actor=str(actor),
+        approved_draft=True)
 
 
 __all__ = ["AWAITING_APPROVAL", "DESIGNING", "FELL_BACK", "PURPOSE", "advance", "agent_seat",

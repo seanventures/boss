@@ -182,6 +182,9 @@ CARRIED_OUT_ON_APPROVAL = frozenset({
     # so Approve said "BOSS starts nothing" and an approved card offered "Mark executed".
     "storage_delete",
     "storage_rule",
+    # A WORKFLOW BOSS DESIGNED (workflow_design_review, BOSSAPP-1572): approving publishes the
+    # draft into the library once, with its provenance; only a person may (require_a_person).
+    "approve_designed_workflow",
 })
 
 #: "Request changes" DOES SOMETHING ONLY FOR THESE: DecisionService._handle_non_approved_follow_on
@@ -947,6 +950,20 @@ def allowed_actions(decision: Mapping[str, Any]) -> list[dict[str, Any]]:
             _action("reject", "Next ticket", "reject",
                     "This build finishes as it was asked; the change is left for the next "
                     "ticket."),
+            _delegate(),
+        ]
+    if _action_of(decision) == "approve_designed_workflow":
+        # A WORKFLOW BOSS DESIGNED (workflow_design_review, BOSSAPP-1572): only a person approves
+        # it, and a rejection says why — the reason is kept and the standard keeps running.
+        fallback = str(_rec(decision).get("fallback") or "its standard workflow")
+        return [
+            _action("approve", "Approve to library", "approve",
+                    "Publishes this workflow to the project's library as a new version, with "
+                    "where it came from. It can be edited and forked like any other; no run is "
+                    "started from this card."),
+            _action("reject", "Reject", "reject",
+                    f"Keeps it out of the library and records your reason. The project keeps "
+                    f"running {fallback}.", needs="note"),
             _delegate(),
         ]
     if _action_of(decision) == "role.hire":

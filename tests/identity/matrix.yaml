@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2602 operations.
+# 2606 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -2560,6 +2560,10 @@
 "GET /v1/workflow-code/receipt": ["permit workflow_run:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/workflow-compensation-runs/{compensation_id}/complete": ["permit worker:lease @ org", "-"]
 "POST /v1/workflow-compensation-runs/{compensation_id}/fail": ["permit worker:lease @ org", "-"]
+"GET /v1/workflow-designs": ["permit workflow:read @ project(query=project_id)", "OAPVU"]
+"GET /v1/workflow-designs/{draft_id}": ["permit workflow:read @ project(query=project_id)", "OAPVU"]
+"POST /v1/workflow-designs/{draft_id}/approve": ["permit workflow:publish @ project(body=project_id)", "OAP"]
+"POST /v1/workflow-designs/{draft_id}/reject": ["permit workflow:publish @ project(body=project_id)", "OAP"]
 "GET /v1/workflow-mappings": ["permit workflow:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/workflow-mappings": ["permit workflow:publish @ project(body=project_id)", "OAP"]
 "POST /v1/workflow-mappings/resolve": ["permit workflow:read @ project(body=project_id)", "OAPVU"]
