@@ -623,7 +623,6 @@ def committed(pg_engine, monkeypatch):
     from boss_engine.services import workflows
 
     monkeypatch.setattr(ss, "_model_ready", lambda *a, **k: True)
-    ss._CACHE.clear()  # noqa: SLF001
     ss._JUDGED.clear()  # noqa: SLF001
     suffix = uuid.uuid4().hex[:8]
     org, ws, pid = f"org_sc_{suffix}", f"ws_sc_{suffix}", f"p_sc_{suffix}"
@@ -647,7 +646,8 @@ def committed(pg_engine, monkeypatch):
                                       spec=_spec("standard_product_delivery"))
     yield pid, v["id"]
     with pg_engine.begin() as conn:
-        for table in ("workflow_step_runs", "workflow_runs", "workflow_mappings",
+        for table in ("step_staffing_proposals", "workflow_schedules",
+                      "workflow_step_runs", "workflow_runs", "workflow_mappings",
                       "workflow_versions", "workflow_definitions", "events", "receipts",
                       "roles"):
             try:
@@ -667,8 +667,11 @@ def test_the_one_model_call_is_made_with_no_transaction_and_no_lock_held(pg_engi
         assert not connection.in_transaction(), "a model call inside a transaction"
         assert boss_db.open_transactions() == (), "a model call while a begin() is open"
         with pg_engine.connect() as probe:  # the reach lock is free: a start could take it now
-            assert probe.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' "
-                                      "AND granted AND pid <> pg_backend_pid()")).scalar() == 0
+            # This database's locks only: pg_locks lists every database on the server.
+            assert probe.execute(text(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted "
+                "AND pid <> pg_backend_pid() AND database = (SELECT oid FROM pg_database "
+                "WHERE datname = current_database())")).scalar() == 0
         seen.append([c["step_id"] for c in close])
         return {"status": "decided", "assignments": {"build": "ui_engineer_b"},
                 "reasons": {"build": "owns the dashboard"}}
@@ -682,7 +685,8 @@ def test_the_one_model_call_is_made_with_no_transaction_and_no_lock_held(pg_engi
     # A consent 409 pressed again: the same start, the cached proposal, no second model call.
     again = ss.settle_for_start(pg_engine, SETTINGS, pid, run_input=run_input,
                                 workflow_key="spd", decide=decide)
-    assert again is proposal and len(seen) == 1
+    assert again["steps"] == proposal["steps"] and again["settled"] == "stored"
+    assert len(seen) == 1
     # start_run applies it as given, and asks no model of its own.
     from boss_engine.services import workflows
 

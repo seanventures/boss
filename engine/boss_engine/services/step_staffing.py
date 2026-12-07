@@ -81,6 +81,8 @@ from __future__ import annotations
 
 import logging
 import math
+import re
+import threading
 from collections import Counter
 from datetime import datetime, timezone
 from contextlib import contextmanager
@@ -908,6 +910,17 @@ def ask_model(connection: Connection, settings: Any, project_id: str, brief: str
     return {"status": "undecided", "reason": decision.reason or decision.question or ""}
 
 
+_TAG = re.compile(r"<[^>]*>")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def plain_text(value: Any, limit: int = 300) -> str:
+    """A model's words as plain text for the run, the API and the console: no markup, no
+    control characters, one line, at most `limit` characters."""
+    out = _CONTROL.sub(" ", _TAG.sub("", str(value or "")))
+    return " ".join(out.split())[:limit]
+
+
 #: The one batched decision, as `propose` is handed it: (connection, settings, project_id, brief,
 #: the close steps) -> {"status": "decided", "assignments", "reasons"} | {"status": "no_model"}.
 Decide = Callable[[Connection, Any, str, str, list[dict[str, Any]]], dict[str, Any]]
@@ -1114,7 +1127,7 @@ def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
         _log.info("step staffing: the judgment failed: %s", exc)
         answer = {"status": "no_model", "reason": f"{type(exc).__name__}"}
     status = str(answer.get("status") or "undecided")
-    out["model"].update({"status": status, "reason": str(answer.get("reason") or "")[:300]})
+    out["model"].update({"status": status, "reason": plain_text(answer.get("reason"))})
     if answer.get("cached"):
         out["model"]["cached"] = True
     if answer.get("cost_usd_micros"):
@@ -1136,7 +1149,7 @@ def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
         picked = str(assignments.get(sid) or "").strip().lower()
         side = item.get("side") or ""
         crosses = bool(side and sides and picked in sides["check" if side == "build" else "build"])
-        reason = str(reasons.get(sid) or "").strip()[:300]
+        reason = plain_text(reasons.get(sid))
         if picked in allowed and picked != plain and not crosses:
             previous = entry.get("agent")
             alternatives = [a for a in entry.get("alternatives") or [] if a["role_key"] != picked]
@@ -1165,41 +1178,148 @@ def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
             entry["why"] += " (the judgment named no agent from this step's list)"
 
 
+# ── Durable proposals ────────────────────────────────────────────────────────────────────────
+#
+# A JUDGED proposal is kept in `step_staffing_proposals`, keyed by (project, workflow version,
+# brief hash, FINGERPRINT). The fingerprint is the project's agents — key, duty, linked template,
+# holdings — and its stack, so a link, a pause or a new agent makes the old judgment unusable
+# (it is judged again), and a start inside a transaction (a schedule, a child run, an internal
+# door) reuses a judgment a person's start door or a schedule's save already made. A schedule's
+# judgment is keyed by the schedule (`schedule_key`), since its prompt is filled per firing.
+
+TABLE = "step_staffing_proposals"
+
+
+def schedule_key(schedule_id: str) -> str:
+    return f"schedule:{schedule_id}"
+
+
+def fingerprint(agents: list[dict[str, Any]], stack: Optional[dict[str, Any]]) -> str:
+    """What a judgment depended on, besides the prompt and the workflow version."""
+    import hashlib
+    import json
+
+    body = json.dumps({
+        "agents": sorted([a["role_key"], a.get("lifecycle") or "",
+                          str((a.get("template") or {}).get("template_id") or ""),
+                          sorted(a.get("holds") or [])] for a in agents),
+        "stack": stack or {}}, sort_keys=True, default=str)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]
+
+
+def current_fingerprint(connection: Connection, settings: Any, project_id: str) -> str:
+    return fingerprint(_profiles(connection, settings, project_id),
+                       project_stack(connection, project_id))
+
+
+def stored_proposal(connection: Connection, project_id: str, version_id: str, key: str,
+                    print_: str) -> Optional[dict[str, Any]]:
+    """The judged proposal kept for exactly this version, prompt (or schedule) and fingerprint."""
+    try:
+        with connection.begin_nested():
+            row = connection.execute(text(
+                f"SELECT proposal FROM {TABLE} WHERE project_id = :p AND workflow_version_id = :v "
+                "AND brief_hash = :k AND fingerprint = :f"),
+                {"p": project_id, "v": version_id, "k": key, "f": print_}).scalar()
+    except Exception:  # noqa: BLE001 — no table yet: nothing kept
+        return None
+    return dict(row) if isinstance(row, dict) else None
+
+
+def store_proposal(connection: Connection, project_id: str, version_id: str, key: str,
+                   print_: str, proposal: dict[str, Any]) -> None:
+    import json
+
+    from .core import make_id
+
+    try:
+        with connection.begin_nested():
+            connection.execute(text(
+                f"INSERT INTO {TABLE} (id, project_id, workflow_version_id, brief_hash, "
+                "fingerprint, proposal) VALUES (:id, :p, :v, :k, :f, CAST(:j AS JSONB)) "
+                "ON CONFLICT (project_id, workflow_version_id, brief_hash, fingerprint) DO UPDATE "
+                "SET proposal = EXCLUDED.proposal, created_at = now()"),
+                {"id": make_id("wss"), "p": project_id, "v": version_id, "k": key, "f": print_,
+                 "j": json.dumps(proposal, default=str)})
+    except Exception:  # noqa: BLE001 — a judgment not kept is judged again next time
+        _log.info("step staffing: the judgment for %s was not kept", project_id, exc_info=True)
+
+
+def _judged(proposal: Optional[dict[str, Any]]) -> bool:
+    return bool(proposal) and (proposal.get("model") or {}).get("status") == "decided"
+
+
 # ── At start ─────────────────────────────────────────────────────────────────────────────────
 
 
 def staff_run(connection: Connection, settings: Any, project_id: str, spec: dict[str, Any],
               run_input: dict[str, Any], *, given: Any = None,
-              version_id: Optional[str] = None) -> dict[str, Any]:
+              version_id: Optional[str] = None,
+              parent_run_id: Optional[str] = None) -> dict[str, Any]:
     """The run input with this run's proposal recorded under RUN_STAFFING (workflows.start_run).
 
-    INSIDE THE START'S TRANSACTION NO MODEL IS EVER ASKED: `given` is a proposal the start door
-    settled before its transaction (`settle_for_start`), used when it was made for this very
-    version and prompt; otherwise the deterministic rule decides, and a close step keeps the
-    rule's choice. `given=False` (a webhook, an event trigger: words from outside) records
-    nothing — the run starts with the workflow's own agents.
+    INSIDE THE START'S TRANSACTION NO MODEL IS EVER ASKED. In order:
+    1. `given`: a proposal the start door settled before its transaction (`settle_for_start`),
+       or a schedule's (`for_schedule`), made for this very version and prompt;
+    2. a judgment KEPT for this version, prompt and the project's current agents and stack;
+    3. a child run (`parent_run_id`) inherits its parent's when the version and steps match;
+    4. else the plain role agents, `weak`, marked `restaff: pending`: once the start commits,
+       `after_start` judges it off the transaction and re-staffs the steps not yet started.
+    `given=False` (a webhook, an event trigger: words from outside) records nothing.
 
-    Off, or a run without a prompt: the input unchanged, so the run starts exactly as before.
-    Never raises: staffing that fails leaves the workflow's own agents."""
+    Off, or a run without a prompt: the input unchanged. Never raises: staffing that fails
+    leaves the workflow's own agents."""
     if not enabled(settings) or given is False:
         return run_input
     brief = brief_of(run_input)
     if not brief:
         return run_input
+    brief_hash = _brief_hash(brief)
     if isinstance(given, dict) and given.get("steps") is not None \
             and given.get("workflow_version_id") == version_id \
-            and given.get("brief_hash") == _brief_hash(brief):
+            and given.get("brief_hash") == brief_hash:
         return {**run_input, RUN_STAFFING: given}
     try:
         with connection.begin_nested():
+            if version_id:
+                kept = stored_proposal(connection, project_id, version_id, brief_hash,
+                                       current_fingerprint(connection, settings, project_id))
+                if kept is not None:
+                    return {**run_input, RUN_STAFFING: {**kept, "settled": "stored"}}
+            inherited = _inherited(connection, project_id, parent_run_id, version_id, spec)
+            if inherited is not None:
+                return {**run_input, RUN_STAFFING: inherited}
             proposal = propose(connection, settings, project_id, spec, brief)
     except Exception:  # noqa: BLE001 — staffing is advice; the run starts as published
         _log.warning("step staffing failed for %s; the workflow's own agents stand", project_id,
                      exc_info=True)
         return run_input
-    proposal.update({"workflow_version_id": version_id, "brief_hash": _brief_hash(brief),
+    proposal.update({"workflow_version_id": version_id, "brief_hash": brief_hash,
                      "settled": "rule"})
+    if (proposal.get("model") or {}).get("steps") and (proposal.get("model") or {}).get(
+            "connected") and judgment_enabled(settings):
+        proposal["restaff"] = "pending"
     return {**run_input, RUN_STAFFING: proposal}
+
+
+def _inherited(connection: Connection, project_id: str, parent_run_id: Optional[str],
+               version_id: Optional[str], spec: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """A child run's staffing: its parent's, when the parent ran this very version, its steps
+    are this spec's, and it was judged (or kept, or inherited) — never a plain one."""
+    if not parent_run_id or not version_id:
+        return None
+    row = connection.execute(text(
+        "SELECT input FROM workflow_runs WHERE id = :r AND project_id = :p"),
+        {"r": parent_run_id, "p": project_id}).scalar()
+    staffing = row.get(RUN_STAFFING) if isinstance(row, dict) else None
+    if not isinstance(staffing, dict) or staffing.get("workflow_version_id") != version_id:
+        return None
+    if set((staffing.get("steps") or {})) != {str(s.get("id")) for s in spec.get("steps") or []
+                                              if isinstance(s, dict) and s.get("id")}:
+        return None
+    if staffing.get("settled") == "rule" and staffing.get("restaff") != "done":
+        return None
+    return {**staffing, "settled": "inherited", "inherited_from": parent_run_id}
 
 
 def _brief_hash(brief: str) -> str:
@@ -1208,31 +1328,285 @@ def _brief_hash(brief: str) -> str:
     return hashlib.sha256(brief.encode("utf-8")).hexdigest()[:24]
 
 
-# ── At a person's start door: the one model call, OUTSIDE any transaction ────────────────────
+def _after_commit(connection: Connection, run: Callable[[], None], name: str) -> None:
+    """Run `run` on a short-lived thread once `connection`'s transaction commits; never when it
+    rolls back. The thread inherits the caller's context (who it is for)."""
+    from sqlalchemy import event
 
-#: A settled proposal is reused for this long: a consent or readiness 409, answered and pressed
-#: again, is the same start and never pays for the model twice.
-CACHE_SECONDS = 600
-_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+    from ..db import spawn_thread
+
+    def committed(_conn: Any) -> None:
+        event.remove(connection, "rollback", rolled_back)
+        spawn_thread(run, name=name, daemon=True, as_background=True)
+
+    def rolled_back(_conn: Any) -> None:
+        event.remove(connection, "commit", committed)
+
+    event.listen(connection, "commit", committed, once=True)
+    event.listen(connection, "rollback", rolled_back, once=True)
 
 
-def _cached(key: tuple[str, str, str]) -> Optional[dict[str, Any]]:
-    import time
+def after_start(connection: Connection, settings: Any, project_id: str, run_id: str,
+                run_input: Any) -> None:
+    """Called by start_run once the run row is written: a run that started plain
+    (`restaff: pending`) is judged and re-staffed after its transaction commits."""
+    staffing = run_input.get(RUN_STAFFING) if isinstance(run_input, dict) else None
+    if not isinstance(staffing, dict) or staffing.get("restaff") != "pending":
+        return
+    engine = connection.engine
 
-    hit = _CACHE.get(key)
-    if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
-        return hit[1]
-    _CACHE.pop(key, None)
-    return None
+    def run() -> None:
+        try:
+            restaff_run(engine, settings, project_id, run_id)
+        except Exception:  # noqa: BLE001 — the run keeps its plain role agents
+            _log.warning("step staffing: re-staffing %s failed", run_id, exc_info=True)
+
+    _after_commit(connection, run, f"step-staffing-{run_id}")
 
 
-def _remember(key: tuple[str, str, str], proposal: dict[str, Any]) -> None:
-    import time
+#: A started step: leased, running, waiting or done. Only steps NOT started are re-staffed.
+_STARTED_SQL = ("SELECT DISTINCT step_id FROM workflow_step_runs WHERE workflow_run_id = :r "
+                "AND project_id = :p AND (started_at IS NOT NULL OR status NOT IN "
+                "('pending', 'ready'))")
 
-    now = time.monotonic()
-    for stale in [k for k, (at, _) in _CACHE.items() if now - at >= CACHE_SECONDS]:
-        _CACHE.pop(stale, None)
-    _CACHE[key] = (now, proposal)
+
+def _pinned(spec: dict[str, Any], steps: dict[str, Any], keep: set[str]) -> dict[str, Any]:
+    """The spec with every step in `keep` NAMED to the agent it already has, so the judgment
+    leaves it alone and counts it on its side (whoever builds never checks)."""
+    import copy
+
+    out = copy.deepcopy(spec)
+    for step in out.get("steps") or []:
+        sid = str(step.get("id") or "") if isinstance(step, dict) else ""
+        agent = (steps.get(sid) or {}).get("agent")
+        if sid in keep and agent:
+            step["captain"] = agent
+            step.pop("default_captain", None)
+    return out
+
+
+def _covered(connection: Connection, project_id: str, run_id: str, role_key: str) -> bool:
+    """May `role_key` act on this run under the authority recorded on it? An agent outside
+    the run's grant is never moved onto a step after the person consented."""
+    try:
+        from ..identity import consent, grants, runs
+
+        acting = consent.recorded_authority(connection, run_id)
+        if acting is None or not acting.grant_id:
+            return True
+        agent_id = runs.agent_for_role(connection, project_id, role_key)
+        if not agent_id:
+            return True
+        g = grants.load(acting.grant_id, db=connection)
+        return g is not None and grants.is_live(g) and agent_id in set(g.agent_ids)
+    except Exception:  # noqa: BLE001 — unsure is no
+        return False
+
+
+def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
+                decide: Optional[Decide] = None) -> dict[str, Any]:
+    """THE AFTER-COMMIT RE-STAFF of a run that started plain: the one judgment, made with no
+    transaction open, then applied under the run's row lock to the steps NOT YET STARTED.
+    Never a step that started, never a step the start card named, never across separation of
+    duties, never onto an agent outside the run's recorded grant. Returns what it did."""
+    from . import workflows
+
+    with engine.connect() as connection:
+        run = connection.execute(text(
+            "SELECT input, workflow_version_id, status FROM workflow_runs "
+            "WHERE id = :r AND project_id = :p"), {"r": run_id, "p": project_id}).mappings().first()
+        if run is None or run["status"] in ("completed", "failed", "cancelled"):
+            return {"status": "skipped", "reason": "no live run"}
+        run_input = run["input"] if isinstance(run["input"], dict) else {}
+        staffing = run_input.get(RUN_STAFFING)
+        if not isinstance(staffing, dict) or staffing.get("restaff") != "pending":
+            return {"status": "skipped", "reason": "nothing pending"}
+        version_id = str(run["workflow_version_id"])
+        version = workflows._version_row(connection, project_id, version_id)  # noqa: SLF001
+        spec = workflows._published_spec(  # noqa: SLF001
+            version["spec"], workflows.project_roster(connection, project_id))
+        brief = brief_of(run_input)
+        card = run_input.get(step_agents.RUN_STEP_AGENTS)
+        card = set(card) if isinstance(card, dict) else set()
+        started = {str(s) for s in connection.execute(text(_STARTED_SQL),
+                                                      {"r": run_id, "p": project_id}).scalars()}
+        old = dict(staffing.get("steps") or {})
+        keep = started | card
+        key = (project_id, version_id, _brief_hash(brief))
+        if connection.in_transaction():
+            connection.commit()
+        _wait_inflight(key)  # a start door's judgment of this very start, still landing
+        print_ = current_fingerprint(connection, settings, project_id)
+        judged = stored_proposal(connection, project_id, version_id, key[2], print_) \
+            if not keep else None
+        if connection.in_transaction():
+            connection.commit()
+        if judged is None:
+            judged = propose(connection, settings, project_id, _pinned(spec, old, keep), brief,
+                             decide=_outside(decide or ask_model))
+            if connection.in_transaction():
+                connection.commit()
+            if _judged(judged) and not keep:
+                judged.update({"workflow_version_id": version_id, "brief_hash": key[2],
+                               "settled": "start_door"})
+                store_proposal(connection, project_id, version_id, key[2], print_, judged)
+                connection.commit()
+        status = (judged.get("model") or {}).get("status")
+        with connection.begin():
+            row = connection.execute(text(
+                "SELECT input FROM workflow_runs WHERE id = :r AND project_id = :p FOR UPDATE"),
+                {"r": run_id, "p": project_id}).scalar()
+            current = row if isinstance(row, dict) else {}
+            now_staffing = dict(current.get(RUN_STAFFING) or {})
+            if now_staffing.get("restaff") != "pending":
+                return {"status": "skipped", "reason": "already re-staffed"}
+            started |= {str(s) for s in connection.execute(
+                text(_STARTED_SQL), {"r": run_id, "p": project_id}).scalars()}
+            steps = dict(now_staffing.get("steps") or {})
+            moved = []
+            if _judged(judged):
+                for sid, entry in (judged.get("steps") or {}).items():
+                    if sid in started or sid in card or sid not in steps:
+                        continue
+                    agent = entry.get("agent")
+                    if agent and agent != steps[sid].get("agent") \
+                            and not _covered(connection, project_id, run_id, agent):
+                        continue
+                    if entry != steps[sid]:
+                        moved.append(sid)
+                    steps[sid] = entry
+            now_staffing.update({"steps": steps, "restaff": "done" if _judged(judged)
+                                 else str(status or "undecided"),
+                                 "model": judged.get("model") or now_staffing.get("model"),
+                                 "restaffed": moved})
+            connection.execute(text(
+                "UPDATE workflow_runs SET input = jsonb_set(input, :path, CAST(:s AS JSONB)) "
+                "WHERE id = :r AND project_id = :p"),
+                {"path": "{" + RUN_STAFFING + "}", "s": _json_dumps(now_staffing),
+                 "r": run_id, "p": project_id})
+            from .core import emit_event
+
+            emit_event(connection, project_id, "workflow.run_restaffed", "boss",
+                       "workflow_run", run_id, {"moved": moved, "status": status})
+    return {"status": status, "moved": moved}
+
+
+def _json_dumps(value: Any) -> str:
+    import json
+
+    return json.dumps(value, default=str)
+
+
+# ── A schedule is judged when it is saved, and its judgment is used at every firing ─────────
+
+def judge_schedule_after_commit(connection: Connection, settings: Any, project_id: str,
+                                schedule_id: str) -> None:
+    """Called by workflow_schedules.create / replace_inputs: once the save commits, the
+    schedule's prompt is judged off the transaction and kept (`judge_schedule`)."""
+    if not enabled(settings) or not judgment_enabled(settings):
+        return
+    engine = connection.engine
+
+    def run() -> None:
+        try:
+            judge_schedule(engine, settings, project_id, schedule_id)
+        except Exception:  # noqa: BLE001 — a firing then starts plain and is re-staffed
+            _log.warning("step staffing: judging schedule %s failed", schedule_id, exc_info=True)
+
+    _after_commit(connection, run, f"step-staffing-{schedule_id}")
+
+
+def _schedule_version(connection: Connection, project_id: str, workflow_key: str
+                      ) -> Optional[str]:
+    return connection.execute(text(
+        "SELECT active_version_id FROM workflow_definitions WHERE project_id = :p "
+        "AND workflow_key = :k"), {"p": project_id, "k": workflow_key}).scalar()
+
+
+def judge_schedule(engine: Any, settings: Any, project_id: str, schedule_id: str, *,
+                   decide: Optional[Decide] = None) -> Optional[dict[str, Any]]:
+    """Judge a schedule's prompt for its workflow's active version, with no transaction open,
+    and keep the judgment under the schedule (`schedule_key`)."""
+    from . import workflows
+
+    with engine.connect() as connection:
+        row = connection.execute(text(
+            "SELECT workflow_key, input FROM workflow_schedules WHERE id = :s AND project_id = :p"),
+            {"s": schedule_id, "p": project_id}).mappings().first()
+        if row is None:
+            return None
+        brief = brief_of(row["input"])
+        version_id = _schedule_version(connection, project_id, row["workflow_key"])
+        if not brief or not version_id:
+            return None
+        version = workflows._version_row(connection, project_id, str(version_id))  # noqa: SLF001
+        spec = workflows._published_spec(  # noqa: SLF001
+            version["spec"], workflows.project_roster(connection, project_id))
+        print_ = current_fingerprint(connection, settings, project_id)
+        if connection.in_transaction():
+            connection.commit()
+        proposal = propose(connection, settings, project_id, spec, brief,
+                           decide=_outside(decide or ask_model))
+        if connection.in_transaction():
+            connection.commit()
+        if _judged(proposal):
+            proposal.update({"workflow_version_id": str(version_id), "settled": "schedule",
+                             "schedule_id": schedule_id})
+            store_proposal(connection, project_id, str(version_id), schedule_key(schedule_id),
+                           print_, proposal)
+            connection.commit()
+        return proposal
+
+
+def for_schedule(connection: Connection, settings: Any, project_id: str, schedule_id: str,
+                 version_id: str, run_input: Any) -> Optional[dict[str, Any]]:
+    """At a firing (inside its transaction): the schedule's kept judgment, when it was made for
+    this version and the project's current agents and stack, as `start_run(staffing=...)`
+    takes it. None: the firing starts plain and is re-staffed after it commits."""
+    brief = brief_of(run_input)
+    if not enabled(settings) or not brief:
+        return None
+    try:
+        with connection.begin_nested():
+            kept = stored_proposal(connection, project_id, version_id, schedule_key(schedule_id),
+                                   current_fingerprint(connection, settings, project_id))
+    except Exception:  # noqa: BLE001
+        return None
+    if kept is None:
+        return None
+    return {**kept, "brief_hash": _brief_hash(brief), "workflow_version_id": version_id}
+
+
+# ── At a person's start door: the one model call, OUTSIDE any transaction, bounded ──────────
+
+#: How long a person's start waits for the judgment. Past it the run starts plain, and the
+#: judgment, still running, is kept and applied by the after-commit re-staff.
+JUDGE_SECONDS = 12.0
+_INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
+_INFLIGHT_LOCK = threading.Lock()
+#: How long a re-staff waits for a judgment of the same start still in flight.
+INFLIGHT_WAIT_SECONDS = 300.0
+
+
+@contextmanager
+def _inflight(key: tuple[str, str, str]) -> Iterator[None]:
+    done = threading.Event()
+    with _INFLIGHT_LOCK:
+        _INFLIGHT[key] = done
+    try:
+        yield
+    finally:
+        done.set()
+        with _INFLIGHT_LOCK:
+            if _INFLIGHT.get(key) is done:
+                _INFLIGHT.pop(key, None)
+
+
+def _wait_inflight(key: tuple[str, str, str]) -> None:
+    with _INFLIGHT_LOCK:
+        running = _INFLIGHT.get(key)
+    if running is not None:
+        running.wait(INFLIGHT_WAIT_SECONDS)
 
 
 def _start_version(connection: Connection, project_id: str, *, workflow_key: str,
@@ -1269,58 +1643,89 @@ def _committing_before_model_calls(connection: Connection) -> Iterator[None]:
         chat_turns._CHECKPOINT.reset(armed)  # noqa: SLF001
 
 
+def _outside(decide: Decide) -> Decide:
+    """`decide`, made with nothing of this connection's held: everything read is committed
+    first, and every governed model call checkpoints (commits) before it runs."""
+    def outside(c: Connection, s: Any, p: str, b: str,
+                close: list[dict[str, Any]]) -> dict[str, Any]:
+        if c.in_transaction():
+            c.commit()
+        with _committing_before_model_calls(c):
+            return decide(c, s, p, b, close)
+
+    return outside
+
+
 def settle_for_start(engine: Any, settings: Any, project_id: str, *, run_input: dict[str, Any],
                      workflow_key: str = "", work_class: str = "",
-                     decide: Optional[Decide] = None) -> Optional[dict[str, Any]]:
-    """A person's start: the proposal, with its close steps settled by the ONE batched model
-    call, made BEFORE the start's transaction — never while a transaction, a row lock or the
-    `workflow_reach` advisory lock is held. Passed to `start_run(staffing=...)` as a server
-    argument. Cached per (project, version, prompt) for CACHE_SECONDS.
+                     decide: Optional[Decide] = None,
+                     wait_s: float = JUDGE_SECONDS) -> Optional[dict[str, Any]]:
+    """A person's start: the proposal, judged by the ONE model call BEFORE the start's
+    transaction — never while a transaction, a row lock or the `workflow_reach` lock is held —
+    and passed to `start_run(staffing=...)`. Reused from the durable store when this version,
+    prompt and the project's agents and stack were judged already.
 
-    Refuses to ask a model when the caller holds a transaction (db.open_transactions): it then
-    returns the rule's proposal. None when off, with no prompt, or when the version is unknown
-    (start_run decides by rule, as for every other door). Never raises."""
+    BOUNDED: the person waits at most `wait_s` (JUDGE_SECONDS). Past it, None: the run starts
+    plain and the judgment, still running on its own connection, is kept and applied to the
+    steps not yet started by the after-commit re-staff. Refuses to ask a model when the caller
+    holds a transaction (db.open_transactions): the plain proposal then. None when off, with no
+    prompt, or when the version is unknown. Never raises."""
     from .. import db as _db
 
     brief = brief_of(run_input)
     if not enabled(settings) or not brief:
         return None
+    if _db.open_transactions():
+        return _settle(engine, settings, project_id, brief, workflow_key=workflow_key,
+                       work_class=work_class, decide=None)
+    box: dict[str, Any] = {}
+
+    def work() -> None:
+        box["proposal"] = _settle(engine, settings, project_id, brief,
+                                  workflow_key=workflow_key, work_class=work_class,
+                                  decide=decide or ask_model)
+
+    thread = _db.spawn_thread(work, name=f"step-staffing-{project_id}", daemon=True,
+                              as_background=True)
+    thread.join(max(0.0, float(wait_s)))
+    if thread.is_alive():
+        _log.info("step staffing: the judgment for %s took over %.0fs; the run starts plain "
+                  "and is re-staffed when it lands", project_id, wait_s)
+        return None
+    return box.get("proposal")
+
+
+def _settle(engine: Any, settings: Any, project_id: str, brief: str, *, workflow_key: str,
+            work_class: str, decide: Optional[Decide]) -> Optional[dict[str, Any]]:
     try:
         with engine.connect() as connection:
             version_id = _start_version(connection, project_id, workflow_key=workflow_key,
                                         work_class=work_class)
             if not version_id:
                 return None
-            key = (project_id, version_id, _brief_hash(brief))
-            hit = _cached(key)
-            if hit is not None:
-                return hit
+            brief_hash = _brief_hash(brief)
+            print_ = current_fingerprint(connection, settings, project_id)
+            kept = stored_proposal(connection, project_id, version_id, brief_hash, print_)
+            if kept is not None:
+                return {**kept, "settled": "stored"}
             from . import workflows
 
             version = workflows._version_row(connection, project_id, version_id)  # noqa: SLF001
             spec = workflows._published_spec(  # noqa: SLF001
                 version["spec"], workflows.project_roster(connection, project_id))
-            free = not _db.open_transactions()
-
-            def outside(c: Connection, s: Any, p: str, b: str,
-                        close: list[dict[str, Any]]) -> dict[str, Any]:
-                # Everything this proposal read is committed first: the model is asked with no
-                # transaction open on this connection, and `chat_turns.checkpoint` (before every
-                # governed model call) finds nothing to hold.
-                if c.in_transaction():
-                    c.commit()
-                with _committing_before_model_calls(c):
-                    return (decide or ask_model)(c, s, p, b, close)
-
-            proposal = propose(connection, settings, project_id, spec, brief,
-                               decide=outside if free else None)
-            if connection.in_transaction():
-                connection.commit()  # a governed call's reservation and receipt are kept
+            with _inflight((project_id, version_id, brief_hash)):
+                proposal = propose(connection, settings, project_id, spec, brief,
+                                   decide=_outside(decide) if decide else None)
+                if connection.in_transaction():
+                    connection.commit()  # a governed call's reservation and receipt are kept
+                proposal.update({"workflow_version_id": version_id, "brief_hash": brief_hash,
+                                 "settled": "start_door"})
+                if _judged(proposal):
+                    store_proposal(connection, project_id, version_id, brief_hash, print_,
+                                   proposal)
+                    connection.commit()
+            return proposal
     except Exception:  # noqa: BLE001 — staffing is advice: start_run decides by rule instead
         _log.warning("step staffing could not settle the start for %s", project_id,
                      exc_info=True)
         return None
-    proposal.update({"workflow_version_id": version_id, "brief_hash": _brief_hash(brief),
-                     "settled": "start_door"})
-    _remember(key, proposal)
-    return proposal

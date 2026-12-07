@@ -13,8 +13,12 @@ per start picks a shortlisted agent or "plain" (step_staffing.ask_model). Pinned
   agent;
 * the stack is read from the project's files (Flutter, Terraform, server code).
 
-Pure: the catalogue, the benchmark fixtures on disk and file lists, no database.
+The pure tests read the catalogue, the benchmark fixtures on disk and file lists. The last
+ones run on Postgres (skipped without it): a judgment kept and reused, a stale one never, a slow
+one landing after the commit, the re-staff of steps not started, a child run inheriting, and a
+schedule judged when it is saved.
 """
+# ruff: noqa: F811 — the Postgres fixtures are imported from the T4 tests and requested by name
 from __future__ import annotations
 
 import copy
@@ -341,3 +345,221 @@ def test_the_scripted_engine_judges_with_plain_and_the_stack_in_the_prompt():
     prompt = model.prompts[0]
     assert "The project's languages: swift." in prompt
     assert "mobile: Mobile App Builder — Builds native iOS and Android apps." in prompt
+
+
+def test_the_why_is_plain_text():
+    judge = Judge(lambda close: {"status": "decided", "assignments": {"build": "plain"},
+                                 "reasons": {"build": "<b>keep</b> it\n<script>x()</script>"}})
+    entry, _ = _build(PANTRY, judge)
+    assert entry["why"] == "the plain role agent: keep it x()"
+    assert ss.plain_text("a\x00b  <i>c</i>") == "a b c"
+
+
+# ── Starts that cannot ask a model (Postgres, committed rows; DB only via testdb.sh) ────────
+
+import time  # noqa: E402
+import uuid  # noqa: E402
+
+from sqlalchemy import text  # noqa: E402
+
+from tests.test_step_agents_are_staffed_from_the_prompt import (  # noqa: E402,F401
+    UI, committed, pg_engine)
+
+
+def _ui_b(c, s, p, b, close):
+    return {"status": "decided", "assignments": {"build": "ui_engineer_b"},
+            "reasons": {"build": "owns the dashboard"}}
+
+
+def _real():
+    from boss_engine.config import get_settings
+
+    return get_settings()
+
+
+def _start(pg_engine, pid, version_id, run_input, **kw):
+    from boss_engine.services import workflows
+
+    with pg_engine.begin() as conn:
+        run = workflows.start_run(conn, project_id=pid, actor="ceo", input_data=dict(run_input),
+                                  dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",
+                                  workflow_version_id=version_id, **kw)
+    return run["id"]
+
+
+def _staffing(pg_engine, run_id):
+    with pg_engine.connect() as conn:
+        return conn.execute(text("SELECT input FROM workflow_runs WHERE id = :r"),
+                            {"r": run_id}).scalar()[ss.RUN_STAFFING]
+
+
+def _until(check, seconds=20.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        got = check()
+        if got:
+            return got
+        time.sleep(0.1)
+    return check()
+
+
+BRIEF = {"directive": UI, "title": "Sales dashboard"}
+
+
+def test_a_judged_start_is_kept_and_reused_where_no_model_may_be_asked(pg_engine, committed,
+                                                                        monkeypatch):
+    pid, version_id = committed
+    monkeypatch.setattr(ss, "after_start", lambda *a, **k: None)
+    judged = ss.settle_for_start(pg_engine, _real(), pid, run_input=BRIEF, workflow_key="spd",
+                                 decide=_ui_b)
+    assert judged["steps"]["build"]["agent"] == "ui_engineer_b"
+    # A start inside a transaction (a schedule, an internal door) reuses it.
+    staffing = _staffing(pg_engine, _start(pg_engine, pid, version_id, BRIEF))
+    assert staffing["settled"] == "stored" and staffing["steps"]["build"]["agent"] == "ui_engineer_b"
+
+
+def test_a_stale_judgment_is_never_reused(pg_engine, committed, monkeypatch):
+    pid, version_id = committed
+    monkeypatch.setattr(ss, "after_start", lambda *a, **k: None)
+    ss.settle_for_start(pg_engine, _real(), pid, run_input=BRIEF, workflow_key="spd",
+                        decide=_ui_b)
+    with pg_engine.begin() as conn:  # the agents changed: a link, a pause
+        conn.execute(text("UPDATE roles SET lifecycle = 'paused' WHERE project_id = :p "
+                          "AND role_key = 'ui_engineer_a'"), {"p": pid})
+    staffing = _staffing(pg_engine, _start(pg_engine, pid, version_id, BRIEF))
+    assert staffing["settled"] == "rule" and staffing["restaff"] == "pending"
+    assert staffing["steps"]["build"]["agent"] == "engineering_captain"
+
+
+def test_a_slow_judgment_starts_plain_and_lands_after_the_commit(pg_engine, committed,
+                                                                 monkeypatch):
+    pid, version_id = committed
+    calls = []
+
+    def slow(c, s, p, b, close):
+        calls.append(1)
+        time.sleep(1.5)
+        return _ui_b(c, s, p, b, close)
+
+    monkeypatch.setattr(ss, "ask_model", slow)
+    began = time.monotonic()
+    given = ss.settle_for_start(pg_engine, _real(), pid, run_input=BRIEF, workflow_key="spd",
+                                wait_s=0.2)
+    assert given is None and time.monotonic() - began < 1.0, "the person never waits it out"
+    run_id = _start(pg_engine, pid, version_id, BRIEF, staffing=given)
+    first = _staffing(pg_engine, run_id)
+    assert first["steps"]["build"]["agent"] == "engineering_captain"
+    assert first["restaff"] == "pending"
+    landed = _until(lambda: _staffing(pg_engine, run_id).get("restaff") == "done"
+                    and _staffing(pg_engine, run_id))
+    assert landed and landed["steps"]["build"]["agent"] == "ui_engineer_b"
+    assert "build" in landed["restaffed"]
+    assert len(calls) == 1, "the re-staff used the judgment in flight, never a second call"
+
+
+def _plain_run(pg_engine, pid, version_id, monkeypatch, run_input=BRIEF):
+    monkeypatch.setattr(ss, "after_start", lambda *a, **k: None)
+    run_id = _start(pg_engine, pid, version_id, run_input)
+    assert _staffing(pg_engine, run_id)["restaff"] == "pending"
+    return run_id
+
+
+def test_the_restaff_fills_steps_not_started_and_leaves_started_ones(pg_engine, committed,
+                                                                      monkeypatch):
+    pid, version_id = committed
+    run_id = _plain_run(pg_engine, pid, version_id, monkeypatch)
+    got = ss.restaff_run(pg_engine, _real(), pid, run_id, decide=_ui_b)
+    assert got["moved"] and _staffing(pg_engine, run_id)["steps"]["build"]["agent"] == \
+        "ui_engineer_b"
+    # The build has started on another run: the re-staff leaves it with its agent.
+    run_id = _plain_run(pg_engine, pid, version_id, monkeypatch,
+                        {**BRIEF, "title": "Sales dashboard, again"})
+    with pg_engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO workflow_step_runs (id, project_id, workflow_run_id, step_id, step_kind, "
+            "status, started_at) VALUES (:i, :p, :r, 'build', 'capability', 'running', now()) "
+            "ON CONFLICT (workflow_run_id, step_id, iteration) DO UPDATE SET status = 'running', "
+            "started_at = now()"), {"i": f"wsr_{uuid.uuid4().hex[:12]}", "p": pid, "r": run_id})
+    got = ss.restaff_run(pg_engine, _real(), pid, run_id, decide=_ui_b)
+    staffing = _staffing(pg_engine, run_id)
+    assert "build" not in got["moved"]
+    assert staffing["steps"]["build"]["agent"] == "engineering_captain"
+    assert staffing["restaff"] == "done"
+    # Nothing pending: a second re-staff does nothing.
+    assert ss.restaff_run(pg_engine, _real(), pid, run_id, decide=_ui_b)["status"] == "skipped"
+
+
+def test_a_start_card_pick_is_never_restaffed(pg_engine, committed, monkeypatch):
+    pid, version_id = committed
+    run_id = _plain_run(pg_engine, pid, version_id, monkeypatch,
+                        {**BRIEF, step_agents_key(): {"build": "backend_engineer"}})
+    got = ss.restaff_run(pg_engine, _real(), pid, run_id, decide=_ui_b)
+    assert "build" not in got["moved"]
+
+
+def step_agents_key():
+    from boss_engine.services import step_agents
+
+    return step_agents.RUN_STEP_AGENTS
+
+
+def test_a_child_run_inherits_its_parents_judgment(pg_engine, committed, monkeypatch):
+    pid, version_id = committed
+    monkeypatch.setattr(ss, "after_start", lambda *a, **k: None)
+    given = ss.settle_for_start(pg_engine, _real(), pid, run_input=BRIEF, workflow_key="spd",
+                                decide=_ui_b)
+    parent = _start(pg_engine, pid, version_id, BRIEF, staffing=given)
+    child = _start(pg_engine, pid, version_id, {"directive": "Follow-up: tidy the charts", "title": "Tidy the charts"},
+                   parent_run_id=parent)
+    staffing = _staffing(pg_engine, child)
+    assert staffing["settled"] == "inherited" and staffing["inherited_from"] == parent
+    assert staffing["steps"]["build"]["agent"] == "ui_engineer_b"
+
+
+def test_a_schedule_is_judged_when_saved_and_its_firing_uses_it(pg_engine, committed,
+                                                                monkeypatch):
+    from boss_engine.services import workflow_schedules
+
+    pid, version_id = committed
+    monkeypatch.setattr(ss, "ask_model", _ui_b)
+    with pg_engine.begin() as conn:
+        made = workflow_schedules.create(conn, project_id=pid, workflow_key="spd",
+                                         name="Weekly dashboard", cadence="daily", minute=0,
+                                         hour=6, actor="ceo", input_data=dict(BRIEF))
+    kept = _until(lambda: _kept_for_schedule(pg_engine, pid, version_id, made["id"]))
+    assert kept and kept["steps"]["build"]["agent"] == "ui_engineer_b"
+    with pg_engine.begin() as conn:
+        staffing = ss.for_schedule(conn, _real(), pid, made["id"], version_id, dict(BRIEF))
+    assert staffing["steps"]["build"]["agent"] == "ui_engineer_b"
+    monkeypatch.setattr(ss, "after_start", lambda *a, **k: None)
+    fired = _staffing(pg_engine, _start(pg_engine, pid, version_id, BRIEF, staffing=staffing))
+    assert fired["steps"]["build"]["agent"] == "ui_engineer_b"
+
+
+def _kept_for_schedule(pg_engine, pid, version_id, schedule_id):
+    with pg_engine.connect() as conn:
+        return ss.stored_proposal(conn, pid, version_id, ss.schedule_key(schedule_id),
+                                  ss.current_fingerprint(conn, _real(), pid))
+
+
+def test_a_judged_specialist_runs_as_proposed_and_is_consented_to(pg_engine, committed,
+                                                                   monkeypatch):
+    from boss_engine.identity import consent
+    from boss_engine.services import step_agents
+
+    pid, version_id = committed
+    monkeypatch.setattr(ss, "after_start", lambda *a, **k: None)
+    given = ss.settle_for_start(pg_engine, _real(), pid, run_input=BRIEF, workflow_key="spd",
+                                decide=_ui_b)
+    run_id = _start(pg_engine, pid, version_id, BRIEF, staffing=given)
+    spec = copy.deepcopy(wc.entry_spec(next(e for e in wc.CATALOGUE
+                                            if e["key"] == "standard_product_delivery")))
+    build = next(s for s in spec["steps"] if s["id"] == "build")
+    with pg_engine.connect() as conn:
+        stored = conn.execute(text("SELECT input FROM workflow_runs WHERE id = :r"),
+                              {"r": run_id}).scalar()
+        step = step_agents.with_run_agent(conn, pid, build, stored)
+        ran = step_agents.resolve(conn, None, pid, step, actor="ceo")
+        roles, _, _ = consent.workflow_needs(conn, pid, {"steps": [build]}, stored)
+    assert (ran["agent"], ran["how"]) == ("ui_engineer_b", "proposed")
+    assert "ui_engineer_b" in roles

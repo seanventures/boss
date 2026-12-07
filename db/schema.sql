@@ -3453,6 +3453,24 @@ CREATE TABLE IF NOT EXISTS agent_template_links (
 CREATE INDEX IF NOT EXISTS idx_agent_template_links_role
   ON agent_template_links(project_id, role_key);
 
+-- WHO RUNS EACH STEP, AS JUDGED (BOSSAPP-1567, engine/boss_engine/services/step_staffing.py).
+-- One model judgment per start picks each step's agent from a shortlist; the judged proposal is
+-- kept here so a start that cannot ask a model (inside a transaction: a schedule's firing, a
+-- child run, an internal door) reuses it. Keyed by the workflow version, the prompt's hash (or
+-- `schedule:<id>` for a schedule, whose prompt is filled per firing) and a FINGERPRINT of the
+-- project's agents (duty, linked template, holdings) and stack: any change there is a new key,
+-- so a stale judgment is never reused. Advice only: it grants nothing.
+CREATE TABLE IF NOT EXISTS step_staffing_proposals (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  workflow_version_id TEXT NOT NULL,
+  brief_hash TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  proposal JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (project_id, workflow_version_id, brief_hash, fingerprint)
+);
+
 -- Model-agnostic agent toolchain intake. Third-party prompts, hooks, MCP
 -- configuration, commands, and scripts are untrusted supply-chain inputs.
 -- BOSS records immutable provenance and scan evidence but never stores or
