@@ -343,6 +343,51 @@ class AgentStudioService:
                 templates.append(card)
         return templates
 
+    def save_template_playbook(
+        self,
+        connection: Connection,
+        project_id: str,
+        payload: dict[str, Any],
+        actor: str,
+    ) -> Optional[str]:
+        """Save a template's shipped SKILL.md as a project `guide` skill and return its key.
+
+        Grants it to nobody: the caller decides which agent holds it (an install onto the
+        template's shared role, or a new agent born from the template, BOSSAPP-1565).
+        None when the template names no playbook or its file is missing. Idempotent."""
+        meta = dict(payload.get("template") or {})
+        slug = str(meta.get("playbook_skill") or "").strip()
+        if not slug:
+            return None
+        skill_path = self._agency_skills_root() / slug / "SKILL.md"
+        if not skill_path.is_file():
+            return None
+        from . import agent_instructions
+        from .skill_definitions import SkillExistsError, save_skill
+
+        parsed = agent_instructions.parse_skill_md(
+            "SKILL.md", skill_path.read_text(encoding="utf-8")
+        )
+        try:
+            with connection.begin_nested():
+                save_skill(
+                    connection,
+                    project_id=project_id,
+                    actor=actor,
+                    skill_key=parsed["skill_key"],
+                    label=parsed["label"],
+                    behaviour_kind="guide",
+                    summary=parsed["summary"],
+                    knowledge=parsed["knowledge"],
+                    risk_tier=0,
+                    mode="create",
+                    origin="person",
+                    version_note=f"specpack agency playbook {slug}"[:200],
+                )
+        except SkillExistsError:
+            pass
+        return str(parsed["skill_key"])
+
     def _attach_template_playbook(
         self,
         connection: Connection,
@@ -352,46 +397,21 @@ class AgentStudioService:
         actor: str,
     ) -> Optional[str]:
         """Attach a template's shipped SKILL.md guide playbook if present (no spend, idempotent)."""
-        meta = dict(payload.get("template") or {})
-        slug = str(meta.get("playbook_skill") or "").strip()
-        if not slug:
-            return None
-        skill_path = self._agency_skills_root() / slug / "SKILL.md"
-        if not skill_path.is_file():
-            return None
         try:
-            from . import agent_instructions
-            from .skill_definitions import SkillExistsError, assign_skill_to_role, save_skill
+            from .skill_definitions import assign_skill_to_role
 
-            parsed = agent_instructions.parse_skill_md(
-                "SKILL.md", skill_path.read_text(encoding="utf-8")
-            )
             with connection.begin_nested():
-                try:
-                    save_skill(
-                        connection,
-                        project_id=project_id,
-                        actor=actor,
-                        skill_key=parsed["skill_key"],
-                        label=parsed["label"],
-                        behaviour_kind="guide",
-                        summary=parsed["summary"],
-                        knowledge=parsed["knowledge"],
-                        risk_tier=0,
-                        mode="create",
-                        origin="person",
-                        version_note=f"specpack agency playbook {slug}"[:200],
-                    )
-                except SkillExistsError:
-                    pass
+                skill_key = self.save_template_playbook(connection, project_id, payload, actor)
+                if not skill_key:
+                    return None
                 assign_skill_to_role(
                     connection,
                     project_id=project_id,
                     actor=actor,
                     role_key=role_key,
-                    skill_id=parsed["skill_key"],
+                    skill_id=skill_key,
                 )
-            return parsed["skill_key"]
+            return skill_key
         except Exception:  # noqa: BLE001 — playbook attachment never blocks governed template install
             return None
 
@@ -537,6 +557,15 @@ class AgentStudioService:
             raise ValueError(
                 f"{source.name}: agent {seed_role!r} was deleted by an operator; not re-seeded")
         definition = self._find_agent_by_key(connection, project_id, agent_key)
+        if definition is not None and str(definition.get("source") or "specpack") != "specpack":
+            # A SEED NEVER WRITES INTO A PROFILE IT DID NOT MAKE. A Studio profile an operator
+            # built, or the one a new agent got from its template (agent_from_template), can sit
+            # under a key a later pack ships (an upgrade adds core `security_engineer`). Adding
+            # the pack's version there re-pointed that profile at the pack's role and replaced
+            # what the operator chose. The pack's profile is skipped on this project instead.
+            raise ValueError(
+                f"{source.name}: Studio profile {agent_key!r} was not made by the spec pack "
+                f"(source {definition.get('source')!r}); not overwritten")
         if definition is None:
             definition = self.create_agent(
                 connection,
