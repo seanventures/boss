@@ -1,0 +1,149 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        }
+      ],
+      "label": "Write the newsletter",
+      "skill_id": "model.generate_text",
+      "summary": "Turn the research into a newsletter somebody would actually read."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        }
+      ],
+      "label": "Email the newsletter",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Send it, once a person has read it."
+    }
+  ],
+  "description": "Research the sectors you care about, write them up as a newsletter, and email it once you have read it.",
+  "example": "weekly-newsletter",
+  "grants": {
+    "program_manager": [
+      "email.send_real_guarded",
+      "model.generate_text"
+    ]
+  },
+  "key": "weekly_newsletter",
+  "name": "Weekly newsletter",
+  "skills": [
+    "model.generate_text",
+    "email.send_real_guarded"
+  ],
+  "spec": {
+    "entry_step": "gather",
+    "input_schema": {
+      "properties": {
+        "brief": {
+          "description": "Optional; leave blank for the stored house brief.",
+          "examples": [
+            "Write a short weekly newsletter from the research below. One section per sector, in the order given. Three or four items per section, each a sentence or two, with the source named. Lead each section with whatever actually matters rather than whatever is newest. If a sector has thin material, say so in one line instead of padding it. Plain text, no markdown headers, no preamble about being an AI."
+          ],
+          "format": "textarea",
+          "title": "Writing brief"
+        },
+        "sectors": {
+          "description": "Topics to cover, in the order you want them.",
+          "format": "textarea",
+          "title": "Sectors to research"
+        },
+        "subject": {
+          "description": "Optional; defaults to Your weekly newsletter.",
+          "title": "Email subject"
+        },
+        "to": {
+          "description": "Who receives the approved newsletter.",
+          "format": "email",
+          "title": "Recipient email"
+        }
+      },
+      "required": [
+        "sectors",
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "capability": "research",
+          "inputs": {
+            "seed": {
+              "from_input": "sectors"
+            }
+          }
+        },
+        "id": "gather",
+        "kind": "capability",
+        "next": [
+          "write"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Write the newsletter",
+          "inputs": {
+            "context": {
+              "field": "dossier",
+              "from_step": "gather"
+            },
+            "prompt": {
+              "default": "Write a short weekly newsletter from the research below. One section per sector, in the order given. Three or four items per section, each a sentence or two, with the source named. Lead each section with whatever actually matters rather than whatever is newest. If a sector has thin material, say so in one line instead of padding it. Plain text, no markdown headers, no preamble about being an AI.",
+              "from_input": "brief"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "write",
+        "kind": "capability",
+        "next": [
+          "send"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Email the newsletter",
+          "inputs": {
+            "body": {
+              "field": "text",
+              "from_step": "write"
+            },
+            "subject": {
+              "default": "Your weekly newsletter",
+              "from_input": "subject"
+            },
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "send",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

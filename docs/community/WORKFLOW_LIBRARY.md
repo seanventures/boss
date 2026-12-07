@@ -6,6 +6,23 @@ an item to any project, edit your project's copy, and share your own workflows b
 
 Open it from **Workflows › Library › Shared library**.
 
+## The workflows BOSS ships, in the Library
+
+The **Library** tab itself shows every pack BOSS ships: API partner onboarding (with the
+Northgate onboarding rules), SRE / Helpdesk, Banking data quality, AML alert investigation,
+Regulatory compliance, Rulebook extraction and Everyday team workflows (the fifteen examples).
+A project with no workflows of its own sees them as a grid; once it has its own, they are one
+**From BOSS** strip (**See all** opens the grid).
+
+- **Add** opens a short confirm: the workflows and their steps, the agents (new or already
+  here), the skills, the rules, and what it needs. One button adds it; nothing runs until you
+  start it. A toast says what landed, with **Undo** for 10 seconds.
+- A **locked** pack (AML, Banking data quality) needs data and connectors. **Load sample & add**
+  loads the Knowledge Graph sample and adds the pack in one step. **Use my connectors** adds it
+  as **Waiting**; it is published by itself once the connectors exist.
+- Adding needs `workflow:install`; loading a sample also needs `knowledge:manage`.
+- **Setup › Features › BOSS samples** (on by default) hides or shows them for the org.
+
 This guide uses the **API gateway onboarding** template as the example. It takes a partner's
 gateway config file through these steps:
 

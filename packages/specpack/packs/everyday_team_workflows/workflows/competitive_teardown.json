@@ -1,0 +1,253 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        },
+        {
+          "name": "system",
+          "required": false
+        }
+      ],
+      "label": "Compare the two",
+      "skill_id": "model.generate_text",
+      "summary": "Where they win, where we win, and what the evidence does not say."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "brief",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        },
+        {
+          "name": "audience",
+          "required": false
+        }
+      ],
+      "label": "Write the teardown",
+      "skill_id": "docs.draft",
+      "summary": "The teardown as a document a product team would read."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "required": false
+        }
+      ],
+      "label": "Email the teardown",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Send it to the reviewer, once a person has read it."
+    }
+  ],
+  "description": "Research a competitor and your own product in parallel, compare them from the evidence, write the teardown, and email it to a reviewer once you approve.",
+  "example": "competitive-teardown",
+  "grants": {
+    "program_manager": [
+      "docs.draft",
+      "email.send_real_guarded",
+      "model.generate_text"
+    ]
+  },
+  "key": "competitive_teardown",
+  "name": "Competitive teardown",
+  "skills": [
+    "docs.draft",
+    "email.send_real_guarded",
+    "model.generate_text"
+  ],
+  "spec": {
+    "entry_step": "fork",
+    "input_schema": {
+      "properties": {
+        "compare_brief": {
+          "description": "Optional; leave blank for the stored brief.",
+          "examples": [
+            "The main text is a researched dossier on a competitor; the material is a dossier on our own product. Compare them under: Positioning, Pricing, Features they have that we lack, Features we have that they lack, Customers and segments, Recent moves, and Unknowns. Every claim names the source it rests on. Where the dossiers do not establish something, write 'not established' \u2014 a guessed price or a guessed customer is worse than a gap, because the team will plan around it. No marketing language."
+          ],
+          "format": "textarea",
+          "title": "Comparison brief"
+        },
+        "competitor": {
+          "description": "Name and website.",
+          "examples": [
+            "Acme Analytics, acme-analytics.com"
+          ],
+          "title": "Competitor"
+        },
+        "ours": {
+          "description": "Name, website and one line on what it does.",
+          "examples": [
+            "Example Insights, example.com \u2014 dashboards for small retailers"
+          ],
+          "title": "Our product"
+        },
+        "to": {
+          "description": "Who receives the teardown.",
+          "format": "email",
+          "title": "Reviewer email"
+        }
+      },
+      "required": [
+        "competitor",
+        "ours",
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "branches": [
+          "them",
+          "us"
+        ],
+        "id": "fork",
+        "join": "join",
+        "kind": "parallel"
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "capability": "research",
+          "inputs": {
+            "seed": {
+              "from_input": "competitor"
+            }
+          }
+        },
+        "id": "them",
+        "kind": "capability",
+        "next": [
+          "join"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "capability": "research",
+          "inputs": {
+            "seed": {
+              "from_input": "ours"
+            }
+          }
+        },
+        "id": "us",
+        "kind": "capability",
+        "next": [
+          "join"
+        ]
+      },
+      {
+        "id": "join",
+        "kind": "join",
+        "next": [
+          "compare"
+        ],
+        "success_policy": "all",
+        "wait_for": [
+          "them",
+          "us"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Compare the two",
+          "inputs": {
+            "context": {
+              "field": "dossier",
+              "from_step": "us"
+            },
+            "prompt": {
+              "field": "dossier",
+              "from_step": "them"
+            },
+            "system": {
+              "default": "The main text is a researched dossier on a competitor; the material is a dossier on our own product. Compare them under: Positioning, Pricing, Features they have that we lack, Features we have that they lack, Customers and segments, Recent moves, and Unknowns. Every claim names the source it rests on. Where the dossiers do not establish something, write 'not established' \u2014 a guessed price or a guessed customer is worse than a gap, because the team will plan around it. No marketing language.",
+              "from_input": "compare_brief"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "compare",
+        "kind": "capability",
+        "next": [
+          "write"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Write the teardown",
+          "inputs": {
+            "audience": "the product team",
+            "brief": "Write a competitive teardown from the comparison below. Open with a five-line summary a product lead can read in a minute. Then one section per heading in the comparison, keeping the sources. Close with three questions the team should answer before acting. Markdown, no preamble.",
+            "context": {
+              "field": "text",
+              "from_step": "compare"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "write",
+        "kind": "capability",
+        "next": [
+          "send"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Email the teardown",
+          "inputs": {
+            "body": {
+              "field": "markdown",
+              "from_step": "write"
+            },
+            "subject": {
+              "from_input": "competitor"
+            },
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "send",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

@@ -1,0 +1,333 @@
+// @vitest-environment happy-dom
+/**
+ * BOSS workflows in the Library (sample setup wireframes A–F, BOSSAPP-1589/1590), mounted and
+ * pressed against a fake console route — every press goes through lib/workflow-api.ts to the
+ * same `/api/delivery-workflows` actions the console sends, and the test reads what was sent.
+ *
+ *   A  an empty project: the full grid, every BOSS pack, filters, locked cards say what they need;
+ *   B  a project with its own: one "From BOSS" strip (not-added only), See all, Hide (kept);
+ *   C  Add opens the confirm from the real preview (dry_run), one button installs;
+ *   D  a locked pack loads its sample and adds (with_samples), or adds Waiting (connectors);
+ *   E  the toast says what landed; Undo sends exactly what that Add created; Added → Start;
+ *   F  a failed install after the sample loaded says so, and Retry resumes without the sample;
+ *      a name clash is Keep both (default) or Replace mine; no workflow:install → Add locked;
+ *   G11 the org switch off: nothing shows.
+ */
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const gate = { allowed: true, reason: "", needsStepUp: false };
+vi.mock("../components/identity/identity-provider", () => ({ useCan: () => gate }));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const { BossPacks, orderPacks, lockLine, addedLine } = await import("../app/workflows/library-boss-packs");
+
+type Obj = Record<string, unknown>;
+
+const pack = (over: Obj): Obj => ({
+  source: "boss", publisher: "BOSS", version: "1.0", updated_at: null, installed: false,
+  installed_version: null, update_available: null, waiting: [], published_here: false,
+  needs: [], agents: [], tags: [], samples: [], rules: null, state: "ready", kind: "pack", fit_score: 0,
+  ...over,
+});
+
+let PACKS: Obj[] = [];
+const fresh = () => [
+  pack({ id: "api-gateway-onboarding", name: "API partner onboarding", icon: "plugs-connected",
+         summary: "A partner's gateway config: check, fix, review.", tags: ["gateway"], fit_score: 2,
+         rules: { pack: "api_gateway_onboarding", name: "Northgate onboarding rules", count: 20, schema: true,
+                  rulebook: "x", includes: ["rules", "schema", "validator", "autofixer"] },
+         workflows: [{ key: "api_gateway_onboarding", name: "API gateway onboarding", description: "",
+                       steps: ["Fix", "Merge"], step_count: 9 }] }),
+  pack({ id: "sre-helpdesk", name: "SRE / Helpdesk", icon: "heartbeat", summary: "Answer an alert.",
+         tags: ["sre"], workflows: [{ key: "incident_response", name: "Incident Response", description: "", steps: [] }] }),
+  pack({ id: "banking-aml", name: "AML alert investigation", icon: "detective", summary: "Investigate an alert.",
+         tags: ["banking"], state: "needs", kind: "standards",
+         samples: [{ key: "aml", label: "AML sample", detail: "Alerts and three stand-in connectors." }],
+         needs: [{ key: "ontology:banking-aml", label: "Knowledge kinds", ok: true, note: "added" },
+                 { key: "mcp:kyc", label: "Connector kyc", ok: false, note: "not set up",
+                   fix: { kind: "sample", keys: ["aml"] } }],
+         workflows: [{ key: "aml_alert_investigation", name: "AML Alert Investigation", description: "", steps: [] }] }),
+  pack({ id: "everyday-team-workflows", name: "Everyday team workflows", icon: "list-checks",
+         summary: "Release notes and 12 more.", tags: ["everyday"], state: "added", installed: true,
+         workflows: [{ key: "release_notes", name: "Release notes", description: "", steps: [] },
+                     { key: "sales_signal", name: "Sales signal", description: "", steps: [] }] }),
+];
+
+const PREVIEW = (packId: string, over: Obj = {}) => ({
+  pack_id: packId, name: packId === "banking-aml" ? "AML alert investigation" : "SRE / Helpdesk",
+  version: "1.0", state: packId === "banking-aml" ? "needs" : "ready", dry_run: true,
+  adds: { workflows: [{ key: packId === "banking-aml" ? "aml_alert_investigation" : "incident_response",
+                        name: "The workflow", new: true, standard: false,
+                        steps: [{ title: "Investigate", person: false }, { title: "Decide", person: true }] }],
+          agents: [{ key: "sre", name: "SRE", new: false }, { key: "aml_analyst", name: "AML Analyst", new: true }],
+          skills: [{ id: "model.generate_text", new: true }], rules: null,
+          ontology_packs: [] },
+  needs: [], samples: packId === "banking-aml" ? [{ key: "aml", label: "AML sample", detail: "Alerts." }] : [],
+  clash: [], ...over,
+});
+
+let writes: Obj[] = [];
+let samplesOn = true;
+let clash = false;
+let failInstallAfterSample = false;
+
+function fakeFetch(input: unknown, init?: RequestInit): Promise<Response> {
+  const url = new URL(String(input), "http://console.test");
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (method === "GET") {
+    if (url.searchParams.get("view") === "marketplace") {
+      return Promise.resolve(Response.json({ items: PACKS, projects: [{ id: "p1", name: "P1" }],
+                                             boss_samples: samplesOn }));
+    }
+    return Promise.resolve(Response.json({}));
+  }
+  const body = init?.body ? JSON.parse(String(init.body)) as Obj : {};
+  writes.push(body);
+  if (body.action === "market_install" && body.dry_run) {
+    return Promise.resolve(Response.json(PREVIEW(String(body.pack_id), clash ? {
+      clash: [{ key: "incident_response", name: "Our incidents", definition_id: "d9" }] } : {})));
+  }
+  if (body.action === "market_install") {
+    if (failInstallAfterSample && body.with_samples) {
+      failInstallAfterSample = false;
+      return Promise.resolve(Response.json({ error: "AML sample loaded · install failed: no publish lock",
+                                             step: "install", samples_loaded: ["aml"] }, { status: 409 }));
+    }
+    const key = body.pack_id === "banking-aml" ? "aml_alert_investigation" : "incident_response";
+    // The install changed the project: the next list says Added (state persists after reload).
+    PACKS = PACKS.map((p) => p.id === body.pack_id ? { ...p, state: body.pack_id === "banking-aml"
+      && !body.with_samples ? "waiting" : "added", installed: true } : p);
+    return Promise.resolve(Response.json({
+      pack_id: body.pack_id, name: "Added pack", version: "1.0",
+      state: body.pack_id === "banking-aml" && !body.with_samples ? "waiting" : "added",
+      installed: [{ key, definition_id: "d1",
+                    waiting: body.pack_id === "banking-aml" && !body.with_samples ? "needs the kyc connector(s)" : null }],
+      created: { definitions: ["d1"], ontology_packs: [], roles: ["aml_analyst"] },
+      samples: body.with_samples ? [{ sample: "aml", label: "AML sample" }] : [],
+    }));
+  }
+  if (body.action === "market_uninstall") {
+    PACKS = PACKS.map((p) => p.id === body.pack_id ? { ...p, state: "ready", installed: false } : p);
+    return Promise.resolve(Response.json({ pack_id: body.pack_id, removed: [] }));
+  }
+  return Promise.resolve(Response.json({ ok: true }));
+}
+
+const props = (over: Obj = {}) => ({
+  projectId: "p1", hasOwn: false, examples: {}, onStart: vi.fn(), onOpen: vi.fn(),
+  onLibraryChanged: vi.fn(), ...over,
+});
+
+let root: Root | null = null;
+let host: HTMLElement | null = null;
+let p = props();
+
+beforeEach(() => {
+  PACKS = fresh();
+  writes = [];
+  samplesOn = true;
+  clash = false;
+  failInstallAfterSample = false;
+  gate.allowed = true;
+  gate.reason = "";
+  window.localStorage.clear();
+  vi.stubGlobal("fetch", vi.fn(fakeFetch));
+  p = props();
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  root = null; host = null;
+  vi.unstubAllGlobals();
+});
+
+async function settle() {
+  for (let i = 0; i < 12; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+}
+
+async function mount(over: Obj = {}) {
+  p = props(over);
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<BossPacks {...(p as Parameters<typeof BossPacks>[0])} />));
+  await settle();
+}
+
+async function remount() {
+  act(() => root?.unmount());
+  host?.remove();
+  await mount(p);
+}
+
+const $ = (sel: string) => document.querySelector<HTMLElement>(sel);
+const $$ = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
+const click = async (el: HTMLElement | null) => {
+  expect(el).not.toBeNull();
+  await act(async () => { el!.click(); });
+  await settle();
+};
+const installs = () => writes.filter((w) => w.action === "market_install" && !w.dry_run);
+
+describe("A · an empty project: every BOSS pack fills the page", () => {
+  it("draws the grid, best fit first, with filters and each card's state", async () => {
+    await mount();
+    expect($('[data-testid="wf-boss-packs"]')?.dataset.mode).toBe("grid");
+    const ids = $$('[data-testid="wf-boss-grid"] > article').map((c) => c.dataset.testid);
+    expect(ids[0]).toBe("wf-boss-card-api-gateway-onboarding");
+    expect(ids).toHaveLength(4);
+    expect($('[data-testid="wf-boss-facts-api-gateway-onboarding"]')?.textContent).toContain("20 rules");
+    expect($('[data-testid="wf-boss-need-banking-aml"]')?.textContent).toBe(" Needs the AML sample");
+    expect($('[data-testid="wf-boss-add-banking-aml"]')?.textContent).toContain("Load AML sample & add");
+    expect($('[data-testid="wf-boss-added-everyday-team-workflows"]')).not.toBeNull();
+    await click($('[data-testid="wf-boss-tag-banking"]'));
+    expect($$('[data-testid="wf-boss-grid"] > article').map((c) => c.dataset.testid))
+      .toEqual(["wf-boss-card-banking-aml"]);
+  });
+
+  it("shows nothing when the org's BOSS samples switch is off", async () => {
+    samplesOn = false;
+    await mount();
+    expect($('[data-testid="wf-boss-packs"]')).toBeNull();
+  });
+});
+
+describe("B · a project with its own: one strip", () => {
+  it("lists only what is left to add, See all opens the grid, Hide stays hidden after reload", async () => {
+    await mount({ hasOwn: true });
+    expect($('[data-testid="wf-boss-strip-head"]')?.textContent).toContain("From BOSS · 3 to add");
+    expect($('[data-testid="wf-boss-card-everyday-team-workflows"]')).toBeNull();
+    await click($('[data-testid="wf-boss-see-all"]'));
+    expect($('[data-testid="wf-boss-packs"]')?.dataset.mode).toBe("grid");
+    await click($('[data-testid="wf-boss-less"]'));
+    await click($('[data-testid="wf-boss-strip-menu"]'));
+    await click($('[data-testid="wf-boss-hide"]'));
+    expect($('[data-testid="wf-boss-show"]')).not.toBeNull();
+    await remount();
+    expect($('[data-testid="wf-boss-show"]')).not.toBeNull();
+    await click($('[data-testid="wf-boss-show"]'));
+    expect($('[data-testid="wf-boss-strip"]')).not.toBeNull();
+  });
+});
+
+describe("C · Add: the confirm from the real preview, one button", () => {
+  it("reads the dry run, shows workflow steps (person steps marked), agents NEW/HAVE, skills; Add installs", async () => {
+    await mount();
+    await click($('[data-testid="wf-boss-add-sre-helpdesk"]'));
+    expect(writes[0]).toMatchObject({ action: "market_install", pack_id: "sre-helpdesk", dry_run: true });
+    expect(installs()).toHaveLength(0);
+    const adds = $('[data-testid="wf-boss-adds"]')!;
+    expect(adds.textContent).toContain("Investigate");
+    expect(adds.querySelector('[data-person="true"]')?.textContent).toBe("Decide");
+    expect(adds.textContent).toContain("NEW 1 · HAVE 1");
+    expect(adds.textContent).toContain("model.generate_text");
+    await click($('[data-testid="wf-boss-add-go"]'));
+    expect(installs()[0]).toEqual({ action: "market_install", project_id: "p1", pack_id: "sre-helpdesk" });
+    expect($('[data-testid="wf-boss-dialog"]')).toBeNull();
+    expect($('[data-testid="wf-boss-toast"]')?.textContent).toContain("Added Added pack · 1 workflow · 1 agent · 1 skill");
+    // The list was read again: the card is Added now, and stays so on a fresh mount.
+    expect($('[data-testid="wf-boss-added-sre-helpdesk"]')).not.toBeNull();
+    expect(p.onLibraryChanged).toHaveBeenCalled();
+    await remount();
+    expect($('[data-testid="wf-boss-added-sre-helpdesk"]')).not.toBeNull();
+    await click($('[data-testid="wf-boss-start-sre-helpdesk"]'));
+    expect(p.onStart).toHaveBeenCalledWith("incident_response");
+  });
+});
+
+describe("D · a locked pack", () => {
+  it("Load sample and add sends with_samples, and the toast says the sample loaded", async () => {
+    await mount();
+    await click($('[data-testid="wf-boss-add-banking-aml"]'));
+    expect(($('[data-testid="wf-boss-choice-sample"]') as HTMLInputElement).checked).toBe(true);
+    expect($('[data-testid="wf-boss-add-go"]')?.textContent).toContain("Load sample and add");
+    await click($('[data-testid="wf-boss-add-go"]'));
+    expect(installs()[0]).toMatchObject({ pack_id: "banking-aml", with_samples: ["aml"] });
+    expect($('[data-testid="wf-boss-toast"]')?.textContent).toContain("AML sample loaded");
+  });
+
+  it("Use my connectors adds it as Waiting, and the card lists the connectors to go", async () => {
+    await mount();
+    await click($('[data-testid="wf-boss-add-banking-aml"]'));
+    await click($('[data-testid="wf-boss-choice-connectors"]'));
+    expect($('[data-testid="wf-boss-add-go"]')?.textContent).toContain("Add as Waiting");
+    await click($('[data-testid="wf-boss-add-go"]'));
+    expect(installs()[0].with_samples).toBeUndefined();
+    expect($('[data-testid="wf-boss-waiting-banking-aml"]')).not.toBeNull();
+    expect($('[data-testid="wf-boss-togo-banking-aml"]')?.textContent).toContain("1 connector to go · kyc");
+  });
+});
+
+describe("E · Undo", () => {
+  it("sends exactly what that Add created, and the card is back to Add", async () => {
+    await mount();
+    await click($('[data-testid="wf-boss-add-sre-helpdesk"]'));
+    await click($('[data-testid="wf-boss-add-go"]'));
+    await click($('[data-testid="wf-boss-toast-undo"]'));
+    const undo = writes.find((w) => w.action === "market_uninstall")!;
+    expect(undo).toEqual({ action: "market_uninstall", project_id: "p1", pack_id: "sre-helpdesk",
+                           undo: { definitions: ["d1"], ontology_packs: [], roles: ["aml_analyst"] } });
+    expect($('[data-testid="wf-boss-toast"]')).toBeNull();
+    expect($('[data-testid="wf-boss-add-sre-helpdesk"]')).not.toBeNull();
+  });
+
+  it("Remove from project on an Added pack uninstalls it after asking", async () => {
+    await mount();
+    await click($('[data-testid="wf-boss-menu-everyday-team-workflows"]'));
+    await click($('[data-testid="wf-boss-remove-everyday-team-workflows"]'));
+    expect(writes.filter((w) => w.action === "market_uninstall")).toHaveLength(0);
+    await click($('[data-testid="wf-boss-remove-go-everyday-team-workflows"]'));
+    expect(writes.find((w) => w.action === "market_uninstall"))
+      .toEqual({ action: "market_uninstall", project_id: "p1", pack_id: "everyday-team-workflows" });
+  });
+});
+
+describe("F · errors and limits", () => {
+  it("a failed install after the sample loaded keeps the dialog, says so, and Retry resumes without the sample", async () => {
+    failInstallAfterSample = true;
+    await mount();
+    await click($('[data-testid="wf-boss-add-banking-aml"]'));
+    await click($('[data-testid="wf-boss-add-go"]'));
+    expect($('[data-testid="wf-boss-add-error"]')?.textContent).toContain("install failed");
+    expect($('[data-testid="wf-boss-add-go"]')?.textContent).toContain("Retry install");
+    await click($('[data-testid="wf-boss-add-go"]'));
+    expect(installs()).toHaveLength(2);
+    expect(installs()[1].with_samples).toBeUndefined();
+    expect($('[data-testid="wf-boss-toast"]')?.textContent).toContain("AML sample loaded");
+  });
+
+  it("a name clash defaults to Keep both and can Replace mine", async () => {
+    clash = true;
+    await mount();
+    await click($('[data-testid="wf-boss-add-sre-helpdesk"]'));
+    expect(($('[data-testid="wf-boss-clash-keep"]') as HTMLInputElement).checked).toBe(true);
+    await click($('[data-testid="wf-boss-clash-replace"]'));
+    await click($('[data-testid="wf-boss-add-go"]'));
+    expect(installs()[0].on_clash).toBe("replace");
+  });
+
+  it("without workflow:install the cards show and Add is locked with who can add", async () => {
+    gate.allowed = false;
+    gate.reason = "Needs workflow:install · owners and admins can add";
+    await mount();
+    const add = $('[data-testid="wf-boss-add-sre-helpdesk"]') as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect(add.title).toContain("owners and admins");
+    expect($('[data-testid="wf-boss-viewonly"]')).not.toBeNull();
+  });
+});
+
+describe("words", () => {
+  it("orders by fit, then ready before locked; says the lock and the toast in few words", () => {
+    const ordered = orderPacks(fresh() as never).map((x) => x.id);
+    expect(ordered.slice(0, 2)).toEqual(["api-gateway-onboarding", "sre-helpdesk"]);
+    expect(lockLine(fresh()[2] as never)).toBe("Needs the AML sample");
+    expect(addedLine({ pack_id: "x", name: "AML", version: "1", state: "added", keys: ["a"],
+                       created: { definitions: [], ontology_packs: [], roles: [] },
+                       samples: ["AML sample"], waiting: [] }, null))
+      .toBe("Added AML · 1 workflow · AML sample loaded");
+  });
+});

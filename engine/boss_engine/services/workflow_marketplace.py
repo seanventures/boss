@@ -84,30 +84,49 @@ class ShippedPack:
     tags: tuple[str, ...] = ()
     #: Workflows made from a standard under their own key (see PackTemplate).
     templates: tuple[PackTemplate, ...] = ()
+    #: More ontology packs it adds (Rulebook extraction reads regulatory AND DQ kinds).
+    ontology_packs: tuple[str, ...] = ()
+    #: GATED STANDARDS this pack stands for (Regulatory, AML, Rulebook): catalogue entries that
+    #: install only where the project has what they read (workflow_catalogue._unmet). They stay
+    #: standards — the Knowledge Graph's sample loads and "Add regulation" keep installing them
+    #: as before — and the Library shows them as a pack with what each needs, instead of
+    #: nothing at all (sample wireframes G2). Adding the pack gives the project what it can
+    #: (the ontology packs, a sample) and seeds them.
+    standard_keys: tuple[str, ...] = ()
+    #: Knowledge Graph samples that give the pack what it needs, in the order they load
+    #: (`SAMPLES`). The locked card's one action: load them, then add the pack.
+    samples: tuple[str, ...] = ()
+    #: A specpack pack directory (packages/specpack/packs/<dir>/pack.yaml) whose rulebook,
+    #: schema, validator and autofixer the pack carries (API partner onboarding's 20 rules).
+    specpack: Optional[str] = None
+    #: A pack shipped as data (workflow_pack_manifests): the everyday workflows.
+    manifest: Optional[str] = None
+    #: The card's icon (a Phosphor name the console maps).
+    icon: str = "package"
+    #: Words that make it a fit for a project (its name, its repositories): best match first.
+    fit_words: tuple[str, ...] = ()
+
+    @property
+    def all_ontology_packs(self) -> tuple[str, ...]:
+        first = (self.ontology_pack,) if self.ontology_pack else ()
+        return first + tuple(p for p in self.ontology_packs if p != self.ontology_pack)
 
 
 #: BOSS's own packs. Bump `version` when a pack's workflows change in a way a person should see.
+#: EVERY PACK BOSS SHIPS IS HERE, and the Library lists every one (test: a fresh install lists
+#: and installs each on an empty project — tests/test_every_shipped_pack_installs.py).
 SHIPPED_PACKS: dict[str, ShippedPack] = {
-    "banking-dq": ShippedPack(
-        pack_id="banking-dq", name="Banking Data Quality",
-        summary="Find the root cause of a data quality exception, fix it, escalate what stays open.",
-        version="1.0",
-        workflow_keys=("dq_incident_rca", "dq_incident_escalation", "dq_monitor_intake"),
-        ontology_pack="banking-dq", tags=("data quality", "banking")),
-    "sre-helpdesk": ShippedPack(
-        pack_id="sre-helpdesk", name="SRE / Helpdesk",
-        summary="Answer an app's alert: investigate, fix, ship, prove recovery.",
-        version="1.0",
-        # Incident Response carries its investigation step (investigate_incident) with it.
-        workflow_keys=("incident_response",),
-        tags=("incidents", "sre")),
-    # API GATEWAY ONBOARDING (BOSSAPP-1296): "Onboard a config file" as the team's editable
+    # API PARTNER ONBOARDING (BOSSAPP-1296): "Onboard a config file" as the team's editable
     # template. The standard stays seeded in every project; this is the copy a team changes.
+    # It carries the Northgate onboarding rules (specpack pack directory: 20 rules, the tenant
+    # schema, the validator and autofixer of services/api_gateway_onboarding.py).
     "api-gateway-onboarding": ShippedPack(
-        pack_id="api-gateway-onboarding", name="API gateway onboarding",
+        pack_id="api-gateway-onboarding", name="API partner onboarding",
         summary="A partner's gateway config: check, fix, review, merge, staging, contract tests.",
         version="1.0", workflow_keys=(),
-        tags=("gateway", "onboarding", "config"),
+        tags=("gateway", "onboarding", "config"), icon="plugs-connected",
+        specpack="api_gateway_onboarding",
+        fit_words=("gateway", "api", "partner", "tenant", "northgate", "config"),
         templates=(PackTemplate(
             key="api_gateway_onboarding", name="API gateway onboarding",
             description="A partner's gateway config arrives. BOSS checks it with the "
@@ -115,6 +134,46 @@ SHIPPED_PACKS: dict[str, ShippedPack] = {
                         "not, and ships it to staging once merged. Your team's editable copy "
                         "of Onboard a config file.",
             source_key="onboard_config_file"),)),
+    "sre-helpdesk": ShippedPack(
+        pack_id="sre-helpdesk", name="SRE / Helpdesk",
+        summary="Answer an app's alert: investigate, fix, ship, prove recovery.",
+        version="1.0",
+        # Incident Response carries its investigation step (investigate_incident) with it.
+        workflow_keys=("incident_response",),
+        tags=("incidents", "sre"), icon="heartbeat",
+        fit_words=("app", "service", "api", "web", "helpdesk", "sre")),
+    "banking-dq": ShippedPack(
+        pack_id="banking-dq", name="Banking Data Quality",
+        summary="Find the root cause of a data quality exception, fix it, escalate what stays open.",
+        version="1.0",
+        workflow_keys=("dq_incident_rca", "dq_incident_escalation", "dq_monitor_intake"),
+        ontology_pack="banking-dq", tags=("data quality", "banking"), icon="database",
+        samples=("dq",), fit_words=("bank", "banking", "data", "dq", "quality")),
+    "banking-aml": ShippedPack(
+        pack_id="banking-aml", name="AML alert investigation",
+        summary="Investigate an alert across KYC, transactions and cases; draft the disposition.",
+        version="1.0", workflow_keys=(), standard_keys=("aml_alert_investigation",),
+        ontology_pack="banking-aml", tags=("banking", "aml"), icon="detective",
+        samples=("aml",), fit_words=("bank", "banking", "aml", "kyc", "fraud")),
+    "banking-regulatory": ShippedPack(
+        pack_id="banking-regulatory", name="Regulatory compliance",
+        summary="Trace a regulation to the rules, code and data it touches.",
+        version="1.0", workflow_keys=(), standard_keys=("banking_regulatory_compliance",),
+        ontology_pack="banking-regulatory", tags=("banking", "regulatory"), icon="scales",
+        fit_words=("bank", "banking", "regulation", "regulatory", "compliance")),
+    "rulebook-extraction": ShippedPack(
+        pack_id="rulebook-extraction", name="Rulebook extraction",
+        summary="Turn a rulebook into checkable data-quality rules and their thresholds.",
+        version="1.0", workflow_keys=(), standard_keys=("rulebook_extraction",),
+        ontology_packs=("banking-regulatory", "banking-dq"), tags=("banking", "data quality"),
+        icon="file-text", fit_words=("bank", "banking", "rulebook", "rules", "dq")),
+    # THE FIFTEEN EXAMPLES, AS ONE PACK (wireframes G4/A5): generated from examples/ by
+    # scripts/examples_to_pack.py into packages/specpack/packs/everyday_team_workflows/.
+    "everyday-team-workflows": ShippedPack(
+        pack_id="everyday-team-workflows", name="Everyday team workflows",
+        summary="Release notes, triage, newsletter and 12 more, built from skills BOSS ships.",
+        version="1.0", workflow_keys=(), manifest="everyday_team_workflows",
+        tags=("everyday",), icon="list-checks"),
 }
 
 #: workflow_key -> the BOSS pack it ships in. The catalogue seed skips these keys.
@@ -240,22 +299,57 @@ def _latest_version(connection: Connection, pack_id: str, version: str) -> list[
     return [w for w in items if isinstance(w, dict) and w.get("workflow_key")]
 
 
+def _shipped_workflows(connection: Connection, project_id: str, shipped: ShippedPack,
+                       present: frozenset[str], *, prepare: bool,
+                       actor: str = "boss") -> list[dict[str, Any]]:
+    """A BOSS pack's workflows, each {key, name, description, spec, entry?, item?, standard}:
+    its catalogue entries and templates (pack copies), the gated standards it stands for
+    (`standard`), and a data pack's workflows (`item`). `prepare` makes what a data pack's
+    workflow stands on (skills, agents, steps: workflow_pack_manifests.prepare) and returns the
+    spec it publishes; without it the spec is for showing only and nothing is written."""
+    from .workflow_catalogue import CATALOGUE, entry_spec, _staffed_for
+
+    out: list[dict[str, Any]] = []
+    for e in _entries(shipped):
+        out.append({"key": e["key"], "name": e["name"], "description": e["description"],
+                    "spec": entry_spec(_staffed_for(e, present)), "entry": e,
+                    "standard": False})
+    by_key = {e["key"]: e for e in CATALOGUE}
+    for key in shipped.standard_keys:
+        e = by_key.get(key)
+        if e is not None:
+            out.append({"key": e["key"], "name": e["name"], "description": e["description"],
+                        "spec": entry_spec(_staffed_for(e, present)), "entry": e,
+                        "standard": True})
+    if shipped.manifest:
+        from . import workflow_pack_manifests as manifests
+
+        for item in manifests.load(shipped.manifest)["workflows"]:
+            if prepare:
+                spec, notes = manifests.prepare(connection, project_id, item, actor)
+                spec = _staff(spec, _present_roles(connection, project_id))
+            else:
+                spec, notes = manifests.display_spec(item), []
+            out.append({"key": item["key"], "name": item["name"],
+                        "description": item.get("description") or "", "spec": spec,
+                        "entry": None, "item": item, "notes": notes, "standard": False})
+    return out
+
+
 def _pack_contents(connection: Connection, project_id: str, pack_id: str,
-                   *, for_install: bool = True) -> dict[str, Any]:
+                   *, for_install: bool = True, prepare: bool = False,
+                   actor: str = "boss") -> dict[str, Any]:
     """{id, source, name, summary, publisher, version, org pack row?, workflows: [{key, name,
     description, spec}]} — the specs staffed for THIS project."""
     present = _present_roles(connection, project_id)
     shipped = SHIPPED_PACKS.get(pack_id)
     if shipped:
-        from .workflow_catalogue import entry_spec, _staffed_for
-
         return {
             "id": shipped.pack_id, "source": "boss", "name": shipped.name,
             "summary": shipped.summary, "publisher": BOSS_PUBLISHER, "version": shipped.version,
             "tags": list(shipped.tags), "shipped": shipped, "row": None,
-            "workflows": [{"key": e["key"], "name": e["name"], "description": e["description"],
-                           "spec": entry_spec(_staffed_for(e, present)), "entry": e}
-                          for e in _entries(shipped)],
+            "workflows": _shipped_workflows(connection, project_id, shipped, present,
+                                            prepare=prepare, actor=actor),
         }
     row = _org_pack(connection, _org_of(connection, project_id), pack_id)
     if row is None or (for_install and row["status"] != "published"):
@@ -266,7 +360,8 @@ def _pack_contents(connection: Connection, project_id: str, pack_id: str,
         "tags": _tags(row.get("tags")), "shipped": None, "row": row,
         "workflows": [{"key": w["workflow_key"], "name": w.get("name") or w["workflow_key"],
                        "description": w.get("description") or "",
-                       "spec": _staff(_json(w.get("spec"), {}), present), "entry": None}
+                       "spec": _staff(_json(w.get("spec"), {}), present), "entry": None,
+                       "standard": False}
                       for w in _latest_version(connection, row["id"], row["version"])],
     }
 
@@ -349,19 +444,57 @@ def install_state(connection: Connection, definition: dict[str, Any],
     return out
 
 
+#: KNOWLEDGE GRAPH SAMPLES a pack can load to have what it needs (sample wireframes D, A4):
+#: key -> (label, what it brings). The loaders are the KG › Documents ones, same code.
+SAMPLES: dict[str, tuple[str, str]] = {
+    "aml": ("AML sample", "Alerts, accounts and customers, the Banking AML knowledge and three "
+                          "stand-in connectors (case management, KYC, transactions)."),
+    "dq": ("Data quality sample", "A bank's data platform in the Knowledge Graph, the Banking "
+                                  "DQ knowledge and stand-in DQ Monitor, Profile Service and "
+                                  "Service Desk connectors."),
+}
+
+
+def load_pack_sample(connection: Connection, project_id: str, sample_key: str,
+                     actor: str) -> dict[str, Any]:
+    """FLOW 2 CALLS THIS. Load one Knowledge Graph sample a locked pack needs (`SAMPLES`), as
+    Knowledge Graph › Documents does: the data, its ontology pack, its stand-in connectors.
+    Idempotent per the loader (loading again replaces the earlier sample). Returns the loader's
+    summary under {sample, label, result}."""
+    if sample_key == "aml":
+        from .knowledge import aml_sample
+
+        result = aml_sample.load_sample(connection, project_id=project_id, actor=actor)
+    elif sample_key == "dq":
+        from .knowledge import dq_platform
+
+        result = dq_platform.load_platform(connection, project_id=project_id, actor=actor)
+    else:
+        raise workflows.WorkflowValidationError(
+            f"There is no sample '{sample_key}'. Known: {', '.join(SAMPLES)}.")
+    return {"sample": sample_key, "label": SAMPLES[sample_key][0],
+            "result": result if isinstance(result, dict) else {}}
+
+
 def _needs(connection: Connection, project_id: str, contents: dict[str, Any]) -> list[dict]:
-    """What the pack needs from this project, each said once: {label, ok, note?}."""
+    """What the pack needs from this project, each said once: {key, label, ok, note?, detail?,
+    fix?}. Knowledge kinds are always ok (adding the pack adds them: note 'added'); a missing
+    connector is not, and its fix is the pack's sample when it has one."""
     from .mcp_registry import find_mcp_server
 
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     shipped: Optional[ShippedPack] = contents.get("shipped")
-    if shipped and shipped.ontology_pack:
+    if shipped:
         from .knowledge.ontology_packs import has_pack
 
-        have = has_pack(connection, project_id=project_id, pack_id=shipped.ontology_pack)
-        out.append({"key": f"ontology:{shipped.ontology_pack}", "label": "Knowledge kinds",
-                    "ok": True, "note": None if have else "added"})
+        for pack in shipped.all_ontology_packs:
+            have = has_pack(connection, project_id=project_id, pack_id=pack)
+            out.append({"key": f"ontology:{pack}", "label": "Knowledge kinds",
+                        "ok": True, "note": None if have else "added",
+                        "detail": f"The {pack} ontology pack: the kinds its steps read and "
+                                  "write." + ("" if have else " Adding the pack adds it.")})
+    sample = list(shipped.samples) if shipped else []
     for wf in contents["workflows"]:
         entry = wf.get("entry") or {}
         for name in (entry.get("requires") or {}).get("mcp") or ():
@@ -370,38 +503,128 @@ def _needs(connection: Connection, project_id: str, contents: dict[str, Any]) ->
             seen.add(name)
             ok = find_mcp_server(connection, project_id, name) is not None
             out.append({"key": f"mcp:{name}", "label": f"Connector {name}", "ok": ok,
-                        "note": None if ok else "not set up"})
+                        "note": None if ok else "not set up",
+                        "detail": f"The {name} connector its steps call.",
+                        "fix": None if ok else (
+                            {"kind": "sample", "keys": sample} if sample
+                            else {"kind": "connector", "name": name})})
     return out
+
+
+def _role_name(connection: Connection, project_id: str, key: str,
+               names: dict[str, str]) -> str:
+    name = names.get(key)
+    if not name:
+        try:
+            from ..config import get_settings
+            from .specpack import SpecPackService
+
+            spec = SpecPackService(get_settings()).load_role_spec(key)
+            name = str((spec or {}).get("display_name") or (spec or {}).get("name") or "")
+        except Exception:  # noqa: BLE001 — a name is words; never why a list fails
+            name = ""
+    return name or key.replace("_", " ").title()
+
+
+def _pack_roles(contents: dict[str, Any]) -> list[str]:
+    from .workflow_catalogue import roles_needed
+
+    keys: list[str] = []
+    for wf in contents["workflows"]:
+        if wf.get("entry"):
+            found = roles_needed(wf["entry"])
+        elif wf.get("item"):
+            from . import workflow_pack_manifests as manifests
+
+            found = manifests.roles(wf["item"])
+        else:
+            found = [str(s.get("captain")) for s in (wf.get("spec") or {}).get("steps") or []
+                     if isinstance(s, dict) and s.get("captain")]
+        keys += [r for r in found if r not in keys]
+    return keys
 
 
 def _agents(connection: Connection, project_id: str, contents: dict[str, Any]) -> list[dict]:
     """The agents the pack's steps are the judgement of: {key, name, present}."""
-    from .workflow_catalogue import roles_needed
-
     present = _present_roles(connection, project_id)
-    keys: list[str] = []
-    for wf in contents["workflows"]:
-        if wf.get("entry"):
-            keys += [r for r in roles_needed(wf["entry"]) if r not in keys]
+    keys = _pack_roles(contents)
     names = {str(r["role_key"]): str(r["display_name"] or r["role_key"]) for r in connection.execute(
         text("SELECT role_key, display_name FROM roles WHERE project_id = :p "
              "AND role_key = ANY(:k)"),
         {"p": project_id, "k": keys or [""]}).mappings()}
-    out = []
-    for key in keys:
-        name = names.get(key)
-        if not name:
-            try:
-                from ..config import get_settings
-                from .specpack import SpecPackService
+    return [{"key": key, "name": _role_name(connection, project_id, key, names),
+             "present": key in present} for key in keys]
 
-                spec = SpecPackService(get_settings()).load_role_spec(key)
-                name = str((spec or {}).get("display_name") or (spec or {}).get("name") or "")
-            except Exception:  # noqa: BLE001 — a name is words; never why a list fails
-                name = ""
-        out.append({"key": key, "name": name or key.replace("_", " ").title(),
-                    "present": key in present})
-    return out
+
+def _role_skills(role_key: str) -> list[str]:
+    """The skills a shipped role spec says the agent may use (`allowed_skills`, wherever the
+    spec nests it), or [] when the role ships no spec."""
+    try:
+        from ..config import get_settings
+        from .specpack import SpecPackService
+
+        spec = SpecPackService(get_settings()).load_role_spec(role_key)
+    except Exception:  # noqa: BLE001
+        return []
+    found: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k == "allowed_skills" and isinstance(v, list):
+                    found.extend(str(x) for x in v if isinstance(x, str) and x not in found)
+                else:
+                    walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(spec)
+    return found
+
+
+def _skills(connection: Connection, project_id: str, contents: dict[str, Any],
+            agents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The skills the pack brings: a data pack's own, and those its NEW agents come with.
+    {id, new}: new when the project has not enabled it."""
+    from . import workflow_pack_manifests as manifests
+
+    enabled = manifests.enabled_skills(connection, project_id)
+    ids: list[str] = []
+    for wf in contents["workflows"]:
+        if wf.get("item"):
+            ids += [s for s in manifests.skills(wf["item"]) if s not in ids]
+    for agent in agents:
+        if not agent["present"]:
+            ids += [s for s in _role_skills(agent["key"]) if s not in ids]
+    return [{"id": s, "new": s not in enabled} for s in ids]
+
+
+def pack_rules(pack_id: str) -> Optional[dict[str, Any]]:
+    """The rules a pack carries from its specpack directory: {pack, name, count, schema,
+    rulebook, includes} (API partner onboarding: the 20 Northgate onboarding rules, the tenant
+    schema, the validator and autofixer), or None. Read through the specpack loader, which reads
+    pack directories (specpack.SpecPackService._pack_path)."""
+    shipped = SHIPPED_PACKS.get(pack_id)
+    if not shipped or not shipped.specpack:
+        return None
+    try:
+        from ..config import get_settings
+        from .specpack import SpecPackService
+        from .yaml_files import load_mapping
+
+        service = SpecPackService(get_settings())
+        spec = service.load_pack_spec(shipped.specpack)
+        base = service._pack_path(shipped.specpack).parent  # noqa: SLF001
+        artifacts = spec.get("artifacts") or {}
+        rulebook = load_mapping(base / str(artifacts.get("rulebook") or "rules/missing.yaml"))
+        count = len([r for r in rulebook.get("rules") or [] if isinstance(r, dict)])
+        schema = bool(artifacts.get("tenant_schema")) and (base / artifacts["tenant_schema"]).exists()
+    except Exception:  # noqa: BLE001 — a pack without its rules is shown without them
+        return None
+    return {"pack": shipped.specpack, "name": str(spec.get("name") or shipped.specpack),
+            "count": count, "schema": schema, "rulebook": str(rulebook.get("id") or ""),
+            "includes": ["rules"] + (["schema"] if schema else []) + ["validator", "autofixer"]}
 
 
 def _step_line(spec: dict[str, Any], limit: int = 5) -> list[str]:
@@ -446,9 +669,13 @@ def list_packs(connection: Connection, project_id: str, *,
                  "AND d.status <> 'retired' ORDER BY d.project_id"), {"o": org_id}).all():
         installed_in.setdefault(str(pack_id), []).append(str(where))
     out = []
+    words = _project_words(connection, project_id)
     for pack_id in pack_ids:
         contents = _pack_contents(connection, project_id, pack_id)
         rows = installed.get(pack_id, [])
+        shipped = contents.get("shipped")
+        needs = _needs(connection, project_id, contents)
+        state = pack_state(connection, project_id, contents, rows, needs)
         row = contents.get("row") or {}
         here = bool(row) and row.get("source_project_id") == project_id
         updates = [r for r in rows if update_waiting(r)]
@@ -462,6 +689,7 @@ def list_packs(connection: Connection, project_id: str, *,
             "version": contents["version"],
             "updated_at": row["updated_at"].isoformat() if row.get("updated_at") else None,
             "workflows": [{"key": w["key"], "name": w["name"], "description": w["description"],
+                           "standard": bool(w.get("standard")),
                            "steps": _step_line(w["spec"]),
                            "step_count": len(_step_line(w["spec"], limit=1000)),
                            "inputs": _inputs(w["spec"]),
@@ -478,10 +706,86 @@ def list_packs(connection: Connection, project_id: str, *,
             "update_available": contents["version"] if updates else None,
             "waiting": [r["marketplace_waiting"] for r in rows if r.get("marketplace_waiting")],
             "published_here": here,
-            "needs": _needs(connection, project_id, contents),
+            "needs": needs,
             "agents": _agents(connection, project_id, contents),
+            # THE LIBRARY'S CARD (sample wireframes A1): its state here, how well it fits this
+            # project, the samples that unlock it, the rules it carries, its icon.
+            "state": state,
+            "fit_score": _fit(shipped, words),
+            "samples": [{"key": k, "label": SAMPLES[k][0], "detail": SAMPLES[k][1]}
+                        for k in (shipped.samples if shipped else ()) if k in SAMPLES],
+            "rules": pack_rules(contents["id"]),
+            "icon": shipped.icon if shipped else "users-three",
+            "kind": "standards" if shipped and shipped.standard_keys else "pack",
         })
+        if shipped and shipped.standard_keys:
+            # A STANDARDS PACK IS ADDED WHEN ITS STANDARDS ARE HERE (they are not pack copies).
+            out[-1]["installed"] = state == "added"
+            out[-1]["installed_version"] = contents["version"] if state == "added" else None
     return out
+
+
+def _fit(shipped: Optional[ShippedPack], words: set[str]) -> int:
+    """How many of the pack's fit words this project's name and repositories say (0 = none)."""
+    if not shipped:
+        return 0
+    return sum(1 for w in shipped.fit_words if w in words)
+
+
+def _project_words(connection: Connection, project_id: str) -> set[str]:
+    """The words a project is known by: its id, its name, its repositories' names."""
+    found = [project_id]
+    row = connection.execute(text("SELECT name FROM projects WHERE id = :p"),
+                             {"p": project_id}).scalar()
+    found.append(str(row or ""))
+    try:
+        with connection.begin_nested():
+            found += [str(r) for r in connection.execute(
+                text("SELECT concat_ws(' ', to_jsonb(r)->>'name', to_jsonb(r)->>'full_name', "
+                     "to_jsonb(r)->>'repo_full_name') FROM project_repositories r "
+                     "WHERE r.project_id = :p LIMIT 20"), {"p": project_id}).scalars()]
+    except Exception:  # noqa: BLE001 — an install without the table: the name decides
+        pass
+    return {w for w in re.split(r"[^a-z0-9]+", " ".join(found).lower()) if w}
+
+
+def standards_here(connection: Connection, project_id: str,
+                   keys: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+    """The live definitions of these catalogue keys in the project, by key."""
+    if not keys:
+        return {}
+    rows = connection.execute(
+        text("SELECT * FROM workflow_definitions WHERE project_id = :p AND workflow_key = ANY(:k) "
+             "AND status <> 'retired'"), {"p": project_id, "k": list(keys)}).mappings().all()
+    return {str(r["workflow_key"]): dict(r) for r in rows}
+
+
+def pack_state(connection: Connection, project_id: str, contents: dict[str, Any],
+               rows: list[dict[str, Any]], needs: list[dict[str, Any]]) -> str:
+    """ready | needs | waiting | added | update — the card's state here (wireframes A1).
+
+    needs: a connector is missing and the pack has a sample that brings it (the locked card).
+    waiting: added, and something it calls is still missing (published once it exists)."""
+    shipped: Optional[ShippedPack] = contents.get("shipped")
+    missing = [n for n in needs if not n.get("ok")]
+    if shipped and shipped.standard_keys:
+        have = standards_here(connection, project_id, shipped.standard_keys)
+        if set(shipped.standard_keys) <= set(have):
+            return "added"
+        if not missing:
+            return "ready"
+        from .knowledge.ontology_packs import has_pack
+
+        given = all(has_pack(connection, project_id=project_id, pack_id=p)
+                    for p in shipped.all_ontology_packs)
+        return "waiting" if given else "needs"
+    if rows:
+        if any(r.get("marketplace_waiting") for r in rows):
+            return "waiting"
+        if any(update_waiting(r) for r in rows):
+            return "update"
+        return "added"
+    return "needs" if missing and shipped and shipped.samples else "ready"
 
 
 # ── installing ───────────────────────────────────────────────────────────────────────────────
@@ -550,10 +854,53 @@ def _ship(connection: Connection, project_id: str, definition_id: str, spec: dic
             "changed": not published.get("duplicate") or bool(published.get("reactivated"))}
 
 
+def _free_key(connection: Connection, project_id: str, key: str) -> str:
+    """`key_2`, `key_3`, ... — the first key no workflow of the project has (Keep both)."""
+    n = 2
+    while connection.execute(
+            text("SELECT 1 FROM workflow_definitions WHERE project_id = :p AND workflow_key = :k"),
+            {"p": project_id, "k": f"{key}_{n}"}).first():
+        n += 1
+    return f"{key}_{n}"
+
+
+def clashes(connection: Connection, project_id: str,
+            contents: dict[str, Any]) -> list[dict[str, Any]]:
+    """The project's workflows with a key the pack's copies would take, that are not this
+    pack's copies: {key, name, definition_id}. A gated standard is never a clash (it IS the
+    pack's workflow)."""
+    out = []
+    for wf in contents["workflows"]:
+        if wf.get("standard"):
+            continue
+        row = connection.execute(
+            text("SELECT id, name, marketplace_pack_id, status FROM workflow_definitions "
+                 "WHERE project_id = :p AND workflow_key = :k"),
+            {"p": project_id, "k": wf["key"]}).mappings().first()
+        if row and row["marketplace_pack_id"] != contents["id"] and row["status"] != "retired":
+            out.append({"key": wf["key"], "name": str(row["name"] or wf["key"]),
+                        "definition_id": str(row["id"])})
+    return out
+
+
+#: What a name clash does: keep both (the pack's copy under a suffixed key) or replace mine.
+ON_CLASH = ("keep_both", "replace")
+
+
 def install(connection: Connection, project_id: str, pack_id: str,
-            actor: str) -> dict[str, Any]:
+            actor: str, *, on_clash: Optional[str] = None) -> dict[str, Any]:
     """Copy a pack's workflows into the project's own workflows. Idempotent: an installed pack
-    is brought to its current version (a modified copy is offered it), a waiting one retried."""
+    is brought to its current version (a modified copy is offered it), a waiting one retried.
+
+    A workflow of the same key that is not this pack's copy is refused, unless `on_clash` says
+    what to do: `keep_both` adds the pack's copy under `<key>_2`, `replace` removes yours first
+    (retired when it has runs). A pack of gated standards (`standard_keys`) adds what it can
+    (its ontology packs) and seeds the standards whose needs are met; the rest wait.
+
+    Returns {pack_id, name, version, installed: [...], state, created: {definitions,
+    ontology_packs, roles}, notes} — `created` is exactly what this call made, for Undo."""
+    if on_clash not in (None, "", *ON_CLASH):
+        raise workflows.WorkflowValidationError("on_clash is keep_both or replace.")
     contents = _pack_contents(connection, project_id, pack_id)
     if contents["source"] == "org" and contents["row"]["source_project_id"] == project_id:
         raise MarketplaceError(f"'{contents['name']}' was published from this project, so its "
@@ -561,49 +908,80 @@ def install(connection: Connection, project_id: str, pack_id: str,
     if not contents["workflows"]:
         raise MarketplaceError(f"'{contents['name']}' has no workflows to install.")
     # REFUSE BEFORE WRITING: a workflow of the same key that is not this pack's copy.
+    rename: dict[str, str] = {}
+    for clash in clashes(connection, project_id, contents):
+        if on_clash == "keep_both":
+            rename[clash["key"]] = _free_key(connection, project_id, clash["key"])
+        elif on_clash == "replace":
+            workflows.delete_definition(connection, project_id, clash["definition_id"], actor)
+        else:
+            raise MarketplaceError(
+                f"This project already has a workflow '{clash['name']}' ({clash['key']}), so "
+                f"'{contents['name']}' cannot be installed beside it. Keep both, or replace yours.")
     existing: dict[str, dict[str, Any]] = {}
     for wf in contents["workflows"]:
         row = connection.execute(
             text("SELECT * FROM workflow_definitions WHERE project_id = :p AND workflow_key = :k"),
-            {"p": project_id, "k": wf["key"]}).mappings().first()
-        if row is None:
-            continue
-        row = dict(row)
-        if row.get("marketplace_pack_id") != contents["id"]:
-            raise MarketplaceError(
-                f"This project already has a workflow '{row['name']}' ({wf['key']}), so "
-                f"'{contents['name']}' cannot be installed beside it. Rename or delete yours first.")
-        existing[wf["key"]] = row
+            {"p": project_id, "k": rename.get(wf["key"], wf["key"])}).mappings().first()
+        if row is not None and row.get("marketplace_pack_id") == contents["id"]:
+            existing[wf["key"]] = dict(row)
+    created: dict[str, list[str]] = {"definitions": [], "ontology_packs": [], "roles": []}
     shipped: Optional[ShippedPack] = contents.get("shipped")
     if shipped:
         # WHAT THE PACK'S STEPS STAND ON comes with it: the ontology kinds its contracts read,
         # and the role agents whose judgement its steps are (added if missing; a deleted one
         # stays deleted).
-        if shipped.ontology_pack:
-            from .knowledge.ontology_packs import has_pack, set_project_pack
+        from .knowledge.ontology_packs import has_pack, set_project_pack
 
-            if not has_pack(connection, project_id=project_id, pack_id=shipped.ontology_pack):
-                set_project_pack(connection, project_id=project_id,
-                                 pack_id=shipped.ontology_pack, set_by=actor)
+        for pack in shipped.all_ontology_packs:
+            if not has_pack(connection, project_id=project_id, pack_id=pack):
+                set_project_pack(connection, project_id=project_id, pack_id=pack, set_by=actor)
+                created["ontology_packs"].append(pack)
         from .shipped_cast import install_roles
-        from .workflow_catalogue import roles_needed
 
-        wanted = [r for wf in contents["workflows"] for r in roles_needed(wf["entry"])]
+        wanted = [r for r in _pack_roles(contents)]
         if wanted:
-            install_roles(connection, project_id, wanted, actor=actor)
-        contents = _pack_contents(connection, project_id, pack_id)   # staffed with them
+            created["roles"] = list(install_roles(connection, project_id, wanted, actor=actor))
+        contents = _pack_contents(connection, project_id, pack_id, prepare=True, actor=actor)
     results = []
+    notes: list[str] = []
+    standards = [wf for wf in contents["workflows"] if wf.get("standard")]
+    if standards:
+        from .workflow_catalogue import CATALOGUE, _unmet, seed
+
+        before = standards_here(connection, project_id, shipped.standard_keys)
+        by_key = {e["key"]: e for e in CATALOGUE}
+        ready = frozenset(wf["key"] for wf in standards
+                          if not _unmet(connection, project_id, by_key[wf["key"]]))
+        if ready:
+            seed(connection, project_id, actor=actor, only=ready)
+        after = standards_here(connection, project_id, shipped.standard_keys)
+        for wf in standards:
+            row = after.get(wf["key"])
+            if row and wf["key"] not in before:
+                created["definitions"].append(str(row["id"]))
+            waiting = None if row else _unmet(connection, project_id, by_key[wf["key"]])
+            results.append({"key": wf["key"], "name": wf["name"],
+                            "definition_id": str(row["id"]) if row else None,
+                            "standard": True, "waiting": waiting,
+                            "version_id": row.get("active_version_id") if row else None})
     for wf in contents["workflows"]:
+        if wf.get("standard"):
+            continue
+        notes += wf.get("notes") or []
+        key = rename.get(wf["key"], wf["key"])
         row = existing.get(wf["key"])
         if row is None:
             definition_id = workflows.create_definition(
-                connection, project_id=project_id, workflow_key=wf["key"], name=wf["name"],
+                connection, project_id=project_id, workflow_key=key,
+                name=wf["name"] if key == wf["key"] else f"{wf['name']} (BOSS)",
                 description=wf["description"], actor=actor,
                 namespace=workflows.PRODUCT_NAMESPACE, is_catalogue=False)["id"]
             connection.execute(
                 text("UPDATE workflow_definitions SET marketplace_pack_id = :pk, "
                      "marketplace_version = :v WHERE id = :id"),
                 {"pk": contents["id"], "v": contents["version"], "id": definition_id})
+            created["definitions"].append(str(definition_id))
         else:
             definition_id = str(row["id"])
             if row["status"] == "retired":
@@ -613,13 +991,15 @@ def install(connection: Connection, project_id: str, pack_id: str,
                          "WHERE id = :id"), {"id": definition_id})
         shipped_result = _ship(connection, project_id, definition_id, wf["spec"],
                                contents["version"], actor, wait_when_blocked=bool(shipped))
-        results.append({"key": wf["key"], "name": wf["name"], "definition_id": definition_id,
+        results.append({"key": key, "name": wf["name"], "definition_id": definition_id,
                         **shipped_result})
     emit_event(connection, project_id, "workflow.pack_installed", actor, "workflow_pack",
                contents["id"], {"pack_id": contents["id"], "version": contents["version"],
                                 "workflows": [r["key"] for r in results]})
+    waiting = [r for r in results if r.get("waiting")]
     return {"pack_id": contents["id"], "name": contents["name"], "version": contents["version"],
-            "installed": results}
+            "installed": results, "state": "waiting" if waiting else "added",
+            "created": created, "notes": notes[:20]}
 
 
 def is_installed(connection: Connection, project_id: str, pack_id: str) -> bool:
@@ -640,6 +1020,10 @@ def uninstall(connection: Connection, project_id: str, pack_id: str,
     """Remove the pack's workflows from the project. Refused while any of them has a run going
     (nothing is removed then); one that has run is retired, so its runs stay readable."""
     rows = _installed_rows(connection, project_id, pack_id)
+    shipped = SHIPPED_PACKS.get(pack_id)
+    if not rows and shipped and shipped.standard_keys:
+        raise MarketplaceError(f"'{shipped.name}' is standards BOSS ships: they stay under "
+                               "Standards. Turn one off from its own menu.")
     if not rows:
         raise MarketplaceNotFound(f"'{_pack_name(connection, pack_id)}' is not installed here.")
     live = connection.execute(
@@ -698,8 +1082,13 @@ def answer_update(connection: Connection, project_id: str, definition_id: str, a
 def _resync(connection: Connection, row: dict[str, Any], actor: str,
             offer_only: bool = False) -> Optional[dict]:
     contents = _pack_contents(connection, str(row["project_id"]), str(row["marketplace_pack_id"]),
-                              for_install=False)
-    wf = next((w for w in contents["workflows"] if w["key"] == row["workflow_key"]), None)
+                              for_install=False, prepare=True, actor=actor)
+    key = str(row["workflow_key"])
+    wf = next((w for w in contents["workflows"] if w["key"] == key), None)
+    if wf is None:
+        # A COPY KEPT BESIDE THE PROJECT'S OWN (Keep both) carries a suffixed key: key_2.
+        base = re.sub(r"_\d+$", "", key)
+        wf = next((w for w in contents["workflows"] if w["key"] == base), None)
     if wf is None:
         return None
     return _ship(connection, str(row["project_id"]), str(row["id"]), wf["spec"],
@@ -892,3 +1281,181 @@ def unpublish(connection: Connection, project_id: str, pack_id: str,
     row = connection.execute(text("SELECT * FROM workflow_packs WHERE id = :id"),
                              {"id": pack_id}).mappings().one()
     return {"pack": _pack_out(connection, dict(row))}
+
+
+# ── the Library's Add: preview, add with its samples, undo (sample wireframes C–F) ───────────
+
+def _person_step(step: dict[str, Any]) -> bool:
+    """A step a person does or decides (amber in the confirm)."""
+    approval = step.get("approval") or {}
+    return (isinstance(approval, dict) and approval.get("mode") == "manual") or \
+        str(step.get("kind") or "") in ("human", "decision", "gate", "approval")
+
+
+def preview(connection: Connection, project_id: str, pack_id: str) -> dict[str, Any]:
+    """WHAT ADDING THE PACK WOULD DO HERE, writing nothing (the confirm, wireframes C/D):
+
+        {pack_id, name, version, state, dry_run: true,
+         adds: {workflows: [{key, name, new, standard, steps: [{title, person}]}],
+                agents: [{key, name, new}], skills: [{id, new}], rules: {...} | None,
+                ontology_packs: [{pack_id, new}]},
+         needs: [{key, label, ok, note, detail, fix}], samples: [{key, label, detail}],
+         clash: [{key, name, definition_id}]}"""
+    from .command_center import is_marker_step
+    from .knowledge.ontology_packs import has_pack
+
+    contents = _pack_contents(connection, project_id, pack_id)
+    shipped: Optional[ShippedPack] = contents.get("shipped")
+    rows = _installed_rows(connection, project_id, contents["id"])
+    needs = _needs(connection, project_id, contents)
+    agents = _agents(connection, project_id, contents)
+    have = {str(k) for k in connection.execute(
+        text("SELECT workflow_key FROM workflow_definitions WHERE project_id = :p "
+             "AND status <> 'retired'"), {"p": project_id}).scalars()}
+    out_workflows = []
+    for wf in contents["workflows"]:
+        steps = [s for s in (wf["spec"].get("steps") or [])
+                 if isinstance(s, dict) and not is_marker_step(s)]
+        out_workflows.append({
+            "key": wf["key"], "name": wf["name"], "standard": bool(wf.get("standard")),
+            "new": wf["key"] not in have,
+            "steps": [{"title": workflows._step_label(s, str(s.get("id") or "")),
+                       "person": _person_step(s)} for s in steps]})
+    return {
+        "pack_id": contents["id"], "name": contents["name"], "version": contents["version"],
+        "source": contents["source"], "dry_run": True,
+        "state": pack_state(connection, project_id, contents, rows, needs),
+        "adds": {
+            "workflows": out_workflows,
+            "agents": [{"key": a["key"], "name": a["name"], "new": not a["present"]}
+                       for a in agents],
+            "skills": _skills(connection, project_id, contents, agents),
+            "rules": pack_rules(contents["id"]),
+            "ontology_packs": [{"pack_id": p, "new": not has_pack(connection, project_id=project_id,
+                                                                  pack_id=p)}
+                               for p in (shipped.all_ontology_packs if shipped else ())],
+        },
+        "needs": needs,
+        "samples": [{"key": k, "label": SAMPLES[k][0], "detail": SAMPLES[k][1]}
+                    for k in (shipped.samples if shipped else ()) if k in SAMPLES],
+        "clash": clashes(connection, project_id, contents),
+    }
+
+
+def add_pack(connection: Connection, project_id: str, pack_id: str, actor: str, *,
+             with_samples: tuple[str, ...] | list[str] = (), on_clash: Optional[str] = None,
+             dry_run: bool = False) -> dict[str, Any]:
+    """FLOW 2 CALLS THIS: install pack `pack_id` on project `project_id`, first loading the
+    samples that give it what it needs (`with_samples`, keys of `SAMPLES`, in order).
+
+    One connection, one transaction: a failure leaves nothing. (The API runs each sample and
+    the install in transactions of their own, so a failed install keeps the sample it loaded
+    and Retry resumes at the install.) `dry_run` returns `preview`. Returns install's result
+    plus `samples`: [{sample, label, result}]."""
+    if dry_run:
+        return preview(connection, project_id, pack_id)
+    shipped = SHIPPED_PACKS.get(pack_id)
+    before = standards_before(connection, project_id, pack_id)
+    loaded = []
+    for key in with_samples or ():
+        if not shipped or key not in shipped.samples:
+            raise workflows.WorkflowValidationError(
+                f"'{key}' is not a sample of '{pack_id}'.")
+        loaded.append(load_pack_sample(connection, project_id, key, actor))
+    result = install(connection, project_id, pack_id, actor, on_clash=on_clash)
+    return {**with_seeded_by_samples(connection, project_id, pack_id, before, result),
+            "samples": loaded}
+
+
+def standards_before(connection: Connection, project_id: str, pack_id: str) -> set[str]:
+    """The pack's gated standards already here, before an Add (so what its sample loads seed
+    counts as the Add's own, for Undo)."""
+    shipped = SHIPPED_PACKS.get(pack_id)
+    if not shipped or not shipped.standard_keys:
+        return set()
+    return set(standards_here(connection, project_id, shipped.standard_keys))
+
+
+def with_seeded_by_samples(connection: Connection, project_id: str, pack_id: str,
+                           before: set[str], result: dict[str, Any]) -> dict[str, Any]:
+    """`result` with the standards a sample load seeded (they were not here before this Add)
+    counted in `created.definitions`: Undo removes what the whole Add made."""
+    shipped = SHIPPED_PACKS.get(pack_id)
+    if not shipped or not shipped.standard_keys:
+        return result
+    created = dict(result.get("created") or {})
+    ids = list(created.get("definitions") or [])
+    for key, row in standards_here(connection, project_id, shipped.standard_keys).items():
+        if key not in before and str(row["id"]) not in ids:
+            ids.append(str(row["id"]))
+    return {**result, "created": {**created, "definitions": ids}}
+
+
+def undo(connection: Connection, project_id: str, pack_id: str, created: dict[str, Any],
+         actor: str) -> dict[str, Any]:
+    """Undo one Add: remove ONLY what that add created (`created`, as install returned it) — the
+    workflow definitions it made (refused while one has a run going; retired when it has run)
+    and the ontology packs it added. Agents and loaded sample data stay. Every id is checked
+    against the pack: an Undo can never remove anything else."""
+    shipped = SHIPPED_PACKS.get(pack_id)
+    standard_keys = set(shipped.standard_keys) if shipped else set()
+    ids = [str(i) for i in (created or {}).get("definitions") or [] if i]
+    rows = [dict(r) for r in connection.execute(
+        text("SELECT * FROM workflow_definitions WHERE project_id = :p AND id = ANY(:ids)"),
+        {"p": project_id, "ids": ids or [""]}).mappings().all()]
+    mine = [r for r in rows if r.get("marketplace_pack_id") == pack_id
+            or (r.get("is_catalogue") and r["workflow_key"] in standard_keys)]
+    if len(mine) != len(ids):
+        raise MarketplaceError("That Add cannot be undone here: some of what it added is not "
+                               "this pack's any more.")
+    live = connection.execute(
+        text("SELECT count(*) FROM workflow_runs WHERE workflow_definition_id = ANY(:ids) "
+             "AND NOT (status = ANY(:ended))"),
+        {"ids": ids or [""], "ended": list(_ENDED)}).scalar()
+    if live:
+        raise MarketplaceError("A run of it has started, so it stays. Remove it from its own "
+                               "menu once the run ends.")
+    removed = []
+    for row in mine:
+        if row.get("is_catalogue"):
+            # A STANDARD this Add seeded: taken out as workflow_catalogue.retire_dropped does —
+            # its mappings go, the row is removed (retired when something still points at it).
+            connection.execute(
+                text("DELETE FROM workflow_mappings WHERE workflow_version_id IN "
+                     "(SELECT id FROM workflow_versions WHERE workflow_definition_id = :id)"),
+                {"id": row["id"]})
+            outcome = "retired"
+            try:
+                with connection.begin_nested():
+                    connection.execute(text("DELETE FROM workflow_definitions WHERE id = :id"),
+                                       {"id": row["id"]})
+                outcome = "deleted"
+            except Exception:  # noqa: BLE001 — something still points at it: retire instead
+                connection.execute(
+                    text("UPDATE workflow_definitions SET status = 'retired', updated_at = now() "
+                         "WHERE id = :id"), {"id": row["id"]})
+        else:
+            outcome = workflows.delete_definition(connection, project_id, str(row["id"]),
+                                                  actor)["outcome"]
+        removed.append({"key": row["workflow_key"], "outcome": outcome})
+    rolled = []
+    if shipped:
+        from .knowledge.ontology_packs import rollback_project_pack
+
+        for pack in (created or {}).get("ontology_packs") or []:
+            if pack in shipped.all_ontology_packs:
+                rollback_project_pack(connection, project_id=project_id, pack_id=pack)
+                rolled.append(pack)
+    emit_event(connection, project_id, "workflow.pack_add_undone", actor, "workflow_pack",
+               pack_id, {"pack_id": pack_id, "removed": removed, "ontology_packs": rolled})
+    return {"pack_id": pack_id, "removed": removed, "ontology_packs": rolled}
+
+
+def samples_enabled(connection: Connection, project_id: str) -> bool:
+    """The org's "BOSS samples" switch (project_settings `boss_samples`, Setup › Features),
+    on by default: whether the Library shows BOSS packs in place and the sample gallery shows."""
+    from ..config import get_settings
+    from . import project_settings as ps
+
+    value = ps.effective(connection, project_id, get_settings(), "boss_samples")
+    return str(value or "on").strip().lower() != "off"

@@ -20,7 +20,7 @@
 import { GatedButton } from "../../components/gated";
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Books, CalendarBlank, CaretRight, Check, Clock, CornersOut, DotsThree, ListNumbers, LockSimple, MagnifyingGlass,
+  Books, CalendarBlank, CaretDown, CaretRight, Check, Clock, CornersOut, DotsThree, ListNumbers, LockSimple, MagnifyingGlass,
   PencilSimple, Play, Plus, PuzzlePiece, Sparkle, Trash, Warning,
 } from "@phosphor-icons/react";
 
@@ -43,6 +43,7 @@ import { uninstallPack } from "../../lib/workflow-api";
 import { couldNot, reasonOf } from "../../lib/action-result";
 import { WorkflowWizard } from "./wizard/workflow-wizard";
 import { SharedLibrary } from "./marketplace";
+import { BossPacks } from "./library-boss-packs";
 import { PublishForm } from "./publish-form";
 import { UpdateReview } from "./update-review";
 
@@ -330,6 +331,9 @@ export function Library(props: LibraryProps) {
   // different ages and React would tear the card out on hydration.
   const [now, setNow] = useState<number | null>(null);
   const [building, setBuilding] = useState(false);
+  // STANDARDS FOLD TO A COUNT while the project has none of its own (wireframes A6): the BOSS
+  // packs fill the page; the standards are seeded anyway.
+  const [standardsOpen, setStandardsOpen] = useState<boolean | null>(null);
   useEffect(() => {
     setNow(Date.now());
     const t = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -414,6 +418,8 @@ export function Library(props: LibraryProps) {
     setBulkBusy(false);
     await load();
   };
+
+  const showStandards = query.trim() ? true : (standardsOpen ?? groups.yours.length > 0);
 
   const cardProps = {
     ...props, now, selected, liveRuns, onToggle: toggle, onDelete: async (w: WorkflowSummary) => {
@@ -521,18 +527,31 @@ export function Library(props: LibraryProps) {
               {groups.yours.map((e) => <LibraryCard key={e.item.definition_id} entry={e} {...cardProps} />)}
             </div>
           ) : query.trim() ? null : (
-            <div className="wf-lib-empty" data-testid="wf-lib-yours-empty">
-              <span>No workflows of your own yet</span>
-              <button type="button" className="wf-btn wf-btn-primary" onClick={onNew}>
+            <div className="wf-lib-empty wf-lib-empty-line" data-testid="wf-lib-yours-empty">
+              <span><b>Yours</b> · none yet</span>
+              <span className="wf-lib-spacer" />
+              <button type="button" className="wf-btn wf-btn-sm" onClick={onNew} title="New workflow (N)">
                 <Plus size={14} aria-hidden /> New workflow
               </button>
             </div>
           )}
 
+          {query.trim() ? null : (
+            <BossPacks projectId={projectId} hasOwn={groups.yours.length > 0} examples={props.examples}
+                       onStart={props.onStart} onOpen={props.onOpen} onLibraryChanged={() => void load()} />
+          )}
+
           {groups.standards.length || props.uninstalledStandards ? (
             <>
               <div className="wf-lib-divider" data-testid="wf-lib-standards">
-                <span>Standards</span>
+                <span>Standards{showStandards ? "" : ` · ${groups.standards.length}`}</span>
+                {query.trim() ? null : (
+                  <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" data-testid="wf-lib-standards-toggle"
+                          aria-expanded={showStandards} onClick={() => setStandardsOpen(!showStandards)}>
+                    {showStandards ? <CaretDown size={12} weight="bold" aria-hidden /> : <CaretRight size={12} weight="bold" aria-hidden />}
+                    {showStandards ? "Hide" : "Show"}
+                  </button>
+                )}
                 {props.uninstalledStandards && props.onInstallStandards ? (
                   <button type="button" className="wf-link" disabled={!!props.busy}
                           data-testid="wf-lib-install"
@@ -542,11 +561,13 @@ export function Library(props: LibraryProps) {
                   </button>
                 ) : null}
               </div>
-              <div className="wf-lib-grid">
-                {groups.standards.map((e) => (
-                  <LibraryCard key={e.item.definition_id} entry={e} {...cardProps} />
-                ))}
-              </div>
+              {showStandards ? (
+                <div className="wf-lib-grid">
+                  {groups.standards.map((e) => (
+                    <LibraryCard key={e.item.definition_id} entry={e} {...cardProps} />
+                  ))}
+                </div>
+              ) : null}
             </>
           ) : null}
 

@@ -219,7 +219,13 @@ export async function GET(req: Request) {
  */
 function refusal(status: number, parsed: unknown) {
   const consent = status === 409 && (parsed as { error?: unknown } | null)?.error === "consent_required";
-  return { ...refusalFrom(status, parsed), ...(consent ? { consent: parsed } : {}) };
+  // A LIBRARY ADD THAT FAILED HALF-WAY keeps which step it failed at and the samples it had
+  // loaded first, so Retry resumes at the install instead of loading the sample again.
+  const detail = (parsed as { detail?: unknown } | null)?.detail;
+  const d = detail && typeof detail === "object" && !Array.isArray(detail) ? detail as Record<string, unknown> : {};
+  const halfway = Array.isArray(d.samples_loaded)
+    ? { step: typeof d.step === "string" ? d.step : null, samples_loaded: d.samples_loaded } : {};
+  return { ...refusalFrom(status, parsed), ...(consent ? { consent: parsed } : {}), ...halfway };
 }
 
 const ACTIONS: Record<string, string> = {

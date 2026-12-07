@@ -1195,6 +1195,14 @@ class WorkflowPackBody(ProjectBody):
     model_config = ConfigDict(json_schema_extra={"required": ["project_id", "pack_id"]})
 
     pack_id: str | None = None
+    #: install: what adding it would do, written nothing (the Library's confirm).
+    dry_run: bool | None = None
+    #: install: Knowledge Graph samples to load first, in order (workflow_marketplace.SAMPLES).
+    with_samples: list[str] | None = None
+    #: install: a workflow of the same key is here — keep_both | replace.
+    on_clash: str | None = None
+    #: uninstall: undo one Add — the `created` its install returned (only that is removed).
+    undo: dict[str, Any] | None = None
 
 
 class WorkflowPackUpdateBody(ProjectBody):

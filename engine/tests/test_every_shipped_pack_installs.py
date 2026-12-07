@@ -1,0 +1,227 @@
+"""EVERY PACK BOSS SHIPS IS IN THE LIBRARY AND INSTALLS ON AN EMPTY PROJECT (BOSSAPP-1589/1590).
+
+    "what happened to those custom/ marketplace workflows that we wanted to ship as part of the
+     package and people can install the samples ... all those banking use case we added, I dont
+     see anything available in the workflow library"
+
+The Library offered three BOSS packs; the regulatory, AML and rulebook workflows were invisible
+until a Knowledge Graph action, the fifteen examples were scripts outside the image, and the
+Northgate onboarding rules shipped in a pack directory nothing read. Pinned here, on a fresh
+project, the way an install meets them:
+
+  * the Library lists EVERY entry of SHIPPED_PACKS, each with its state (ready / needs), icon,
+    samples and — for API partner onboarding — the 20 rules read from its pack directory;
+  * each pack installs cleanly (a locked one with its sample, one action), and lists as added;
+  * the confirm's preview writes nothing; "Use my connectors" adds a locked pack as Waiting;
+  * Undo removes only what that Add made; a name clash is kept both or replaced;
+  * the specpack loader reads pack directories; the everyday pack is the examples, current;
+  * the org's "BOSS samples" switch is on by default.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine, text
+
+from boss_engine.services import workflow_catalogue as catalogue
+from boss_engine.services import workflow_marketplace as market
+from boss_engine.services import workflows
+
+TEST_DB = os.environ.get(
+    "BOSS_TEST_DATABASE_URL", "postgresql+psycopg://boss:boss@localhost:5432/boss_test")
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(scope="module")
+def eng():
+    engine = create_engine(TEST_DB, future=True)
+    try:
+        with engine.begin() as c:
+            c.execute(text("SELECT 1 FROM workflow_definitions LIMIT 1"))
+    except Exception as error:                      # pragma: no cover
+        pytest.skip(f"boss_test unavailable: {error}")
+    return engine
+
+
+@pytest.fixture()
+def project(eng):
+    """A fresh project as Add a project makes one: the standards seeded, nothing else."""
+    pid = f"p_pk_{uuid.uuid4().hex[:10]}"
+    with eng.begin() as c:
+        wid = c.execute(text("SELECT workspace_id FROM projects LIMIT 1")).scalar()
+        if wid is None:
+            pytest.skip("boss_test has no workspace")
+        c.execute(text("INSERT INTO projects (id, workspace_id, name, slug) "
+                       "VALUES (:i, :w, 'Pack test', :i)"), {"i": pid, "w": wid})
+        catalogue.seed(c, pid)
+    yield pid
+
+
+def _keys(c, project) -> set[str]:
+    return {str(k) for k in c.execute(
+        text("SELECT workflow_key FROM workflow_definitions WHERE project_id = :p "
+             "AND status <> 'retired'"), {"p": project}).scalars()}
+
+
+def _listed(c, project) -> dict:
+    return {p["id"]: p for p in market.list_packs(c, project)}
+
+
+def test_the_library_lists_every_shipped_pack_with_its_state(eng, project):
+    with eng.begin() as c:
+        listed = _listed(c, project)
+    assert set(market.SHIPPED_PACKS) <= set(listed)
+    for pack_id, pack in market.SHIPPED_PACKS.items():
+        item = listed[pack_id]
+        assert item["source"] == "boss" and item["workflows"], pack_id
+        assert item["state"] in ("ready", "needs"), (pack_id, item["state"])
+        assert item["icon"] == pack.icon
+    # The banking packs are there, locked ones saying how to unlock them.
+    assert listed["banking-aml"]["state"] == "needs"
+    assert [s["key"] for s in listed["banking-aml"]["samples"]] == ["aml"]
+    assert any(not n["ok"] and n["fix"] == {"kind": "sample", "keys": ["aml"]}
+               for n in listed["banking-aml"]["needs"])
+    assert listed["banking-dq"]["state"] == "needs"
+    assert listed["banking-regulatory"]["state"] == "ready"
+    assert listed["rulebook-extraction"]["state"] == "ready"
+    # API partner onboarding carries the Northgate onboarding rules from its pack directory.
+    rules = listed["api-gateway-onboarding"]["rules"]
+    assert rules["count"] == 20 and rules["schema"] is True
+    assert {"validator", "autofixer"} <= set(rules["includes"])
+    # The everyday pack is the fifteen examples, as one pack.
+    assert len(listed["everyday-team-workflows"]["workflows"]) == 15
+
+
+@pytest.mark.parametrize("pack_id", sorted(market.SHIPPED_PACKS))
+def test_each_shipped_pack_installs_cleanly_on_an_empty_project(eng, project, pack_id):
+    pack = market.SHIPPED_PACKS[pack_id]
+    with eng.begin() as c:
+        result = market.add_pack(c, project, pack_id, "ceo", with_samples=pack.samples)
+    assert result["pack_id"] == pack_id and result["installed"]
+    with eng.begin() as c:
+        have = _keys(c, project)
+        item = _listed(c, project)[pack_id]
+    for wf in item["workflows"]:
+        assert wf["key"] in have, (pack_id, wf["key"])
+    # Added — or Waiting where a workflow calls something an empty install cannot have (the
+    # everyday pack's email); never refused, never half-written.
+    assert item["state"] in ("added", "waiting"), (pack_id, item["state"])
+    if pack.samples or pack.standard_keys:
+        assert item["state"] == "added", item
+    assert item["installed"] is True
+
+
+def test_the_preview_writes_nothing_and_says_what_it_adds(eng, project):
+    with eng.begin() as c:
+        before = _keys(c, project)
+        seen = market.preview(c, project, "api-gateway-onboarding")
+        aml = market.preview(c, project, "banking-aml")
+        everyday = market.preview(c, project, "everyday-team-workflows")
+        assert _keys(c, project) == before
+    assert seen["dry_run"] is True and seen["state"] == "ready"
+    (wf,) = seen["adds"]["workflows"]
+    assert wf["key"] == "api_gateway_onboarding" and wf["new"] is True and wf["steps"]
+    assert all(set(s) == {"title", "person"} for s in wf["steps"])
+    assert seen["adds"]["rules"]["count"] == 20
+    assert aml["state"] == "needs" and aml["samples"][0]["key"] == "aml"
+    assert {a["key"] for a in aml["adds"]["agents"]}
+    assert [p["pack_id"] for p in aml["adds"]["ontology_packs"]] == ["banking-aml"]
+    assert len(everyday["adds"]["workflows"]) == 15 and everyday["adds"]["skills"]
+
+
+def test_use_my_connectors_adds_a_locked_pack_as_waiting_and_undo_takes_it_back(eng, project):
+    from boss_engine.services.knowledge.ontology_packs import has_pack
+
+    with eng.begin() as c:
+        result = market.add_pack(c, project, "banking-aml", "ceo")
+    assert result["state"] == "waiting"
+    assert result["created"]["ontology_packs"] == ["banking-aml"]
+    (row,) = result["installed"]
+    assert row["waiting"] and "connector" in row["waiting"]
+    with eng.begin() as c:
+        item = _listed(c, project)["banking-aml"]
+        assert item["state"] == "waiting"
+        market.undo(c, project, "banking-aml", result["created"], "ceo")
+        assert not has_pack(c, project_id=project, pack_id="banking-aml")
+        assert _listed(c, project)["banking-aml"]["state"] == "needs"
+
+
+def test_undo_removes_only_what_that_add_made(eng, project):
+    with eng.begin() as c:
+        before = _keys(c, project)
+        result = market.add_pack(c, project, "sre-helpdesk", "ceo")
+        assert result["created"]["definitions"]
+        assert "incident_response" in _keys(c, project)
+        out = market.undo(c, project, "sre-helpdesk", result["created"], "ceo")
+        assert [r["key"] for r in out["removed"]] == ["incident_response"]
+        assert _keys(c, project) == before
+        # An id that is not this pack's is refused, and nothing is removed.
+        other = next(iter(c.execute(text(
+            "SELECT id FROM workflow_definitions WHERE project_id = :p AND is_catalogue LIMIT 1"),
+            {"p": project}).scalars()))
+        with pytest.raises(market.MarketplaceError):
+            market.undo(c, project, "sre-helpdesk", {"definitions": [other]}, "ceo")
+        assert _keys(c, project) == before
+
+
+def test_a_name_clash_is_refused_kept_both_or_replaced(eng, project):
+    with eng.begin() as c:
+        mine = workflows.create_definition(
+            c, project_id=project, workflow_key="incident_response", name="Our incidents",
+            description="", actor="ceo", namespace=workflows.PRODUCT_NAMESPACE)
+        seen = market.preview(c, project, "sre-helpdesk")
+        assert [x["key"] for x in seen["clash"]] == ["incident_response"]
+        with pytest.raises(market.MarketplaceError):
+            market.install(c, project, "sre-helpdesk", "ceo")
+        kept = market.install(c, project, "sre-helpdesk", "ceo", on_clash="keep_both")
+        assert [r["key"] for r in kept["installed"]] == ["incident_response_2"]
+        assert {"incident_response", "incident_response_2"} <= _keys(c, project)
+        market.undo(c, project, "sre-helpdesk", kept["created"], "ceo")
+        replaced = market.install(c, project, "sre-helpdesk", "ceo", on_clash="replace")
+        assert [r["key"] for r in replaced["installed"]] == ["incident_response"]
+        row = c.execute(text("SELECT marketplace_pack_id FROM workflow_definitions "
+                             "WHERE id = :d"), {"d": replaced["installed"][0]["definition_id"]}
+                        ).scalar()
+        assert row == "sre-helpdesk"
+        assert c.execute(text("SELECT count(*) FROM workflow_definitions WHERE id = :d "
+                              "AND status <> 'retired'"), {"d": mine["id"]}).scalar() == 0
+
+
+def test_the_boss_samples_switch_is_on_by_default_and_turns_off(eng, project):
+    from boss_engine.services import project_settings as ps
+
+    with eng.begin() as c:
+        assert market.samples_enabled(c, project) is True
+        ps.set_one(c, project, "boss_samples", "off", actor="ceo", scope="project")
+        assert market.samples_enabled(c, project) is False
+
+
+def test_the_specpack_loader_reads_pack_directories():
+    from boss_engine.config import get_settings
+    from boss_engine.services.specpack import SpecPackService
+
+    service = SpecPackService(get_settings())
+    ids = {p["pack_id"] for p in service.list_available_packs()}
+    assert "api_gateway_onboarding" in ids and "core_v1" in ids
+    spec = service.load_pack_spec("api_gateway_onboarding")
+    assert spec["artifacts"]["rulebook"] == "rules/api-guidelines.yaml"
+    assert service._pack_path("core_v1").name == "core_v1.yaml"
+
+
+def test_the_everyday_pack_is_the_examples_as_they_are_now():
+    done = subprocess.run([sys.executable, str(ROOT / "scripts" / "examples_to_pack.py"),
+                           "--check"], capture_output=True, text=True, cwd=ROOT)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_undo_after_a_sample_load_takes_back_the_workflow_the_sample_seeded(eng, project):
+    with eng.begin() as c:
+        result = market.add_pack(c, project, "banking-aml", "ceo", with_samples=("aml",))
+        assert result["state"] == "added" and result["created"]["definitions"]
+        market.undo(c, project, "banking-aml", result["created"], "ceo")
+        assert "aml_alert_investigation" not in _keys(c, project)

@@ -1,0 +1,151 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        },
+        {
+          "name": "system",
+          "required": false
+        }
+      ],
+      "label": "Write the digest",
+      "skill_id": "model.generate_text",
+      "summary": "The weekly pipeline digest, in numbers from the export."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "required": false
+        }
+      ],
+      "label": "Email the digest",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Send it, once a person has read it."
+    }
+  ],
+  "description": "Paste a pipeline export. BOSS writes the weekly digest \u2014 moved, stalled, closing, at risk \u2014 and emails it once you approve.",
+  "example": "pipeline-digest",
+  "grants": {
+    "program_manager": [
+      "email.send_real_guarded",
+      "model.generate_text"
+    ]
+  },
+  "key": "pipeline_digest",
+  "name": "Pipeline digest",
+  "skills": [
+    "email.send_real_guarded",
+    "model.generate_text"
+  ],
+  "spec": {
+    "entry_step": "digest",
+    "input_schema": {
+      "properties": {
+        "digest_brief": {
+          "description": "Optional; leave blank for the stored brief.",
+          "examples": [
+            "The main text is a pipeline export (CSV or a table) from a CRM; the material, if any, says what the reader cares about this week. Write the weekly digest: total pipeline and weighted pipeline if the columns allow it; deals that moved stage, with from and to; deals that have not moved in 14 days or more; deals closing this month, with amount and owner; deals at risk, and why, from the notes in the export only. Numbers come from the export \u2014 if a column is missing, say 'not in the export' rather than estimating. Plain text, short sections, no preamble."
+          ],
+          "format": "textarea",
+          "title": "Digest brief"
+        },
+        "focus": {
+          "description": "Optional. What the reader cares about this week.",
+          "format": "textarea",
+          "title": "This week's focus"
+        },
+        "pipeline": {
+          "description": "The CRM export, pasted as CSV or a table, with stage, amount, owner, close date and last activity if you have them.",
+          "format": "textarea",
+          "title": "Pipeline export"
+        },
+        "subject": {
+          "description": "Optional; defaults to Weekly pipeline digest.",
+          "title": "Email subject"
+        },
+        "to": {
+          "description": "Who receives the digest.",
+          "format": "email",
+          "title": "Recipient email"
+        }
+      },
+      "required": [
+        "pipeline",
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Write the digest",
+          "inputs": {
+            "context": {
+              "default": "",
+              "from_input": "focus"
+            },
+            "prompt": {
+              "from_input": "pipeline"
+            },
+            "system": {
+              "default": "The main text is a pipeline export (CSV or a table) from a CRM; the material, if any, says what the reader cares about this week. Write the weekly digest: total pipeline and weighted pipeline if the columns allow it; deals that moved stage, with from and to; deals that have not moved in 14 days or more; deals closing this month, with amount and owner; deals at risk, and why, from the notes in the export only. Numbers come from the export \u2014 if a column is missing, say 'not in the export' rather than estimating. Plain text, short sections, no preamble.",
+              "from_input": "digest_brief"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "digest",
+        "kind": "capability",
+        "next": [
+          "send"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Email the digest",
+          "inputs": {
+            "body": {
+              "field": "text",
+              "from_step": "digest"
+            },
+            "subject": {
+              "default": "Weekly pipeline digest",
+              "from_input": "subject"
+            },
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "send",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

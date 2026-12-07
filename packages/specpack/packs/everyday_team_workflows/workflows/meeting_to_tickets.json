@@ -1,0 +1,109 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "transcript",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        }
+      ],
+      "label": "Read the meeting",
+      "skill_id": "meeting.extract_actions",
+      "summary": "Write down what was decided and what somebody has to do. Creates nothing."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "actions",
+          "required": true
+        }
+      ],
+      "label": "Create the tickets",
+      "skill_id": "tracker.issues.create",
+      "summary": "Create the approved actions as issues in the project's work tracker."
+    }
+  ],
+  "description": "Paste a meeting transcript. BOSS writes down what was decided and what somebody has to do, shows you the list, and creates the tickets once you approve.",
+  "example": "meeting-to-tickets",
+  "grants": {
+    "program_manager": [
+      "meeting.extract_actions",
+      "tracker.issues.create"
+    ]
+  },
+  "key": "meeting_to_tickets",
+  "name": "Meeting to tickets",
+  "skills": [
+    "meeting.extract_actions",
+    "tracker.issues.create"
+  ],
+  "spec": {
+    "entry_step": "extract",
+    "input_schema": {
+      "properties": {
+        "context": {
+          "description": "Optional team and project background.",
+          "format": "textarea",
+          "title": "Meeting context"
+        },
+        "transcript": {
+          "description": "Paste the notes or transcript to turn into actions.",
+          "format": "textarea",
+          "title": "Meeting transcript"
+        }
+      },
+      "required": [
+        "transcript"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Read the meeting",
+          "inputs": {
+            "context": {
+              "from_input": "context"
+            },
+            "transcript": {
+              "from_input": "transcript"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "extract",
+        "kind": "capability",
+        "next": [
+          "create-tickets"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Create the tickets",
+          "inputs": {
+            "actions": {
+              "field": "actions",
+              "from_step": "extract"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "create-tickets",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

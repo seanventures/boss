@@ -14,7 +14,8 @@ import { apiWrite } from "./api-write";
 import { designsFrom, type DesignsInfo } from "./pipeline-model";
 import type {
   BlockDef, Capability, ControlDef, CheckResult, CustomStepDef, EditorMeta, InstalledAct, InstalledFrom,
-  LibraryProject, MarketPack, Palette, Problem, PublishedPack, PublishRequest, PublishResult, RosterAgent, Spec, StandardAct,
+  LibraryProject, MarketPack, PackAdded, PackCreated, PackNeed, PackPreview, PackRules, PackSample, PackState,
+  Palette, Problem, PublishedPack, PublishRequest, PublishResult, RosterAgent, Spec, StandardAct,
   StandardChange, StandardState, Suggestion, WorkflowSummary,
 } from "./workflow-editor-types";
 
@@ -411,15 +412,124 @@ function toPack(raw: unknown): MarketPack {
     installed: p.installed === true, installed_version: str(p.installed_version) || null,
     update_available: str(p.update_available) || null, waiting: strings(p.waiting),
     published_here: p.published_here === true,
-    needs: list(p.needs).map((n) => {
-      const row = asObj(n);
-      return { key: str(row.key), label: str(row.label), ok: row.ok === true, note: str(row.note) || null };
-    }),
+    needs: list(p.needs).map(toNeed),
     agents: list(p.agents).map((a) => {
       const row = asObj(a);
       return { key: str(row.key), name: str(row.name) || str(row.key), present: row.present === true };
     }),
+    ...(PACK_STATES.includes(p.state as PackState) ? { state: p.state as PackState } : {}),
+    ...(typeof p.fit_score === "number" ? { fit_score: p.fit_score } : {}),
+    samples: list(p.samples).map(toSample).filter((x) => x.key),
+    rules: toRules(p.rules),
+    ...(str(p.icon) ? { icon: str(p.icon) } : {}),
+    ...(p.kind === "standards" ? { kind: "standards" as const } : { kind: "pack" as const }),
   };
+}
+
+const PACK_STATES: PackState[] = ["ready", "needs", "waiting", "added", "update"];
+
+function toNeed(raw: unknown): PackNeed {
+  const row = asObj(raw);
+  const fix = row.fix && typeof row.fix === "object" ? asObj(row.fix) : null;
+  return { key: str(row.key), label: str(row.label), ok: row.ok === true, note: str(row.note) || null,
+           detail: str(row.detail) || null,
+           fix: !fix ? null : fix.kind === "sample" ? { kind: "sample", keys: strings(fix.keys) }
+             : fix.kind === "connector" ? { kind: "connector", name: str(fix.name) } : null };
+}
+
+function toSample(raw: unknown): PackSample {
+  const row = asObj(raw);
+  return { key: str(row.key), label: str(row.label) || str(row.key), detail: str(row.detail) };
+}
+
+function toRules(raw: unknown): PackRules | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = asObj(raw);
+  return { pack: str(r.pack), name: str(r.name), count: Number(r.count ?? 0), schema: r.schema === true,
+           rulebook: str(r.rulebook), includes: strings(r.includes) };
+}
+
+/** What adding a pack would do in this project, writing nothing (the Library's confirm). */
+export async function previewPack(projectId: string, packId: string): Promise<PackPreview> {
+  const body = await send("POST", { action: "market_install", project_id: projectId, pack_id: packId,
+                                    dry_run: true });
+  const adds = asObj(body.adds);
+  return {
+    pack_id: str(body.pack_id) || packId, name: str(body.name), version: str(body.version),
+    state: PACK_STATES.includes(body.state as PackState) ? body.state as PackState : "ready",
+    adds: {
+      workflows: list(adds.workflows).map((w) => {
+        const row = asObj(w);
+        return { key: str(row.key), name: str(row.name) || str(row.key), new: row.new === true,
+                 standard: row.standard === true,
+                 steps: list(row.steps).map((s) => ({ title: str(asObj(s).title), person: asObj(s).person === true }))
+                   .filter((s) => s.title) };
+      }),
+      agents: list(adds.agents).map((a) => {
+        const row = asObj(a);
+        return { key: str(row.key), name: str(row.name) || str(row.key), new: row.new === true };
+      }),
+      skills: list(adds.skills).map((k) => ({ id: str(asObj(k).id), new: asObj(k).new === true }))
+        .filter((k) => k.id),
+      rules: toRules(adds.rules),
+      ontology_packs: list(adds.ontology_packs).map((o) => ({ pack_id: str(asObj(o).pack_id), new: asObj(o).new === true })),
+    },
+    needs: list(body.needs).map(toNeed),
+    samples: list(body.samples).map(toSample).filter((x) => x.key),
+    clash: list(body.clash).map((c) => {
+      const row = asObj(c);
+      return { key: str(row.key), name: str(row.name) || str(row.key), definition_id: str(row.definition_id) };
+    }).filter((c) => c.key),
+  };
+}
+
+/** An Add that failed: its words, the step it failed at, and the samples it had loaded first
+ *  (Retry resends without them: the install resumes, the sample is not loaded twice). */
+export class PackAddError extends Error {
+  status: number;
+  step: string | null;
+  samplesLoaded: string[];
+  constructor(message: string, status: number, step: string | null, samplesLoaded: string[]) {
+    super(message);
+    this.status = status;
+    this.step = step;
+    this.samplesLoaded = samplesLoaded;
+  }
+}
+
+/** Add a pack to the project: load its samples first (`withSamples`), then install. `onClash`
+ *  answers a workflow of the same key (keep_both | replace). Returns what landed and `created`
+ *  (what Undo removes). */
+export async function addPack(projectId: string, packId: string,
+                              opts: { withSamples?: string[]; onClash?: "keep_both" | "replace" } = {}):
+    Promise<PackAdded> {
+  const r = await apiWrite(ROUTE, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "market_install", project_id: projectId, pack_id: packId,
+                           ...(opts.withSamples?.length ? { with_samples: opts.withSamples } : {}),
+                           ...(opts.onClash ? { on_clash: opts.onClash } : {}) }),
+  });
+  const body = await bodyOf(r);
+  if (!r.ok) {
+    const base = refusal(r.status, body);
+    throw new PackAddError(base.message, r.status, str(body.step) || null, strings(body.samples_loaded));
+  }
+  const created = asObj(body.created);
+  const installed = list(body.installed).map(asObj);
+  return {
+    pack_id: str(body.pack_id) || packId, name: str(body.name), version: str(body.version),
+    state: body.state === "waiting" ? "waiting" : "added",
+    keys: installed.map((i) => str(i.key)).filter(Boolean),
+    created: { definitions: strings(created.definitions), ontology_packs: strings(created.ontology_packs),
+               roles: strings(created.roles) },
+    samples: list(body.samples).map((x) => str(asObj(x).label) || str(asObj(x).sample)).filter(Boolean),
+    waiting: installed.filter((i) => str(i.waiting)).map((i) => ({ key: str(i.key), reason: str(i.waiting) })),
+  };
+}
+
+/** Undo one Add: removes only what it created (its workflows, the knowledge kinds it added). */
+export async function undoPackAdd(projectId: string, packId: string, created: PackCreated): Promise<void> {
+  await send("POST", { action: "market_uninstall", project_id: projectId, pack_id: packId, undo: created });
 }
 
 /** Every pack this project can install: BOSS's, then its org's, newest first. */
@@ -429,9 +539,11 @@ export async function fetchMarketplace(projectId: string): Promise<MarketPack[]>
 
 /** The shared Library: its items, and the org's projects a person may add one to. */
 export async function fetchLibraryShelf(projectId: string):
-    Promise<{ items: MarketPack[]; projects: LibraryProject[] }> {
+    Promise<{ items: MarketPack[]; projects: LibraryProject[]; bossSamples: boolean }> {
   const body = await getView("marketplace", { project_id: projectId });
   return {
+    // The org's "BOSS samples" switch (Setup › Features); an older API sends none: on.
+    bossSamples: body.boss_samples !== false,
     items: list(body.items).map(toPack).filter((p) => p.id),
     projects: list(body.projects).map((raw) => {
       const p = asObj(raw);

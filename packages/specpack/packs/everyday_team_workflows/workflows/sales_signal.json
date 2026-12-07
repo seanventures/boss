@@ -1,0 +1,190 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        }
+      ],
+      "label": "Assess the opportunity",
+      "skill_id": "model.generate_text",
+      "summary": "Score the fit against what we sell, and say what the score rests on."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        }
+      ],
+      "label": "Draft the approach",
+      "skill_id": "model.generate_text",
+      "summary": "Write the opening message, grounded in the research rather than in adjectives."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        }
+      ],
+      "label": "Tell the salesperson",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Send the assessment and the draft to whoever owns the account."
+    }
+  ],
+  "description": "Give it a company. BOSS researches them, scores the opportunity against what you sell, drafts an approach, and holds it for the salesperson to read.",
+  "example": "sales-signal",
+  "grants": {
+    "program_manager": [
+      "email.send_real_guarded",
+      "model.generate_text"
+    ]
+  },
+  "key": "sales_signal",
+  "name": "Sales signal",
+  "skills": [
+    "email.send_real_guarded",
+    "model.generate_text"
+  ],
+  "spec": {
+    "entry_step": "research",
+    "input_schema": {
+      "properties": {
+        "assess_brief": {
+          "description": "Optional; leave blank for the stored scoring brief.",
+          "examples": [
+            "You are scoring a sales opportunity for a salesperson who will read this in thirty seconds. From the research below, write:\n  FIT: a score out of 10 and one sentence saying what it rests on.\n  WHY NOW: anything in the research that makes this a good moment, or 'nothing found'.\n  RISKS: what would make this a waste of their time.\n  UNKNOWNS: what the research did not establish.\nName the specific source-backed fact a first email could mention. Do not infer budget, headcount or intent that is not in the material. A confident guess is worse than a gap, because the salesperson will repeat it to the prospect."
+          ],
+          "format": "textarea",
+          "title": "Assessment brief"
+        },
+        "company": {
+          "description": "Name and website to research.",
+          "examples": [
+            "Acme Corp, acme.com"
+          ],
+          "title": "Company"
+        },
+        "draft_brief": {
+          "description": "Optional; leave blank for the stored draft brief.",
+          "examples": [
+            "Prepare one note for the salesperson with two labeled sections: ASSESSMENT and DRAFT TO EDIT. In ASSESSMENT, faithfully summarize the fit, why now, risks, and unknowns from the assessment below. In DRAFT TO EDIT, write a short first email to the company, grounded only in a specific fact named in that assessment. No flattery, no 'I hope this finds you well', no invented mutual connections. Four sentences at most, with a question they can answer in one line. If there is no specific fact, say why a personalized email cannot yet be drafted rather than writing a generic one."
+          ],
+          "format": "textarea",
+          "title": "Draft brief"
+        },
+        "salesperson": {
+          "description": "Internal recipient for the assessment and draft.",
+          "format": "email",
+          "title": "Salesperson email"
+        }
+      },
+      "required": [
+        "company",
+        "salesperson"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "capability": "research",
+          "inputs": {
+            "seed": {
+              "from_input": "company"
+            }
+          }
+        },
+        "id": "research",
+        "kind": "capability",
+        "next": [
+          "assess"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Assess the opportunity",
+          "inputs": {
+            "context": {
+              "field": "dossier",
+              "from_step": "research"
+            },
+            "prompt": {
+              "default": "You are scoring a sales opportunity for a salesperson who will read this in thirty seconds. From the research below, write:\n  FIT: a score out of 10 and one sentence saying what it rests on.\n  WHY NOW: anything in the research that makes this a good moment, or 'nothing found'.\n  RISKS: what would make this a waste of their time.\n  UNKNOWNS: what the research did not establish.\nName the specific source-backed fact a first email could mention. Do not infer budget, headcount or intent that is not in the material. A confident guess is worse than a gap, because the salesperson will repeat it to the prospect.",
+              "from_input": "assess_brief"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "assess",
+        "kind": "capability",
+        "next": [
+          "draft"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Draft the approach",
+          "inputs": {
+            "context": {
+              "field": "text",
+              "from_step": "assess"
+            },
+            "prompt": {
+              "default": "Prepare one note for the salesperson with two labeled sections: ASSESSMENT and DRAFT TO EDIT. In ASSESSMENT, faithfully summarize the fit, why now, risks, and unknowns from the assessment below. In DRAFT TO EDIT, write a short first email to the company, grounded only in a specific fact named in that assessment. No flattery, no 'I hope this finds you well', no invented mutual connections. Four sentences at most, with a question they can answer in one line. If there is no specific fact, say why a personalized email cannot yet be drafted rather than writing a generic one.",
+              "from_input": "draft_brief"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "draft",
+        "kind": "capability",
+        "next": [
+          "notify"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Tell the salesperson",
+          "inputs": {
+            "body": {
+              "field": "text",
+              "from_step": "draft"
+            },
+            "subject": {
+              "from_input": "company"
+            },
+            "to": {
+              "from_input": "salesperson"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "notify",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

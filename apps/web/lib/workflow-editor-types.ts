@@ -109,14 +109,48 @@ export type MarketPack = { id: string; source: "boss" | "org"; name: string; sum
                step_count?: number; inputs?: string[]; objective?: string }[];
   installed: boolean; installed_version: string | null; update_available: string | null;
   waiting: string[]; published_here: boolean;
-  needs: { key: string; label: string; ok: boolean; note: string | null }[];
+  needs: PackNeed[];
   agents: { key: string; name: string; present: boolean }[];
   /** Library filter words. */
   tags?: string[];
   /** The org's projects it is added to that this person may add to (ids). */
   installed_in?: string[];
   /** How many of the org's projects have it (all of them, counted). */
-  used_count?: number };
+  used_count?: number;
+  /** The Library card (sample wireframes A1): its state in this project. */
+  state?: PackState;
+  /** How many of its fit words this project's name and repositories say; best match first. */
+  fit_score?: number;
+  /** Knowledge Graph samples that give a locked pack what it needs. */
+  samples?: PackSample[];
+  /** Rules a pack carries from its specpack directory (API partner onboarding). */
+  rules?: PackRules | null;
+  /** A Phosphor icon name for the card. */
+  icon?: string;
+  /** "standards": gated standards BOSS ships (Regulatory, AML, Rulebook), not pack copies. */
+  kind?: "pack" | "standards" };
+export type PackState = "ready" | "needs" | "waiting" | "added" | "update";
+export type PackNeed = { key: string; label: string; ok: boolean; note: string | null;
+  detail?: string | null;
+  fix?: { kind: "sample"; keys: string[] } | { kind: "connector"; name: string } | null };
+export type PackSample = { key: string; label: string; detail: string };
+export type PackRules = { pack: string; name: string; count: number; schema: boolean;
+  rulebook: string; includes: string[] };
+/** What adding a pack would do here (POST …/marketplace/install {dry_run}). */
+export type PackPreview = { pack_id: string; name: string; version: string; state: PackState;
+  adds: { workflows: { key: string; name: string; new: boolean; standard: boolean;
+                       steps: { title: string; person: boolean }[] }[];
+          agents: { key: string; name: string; new: boolean }[];
+          skills: { id: string; new: boolean }[];
+          rules: PackRules | null;
+          ontology_packs: { pack_id: string; new: boolean }[] };
+  needs: PackNeed[]; samples: PackSample[];
+  clash: { key: string; name: string; definition_id: string }[] };
+/** What one Add made (install's `created`): exactly what Undo removes. */
+export type PackCreated = { definitions: string[]; ontology_packs: string[]; roles: string[] };
+export type PackAdded = { pack_id: string; name: string; version: string; state: "added" | "waiting";
+  keys: string[]; created: PackCreated; samples: string[];
+  waiting: { key: string; reason: string }[] };
 /** A project of the org a person may add a Library workflow to. */
 export type LibraryProject = { id: string; name: string };
 export type InstalledAct = "take" | "take_keep" | "dismiss";
