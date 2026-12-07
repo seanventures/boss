@@ -98,6 +98,12 @@ const KNOWN_AGENT_WRITERS = [
   "app/agents/roster-bulk.tsx",
   "app/govern/scoped-budgets.tsx",
   "app/skills/tool-rules.tsx",
+  // A new agent from an Agency template (BOSSAPP-1565): POST /v1/agent-templates/{id}/agents
+  // with the actor the Roster hands the form.
+  "app/agents/template-agent-form.tsx",
+  // Skills › Import › Agency library: installs an agency skill through /v1/agent-studio, with
+  // the signed-in actor the Kit hands the sheet.
+  "app/skills/import-sheet.tsx",
 ];
 
 /** Builds the bodies the writers above send, so it is held to the same rule. */

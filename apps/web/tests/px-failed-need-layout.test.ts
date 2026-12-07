@@ -13,7 +13,9 @@ describe("failed project alerts keep their message readable", () => {
   it("reserves a full text column independent of action widths", () => {
     const card = declarations(".px-ny.px-ny-failed");
     expect(card).toContain("display: grid");
-    expect(card).toContain("grid-template-columns: 22px minmax(0, 1fr)");
+    // The icon track is 22px written in rem (19px = 1rem): a grid column is never px
+    // (a-page-width-is-a-layout-token).
+    expect(card).toContain("grid-template-columns: 1.15789rem minmax(0, 1fr)");
     expect(card).toContain("align-items: start");
     expect(declarations(".px-ny-failed > .px-row")).toContain("grid-column: 2");
   });

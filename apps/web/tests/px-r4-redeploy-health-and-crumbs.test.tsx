@@ -122,10 +122,15 @@ describe("12-05 / 15-03 one health word and one p95 with its window", () => {
     engine(() => ({ body: {} }));
     await openProject();
     const chip = tid("px-head-health")!;
-    expect(chip.textContent).toBe("Degraded");
+    // The chip carries the p95 with its window beside the word (66386aba9, "The health chip
+    // shows the p95 number"): still one health word, never Healthy beside a breached SLO.
+    expect(chip.textContent).toBe("Degraded · p95 207ms · 24 h");
     expect(chip.getAttribute("data-s")).toBe("degraded");
     expect(chip.getAttribute("title")).toContain("SLO breached");
     expect(chip.getAttribute("title")).toContain("p95 207ms · 24 h");
+    // The tiles sit in the Journey fold since the page's v2 layout (1e2d7d3ef, BOSSAPP-1575 G3).
+    const fold = tid("px-ov-fold-journey-toggle");
+    if (fold?.getAttribute("aria-expanded") === "false") await press(fold);
     expect(tid("px-tile-staging-health")!.textContent).toBe("Degraded");
     expect(tid("px-tile-staging-p95")!.textContent).toBe("p95 207ms · 24 h");
   });

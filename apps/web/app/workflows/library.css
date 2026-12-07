@@ -560,7 +560,7 @@ button.wf-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 
   background: var(--surface); color: var(--ink); font: var(--fs-body)/1.5 var(--sans);
 }
 .wf-market-kv {
-  display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 12px; margin: 0;
+  display: grid; grid-template-columns: 5.8rem minmax(0, 1fr); gap: 6px 12px; margin: 0;
 }
 .wf-market-kv dt { color: var(--muted); }
 .wf-market-kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
@@ -577,7 +577,7 @@ button.wf-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .wf-shelf-tag:hover { color: var(--ink); border-color: var(--accent); }
 .wf-shelf-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .wf-shelf-tag[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
-.wf-shelf { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; align-items: start; min-width: 0; }
+.wf-shelf { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 14px; align-items: start; min-width: 0; }
 @media (max-width: 860px) { .wf-shelf { grid-template-columns: minmax(0, 1fr); } }
 .wf-shelf-list {
   display: flex; flex-direction: column; min-width: 0;

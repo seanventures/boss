@@ -37,6 +37,8 @@ describe("recent sends find", () => {
     expect(sends).toMatch(/setQ\(e\.target\.value\)/);
     expect(src).toContain('useNotifications(sends ? projectId : "", sendsQuery(q))');
     expect(src).toContain("outbox.data.slice(0, 15)");
-    expect(src).toContain('data-testid="obs-sends-capped">This list is the newest matches. Older matches are not on this page.</p>');
+    // Said through components/sentence (more than six words is a paragraph): Observability
+    // draws no <p> of its own (infra-and-observability-are-tokens-only).
+    expect(src).toContain('<Sentence sentence="This list is the newest matches. Older matches are not on this page." data-testid="obs-sends-capped" />');
   });
 });

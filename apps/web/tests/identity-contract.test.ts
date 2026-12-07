@@ -36,12 +36,15 @@ function tsFields(iface: string): string[] {
 }
 
 describe("the generated permission union", () => {
-  it("is the 214-entry catalogue with the reviewed role sizes", () => {
-    expect(PERMISSIONS.length).toBe(214);
-    expect(new Set(PERMISSIONS).size).toBe(214);
-    expect(ROLE_PERMISSIONS.owner.length).toBe(206);
-    expect(ROLE_PERMISSIONS.admin.length).toBe(197);
-    expect(ROLE_PERMISSIONS.operator.length).toBe(102);
+  // The same sizes engine/tests/test_identity_catalogue_is_generated.py pins: +1 run_hook:resume
+  // (BOSSAPP-1516, 734a3eee7) and +1 run_content:read (BOSSAPP-1522, df112799e), each owner,
+  // admin and operator.
+  it("is the 216-entry catalogue with the reviewed role sizes", () => {
+    expect(PERMISSIONS.length).toBe(216);
+    expect(new Set(PERMISSIONS).size).toBe(216);
+    expect(ROLE_PERMISSIONS.owner.length).toBe(208);
+    expect(ROLE_PERMISSIONS.admin.length).toBe(199);
+    expect(ROLE_PERMISSIONS.operator.length).toBe(104);
     expect(ROLE_PERMISSIONS.viewer.length).toBe(52);
     expect(ROLE_PERMISSIONS.auditor.length).toBe(66);
   });

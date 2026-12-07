@@ -92,8 +92,11 @@ describe("no New build door opens the agent chat", () => {
     // BOSSAPP-913: the start flow's sheets moved into one host (start-project/start-host.tsx) that
     // the menu, the Projects page and its first run all mount; the menu opens it, it opens the
     // project sheet.
+    // The build home's "Into" picker (9a84e945b): its empty option is "New project" because a
+    // launch with no target makes a new BOSS project in the org (/api/factory/launch, gated
+    // project:create); choosing an existing project starts the build there instead.
     const PROJECT_DOORS = ["app/project-menu.tsx", "app/new-project-sheet.tsx", "app/start-project/start-sheet.tsx",
-                           "app/start-project/start-host.tsx"];
+                           "app/start-project/start-host.tsx", "app/build-home.tsx"];
     const labels = newProjectLabels();
     expect(labels.map((l) => l.split(":")[0]).every((f) => PROJECT_DOORS.includes(f)), labels.join(", "))
       .toBe(true);

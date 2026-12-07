@@ -3,14 +3,14 @@
  * The staging tile says why its health is what it is, in the tile, not only on the title.
  * A blank reason says nothing. A sentence over six words is a paragraph.
  */
-import React from "react";
+import React, { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { OverviewTab, stagingHealthReasonSentence } from "../app/projects/tab-overview";
 import type { PxCtx } from "../app/projects/project-page";
 import { parseOverview } from "../lib/project-experience";
 import { FX_OVERVIEW } from "../lib/project-experience-fixtures";
-import { mountAs, unmount } from "./_helpers/multirepo-fixtures";
+import { mountAs, settle, tid, unmount } from "./_helpers/multirepo-fixtures";
 
 const LONG = "the staging probes have been failing since last night";
 const SIX = "one two three four five six";
@@ -48,6 +48,13 @@ function ctxFor(reason: string | undefined, health: "degraded" | "down"): PxCtx 
 async function show(reason: string | undefined, health: "degraded" | "down" = "degraded"): Promise<HTMLElement> {
   unmount();
   await mountAs(<OverviewTab ctx={ctxFor(reason, health)} />);
+  // The tiles sit in the Journey fold below the preview hero since the page's v2 layout
+  // (1e2d7d3ef, BOSSAPP-1575 G3): open it, as a person does, before reading the tile.
+  const fold = tid("px-ov-fold-journey-toggle");
+  if (fold && fold.getAttribute("aria-expanded") === "false") {
+    await act(async () => { fold.click(); });
+    await settle();
+  }
   const tile = document.querySelector("[data-testid='px-tile-staging']");
   expect(tile).not.toBeNull();
   return tile as HTMLElement;

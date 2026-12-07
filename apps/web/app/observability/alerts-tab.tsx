@@ -17,6 +17,7 @@
  * other is saved and audited) and silenced in silence-sheet.tsx. Every alert from a rule has Tune. Every
  * write goes through obsWrite: one press, one effect; Respond automatically asks for consent once.
  */
+import { Sentence } from "../../components/sentence";
 import React, { useState } from "react";
 
 import { GatedButton } from "../../components/gated";
@@ -277,11 +278,7 @@ export function alertWhatSentence(
 
 /** Beside the label span. More than six words is a paragraph. */
 export function View({ id, sentence }: { id: string; sentence: string | null }) {
-  if (!sentence) return null;
-  const testId = `obs-alert-why-${id}`;
-  return sentence.split(/\s+/).filter(Boolean).length > 6
-    ? <p data-testid={testId} data-user-text>{sentence}</p>
-    : <span data-testid={testId} data-user-text>{sentence}</span>;
+  return <Sentence sentence={sentence} data-testid={`obs-alert-why-${id}`} data-user-text />;
 }
 
 /** The status chip with its times: Resolved 07:11, 6 min; Acknowledged, Param (until 16:00). */

@@ -41,9 +41,10 @@ describe("the quiet hours chip shows the timezone", () => {
     const shown = await show(text);
     expect(shown.textContent).toContain("America/New_York");
     expect(text).toBe("quiet 22:00, 07:00, America/New_York");
-    expect(src).toMatch(/data-testid="obs-policy-quiet"[^>]*>\{quietChipText\(hours\)\}/);
+    // The chip says its text through components/sentence (more than six words is a paragraph):
+    // Observability draws no <p> of its own (infra-and-observability-are-tokens-only).
+    expect(src).toMatch(/<Sentence sentence=\{quietChipText\(hours\)\} className="obs-chip" data-testid="obs-policy-quiet"/);
     expect(src).toContain("<QuietHoursChip hours={p.quietHours} />");
-    expect(src).toMatch(/<p className="obs-chip" data-testid="obs-policy-quiet"/);
   });
 
   it("does not add a trailing comma zone when the timezone is empty", async () => {

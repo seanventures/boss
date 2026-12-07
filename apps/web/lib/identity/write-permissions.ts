@@ -117,6 +117,7 @@ export const WRITE_HELPERS: Readonly<Record<string, WriteGate | readonly Permiss
   // lib/workflow-api.ts — the Workflow Studio editor (through /api/delivery-workflows)
   "lib/workflow-api.ts#publishSpec": "workflow:publish",          // POST /v1/delivery-workflows/publish
   "lib/workflow-api.ts#standardAct": "workflow:publish",          // POST /v1/delivery-workflows/standard (reset / take new)
+  "lib/workflow-api.ts#dismissSuggestion": "workflow:publish",    // POST /v1/delivery-workflows/standard (dismiss_suggestion: a check's "Not now", kept)
   "lib/workflow-api.ts#installPack": "workflow:install",          // POST /v1/delivery-workflows/marketplace/install
   "lib/workflow-api.ts#uninstallPack": "workflow:install",        // POST /v1/delivery-workflows/marketplace/uninstall
   "lib/workflow-api.ts#updateInstalled": "workflow:install",      // POST /v1/delivery-workflows/marketplace/update
@@ -332,6 +333,10 @@ export const WRITE_OPS: Readonly<Record<string, Readonly<Record<string, WriteGat
     start_preview: "preview:manage", stop: "workflow_run:control",
     // A NEW run from one step of a finished one (#512): a start, not a control of the old run.
     rerun_from: "workflow_run:start",
+    // The runs list's bulk actions (BOSSAPP-1519, apps/api/app/routers/workflow_run_bulk.py): the
+    // preview is workflow_run:read (seeing the runs list needs it); each action its own.
+    bulk_preview: "self", bulk_cancel: "workflow_run:control", bulk_rerun: "workflow_run:start",
+    bulk_purge: "workflow_run:delete",
   },
   // lib/govern.ts `governWrite(op, …)` → /api/govern → lib/govern-ops.ts (the two previews only read)
   "lib/govern.ts#governWrite": {
@@ -454,6 +459,7 @@ export const INLINE_WRITES: Readonly<Record<string, readonly WriteGate[]>> = {
   "app/agents/crew-bundles-card.tsx": ["agent:publish"],           // POST /v1/agency-crews/{bundle_id}/install (BOSSAPP-1548)
   "app/agents/connected-tool-search.tsx": ["assistant:chat"],      // POST /api/agent-chat (mode connected_read)
   "app/agents/roster-bulk.tsx": ["agent:update"],                 // POST /v1/agents/roster-bulk
+  "app/agents/template-agent-form.tsx": ["agent:publish"],        // POST /v1/agent-templates/{id}/agents (BOSSAPP-1565)
   "app/agents-on-this.tsx": ["work_item:manage"],                  // POST /v1/projects/{id}/agents
   "app/app-data/screen.tsx": ["project:update"],                   // POST /v1/apps/{app}/data/{import,rows/...}
   "app/build-home.tsx": ["project:create", "workflow_run:start"],  // POST /api/factory/{attachments,launch}

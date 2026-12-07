@@ -16,7 +16,8 @@ import { toast, useBoard } from "./parts";
 import { Tip } from "./pill";
 
 const TIP = "Install-wide. Heavy builds wait while CPU, memory or disk is short.";
-const SLOTS_TIP = "Jobs at once: heavy builds plus thinking agents. Auto measures this machine. Lowering it lets running jobs finish; none is stopped.";
+// A tooltip stays within 14 words (setup-copy-budget).
+const SLOTS_TIP = "Heavy builds plus thinking agents at once. Auto measures this machine; lowering stops nothing.";
 /** The most job slots a worker leases (admission.MAX_JOB_SLOTS). */
 const MAX_JOB_SLOTS = 16;
 const BUILDS_TIP = "Heavy builds at once. Never above what this machine measures it can run.";

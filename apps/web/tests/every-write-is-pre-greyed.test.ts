@@ -115,6 +115,12 @@ const NAMED: Map<string, string> = new Map(ALL.flatMap((file) =>
 function gates(src: string, p: string): boolean {
   const q = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (new RegExp(`(useGate|useCan)\\(\\s*"${q}"|permission=(\\{\\s*)?"${q}"`).test(src)) return true;
+  // A per-action table pressed as `permission={TABLE[action]}`, its values literal permissions
+  // (`const TABLE: Record<Action, Permission> = { cancel: "workflow_run:control", … }`).
+  for (const m of src.matchAll(/permission=\{\s*([A-Z_]+)\[/g)) {
+    const table = new RegExp(`const ${m[1]}: Record<[^>]+, Permission> = \\{([^}]*)\\}`).exec(src);
+    if (table && new RegExp(`:\\s*"${q}"`).test(table[1])) return true;
+  }
   return [...src.matchAll(/(?:useGate|useCan)\(\s*([A-Z_]+)|permission=\{\s*([A-Z_]+)\s*\}/g)].some((m) => NAMED.get(m[1] ?? m[2]) === p);
 }
 
@@ -150,7 +156,12 @@ function uses(): Use[] {
       if (file === mod) continue;
       for (const m of src.matchAll(new RegExp(`\\b${fn}(?:<[^>(]*>)?\\(\\s*(?:[\\w.]+\\s*,\\s*)?[\\s]*["\`]([^"\`$]+)`, "g"))) {
         const op = m[1];
-        const gate = ops[op] ?? Object.entries(ops).find(([k]) => k.endsWith("/") && op.startsWith(k))?.[1];
+        // A template op (`bulk_${action}`) stands for every registered op it can spell: each of
+        // their permissions must be gated (app/workflows/runs-bulk.tsx, BOSSAPP-1519).
+        const direct = ops[op] ?? Object.entries(ops).find(([k]) => k.endsWith("/") && op.startsWith(k))?.[1];
+        const templated = !direct && src[(m.index ?? 0) + m[0].length] === "$";
+        const spelt = templated ? Object.entries(ops).filter(([k]) => k.startsWith(op) && !k.endsWith("/")) : [];
+        const gate = direct ?? (spelt.length ? spelt.flatMap(([, g]) => needs(g)) : undefined);
         if (BACKGROUND.has(`${file} ${fn}:${op}`)) continue;
         // "self" (no permission beyond reaching the screen) needs no gate, as for a helper.
         if (!gate) out.push({ file, what: `${fn}:${op}`, permission: `UNREGISTERED op ${op}` });

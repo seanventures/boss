@@ -82,5 +82,5 @@
 
 /* the full screen: the panel on the page canvas, its width capped */
 .px-drawer-b.wp2-body { padding: 18px 24px; }
-.px-drawer[data-chat-full="1"] .wp2 { max-width: 1060px; width: 100%; margin: 0 auto; }
+.px-drawer[data-chat-full="1"] .wp2 { max-width: var(--page-max-compact); width: 100%; margin: 0 auto; }
 @media (max-width: 560px) { .px-drawer-b.wp2-body { padding: 14px 16px; } }

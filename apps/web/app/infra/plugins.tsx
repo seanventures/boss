@@ -7,6 +7,7 @@
  * permissions) and asks once more; turning any plugin off is one press (the emergency stop).
  * The registry is install-wide, so the list is the same in every project.
  */
+import { Sentence } from "../../components/sentence";
 import React, { useState } from "react";
 
 import { GatedButton } from "../../components/gated";
@@ -45,10 +46,7 @@ export function pluginDescriptionSentence(
 
 /** Beside the name. More than six words is a paragraph. */
 export function View({ id, sentence }: { id: string; sentence: string | null }) {
-  if (!sentence) return null;
-  return sentence.split(/\s+/).filter(Boolean).length > 6
-    ? <p data-testid={`inf-plugin-desc-${id}`} data-user-text>{sentence}</p>
-    : <span data-testid={`inf-plugin-desc-${id}`} data-user-text>{sentence}</span>;
+  return <Sentence sentence={sentence} data-testid={`inf-plugin-desc-${id}`} data-user-text />;
 }
 
 function PluginRowView({ p, onChanged }: { p: PluginRow; onChanged: () => void }) {
@@ -70,7 +68,6 @@ function PluginRowView({ p, onChanged }: { p: PluginRow; onChanged: () => void }
   };
   const pressOn = () => (p.source === "community" ? setConfirming(true) : void write(true));
   const problemSentence = pluginProblemSentence(p.problems);
-  const problemLong = !!problemSentence && problemSentence.split(/\s+/).filter(Boolean).length > 6;
 
   return (
     <>
@@ -90,9 +87,7 @@ function PluginRowView({ p, onChanged }: { p: PluginRow; onChanged: () => void }
           {p.problems.length ? (
             <span className="inf-notice" data-testid="inf-plugin-problem" title={p.problems.join("\n")}>Blocked</span>
           ) : null}
-          {problemSentence ? (problemLong
-            ? <p data-testid="inf-plugin-problems" data-user-text>{problemSentence}</p>
-            : <span data-testid="inf-plugin-problems" data-user-text>{problemSentence}</span>) : null}
+          <Sentence sentence={problemSentence} data-testid="inf-plugin-problems" data-user-text />
           {p.enabled ? (
             <GatedButton permission="instance:manage" type="button" className="ag-btn" disabled={busy}
                          data-testid="inf-plugin-off" title="Turn off: new plans stop using it"

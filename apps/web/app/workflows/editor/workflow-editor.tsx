@@ -685,7 +685,9 @@ export function WorkflowEditor({ projectId, workflowKey, onBack, onStart, actor,
                          dispatch({ type: "SELECT", id: suggestion.step_id });
                        }}
                        onDismiss={(suggestion) => {
-                         if (meta.definition_id) {
+                         // Keeping "Not now" on the workflow is POST …/standard (workflow:publish):
+                         // without it the suggestion is only hidden here, and nothing is sent.
+                         if (meta.definition_id && publishGate.allowed) {
                            void dismissSuggestion(projectId, meta.definition_id, suggestion.id).catch(() => {});
                          }
                        }} />
