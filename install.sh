@@ -1582,6 +1582,12 @@ if [ -f "$ENV_FILE" ] && ! grep -qE '^BOSS_EGRESS_CONNECT_DEFAULTS=.+' "$ENV_FIL
 fi
 mv "$_new_env" "$ENV_FILE"
 chmod 600 "$ENV_FILE"
+# WINDOWS: chmod 600 means nothing to NTFS; the .env (console password, keys) gets an owner-only
+# ACL instead, which console_password.py and backups check (scripts/install/windows_acl.py).
+if [ "$OS" = Windows ]; then
+  python3 "$INSTALL_DIR/scripts/install/windows_acl.py" secure "$ENV_FILE" >/dev/null ||
+    die "could not make $ENV_FILE private (owner-only NTFS permissions); the reason is above."
+fi
 ui_ok "Wrote $ENV_FILE (mode 600)"
 
 # The preserved .env may hold ports from a previous run. Keep probes and printed URLs on

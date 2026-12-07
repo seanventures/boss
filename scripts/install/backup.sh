@@ -30,6 +30,15 @@ S3_ENDPOINT_URL="${BOSS_BACKUP_S3_ENDPOINT_URL:-}"
 SESSION_KEYS_FILE=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ARCHIVE_HELPER="$SCRIPT_DIR/backup_archive.py"
+# WINDOWS: mkdir -m 700 means nothing to NTFS; give a directory this script just created an
+# owner-only ACL that what it holds inherits (scripts/install/windows_acl.py). The key files
+# themselves get theirs from backup_archive.py. A no-op on macOS and Linux.
+win_private_dir() {
+  case "$(uname -s 2>/dev/null)" in
+    Windows) python3 "$SCRIPT_DIR/windows_acl.py" secure "$1" >/dev/null || {
+      echo "Could not make $1 private (owner-only NTFS permissions); the reason is above." >&2; exit 1; } ;;
+  esac
+}
 
 usage() {
   cat <<'EOF'
@@ -341,6 +350,7 @@ fi
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP="$BACKUP_ROOT/boss-$STAMP-$$"
 mkdir -m 700 "$BACKUP"
+win_private_dir "$BACKUP"
 trap 'rm -rf "$BACKUP"' EXIT
 # Temporary inspection material stays inside the private incomplete archive.
 SESSION_KEYS_FILE="$BACKUP/.excluded-sessions.json"

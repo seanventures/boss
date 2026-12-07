@@ -1407,15 +1407,30 @@ def _windows_service_file(host: Host, label: str, args: list[str], log: Path) ->
     return path, body
 
 
-def _windows_running(path: Path) -> bool:
+def _windows_watcher_pid(path: Path) -> Optional[str]:
+    """The process id in this watcher's pid file, but only while that process is still the
+    watcher: Git Bash (bash.exe) whose command line names this unit (the pid file it wrote is
+    called after the unit). Windows reuses process ids, so a pid file left from an earlier sign-in
+    can name an unrelated process; that id is never returned, and so never force-killed."""
     try:
         pid = _windows_pidfile(path).read_text(encoding="utf-8").strip()
     except OSError:
-        return False
+        return None
     if not pid.isdigit():
-        return False
-    code, said = _ctl(["tasklist", "/FI", f"PID eq {pid}", "/NH"])
-    return code == 0 and pid in said
+        return None
+    code, said = _ctl(["tasklist", "/FI", f"PID eq {pid}", "/FI", "IMAGENAME eq bash.exe",
+                       "/NH", "/FO", "CSV"])
+    if code != 0 or f'"{pid}"' not in said:
+        return None
+    probe = (f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}'; "
+             f"if ($p -and $p.Name -ieq 'bash.exe' -and $p.CommandLine -like '*{path.stem}*') "
+             "{ 'boss-watcher' }")
+    code, said = _ctl(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", probe])
+    return pid if code == 0 and "boss-watcher" in said else None
+
+
+def _windows_running(path: Path) -> bool:
+    return _windows_watcher_pid(path) is not None
 
 
 def _stop_unit(path: Path) -> None:
@@ -1424,11 +1439,8 @@ def _stop_unit(path: Path) -> None:
     uid = str(os.getuid()) if hasattr(os, "getuid") else "0"
     if _windows():
         pidfile = _windows_pidfile(path)
-        try:
-            pid = pidfile.read_text(encoding="utf-8").strip()
-        except OSError:
-            pid = ""
-        if pid.isdigit():
+        pid = _windows_watcher_pid(path)
+        if pid:
             _ctl(["taskkill", "/PID", pid, "/T", "/F"])
         pidfile.unlink(missing_ok=True)
     elif _platform().startswith("darwin"):
@@ -1498,11 +1510,11 @@ def cmd_service(host: Host, action: str) -> int:
     if _windows():
         # Start it now (Windows starts it at the next sign-in by itself); a changed script
         # replaces the watcher that is running.
-        if _windows_running(path):
+        pid = _windows_watcher_pid(path)
+        if pid:
             if not changed:
                 code, said = 0, ""
             else:
-                pid = _windows_pidfile(path).read_text(encoding="utf-8").strip()
                 _ctl(["taskkill", "/PID", pid, "/T", "/F"])
                 code, said = _ctl(["wscript.exe", str(path)])
         else:
