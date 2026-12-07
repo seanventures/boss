@@ -82,8 +82,10 @@ PINNED_WAITS = {
     # approval" (T9 acceptance, BOSSAPP-1572; design doc §3.3 "BOSS never auto-approves").
     # A self-fix touching a protected path (sandbox boundary, gates, governance): "a self-fix
     # never touches a protected path" without a person (BOSSAPP-571/777); a tier-3 PR to review.
+    # The quick lane's last rung (BOSSAPP-795..799: coded facts -> decider -> a person): its
+    # escalation is the person the design names; auto-closed, nobody ever saw the run.
     "explicit_stop": {"review_always_on_build", "approve_designed_workflow",
-                      "self_fix.review_protected_pr"},
+                      "self_fix.review_protected_pr", "escalate_full_workflow"},
     # Decided per card, not per action (autonomy_gate._product_choice): no action waits for it.
     "ask_product_choice": set(),
 }
@@ -241,6 +243,17 @@ def test_outside_production_a_card_acts_or_waits_for_an_allowed_reason(action, m
         "action": action, "target_id": "t", "pr_base": "rel/x", "repo": "o/r",
         "amount_usd": 0.5}})
     assert found.acts or found.cls in autonomy_gate.ALLOWED_DEV_WAITS, (action, found)
+
+
+def test_an_escalated_quick_lane_run_waits_for_a_person_in_development(monkeypatch):
+    """Review of #481: escalate_full_workflow was `act` + records-only, so in development the
+    sweep closed the card with nothing started and the escalated run was seen by nobody."""
+    _dev_world(monkeypatch, prod=False)
+    for rec in ({"action": "escalate_full_workflow", "run_id": "qlr_1", "ci_reopen_count": 3},
+                {"action": "escalate_full_workflow", "run_id": "qlr_2", "findings": []}):
+        found = autonomy_gate.route(None, {"project_id": "p", "risk_tier": 1,
+                                           "recommendation": rec})
+        assert not found.acts and found.cls == autonomy_gate.EXPLICIT_STOP, found
 
 
 @pytest.mark.parametrize("action", sorted(a for a, r in autonomy_gate.ACTIONS.items()

@@ -256,10 +256,14 @@ ACTIONS: dict[str, Rule] = {
     # H. workflow control
     "change_sync_branch": _r(ACT, NONE_RECORD, _RM),
     # The quick lane (BOSSAPP-795..799): its PR's merge card records the answer (BOSS does not
-    # merge from it), asked only when the PR's base ships to production; its escalation cards
-    # (CI past the reopen cap, an unresolved validator disagreement) only record the answer.
+    # merge from it), asked only when the PR's base ships to production.
     "merge_pull_request": _r(ASK_PROD_ONLY, NONE_RECORD, _RM, "merge"),
-    "escalate_full_workflow": _r(ACT, NONE_RECORD, _EM),
+    # Its escalation (CI still red past the reopen cap, or a builder/validator disagreement the
+    # decider could not settle) is the LAST rung of the quick lane's decision ladder (coded
+    # facts -> decider -> a person; quick_lane.validator): BOSS has already tried. Answered by
+    # dev autonomy it was closed with nothing started, the run left `escalated`, and no person
+    # ever saw it (review of #481). It waits for the person the design names.
+    "escalate_full_workflow": _r(EXPLICIT_STOP, NONE_RECORD, _EM),
     # A workflow BOSS designed joins the library only when a person approves it (BOSSAPP-1572;
     # docs/design/DYNAMIC_WORKFLOW_DESIGN.md §3.3, approved: "BOSS never auto-approves"). Nothing
     # waits on it — the project runs its standard meanwhile — so the stop costs no progress.

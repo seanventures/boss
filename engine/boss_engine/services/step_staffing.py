@@ -79,6 +79,7 @@ default) turns the model judgment off alone: every staffable step then runs as i
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -1406,6 +1407,17 @@ def _covered(connection: Connection, project_id: str, run_id: str, role_key: str
         return False
 
 
+def _input_object(value: Any) -> Optional[dict[str, Any]]:
+    """The run's input as a dict, or None when the value read is not one (a whole-input write
+    from anything else would wipe every other key of the run's input)."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return dict(value) if isinstance(value, dict) else None
+
+
 def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
                 decide: Optional[Decide] = None) -> dict[str, Any]:
     """THE AFTER-COMMIT RE-STAFF of a run that started plain: the one judgment, made with no
@@ -1432,7 +1444,11 @@ def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
                 locked = connection.execute(text(
                     "SELECT input FROM workflow_runs WHERE id = :r AND project_id = :p FOR UPDATE"),
                     {"r": run_id, "p": project_id}).scalar()
-                locked = dict(locked) if isinstance(locked, dict) else {}
+                locked = _input_object(locked)
+                if locked is None:
+                    # Not an object we can read (sealed, or not JSON): a whole write would
+                    # replace the run's input with only the staffing key. Leave it as it is.
+                    return {"status": "skipped", "reason": "run input unreadable"}
                 expired = dict(locked.get(RUN_STAFFING) or {})
                 expired["restaff"] = "expired"
                 connection.execute(text(
@@ -1479,7 +1495,10 @@ def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
             row = connection.execute(text(
                 "SELECT input FROM workflow_runs WHERE id = :r AND project_id = :p FOR UPDATE"),
                 {"r": run_id, "p": project_id}).scalar()
-            current = row if isinstance(row, dict) else {}
+            current = _input_object(row)
+            if current is None:
+                # Never write the input whole from a value we could not read as an object.
+                return {"status": "skipped", "reason": "run input unreadable"}
             now_staffing = dict(current.get(RUN_STAFFING) or {})
             if now_staffing.get("restaff") != "pending":
                 return {"status": "skipped", "reason": "already re-staffed"}
