@@ -85,6 +85,7 @@ from boss_engine.harness_bench import ARMS, LEVELS, REPORT_SCHEMA, compare as cm
 from boss_engine.harness_bench import metrics as metrics_mod  # noqa: E402
 from boss_engine.harness_bench import quality as quality_mod  # noqa: E402
 from boss_engine.harness_bench import store  # noqa: E402
+from boss_engine.harness_bench.matrix import MatrixError  # noqa: E402
 from boss_engine.harness_bench.suite import (  # noqa: E402
     SCRIPTED_FAULTS, SuiteError, load_suite, resolve, rules_for, select_tasks, task_requirements,
     tree_files,
@@ -419,8 +420,11 @@ def quality_checks(suite: dict[str, Any], task: dict[str, Any], result: dict[str
 def run_task(world: World, suite: dict[str, Any], task: dict[str, Any], *, iteration: int,
              bench_run_id: str, harness: str, model: Optional[str], overrides: dict[str, Any],
              caps: str, extra_faults: list[str], budget_cap_micros: Optional[int],
-             timeout_s: int, allow_unisolated: bool = False) -> dict[str, Any]:
-    """One task, one build, measured. Never raises: an error is the result's `error`."""
+             timeout_s: int, allow_unisolated: bool = False,
+             role_key: Optional[str] = None) -> dict[str, Any]:
+    """One task, one build, measured. Never raises: an error is the result's `error`.
+    `role_key` runs the build AS that agent of the bench project (its held MCP servers reach
+    the harness): the template A/B's staffed arms (BOSSAPP-1579)."""
     from boss_engine.config import get_settings
     from boss_engine.services import code_task_service, scripted_engine
     from boss_engine.services.jobs import JobLeaseService
@@ -476,7 +480,7 @@ def run_task(world: World, suite: dict[str, Any], task: dict[str, Any], *, itera
                                           "expect": "pass", "shape": task["kind"]}},
                 jobs=jobs, model_config=model_config, open_pr=bool(defaults.get("open_pr", True)),
                 allow_duplicate=True, profile=defaults.get("profile"),
-                risk_tier=defaults.get("risk_tier"))
+                risk_tier=defaults.get("risk_tier"), role_key=role_key)
         result["code_task_run_id"] = run_id
         lineage.append(run_id)
 
@@ -683,10 +687,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.arm not in ARMS:
         raise Refused(f"--arm {args.arm!r}: one of {', '.join(ARMS)}")
     if args.arm != "core" and harness != "scripted" and not args.dry_run:
-        # Until BOSSAPP-1579 (T16) wires what the templates arm installs, a real-engine run in it
-        # would spend money measuring the core arm under another name.
-        raise Refused(f"--arm {args.arm} is recorded only until BOSSAPP-1579 wires it: a real "
-                      "engine would spend money on the core arm under another name")
+        # `run --arm templates` installs nothing: the template A/B (BOSSAPP-1579) is `ab`, which
+        # sets each arm's text and staffing per build. A real engine here would spend money
+        # measuring the core arm under another name.
+        raise Refused(f"--arm {args.arm} is a label on `run`, which sets no template: the "
+                      "template A/B of BOSSAPP-1579 is `scripts/harness-bench ab` (arms A, B, "
+                      "C, D, S)")
     extra_faults = [f.strip() for f in (args.scripted_faults or "").split(",") if f.strip()]
     if extra_faults and harness != "scripted":
         raise Refused("--scripted-faults applies to the scripted engine only")
@@ -973,6 +979,249 @@ def cmd_estimate(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# ── the template A/B (BOSSAPP-1579, T16) ──────────────────────────────────────────────────────
+
+def _ab_plans(matrix_cfg: dict[str, Any], suite: dict[str, Any], tasks: list[dict[str, Any]],
+              arms: list[str], settings: Any) -> dict[tuple[str, str], dict[str, Any]]:
+    """What every arm does on every task (harness_bench/arms.py): pure, no database."""
+    from boss_engine.harness_bench import arms as arms_mod
+
+    plans = {}
+    for task in tasks:
+        fixture = suite["fixtures"][task["fixture"]]
+        for arm in arms:
+            plans[(task["id"], arm)] = arms_mod.arm_plan(
+                arm, settings=settings, task=task, fixture_root=resolve(suite, fixture["path"]),
+                fixture=fixture, staffing_cfg=matrix_cfg.get("staffing") or {},
+                sections=matrix_cfg.get("sections"),
+                max_block_tokens=int(matrix_cfg.get("max_block_tokens") or 3000))
+    return plans
+
+
+def _seed_staffed(world: "World", settings: Any, template_id: str) -> tuple[Optional[str], str]:
+    """Install the staffed template's agent on the bench project (agent_studio.seed_template, as
+    the console's install does: no model call, no tool acquired) and return the role it runs as."""
+    from boss_engine.services.agent_studio import AgentStudioService
+
+    try:
+        with world.engine.begin() as c:
+            seeded = AgentStudioService(settings).seed_template(c, world.project, template_id,
+                                                                "harness-bench")
+        return str(seeded.get("role_key") or "") or None, "installed"
+    except Exception as exc:  # noqa: BLE001 — the arm then runs unstaffed, and says so
+        return None, f"{type(exc).__name__}: {exc}"[:300]
+
+
+def _lineage_comments(world: "World", lineage: list[str]) -> list[dict[str, Any]]:
+    """Every review finding the build's runs recorded (finalize_ctx.review_comments)."""
+    if not lineage:
+        return []
+    out: list[dict[str, Any]] = []
+    with world.engine.begin() as c:
+        for rid in lineage:
+            got = c.execute(world.text(
+                "SELECT finalize_ctx->'review_comments' FROM code_task_runs WHERE id = :i"),
+                {"i": rid}).scalar()
+            if isinstance(got, str):
+                got = json.loads(got)
+            out.extend(x for x in (got or []) if isinstance(x, dict))
+    return out
+
+
+def cmd_ab(args: argparse.Namespace) -> int:
+    """`scripts/harness-bench ab`: the template A/B matrix (harness_bench/matrix.py).
+
+    --estimate   the expected spend per model and arm, from token estimates x prices; runs nothing
+    --dry-run    every lane on the scripted engine at $0, end to end through the real pipeline
+    (neither)    the real run: every lane on its own engine, only with --approve-spend <the
+                 estimate's spend key> and --budget-usd; refused otherwise"""
+    from boss_engine.config import get_settings
+    from boss_engine.harness_bench import arms as arms_mod
+    from boss_engine.harness_bench import matrix as mx
+
+    cfg = mx.load_matrix(Path(args.matrix) if args.matrix else None)
+    suite = load_suite(Path(args.suite) if args.suite else None)
+    tasks = select_tasks(suite, args.tasks or ",".join(cfg["tasks"]))
+    arms = mx.pick(cfg["arms"], args.arms)
+    if arms_mod.BASELINE not in arms:
+        raise Refused(f"--arms must include the baseline {arms_mod.BASELINE}")
+    lanes = mx.pick(cfg["models"], args.models, key=lambda m: m["name"])
+    dry = cfg.get("dry_run") or {}
+    repeat = int(args.repeat or (dry.get("repeat") if args.dry_run else cfg["repeat"]) or 1)
+    settings = get_settings()
+    plans = _ab_plans(cfg, suite, tasks, arms, settings)
+    task_ids = [t["id"] for t in tasks]
+    say(f"template A/B {cfg['matrix']} v{cfg['version']}: {len(task_ids)} task(s) x {len(arms)} "
+        f"arm(s) x {len(lanes)} model(s) x {repeat} = {len(task_ids) * len(arms) * len(lanes) * repeat} builds")
+    print(mx.arms_note(arms), flush=True)
+    for (tid, arm), p in sorted(plans.items()):
+        if arm in ("B", "C", "D", "S"):
+            say(f"  {tid} {arm}: {p['block_tokens']} tokens of text"
+                + (f" (D budget {p['budget_tokens']})" if p.get("budget_tokens") else "")
+                + (f", runs as {p['role_template']}" if p.get("role_template") else "")
+                + (f", templates {p['templates']}" if arm in ("B", "C") else "")
+                + (f", panel specialists {p['staffing']['panel']['specialists']}" if arm == "S" else ""))
+    block_tokens = {k: int(v["block_tokens"]) for k, v in plans.items()}
+    if args.estimate or not args.dry_run:
+        est = mx.estimate(cfg, lanes=lanes, arms=arms, tasks=task_ids, repeat=repeat,
+                          block_tokens=block_tokens)
+        why_n = mx.first_run_repeat(len(task_ids))
+        if args.estimate:
+            print(mx.render_estimate(est, arms), flush=True)
+            say(f"why N={repeat}: {why_n['why']}")
+            if args.estimate_out:
+                Path(args.estimate_out).write_text(json.dumps({"estimate": est, "why_n": why_n},
+                                                              indent=1, default=str))
+            return EXIT_OK
+        # THE REAL RUN: the operator approves exactly this plan's spend, by its key.
+        if args.approve_spend != est["spend_key"]:
+            raise Refused(f"a real A/B run spends about ${est['total_usd']:.2f}: run --estimate, "
+                          f"and pass --approve-spend {est['spend_key']} once the operator has "
+                          "approved that spend (a changed plan has a new key)")
+        if args.budget_usd is None or args.budget_usd <= 0:
+            raise Refused("a real A/B run needs --budget-usd: the most it may spend in all")
+        for lane in lanes:
+            why = engine_preflight(lane["engine"], allow_unisolated=args.allow_unisolated,
+                                   budget_usd=args.budget_usd, dry_run=False)
+            if lane["engine"] == "openrouter" and not settings.openrouter_api_key:
+                why.append("the openrouter lane needs OPENROUTER_API_KEY in the environment")
+            if why:
+                raise Refused(f"model {lane['name']}: " + "; ".join(why))
+    host_why = host_preflight(task_requirements(suite, tasks))
+    if host_why:
+        raise Refused("; ".join(host_why))
+    db_url = database_url(args.db_url)
+    os.environ["DATABASE_URL"] = db_url
+    if not os.path.exists("/.dockerenv") and not os.environ.get("KUBERNETES_SERVICE_HOST"):
+        os.environ["BOSS_HOST_BENCH"] = "1"
+    run_settings = settings.model_copy(update=FORCED)
+    rules = rules_for(suite, "scripted" if args.dry_run else "real")
+    boss_sha, dirty = boss_revision()
+    work = Path(tempfile.mkdtemp(prefix="boss-harness-ab-"))
+    out_dir = Path(args.out or work)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    world = None
+    reports: dict[tuple[str, str], dict[str, Any]] = {}
+    spent_micros = 0
+    budget_micros = (int(round(args.budget_usd * 1e6)) if (args.budget_usd and not args.dry_run)
+                     else None)
+    timeout_s = int((suite.get("defaults") or {}).get("timeout_s", 1800))
+    t_start = time.monotonic()
+    try:
+        world = World(db_url, work)
+        staffed: dict[str, tuple[Optional[str], str]] = {}
+        for p in plans.values():
+            tid = p.get("role_template")
+            if tid and tid not in staffed:
+                staffed[tid] = _seed_staffed(world, run_settings, tid)
+                say(f"staffed agent {tid}: {staffed[tid][1]} (runs as {staffed[tid][0]})")
+        for lane in lanes:
+            harness = "scripted" if args.dry_run else lane["engine"]
+            model = None if args.dry_run else (lane.get("model") or None)
+            for arm in arms:
+                run_id = store.new_run_id()
+                arm_cfg = {"t16_arm": arm, "lane": lane["name"],
+                           "lane_engine": lane["engine"], "lane_model": lane.get("model"),
+                           "plans": {tid: {k: plans[(tid, arm)][k] for k in
+                                           ("block_tokens", "templates", "role_template")}
+                                     for tid in task_ids}}
+                config, fp = run_config(suite=suite, engine_spec=harness, model=model,
+                                        level="delegate", settings=run_settings, overrides={},
+                                        caps=args.scripted_caps, extra_faults=[],
+                                        scripted=args.dry_run, arm=f"t16-{arm}")
+                config["t16"] = arm_cfg
+                meta = {"id": run_id, "suite": suite["suite"],
+                        "suite_version": str(suite["version"]), "suite_sha256": suite["_sha256"],
+                        "engine": f"{harness}" if args.dry_run else lane["engine"],
+                        "model": model, "level": "delegate", "arm": f"t16-{arm}",
+                        "boss_sha": boss_sha, "boss_dirty": dirty, "config": config,
+                        "config_fingerprint": fp, "rules": rules, "task_ids": task_ids,
+                        "repeat": repeat, "budget_usd": args.budget_usd,
+                        "started_at": store.now_iso(), "project_id": world.project,
+                        "t16": {"lane": lane["name"], "arm": arm, "dry_run": bool(args.dry_run)}}
+                with world.engine.begin() as c:
+                    store.create_run(c, meta)
+                results = []
+                for iteration in range(1, repeat + 1):
+                    for task in tasks:
+                        plan = plans[(task["id"], arm)]
+                        if budget_micros is not None and spent_micros >= budget_micros:
+                            r = {"task_id": task["id"], "kind": task["kind"],
+                                 "iteration": iteration, "skipped": True, "success": False,
+                                 "error": "the budget was spent"}
+                        else:
+                            role, staffing_state = (None, "not staffed")
+                            if plan.get("role_template"):
+                                role, staffing_state = staffed.get(plan["role_template"],
+                                                                   (None, "not installed"))
+                            faults = ((dry.get("scripted_faults") or {}).get(task["id"]) or []
+                                      if args.dry_run else [])
+                            cap = (None if budget_micros is None
+                                   else budget_micros - spent_micros)
+                            with arms_mod.injecting(plan["block"]):
+                                r = run_task(world, suite, task, iteration=iteration,
+                                             bench_run_id=run_id, harness=harness, model=model,
+                                             overrides={}, caps=args.scripted_caps,
+                                             extra_faults=list(faults), budget_cap_micros=cap,
+                                             timeout_s=timeout_s,
+                                             allow_unisolated=args.allow_unisolated,
+                                             role_key=role)
+                            comments = _lineage_comments(world, r.get("lineage") or [])
+                            r["t16"] = {
+                                "arm": arm, "lane": lane["name"], "place": plan["place"],
+                                "block_tokens": plan["block_tokens"],
+                                "templates": plan["templates"], "role_key": role,
+                                "staffing": staffing_state,
+                                **arms_mod.score_findings(
+                                    comments, (cfg.get("review_keys") or {}).get(task["id"]))}
+                            spent_micros += int(round(float((r.get("metrics") or {}).get(
+                                "cost_usd") or 0) * 1e6))
+                            m = r.get("metrics") or {}
+                            say(f"{lane['name']} {arm} pass {iteration} {task['id']}: "
+                                f"{'PASS' if r.get('success') else 'FAIL'} acceptance="
+                                f"{(r.get('components') or {}).get('acceptance_passed')} "
+                                f"calls={m.get('model_calls', 0)} in={m.get('tokens_in', 0)} "
+                                f"findings={r['t16']['review_findings']} "
+                                f"(true {r['t16']['review_true']}, false {r['t16']['review_false']})"
+                                + (f" error: {r['error'][:160]}" if r.get("error") else ""))
+                        results.append(r)
+                        with world.engine.begin() as c:
+                            store.add_result(c, run_id, r)
+                status = "incomplete" if any(r.get("skipped") for r in results) else "completed"
+                meta.update(status=status, finished_at=store.now_iso())
+                report = {"schema": REPORT_SCHEMA, "run": meta, "results": results,
+                          "summary": store.summarize(results)}
+                path = store.write_report(out_dir / f"{lane['name']}-{arm}.json", report)
+                with world.engine.begin() as c:
+                    store.finish_run(c, run_id, status=status, summary=report["summary"],
+                                     report_path=str(path))
+                reports[(lane["name"], arm)] = report
+    finally:
+        if world is not None:
+            world.close()
+        if not args.keep_work:
+            for sub in ("github", "accept", "bare", "quality"):
+                shutil.rmtree(work / sub, ignore_errors=True)
+    rows = mx.decide(reports, models=[lane["name"] for lane in lanes], arms=arms, rules=rules,
+                     rule=cfg.get("decision") or {})
+    print("", flush=True)
+    print(mx.render_decisions(rows), flush=True)
+    summary = {"matrix": cfg["matrix"], "version": cfg["version"], "dry_run": bool(args.dry_run),
+               "tasks": task_ids, "arms": arms, "models": [lane["name"] for lane in lanes],
+               "repeat": repeat, "boss_sha": boss_sha, "boss_dirty": dirty,
+               "wall_s": round(time.monotonic() - t_start, 1),
+               "spent_usd": spent_micros / 1e6, "decisions": rows,
+               "plans": {f"{t}/{a}": {k: v for k, v in p.items() if k != "block"}
+                         for (t, a), p in plans.items()},
+               "reports": {f"{m}-{a}": str(out_dir / f"{m}-{a}.json") for (m, a) in reports}}
+    out = out_dir / "templates-ab.json"
+    out.write_text(json.dumps(summary, indent=1, default=str))
+    say(f"decision table and plans: {out}  (spent ${spent_micros / 1e6:.4f}, "
+        f"{summary['wall_s']:.0f}s)")
+    incomplete = [k for k, r in reports.items() if r["run"]["status"] != "completed"]
+    return EXIT_REFUSED if incomplete else EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="scripts/harness-bench",
                                  description="The BOSS harness benchmark (BOSSAPP-959).")
@@ -985,7 +1234,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--tasks", default="all",
                      help="all, or comma-separated task ids or globs (ui-*,svc-*,be-*)")
     run.add_argument("--arm", default="core",
-                     help=f"the A/B arm: {', '.join(ARMS)} (recorded only until BOSSAPP-1579)")
+                     help=f"a label for the run: {', '.join(ARMS)} (the template A/B itself is `ab`)")
     run.add_argument("--repeat", type=int, default=1, help="passes over the suite (spread needs >= 2)")
     run.add_argument("--budget-usd", type=float, help="the most the whole run may spend (list price)")
     run.add_argument("--baseline", help="compare with this baseline (a name or a report path)")
@@ -1029,6 +1278,25 @@ def build_parser() -> argparse.ArgumentParser:
     est.add_argument("--history-db-url", help="a database with build history (opened read-only)")
     est.add_argument("--engine", default="claude_code")
     est.add_argument("--days", type=int, default=30)
+    ab = sub.add_parser("ab", help="the template A/B (BOSSAPP-1579): arms x models x repeats")
+    ab.add_argument("--matrix", help="the matrix file (default bench/harness/templates_ab.yaml)")
+    ab.add_argument("--estimate", action="store_true",
+                    help="print the expected spend per model and arm; run nothing")
+    ab.add_argument("--estimate-out", help="also write the estimate as JSON here")
+    ab.add_argument("--dry-run", action="store_true",
+                    help="run the whole matrix on the scripted engine at $0 (needs a boss_test* DB)")
+    ab.add_argument("--approve-spend", help="the estimate's spend key: the operator's approval")
+    ab.add_argument("--budget-usd", type=float, help="the most a real run may spend in all")
+    ab.add_argument("--tasks", help="override the matrix's tasks (ids or globs)")
+    ab.add_argument("--arms", help="a subset of the matrix's arms, e.g. A,C (A is required)")
+    ab.add_argument("--models", help="a subset of the matrix's model lanes by name")
+    ab.add_argument("--repeat", type=int, help="override the passes per cell")
+    ab.add_argument("--db-url")
+    ab.add_argument("--suite")
+    ab.add_argument("--out", help="where the reports and templates-ab.json are written")
+    ab.add_argument("--scripted-caps", default="resume,read_only,turn_limit,reports_cost,streams_turns")
+    ab.add_argument("--allow-unisolated", action="store_true")
+    ab.add_argument("--keep-work", action="store_true")
     return ap
 
 
@@ -1039,8 +1307,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return {"run": cmd_run, "compare": cmd_compare, "report": cmd_report,
-                "estimate": cmd_estimate}[args.cmd](args)
-    except (Refused, SuiteError) as exc:
+                "estimate": cmd_estimate, "ab": cmd_ab}[args.cmd](args)
+    except (Refused, SuiteError, MatrixError) as exc:
         print(f"harness-bench: {exc}", file=sys.stderr)
         return EXIT_REFUSED
 

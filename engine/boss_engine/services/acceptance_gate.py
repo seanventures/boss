@@ -305,7 +305,17 @@ def acceptance_prompt(items: list[dict], *, title: str, stack: Mapping[str, Any]
         "matter of taste: judge it like any other.\n"
         "End with EXACTLY one final line:\n  ACCEPTANCE: MET\n  ACCEPTANCE: NOT MET\n\n"
         "THE BRANCH'S FILES:\n" + (tree or "(empty)") + "\n"
+        + _bench_arm_block()
     )
+
+
+def _bench_arm_block() -> str:
+    """The template A/B's run-time text (BOSSAPP-1579, harness_bench/arms.py): this check does
+    not send the shared task context, so the arm's text is added here to reach it too. Empty
+    unless the harness benchmark set it for the build it runs: an install never sets it."""
+    from ..harness_bench.arms import active_block
+
+    return active_block()
 
 
 
