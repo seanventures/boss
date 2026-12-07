@@ -110,6 +110,10 @@ class Settings(BaseSettings):
     # propose an agent for each step from the prompt, the project's agents and their templates,
     # recorded on the run. Off: every run starts with the workflow's own agents. On by default.
     step_staffing_enabled: bool = Field(default=True, alias="BOSS_STEP_STAFFING")
+    # The one model judgment over each step's shortlist (step_staffing.ask_model). Off: every
+    # staffable step runs as its plain role agent, flagged weak. On by default.
+    step_staffing_judgment_enabled: bool = Field(default=True,
+                                                 alias="BOSS_STEP_STAFFING_JUDGMENT")
     # REPO BROWSE (BOSSAPP-1576, routers/repo_browse.py): a project's repository at any ref —
     # tree, file, history, blame, compare. On unless the install turns it off.
     repo_browse_enabled: bool = Field(default=True, alias="BOSS_REPO_BROWSE_ENABLED")

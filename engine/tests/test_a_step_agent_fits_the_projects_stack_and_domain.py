@@ -1,14 +1,17 @@
-"""A step agent fits the project's stack and domain, not one word of the prompt (BOSSAPP-1567 fix).
+"""Words shortlist, a model judges who runs a step (BOSSAPP-1567 fix, reviews of #473).
 
 Given the whole Agency catalogue, T4's ranker gave a web shopping-list fix (the benchmark's
 pantry-ui, `ui-merge-duplicates`) to the Blender Add-on Engineer: "adding an item" shared the word
-"add" with "Add-on", and the ranker read nothing but words. Now (step_staffing.fit):
+"add" with "Add-on". Two rounds of re-weighting the words each opened another hole, so words now
+only SHORTLIST (recall), the plain role agent is always on the shortlist, and ONE model judgment
+per start picks a shortlisted agent or "plain" (step_staffing.ask_model). Pinned here:
 
-* DOMAIN excludes: a template from a division the prompt is not about is a mismatch;
-* STACK is a hint only: a template's languages are read partially, so a conflict never bans;
-* SURFACE only tie-breaks, scaled by the brief fit;
-* STRONG needs a real brief fit. A specialist takes a step only when strong; with none, the plain
-  role agent runs it and the proposal says `weak`, with a suggested template.
+* RECALL: for each reviewer prompt, the shortlist holds the right specialist;
+* PLUMBING, with a scripted judgment: one call per start; a pick outside the shortlist is plain;
+  the judgment is cached per (prompt, stack, shortlists); no model, an error or the switch off
+  give the plain role agent, `weak`, with NO suggestion; a suggestion is only ever a shortlisted
+  agent;
+* the stack is read from the project's files (Flutter, Terraform, server code).
 
 Pure: the catalogue, the benchmark fixtures on disk and file lists, no database.
 """
@@ -55,75 +58,116 @@ def _as_agent(t: dict) -> dict:
 
 
 CATALOGUE = {t["id"]: t for t in at.catalogue(SETTINGS)}
-POOL = [_as_agent(t) for t in CATALOGUE.values() if t["role_key"] in BUILDERS]
+EVERY = [_as_agent(t) for t in CATALOGUE.values()]
+BUILDER_POOL = [_as_agent(t) for t in CATALOGUE.values() if t["role_key"] in BUILDERS]
 
 
-def _pick(brief: str, stack, pool=POOL) -> tuple[dict, list[dict]]:
+def _short(brief: str, stack, pool=BUILDER_POOL) -> list[str]:
     ranked = ss.rank(brief, IMPLEMENT, pool, weights=WEIGHTS, settings=SETTINGS, stack=stack)
-    return ss.choose(ranked), ranked
+    return [r["role_key"] for r in ss.shortlist(ranked)]
 
 
-# ── The bug, reproduced on the benchmark's own fixture ─────────────────────────────────────────
+# ── Recall: the shortlist holds the right specialist ─────────────────────────────────────────
 
-@pytest.mark.parametrize("stack", ["fixture", None], ids=["with-stack", "brief-only"])
-def test_the_blender_template_never_builds_the_shopping_list_fix(stack):
-    picked, ranked = _pick(_brief("ui-merge-duplicates"),
-                           _stack("ui-merge-duplicates") if stack else None)
+def _e(name: str) -> str:
+    return f"agency_{name}"
+
+
+#: The reviewers' prompts: (file list or fixture, prompt, the pool, the specialists that fit).
+RECALL = {
+    "swiftui": (["App.xcodeproj/project.pbxproj", "Sources/App/SettingsView.swift"],
+                "Build a SwiftUI settings screen with a dark mode toggle",
+                BUILDER_POOL, {_e("engineering_mobile_app_builder")}),
+    "terraform-s3": (["main.tf", "variables.tf", "modules/s3/main.tf"],
+                     "Write a Terraform module for an encrypted S3 bucket with versioning",
+                     EVERY, {_e("engineering_devops_automator")}),
+    "pricing-mobile": (["index.html", "src/app.js", "styles.css", "package.json"],
+                       "The pricing page looks broken on mobile phones; make it responsive",
+                       BUILDER_POOL, {_e("engineering_frontend_developer")}),
+    "pantry-duplicates": ("pantry-ui", _brief("ui-merge-duplicates"), BUILDER_POOL,
+                          {_e("engineering_frontend_developer")}),
+    "airflow-etl": (["requirements.txt", "dags/daily_sales.py", "etl/transform.py"],
+                    "Add an Airflow DAG that loads daily sales into the warehouse",
+                    BUILDER_POOL, {_e("engineering_data_engineer")}),
+    "sales-leaderboard": (["index.html", "src/app.js", "package.json"],
+                          "Build a sales leaderboard page with a chart of the top reps",
+                          BUILDER_POOL, {_e("engineering_data_visualization_engineer"),
+                                         _e("engineering_frontend_developer")}),
+    "flutter": (["pubspec.yaml", "lib/main.dart", "lib/cart.dart"],
+                "Let users swipe to delete a cart item in the Flutter app",
+                BUILDER_POOL, {_e("engineering_mobile_app_builder")}),
+    "kotlin-android": (["app/build.gradle.kts", "app/src/main/java/com/acme/MainActivity.kt"],
+                       "Show an offline banner in the Android app when the network drops",
+                       BUILDER_POOL, {_e("engineering_mobile_app_builder")}),
+    "blender": (["addon/__init__.py"],
+                "Write a Blender add-on that validates mesh names before glTF export",
+                BUILDER_POOL, {BLENDER}),
+    "web-map": (["index.html", "src/map.js", "package.json"],
+                "Add a parcel layer to our web map from PostGIS with geospatial filtering",
+                BUILDER_POOL, {_e("gis_web_gis_developer")}),
+}
+
+
+def _stack_of(files) -> dict:
+    if isinstance(files, str):
+        return ss.stack_of_tree(BENCH / "fixtures" / files)
+    return ss.stack_of_paths(files)
+
+
+@pytest.mark.parametrize("case", sorted(RECALL))
+def test_the_shortlist_holds_the_right_specialist(case):
+    files, brief, pool, right = RECALL[case]
+    short = _short(brief, _stack_of(files), pool)
+    assert len(short) <= ss.SHORTLIST
+    assert right & set(short), (case, short)
+
+
+def test_the_plain_role_agent_is_always_on_the_shortlist():
+    pool = BUILDER_POOL + [{"role_key": "engineering_captain", "name": "Engineering Captain",
+                            "mission": "Builds whatever the project needs"}]
+    ranked = ss.rank("Fix the race in the Go order service", IMPLEMENT, pool,
+                     default="engineering_captain", weights=WEIGHTS, settings=SETTINGS)
+    short = ss.shortlist(ranked, "engineering_captain")
+    assert "engineering_captain" in [r["role_key"] for r in short]
+    assert len(short) == ss.SHORTLIST + 1
+
+
+def test_soft_signals_are_shown_and_never_exclude():
+    """A Game Development template on a shopping list is said to be off its domain, and a
+    template naming another language says so; neither is ever dropped from a ranking."""
+    ranked = ss.rank(_brief("ui-merge-duplicates"), IMPLEMENT, BUILDER_POOL, weights=WEIGHTS,
+                     settings=SETTINGS, stack=_stack("ui-merge-duplicates"))
+    assert len(ranked) == len(BUILDER_POOL)
     blender = next(r for r in ranked if r["role_key"] == BLENDER)
-    assert picked["agent"] != BLENDER
-    assert blender["fit"] == "mismatch"
-    assert any("Game Development specialist" in why for why in blender["mismatch"]), \
-        "the domain alone rules it out, even with no stack read"
-    assert ranked.index(blender) > max(i for i, r in enumerate(ranked) if r["fit"] != "mismatch")
+    assert any("Game Development specialist" in n for n in blender["notes"])
+    assert any("names python; this project is node" in n for n in blender["notes"])
+    assert BLENDER not in _short(_brief("ui-merge-duplicates"), _stack("ui-merge-duplicates"))
 
 
-def test_the_fixtures_stacks_are_read_from_their_files():
+def test_the_fixtures_and_other_stacks_are_read_from_their_files():
     assert _stack("ui-merge-duplicates") == {"languages": ["node"], "surfaces": ["ui"]}
     assert _stack("svc-double-booking") == {"languages": ["node"], "surfaces": ["backend"]}
     assert _stack("be-redelivery") == {"languages": ["python"], "surfaces": ["backend"]}
+    assert ss.stack_of_paths(["pubspec.yaml", "lib/main.dart"]) == {"languages": ["dart"],
+                                                                    "surfaces": []}
+    assert ss.stack_of_paths(["main.tf"]) == {"languages": ["terraform"], "surfaces": []}
+    assert ss.stack_of_paths(["Sources/App.swift"])["surfaces"] == []
+    assert ss.stack_of_paths(["services/api/main.go", "apps/web/src/index.ts",
+                              "jobs/etl/job.py"]) == {"languages": ["go", "node", "python"],
+                                                      "surfaces": ["backend"]}
     assert ss.stack_of_paths([]) == {"languages": [], "surfaces": []}
 
 
-# ── UI, service and backend: each gets an agent that fits ────────────────────────────────────
-
-def _fits_or_plain(picked: dict, ranked: list[dict]) -> None:
-    """A specialist only on a real brief fit, never a mismatch; else the plain role, weak."""
-    if picked["agent"] is None:
-        assert picked["weak"] is True
-        assert picked["suggested"] is None or next(
-            r for r in ranked if r["role_key"] == picked["suggested"])["fit"] != "mismatch"
-        return
-    chosen = next(r for r in ranked if r["role_key"] == picked["agent"])
-    assert chosen["fit"] == "strong" and chosen["brief_fit"] >= ss.STRONG_FIT, chosen
-    assert all(r["brief_fit"] >= ss.STRONG_FIT for r in ranked if r["fit"] == "strong")
-
-
-@pytest.mark.parametrize("task_id", ["ui-merge-duplicates", "ui-view-filter", "svc-double-booking",
-                                     "svc-free-time", "be-redelivery", "be-fx"])
-def test_each_fixture_gets_a_fitting_template_or_the_plain_role(task_id):
-    picked, ranked = _pick(_brief(task_id), _stack(task_id))
-    _fits_or_plain(picked, ranked)
-    if picked["agent"]:
-        assert CATALOGUE[picked["agent"]]["division"] == "engineering"
-
-
-def test_the_service_fixture_gets_the_api_platform_engineer():
-    picked, _ = _pick(_brief("svc-double-booking"), _stack("svc-double-booking"))
-    assert picked == {"agent": "agency_engineering_api_platform_engineer", "weak": False,
-                      "suggested": None}
-
+# ── The judgment's plumbing, with a scripted model ──────────────────────────────────────────
 
 def _project_agents() -> list[dict]:
-    """The shipped builders, the Software Engineer linked to the Blender template (an operator
-    may link any template) and the Backend Engineer to the API Platform Engineer."""
+    """The shipped builders, the Software Engineer linked to the Blender template."""
     from tests.test_step_agents_are_staffed_from_the_prompt import AGENTS
 
-    links = {"software_engineer": BLENDER,
-             "backend_engineer": "agency_engineering_api_platform_engineer"}
     out = []
     for agent in copy.deepcopy(AGENTS):
-        if agent["role_key"] in links:
-            t = CATALOGUE[links[agent["role_key"]]]
+        if agent["role_key"] == "software_engineer":
+            t = CATALOGUE[BLENDER]
             agent["template"] = {"template_id": t["id"], "name": t["name"],
                                  "description": t["description"],
                                  "division_label": t["division_label"],
@@ -132,174 +176,168 @@ def _project_agents() -> list[dict]:
     return out
 
 
-def _build(task_id: str, *, brief: str = "", stack=..., agents=None) -> dict:
+class Judge:
+    """A scripted judgment: counts its calls and answers each with `answer(close)`."""
+
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def __call__(self, close):
+        self.calls.append(close)
+        return self.answer(close) if callable(self.answer) else self.answer
+
+
+def _picks(**picks):
+    return lambda close: {"status": "decided", "assignments": picks,
+                          "reasons": {k: f"judged {v}" for k, v in picks.items()},
+                          "suggestions": {}}
+
+
+def _build(brief: str, decide, *, stack=None, cache=False) -> tuple[dict, dict]:
     spec = copy.deepcopy(wc.entry_spec(next(e for e in wc.CATALOGUE
                                             if e["key"] == "standard_product_delivery")))
-    got = ss.plan(spec, brief or _brief(task_id), agents or _project_agents(), settings=SETTINGS,
-                  stack=_stack(task_id) if stack is ... else stack,
-                  decide=lambda close: {"status": "decided", "assignments": {}, "reasons": {}})
-    return got["steps"]["build"]
+    got = ss.plan(spec, brief, _project_agents(), settings=SETTINGS, stack=stack,
+                  decide=decide, cache=cache)
+    return got["steps"]["build"], got
 
 
-@pytest.mark.parametrize("task_id", ["ui-merge-duplicates", "svc-double-booking",
-                                     "be-redelivery"])
-def test_a_projects_own_agents_staff_each_fixture_without_the_blender_link(task_id):
-    entry = _build(task_id)
-    assert entry["agent"] != "software_engineer", entry
-    if entry["agent"] == "engineering_captain":
-        assert entry["how"] == "default" and entry["weak"] is True
-    else:
-        assert entry["how"] == "ranked" and not entry.get("weak")
-    blender = next(a for a in entry["alternatives"] if a["role_key"] == "software_engineer")
-    assert blender["fit"] == "mismatch", "the Blender-linked agent is listed, and says why"
+PANTRY = _brief("ui-merge-duplicates")
 
 
-def test_a_ui_prompt_on_a_web_ui_goes_to_the_frontend_engineer():
-    from tests.test_step_agents_are_staffed_from_the_prompt import UI
-
-    entry = _build("ui-merge-duplicates", brief=UI)
-    assert (entry["agent"], entry["how"]) == ("frontend_engineer", "ranked")
-
-
-# ── A mismatched specialist never wins, whatever the words ───────────────────────────────────
-
-#: Other stacks (BOSSAPP-1567 review): a file list and a prompt, and the templates a near-zero
-#: brief fit used to make "strong" through the surface alone.
-STACKS = {
-    "go-service": (["go.mod", "cmd/orders/main.go", "internal/orders/store.go"],
-                   "Add an endpoint to cancel an order and refund the payment in the orders service"),
-    "spring-boot": (["pom.xml", "src/main/java/com/acme/Application.java",
-                     "src/main/resources/application.yml"],
-                    "Add a GET /accounts/{id}/statements endpoint returning the last 12 statements"),
-    "python-etl": (["requirements.txt", "etl/extract.py", "etl/load.py"],
-                   "Make the nightly ETL job skip rows with a missing customer id and log how "
-                   "many it skipped"),
-    "swift-ios": (["App.xcodeproj/project.pbxproj", "Sources/App/ContentView.swift"],
-                  "Add a settings screen with a dark mode toggle to the iOS app"),
-    "kotlin-android": (["app/build.gradle.kts", "app/src/main/java/com/acme/MainActivity.kt"],
-                       "Show an offline banner in the Android app when the network drops"),
-    "flutter": (["pubspec.yaml", "lib/main.dart", "lib/cart.dart"],
-                "Let users swipe to delete a cart item in the Flutter app"),
-    "terraform": (["main.tf", "variables.tf", "modules/vpc/main.tf"],
-                  "Add a private subnet and NAT gateway to the VPC module"),
-    "monorepo": (["services/api/go.mod", "services/api/main.go", "apps/web/package.json",
-                  "apps/web/src/index.ts", "jobs/etl/job.py"],
-                 "Add a retry with backoff when the billing webhook fails"),
-}
-WRONG_BEFORE = {"agency_engineering_wordpress_shopping_cart", "agency_engineering_rag_pipeline_engineer",
-                "agency_engineering_video_streaming_engineer", "agency_engineering_uswds_developer",
-                BLENDER}
+def test_the_judgment_sees_the_prompt_stack_and_each_shortlisted_agent():
+    judge = Judge(_picks(build="frontend_engineer"))
+    entry, got = _build(PANTRY, judge, stack=_stack("ui-merge-duplicates"))
+    assert len(judge.calls) == 1, "one judgment for the whole start"
+    item = next(c for c in judge.calls[0] if c["step_id"] == "build")
+    assert item["plain"] == "engineering_captain"
+    assert item["stack"] == {"languages": ["node"], "surfaces": ["ui"]}
+    assert {"frontend_engineer", "engineering_captain"} <= {c["role_key"]
+                                                           for c in item["candidates"]}
+    assert all(c["about"] for c in item["candidates"])
+    assert (entry["agent"], entry["how"], entry["why"]) == ("frontend_engineer", "model",
+                                                            "judged frontend_engineer")
+    assert "weak" not in entry and got["steps"]["preview"]["agent"] == "frontend_engineer"
 
 
-@pytest.mark.parametrize("case", sorted(STACKS))
-def test_no_near_zero_fit_template_is_strong_on_any_stack(case):
-    paths, brief = STACKS[case]
-    picked, ranked = _pick(brief, ss.stack_of_paths(paths))
-    _fits_or_plain(picked, ranked)
-    assert picked["agent"] not in WRONG_BEFORE, (case, picked)
+def test_without_a_judgment_the_blender_linked_agent_never_takes_the_build():
+    """The bug's shape on a project's own agents: words never move the build any more."""
+    entry, _ = _build(PANTRY, None, stack=_stack("ui-merge-duplicates"))
+    assert entry["agent"] == "engineering_captain" and entry["weak"] is True
 
 
-def test_other_stacks_are_read_and_only_server_code_is_backend():
-    read = {k: ss.stack_of_paths(v[0]) for k, v in STACKS.items()}
-    assert read["flutter"] == {"languages": ["dart"], "surfaces": []}
-    assert read["terraform"] == {"languages": ["terraform"], "surfaces": []}
-    assert read["swift-ios"]["surfaces"] == [] and read["kotlin-android"]["surfaces"] == []
-    assert read["go-service"] == {"languages": ["go"], "surfaces": ["backend"]}
-    assert read["monorepo"] == {"languages": ["go", "node", "python"], "surfaces": ["backend"]}
+@pytest.mark.parametrize("answer", [
+    {"status": "decided", "assignments": {"build": "docs_writer"}, "reasons": {}},
+    {"status": "decided", "assignments": {"build": "made_up_agent"}, "reasons": {}},
+    {"status": "decided", "assignments": {}, "reasons": {}},
+], ids=["outside-the-shortlist", "unknown", "no-answer"])
+def test_a_pick_outside_the_shortlist_is_plain_and_weak_with_no_suggestion(answer):
+    entry, _ = _build(PANTRY, Judge(answer))
+    assert (entry["agent"], entry["how"]) == ("engineering_captain", "default")
+    assert entry["weak"] is True and entry["suggested"] is None
 
 
-@pytest.mark.parametrize("case", ["swift-ios", "kotlin-android"])
-def test_a_partial_language_read_never_bans_the_mobile_app_builder(case):
-    paths, brief = STACKS[case]
-    _, ranked = _pick(brief, ss.stack_of_paths(paths))
-    mobile = next(r for r in ranked if r["role_key"] == "agency_engineering_mobile_app_builder")
-    assert mobile["fit"] != "mismatch"
+def test_plain_with_a_suggestion_offers_only_a_shortlisted_agent():
+    judge = Judge(lambda close: {"status": "decided", "assignments": {"build": "plain"},
+                                 "reasons": {"build": "a small fix any engineer can make"},
+                                 "suggestions": {"build": "frontend_engineer"}})
+    entry, _ = _build(PANTRY, judge)
+    assert entry["agent"] == "engineering_captain" and entry["weak"] is True
+    assert entry["suggested"] == "frontend_engineer"
+    assert entry["suggested_template"] == "Frontend Developer"
+    assert entry["why"] == "the plain role agent: a small fix any engineer can make"
+    judge = Judge(lambda close: {"status": "decided", "assignments": {"build": "plain"},
+                                 "reasons": {}, "suggestions": {"build": "docs_writer"}})
+    entry, _ = _build(PANTRY, judge)
+    assert entry["suggested"] is None, "a suggestion outside the shortlist is dropped"
 
 
-def test_a_language_conflict_is_said_but_never_a_mismatch():
-    brief = "Add a Blender add-on style panel for adding items to the shopping list"
-    _, ranked = _pick(brief, _stack("ui-merge-duplicates"))
-    for r in ranked:
-        assert not any("names " in why for why in r["mismatch"])
-    blender = next(r for r in ranked if r["role_key"] == BLENDER)
-    assert any("names python; this project is node" in s for s in blender["signals"])
+def _raises(close):
+    raise RuntimeError("provider down")
 
 
-@pytest.mark.parametrize("task_id", sorted(TASKS))
-def test_no_suite_task_is_ever_given_a_mismatched_or_off_domain_template(task_id):
-    """The class, over every benchmark task: plain web apps, services, jobs and libraries."""
-    picked, ranked = _pick(_brief(task_id), _stack(task_id))
-    if picked["agent"]:
-        assert next(r for r in ranked if r["role_key"] == picked["agent"])["fit"] != "mismatch"
-        assert CATALOGUE[picked["agent"]]["division"] not in (
-            "game-development", "gis", "spatial-computing"), CATALOGUE[picked["agent"]]["name"]
-    assert ss.choose([r for r in ranked if r["fit"] == "mismatch"])["agent"] is None
+@pytest.mark.parametrize("decide", [
+    None,
+    Judge({"status": "no_model", "reason": "no model connected"}),
+    Judge(_raises),
+], ids=["not-asked", "no-model", "error"])
+def test_with_no_judgment_the_plain_role_runs_weak_with_no_suggestion(decide):
+    entry, got = _build(PANTRY, decide, stack=_stack("ui-merge-duplicates"))
+    assert (entry["agent"], entry["how"]) == ("engineering_captain", "default")
+    assert entry["weak"] is True and entry["suggested"] is None
+    assert got["steps"]["preview"]["agent"] == "engineering_captain"
 
 
-def test_a_prompt_about_a_specialists_domain_still_gets_that_specialist():
-    """Fit is not a ban: a Blender task goes to the Blender template, a web map to Web GIS."""
-    picked, _ = _pick("Write a Blender add-on that validates mesh names before glTF export",
-                      {"languages": ["python"], "surfaces": ["backend"]})
-    assert picked["agent"] == BLENDER
-    picked, _ = _pick("Add a parcel layer to our web map from PostGIS with geospatial filtering",
-                      {"languages": ["node"], "surfaces": ["ui"]})
-    assert CATALOGUE[picked["agent"]]["division"] == "gis"
+def test_with_no_model_connected_the_plain_role_runs_weak():
+    spec = copy.deepcopy(wc.entry_spec(next(e for e in wc.CATALOGUE
+                                            if e["key"] == "standard_product_delivery")))
+    judge = Judge(_picks(build="frontend_engineer"))
+    got = ss.plan(spec, PANTRY, _project_agents(), settings=SETTINGS, model_ready=False,
+                  decide=judge)
+    assert judge.calls == [] and got["steps"]["build"]["weak"] is True
+    assert got["steps"]["build"]["suggested"] is None
 
 
-# ── Nothing fits: the plain role agent, flagged weak ────────────────────────────────────────
-
-NO_FIT = "Tidy the nightly rollover so it reads more clearly"
-
-
-def test_with_no_fit_the_catalogue_offers_the_plain_role_and_a_suggestion():
-    picked, ranked = _pick(NO_FIT, None)
-    assert picked["agent"] is None and picked["weak"] is True
-    assert picked["suggested"] and \
-        next(r for r in ranked if r["role_key"] == picked["suggested"])["fit"] == "weak"
-
-
-def test_with_no_fit_the_default_keeps_the_step_and_the_proposal_says_weak():
-    entry = _build("", brief=NO_FIT, stack=None)
-    assert entry["agent"] == "engineering_captain" and entry["how"] == "default"
-    assert entry["weak"] is True
-    assert entry["suggested"] and entry["suggested"] != "engineering_captain"
-    assert "fits this prompt's stack and domain" in entry["why"]
-
-
-def test_a_rule_close_call_is_never_settled_among_mismatches():
-    ranked = ss.rank(_brief("ui-merge-duplicates"), IMPLEMENT, POOL, weights=WEIGHTS,
-                     settings=SETTINGS, stack=_stack("ui-merge-duplicates"))
-    assert all(r["fit"] != "mismatch" for r in ss.eligible(ranked))
+def test_the_judgment_is_cached_per_prompt_stack_and_shortlists():
+    ss._JUDGED.clear()  # noqa: SLF001
+    judge = Judge(_picks(build="frontend_engineer"))
+    stack = _stack("ui-merge-duplicates")
+    first, _ = _build(PANTRY, judge, stack=stack, cache=True)
+    second, got = _build(PANTRY, judge, stack=stack, cache=True)
+    assert len(judge.calls) == 1, "the same start pays once"
+    assert first["agent"] == second["agent"] == "frontend_engineer"
+    assert got["model"].get("cached") is True and "cost_usd_micros" not in got["model"]
+    _build(PANTRY, judge, stack={"languages": ["python"], "surfaces": ["backend"]}, cache=True)
+    _build(PANTRY + " Also keep the list sorted.", judge, stack=stack, cache=True)
+    assert len(judge.calls) == 3, "another stack or prompt is judged again"
+    failing = Judge({"status": "no_model", "reason": "down"})
+    _build("Another prompt", failing, stack=stack, cache=True)
+    _build("Another prompt", failing, stack=stack, cache=True)
+    assert len(failing.calls) == 2, "a missing model is never cached"
+    ss._JUDGED.clear()  # noqa: SLF001
 
 
-def test_what_the_product_is_about_never_rules_out_the_steps_own_kind_of_work():
-    """A "Sales dashboard" fits the Sales division best by its words, but building it is still
-    engineering: the builders' HOME division (where the catalogue's templates for their roles
-    are) is never a domain mismatch; only another division's specialist must earn its domain."""
-    brief = ("Sales dashboard\nA React dashboard for sales managers: responsive charts, "
-             "accessible forms, dark mode and fast screens on phones")
-    picked, ranked = _pick(brief, {"languages": ["node"], "surfaces": ["ui"]})
-    assert not [r["mismatch"] for r in ranked
-                if CATALOGUE[r["role_key"]]["division"] == "engineering"
-                and any("specialist" in why for why in r["mismatch"])]
-    assert CATALOGUE[picked["agent"]]["role_key"] == "frontend_engineer"
-    assert next(r for r in ranked if r["role_key"] == BLENDER)["fit"] == "mismatch"
+def test_the_switch_turns_the_judgment_off(monkeypatch):
+    """`propose` hands no judgment over when step_staffing_judgment_enabled is off."""
+    off = types.SimpleNamespace(**vars(SETTINGS), step_staffing_judgment_enabled=False)
+    assert ss.judgment_enabled(SETTINGS) and not ss.judgment_enabled(off)
+    seen = {}
+
+    def plan(spec, brief, agents, **kw):
+        seen.update(kw)
+        return {}
+
+    monkeypatch.setattr(ss, "plan", plan)
+    monkeypatch.setattr(ss, "_profiles", lambda *a, **k: [])
+    monkeypatch.setattr(ss, "project_stack", lambda *a, **k: {})
+    monkeypatch.setattr(ss, "_experience", lambda *a, **k: {})
+    monkeypatch.setattr(ss, "_Passports", lambda *a, **k: None)
+    ss.propose(None, off, "p", {"steps": []}, PANTRY, decide=lambda *a: {}, model_ready=True)
+    assert seen["decide"] is None
+    ss.propose(None, SETTINGS, "p", {"steps": []}, PANTRY, decide=lambda *a: {},
+               model_ready=True)
+    assert seen["decide"] is not None and seen["cache"] is True
 
 
-def test_one_rare_word_in_common_is_never_a_strong_fit():
-    """"Add a GET endpoint" shares only "add" with the Blender "Add-on" Engineer."""
-    paths, brief = STACKS["spring-boot"]
-    _, ranked = _pick(brief, ss.stack_of_paths(paths))
-    blender = next(r for r in ranked if r["role_key"] == BLENDER)
-    assert blender["fit"] != "strong"
+def test_the_scripted_engine_judges_with_plain_and_the_stack_in_the_prompt():
+    """Through the real decision pipeline (AgentService.decide) with a scripted model."""
+    import json
 
+    from ._decision_stub import DecisionModel
 
-def test_a_plain_role_agent_works_on_its_surface_too():
-    plain = [{"role_key": "backend_engineer", "name": "Backend Engineer", "mission":
-              "Build and test server code: services, jobs and their data"},
-             {"role_key": "frontend_engineer", "name": "Frontend Engineer", "mission":
-              "Build and test web pages and components"}]
-    ranked = ss.rank(_brief("svc-double-booking"), IMPLEMENT, plain, weights=WEIGHTS,
-                     settings=SETTINGS, stack=_stack("svc-double-booking"))
-    backend = next(r for r in ranked if r["role_key"] == "backend_engineer")
-    assert any("works on backend code" in s for s in backend["signals"])
+    reply = json.dumps({"action": "assign", "confidence": 0.9, "reason": "mobile work",
+                        "arguments": {"assignments": {"build": "plain"},
+                                      "reasons": {"build": "no mobile specialist fits"},
+                                      "suggestions": {"build": "mobile"}}})
+    model = DecisionModel("assign", reply=reply)
+    close = [{"step_id": "build", "label": "Build", "plain": "engineering_captain",
+              "stack": {"languages": ["swift"], "surfaces": []}, "candidates": [
+                  {"role_key": "mobile", "name": "Mobile App Builder",
+                   "about": "Builds native iOS and Android apps.", "notes": []}]}]
+    settings = types.SimpleNamespace(**vars(SETTINGS), agent_decision_confidence=0.0)
+    got = ss.ask_model(None, settings, "p_none", "A SwiftUI settings screen", close,
+                       adapter=model)
+    assert got["status"] == "decided" and got["assignments"] == {"build": "plain"}
+    assert got["suggestions"] == {"build": "mobile"}
+    prompt = model.prompts[0]
+    assert "The project's languages: swift." in prompt
+    assert "mobile: Mobile App Builder — Builds native iOS and Android apps." in prompt

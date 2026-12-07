@@ -34,47 +34,32 @@ permission the step's tools are checked against (identity.consent._capability_ne
 step's candidates are the agents holding every skill it is scoped to (`_agent_work_pool`).
 NOTHING IS GRANTED: a proposal only chooses among agents who can already do the step.
 
-THE RANKING is deterministic and spends nothing. Each candidate is scored by TF-IDF similarity
-(weights from the Agency template catalogue, as agent_templates does) of the agent — its name,
-mission, outcomes, team and its LINKED template — against the brief and against the step, plus a
-small prior for the catalogue default (so a specialist must earn the step from the brief) and a
-small bonus or malus from its own finished and failed runs of this step on this project.
+WORDS SHORTLIST, A MODEL JUDGES. Words alone picked wrong specialists: given the whole Agency
+catalogue, a web shopping-list fix went to the Blender Add-on Engineer ("adding an item" shared
+"add" with "Add-on"), and every re-weighting opened another hole (a Go service to the WordPress
+Shopping Cart Engineer, a SwiftUI screen kept from the Mobile App Builder). So words only make a
+SHORTLIST, for recall, and the decision model judges:
 
-A SPECIALIST MUST FIT THE PROMPT AND THE PROJECT, NOT ONE WORD. Given the whole Agency catalogue,
-the words alone gave a web shopping-list fix to the Blender Add-on Engineer: "adding an item"
-shared the one word "add" with "Add-on". Heuristics now only EXCLUDE on certain evidence and only
-TIE-BREAK otherwise; they never make a specialist strong on their own (`fit`):
-
-* DOMAIN (excludes) — the catalogue's divisions, each the centroid of its templates' words. The
-  candidates' HOME division is where the catalogue's templates for their roles mostly are
-  (Engineering for the builders): its templates do the step's ordinary work, whatever the
-  product is about (a "Sales dashboard" is still engineering). A template from ANOTHER division
-  is a specialist of that domain, and a MISMATCH unless the prompt is about it: the prompt fits
-  that division at least DOMAIN_SHARE of the division it fits best.
-* STACK (a hint, never a ban) — the languages the project is built in (its dossier, else the code
-  graph's files) and the languages a template's name and description name (stacks' registry).
-  That read is partial ("Swift/SwiftUI, Kotlin" names nothing the registry knows), so a conflict
-  is only said, in the signals; an overlap is said too.
-* SURFACE (a tie-breaker) — a Frontend (Backend) Engineer, or a template written for one, fits a
-  web UI (server code with no web UI). Its bonus is scaled by the brief fit, so it orders agents
-  the prompt already fits and never lifts one it does not.
-
-STRONG needs a real brief fit (STRONG_FIT). A specialist takes a step from the default only when
-strong; with nothing strong, the plain role agent (the default) keeps the step and the entry
-says `weak`, with the best fitting template as `suggested` (the start card, T5, offers it).
-Keeping the plain agent wrongly costs far less than a wrong specialist. (A model judgment over
-the shortlist, T5's G4, is not made here: close calls already go to the one batched decision.)
-
-* One candidate, no brief, or a clear lead: the rule decides (`default`, `ranked`, `only_holder`).
-* Two or more within CLOSE_MARGIN of each other: those steps are put to the decision model in
-  ONE batched call for the whole workflow (never one per step), bounded to MAX_MODEL_STEPS
-  steps and MODEL_CHOICES agents each. With no model, the catalogue default is kept (`default`),
-  else the rule's best. NOTE: with a model connected, a CLEAR lead moves an agent by rule alone,
-  with no model call (a UI prompt's build goes to the Frontend Engineer).
+* THE SHORTLIST (`rank`, `shortlist`, deterministic, free): TF-IDF similarity (weights from the
+  Agency catalogue) of each candidate — name, mission, outcomes, team, LINKED template — to the
+  brief and the step, plus SOFT signals from what the project and catalogue already hold
+  (`fit`): the project's stack (its dossier, else the code graph's files) against the languages
+  a template names; the project's surface (web UI or server code) against the agent's role; and
+  whether a template's catalogue division is one the prompt is about. Nothing is ever excluded
+  by a heuristic. The top SHORTLIST candidates are kept, and the plain role agent ALWAYS is.
+* THE JUDGMENT (`ask_model`): ONE call through the one agent pipeline (AgentService.decide, the
+  decision lane, its cost recorded like every decision) for every staffable step of the
+  workflow, bounded to MAX_MODEL_STEPS. It gets the prompt, the project's languages and
+  surface, each step and each shortlisted candidate's name and one-line description, and
+  answers per step a pick or "plain", why, and optionally one suggested template. A pick
+  outside the step's shortlist is "plain". Cached per (prompt, stack, shortlists).
+* NO JUDGMENT (no model connected, no answer, an error, the switch off, or a start inside a
+  transaction): the plain role agent runs the step, `weak`, with NO suggestion — never a guessed
+  one. The start never fails or waits for it.
 
 THE MODEL IS NEVER ASKED INSIDE A TRANSACTION. `start_run` holds the workflow_reach advisory
-lock, so inside it only the rule decides (`staff_run`); a close step keeps the rule's choice.
-A person's start door settles close calls BEFORE its transaction (`settle_for_start`: committed
+lock, so inside it no judgment is made (`staff_run`): the plain role agents run, `weak`.
+A person's start door makes the judgment BEFORE its transaction (`settle_for_start`: committed
 connection, every governed call checkpointed, refused when the caller holds a `db.begin`), passes
 the proposal to `start_run(staffing=...)` and caches it per (project, version, prompt) so a 409
 pressed again never pays twice. Child runs, schedules and retries decide by rule; webhooks and
@@ -89,7 +74,8 @@ soft captain (a paused or deleted proposed agent hands the step back to Auto) an
 `ran_as.why`.
 
 Behind `BOSS_STEP_STAFFING` (Settings.step_staffing_enabled, on by default). Off, runs start
-exactly as before.
+exactly as before. `BOSS_STEP_STAFFING_JUDGMENT` (Settings.step_staffing_judgment_enabled, on by
+default) turns the model judgment off alone: every staffable step then runs as its plain role.
 """
 from __future__ import annotations
 
@@ -121,30 +107,27 @@ STEP_WEIGHT = 0.1
 CLOSE_MARGIN = 0.02
 #: A candidate's own record on this step: at most this much either way.
 EXPERIENCE_WEIGHT = 0.03
-#: The one batched decision: at most this many steps, and this many agents for each.
+#: The one judgment: at most this many steps.
 MAX_MODEL_STEPS = 12
-MODEL_CHOICES = 4
 #: How many alternatives a proposal lists for a start card's swap.
 ALTERNATIVES = 4
-#: A division is a domain of the prompt when the prompt fits it at least this share of the
-#: division it fits best, and at least DOMAIN_FLOOR: a prompt that names no domain clearly makes
-#: no other division's specialist fit.
+#: How many candidates (besides the plain role agent, always listed) the judgment sees per step.
+SHORTLIST = 8
+#: What the judgment answers to keep the step's plain role agent.
+PLAIN = "plain"
+#: SOFT signals, for the shortlist's recall only: an agent working on the project's surface, a
+#: template naming the project's language, and a template from a division the prompt is not
+#: about (DOMAIN_SHARE of the division it fits best, and at least DOMAIN_FLOOR).
+SURFACE_BONUS = 0.05
+STACK_BONUS = 0.03
+DOMAIN_MALUS = 0.05
 DOMAIN_SHARE = 0.6
 DOMAIN_FLOOR = 0.04
-#: No single shared word may carry more than this share of a STRONG brief fit: one rare word in
-#: common ("add" and "Add-on") is a coincidence, not a fit.
-ONE_WORD_SHARE = 0.75
-#: An agent written for the project's surface (a web UI, or server code with none): at most this
-#: head start, scaled by its brief fit (full at STRONG_FIT), so the surface only orders agents the
-#: prompt already fits.
-SURFACE_BONUS = DEFAULT_PRIOR + 2 * CLOSE_MARGIN
-#: The least brief fit that moves a step to a specialist without a structural fit.
-STRONG_FIT = 0.08
 #: The surface an agent (or the role its template was written for) works on.
 ROLE_SURFACES = {"frontend_engineer": "ui", "backend_engineer": "backend"}
 #: A project that runs as a web page or app (start_project.detect) is a web UI; one with no web UI
 #: whose code is in a server language BOSS builds (stacks.LANGUAGES) is backend work. A mobile
-#: app, infrastructure code or anything else has no surface: nothing is preferred.
+#: app, infrastructure code or anything else has no surface.
 UI_RUNS_AS = ("Web page", "Web app")
 SURFACE_LABELS = {"ui": "a web UI", "backend": "backend code"}
 
@@ -262,34 +245,31 @@ def rank(brief: str, step: dict[str, Any], candidates: Iterable[dict[str, Any]],
          default: str = "", experience: Optional[dict[str, tuple[int, int]]] = None,
          settings: Any = None, weights: Optional[tuple[dict[str, float], float]] = None,
          stack: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
-    """THE RANKER, pure: `candidates` best first, as [{role_key, score, brief_fit, step_fit,
-    fit, mismatch, signals}]. Deterministic: a MISMATCH (`fit`) is always after every other
-    candidate; equal scores keep the default first, then role_key order.
+    """THE SHORTLIST'S ORDER, pure: `candidates` best first, as [{role_key, score, brief_fit,
+    step_fit, template, notes, signals}]. Deterministic: equal scores keep the default first,
+    then role_key order. For recall only — the judgment picks (`ask_model`).
 
-    `fit` is "mismatch" (another division's specialist the prompt is not about: `mismatch` says
-    why), "strong" (a brief fit of STRONG_FIT that no one shared word carries) or "weak". `stack` is the project's
-    {languages, surfaces} (`project_stack`, `stack_of_paths`); None or empty checks no stack.
-    The catalogue (for domains and templates' stacks) is `settings`', else get_settings()'s.
-    `experience` is {role_key: (finished, failed)} for this step on this project."""
+    `stack` is the project's {languages, surfaces} (`project_stack`, `stack_of_paths`); None
+    reads none. The catalogue is `settings`', else get_settings()'s. `notes` are the soft
+    signals the judgment is shown. `experience` is {role_key: (finished, failed)} here."""
     idf, unseen = weights if weights is not None else _idf(settings)
     want = _unit(_words(brief), idf, unseen) if brief.strip() else {}
     need = _unit(step_words(step), idf, unseen)
     book = _book(settings)
     candidates = list(candidates)
     domains = _domains(want, book, _home_division(candidates, book))
-    verdicts = [fit(agent, stack=stack, domains=domains, book=book) for agent in candidates]
     out: list[dict[str, Any]] = []
-    for agent, verdict in zip(candidates, verdicts):
+    for agent in candidates:
         key = str(agent["role_key"])
+        verdict = fit(agent, stack=stack, domains=domains, book=book)
         mine = _unit(agent_words(agent), idf, unseen)
         brief_fit = _cos(want, mine) if want else 0.0
-        carried = max((v * mine.get(w, 0.0) for w, v in want.items()), default=0.0)
         step_fit = _cos(need, mine)
         score = brief_fit + STEP_WEIGHT * step_fit
         signals = [f"fits the brief {brief_fit:.2f}", f"fits the step {step_fit:.2f}"]
-        if verdict["surface"]:
-            score += SURFACE_BONUS * min(1.0, brief_fit / STRONG_FIT)
-            signals.append(f"works on {SURFACE_LABELS[verdict['surface']]}, as this project is")
+        score += (SURFACE_BONUS if verdict["surface"] else 0.0) \
+            + (STACK_BONUS if verdict["stack"] else 0.0) \
+            - (DOMAIN_MALUS if verdict["off_domain"] else 0.0)
         if key == default:
             score += DEFAULT_PRIOR
             signals.append("the workflow's default for this step")
@@ -300,17 +280,20 @@ def rank(brief: str, step: dict[str, Any], candidates: Iterable[dict[str, Any]],
         template = agent.get("template") if isinstance(agent.get("template"), dict) else {}
         if template.get("name"):
             signals.append(f"template: {template['name']}")
-        signals += verdict["mismatch"] + verdict["hints"]
-        strength = ("mismatch" if verdict["mismatch"] else
-                    "strong" if brief_fit >= STRONG_FIT and carried <= ONE_WORD_SHARE * brief_fit
-                    else "weak")
         out.append({"role_key": key, "score": round(score, 4), "brief_fit": round(brief_fit, 4),
-                    "step_fit": round(step_fit, 4), "fit": strength,
-                    "mismatch": verdict["mismatch"], "template": template.get("name") or None,
-                    "signals": signals})
-    out.sort(key=lambda c: (c["fit"] == "mismatch", -c["score"], c["role_key"] != default,
-                            c["role_key"]))
+                    "step_fit": round(step_fit, 4), "template": template.get("name") or None,
+                    "notes": verdict["notes"], "signals": signals + verdict["notes"]})
+    out.sort(key=lambda c: (-c["score"], c["role_key"] != default, c["role_key"]))
     return out
+
+
+def shortlist(ranked: list[dict[str, Any]], default: str = "",
+              size: int = SHORTLIST) -> list[dict[str, Any]]:
+    """What the judgment chooses among: the best `size` candidates other than the default, and
+    the default (the plain role agent) whenever it is a candidate. Plain itself is always an
+    answer (`PLAIN`)."""
+    out = [r for r in ranked if r["role_key"] != default][:size]
+    return out + [r for r in ranked if r["role_key"] == default]
 
 
 # ── Does a candidate fit the project? (stack, domain, surface) ───────────────────────────────
@@ -379,21 +362,22 @@ def _template_of(agent: dict[str, Any], book: dict[str, Any]) -> Optional[dict[s
 
 def fit(agent: dict[str, Any], *, stack: Optional[dict[str, Any]], domains: dict[str, Any],
         book: dict[str, Any]) -> dict[str, Any]:
-    """{mismatch: [why, ...], hints: [...], surface: "ui" | "backend" | ""} for one candidate.
-    Only a TEMPLATE's division can make a candidate a mismatch: a plain role agent is a
-    generalist. A language conflict is a hint, never a mismatch (the read is partial)."""
+    """SOFT signals for one candidate, never a verdict: {surface: "ui" | "backend" | "",
+    stack: bool (a template names the project's language), off_domain: bool, notes: [...]}."""
     entry = _template_of(agent, book)
     role = str(entry.get("role_key") or "") if entry else str(agent.get("role_key") or "")
     surface = ROLE_SURFACES.get(role, "")
     surface = surface if surface in set((stack or {}).get("surfaces") or ()) else ""
+    notes: list[str] = [f"works on {SURFACE_LABELS[surface]}, as this project is"] if surface \
+        else []
+    out = {"surface": surface, "stack": False, "off_domain": False, "notes": notes}
     if entry is None:
-        return {"mismatch": [], "hints": [], "surface": surface}
-    why: list[str] = []
-    hints: list[str] = []
+        return out
     theirs = set(entry.get("languages") or ())
     ours = set((stack or {}).get("languages") or ())
     if theirs and ours:
-        hints.append(f"names {', '.join(sorted(theirs))}; this project is "
+        out["stack"] = bool(theirs & ours)
+        notes.append(f"names {', '.join(sorted(theirs))}; this project is "
                      f"{', '.join(sorted(ours))}")
     if domains:
         fits, best = domains["fits"], domains["best"]
@@ -401,10 +385,11 @@ def fit(agent: dict[str, Any], *, stack: Optional[dict[str, Any]], domains: dict
         if division != domains.get("home") and division in fits \
                 and fits[division] < max(DOMAIN_FLOOR, DOMAIN_SHARE * fits[best]):
             labels = book.get("labels") or {}
-            why.append(f"a {labels.get(division, division)} specialist; this prompt is about "
-                       + (labels.get(best, best) if fits[best] >= DOMAIN_FLOOR
-                          else "no one domain"))
-    return {"mismatch": why, "hints": hints, "surface": surface}
+            out["off_domain"] = True
+            notes.append(f"a {labels.get(division, division)} specialist; the prompt reads as "
+                         + (labels.get(best, best) if fits[best] >= DOMAIN_FLOOR
+                            else "no one domain"))
+    return out
 
 
 def _language_key(label: Any) -> str:
@@ -480,26 +465,6 @@ def project_stack(connection: Connection, project_id: str) -> dict[str, Any]:
     return {"languages": sorted(langs), "surfaces": sorted(surfaces)} if langs or surfaces else {}
 
 
-def eligible(ranked: list[dict[str, Any]], default: str = "") -> list[dict[str, Any]]:
-    """The candidates that may take a step, best first: never a mismatch, and a specialist other
-    than the default only on a STRONG fit."""
-    return [r for r in ranked if r["fit"] == "strong"
-            or (r["role_key"] == default and r["fit"] != "mismatch")]
-
-
-def choose(ranked: list[dict[str, Any]], default: str = "") -> dict[str, Any]:
-    """Who takes a step from `ranked` (best first): {agent, weak, suggested}. The best
-    `eligible` candidate; with none, the plain role agent (`default`, or None: the step's own
-    role). `weak` is True when no candidate fits strongly, and `suggested` is then the best
-    candidate that is not a mismatch (the template a start card may offer), or None."""
-    ok = eligible(ranked, default)
-    agent = ok[0]["role_key"] if ok else (default or None)
-    weak = not any(r["fit"] == "strong" for r in ranked)
-    suggested = next((r["role_key"] for r in ranked if r["fit"] != "mismatch"
-                      and r["role_key"] != agent), None) if weak else None
-    return {"agent": agent, "weak": weak, "suggested": suggested}
-
-
 def is_close(ranked: list[dict[str, Any]]) -> bool:
     """Is the lead too small for a rule to call? Only with two or more candidates."""
     return len(ranked) >= 2 and ranked[0]["score"] - ranked[1]["score"] < CLOSE_MARGIN
@@ -516,8 +481,7 @@ def rank_for_brief(connection: Connection, settings: Any, project_id: str, brief
         return []
     ranked = rank(brief, {"id": "brief"}, agents, settings=settings,
                   stack=project_stack(connection, project_id))
-    # A seat is for a specialist who fits the prompt, never one of another stack or domain.
-    ranked = [r for r in ranked if r["brief_fit"] > 0 and r["fit"] != "mismatch"]
+    ranked = [r for r in ranked if r["brief_fit"] > 0]
     if len(ranked) > limit and ranked[limit - 1]["score"] == ranked[limit]["score"]:
         ranked = [r for r in ranked if r["score"] > ranked[limit]["score"]]
     return ranked[:limit]
@@ -665,33 +629,18 @@ def _entry(agent: Optional[str], how: str, why: str, *, default: str = "",
     if score is not None:
         out["score"] = score
     if weak:
-        # Nothing on this project fits the prompt strongly: the plain role agent runs the step,
-        # and a start card (T5) may offer the best fitting template instead.
+        # The plain role agent runs the step and no specialist was judged to fit (or no
+        # judgment was made); a start card (T5) may offer `suggested`, when the judgment gave one.
         out.update(weak)
     return out
 
 
-def _weak(ranked: list[dict[str, Any]], agent: Optional[str]) -> Optional[dict[str, Any]]:
-    """{weak, suggested, suggested_template} when no candidate fits strongly, else None."""
-    picked = choose(ranked, agent or "")
-    if not picked["weak"]:
-        return None
-    best = next((r for r in ranked if r["role_key"] == picked["suggested"]), None)
-    return {"weak": True, "suggested": picked["suggested"],
-            "suggested_template": (best or {}).get("template")}
-
-
-def _weak_why(ranked: list[dict[str, Any]]) -> str:
-    mismatched = [r for r in ranked if r["fit"] == "mismatch"]
-    out = "no agent here fits this prompt's stack and domain clearly"
-    if mismatched:
-        out += f" ({mismatched[0]['role_key']}: {mismatched[0]['mismatch'][0]})"
-    return out
+#: The plain role agent runs the step, unjudged: `weak`, and never a guessed suggestion.
+UNJUDGED = {"weak": True, "suggested": None, "suggested_template": None}
 
 
 def _alternatives(ranked: list[dict[str, Any]], picked: str) -> list[dict[str, Any]]:
-    return [{"role_key": r["role_key"], "score": r["score"], "fit": r["fit"],
-             "why": "; ".join(r["mismatch"][:1] or r["signals"][:2])}
+    return [{"role_key": r["role_key"], "score": r["score"], "why": "; ".join(r["signals"][:2])}
             for r in ranked if r["role_key"] != picked]
 
 
@@ -801,22 +750,14 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
         if len(pool) == 1:
             return _entry(pool[0]["role_key"], "only_holder",
                           "the only agent on duty holding what this step needs"), None
-        ranked = rank(brief, step, pool, experience=exp, weights=weights, settings=settings,
-                      stack=stack)
-        ok = eligible(ranked)
-        if brief.strip() and ok and not is_close(ok):
-            top = ok[0]
-            return _entry(top["role_key"], "ranked", _ranked_why(top, ranked, ""),
-                          alternatives=_alternatives(ranked, top["role_key"]),
-                          score=top["score"]), None
-        if brief.strip() and not ok:
-            return _entry(None, "at_run_time", f"{_weak_why(ranked)}; one is picked when it "
-                          "runs", alternatives=_alternatives(ranked, ""),
-                          weak=_weak(ranked, None)), None
-        return _entry(None, "at_run_time",
-                      "several agents hold what this step needs and none stands out; one is "
-                      "picked when it runs", alternatives=_alternatives(ranked, "")), \
-            ok if brief.strip() else None
+        if not brief.strip():
+            return _entry(None, "at_run_time", "several agents hold what this step needs; one "
+                          "is picked when it runs"), None
+        short = shortlist(rank(brief, step, pool, experience=exp, weights=weights,
+                               settings=settings, stack=stack))
+        return _entry(None, "at_run_time", "several agents hold what this step needs; with no "
+                      "judgment of this prompt, one is picked when it runs",
+                      alternatives=_alternatives(short, ""), weak=UNJUDGED), short
 
     cap_key, cap = _capability(step)
     default = named if named and named != step_agents.HUMAN else ""
@@ -829,7 +770,7 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
                       f"this step is {default}'s judgement, so it stays with that agent",
                       default=default), None
     if not model_ready:
-        return _entry(default, "default", NO_MODEL_WHY, default=default), None
+        return _entry(default, "default", NO_MODEL_WHY, default=default, weak=UNJUDGED), None
     from ..identity.consent import _capability_needs
 
     needs, _ = _capability_needs(cap_key)
@@ -845,50 +786,29 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
             return _entry(None, "default", f"{default}, this step's default, is on the other "
                           "side of this run (whoever builds never checks); it runs on Auto",
                           default=default), None
-        ranked = rank(brief, step, pool, experience=exp, weights=weights, settings=settings,
-                      stack=stack)
-        ok = eligible(ranked)
-        if not ok:
+        if not brief.strip():
             return _entry(None, "default", f"{default}, this step's default, is on the other "
-                          f"side of this run (whoever builds never checks), and "
-                          f"{_weak_why(ranked)}; it runs on Auto", default=default,
-                          alternatives=_alternatives(ranked, ""),
-                          weak=_weak(ranked, None)), None
-        top = ok[0]
-        return _entry(top["role_key"], "ranked",
-                      f"{default}, the default, is on the other side of this run (whoever builds "
-                      f"never checks); {_ranked_why(top, ranked, '')}", default=default,
-                      alternatives=_alternatives(ranked, top["role_key"]),
-                      score=top["score"]), None
+                          "side of this run (whoever builds never checks); it runs on Auto",
+                          default=default), None
+        short = shortlist(rank(brief, step, pool, experience=exp, weights=weights,
+                               settings=settings, stack=stack))
+        return _entry(None, "default", f"{default}, this step's default, is on the other side "
+                      "of this run (whoever builds never checks); with no judgment of this "
+                      "prompt it runs on Auto", default=default,
+                      alternatives=_alternatives(short, ""), weak=UNJUDGED), short
     if not brief.strip():
         return _entry(default, "default", "the workflow's default; the run has no prompt to "
                       "staff from", default=default), None
     if not pool or [a["role_key"] for a in pool] == [default]:
         return _entry(default, "default", "the workflow's default; no other agent on this "
                       "project does this kind of work", default=default), None
-    ranked = rank(brief, step, pool, default=default, experience=exp, weights=weights,
-                  settings=settings, stack=stack)
-    # A mismatch never takes the step, and a specialist moves it from the default only on a
-    # strong fit: with nothing fitting, the plain role agent keeps it and says `weak`.
-    ok = eligible(ranked, default)
-    weak = _weak(ranked, default)
-    if not ok or weak:  # weak: nothing is strong, so `ok` is at most the default itself
-        return _entry(default, "default", f"the workflow's default; {_weak_why(ranked)}",
-                      default=default, alternatives=_alternatives(ranked, default),
-                      weak=weak), None
-    if not is_close(ok):
-        top = ok[0]
-        how = "default" if top["role_key"] == default else "ranked"
-        return _entry(top["role_key"], how, _ranked_why(top, ok, default), default=default,
-                      alternatives=_alternatives(ranked, top["role_key"]),
-                      score=top["score"], weak=weak), None
-    near = {r["role_key"] for r in ok if ok[0]["score"] - r["score"] < CLOSE_MARGIN}
-    pick = default if default in near else ok[0]["role_key"]
-    return _entry(pick, "default" if pick == default else "ranked",
-                  "the workflow's default; the closest agents are too near to call by rule"
-                  if pick == default else
-                  f"the closest fit by rule, too near {', '.join(sorted(near - {pick}))} to call",
-                  default=default, alternatives=_alternatives(ranked, pick)), ok
+    short = shortlist(rank(brief, step, pool, default=default, experience=exp, weights=weights,
+                           settings=settings, stack=stack), default)
+    # The judgment (`_decide_close`) may move the step to a shortlisted specialist; until then,
+    # and whenever none is made, the plain role agent runs it.
+    return _entry(default, "default", "the workflow's default; no judgment of this prompt moved "
+                  "it", default=default, alternatives=_alternatives(short, default),
+                  weak=UNJUDGED), short
 
 
 def _follow(default: str, leader: Optional[dict[str, Any]], active: list[dict[str, Any]],
@@ -908,61 +828,79 @@ def _follow(default: str, leader: Optional[dict[str, Any]], active: list[dict[st
                   else "the workflow's default", default=default)
 
 
-def _ranked_why(top: dict[str, Any], ranked: list[dict[str, Any]], default: str) -> str:
-    template = next((s[len("template: "):] for s in top["signals"] if s.startswith("template: ")),
-                    "")
-    lens = f" (template: {template})" if template else ""
-    if top["role_key"] == default:
-        return (f"the workflow's default fits this prompt best{lens}"
-                if len(ranked) > 1 else "the workflow's default")
-    others = ", ".join(r["role_key"] for r in ranked[1:3])
-    return (f"fits this prompt better than {others}{lens}" if others
-            else f"the agent that fits this prompt{lens}")
-
-
 # ── The one batched decision ─────────────────────────────────────────────────────────────────
+
+
+def judgment_enabled(settings: Any) -> bool:
+    return bool(getattr(settings, "step_staffing_judgment_enabled", True))
+
+
+def _about(text_: Any, limit: int = 160) -> str:
+    """One line: the first sentence, at most `limit` characters."""
+    line = " ".join(str(text_ or "").split())
+    cut_at = line.find(". ")
+    line = line[:cut_at + 1] if 0 < cut_at < limit else line
+    return line[:limit]
+
+
+def _stack_line(stack: Optional[dict[str, Any]]) -> str:
+    langs = ", ".join((stack or {}).get("languages") or ()) or "not read yet"
+    surfaces = ", ".join(SURFACE_LABELS.get(x, x) for x in (stack or {}).get("surfaces") or ())
+    return f"The project's languages: {langs}." + (f" It is {surfaces}." if surfaces else "")
 
 
 def ask_model(connection: Connection, settings: Any, project_id: str, brief: str,
               close: list[dict[str, Any]], *, adapter: Any = None) -> dict[str, Any]:
-    """ONE decision through the one agent pipeline (AgentService.decide) for every close step of
-    the workflow: {"status": "decided", "assignments": {step_id: role_key}, "reasons": {...}},
-    or {"status": "no_model" | "undecided", "reason": ...}."""
+    """THE JUDGMENT: ONE decision through the one agent pipeline (AgentService.decide) for every
+    staffable step: {"status": "decided", "assignments": {step_id: role_key | "plain"},
+    "reasons": {...}, "suggestions": {step_id: role_key}}, or {"status": "no_model" |
+    "undecided", "reason": ...}. Each `close` item is {step_id, label, plain, stack,
+    candidates: [{role_key, name, about, notes}]}."""
     from .agent_decision import Candidate
     from .agent_service import NO_MODEL, AgentService
 
-    lines = []
+    lines = [_stack_line(close[0].get("stack") if close else None), ""]
     for item in close:
         lines.append(f"Step '{item['step_id']}' ({item['label']}):")
+        lines.append(f"  - {PLAIN}: keep the plain role agent "
+                     f"({item.get('plain') or 'whoever is on duty'})")
         for c in item["candidates"]:
-            lines.append(f"  - {c['role_key']}: {c['name']} — {c['mission'][:200]}"
-                         + (f" [template: {c['template']}]" if c.get("template") else ""))
+            notes = f" ({'; '.join(c['notes'])})" if c.get("notes") else ""
+            lines.append(f"  - {c['role_key']}: {c['name']} — {c['about']}{notes}")
     candidates = [
-        Candidate("assign", "Put the named agent on each step listed.", label="Assign",
+        Candidate("assign", "Answer for each step listed: one of its agents, or plain.",
+                  label="Assign",
                   arguments={"properties": {
                       "assignments": {"type": "object", "description":
-                                      "{step id: role_key}, one of that step's listed agents"},
+                                      "{step id: role_key from that step's list, or 'plain'}"},
                       "reasons": {"type": "object",
-                                  "description": "{step id: why, in a few words}"}},
+                                  "description": "{step id: why, in one line}"},
+                      "suggestions": {"type": "object", "description":
+                                      "optional {step id: role_key from that step's list}: for "
+                                      "a step kept plain, the one specialist worth offering"}},
                       "required": ["assignments"]}),
-        Candidate("keep_defaults", "Keep the workflow's default agents.", acts=False,
+        Candidate("keep_defaults", "Keep the plain role agent on every step.", acts=False,
                   label="Keep defaults")]
     decision = AgentService(settings).decide(
         connection, project_id=project_id, actor="boss", external_ref="",
         ref=f"step_staffing:{project_id}", agent="BOSS's step staffing",
-        situation=("A workflow run is about to start from the prompt below. For each listed "
-                   "step, pick the ONE agent from its own list whose work best fits what the "
-                   "prompt asks for. Every listed agent can already do the step; choosing grants "
-                   "nothing."),
+        situation=("A workflow run is about to start from the prompt below, on the project "
+                   "described. For each listed step, pick the ONE agent from its own list whose "
+                   "speciality is what this prompt and this project need, or 'plain' to keep "
+                   "the plain role agent. Pick a specialist only when its speciality clearly "
+                   "matches the work and the project's stack; a shared word is not a match, and "
+                   "a wrong specialist costs more than the plain role. Every listed agent can "
+                   "already do the step; choosing grants nothing."),
         message=brief[:2000] + "\n\n" + "\n".join(lines), choices=candidates,
         min_confidence=0.0, adapter=adapter)
     if decision.decided and decision.action == "assign":
         args = decision.arguments or {}
         return {"status": "decided", "assignments": dict(args.get("assignments") or {}),
                 "reasons": dict(args.get("reasons") or {}),
+                "suggestions": dict(args.get("suggestions") or {}),
                 "reason": decision.reason or "", "cost_usd_micros": decision.cost_usd_micros}
     if decision.decided:
-        return {"status": "decided", "assignments": {}, "reasons": {},
+        return {"status": "decided", "assignments": {}, "reasons": {}, "suggestions": {},
                 "reason": decision.reason or "kept the defaults",
                 "cost_usd_micros": decision.cost_usd_micros}
     if decision.status == NO_MODEL:
@@ -996,7 +934,7 @@ def propose(connection: Connection, settings: Any, project_id: str, spec: dict[s
     if model_ready is None:
         model_ready = _model_ready(connection, settings, project_id)
     one_call = None
-    if decide is not None:
+    if decide is not None and judgment_enabled(settings):
         def one_call(close: list[dict[str, Any]]) -> dict[str, Any]:
             return decide(connection, settings, project_id, brief, close)
 
@@ -1004,7 +942,8 @@ def propose(connection: Connection, settings: Any, project_id: str, spec: dict[s
                 passport=_Passports(connection, project_id),
                 stack=project_stack(connection, project_id) if brief.strip() else {},
                 experience=_experience(connection, project_id) if brief.strip() else {},
-                model_ready=bool(model_ready), decide=one_call)
+                model_ready=bool(model_ready), decide=one_call, cache=True,
+                scope=project_id)
 
 
 def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, settings: Any,
@@ -1012,10 +951,13 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
          experience: Optional[dict[str, dict[str, tuple[int, int]]]] = None,
          model_ready: bool = True,
          decide: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]] = None,
-         enabled_: bool = True, stack: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+         enabled_: bool = True, stack: Optional[dict[str, Any]] = None,
+         cache: bool = False, scope: str = "") -> dict[str, Any]:
     """THE PROPOSAL, over agents already read (`_profiles`): pure, so the staffing matrix is
-    tested without a database. `decide(close_steps)` is the ONE batched call, made only when a
-    step is close; None is "no model answered"."""
+    tested without a database. `decide(steps)` is the ONE judgment over every staffable step's
+    shortlist; None is "no judgment here" (the plain role agents run, `weak`). `cache` reuses a
+    judgment of the same prompt, stack and shortlists in `scope` (the project) for
+    JUDGED_SECONDS."""
     out: dict[str, Any] = {"version": VERSION, "enabled": enabled_, "brief": brief[:300],
                            "at": datetime.now(timezone.utc).isoformat(), "steps": {},
                            "model": {"connected": bool(model_ready), "asked": False,
@@ -1064,20 +1006,65 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
         if cap_key in FOLLOWS:
             followers.append((step, leader))
         if ranked and len(close) < MAX_MODEL_STEPS:
-            top = ranked[0]["score"]
-            near = [r for r in ranked if top - r["score"] < CLOSE_MARGIN][:MODEL_CHOICES]
             close.append({"step_id": sid, "label": _label(step), "side": _side(cap_key),
-                          "candidates": [
-                {"role_key": r["role_key"], "name": by_key[r["role_key"]]["name"],
-                 "mission": by_key[r["role_key"]]["mission"],
-                 "template": (by_key[r["role_key"]].get("template") or {}).get("name") or ""}
-                for r in near]})
+                          "plain": entry.get("agent") or "", "stack": stack or {},
+                          "candidates": [_candidate(by_key[r["role_key"]], r) for r in ranked],
+                          "templates": {r["role_key"]: r.get("template") for r in ranked}})
     if close:
-        _decide_close(close, out, decide, sides)
+        _decide_close(close, out, _cached_judgment(scope, brief, stack, decide)
+                      if cache and decide
+                      else decide, sides)
         # A step that follows another follows its FINAL agent, after the decision.
         for step, leader in followers:
             out["steps"][str(step["id"])] = _absent_default(staff(step, leader)[0], on_duty)
     return out
+
+
+def _candidate(agent: dict[str, Any], ranked: dict[str, Any]) -> dict[str, Any]:
+    """A shortlisted agent as the judgment reads it: name, one line about it, soft notes."""
+    template = agent.get("template") if isinstance(agent.get("template"), dict) else {}
+    return {"role_key": agent["role_key"], "name": agent.get("name") or agent["role_key"],
+            "about": _about(template.get("description") or agent.get("mission")),
+            "template": template.get("name") or "", "notes": list(ranked.get("notes") or [])}
+
+
+#: A judgment is reused for this long for the same prompt, stack and shortlists.
+JUDGED_SECONDS = 600
+_JUDGED: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _judgment_key(scope: str, brief: str, stack: Optional[dict[str, Any]],
+                  close: list[dict[str, Any]]) -> str:
+    import hashlib
+    import json
+
+    body = json.dumps({"scope": scope, "brief": brief, "stack": stack or {},
+                       "steps": [[c["step_id"], c.get("plain") or "",
+                                  [x["role_key"] for x in c["candidates"]]] for c in close]},
+                      sort_keys=True, default=str)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _cached_judgment(scope: str, brief: str, stack: Optional[dict[str, Any]],
+                     decide: Callable[[list[dict[str, Any]]], dict[str, Any]]
+                     ) -> Callable[[list[dict[str, Any]]], dict[str, Any]]:
+    """`decide`, answered from the cache when the same judgment was made within JUDGED_SECONDS.
+    Only a decided answer is kept: a missing model is asked again next time."""
+    import time
+
+    def cached(close: list[dict[str, Any]]) -> dict[str, Any]:
+        key = _judgment_key(scope, brief, stack, close)
+        now = time.monotonic()
+        for stale in [k for k, (at, _) in _JUDGED.items() if now - at >= JUDGED_SECONDS]:
+            _JUDGED.pop(stale, None)
+        if key in _JUDGED:
+            return {**_JUDGED[key][1], "cached": True, "cost_usd_micros": 0}
+        answer = decide(close)
+        if answer.get("status") == "decided":
+            _JUDGED[key] = (now, dict(answer))
+        return answer
+
+    return cached
 
 
 def _absent_default(entry: dict[str, Any], on_duty: set[str]) -> dict[str, Any]:
@@ -1109,54 +1096,73 @@ def _label(step: dict[str, Any]) -> str:
 def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
                   decide: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]],
                   sides: Optional[dict[str, set[str]]] = None) -> None:
+    """Apply THE JUDGMENT to every staffable step. Each entry was made as its plain role agent,
+    `weak` with no suggestion; it moves only to a pick from its OWN shortlist, never to an agent
+    on the other side of this run. "plain", an unknown pick, no answer or an error keep it."""
     out["model"].update({"asked": decide is not None, "status": "asked",
                          "steps": [c["step_id"] for c in close]})
     if decide is None:
-        # NO MODEL IS ASKED HERE (a start inside a transaction, a schedule, a child run): the
-        # rule's choice stands, and says so.
+        # NO JUDGMENT HERE (a start inside a transaction, a schedule, a child run, the switch
+        # off): the plain role agents run, and say so.
         out["model"]["status"] = "not_asked"
         for item in close:
-            out["steps"][item["step_id"]]["why"] += " (settled by rule; no model is asked here)"
+            out["steps"][item["step_id"]]["why"] += " (no model judges the prompt here)"
         return
     try:
         answer = decide(close)
-    except Exception as exc:  # noqa: BLE001 — a failed decision keeps the rule's answer
-        _log.info("step staffing: the decision failed: %s", exc)
+    except Exception as exc:  # noqa: BLE001 — a failed judgment keeps the plain role agents
+        _log.info("step staffing: the judgment failed: %s", exc)
         answer = {"status": "no_model", "reason": f"{type(exc).__name__}"}
     status = str(answer.get("status") or "undecided")
     out["model"].update({"status": status, "reason": str(answer.get("reason") or "")[:300]})
+    if answer.get("cached"):
+        out["model"]["cached"] = True
     if answer.get("cost_usd_micros"):
         out["model"]["cost_usd_micros"] = int(answer["cost_usd_micros"])
     if status != "decided":
         for item in close:
-            entry = out["steps"][item["step_id"]]
-            entry["why"] += (" (no model answered, so the rule's choice stands)"
-                             if status == "no_model" else " (the model did not decide)")
+            out["steps"][item["step_id"]]["why"] += (
+                " (no model answered, so the plain role agent runs it)" if status == "no_model"
+                else " (the model did not decide, so the plain role agent runs it)")
         return
     assignments = answer.get("assignments") or {}
     reasons = answer.get("reasons") or {}
+    suggestions = answer.get("suggestions") or {}
     for item in close:
         sid = item["step_id"]
-        allowed = {c["role_key"] for c in item["candidates"]}
-        picked = str(assignments.get(sid) or "").strip().lower()
-        if picked not in allowed:
-            continue  # outside the step's own list: never taken, the rule's choice stands
-        side = item.get("side") or ""
-        if side and sides and picked in sides["check" if side == "build" else "build"]:
-            continue  # it is on the other side of this run: whoever builds never checks
         entry = out["steps"][sid]
-        previous = entry.get("agent")
-        alternatives = [a for a in entry.get("alternatives") or [] if a["role_key"] != picked]
-        if previous and previous != picked:
-            alternatives.insert(0, {"role_key": previous, "score": None,
-                                    "why": "the rule's choice"})
-        if side and sides:
-            sides[side].discard(previous or "")
-            sides[side].add(picked)
-        entry.update({"agent": picked, "how": "model",
-                      "why": str(reasons.get(sid) or "picked by the decision model for this "
-                                 "prompt")[:300],
-                      "alternatives": alternatives[:ALTERNATIVES]})
+        allowed = {c["role_key"] for c in item["candidates"]}
+        plain = item.get("plain") or ""
+        picked = str(assignments.get(sid) or "").strip().lower()
+        side = item.get("side") or ""
+        crosses = bool(side and sides and picked in sides["check" if side == "build" else "build"])
+        reason = str(reasons.get(sid) or "").strip()[:300]
+        if picked in allowed and picked != plain and not crosses:
+            previous = entry.get("agent")
+            alternatives = [a for a in entry.get("alternatives") or [] if a["role_key"] != picked]
+            if previous:
+                alternatives.insert(0, {"role_key": previous, "score": None,
+                                        "why": "the plain role agent"})
+            if side and sides:
+                sides[side].discard(previous or "")
+                sides[side].add(picked)
+            for key in UNJUDGED:
+                entry.pop(key, None)
+            entry.update({"agent": picked, "how": "model",
+                          "why": reason or "judged the best fit for this prompt and project",
+                          "alternatives": alternatives[:ALTERNATIVES]})
+            continue
+        # Plain: asked for, or an answer outside the shortlist (never taken).
+        suggested = str(suggestions.get(sid) or "").strip().lower()
+        suggested = suggested if suggested in allowed and suggested != plain else ""
+        entry.update({"weak": True, "suggested": suggested or None,
+                      "suggested_template": (item.get("templates") or {}).get(suggested)
+                      if suggested else None})
+        if picked == PLAIN or picked == plain:
+            entry["why"] = ("the plain role agent: " + reason) if reason else \
+                "judged: no specialist here fits this prompt better than the plain role agent"
+        else:
+            entry["why"] += " (the judgment named no agent from this step's list)"
 
 
 # ── At start ─────────────────────────────────────────────────────────────────────────────────
