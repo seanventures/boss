@@ -1,0 +1,154 @@
+/**
+ * THE START CARD'S AGENTS (BOSSAPP-1568, wireframe boss-start-card-agents-wireframes.html):
+ * who BOSS picked for every step of the work New work would start, and the person's swaps.
+ *
+ *   POST /v1/projects/{id}/work/staffing   the card: {steps[], start_agents, refused[], counts,
+ *                                          model, can_start, can_add_agents}  (project:read)
+ *   POST /v1/projects/{id}/work            Start, with `step_agents` = the swaps (this run only)
+ *
+ * The card is collapsed by default (G1): one line, "Agents picked for N steps · Change". The
+ * engine decides everything here — what may be swapped, who may take a step, what a swap moves
+ * (Preview follows Build; whoever builds never checks) — and the console only shows it.
+ */
+import { apiWrite } from "./api-write";
+import { a, isPxDemo, n, o, parseAgent, s, type Agent } from "./project-experience";
+
+type R = Record<string, unknown>;
+
+export type StepTag = "prompt" | "default" | "follows" | "fixed" | "you" | "picked" | "moved" | "auto";
+export type Signal = { kind: string; label: string; value: string };
+export type Candidate = Agent & {
+  roleName: string; template: { id: string; name: string } | null; skills: string[]; score: number;
+  eligible: boolean; blockedBy: "sod" | "skill" | "passport" | "paused" | null; blockedWhy: string;
+  bossPick: boolean; isDefault: boolean;
+};
+export type TemplateOffer = { templateId: string; name: string; division: string; fit: number; why: string };
+export type CardStep = {
+  id: string; label: string; you: boolean; approve: string; agent: Agent | null; how: string; tag: StepTag;
+  why: string; whyShort: string; defaultKey: string; follows: string; previous: string; swappable: boolean;
+  lockedWhy: string; weak: boolean; bestFit: number | null; suggest: TemplateOffer | null; signals: Signal[];
+  candidates: Candidate[]; templates: TemplateOffer[];
+};
+export type Refused = { stepId: string; roleKey: string; reason: string };
+export type AgentsCard = {
+  enabled: boolean; available: boolean; reason: string; steps: CardStep[]; startAgents: Record<string, string>;
+  refused: Refused[]; pending: boolean; canStart: boolean; canAddAgents: boolean;
+  counts: { steps: number; agents: number; staffed: number; you: number; moved: number; weak: number };
+  model: { connected: boolean; asked: boolean; status: string; cached: boolean; steps: number };
+};
+
+const TAGS: StepTag[] = ["prompt", "default", "follows", "fixed", "you", "picked", "moved", "auto"];
+const BLOCKS = ["sod", "skill", "passport", "paused"] as const;
+
+const offer = (v: unknown): TemplateOffer | null => {
+  const x = o(v);
+  return s(x.template_id) ? { templateId: s(x.template_id), name: s(x.name), division: s(x.division), fit: n(x.fit), why: s(x.why) } : null;
+};
+
+export function parseCard(v: unknown): AgentsCard {
+  const x = o(v);
+  const c = o(x.counts);
+  const m = o(x.model);
+  return {
+    enabled: x.enabled !== false, available: x.available === true, reason: s(x.reason),
+    steps: a(x.steps).map((z): CardStep => {
+      const y = o(z);
+      return {
+        id: s(y.id), label: s(y.label), you: y.you === true, approve: s(y.approve), agent: parseAgent(y.agent), how: s(y.how),
+        tag: (TAGS as string[]).includes(s(y.tag)) ? (s(y.tag) as StepTag) : "default",
+        why: s(y.why), whyShort: s(y.why_short), defaultKey: s(y.default), follows: s(y.follows), previous: s(y.previous),
+        swappable: y.swappable === true, lockedWhy: s(y.locked_why), weak: y.weak === true,
+        bestFit: typeof y.best_fit === "number" ? y.best_fit : null, suggest: offer(y.suggest_template),
+        signals: a(y.signals).map((g) => ({ kind: s(o(g).kind), label: s(o(g).label), value: s(o(g).value) })),
+        candidates: a(y.candidates).map((q): Candidate => {
+          const w = o(q);
+          const t = o(w.template);
+          const agent = parseAgent(w) ?? { name: s(w.role_key), role_key: s(w.role_key), avatar: "" };
+          return {
+            ...agent, roleName: s(w.role), template: s(t.name) ? { id: s(t.id), name: s(t.name) } : null,
+            skills: a(w.skills).map((k) => s(k)).filter(Boolean), score: n(w.score), eligible: w.eligible === true,
+            blockedBy: (BLOCKS as readonly string[]).includes(s(w.blocked_by)) ? (s(w.blocked_by) as Candidate["blockedBy"]) : null,
+            blockedWhy: s(w.blocked_why), bossPick: w.boss_pick === true, isDefault: w.is_default === true,
+          };
+        }),
+        templates: a(y.templates).map(offer).filter((t): t is TemplateOffer => t !== null),
+      };
+    }).filter((z) => z.id),
+    startAgents: Object.fromEntries(Object.entries(o(x.start_agents)).map(([k, w]) => [k, s(w)])),
+    refused: a(x.refused).map((r) => ({ stepId: s(o(r).step_id), roleKey: s(o(r).role_key), reason: s(o(r).reason) })),
+    pending: x.pending === true, canStart: x.can_start !== false, canAddAgents: x.can_add_agents === true,
+    counts: { steps: n(c.steps), agents: n(c.agents), staffed: n(c.staffed), you: n(c.you), moved: n(c.moved), weak: n(c.weak) },
+    model: { connected: m.connected === true, asked: m.asked === true, status: s(m.status), cached: m.cached === true, steps: n(m.steps) },
+  };
+}
+
+export const staffingPath = (projectId: string) => `/v1/projects/${encodeURIComponent(projectId)}/work/staffing`;
+
+/** The card for this start (the same body Start sends, plus the swaps). A background read: never
+ *  a press, so typing never holds a press scope. Null when it could not be read (the card then
+ *  says so, and Start works without it). */
+export async function loadStartCardAgents(projectId: string, body: R, picks: Record<string, string>,
+                                          signal?: AbortSignal): Promise<{ card: AgentsCard | null; error: string }> {
+  if (isPxDemo()) return { card: parseCard(DEMO_CARD(picks)), error: "" };
+  try {
+    const res = await apiWrite(staffingPath(projectId), {
+      method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal,
+      body: JSON.stringify({ ...body, ...(Object.keys(picks).length ? { step_agents: picks } : {}) }),
+    });
+    let parsed: unknown = null;
+    try { parsed = await res.json(); } catch { /* empty */ }
+    if (!res.ok) return { card: null, error: s(o(o(parsed).detail).message) || s(o(parsed).message) || `The API answered ${res.status}.` };
+    return { card: parseCard(parsed), error: "" };
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") return { card: null, error: "" };
+    return { card: null, error: e instanceof Error ? e.message : "no answer" };
+  }
+}
+
+/** The collapsed line's words (G1): "Agents picked for 7 steps". */
+export function chipWords(card: AgentsCard | null, loading: boolean): string {
+  if (!card) return loading ? "Picking agents for this prompt…" : "Agents for each step";
+  const k = card.counts.staffed;
+  return `Agents picked for ${k} step${k === 1 ? "" : "s"}`;
+}
+
+/** The panel's summary line (A2 note 4): was a model asked, and that nothing is granted. */
+export function decidedWords(card: AgentsCard): string {
+  const m = card.model;
+  const how = card.pending ? "The decision model is still judging; Start never waits for it"
+    : m.status === "decided" ? (m.cached ? "Decided by one model call, kept" : "Decided by one batched model call")
+    : !m.connected ? "Decided by rule · no model connected"
+    : m.status === "not_needed" ? "Decided by rule · no model call" : "Decided by rule · the model did not decide";
+  return how;
+}
+
+/** The swaps to keep after a card answered: a refused one is dropped (its reason is shown). */
+export function keptPicks(picks: Record<string, string>, card: AgentsCard): Record<string, string> {
+  const refused = new Set(card.refused.map((r) => `${r.stepId}=${r.roleKey}`));
+  return Object.fromEntries(Object.entries(picks).filter(([k, v]) => !refused.has(`${k}=${v}`)));
+}
+
+/** Sample mode (px_demo=1): the wireframe's Feature delivery card. */
+function DEMO_CARD(picks: Record<string, string>): R {
+  const ag = (role_key: string, name: string) => ({ role_key, name, avatar: "" });
+  const cand = (role_key: string, name: string, score: number, extra: R = {}) => ({ ...ag(role_key, name), role: name, score, skills: [], eligible: true, ...extra });
+  const build = picks.build || "frontend_engineer";
+  const names: Record<string, string> = { frontend_engineer: "Frontend Engineer", backend_engineer: "Backend Engineer", engineering_captain: "Engineering Captain" };
+  return {
+    enabled: true, available: true, can_start: true, can_add_agents: true, start_agents: picks.build ? { build, preview: build } : {}, refused: [],
+    counts: { steps: 6, agents: 4, staffed: 4, you: 2, moved: 2, weak: 0 }, model: { connected: true, asked: true, status: "decided", cached: false, steps: 2 },
+    steps: [
+      { id: "research", label: "Research", agent: ag("pm", "Product Manager"), how: "default", tag: "default", why_short: "workflow default", why: "The workflow's default.", swappable: false, locked_why: "Named by the workflow." },
+      { id: "prd", label: "PRD", you: true, approve: "the PRD", how: "gate", tag: "you", why_short: "a person answers", locked_why: "A gate: a person answers it." },
+      { id: "build", label: "Build", agent: ag(build, names[build] ?? build), how: picks.build ? "picked" : "model", tag: picks.build ? "picked" : "prompt",
+        why_short: picks.build ? "you picked it" : "React UI fits", why: "Fits this prompt better than the Engineering Captain.", default: "engineering_captain", swappable: true,
+        signals: [{ kind: "brief_fit", label: "Fits the prompt", value: "0.41" }],
+        candidates: [cand("frontend_engineer", "Frontend Engineer", 0.41, { boss_pick: true }), cand("backend_engineer", "Backend Engineer", 0.24),
+                     cand("engineering_captain", "Engineering Captain", 0.22, { is_default: true }),
+                     cand("adversarial_reviewer", "Adversarial Reviewer", 0.1, { eligible: false, blocked_by: "skill", blocked_why: "Does other work than Engineering Captain" })] },
+      { id: "preview", label: "Preview", agent: ag(build, names[build] ?? build), how: "follows", tag: "follows", follows: "build", why_short: "follows Build", why: "Starts the app it built.", swappable: true, candidates: [] },
+      { id: "review", label: "Review", agent: ag("adversarial_reviewer", "Adversarial Reviewer"), how: "default", tag: "default", why_short: "workflow default", why: "Whoever builds never reviews.", swappable: true, candidates: [] },
+      { id: "deploy", label: "Deploy", you: true, approve: "the deploy", how: "gate", tag: "you", why_short: "a person answers", locked_why: "A gate: a person approves the deploy." },
+    ],
+  };
+}

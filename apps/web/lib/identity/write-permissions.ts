@@ -317,6 +317,9 @@ export const WRITE_HELPERS: Readonly<Record<string, WriteGate | readonly Permiss
 
   // lib/new-work.ts — New work › Helm's understanding turn (POST /v1/projects/{id}/work/understand)
   "lib/new-work.ts#understand": "assistant:chat",
+  // lib/start-card-agents.ts — New work › the start card's agents (POST /v1/projects/{id}/work/staffing,
+  // BOSSAPP-1568): a read sent as a POST; the swaps themselves ride on Start (workflow_run:start).
+  "lib/start-card-agents.ts#loadStartCardAgents": "project:read",
 };
 
 /** Dispatchers: the first string literal a call passes names the operation. */
