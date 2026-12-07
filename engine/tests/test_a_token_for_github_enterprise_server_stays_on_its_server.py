@@ -122,3 +122,68 @@ def test_the_token_is_checked_on_the_server_and_the_connection_keeps_it():
                 accept_database_fallback=True, actor="test", http=_fake_http(seen),
                 server_url="https://github.com")
     assert refused.value.status == 409 and refused.value.detail["state"] == "different_server"
+
+
+def test_a_name_that_rebinds_to_metadata_after_the_paste_is_refused_at_connect(monkeypatch):
+    """Review of #484 (DNS rebinding): the address is checked again when BOSS connects, and the
+    request goes to the CHECKED address with the name kept for TLS and Host. A resolver that
+    answers a public address first and 169.254.169.254 next never gets the second request."""
+    import socket
+
+    import httpx
+
+    from boss_engine.identity import github_urls
+    from boss_engine.services import setup_checks
+
+    answers = iter(["93.184.215.14", "169.254.169.254"])
+
+    def getaddrinfo(host, port, *a, **k):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers), port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    sent: list[dict] = []
+
+    def request(method, url, *, headers=None, json=None, timeout=None, follow_redirects=None,
+                extensions=None):
+        sent.append({"url": url, "headers": headers, "extensions": extensions})
+        return httpx.Response(200, json={"login": "gw-bot"})
+
+    monkeypatch.setattr(httpx, "request", request)
+    url = "https://rebind.example/api/v3/user"
+    first = setup_checks.default_http("GET", url, headers={"Authorization": "token x"})
+    assert first.status == 200
+    assert sent[0]["url"] == "https://93.184.215.14/api/v3/user"
+    assert sent[0]["headers"]["Host"] == "rebind.example"
+    assert sent[0]["extensions"] == {"sni_hostname": "rebind.example"}
+    second = setup_checks.default_http("GET", url, headers={"Authorization": "token x"})
+    assert second.status == 0 and "UnsafeServerAddress" in str(second.error)
+    assert len(sent) == 1                                   # never sent to the metadata address
+
+    # check_send, the send point every adapter calls, applies the same rule now.
+    answers2 = iter(["93.184.215.14", "169.254.169.254"])
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda host, port, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                                                      (next(answers2), port))])
+    token = github_urls.tag("not-a-real-token", "https://rebind.example/api/v3")
+    github_urls.check_send(token, "https://rebind.example/api/v3/user")
+    with pytest.raises(github_urls.UnsafeServerAddress):
+        github_urls.check_send(token, "https://rebind.example/api/v3/user")
+
+
+def test_a_private_server_the_operator_listed_is_pinned_and_reached(monkeypatch):
+    import socket
+
+    import httpx
+
+    from boss_engine.services import setup_checks
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.30.40", port))])
+    sent: list[str] = []
+    monkeypatch.setattr(httpx, "request", lambda method, url, **k: (
+        sent.append(url), httpx.Response(200, json={}))[1])
+    refused = setup_checks.default_http("GET", "https://ghes.corp.example/api/v3/user", headers={})
+    assert refused.status == 0 and not sent
+    monkeypatch.setenv(setup_actions.PRIVATE_SERVERS_ENV, "ghes.corp.example")
+    ok = setup_checks.default_http("GET", "https://ghes.corp.example/api/v3/user", headers={})
+    assert ok.status == 200 and sent == ["https://10.20.30.40/api/v3/user"]

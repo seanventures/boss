@@ -150,7 +150,26 @@ def test_a_named_folder_is_mounted_read_write_at_the_fixed_path_in_api_and_worke
         assert service["environment"]["BOSS_CONFIG_TARGET_MOUNTS"] == f"{MOUNT_ROOT}/gateway"
 
 
-def test_the_mounted_folder_is_a_deploy_root_and_a_target_beneath_it_is_allowed():
+@pytest.fixture()
+def isolated(monkeypatch):
+    monkeypatch.setenv("BOSS_SANDBOX_ISOLATION", "required")
+
+
+@pytest.mark.parametrize("value", ["off", "auto", ""])
+def test_the_mounts_are_no_root_unless_builds_are_isolated_in_this_process(monkeypatch, value):
+    """Review of #484: a shell-exported BOSS_SANDBOX_ISOLATION=off overrides .env in compose, so
+    the engine checks again: the mounted folders are roots only under `required`."""
+    if value:
+        monkeypatch.setenv("BOSS_SANDBOX_ISOLATION", value)
+    else:
+        monkeypatch.delenv("BOSS_SANDBOX_ISOLATION", raising=False)
+    s = Settings(BOSS_CONFIG_DEPLOY_ROOTS="/srv/own",
+                 BOSS_CONFIG_TARGET_MOUNTS=f"{MOUNT_ROOT}/gateway")
+    assert config_deploy.deploy_roots(s) == ["/srv/own"]
+    assert config_deploy.root_problem(s, f"{MOUNT_ROOT}/gateway/staging") is not None
+
+
+def test_the_mounted_folder_is_a_deploy_root_and_a_target_beneath_it_is_allowed(isolated):
     s = Settings(BOSS_CONFIG_DEPLOY_ROOTS="", BOSS_CONFIG_TARGET_MOUNTS=f"{MOUNT_ROOT}/gateway")
     assert config_deploy.deploy_roots(s) == [f"{MOUNT_ROOT}/gateway"]
     assert config_deploy.root_problem(s, f"{MOUNT_ROOT}/gateway/staging/partners") is None
@@ -291,7 +310,7 @@ def test_a_refused_folder_never_blocks_a_stop(install, tmp_path):
     assert out.returncode != 0
 
 
-def test_boss_owned_roots_stay_roots_beside_the_mounts():
+def test_boss_owned_roots_stay_roots_beside_the_mounts(isolated):
     """PR #485 keeps a sample project's gateways in BOSS's own artifacts volume
     (<artifacts>/sample-gateways), a deploy root that is not a host mount: the mounts add roots
     and take none away."""

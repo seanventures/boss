@@ -160,40 +160,33 @@ def server_api_base(settings: Any, server_url: Optional[str]) -> str:
     return github_urls.api_base_for_web(f"https://{host}{f':{port}' if port else ''}")
 
 
-#: GitHub Enterprise Servers on a private network the operator allows a pasted token to be sent
-#: to (`.env`, comma-separated host names or addresses, exact). Empty: only public addresses.
-PRIVATE_SERVERS_ENV = "BOSS_GITHUB_PRIVATE_SERVERS"
+#: The operator's list of private GitHub Enterprise Servers (github_urls.PRIVATE_SERVERS_ENV).
+from ..identity.github_urls import PRIVATE_SERVERS_ENV  # noqa: E402
 
 
 def _server_address_problem(host: str, port: int) -> None:
-    """A token is sent to this server, so where it resolves matters (BOSSAPP-1593 review): never
-    loopback, link-local (cloud metadata), multicast or unspecified; a private address only when
-    the operator listed the server in BOSS_GITHUB_PRIVATE_SERVERS (an on-premises GHES)."""
-    import ipaddress
-    import os
+    """A token is sent to this server, so where it resolves matters (review of #484): the one
+    rule (github_urls.address_problem) — never loopback, link-local (cloud metadata), multicast
+    or unspecified; a private address only when listed in BOSS_GITHUB_PRIVATE_SERVERS. Checked
+    again at every connect (setup_checks.default_http pins the checked address)."""
     import socket
+
+    from ..identity import github_urls
 
     try:
         infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except (OSError, UnicodeError):
         raise SetupActionError(422, "bad_server_url", "Server address",
                                f"BOSS cannot resolve {host}. Check the address.") from None
-    allowed = {h.strip().lower() for h in os.environ.get(PRIVATE_SERVERS_ENV, "").split(",")
-               if h.strip()}
     for info in infos:
-        try:
-            ip = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
-        except ValueError:
-            continue
-        if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-            raise SetupActionError(422, "bad_server_url", "Server address",
-                                   f"{host} is a loopback or link-local address; a token is "
-                                   "never sent there.")
-        if not ip.is_global and host not in allowed and str(ip) not in allowed:
+        why = github_urls.address_problem(host, str(info[4][0]))
+        if why and "private address" in why:
             raise SetupActionError(
                 422, "private_server", "Private server",
                 f"{host} is on a private network. If it is your GitHub Enterprise Server, the "
                 f"operator adds it to {PRIVATE_SERVERS_ENV} in .env and runs boss update.")
+        if why:
+            raise SetupActionError(422, "bad_server_url", "Server address", f"{why}.")
 
 
 def _dedupe_label(connection: Connection, project_id: str, login: str) -> str:

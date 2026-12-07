@@ -113,6 +113,14 @@ def deploy_roots(settings: Any) -> list[str]:
     BOSS_CONFIG_TARGET_DIRS: scripts/install/config_target_dirs.sh)."""
     raw = str(getattr(settings, "config_deploy_roots", "") or "")
     mounted = str(getattr(settings, "config_target_mounts", "") or "")
+    if mounted:
+        # DEFENCE IN DEPTH (review of #484): the mounted host folders are roots only while build
+        # sandboxes run as their own uids, as this process sees it — a shell-exported
+        # BOSS_SANDBOX_ISOLATION=off overrides .env in compose, past the installer's check.
+        from .sandbox_identity import mode as _isolation
+
+        if _isolation() != "required":
+            mounted = ""
     roots: list[str] = []
     for part in f"{raw},{mounted}".replace("\n", ",").split(","):
         part = part.strip()
