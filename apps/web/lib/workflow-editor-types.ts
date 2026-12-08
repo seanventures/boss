@@ -106,7 +106,9 @@ export type PublishedPack = { pack_id: string; name: string; summary: string; ve
 export type MarketPack = { id: string; source: "boss" | "org"; name: string; summary: string;
   publisher: string; version: string; updated_at: string | null;
   workflows: { key: string; name: string; description: string; steps: string[];
-               step_count?: number; inputs?: string[]; objective?: string }[];
+               step_count?: number; inputs?: string[]; objective?: string;
+               /** A template's standard: its start form and example brief. */
+               brief_key?: string | null }[];
   installed: boolean; installed_version: string | null; update_available: string | null;
   waiting: string[]; published_here: boolean;
   needs: PackNeed[];
@@ -132,10 +134,10 @@ export type MarketPack = { id: string; source: "boss" | "org"; name: string; sum
 export type PackState = "ready" | "needs" | "waiting" | "added" | "update";
 export type PackNeed = { key: string; label: string; ok: boolean; note: string | null;
   detail?: string | null;
-  /** Said in the confirm, never a lock: a document the team adds to run it. */
+  /** Said in the confirm, never a lock. Every other unmet need locks the card. */
   optional?: boolean;
   fix?: { kind: "sample"; keys: string[] } | { kind: "connector"; name: string }
-    | { kind: "knowledge"; area: string } | null };
+    | { kind: "knowledge"; area: string; tab?: string; label?: string } | null };
 export type PackSample = { key: string; label: string; detail: string };
 export type PackRules = { pack: string; name: string; count: number; schema: boolean;
   rulebook: string; includes: string[] };

@@ -723,7 +723,9 @@ function LibraryCard(p: CardProps) {
       {installed ? (
         <p className="wf-card-from" data-testid={`wf-card-from-market-${w.workflow_key}`}
            title={`${installed.pack_name}${installed.modified ? ". You changed it: updates wait for you." : ". Updates by itself."}`}>
-          from Library · v{installed.version ?? "?"}{installed.modified ? " · Modified" : ""}
+          {installed.source === "boss" ? (
+            <span className="wf-tag" data-kind="standard" data-testid={`wf-card-boss-${w.workflow_key}`}>BOSS</span>
+          ) : "from Library"} · v{installed.version ?? "?"}{installed.modified ? " · Modified" : ""}
         </p>
       ) : null}
       <p className="wf-card-desc" title={w.description || undefined} data-user-text>

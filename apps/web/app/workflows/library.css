@@ -673,7 +673,14 @@ button.wf-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .wf-boss-stripbar { gap: 8px; }
 .wf-boss-stripbar .wf-link { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-meta); }
 .wf-boss-menu { position: relative; display: inline-flex; }
-.wf-boss-pop { min-width: 200px; }
+/* The ⋯ menus float (Popover, portalled to the body, anchored under their button): rows of
+   ghost buttons, icon first, full width. */
+.wf-boss-menu-list { display: flex; flex-direction: column; gap: 2px; }
+.wf-boss-menu-list .wf-btn { justify-content: flex-start; width: 100%; border-color: transparent; }
+.wf-boss-menu-list .wf-btn:hover:not(:disabled) { background: var(--surface-2); }
+.wf-boss-card a.wf-btn, .wf-boss-card a.wf-btn:hover { text-decoration: none; }
+.wf-boss-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.wf-boss-chips .wf-tag { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
 .wf-boss-card {
   display: flex; flex-direction: column; gap: 8px; min-width: 0;
   padding: 14px 16px 12px; border: 1px solid var(--border); border-radius: var(--r-xl);
@@ -699,6 +706,13 @@ button.wf-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 
   border: 1px solid var(--green); border-radius: var(--r); background: var(--surface);
   color: var(--ink); font: var(--fs-body)/1.4 var(--sans); box-shadow: var(--shadow-sm);
 }
+/* Portalled to the body (library-boss-packs OnBody): pinned to the viewport's bottom, so the
+   10 s Undo is seen wherever the page is scrolled. */
+.wf-boss-toast-host {
+  position: fixed; inset-inline: 16px; bottom: 16px; z-index: var(--z-toast);
+  display: flex; justify-content: center; pointer-events: none;
+}
+.wf-boss-toast-host > .wf-boss-toast { pointer-events: auto; width: min(640px, 100%); box-shadow: var(--shadow-lg); }
 .wf-boss-toast > svg { color: var(--green); flex: none; }
 .wf-boss-toast-text { min-width: 0; flex: 1 1 220px; overflow-wrap: anywhere; }
 .wf-lib-empty-line { padding: 8px 12px; border-style: solid; font-size: var(--fs-body); }

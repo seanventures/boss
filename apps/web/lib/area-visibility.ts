@@ -24,5 +24,19 @@ export function areaVisibilityCss(ids: readonly string[]): string {
     return `.bx-content[data-active="${id}"] .frame > section:is([data-area="${id}"], :has([data-area="${id}"]))`;
   });
   if (selectors.length === 0) return "";
-  return `${selectors.join(",\n")} {\n  display: grid;\n  animation: bx-fade 280ms cubic-bezier(0.22, 1, 0.36, 1) both;\n}`;
+  return `${selectors.join(",\n")} {\n  display: grid;\n  animation: ${AREA_ENTER_ANIMATION};\n}`;
 }
+
+/**
+ * HOW AN AREA FADES IN: opacity only, and nothing kept once it ends.
+ *
+ * It used to be `bx-fade … both`, which moves the section with `transform` and keeps the end
+ * frame filled. A section carrying a transform is the containing block of every position:fixed
+ * thing inside it, so Workflows › Library's Add confirm centred itself on the 3,340px panel,
+ * about 1,500px below the viewport, and its Undo toast with it (UI walk L-1; Infra had a local
+ * `animation: none` for the same cause). `backwards` applies the first frame before it starts and
+ * nothing after it ends, so no area keeps an animation effect on its section either.
+ * tests/fixed-layers-escape-the-area-panel.test.ts pins both.
+ */
+export const AREA_ENTER_KEYFRAMES = "bx-area-in";
+export const AREA_ENTER_ANIMATION = `${AREA_ENTER_KEYFRAMES} 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards`;
