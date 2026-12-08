@@ -91,7 +91,8 @@ def _timed(fn):
 def test_a_card_read_answers_within_its_cap_while_the_model_is_slow(world, client, project,
                                                                     slow_model):
     cap = start_card_staffing.READ_WAIT_SECONDS + MARGIN_S
-    path = f"/v1/projects/{project}/work/staffing"
+    # The judgment is asked on its own route (workflow:run:start); the plain read never asks.
+    path = f"/v1/projects/{project}/work/staffing/judge"
     with world.acting_as(world.ctx(world.owner)):
         first, took = _timed(lambda: client.post(path, json={"kind": "feature", "text": UI}))
         assert first.status_code == 200, first.text
