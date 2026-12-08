@@ -73,7 +73,9 @@ def configure_openai_compatible_source(
     with begin(get_engine()) as connection:
         _require_actor(connection, payload.project_id, payload.actor, "entitlement_manage")
         secret_ref_id = payload.secret_ref_id
+        pasted = False
         if payload.credential and not secret_ref_id:
+            pasted = True
             stored = put_secret(
                 connection,
                 settings,
@@ -97,6 +99,7 @@ def configure_openai_compatible_source(
                 base_url=payload.base_url,
                 actor=payload.actor,
                 secret_ref_id=secret_ref_id,
+                pasted=pasted,
             )
         except EntitlementSourceNotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error

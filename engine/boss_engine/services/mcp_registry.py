@@ -1300,9 +1300,23 @@ def update_mcp_server(
     # keeps the one already stored. Changing the kind to `none` drops it.
     current_auth = _raw_auth(connection, project_id, server_id)
     auth = current_auth
+    retyped = False
     if "auth" in given:
+        validated = _validated_auth(given["auth"])
+        retyped = bool(str(validated.get("secret") or "").strip())
         auth = _stored_auth(connection, settings, project_id, name,
-                            _validated_auth(given["auth"]), actor=actor, keep=current_auth)
+                            validated, actor=actor, keep=current_auth)
+    kept_ref = str((current_auth or {}).get("secret_ref_id") or "")
+    if url_changed and kept_ref and not retyped \
+            and str((auth or {}).get("secret_ref_id") or "") == kept_ref:
+        # THE STORED TOKEN STAYS ON ITS STORED DESTINATION: it follows a new URL on the same
+        # server only. Re-pointed at another server, the next tool listing would send it there,
+        # so the token is pasted again with the new URL (or the auth set to none).
+        from .env_refs import same_destination
+
+        if not same_destination(str(current["url"] or ""), url):
+            raise McpServerError("Paste the token again: a saved token is only sent to the "
+                                 "server it was saved for.")
     row = _write_unique_name(connection, name, lambda: connection.execute(
         text(
             "UPDATE mcp_servers SET name = :name, url = :url, transport = :transport, "

@@ -129,9 +129,57 @@ def scrub(text_value: str, *secrets: str) -> str:
     return out
 
 
+#: How fresh an unbound secret must be for an agent to claim it: the console writes it through
+#: /v1/secrets moments before registering (outside-agents-panel.tsx).
+CLAIM_WINDOW_MINUTES = 15
+
+
+def _claim_secret(connection: Connection, project_id: str, secret_ref: str, *,
+                  endpoint_url: str, written_by: tuple[str, ...]) -> None:
+    """A STORED SECRET STAYS ON ITS STORED DESTINATION. An outside agent may hold only a secret
+    written for it: one already bound to this agent server, or an unbound one the registering
+    person wrote moments ago (the console's two steps). Any other stored secret of the project
+    — a model key, a tracker token — is refused, since registering would send it as a Bearer to
+    an endpoint of the caller's choosing. The claim binds the secret to the endpoint's server."""
+    import json
+
+    from ..env_refs import _server_of
+
+    row = connection.execute(text(
+        "SELECT project_id, status, created_by, metadata, "
+        "created_at > now() - make_interval(mins => :w) AS fresh "
+        "FROM secret_refs WHERE id = :i"), {"i": secret_ref, "w": CLAIM_WINDOW_MINUTES}
+    ).mappings().first()
+    if not row or row["project_id"] != project_id or row["status"] not in ("active",):
+        raise ExternalAgentError("secret_ref_id is not an active secret of this project.")
+    metadata = row["metadata"] or {}
+    if isinstance(metadata, str):
+        metadata = json.loads(metadata or "{}")
+    scheme, host, port = _server_of(endpoint_url)
+    binding = f"external_agent:{scheme}://{host}:{port}"
+    bound = str(metadata.get("bound_to") or "")
+    if bound:
+        if bound != binding:
+            raise ExternalAgentError("that secret belongs to another destination; write a new "
+                                     "secret for this agent.")
+        return
+    if not (row["fresh"] and str(row["created_by"] or "") in {w for w in written_by if w}):
+        raise ExternalAgentError("write this agent's secret now (Add outside agent stores it); "
+                                 "a secret stored for something else is never sent to it.")
+    connection.execute(text(
+        "UPDATE secret_refs SET metadata = COALESCE(metadata, '{}'::jsonb) || "
+        "CAST(:m AS JSONB), updated_at = now() WHERE id = :i"),
+        {"m": json.dumps({"bound_to": binding}), "i": secret_ref})
+
+
 def register(connection: Connection, project_id: str, *, display_name: str, endpoint_url: str,
-             secret_ref: str, sponsor_principal_id: str, created_by: str) -> dict[str, Any]:
+             secret_ref: str, sponsor_principal_id: str, created_by: str,
+             secret_written_as: str = "") -> dict[str, Any]:
+    """`secret_written_as`: the actor name the console wrote the secret under (/v1/secrets
+    records the request's actor; `created_by` is the signed-in one)."""
     validate_endpoint(endpoint_url)
+    _claim_secret(connection, project_id, secret_ref, endpoint_url=endpoint_url,
+                  written_by=(created_by, secret_written_as))
     agent_id = f"ext_{uuid.uuid4().hex[:16]}"
     connection.execute(text(
         "INSERT INTO external_agents "

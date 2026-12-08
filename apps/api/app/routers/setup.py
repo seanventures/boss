@@ -485,9 +485,11 @@ def build_setup_router(
 
     @router.get("/v1/setup/models/{provider}/catalogue")
     @permit(P.SETUP_READ, scope=Scope.project(query="project_id"))
-    def get_model_catalogue(provider: str, project_id: str, source_id: str = "",
-                            base_url: str = "") -> dict[str, Any]:
-        """The provider's own model list, with the key this project stored for it."""
+    def get_model_catalogue(provider: str, project_id: str,
+                            source_id: str = "") -> dict[str, Any]:
+        """The provider's own model list, with the key this project stored for it — sent only
+        to the address stored with that key. There is no base_url here: a URL from the request
+        travels only with a key pasted in the same request (the POST below)."""
         with begin(engine) as connection:
             from apps.api.app import identity_guard
 
@@ -495,9 +497,11 @@ def build_setup_router(
                 connection, project_id,
                 identity_guard.named_other_actor() or actor_for(None), "entitlement_manage",
             )
-            names, prices = setup_actions.model_catalogue_with_prices(
-                connection, get_settings(), project_id, provider,
-                source_id=source_id, base_url=base_url)
+            try:
+                names, prices = setup_actions.model_catalogue_with_prices(
+                    connection, get_settings(), project_id, provider, source_id=source_id)
+            except setup_actions.SetupActionError as error:
+                fail(error)
         return {"models": names, "prices": prices}
 
     @router.post("/v1/setup/models/{provider}/catalogue")
@@ -508,9 +512,12 @@ def build_setup_router(
         with begin(engine) as connection:
             require_actor(connection, body.project_id, actor_for(body.actor),
                           "entitlement_manage")
-            names, prices = setup_actions.model_catalogue_with_prices(
-                connection, get_settings(), body.project_id, provider,
-                api_key=body.api_key or "", base_url=body.base_url or "")
+            try:
+                names, prices = setup_actions.model_catalogue_with_prices(
+                    connection, get_settings(), body.project_id, provider,
+                    api_key=body.api_key or "", base_url=body.base_url or "")
+            except setup_actions.SetupActionError as error:
+                fail(error)
         return {"models": names, "prices": prices}
 
     @router.put("/v1/setup/jobs/{job}", response_model=SetupView, response_model_by_alias=True)

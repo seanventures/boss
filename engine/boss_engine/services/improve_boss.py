@@ -1022,8 +1022,13 @@ def send_due(engine, settings: Any, *, now: Optional[datetime] = None,
         if ok_sent:
             # Something now sits at the collector under this id: a rotation must delete it.
             ident = identity(c)
-            if not ident.get("sent"):
-                _put(c, "improve_identity", {**ident, "sent": True})
+            # ...and the id's secret is bound to THAT collector: a signed delete carrying it
+            # goes only there (_delete_ids), never to a collector set later.
+            collectors = list(ident.get("collectors") or [])
+            if url not in collectors:
+                collectors.append(url)
+            if not ident.get("sent") or collectors != list(ident.get("collectors") or []):
+                _put(c, "improve_identity", {**ident, "sent": True, "collectors": collectors})
         _trim_log(c)
     return {"sent": ok_sent, "status": status, "error": error, "id": sid}
 
@@ -1111,7 +1116,16 @@ def _delete_ids(engine, settings: Any, idents: list[Mapping[str, str]],
         url = collector_url(endpoint(c, settings)[0], "delete")
     done, failed, last_error = [], [], None
     _LAST_DELETE_COUNTS.clear()
+    from .env_refs import same_destination
+
     for ident in idents:
+        bound = [str(u) for u in ident.get("collectors") or []]
+        if bound and not any(same_destination(u, url) for u in bound):
+            # THE SECRET STAYS ON ITS STORED DESTINATION: this id's data (and its secret) went
+            # to another collector; a collector set since never receives it.
+            failed.append(ident["id"])
+            last_error = "the collector changed since this id's data was sent; nothing was sent"
+            continue
         body = json.dumps(delete_request(ident), sort_keys=True).encode()
         gz = gzip.compress(body, mtime=0)
         status, error, answer = transmit_answer(settings, url, gz, post)
@@ -1150,7 +1164,8 @@ def rotate(engine, settings: Any, *, actor: str, project_id: str,
         # install remembers sending (a shared run, an export carried by hand, a flag lost to a
         # restore). It is KEPT, with its secret, when something was sent and no delete can go.
         if old.get("sent") or reachable:
-            ids = _retired(c) + [{"id": old["id"], "secret": old["secret"], "sent": bool(old.get("sent"))}]
+            ids = _retired(c) + [{"id": old["id"], "secret": old["secret"], "sent": bool(old.get("sent")),
+                                  "collectors": list(old.get("collectors") or [])}]
             _put(c, "improve_retired", {"ids": ids})
         _put(c, "improve_identity", new)
         _discard_pending(c)
@@ -1183,7 +1198,8 @@ def forget(engine, settings: Any, *, actor: str, project_id: str,
 
     with begin(engine) as c:
         cur = identity(c)
-        targets = _retired(c) + [{"id": cur["id"], "secret": cur["secret"]}]
+        targets = _retired(c) + [{"id": cur["id"], "secret": cur["secret"],
+                                  "collectors": list(cur.get("collectors") or [])}]
     deleted, failed, error = _delete_ids(engine, settings, targets, post)
     with begin(engine) as c:
         if cur["id"] in deleted:
