@@ -53,6 +53,9 @@ class SetupBody(BaseModel):
     #: A key the console chooses so it can read the rows before this answers (in memory, per org).
     setup_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{6,64}$")
     gateway: Optional[GatewayChoice] = None
+    #: The org's vacant CEO/CAO approval seats: "me" names the person (the default), "keep"
+    #: leaves every seat as it is (an org-wide change the person may decline).
+    approvers: Optional[str] = Field(default=None, pattern=r"^(me|keep)$")
     #: The project open now: the org's "BOSS samples" switch is read through it.
     project_id: Optional[str] = Field(default=None, max_length=120)
     #: Answer when the setup is done (the onboarding journey, a script); the console polls.
@@ -174,7 +177,10 @@ def setup_sample(sample_key: str, request: Request, payload: SetupBody) -> Any:
     try:
         _key_ok(sample_key)
         ctx = _context(request, payload.actor, payload.project_id)
-        options = {"gateway": payload.gateway.model_dump(exclude_none=True)} if payload.gateway else {}
+        options: dict[str, Any] = (
+            {"gateway": payload.gateway.model_dump(exclude_none=True)} if payload.gateway else {})
+        if payload.approvers:
+            options["approvers"] = payload.approvers
         return sample_projects.start_setup(ctx, sample_key, job_id=payload.setup_id,
                                            options=options, wait=payload.wait)
     except sample_projects.SampleError as error:

@@ -738,14 +738,38 @@ def connect_plan(connection: Any, settings: Any, project_id: Optional[str],
             "ok": not problems and reload["ok"]}
 
 
+def _holds_role(ctx: Context, permission: str, project_id: Optional[str]) -> bool:
+    """Whether the person's ROLES grant `permission` there, a fresh step-up aside (never raises).
+
+    For a READ gated on a step-up permission (Connect yours' choices): the PDP answers
+    step_up_required only after the permission was found in the person's base set, so a signed-in
+    session that is merely not fresh holds it. A key or an agent run never counts that way, and
+    every WRITE still checks the permission itself, fresh step-up included (`_checked`)."""
+    if ctx.auth is None:
+        return False
+    try:
+        ctx.check(permission, project_id)
+    except Exception as error:  # noqa: BLE001 — a refusal is a no, unless it is only step-up
+        detail = getattr(error, "detail", None)
+        code = detail.get("error") if isinstance(detail, dict) else None
+        return (code == "step_up_required" and ctx.auth.session is not None
+                and ctx.auth.credential is None and ctx.auth.run_token is None)
+    return True
+
+
+#: Who may connect a gateway, in words (the 403 and the console's disabled form say it).
+CONNECT_WHO = "an Owner or Admin of the organization"
+
+
 def may_connect(ctx: "Context", project_id: Optional[str]) -> bool:
     """Whether the person may see where a gateway's files go (deploy roots, host addresses):
-    deployment_target:manage at the sample project, or org-wide before it exists."""
+    deployment_target:manage at the sample project, or org-wide before it exists. A READ: the
+    role decides; the setup that writes the targets asks for a fresh step-up itself."""
     from ..identity.permissions_gen import P
 
     if ctx.auth is None:
         return True          # a pre-identity install: the transport key is the operator's
-    return _holds(ctx, P.DEPLOYMENT_TARGET_MANAGE.value, project_id or None)
+    return _holds_role(ctx, P.DEPLOYMENT_TARGET_MANAGE.value, project_id or None)
 
 
 def connect_options(connection: Any, settings: Any, ctx: "Context",
@@ -754,10 +778,14 @@ def connect_options(connection: Any, settings: Any, ctx: "Context",
     mounted config-target folders and the operator's roots), and the verified Fleet hosts the
     sample project may use (the org's verified ones before it exists). Raises SampleError 403
     for a person who may not manage deployment targets: they see neither."""
+    from ..identity.permissions_gen import P
     from . import config_deploy
 
     if not may_connect(ctx, project_id):
-        raise SampleError(403, "forbidden", "Connecting a gateway needs deployment_target:manage.")
+        raise SampleError(403, "forbidden",
+                          f"Only {CONNECT_WHO} can connect a gateway (deployment_target:manage). "
+                          "Use the stand-in, or ask one of them.",
+                          permission=P.DEPLOYMENT_TARGET_MANAGE.value, who=CONNECT_WHO)
     if project_id:
         from .deployment_fleet import usable_hosts_sql
 
@@ -875,6 +903,9 @@ def _step_approvers(ctx: Context, job: Job) -> str:
     from ..identity import approvals
     from ..identity.permissions_gen import P
 
+    if job.options.get("approvers") == "keep":
+        # The person chose to leave the org's approval seats alone (an org-wide change).
+        raise StepSkipped("Seats left as they are · name approvers in Identity › Approval seats")
     if ctx.auth is None or not ctx.principal_id:
         raise StepOwner("Owner sets this in Identity › Approval seats")
     _checked(ctx, P.APPROVAL_RULE_MANAGE.value, None)
@@ -1053,6 +1084,11 @@ def _clean_options(raw: dict[str, Any]) -> dict[str, Any]:
             options["ports"] = {e: int(p) for e, p in ports.items()
                                 if e in ("staging", "production") and str(p).isdigit()
                                 and 18000 <= int(p) <= 18999}
+    approvers = raw.get("approvers")
+    if approvers is not None:
+        if approvers not in ("me", "keep"):
+            raise SampleError(422, "bad_approvers", "approvers is me or keep.")
+        options["approvers"] = approvers
     return options
 
 

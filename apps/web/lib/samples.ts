@@ -75,7 +75,7 @@ export const samplesApi = {
   /** `projectId`: the project open now, through which the org's "BOSS samples" switch is read. */
   list: (signal?: AbortSignal, projectId?: string) =>
     idGet<SampleList>(projectId ? `/v1/samples?project_id=${enc(projectId)}` : "/v1/samples", { signal }),
-  setup: (key: string, body: { setup_id?: string; gateway?: GatewayChoice } = {}) =>
+  setup: (key: string, body: { setup_id?: string; gateway?: GatewayChoice; approvers?: "me" | "keep" } = {}) =>
     idPost<Job>(`/v1/samples/${enc(key)}/setup`, body),
   status: (key: string, signal?: AbortSignal) => idGet<Job>(`/v1/samples/${enc(key)}/setup`, { signal }),
   retry: (key: string, row: string, body: { choice: Fix["choice"]; port?: number; gateway?: GatewayChoice }) =>

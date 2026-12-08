@@ -58,6 +58,10 @@
 .smp-connect label { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-meta); color: var(--muted); min-width: 0; }
 .smp-connect input { width: 100%; box-sizing: border-box; font-size: var(--fs-ui); }
 .smp-col .smp-connect { grid-template-columns: minmax(0, 1fr); }
+/* Notes span the form; the check button keeps its own width (never a faint full-width bar). */
+.smp-connect-note { grid-column: 1 / -1; margin: 0; display: flex; gap: 6px; align-items: flex-start; font-size: var(--fs-meta); }
+.smp-connect-go { justify-self: start; display: inline-flex; }
+.smp-connect[data-denied] label { opacity: .6; }
 
 /* J · progress */
 .smp-progress { display: flex; flex-direction: column; gap: 10px; }

@@ -800,3 +800,66 @@ def test_a_viewer_sees_no_deploy_roots_or_host_addresses(engine, client):
     assert mine.status_code == 200 and "folders" in mine.json(), mine.text
     # Only the sample's own project is asked about, never another one.
     assert other.status_code == 422 and other.json()["error"] == "not_this_sample", other.text
+
+
+# ── UI walk of #485 (merge wave): S-2 Connect yours for an Admin, S-5 the seats opt-out ─────────
+
+def test_an_org_admin_may_connect_without_a_fresh_step_up(engine, client):
+    """S-2: an Admin's session that had not just stepped up was refused 403 "needs
+    deployment_target:manage". The Admin role holds it org-wide; the step-up flag was read as a
+    missing permission on a READ. The read is the role's; the write still asks for step-up."""
+    world = _world(engine)
+    admin = world.person("sample-connect-admin")
+    world.bind(admin, "admin")
+    for fresh in (True, False):
+        with world.acting_as(world.ctx(admin, mfa=fresh)):
+            got = client.get(f"/v1/samples/{KEY}/connect-options",
+                             params={"base_url": "http://192.0.2.9", "directory": "/srv/x"})
+        assert got.status_code == 200, (fresh, got.text)
+        assert "folders" in got.json() and "plan" in got.json(), got.text
+    # Setting up (the write) is NOT eased: without a fresh step-up it asks for one.
+    with world.acting_as(world.ctx(admin, mfa=False)):
+        write = client.post(f"/v1/samples/{KEY}/setup", json={"gateway": {"mode": "none"}})
+    assert write.status_code == 401 and write.json().get("error") == "step_up_required", write.text
+
+
+def test_connect_yours_is_org_wide_before_the_project_and_says_who(engine, client):
+    """Before the sample project exists the check is org-wide: an Admin of ONE other project
+    is refused, and the refusal names who can (the console shows it on the disabled form)."""
+    world = _world(engine)
+    local = world.person("sample-project-admin")
+    world.bind(local, "admin", project=world.project_a)
+    world.bind(local, world.custom_role("gallery_reader", ("template:read",)))   # sees the gallery
+    with world.acting_as(world.ctx(local)):
+        got = client.get(f"/v1/samples/{KEY}/connect-options")
+    assert got.status_code == 403, got.text
+    body = got.json()
+    assert body["permission"] == "deployment_target:manage"
+    assert body["who"] == sample_projects.CONNECT_WHO and "Owner or Admin" in body["message"]
+    assert "folders" not in got.text and "hosts" not in got.text
+    # An API key (no session) never reads it on the role alone: its step-up stays a no.
+    key = world.key_ctx(world.owner, ("template:read", "deployment_target:manage"))
+    with world.acting_as(key):
+        keyed = client.get(f"/v1/samples/{KEY}/connect-options")
+    assert keyed.status_code == 403, keyed.text
+
+
+def test_the_person_may_leave_the_orgs_approval_seats_alone(engine, client):
+    """S-5: the seats row is an org-wide change; "keep" leaves every seat as it is."""
+    if not local_repo.git_available():
+        pytest.skip("git is not installed here")
+    world = _world(engine)
+    with engine.begin() as db:   # vacant seats: "me" would name the person
+        db.execute(text("DELETE FROM identity_approval_seats WHERE org_id = :o"), {"o": world.org})
+    job = _setup(world, client, gateway={"mode": "none"}, approvers="keep")
+    assert job.status_code == 200, job.text
+    rows = _rows(job.json())
+    assert rows["approvers"]["state"] == "skipped" and "left as they are" in rows["approvers"]["line"]
+    assert job.json()["state"] == "done", _said(job.json())
+    with engine.connect() as db:
+        seats = db.execute(text("SELECT count(*) FROM identity_approval_seats WHERE org_id = :o"),
+                           {"o": world.org}).scalar()
+    assert seats == 0
+    with world.acting_as(world.ctx(world.owner)):
+        bad = client.post(f"/v1/samples/{KEY}/setup", json={"approvers": "everyone"})
+    assert bad.status_code == 422, bad.text
