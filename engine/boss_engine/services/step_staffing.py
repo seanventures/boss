@@ -1277,14 +1277,23 @@ def current_fingerprint(connection: Connection, settings: Any, project_id: str) 
 
 def stored_proposal(connection: Connection, project_id: str, version_id: str, key: str,
                     print_: str) -> Optional[dict[str, Any]]:
-    """The judged proposal kept for exactly this version, prompt (or schedule) and fingerprint."""
+    """The judged proposal kept for exactly this version, prompt (or schedule) and fingerprint.
+
+    A READ NEVER WAITS ON A ROW LOCK (re-walk 3, N-4/M-6: one start card read took 8.48 s). The
+    kept row is touched (`used_at`) only when no other transaction holds it — a start's own
+    transaction does, from `staff_run` to its commit, and so does Start's early consent check —
+    and is otherwise read as it is. `used_at` is housekeeping; the card's 3 s cap is not."""
+    args = {"p": project_id, "v": version_id, "k": key, "f": print_}
+    match = ("project_id = :p AND workflow_version_id = :v AND brief_hash = :k "
+             "AND fingerprint = :f")
     try:
         with connection.begin_nested():
             row = connection.execute(text(
-                f"UPDATE {TABLE} SET used_at = now() WHERE project_id = :p "
-                "AND workflow_version_id = :v AND brief_hash = :k AND fingerprint = :f "
-                "RETURNING proposal"),
-                {"p": project_id, "v": version_id, "k": key, "f": print_}).scalar()
+                f"UPDATE {TABLE} SET used_at = now() WHERE id IN (SELECT id FROM {TABLE} "
+                f"WHERE {match} FOR UPDATE SKIP LOCKED) RETURNING proposal"), args).scalar()
+            if row is None:
+                row = connection.execute(text(
+                    f"SELECT proposal FROM {TABLE} WHERE {match} LIMIT 1"), args).scalar()
     except Exception:  # noqa: BLE001 — no table yet: nothing kept
         return None
     return dict(row) if isinstance(row, dict) else None
@@ -1735,6 +1744,8 @@ def for_schedule(connection: Connection, settings: Any, project_id: str, schedul
 #: How long a person's start waits for the judgment. Past it the run starts plain, and the
 #: judgment, still running, is kept and applied by the after-commit re-staff.
 JUDGE_SECONDS = 12.0
+#: The longest a read by rule (the start card's, the proposal in hand) waits on any lock.
+READ_LOCK_TIMEOUT_MS = 1500
 _INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
 _INFLIGHT_LOCK = threading.Lock()
 #: How long a re-staff waits for a judgment of the same start still in flight.
@@ -1911,6 +1922,10 @@ def _settle(engine: Any, settings: Any, project_id: str, brief: str, *, workflow
             work_class: str, decide: Optional[Decide]) -> Optional[dict[str, Any]]:
     try:
         with engine.connect() as connection:
+            if decide is None:
+                # A READ BY RULE IS BOUNDED (N-4): no lock it could meet holds the card past its
+                # cap; one that would is "not kept" (the rule's proposal), never a wait.
+                connection.execute(text(f"SET LOCAL lock_timeout = '{READ_LOCK_TIMEOUT_MS}ms'"))
             version_id = _start_version(connection, project_id, workflow_key=workflow_key,
                                         work_class=work_class)
             if not version_id:

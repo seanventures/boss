@@ -44,6 +44,12 @@ MAX_OWN_QUESTIONS = 3
 MAX_REPLIES = 4
 #: Seconds a turn may take before the console falls back to the person's words.
 TURN_SECONDS = 45.0
+#: HELM'S READ OF NEW WORK HAS A VISIBLE DEADLINE (re-walk 3, Q-2): the whole read — the code
+#: graph, the issue, the model — answers within this, else `no_model` and Start uses the words.
+#: A read that answers takes 9-15 s; at TURN_SECONDS a failing one sat 43-45 s with nothing to
+#: show for it. The console counts against the same number (apps/web/lib/new-work.ts
+#: READ_DEADLINE_S; a test keeps the two equal).
+READ_SECONDS = 15.0
 #: Files from the code graph Helm is shown, at most.
 GRAPH_FILES = 30
 PRIORITIES = ("low", "normal", "high", "urgent")
@@ -328,7 +334,7 @@ def turn(connection: Optional[Connection], settings: Any, project_id: str, *, su
 
     if subject not in SUBJECTS:
         raise ValueError(f"unknown subject {subject!r}")
-    with call_deadline.until(time.monotonic() + max(5.0, float(seconds))):
+    with call_deadline.until(time.monotonic() + max(1.0, float(seconds))):
         return AgentService(settings).decide(
             connection, project_id=project_id, actor=actor, role="engineering_captain",
             agent=agent, message=message, situation=situation, external_ref=external_ref,
@@ -353,7 +359,7 @@ def understand(connection: Connection, settings: Any, project_id: str, *, actor:
                kind: str, words: str, chat: Sequence[Mapping[str, Any]] = (),
                brief: Optional[Mapping[str, Any]] = None, hint: str = "", draft: str = "",
                workflows: Sequence[Mapping[str, Any]] = (), adapter: Any = None,
-               seconds: float = TURN_SECONDS) -> dict[str, Any]:
+               seconds: float = READ_SECONDS) -> dict[str, Any]:
     """One turn of Helm's understanding: the brief (updated from the whole conversation), what
     Helm says, the one question it may ask, and what the person asked to set.
 
@@ -363,6 +369,8 @@ def understand(connection: Connection, settings: Any, project_id: str, *, actor:
     from ..agent_service import NO_MODEL
     from .common import project_row
 
+    # The deadline runs from the read's start: the graph and an issue's read spend it too.
+    deadline = time.monotonic() + float(seconds)
     words = (words or "").strip()[:MAX_WORDS]
     kind = kind if kind in ("feature", "bug", "ticket") else "feature"
     roster = agents(connection, project_id)
@@ -416,7 +424,7 @@ def understand(connection: Connection, settings: Any, project_id: str, *, actor:
                     schema=BRIEF_SCHEMA, context=context, rules=rules,
                     check=_check(set(files), {str(w.get("key")) for w in workflows
                                               if w.get("key")}),
-                    adapter=adapter, seconds=seconds)
+                    adapter=adapter, seconds=max(1.0, deadline - time.monotonic()))
     base = {"issue": issue, "graph": {"indexed": graph["indexed"], "files": len(graph["files"])},
             "agent": helm, "asked": asked, "by": dict(decision.by or {}),
             "seconds": round(time.monotonic() - started, 1)}

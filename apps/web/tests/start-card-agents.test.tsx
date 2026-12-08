@@ -2,7 +2,7 @@
 /**
  * THE START CARD'S AGENTS (BOSSAPP-1568), click by click, at the fetch boundary (the API's own
  * shapes; the engine side is apps/api/tests/test_the_start_card_picks_and_swaps_step_agents.py):
- *   - collapsed by default: one line, "Agents picked for N steps · Change", read from
+ *   - collapsed by default: one line, "Agents picked for N steps · Change" (the panel's own count), read from
  *     POST …/work/staffing with the same body Start sends;
  *   - Change opens the panel; a row's why opens the full reason; a fixed step shows its lock;
  *   - Swap opens the picker (ranked; Can't run folded, with reasons); a pick re-reads the card
@@ -25,7 +25,7 @@ import { StartCardAgents } from "../app/projects/start-card-agents";
 import {
   FX_DEPLOYMENTS, FX_HEALTH, FX_KNOWLEDGE, FX_ONBOARDING, FX_OVERVIEW, FX_SETTINGS, FX_WORK, FX_WORK_PLAN,
 } from "../lib/project-experience-fixtures";
-import { readDraft, workBody } from "../lib/new-work";
+import { briefSource, readDraft, workBody } from "../lib/new-work";
 import { mountAs, stubFetch, tid, unmount, type Call } from "./_helpers/multirepo-fixtures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -141,7 +141,8 @@ describe("in New work", () => {
     const calls = engine();
     await openModal();
     await typeAndRead();
-    expect(tid("sca-chip-words")?.textContent).toBe("Agents picked for 3 steps");
+    // One count for the chip and the panel (re-walk 3, Q-3): every step of the run.
+    expect(tid("sca-chip-words")?.textContent).toBe("Agents picked for 4 steps");
     expect(tid("sca-panel")).toBeNull();
     const sent = staffing(calls).at(-1)!.body as Record<string, unknown>;
     expect(sent.text).toBe(WORDS);
@@ -212,7 +213,7 @@ describe("in New work", () => {
 
   it("a swap the engine refuses is dropped, with its reason", async () => {
     window.localStorage.setItem(`boss.newWork.draft.${P}`, JSON.stringify({
-      id: "nwx", kind: "feature", text: WORDS, chat: [], brief: BRIEF, confirmed: true, priority: null, notify: "",
+      id: "nwx", kind: "feature", text: WORDS, chat: [], brief: BRIEF, briefFor: briefSource("feature", WORDS), confirmed: true, priority: null, notify: "",
       issue: { mode: "none" }, workflow: "", at: 1, agents: { build: "qa_engineer" } }));
     const calls = engine({ refuse: "qa_engineer" });
     await openModal();

@@ -122,15 +122,18 @@ describe("R-15: a run row fits at 768", () => {
   });
   it("under 1100px the meta moves to the second line, so the name and lane keep the width", () => {
     const at1100 = css.slice(css.indexOf("@media (max-width: 1100px) { .px-runs-row"));
-    expect(at1100).toMatch(/^@media \(max-width: 1100px\) \{ \.px-runs-row, \.px-runs-head \{ grid-template-columns: 5\.4rem minmax\(0, 1fr\) auto 1\.4rem; \}/);
+    expect(at1100).toMatch(/^@media \(max-width: 1100px\) \{ \.px-runs-row, \.px-runs-head \{ grid-template-columns: 5\.4rem minmax\(0, 1fr\) auto minmax\(3\.6rem, max-content\); \}/);
     expect(at1100).toMatch(/\.px-runs-row > :nth-child\(3\) \{ grid-column: 2 \/ -1; grid-row: 2;/);
   });
-  it("every row keeps five cells, even when a run offers no action", async () => {
+  it("every row keeps five cells and its lane, even when a run offers no action", async () => {
     engine();
     window.history.replaceState(null, "", `/?org=org_1&project_id=${P}&area=project&tab=runs`);
     await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
     await settle(14);
-    expect(tid("px-runs-row-wfr_quiet_a")!.children.length).toBe(5);
+    // Five cells over the header's columns, then the lane on its own line (re-walk 3, Q-5).
+    const row = tid("px-runs-row-wfr_quiet_a")!;
+    expect(row.children.length).toBe(6);
+    expect(row.children[5].classList.contains("px-runs-lane")).toBe(true);
   });
 });
 

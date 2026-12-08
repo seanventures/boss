@@ -10,6 +10,7 @@
  * permission their route checks in lib/identity/write-permissions.ts; the screens pre-grey them
  * (components/gated.tsx).
  */
+import { tidyIds } from "./plain-ids";
 import { apiErrorText } from "./api-error";
 import { apiWrite } from "./api-write";
 import { API_URL } from "./client";
@@ -94,14 +95,17 @@ export function localizeName(name: string, now = Date.now()): string {
   return `${m[1]} · ${kgWhen(new Date(t).toISOString())}`;
 }
 
-/** localizeName over a response: every `label`, `name` and `title` string, at any depth. */
+/** localizeName over a response: every `label`, `name` and `title` string, at any depth — and
+ *  the raw run ids in it as words (lib/plain-ids tidyIds, re-walk 3 Q-7: every graph read comes
+ *  through here, so "Learned so far", the canvas, the tree and search all read "build 1343da4a",
+ *  never "crun_1343da4a350647…"). Ids themselves (`id`, `node_id`, …) are never touched. */
 export function localizeNames<T>(body: T): T {
   const walk = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(walk);
     if (!v || typeof v !== "object") return v;
     const out: Record<string, unknown> = {};
     for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-      out[k] = typeof x === "string" && (k === "label" || k === "name" || k === "title") ? localizeName(x) : walk(x);
+      out[k] = typeof x === "string" && (k === "label" || k === "name" || k === "title") ? localizeName(tidyIds(x)) : walk(x);
     }
     return out;
   };

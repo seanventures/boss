@@ -266,7 +266,6 @@ function RunListRow({ r, ctx, onOpen, onActed }: { r: RunRow; ctx: PxCtx; onOpen
           {r.links.pr ? <span className="px-mono">PR #{r.links.pr.number}</span> : null}
           {stoppedWords(r) ? <span className="px-ell" title={stoppedWords(r)} data-testid={`px-runs-stopped-${r.id}`}>{stoppedWords(r)}</span> : null}
         </span>
-        <span className="px-hide-phone px-runs-lane"><RunLane r={r} testid={`px-runs-lane-${r.id}`} /></span>
       </span>
       <span className="px-row px-hide-phone" style={{ gap: 6 }}>
         <span className="px-faces">{r.agents.slice(0, 3).map((a, i) => <Face key={`${a.name}-${i}`} agent={a} size={20} />)}</span>
@@ -280,6 +279,9 @@ function RunListRow({ r, ctx, onOpen, onActed }: { r: RunRow; ctx: PxCtx; onOpen
                 title="It waits on you: open what it asks" onClick={(e) => { e.stopPropagation(); ctx.open("work", r.id); }}>
           <HandPalm size={12} aria-hidden /> You</button>
       ) : <CaretRight size={12} className="px-faint" aria-hidden />}
+      {/* THE LANE TAKES THE ROW (re-walk 3, Q-5): its own line under the name AND the meta, so it
+          is as wide as the row; it scrolled at 1866 while ~180 px of the row sat empty. */}
+      <span className="px-hide-phone px-runs-lane"><RunLane r={r} testid={`px-runs-lane-${r.id}`} /></span>
     </div>
   );
 }
