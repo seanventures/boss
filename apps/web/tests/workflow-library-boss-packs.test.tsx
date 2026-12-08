@@ -491,6 +491,80 @@ describe("UI walk (merge wave) · Library gaps", () => {
     expect($('[data-testid="wf-boss-add-rulebook-extraction"]')).not.toBeNull();
   });
 
+  it("review #488: a connector-only need never locks a ready card on the client, and the lock line names the connector", async () => {
+    PACKS = [...fresh(), pack({
+      id: "conn-ready", name: "Connector pack", summary: "Calls kyc.", state: "ready",
+      needs: [{ key: "mcp:kyc", label: "Connector kyc", ok: false, note: "not set up",
+                fix: { kind: "connector", name: "kyc" } }],
+      workflows: [{ key: "conn_wf", name: "Conn", description: "", steps: [] }] }),
+    pack({
+      id: "conn-locked", name: "Connector locked", summary: "Calls kyc.", state: "needs",
+      needs: [{ key: "mcp:kyc", label: "Connector kyc", ok: false, note: "not set up",
+                fix: { kind: "connector", name: "kyc" } }],
+      workflows: [{ key: "conn_wf2", name: "Conn 2", description: "", steps: [] }] })];
+    await mount();
+    expect($('[data-testid="wf-boss-card-conn-ready"]')?.dataset.state).toBe("ready");
+    const add = $('[data-testid="wf-boss-add-conn-ready"]')!;
+    expect(add.textContent).toBe(" Add");
+    expect(add.textContent).not.toContain("sample");
+    expect($('[data-testid="wf-boss-need-conn-locked"]')?.textContent).toBe(" Needs kyc");
+    expect(lockLine(PACKS.find((x) => x.id === "conn-locked") as never)).toBe("Needs kyc");
+  });
+
+  it("review #488: the Knowledge Graph action is an in-console AreaLink that keeps the project", async () => {
+    window.history.replaceState(null, "", "/?org=o1&project_id=p9&area=delivery_workflows");
+    PACKS = [...fresh(), pack({
+      id: "banking-regulatory", name: "Regulatory compliance", kind: "standards", state: "needs",
+      summary: "Trace a regulation.",
+      needs: [{ key: "knowledge:regulation", label: "A regulation in Knowledge Graph", ok: false,
+                note: "not in Knowledge Graph", detail: "Add a regulation in Knowledge Graph › Documents.",
+                fix: { kind: "knowledge", area: "knowledge", tab: "documents", label: "Add a regulation" } }],
+      workflows: [{ key: "banking_regulatory_compliance", name: "Reg", description: "", steps: [] }] })];
+    await mount();
+    const go = $('[data-testid="wf-boss-kg-banking-regulatory"]') as HTMLAnchorElement;
+    const href = new URLSearchParams(go.getAttribute("href")!.split("?")[1]);
+    expect(Object.fromEntries(href)).toEqual({ area: "knowledge", project_id: "p9", kg_tab: "documents" });
+    // ConsoleShell's capture-phase link handler reveals it in place; the link never races it
+    // with a bare boss:navigate (which would drop kg_tab).
+    const navs: unknown[] = [];
+    const onNav = (e: Event) => navs.push((e as CustomEvent).detail);
+    const shell = (e: MouseEvent) => e.preventDefault();
+    window.addEventListener("boss:navigate", onNav);
+    document.addEventListener("click", shell, true);
+    try {
+      await act(async () => { go.click(); });
+    } finally {
+      document.removeEventListener("click", shell, true);
+      window.removeEventListener("boss:navigate", onNav);
+      window.history.replaceState(null, "", "/");
+    }
+    expect(navs).toEqual([]);
+  });
+
+  it("review #488: a portalled ⋯ menu is reachable by keyboard and gives focus back", async () => {
+    await mountInPanel();
+    const trigger = $('[data-testid="wf-boss-menu-everyday-team-workflows"]')!;
+    trigger.focus();
+    await click(trigger);
+    const pop = $('[data-testid="wf-boss-pop-everyday-team-workflows"]')!;
+    const items = [...pop.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(document.activeElement).toBe(items[0]);
+    await act(async () => { pop.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    expect(document.activeElement).toBe(items[1]);
+    await act(async () => { pop.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    expect(document.activeElement).toBe(items[0]);
+    await act(async () => { pop.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
+    expect(document.activeElement).toBe(items[1]);
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    await settle();
+    expect($('[data-testid="wf-boss-pop-everyday-team-workflows"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    // Closed from its own item (Open): focus is back on the trigger, not lost on the body.
+    await click(trigger);
+    await click($('[data-testid="wf-boss-pop-everyday-team-workflows"]')!.querySelector<HTMLElement>('[role="menuitem"]'));
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it("L-5: the confirm says the project, the updates and the agents as chips with tooltips", async () => {
     await mount();
     await click($('[data-testid="wf-boss-add-sre-helpdesk"]'));

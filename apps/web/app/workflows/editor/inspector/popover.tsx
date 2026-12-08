@@ -118,10 +118,42 @@ export function Popover({ anchor, open, onClose, children, label, width = 300, t
   // its trigger stays against it. A no-op when nothing moved.
   useLayoutEffect(() => { if (open) placeRef.current(); });
 
+  // A MENU IS REACHED BY KEYBOARD. Portalled to the body, its items are no longer next to the
+  // trigger in the tab order (review of #488: Tab from ⋯ walked past them). Opening it focuses
+  // its first live item; Up/Down/Home/End move between items; closing it gives focus back to
+  // the trigger unless the press that closed it put focus somewhere else.
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (role !== "menu") return;
+    if (open) {
+      wasOpen.current = true;
+      const first = panel.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)');
+      first?.focus({ preventScroll: true });
+      return;
+    }
+    if (!wasOpen.current) return;
+    wasOpen.current = false;
+    const now = document.activeElement;
+    if (!now || now === document.body || !now.isConnected) anchor.current?.focus({ preventScroll: true });
+  }, [open, role, anchor]);
+  const onMenuKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (role !== "menu") return;
+    const items = [...(panel.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? [])];
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next = event.key === "ArrowDown" ? (at + 1) % items.length
+      : event.key === "ArrowUp" ? (at <= 0 ? items.length - 1 : at - 1)
+        : event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    items[next].focus({ preventScroll: true });
+  };
+
   if (!open || typeof document === "undefined") return null;
   return createPortal(
     <div ref={panel} className="wf-pop wf-pop-float" role={role} aria-label={label} data-testid={testId}
          data-side={pos ? (pos.above ? "above" : "below") : undefined}
+         onKeyDown={role === "menu" ? onMenuKey : undefined}
          style={pos ? { top: pos.top, left: pos.left, width: pos.width, maxHeight: pos.maxHeight }
            : { width, visibility: "hidden" }}>
       {children}

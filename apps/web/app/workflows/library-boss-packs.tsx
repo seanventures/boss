@@ -75,39 +75,41 @@ export function unmetNeeds(p: { needs: MarketPack["needs"] }): MarketPack["needs
   return p.needs.filter((n) => !n.ok && !n.optional);
 }
 
+/** The Knowledge Graph documents the server says this pack runs on and the project lacks. */
+function unmetKnowledge(p: { needs: MarketPack["needs"] }): MarketPack["needs"] {
+  return unmetNeeds(p).filter((n) => n.key.startsWith("knowledge:"));
+}
+
 /**
- * The card's state, read from the server: its `state`, and its `needs`. A pack the server lists
- * as ready while its own needs say something is missing is LOCKED (UI walk L-2: Regulatory and
- * Rulebook offered a plain Add while their needs said "not set up"). Never a client list.
+ * The card's state, as the server says it (`state`, which says "needs" for a missing document
+ * since UI walk L-2). One guard stays on the client, and only for the document needs: a server
+ * that still lists such a pack as ready while its own `needs` say the document is missing is
+ * shown locked, never as a plain Add. A connector need never turns a card locked here: without a
+ * sample its card would offer "Load sample & add" with nothing to load (review of #488).
  */
 export function cardState(p: MarketPack): string {
   const state = p.state ?? (p.installed ? "added" : "ready");
-  return state === "ready" && unmetNeeds(p).length ? "needs" : state;
+  return state === "ready" && unmetKnowledge(p).length ? "needs" : state;
 }
 
 /** The Knowledge Graph step a locked pack's need asks for, when that is its fix. */
 export function knowledgeFix(p: { needs: MarketPack["needs"] }) {
-  for (const n of unmetNeeds(p)) {
+  for (const n of unmetKnowledge(p)) {
     if (n.fix && n.fix.kind === "knowledge") return { ...n.fix, detail: n.detail ?? n.label };
   }
   return null;
 }
 
-/** Knowledge Graph › Documents of this project (its tab named by the need), as a link. */
-export function knowledgeHref(tab = "documents"): string {
-  const p = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
-  for (const k of ["lib", "wf", "run", "kg_node", "kg_scan", "kg_sub", "tab"]) p.delete(k);
-  p.set("area", "knowledge");
-  p.set("kg_tab", tab);
-  return `/?${p.toString()}`;
-}
-
-/** The locked card's one line: "Needs the AML sample", "Needs a rulebook in Knowledge Graph". */
+/** The locked card's one line: "Needs the AML sample", "Needs kyc", "Needs a rulebook in
+ *  Knowledge Graph". Connectors by name, as the server keys them; documents in words. */
 export function lockLine(p: MarketPack): string {
   const samples = p.samples ?? [];
   if (samples.length === 1) return `Needs the ${samples[0].label}`;
   if (samples.length > 1) return `Needs ${samples.length} samples: ${samples.map((s) => s.label).join(", ")}`;
-  const missing = unmetNeeds(p).map((n) => n.label.replace(/^(A|An) /, (a) => a.toLowerCase()));
+  const missing = [
+    ...missingConnectors(p),
+    ...unmetKnowledge(p).map((n) => n.label.replace(/^(A|An) /, (a) => a.toLowerCase())),
+  ];
   return missing.length ? `Needs ${missing.join(", ")}` : "Needs setup";
 }
 
@@ -475,10 +477,11 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
               <DownloadSimple size={13} aria-hidden /> Add
             </button>
           ) : kgFix ? (
-            <a className="wf-btn wf-btn-sm" data-testid={`wf-boss-kg-${p.id}`} href={knowledgeHref(kgFix.tab)}
-               title={`${kgFix.detail} Add comes back here once it is in.`}>
+            <AreaLink area="knowledge" params={{ kg_tab: kgFix.tab ?? "documents" }}
+                      className="wf-btn wf-btn-sm" testId={`wf-boss-kg-${p.id}`}
+                      title={`${kgFix.detail} Add comes back here once it is in.`}>
               <BookOpen size={13} aria-hidden /> {kgFix.label ?? "Open Knowledge Graph"}
-            </a>
+            </AreaLink>
           ) : (
             <button type="button" className="wf-btn wf-btn-sm" data-testid={`wf-boss-add-${p.id}`}
                     title="Loads the sample, then adds the pack" onClick={onAdd}>
