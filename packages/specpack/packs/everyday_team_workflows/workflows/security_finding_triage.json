@@ -1,0 +1,174 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "actions",
+          "required": true
+        }
+      ],
+      "label": "File the finding",
+      "skill_id": "tracker.issues.create",
+      "summary": "Create the confirmed finding as an issue in the work tracker."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "required": false
+        }
+      ],
+      "label": "Tell the owner",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Email the verdict and the reasoning to the owner."
+    }
+  ],
+  "description": "Paste a security finding. The security reviewer reads the code it points at and decides if it is real; a true positive becomes a ticket, anything else a note \u2014 after approval.",
+  "example": "security-finding-triage",
+  "grants": {
+    "program_manager": [
+      "tracker.issues.create"
+    ],
+    "security_reviewer": [
+      "email.send_real_guarded",
+      "repo.read"
+    ]
+  },
+  "key": "security_finding_triage",
+  "name": "Security finding triage",
+  "skills": [
+    "email.send_real_guarded",
+    "repo.read",
+    "tracker.issues.create"
+  ],
+  "spec": {
+    "entry_step": "judge",
+    "input_schema": {
+      "properties": {
+        "finding": {
+          "description": "One finding: the scanner output, the report, or the review comment, with the file it points at.",
+          "format": "textarea",
+          "title": "Finding"
+        },
+        "judge_brief": {
+          "description": "Optional; leave blank for the stored brief.",
+          "examples": [
+            "A security finding is in `finding`. Using the repository tools you hold, read the code it points at, how that code is reached, and whether the input it worries about is validated or trusted. Decide `verdict`: 'true_positive' if the vulnerability is reachable as described, 'false_positive' if the code already prevents it or the path is unreachable, or 'needs_info' if you cannot tell from the repository alone. Decide `severity` as critical, high, medium, low or none. Write `summary` for the owner: the verdict, the evidence (file and line), and the recommended fix or the information still needed \u2014 six sentences at most. Write `actions` as a JSON list with ONE item {title, detail} for a true positive (the ticket to fix it, severity first in the title, evidence in detail), and an empty list otherwise. Never report a vulnerability you did not confirm in the code."
+          ],
+          "format": "textarea",
+          "title": "Triage brief"
+        },
+        "repository": {
+          "description": "Optional. owner/name, when the project has more than one repository bound.",
+          "title": "Repository"
+        },
+        "to": {
+          "description": "Who is told the verdict.",
+          "format": "email",
+          "title": "Owner email"
+        }
+      },
+      "required": [
+        "finding",
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "agent_work": true,
+          "inputs": {
+            "finding": {
+              "from_input": "finding"
+            },
+            "instructions": {
+              "default": "A security finding is in `finding`. Using the repository tools you hold, read the code it points at, how that code is reached, and whether the input it worries about is validated or trusted. Decide `verdict`: 'true_positive' if the vulnerability is reachable as described, 'false_positive' if the code already prevents it or the path is unreachable, or 'needs_info' if you cannot tell from the repository alone. Decide `severity` as critical, high, medium, low or none. Write `summary` for the owner: the verdict, the evidence (file and line), and the recommended fix or the information still needed \u2014 six sentences at most. Write `actions` as a JSON list with ONE item {title, detail} for a true positive (the ticket to fix it, severity first in the title, evidence in detail), and an empty list otherwise. Never report a vulnerability you did not confirm in the code.",
+              "from_input": "judge_brief"
+            },
+            "repository": {
+              "default": "",
+              "from_input": "repository"
+            }
+          },
+          "produces": [
+            "verdict",
+            "severity",
+            "summary",
+            "actions"
+          ]
+        },
+        "captain": "security_reviewer",
+        "id": "judge",
+        "kind": "capability",
+        "next": [
+          "route"
+        ]
+      },
+      {
+        "expression": {
+          "op": "eq",
+          "path": "steps.judge.output.verdict",
+          "value": "true_positive"
+        },
+        "id": "route",
+        "kind": "condition",
+        "on_false": "tell",
+        "on_true": "file"
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:File the finding",
+          "inputs": {
+            "actions": {
+              "field": "actions",
+              "from_step": "judge"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "file",
+        "kind": "capability",
+        "next": []
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Tell the owner",
+          "inputs": {
+            "body": {
+              "field": "summary",
+              "from_step": "judge"
+            },
+            "subject": "Security finding triage",
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "security_reviewer",
+        "id": "tell",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

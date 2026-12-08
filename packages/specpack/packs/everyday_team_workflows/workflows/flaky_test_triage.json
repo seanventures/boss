@@ -1,0 +1,175 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "actions",
+          "required": true
+        }
+      ],
+      "label": "File the ticket",
+      "skill_id": "tracker.issues.create",
+      "summary": "Create the quarantine-or-fix ticket in the project's work tracker."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "required": false
+        }
+      ],
+      "label": "Escalate to the owner",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Email the diagnosis to whoever owns the area."
+    }
+  ],
+  "description": "Paste a failing test and its output. An agent decides whether it is flaky or real; a flaky test becomes a ticket, a real failure is escalated \u2014 each after your approval.",
+  "example": "flaky-test-triage",
+  "grants": {
+    "engineering_captain": [
+      "ci.status",
+      "email.send_real_guarded",
+      "repo.read"
+    ],
+    "program_manager": [
+      "tracker.issues.create"
+    ]
+  },
+  "key": "flaky_test_triage",
+  "name": "Flaky test triage",
+  "skills": [
+    "ci.status",
+    "email.send_real_guarded",
+    "repo.read",
+    "tracker.issues.create"
+  ],
+  "spec": {
+    "entry_step": "diagnose",
+    "input_schema": {
+      "properties": {
+        "diagnose_brief": {
+          "description": "Optional; leave blank for the stored brief.",
+          "examples": [
+            "A test is failing; its name and output are in `test`. Using the repository tools you hold, read the test, the code it exercises, the recent git history of both, and the CI check results. Decide `classification`: 'flaky' if the same test passes and fails on the same code (timing, ordering, shared state, network), 'real' if the failure follows from a change in the code, or 'unknown' if you cannot tell. Write `summary` for the owner: what fails, the evidence for your classification, and the next step \u2014 five sentences at most. Write `actions` as a JSON list with ONE item, {title, detail}: for a flaky test, the ticket to quarantine or fix it, with the evidence in `detail`; for anything else, an empty list. Do not invent a cause you did not find evidence for."
+          ],
+          "format": "textarea",
+          "title": "Diagnosis brief"
+        },
+        "repository": {
+          "description": "Optional. owner/name, when the project has more than one repository bound.",
+          "title": "Repository"
+        },
+        "test": {
+          "description": "The test's name and its failure output, pasted.",
+          "format": "textarea",
+          "title": "Failing test"
+        },
+        "to": {
+          "description": "Who is emailed when the failure is real or unclear.",
+          "format": "email",
+          "title": "Owner email"
+        }
+      },
+      "required": [
+        "test",
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "agent_work": true,
+          "inputs": {
+            "instructions": {
+              "default": "A test is failing; its name and output are in `test`. Using the repository tools you hold, read the test, the code it exercises, the recent git history of both, and the CI check results. Decide `classification`: 'flaky' if the same test passes and fails on the same code (timing, ordering, shared state, network), 'real' if the failure follows from a change in the code, or 'unknown' if you cannot tell. Write `summary` for the owner: what fails, the evidence for your classification, and the next step \u2014 five sentences at most. Write `actions` as a JSON list with ONE item, {title, detail}: for a flaky test, the ticket to quarantine or fix it, with the evidence in `detail`; for anything else, an empty list. Do not invent a cause you did not find evidence for.",
+              "from_input": "diagnose_brief"
+            },
+            "repository": {
+              "default": "",
+              "from_input": "repository"
+            },
+            "test": {
+              "from_input": "test"
+            }
+          },
+          "produces": [
+            "classification",
+            "summary",
+            "actions"
+          ]
+        },
+        "captain": "engineering_captain",
+        "id": "diagnose",
+        "kind": "capability",
+        "next": [
+          "route"
+        ]
+      },
+      {
+        "expression": {
+          "op": "eq",
+          "path": "steps.diagnose.output.classification",
+          "value": "flaky"
+        },
+        "id": "route",
+        "kind": "condition",
+        "on_false": "escalate",
+        "on_true": "file"
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:File the ticket",
+          "inputs": {
+            "actions": {
+              "field": "actions",
+              "from_step": "diagnose"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "file",
+        "kind": "capability",
+        "next": []
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Escalate to the owner",
+          "inputs": {
+            "body": {
+              "field": "summary",
+              "from_step": "diagnose"
+            },
+            "subject": "A failing test needs a person",
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "engineering_captain",
+        "id": "escalate",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

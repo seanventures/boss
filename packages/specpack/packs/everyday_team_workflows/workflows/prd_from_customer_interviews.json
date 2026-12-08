@@ -1,0 +1,236 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        },
+        {
+          "name": "system",
+          "required": false
+        }
+      ],
+      "label": "Find the themes",
+      "skill_id": "model.generate_text",
+      "summary": "What the interviews actually said, how often, and whether it is enough."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "brief",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        },
+        {
+          "name": "audience",
+          "required": false
+        }
+      ],
+      "label": "Draft the PRD",
+      "skill_id": "docs.draft",
+      "summary": "A requirements document grounded in the themes, nothing more."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "required": false
+        }
+      ],
+      "label": "Email the reviewer",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Send the PRD, or the gaps, to the reviewer once a person has read it."
+    }
+  ],
+  "description": "Paste interview notes. BOSS extracts the themes, says whether there is enough evidence for a PRD, and drafts one only if there is \u2014 emailed to a reviewer once you approve.",
+  "example": "prd-from-interviews",
+  "grants": {
+    "program_manager": [
+      "docs.draft",
+      "email.send_real_guarded",
+      "model.generate_text"
+    ]
+  },
+  "key": "prd_from_customer_interviews",
+  "name": "PRD from customer interviews",
+  "skills": [
+    "docs.draft",
+    "email.send_real_guarded",
+    "model.generate_text"
+  ],
+  "spec": {
+    "entry_step": "themes",
+    "input_schema": {
+      "properties": {
+        "area": {
+          "description": "What the PRD is about.",
+          "examples": [
+            "invoice export"
+          ],
+          "title": "Product area"
+        },
+        "notes": {
+          "description": "The notes or transcripts, pasted. Mark where one interview ends and the next begins.",
+          "format": "textarea",
+          "title": "Interview notes"
+        },
+        "prd_brief": {
+          "description": "Optional; leave blank for the stored brief.",
+          "examples": [
+            "Write a product requirements document from the interview themes below. Sections: Problem (in the customers' words, with how many raised it), Who it is for, What we will build (requirements, each traceable to a theme), What we will not build, Success measures, Open questions. A requirement with no theme behind it does not belong here. Markdown, no preamble."
+          ],
+          "format": "textarea",
+          "title": "PRD brief"
+        },
+        "themes_brief": {
+          "description": "Optional; leave blank for the stored brief.",
+          "examples": [
+            "The main text names a product area; the material is a set of customer interview notes. Pull out the themes relevant to that area. For each theme: what people said, in their words where possible; how many interviews raised it; and how strongly. Separate what they asked for from what they were trying to do. Then judge the evidence: write the FIRST line of your answer as exactly 'EVIDENCE: sufficient' if at least three interviews converge on a problem worth specifying, or exactly 'EVIDENCE: insufficient' if they do not \u2014 and in that case say what is missing and which questions the next interviews should ask. Do not pad a thin set of notes into a strong theme."
+          ],
+          "format": "textarea",
+          "title": "Themes brief"
+        },
+        "to": {
+          "description": "Who receives the PRD, or the gaps.",
+          "format": "email",
+          "title": "Reviewer email"
+        }
+      },
+      "required": [
+        "notes",
+        "area",
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Find the themes",
+          "inputs": {
+            "context": {
+              "from_input": "notes"
+            },
+            "prompt": {
+              "from_input": "area"
+            },
+            "system": {
+              "default": "The main text names a product area; the material is a set of customer interview notes. Pull out the themes relevant to that area. For each theme: what people said, in their words where possible; how many interviews raised it; and how strongly. Separate what they asked for from what they were trying to do. Then judge the evidence: write the FIRST line of your answer as exactly 'EVIDENCE: sufficient' if at least three interviews converge on a problem worth specifying, or exactly 'EVIDENCE: insufficient' if they do not \u2014 and in that case say what is missing and which questions the next interviews should ask. Do not pad a thin set of notes into a strong theme.",
+              "from_input": "themes_brief"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "themes",
+        "kind": "capability",
+        "next": [
+          "route"
+        ]
+      },
+      {
+        "expression": {
+          "op": "contains",
+          "path": "steps.themes.output.text",
+          "value": "EVIDENCE: insufficient"
+        },
+        "id": "route",
+        "kind": "condition",
+        "on_false": "prd",
+        "on_true": "tell_gap"
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Email the reviewer",
+          "inputs": {
+            "body": {
+              "field": "text",
+              "from_step": "themes"
+            },
+            "subject": "PRD not written: not enough evidence yet",
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "tell_gap",
+        "kind": "capability",
+        "next": []
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Draft the PRD",
+          "inputs": {
+            "audience": "the product and engineering team",
+            "brief": {
+              "default": "Write a product requirements document from the interview themes below. Sections: Problem (in the customers' words, with how many raised it), Who it is for, What we will build (requirements, each traceable to a theme), What we will not build, Success measures, Open questions. A requirement with no theme behind it does not belong here. Markdown, no preamble.",
+              "from_input": "prd_brief"
+            },
+            "context": {
+              "field": "text",
+              "from_step": "themes"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "prd",
+        "kind": "capability",
+        "next": [
+          "send"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Email the reviewer",
+          "inputs": {
+            "body": {
+              "field": "markdown",
+              "from_step": "prd"
+            },
+            "subject": {
+              "from_input": "area"
+            },
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "send",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

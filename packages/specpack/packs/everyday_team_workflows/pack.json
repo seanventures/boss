@@ -1,0 +1,24 @@
+{
+  "id": "everyday-team-workflows",
+  "name": "Everyday team workflows",
+  "version": "1.0",
+  "status": "active",
+  "description": "Release notes, triage, newsletter and 12 more: fifteen workflows built from skills BOSS ships. Generated from examples/ by scripts/examples_to_pack.py; do not edit by hand.",
+  "workflows": [
+    "video_edit_and_publish",
+    "trend_to_content",
+    "sales_signal",
+    "weekly_newsletter",
+    "meeting_to_tickets",
+    "pipeline_digest",
+    "prd_from_customer_interviews",
+    "competitive_teardown",
+    "support_ticket_triage",
+    "oncall_handoff",
+    "release_notes",
+    "dependency_upgrade_pr",
+    "security_finding_triage",
+    "flaky_test_triage",
+    "incident_postmortem"
+  ]
+}

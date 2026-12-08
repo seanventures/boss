@@ -70,8 +70,14 @@ class OrgModelsForbidden(PermissionError):
     """The caller may not change the org's models (they are every project's)."""
 
 
+#: SWITCHES THAT ARE THE ORG'S, not a model choice: every project of the org reads them, written
+#: the same way as the model knobs (org_settings `models.<key>`, scope 'org' for an Owner or org
+#: Admin, the project's own pin otherwise). BOSS samples (Setup › Features).
+ORG_SWITCHES: frozenset[str] = frozenset({"boss_samples"})
+
+
 def is_org_knob(key: str) -> bool:
-    return key in MODEL_KNOBS
+    return key in MODEL_KNOBS or key in ORG_SWITCHES
 
 
 def _nested(connection: Any):
@@ -129,7 +135,7 @@ def org_values(connection: Any, project_id: Optional[str], *, org_id: Optional[s
     out: dict[str, Any] = {}
     for row in rows:
         knob = str(row["key"])[len(PREFIX):]
-        if knob in MODEL_KNOBS:
+        if knob in MODEL_KNOBS or knob in ORG_SWITCHES:
             out[knob] = _decode(row["value"])
     return out
 

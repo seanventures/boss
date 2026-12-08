@@ -1,0 +1,292 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "brief",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        },
+        {
+          "name": "audience",
+          "required": false
+        }
+      ],
+      "label": "Write the customer notes",
+      "skill_id": "docs.draft",
+      "summary": "Release notes a customer would read: what changed for them, in their words."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "brief",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        },
+        {
+          "name": "audience",
+          "required": false
+        }
+      ],
+      "label": "Write the internal notes",
+      "skill_id": "docs.draft",
+      "summary": "Notes for the team: every change, risks, follow-ups, who to thank."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        },
+        {
+          "name": "system",
+          "required": false
+        }
+      ],
+      "label": "Combine the drafts",
+      "skill_id": "model.generate_text",
+      "summary": "Put both drafts into one note, customer section first."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "required": false
+        }
+      ],
+      "label": "Email the notes",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Send the combined notes to the reviewer, once a person has read them."
+    }
+  ],
+  "description": "Read the pull requests merged since a tag or date, write customer-facing and internal notes in parallel, and email the combined notes to a reviewer once you approve.",
+  "example": "release-notes",
+  "grants": {
+    "docs_writer": [
+      "docs.draft",
+      "email.send_real_guarded",
+      "model.generate_text"
+    ],
+    "release_manager": [
+      "repo.read"
+    ]
+  },
+  "key": "release_notes",
+  "name": "Release notes",
+  "skills": [
+    "docs.draft",
+    "email.send_real_guarded",
+    "model.generate_text",
+    "repo.read"
+  ],
+  "spec": {
+    "entry_step": "collect",
+    "input_schema": {
+      "properties": {
+        "collect_brief": {
+          "description": "Optional; leave blank for the stored brief.",
+          "examples": [
+            "List the pull requests merged into the project's repository since the point named in `since` (a tag, a date or a commit \u2014 given alongside this instruction). Use the repository tools you hold: git history and pull requests. For each merged PR record its number, title, author, one-sentence summary and a kind: feature, fix, docs, chore or breaking. Do not invent a PR, a number or an author. If you cannot read the repository or `since` cannot be found, say so and declare the step blocked rather than guessing.\nReturn `changes` as a JSON list of {number, title, author, kind, summary} and `highlights` as the three to five changes a reader would care about most, as short sentences."
+          ],
+          "format": "textarea",
+          "title": "Collection brief"
+        },
+        "repository": {
+          "description": "Optional. owner/name, when the project has more than one repository bound.",
+          "title": "Repository"
+        },
+        "since": {
+          "description": "A tag, a date or a commit \u2014 the start of the release.",
+          "examples": [
+            "v1.4.0"
+          ],
+          "title": "Since"
+        },
+        "subject": {
+          "description": "Optional; defaults to Release notes for review.",
+          "title": "Email subject"
+        },
+        "to": {
+          "description": "Who receives the combined notes for review.",
+          "format": "email",
+          "title": "Reviewer email"
+        }
+      },
+      "required": [
+        "since",
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "agent_work": true,
+          "inputs": {
+            "instructions": {
+              "default": "List the pull requests merged into the project's repository since the point named in `since` (a tag, a date or a commit \u2014 given alongside this instruction). Use the repository tools you hold: git history and pull requests. For each merged PR record its number, title, author, one-sentence summary and a kind: feature, fix, docs, chore or breaking. Do not invent a PR, a number or an author. If you cannot read the repository or `since` cannot be found, say so and declare the step blocked rather than guessing.\nReturn `changes` as a JSON list of {number, title, author, kind, summary} and `highlights` as the three to five changes a reader would care about most, as short sentences.",
+              "from_input": "collect_brief"
+            },
+            "repository": {
+              "default": "",
+              "from_input": "repository"
+            },
+            "since": {
+              "from_input": "since"
+            }
+          },
+          "produces": [
+            "changes",
+            "highlights"
+          ]
+        },
+        "captain": "release_manager",
+        "id": "collect",
+        "kind": "capability",
+        "next": [
+          "fork"
+        ]
+      },
+      {
+        "branches": [
+          "customer",
+          "internal"
+        ],
+        "id": "fork",
+        "join": "join",
+        "kind": "parallel"
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Write the customer notes",
+          "inputs": {
+            "audience": "customers",
+            "brief": "Write customer-facing release notes from the list of merged changes below. Group by feature, fix and breaking change. Say what a customer can now do differently, not what the code does. Leave out chores, refactors and anything internal. Mark breaking changes with what the customer has to do. Markdown, short, no preamble.",
+            "context": {
+              "field": "changes",
+              "from_step": "collect"
+            }
+          }
+        },
+        "captain": "docs_writer",
+        "id": "customer",
+        "kind": "capability",
+        "next": [
+          "join"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Write the internal notes",
+          "inputs": {
+            "audience": "the engineering team",
+            "brief": "Write internal release notes for the engineering team from the list of merged changes below. Include every change with its PR number and author. Call out risks, follow-ups and anything that needs watching after release. Markdown, no preamble.",
+            "context": {
+              "field": "changes",
+              "from_step": "collect"
+            }
+          }
+        },
+        "captain": "docs_writer",
+        "id": "internal",
+        "kind": "capability",
+        "next": [
+          "join"
+        ]
+      },
+      {
+        "id": "join",
+        "kind": "join",
+        "next": [
+          "combine"
+        ],
+        "success_policy": "all",
+        "wait_for": [
+          "customer",
+          "internal"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Combine the drafts",
+          "inputs": {
+            "context": {
+              "field": "markdown",
+              "from_step": "internal"
+            },
+            "prompt": {
+              "field": "markdown",
+              "from_step": "customer"
+            },
+            "system": "You are given two drafts of release notes for the same release: the customer-facing notes as the main text and the internal notes as material. Produce one document with a 'Customer notes' section first and an 'Internal notes' section second. Do not change the substance of either; fix only duplication and inconsistent wording. Markdown, no preamble."
+          }
+        },
+        "captain": "docs_writer",
+        "id": "combine",
+        "kind": "capability",
+        "next": [
+          "send"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Email the notes",
+          "inputs": {
+            "body": {
+              "field": "text",
+              "from_step": "combine"
+            },
+            "subject": {
+              "default": "Release notes for review",
+              "from_input": "subject"
+            },
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "docs_writer",
+        "id": "send",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

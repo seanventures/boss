@@ -650,3 +650,106 @@ button.wf-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .wf-card-update-row .wf-btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .wf-pack-ask { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font: var(--fs-ui)/1.3 var(--sans); }
 .wf-card-from { margin: -4px 0 0; color: var(--muted); font: var(--fs-meta)/1.3 var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ── BOSS workflows in the Library (library-boss-packs.tsx; sample wireframes A–F) ──────────
+   The grid fills an empty Library (4 / 3 / 2 / 1 columns at 1600 / 1280 / 768 / 400); a project
+   with its own gets one strip, a swipe row on a phone. Tokens only. */
+.wf-boss { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wf-boss-hero { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; color: var(--accent); min-width: 0; }
+.wf-boss-title { margin: 0; color: var(--ink); font: 600 var(--fs-title)/1.3 var(--sans); }
+.wf-boss-tags { margin: 0; flex-wrap: wrap; }
+.wf-boss-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1440px) { .wf-boss-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 1024px) { .wf-boss-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .wf-boss-grid { grid-template-columns: minmax(0, 1fr); } }
+.wf-boss-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1440px) { .wf-boss-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); } .wf-boss-strip > :nth-child(n+4) { display: none; } }
+@media (min-width: 1441px) { .wf-boss-strip > :nth-child(n+5) { display: none; } }
+@media (max-width: 1024px) { .wf-boss-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } .wf-boss-strip > :nth-child(n+3) { display: none; } }
+@media (max-width: 600px) {
+  .wf-boss-strip { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 4px; }
+  .wf-boss-strip > * { display: flex !important; flex: 0 0 82%; scroll-snap-align: start; }
+}
+.wf-boss-stripbar { gap: 8px; }
+.wf-boss-stripbar .wf-link { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-meta); }
+.wf-boss-menu { position: relative; display: inline-flex; }
+.wf-boss-pop { min-width: 200px; }
+.wf-boss-card {
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  padding: 14px 16px 12px; border: 1px solid var(--border); border-radius: var(--r-xl);
+  background: var(--surface);
+}
+.wf-boss-card[data-state="needs"] { border-style: dashed; }
+.wf-boss-card[data-state="added"], .wf-boss-card[data-state="update"] { border-color: var(--green); }
+.wf-boss-card-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wf-boss-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 28px; height: 28px; border-radius: var(--r); background: var(--accent-soft); color: var(--accent);
+}
+.wf-boss-card[data-state="needs"] .wf-boss-icon { background: var(--surface-3); color: var(--amber); }
+.wf-boss-name { min-width: 0; color: var(--ink); font: 600 var(--fs-row)/1.3 var(--sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-boss-line {
+  margin: 0; color: var(--muted); font: var(--fs-body)/1.4 var(--sans);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.wf-boss-need { display: flex; align-items: center; gap: 6px; color: var(--amber); font: 600 var(--fs-meta)/1.3 var(--sans); min-width: 0; overflow-wrap: anywhere; }
+.wf-boss-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: auto; }
+.wf-boss-toast {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px;
+  border: 1px solid var(--green); border-radius: var(--r); background: var(--surface);
+  color: var(--ink); font: var(--fs-body)/1.4 var(--sans); box-shadow: var(--shadow-sm);
+}
+.wf-boss-toast > svg { color: var(--green); flex: none; }
+.wf-boss-toast-text { min-width: 0; flex: 1 1 220px; overflow-wrap: anywhere; }
+.wf-lib-empty-line { padding: 8px 12px; border-style: solid; font-size: var(--fs-body); }
+.wf-lib-empty-line b { color: var(--ink); }
+
+/* The confirm (wireframes C/D): Adds on the left, choices on the right; one column under 900px;
+   a full sheet with the button pinned on a phone. */
+.wf-boss-dialog { max-width: 880px; display: flex; flex-direction: column; gap: 12px; }
+.wf-boss-dialog .wf-modal-head { gap: 8px; margin-bottom: 0; }
+.wf-boss-dialog .wf-modal-head h2 { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-title); min-width: 0; }
+.wf-boss-body { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; min-width: 0; }
+@media (max-width: 900px) { .wf-boss-body { grid-template-columns: minmax(0, 1fr); } }
+.wf-boss-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.wf-boss-lbl { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font: 700 var(--fs-label)/1.2 var(--mono); text-transform: uppercase; letter-spacing: .04em; }
+.wf-boss-adds { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; }
+.wf-boss-row {
+  display: grid; grid-template-columns: 20px 76px minmax(0, 1fr) auto; align-items: start; gap: 8px;
+  padding: 8px 10px; border-bottom: 1px solid var(--border); font: var(--fs-body)/1.4 var(--sans); min-width: 0;
+}
+.wf-boss-row:last-child { border-bottom: 0; }
+.wf-boss-row[data-warn] { background: color-mix(in srgb, var(--amber) 8%, transparent); }
+.wf-boss-row-icon { color: var(--muted); padding-top: 2px; }
+.wf-boss-row-k { color: var(--muted); font-weight: 600; }
+.wf-boss-row-v { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
+@media (max-width: 600px) {
+  .wf-boss-row { grid-template-columns: 20px minmax(0, 1fr) auto; }
+  .wf-boss-row-v { grid-column: 2 / -1; }
+}
+.wf-boss-wfname { font-weight: 600; }
+.wf-boss-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.wf-boss-step { padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; font-size: var(--fs-meta); color: var(--ink-soft); }
+.wf-boss-step[data-person] { border-color: var(--amber); color: var(--amber); }
+.wf-boss-arrow { color: var(--faint); font-size: var(--fs-meta); }
+.wf-boss-skills { display: flex; flex-wrap: wrap; gap: 4px; }
+.wf-boss-skill { padding: 1px 7px; border-radius: var(--r-sm); background: var(--surface-3); font: var(--fs-meta)/1.5 var(--mono); color: var(--ink-soft); }
+.wf-boss-skill[data-owner] { color: var(--amber); }
+.wf-boss-opt:has(input:disabled) { opacity: .6; cursor: not-allowed; }
+.wf-boss-opts { display: flex; flex-direction: column; gap: 8px; }
+.wf-boss-opt {
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: var(--r); cursor: pointer; font: var(--fs-body)/1.4 var(--sans);
+}
+.wf-boss-opt[data-on] { border-color: var(--accent); background: var(--accent-soft); }
+.wf-boss-opt input { margin-top: 3px; accent-color: var(--accent); }
+.wf-boss-opt span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wf-boss-opt em { font-style: normal; color: var(--muted); font-size: var(--fs-meta); }
+.wf-boss-note { display: flex; gap: 6px; margin: 0; color: var(--muted); font: var(--fs-meta)/1.4 var(--sans); }
+.wf-boss-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+@media (max-width: 600px) {
+  .wf-modal-backdrop:has(.wf-boss-dialog) { padding: 0; align-items: stretch; }
+  .wf-boss-dialog { max-width: none; max-height: none; height: 100%; border-radius: 0; }
+  .wf-boss-foot { position: sticky; bottom: -16px; margin: 0 -16px -16px; padding: 12px 16px; background: var(--surface); border-top: 1px solid var(--border); }
+  .wf-boss-foot .wf-btn-primary { flex: 1; justify-content: center; }
+}

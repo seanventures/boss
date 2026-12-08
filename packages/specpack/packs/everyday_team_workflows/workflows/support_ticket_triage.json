@@ -1,0 +1,201 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        }
+      ],
+      "label": "Write the digest",
+      "skill_id": "model.generate_text",
+      "summary": "One table of every ticket with category, priority and the draft reply."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "required": false
+        }
+      ],
+      "label": "Email the support lead",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Send the digest to the support lead, once a person has read it."
+    }
+  ],
+  "description": "Paste a batch of support tickets. BOSS categorises and prioritises each one and drafts a reply, then emails the digest to your support lead once you approve. Nothing goes to a customer.",
+  "example": "support-ticket-triage",
+  "grants": {
+    "program_manager": [
+      "email.send_real_guarded",
+      "model.generate_text"
+    ]
+  },
+  "key": "support_ticket_triage",
+  "name": "Support ticket triage",
+  "skills": [
+    "email.send_real_guarded",
+    "model.generate_text"
+  ],
+  "spec": {
+    "entry_step": "split",
+    "input_schema": {
+      "properties": {
+        "product": {
+          "description": "Optional. What we support and how it behaves \u2014 anything the drafts should get right.",
+          "format": "textarea",
+          "title": "Product context"
+        },
+        "reply_brief": {
+          "description": "Optional; leave blank for the stored brief.",
+          "examples": [
+            "`ticket` is one support ticket; `product` is what we support. Decide `category` as one of: bug, how-to, billing, feature-request, account, other. Decide `priority` as urgent, high, normal or low \u2014 urgent only for an outage, data loss or a security concern. Write `draft` as the reply a support person could send with light edits: answer what was asked, say what happens next, and ask for exactly what is missing if something is. Do not promise a fix date, a refund or a feature; do not invent product behaviour you are not sure of \u2014 say the team will confirm."
+          ],
+          "format": "textarea",
+          "title": "Reply brief"
+        },
+        "tickets": {
+          "description": "The batch, pasted. Separate tickets with a blank line or a reference such as #1234.",
+          "format": "textarea",
+          "title": "Tickets"
+        },
+        "to": {
+          "description": "Who receives the digest. Never a customer.",
+          "format": "email",
+          "title": "Support lead email"
+        }
+      },
+      "required": [
+        "tickets",
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "agent_work": true,
+          "inputs": {
+            "instructions": "`tickets` is a batch of support tickets pasted as text. Split it into individual tickets. Return `tickets` as a JSON list, one object per ticket: {reference, customer, subject, text}. Use the reference and customer as written; where one is not stated, use an empty string. Keep each ticket's text complete and unchanged. Do not merge tickets, do not drop any, do not add any.",
+            "tickets": {
+              "from_input": "tickets"
+            }
+          },
+          "produces": [
+            "tickets"
+          ]
+        },
+        "captain": "program_manager",
+        "id": "split",
+        "kind": "capability",
+        "next": [
+          "each"
+        ]
+      },
+      {
+        "body": "reply",
+        "concurrency": 2,
+        "id": "each",
+        "items": "steps.split.output.tickets",
+        "kind": "for_each",
+        "max_items": 50,
+        "next": [
+          "digest"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "agent_work": true,
+          "inputs": {
+            "instructions": {
+              "default": "`ticket` is one support ticket; `product` is what we support. Decide `category` as one of: bug, how-to, billing, feature-request, account, other. Decide `priority` as urgent, high, normal or low \u2014 urgent only for an outage, data loss or a security concern. Write `draft` as the reply a support person could send with light edits: answer what was asked, say what happens next, and ask for exactly what is missing if something is. Do not promise a fix date, a refund or a feature; do not invent product behaviour you are not sure of \u2014 say the team will confirm.",
+              "from_input": "reply_brief"
+            },
+            "position": {
+              "from_item_index": true
+            },
+            "product": {
+              "default": "",
+              "from_input": "product"
+            },
+            "ticket": {
+              "from_item": ""
+            }
+          },
+          "produces": [
+            "category",
+            "priority",
+            "draft"
+          ]
+        },
+        "captain": "program_manager",
+        "id": "reply",
+        "kind": "capability",
+        "next": []
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Write the digest",
+          "inputs": {
+            "context": {
+              "field": "results",
+              "from_step": "each"
+            },
+            "prompt": "The material is a JSON list of triaged support tickets, each with category, priority and a draft reply. Write a digest for the support lead: a count by priority, then one entry per ticket in priority order \u2014 reference, customer, category, priority, one line on the issue, then the draft reply indented. Plain text, no preamble. Do not change the drafts."
+          }
+        },
+        "captain": "program_manager",
+        "id": "digest",
+        "kind": "capability",
+        "next": [
+          "send"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Email the support lead",
+          "inputs": {
+            "body": {
+              "field": "text",
+              "from_step": "digest"
+            },
+            "subject": "Support ticket triage",
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "send",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

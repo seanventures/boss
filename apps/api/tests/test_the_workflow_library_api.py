@@ -44,7 +44,7 @@ def _workflows(client, project=PROJECT) -> dict:
 def test_the_library_lists_the_onboarding_template_with_what_a_person_picks_by(client):
     body = _library(client)
     pack = {p["id"]: p for p in body["items"]}[PACK]
-    assert pack["source"] == "boss" and pack["name"] == "API gateway onboarding"
+    assert pack["source"] == "boss" and pack["name"] == "API partner onboarding"
     assert pack["tags"] == ["gateway", "onboarding", "config"]
     (wf,) = pack["workflows"]
     assert wf["key"] == KEY and wf["step_count"] >= 5
@@ -69,7 +69,7 @@ def test_add_to_project_then_edit_the_copy(client):
 
     # EDIT A COPY: the editor saves the installed copy like any workflow of yours.
     spec = client.get(f"/v1/delivery-workflows/{KEY}/spec", params={"project_id": PROJECT}).json()
-    assert spec["marketplace"]["pack_name"] == "API gateway onboarding"
+    assert spec["marketplace"]["pack_name"] == "API partner onboarding"
     changed = copy.deepcopy({k: v for k, v in spec["spec"].items()
                              if k != workflows.AGENT_RULES_KEY})
     next(s for s in changed["steps"] if s["id"] == "staging")["title"] = "Northgate staging"

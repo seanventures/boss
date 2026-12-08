@@ -1,0 +1,190 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        }
+      ],
+      "label": "Assess the trend",
+      "skill_id": "model.generate_text",
+      "summary": "Is this ours to talk about, and what is the angle nobody else has?"
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        }
+      ],
+      "label": "Write the script",
+      "skill_id": "model.generate_text",
+      "summary": "A short script, in the voice the channel actually uses."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        }
+      ],
+      "label": "Send it for review",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Email the verdict and the script to whoever decides."
+    }
+  ],
+  "description": "Give it a trend. BOSS researches the context, says honestly whether it is yours to talk about, and writes a script \u2014 which you read before anything is made.",
+  "example": "trend-to-content",
+  "grants": {
+    "program_manager": [
+      "email.send_real_guarded",
+      "model.generate_text"
+    ]
+  },
+  "key": "trend_to_content",
+  "name": "Trend to content",
+  "skills": [
+    "email.send_real_guarded",
+    "model.generate_text"
+  ],
+  "spec": {
+    "entry_step": "research",
+    "input_schema": {
+      "properties": {
+        "assess_brief": {
+          "description": "Optional; leave blank for the stored relevance brief.",
+          "examples": [
+            "Decide whether this trend is worth us saying anything about. From the research below:\n  WHAT IT IS: two sentences, for somebody who has not seen it.\n  OURS OR NOT: say plainly whether we have standing to talk about this, and why.\n  THE ANGLE: what we could say that is not what everyone else is saying. If there is nothing, say 'no angle' \u2014 that is a useful answer and a generic take is not.\n  HOW LONG IT LASTS: is this a week or a day?\nDo not manufacture relevance. Most trends are not ours, and saying so saves a video."
+          ],
+          "format": "textarea",
+          "title": "Assessment brief"
+        },
+        "script_brief": {
+          "description": "Optional; leave blank for the stored script brief.",
+          "examples": [
+            "Write a script for a short vertical video, 45 seconds at most, from the angle below. Open with the thing that makes somebody stop scrolling \u2014 not a greeting, not the channel name. Plain spoken sentences, the way a person talks. Mark where a caption or a diagram would help as [ON SCREEN: ...]. End with one specific thing to do or think about, never 'like and subscribe'. If the assessment said there is no angle, write one line saying so instead of a script."
+          ],
+          "format": "textarea",
+          "title": "Script brief"
+        },
+        "to": {
+          "description": "Who receives the script.",
+          "format": "email",
+          "title": "Reviewer email"
+        },
+        "trend": {
+          "description": "The trend you want assessed.",
+          "examples": [
+            "Everyone is posting their AI coding setup"
+          ],
+          "title": "Trend"
+        }
+      },
+      "required": [
+        "trend",
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "capability": "research",
+          "inputs": {
+            "seed": {
+              "from_input": "trend"
+            }
+          }
+        },
+        "id": "research",
+        "kind": "capability",
+        "next": [
+          "assess"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Assess the trend",
+          "inputs": {
+            "context": {
+              "field": "dossier",
+              "from_step": "research"
+            },
+            "prompt": {
+              "default": "Decide whether this trend is worth us saying anything about. From the research below:\n  WHAT IT IS: two sentences, for somebody who has not seen it.\n  OURS OR NOT: say plainly whether we have standing to talk about this, and why.\n  THE ANGLE: what we could say that is not what everyone else is saying. If there is nothing, say 'no angle' \u2014 that is a useful answer and a generic take is not.\n  HOW LONG IT LASTS: is this a week or a day?\nDo not manufacture relevance. Most trends are not ours, and saying so saves a video.",
+              "from_input": "assess_brief"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "assess",
+        "kind": "capability",
+        "next": [
+          "script"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Write the script",
+          "inputs": {
+            "context": {
+              "field": "text",
+              "from_step": "assess"
+            },
+            "prompt": {
+              "default": "Write a script for a short vertical video, 45 seconds at most, from the angle below. Open with the thing that makes somebody stop scrolling \u2014 not a greeting, not the channel name. Plain spoken sentences, the way a person talks. Mark where a caption or a diagram would help as [ON SCREEN: ...]. End with one specific thing to do or think about, never 'like and subscribe'. If the assessment said there is no angle, write one line saying so instead of a script.",
+              "from_input": "script_brief"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "script",
+        "kind": "capability",
+        "next": [
+          "review"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Send it for review",
+          "inputs": {
+            "body": {
+              "field": "text",
+              "from_step": "script"
+            },
+            "subject": {
+              "from_input": "trend"
+            },
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "review",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

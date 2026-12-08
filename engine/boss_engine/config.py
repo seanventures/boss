@@ -1344,6 +1344,11 @@ class Settings(BaseSettings):
     # BOSSAPP-622: what agents are given from the knowledge graph (project_settings `knowledge_graph`):
     # on | keyword | off (knowledge/runtime.MODES).
     knowledge_graph: str = Field(default="on", alias="BOSS_KNOWLEDGE_GRAPH")
+    # BOSS SAMPLES (sample wireframes G11): the BOSS packs in the Workflow library (the grid on
+    # an empty Library, the "From BOSS" strip) and the sample gallery. One org switch, Setup ›
+    # Features (project_settings `boss_samples`, org-scoped: org_models.ORG_SWITCHES), on by
+    # default. Off hides them; the Shared library and Hello world stay.
+    boss_samples: str = Field(default="on", alias="BOSS_SAMPLES")
     # BOSSAPP-822: the prompt-injection screen on tool results (services/tool_result_screen.py,
     # project_settings `tool_result_screen`): off (byte-identical passthrough) | patterns (the
     # default: the deterministic rule table, no spend) | model (rules, then a small governed

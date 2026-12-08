@@ -37,6 +37,16 @@ KNOBS: dict[str, dict[str, Any]] = {
                 "without it. The graph keeps indexing either way.",
         "kind": "choice", "choices": ["on", "keyword", "off"],
     },
+    # BOSS SAMPLES (sample wireframes G11): the BOSS packs in the Workflow library and the sample
+    # gallery. The ORG's switch (org_models.ORG_SWITCHES), Setup › Features; on by default.
+    "boss_samples": {
+        "attr": "boss_samples",
+        "label": "BOSS samples",
+        "help": "On: the Workflow library shows the workflows BOSS ships, banking included, and "
+                "sample projects can be set up in one click. Off: they are hidden; the Shared "
+                "library and Hello world stay.",
+        "kind": "choice", "choices": ["on", "off"],
+    },
     # THE PROMPT-INJECTION SCREEN ON TOOL RESULTS (BOSSAPP-822, services/tool_result_screen.py).
     # Read at call_tool_with_receipt and the agent loop's outside-origin results.
     "tool_result_screen": {

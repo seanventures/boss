@@ -1,0 +1,261 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "required": false
+        }
+      ],
+      "label": "Tell the owner",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Email the owner what happened, once a person has read it."
+    }
+  ],
+  "description": "Assess a dependency upgrade against the repository, stop for a person, open the pull request through the governed build, wait for CI, and email the owner the result.",
+  "example": "dependency-upgrade-pr",
+  "grants": {
+    "engineering_captain": [
+      "ci.status",
+      "email.send_real_guarded",
+      "repo.read"
+    ]
+  },
+  "key": "dependency_upgrade_pr",
+  "name": "Dependency upgrade PR",
+  "skills": [
+    "ci.status",
+    "email.send_real_guarded",
+    "repo.read"
+  ],
+  "spec": {
+    "entry_step": "assess",
+    "input_schema": {
+      "properties": {
+        "assess_brief": {
+          "description": "Optional; leave blank for the stored brief.",
+          "examples": [
+            "Assess upgrading the dependency named in `package` to `target_version` (or to the latest release, if no version is given) in the project's repository. Use the repository tools you hold: find where the package is declared and used, read the lockfile, and check the current CI status. Decide `verdict`: 'upgrade' if the upgrade is worth opening as a pull request now, or 'skip' if it is already current, unused, blocked by a major breaking change, or if CI is already red. Write `plan` as the exact instructions an engineer would follow: the files to change, the version to set, the commands to run, and the tests that prove it \u2014 or, for 'skip', the reason in two sentences. Write `title` as the pull request title, under 70 characters. Do not guess a version that you did not find."
+          ],
+          "format": "textarea",
+          "title": "Assessment brief"
+        },
+        "package": {
+          "description": "The dependency to upgrade, as it is named in the manifest.",
+          "examples": [
+            "requests"
+          ],
+          "title": "Package"
+        },
+        "repository": {
+          "description": "Optional. owner/name, when the project has more than one repository bound.",
+          "title": "Repository"
+        },
+        "target_version": {
+          "description": "Optional. Leave blank for the latest release.",
+          "title": "Target version"
+        },
+        "to": {
+          "description": "Who is told the outcome.",
+          "format": "email",
+          "title": "Owner email"
+        }
+      },
+      "required": [
+        "package",
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "agent_work": true,
+          "inputs": {
+            "instructions": {
+              "default": "Assess upgrading the dependency named in `package` to `target_version` (or to the latest release, if no version is given) in the project's repository. Use the repository tools you hold: find where the package is declared and used, read the lockfile, and check the current CI status. Decide `verdict`: 'upgrade' if the upgrade is worth opening as a pull request now, or 'skip' if it is already current, unused, blocked by a major breaking change, or if CI is already red. Write `plan` as the exact instructions an engineer would follow: the files to change, the version to set, the commands to run, and the tests that prove it \u2014 or, for 'skip', the reason in two sentences. Write `title` as the pull request title, under 70 characters. Do not guess a version that you did not find.",
+              "from_input": "assess_brief"
+            },
+            "package": {
+              "from_input": "package"
+            },
+            "repository": {
+              "default": "",
+              "from_input": "repository"
+            },
+            "target_version": {
+              "default": "",
+              "from_input": "target_version"
+            }
+          },
+          "produces": [
+            "verdict",
+            "plan",
+            "title"
+          ]
+        },
+        "captain": "engineering_captain",
+        "id": "assess",
+        "kind": "capability",
+        "next": [
+          "route"
+        ]
+      },
+      {
+        "expression": {
+          "op": "eq",
+          "path": "steps.assess.output.verdict",
+          "value": "upgrade"
+        },
+        "id": "route",
+        "kind": "condition",
+        "on_false": "tell_skip",
+        "on_true": "gate"
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Tell the owner",
+          "inputs": {
+            "body": {
+              "field": "plan",
+              "from_step": "assess"
+            },
+            "subject": "Dependency upgrade skipped \u2014 here is why",
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "engineering_captain",
+        "id": "tell_skip",
+        "kind": "capability",
+        "next": []
+      },
+      {
+        "approval": {
+          "approver_role": "human",
+          "mode": "manual"
+        },
+        "guidance": "The plan is the exact change the build will make. Reject if the version is wrong, the plan touches files it should not, or CI is already red.",
+        "id": "gate",
+        "kind": "decision",
+        "next": [
+          "build"
+        ],
+        "question": "Open a pull request for this upgrade? Read the plan first."
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "capability": "build",
+          "inputs": {
+            "instructions": {
+              "field": "plan",
+              "from_step": "assess"
+            },
+            "repository": {
+              "default": "",
+              "from_input": "repository"
+            },
+            "title": {
+              "field": "title",
+              "from_step": "assess"
+            }
+          }
+        },
+        "captain": "engineering_captain",
+        "id": "build",
+        "kind": "capability",
+        "max_attempts": 1,
+        "next": [
+          "ci"
+        ],
+        "on_error": "tell_failed"
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "capability": "wait_for_ci",
+          "inputs": {
+            "pull_request_url": {
+              "field": "pull_request_url",
+              "from_step": "build"
+            }
+          }
+        },
+        "captain": "release_manager",
+        "id": "ci",
+        "kind": "capability",
+        "next": [
+          "tell"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Tell the owner",
+          "inputs": {
+            "body": {
+              "field": "ci_summary",
+              "from_step": "ci"
+            },
+            "subject": {
+              "field": "pull_request_url",
+              "from_step": "build"
+            },
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "engineering_captain",
+        "id": "tell",
+        "kind": "capability",
+        "next": []
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Tell the owner",
+          "inputs": {
+            "body": {
+              "field": "plan",
+              "from_step": "assess"
+            },
+            "subject": "Dependency upgrade: the build could not open a PR",
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "engineering_captain",
+        "id": "tell_failed",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}
