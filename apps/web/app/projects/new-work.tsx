@@ -42,7 +42,7 @@ import {
 } from "../../lib/project-experience";
 import { FX_WORK_PLAN } from "../../lib/project-experience-fixtures";
 import {
-  MAX_BRIEF_CHARS, PRIORITIES, PRIORITY_WORDS, addToNext, anchorWords, composerApp, pickedWords, briefLength, issueIsBug, issueLinkIn, newDraftId, parsePlanDetail, planDetailPath, readDraft, startNewWork,
+  MAX_BRIEF_CHARS, PRIORITIES, PRIORITY_WORDS, addToNext, anchorWords, composerApp, ontoWords, pickedWords, briefLength, issueIsBug, issueLinkIn, newDraftId, parsePlanDetail, planDetailPath, readDraft, startNewWork,
   QUALITY_RANK, readingWords, understand, workBody, writeDraft, type Brief, type QualityPresetKey, type ChatMsg, type IssueChoice, type IssueRead, type PlanDetail, type Priority, type Understanding,
 } from "../../lib/new-work";
 import { BriefCard, Marked, type BriefRow } from "./brief-card";
@@ -237,6 +237,9 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const layer = useRef({ pop, editor, full });
   layer.current = { pop, editor, full };
   useAreaKeydown((e) => {
+    // A sheet above the composer (Start's consent, a step-up) answers its own keys: Esc closed
+    // the composer behind the consent sheet and left the sheet up (walk A-3).
+    if (aboveComposer()) return;
     if (e.key === "Escape") {
       e.preventDefault(); e.stopPropagation();
       if (agentsEsc.current?.()) return;
@@ -858,7 +861,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
           {/* W4a: "Change HelpDesk onto main" — the one primary action's own name (G1). */}
           <h2 id={titleId} className="px-nw-title" data-testid="px-nw-title">{newApp ? "New app" : "Change"}
             {!newApp ? <span className="px-nw-onto" title={anchor ? `Builds onto ${anchor.app}'s branch ${anchor.branch}` : "Builds onto this project's branch"}>
-              {" "}{anchor?.app || ctx.overview.project.name} onto {anchor?.branch || repo?.branch || "main"}</span> : null}</h2>
+              {" "}{anchor?.app || ctx.overview.project.name} onto {ontoWords(anchor, repo?.branch)}</span> : null}</h2>
           {anchorApp || anchor || anchorBad ? (
             // AN APP'S DOOR (AR-20): which app, which branch and which change Start builds onto.
             <span className="px-tag px-nw-anchor" data-testid="px-nw-anchor" data-tone={view.choose ? "amber" : anchorBad ? "red" : undefined}
@@ -968,6 +971,12 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
 }
 
 /** "the PRD, the deploy ×2": what a person approves, each once, with how often. */
+/** Is a sheet open ABOVE the composer (consent, step-up: the identity sheets drawn on the
+ *  step-up layer at the end of <body>)? Then its own keys are its own. */
+export function aboveComposer(doc: Document | undefined = typeof document === "undefined" ? undefined : document): boolean {
+  return Boolean(doc?.querySelector(".idn-sheet-wrap[data-layer='step-up'], [data-testid='step-up-sheet']"));
+}
+
 function approveWords(steps: { approve: string; label: string }[]): string {
   const n = new Map<string, number>();
   for (const s of steps) { const w = s.approve || s.label.toLowerCase(); n.set(w, (n.get(w) ?? 0) + 1); }

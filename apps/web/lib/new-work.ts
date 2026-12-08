@@ -209,6 +209,17 @@ export function anchorWords(anchor: Anchor): string {
   return anchor.prNumber ? `building on ${name} · ${changeRef(anchor.prUrl, anchor.prNumber, true)}` : `building on ${name} · ${anchor.branch}`;
 }
 
+/** The composer title's "onto …" (W4a: "Change HelpDesk onto main"): a person's word for where
+ *  Start builds, never a raw run-id branch (`boss/code/crun_…`, walk A-4). The exact branch stays
+ *  in the title's tooltip and the anchor tag. */
+export function ontoWords(anchor: Anchor | null | undefined, repoBranch?: string | null): string {
+  if (!anchor) return repoBranch || "main";
+  if (anchor.mode === "new_change") return anchor.branch || repoBranch || "main";
+  if (anchor.prNumber) return changeRef(anchor.prUrl, anchor.prNumber, false);
+  if (/^boss\//.test(anchor.branch)) return "its build branch";
+  return anchor.branch || repoBranch || "main";
+}
+
 const parseAnchor = (v: unknown): Anchor | null => {
   const x = o(v);
   if (!s(x.run_id)) return null;

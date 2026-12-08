@@ -9,8 +9,9 @@
  * Change expands the panel in place (a drawer on a phone): each step, its agent, a few words on
  * why (click for the full reason and its signals), and a swap on every step BOSS may restaff.
  * Swap opens a picker of the project's agents, ranked for this step and prompt, with the ones
- * that cannot run it folded and disabled with the reason. Create from template (agent:publish)
- * makes a new agent and picks it for the step. Start sends the swaps; the engine records them
+ * that cannot run it folded and disabled with the reason. Create from template (agent:publish,
+ * gated on the person's own permissions from the server, as every console control is; a step-up
+ * is asked when the agent is created) makes a new agent and picks it for the step. Start sends the swaps; the engine records them
  * on the run with what they move (POST …/work `step_agents`). A viewer sees it all read-only.
  *
  * Every number, reason and refusal comes from POST /v1/projects/{id}/work/staffing.
@@ -26,7 +27,7 @@ import { GatedButton, useGate } from "../../components/gated";
 import { TemplateAgentForm } from "../agents/template-agent-form";
 import type { Agent } from "../../lib/project-experience";
 import {
-  chipWords, decidedWords, keptPicks, loadStartCardAgents, type AgentsCard, type Candidate, type CardStep, type StepTag,
+  chipWords, decidedWords, keptPicks, loadStartCardAgents, noMatchWords, roleNameOf, type AgentsCard, type Candidate, type CardStep, type StepTag,
 } from "../../lib/start-card-agents";
 import { Face } from "./kit";
 import "./start-card-agents.css";
@@ -90,6 +91,10 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
   const key = useMemo(() => (body ? JSON.stringify([body, picks]) : ""), [body, picks]);
   // The card is a read (project:read), sent as a POST: never asked for by someone who may not read.
   const reader = useGate("project:read", projectId);
+  // Create from template: the person's real agent:publish (the server's permissions, useCan),
+  // never a second guess. A step-up is asked when the agent is created, not here (A-2).
+  const publisher = useGate("agent:publish", projectId);
+  const canMake = publisher.allowed;
   const picksRef = useRef(picks);
   picksRef.current = picks;
 
@@ -194,7 +199,7 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
           <Row key={s.id} n={i + 1} s={s} ro={ro} open={why === s.id} onWhy={() => setWhy(why === s.id ? null : s.id)}
                picked={picks[s.id]} onSwap={() => setSwap(s.id)} onBack={() => pick(s.id, null)}
                kept={kept.includes(s.id)} onKeep={() => setKept((k) => [...k, s.id])}
-               onMake={(templateId) => setMake({ stepId: s.id, templateId })} projectId={projectId} canMake={card?.canAddAgents ?? false}
+               onMake={(templateId) => setMake({ stepId: s.id, templateId })} projectId={projectId} canMake={canMake}
                labels={Object.fromEntries(steps.map((x) => [x.id, x.label]))} />
         ) : (
           <li key={planSteps[i].id} className="sca-row" data-loading="">
@@ -220,7 +225,7 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
       {open ? <div className="sca-veil" aria-hidden onClick={() => setOpen(false)} /> : null}
       {panel && wide && isWide ? createPortal(<div className="sca sca-side" data-open="">{panel}</div>, wide) : panel}
       {swapping ? (
-        <Picker step={swapping} picked={picks[swapping.id]} projectId={projectId} canMake={card?.canAddAgents ?? false}
+        <Picker step={swapping} picked={picks[swapping.id]} projectId={projectId} canMake={canMake}
                 onPick={(role) => { pick(swapping.id, role); setSwap(null); }}
                 onBack={() => { pick(swapping.id, null); setSwap(null); }}
                 onMake={(templateId) => { setMake({ stepId: swapping.id, templateId }); setSwap(null); }}
@@ -240,14 +245,14 @@ function Row({ n, s, ro, open, onWhy, picked, onSwap, onBack, kept, onKeep, onMa
   kept: boolean; onKeep: () => void; onMake: (templateId: string) => void; projectId: string; canMake: boolean; labels: Record<string, string>;
 }) {
   const tag = TAG_WORDS[s.tag];
-  const template = s.agent ? s.candidates.find((c) => c.role_key === s.agent!.role_key)?.template : null;
+  const role = roleNameOf(s);
   return (
     <li className="sca-row" data-testid={`sca-row-${s.id}`} data-open={open ? "" : undefined} data-weak={s.weak && !kept ? "" : undefined} data-tag={s.tag}>
       <span className="sca-n" data-you={s.you ? "" : undefined}>{n}</span>
       <span className="sca-step">{s.label}</span>
       <span className="sca-who" data-testid={`sca-who-${s.id}`}>
         {s.you ? <><span className="sca-youface" aria-hidden><HandPalm size={12} /></span><span className="sca-amber px-ell">{s.approve ? `You approve ${s.approve}` : "You"}</span></>
-          : s.agent ? <><Face agent={s.agent} size={18} /><span className="px-ell"><b>{s.agent.name}</b>{template ? <span className="px-faint px-hide-phone"> · {template.name}</span> : null}</span></>
+          : s.agent ? <><Face agent={s.agent} size={18} /><span className="px-ell"><b>{s.agent.name}</b>{role ? <span className="px-faint px-hide-phone"> · {role}</span> : null}</span></>
           : <span className="px-faint">{s.how === "at_run_time" ? "decided when it runs" : "runs as you"}</span>}
       </span>
       <span className="px-tag sca-tag" data-tone={tag.tone} title={tag.tip}>{tag.label}</span>
@@ -261,6 +266,11 @@ function Row({ n, s, ro, open, onWhy, picked, onSwap, onBack, kept, onKeep, onMa
         <span className="sca-why" title={s.lockedWhy} data-testid={`sca-locked-${s.id}`}><Lock size={12} aria-hidden /><span className="px-ell">{s.you ? "a person answers" : s.whyShort || "fixed by the workflow"}</span></span>
       )}
       <span className="sca-act">
+        {s.swappable && !ro && picked ? (
+          <button type="button" className="px-icon-btn" onClick={onBack} title="Back to BOSS's pick · undo your swap for this step"
+                  aria-label={`Back to BOSS's pick for ${s.label}`} data-testid={`sca-row-back-${s.id}`}>
+            <ArrowCounterClockwise size={14} aria-hidden /></button>
+        ) : null}
         {s.swappable && !ro ? (
           <button type="button" className="px-icon-btn" data-on={picked ? "" : undefined} onClick={onSwap} title={`Swap the agent for ${s.label}`} aria-label={`Swap the agent for ${s.label}`} data-testid={`sca-swap-${s.id}`}>
             <ArrowsLeftRight size={14} aria-hidden /></button>
@@ -282,8 +292,8 @@ function Row({ n, s, ro, open, onWhy, picked, onSwap, onBack, kept, onKeep, onMa
           <span><b>No good match here.</b> Best fit is {s.agent?.name ?? "the default"}{s.bestFit !== null ? <> at <span className="px-mono">{s.bestFit.toFixed(2)}</span></> : null}. BOSS keeps it. Suggested template: <b>{s.suggest.name}</b>{s.suggest.why ? ` (${s.suggest.why})` : ""}.</span>
           {!ro ? (
             <span className="px-row" style={{ gap: 6 }}>
-              <GatedButton permission="agent:publish" projectId={projectId} className="px-btn" data-size="s" disabled={!canMake}
-                           title={canMake ? "New agent from this Agency template, picked for this step" : "Owners and admins can add agents"}
+              <GatedButton permission="agent:publish" projectId={projectId} className="px-btn" data-size="s"
+                           title="New agent from this Agency template, picked for this step"
                            data-testid={`sca-weak-make-${s.id}`} onClick={() => onMake(s.suggest!.templateId)}>
                 {canMake ? <Plus size={12} aria-hidden /> : <Lock size={12} aria-hidden />} Create from template</GatedButton>
               <button type="button" className="px-btn" data-size="s" onClick={onKeep} data-testid={`sca-weak-keep-${s.id}`} title="Keep BOSS's pick and hide this warning">
@@ -329,7 +339,7 @@ function Picker({ step, picked, projectId, canMake, onPick, onBack, onMake, onCl
               <span className="sca-opt-sub">{c.template ? <span className="px-tag">{c.template.name}</span> : <span className="px-tag">no template</span>}{c.skills.map((k) => <span key={k} className="sca-skill">{k}</span>)}</span>
             </button>
           ))}
-          {!can.length ? <p className="px-faint sca-empty">No agent here matches “{q}”.</p> : null}
+          {!can.length ? <p className="px-faint sca-empty" data-testid="sca-picker-empty">{noMatchWords(q, step.label)}</p> : null}
         </div>
         {cannot.length ? (
           <>
@@ -347,8 +357,8 @@ function Picker({ step, picked, projectId, canMake, onPick, onBack, onMake, onCl
           </>
         ) : null}
         <div className="sca-pick-f">
-          <GatedButton permission="agent:publish" projectId={projectId} className="px-btn" data-size="s" disabled={!canMake || !step.templates.length}
-                       title={!canMake ? "Owners and admins can add agents" : step.templates.length ? "New agent from an Agency template" : "No Agency template for this kind of work"}
+          <GatedButton permission="agent:publish" projectId={projectId} className="px-btn" data-size="s" disabled={!step.templates.length}
+                       title={step.templates.length ? "New agent from an Agency template, picked for this step" : "No Agency template for this kind of work"}
                        data-testid="sca-picker-make" onClick={() => onMake(step.templates[0]?.templateId ?? "")}>
             {canMake ? <Plus size={12} aria-hidden /> : <Lock size={12} aria-hidden />} Create from template</GatedButton>
           <span className="px-spacer" />

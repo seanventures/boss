@@ -30,7 +30,7 @@ THE CANDIDATES for a soft-default step are the agents that do the same kind of w
 default: the same team AND the same Passport preset (the Engineering Captain's kin are the
 Frontend, Backend and Software Engineers), plus any agent whose T1 template was written for one
 of those roles. Each must be on duty and — when it has a Passport — hold every delegable
-permission the step's tools are checked against (identity.consent._capability_needs). An agent
+permission the step agent's own token is checked against (identity.consent.step_agent_needs). An agent
 step's candidates are the agents holding every skill it is scoped to (`_agent_work_pool`).
 NOTHING IS GRANTED: a proposal only chooses among agents who can already do the step.
 
@@ -774,9 +774,9 @@ def _staff_step(step: dict[str, Any], *, brief: str, agents: list[dict[str, Any]
                       default=default), None
     if not model_ready:
         return _entry(default, "default", NO_MODEL_WHY, default=default, weak=UNJUDGED), None
-    from ..identity.consent import _capability_needs
+    from ..identity.consent import step_agent_needs
 
-    needs, _ = _capability_needs(cap_key)
+    needs = step_agent_needs(cap_key)
     if cap_key in FOLLOWS:
         return _follow(default, leader, active, passport, tuple(needs)), None
     pool = [a for a in _kin(default, active, passport, settings)

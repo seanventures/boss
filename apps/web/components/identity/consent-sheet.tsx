@@ -16,7 +16,7 @@
  * "Remember for <app>" picks the standing grant; unticked, the grant ends with the run.
  */
 import React, { useEffect, useState } from "react";
-import { FileCode, GithubLogo, Laptop, LockKey, ShieldCheck } from "@phosphor-icons/react";
+import { FileCode, GithubLogo, Laptop, LockKey, ShieldCheck, X } from "@phosphor-icons/react";
 
 import { AgentAvatar } from "../../app/agent-avatar";
 import { idPost, refusalSentence } from "../../lib/identity/api";
@@ -123,6 +123,12 @@ function PlainConsentSheet({ request, onClose }: { request: ConsentRequest; onCl
             {busy === d.kind ? "Granting…" : d.label}
           </button>
         ))}
+        {/* A WAY TO DECLINE (walk A-3): only the backdrop dismissed the sheet. Nothing is
+            granted and the work does not start; Esc does the same. */}
+        <button type="button" className="idn-btn" onClick={() => { request.onDecided?.(null); onClose(); }} disabled={!!busy}
+                title="Grant nothing · the work does not start (Esc)" data-testid="consent-decline">
+          <X size={13} aria-hidden /> Not now
+        </button>
       </div>
       <ErrorLine error={error} />
       <p className="idn-fine" data-copy="prose">They can't merge, approve or deploy to production. Revoke any time in My account › Agents.</p>

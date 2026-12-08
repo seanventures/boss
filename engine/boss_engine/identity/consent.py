@@ -757,6 +757,34 @@ def _capability_needs(cap_key: str) -> tuple[tuple[str, ...], Optional[str]]:
         return (), None
 
 
+def step_agent_needs(cap_key: str) -> tuple[str, ...]:
+    """What the STEP'S OWN AGENT'S token is checked against: `_capability_needs` without the
+    tools the runner calls as the build's builder (work on the build's branch: More tests' and
+    PLRR's extend_code_task, workflow_capabilities.ON_THE_BRANCH). The consent still asks for
+    all of them (the builder is named and carries them); only who must hold them differs. Every
+    "may this agent take this step" check (step_staffing, the start card's picker) reads this,
+    so the step's default is never shown unable to run the step it is staffed on — Vera on
+    More tests was "Passport lacks code_task:retry", a call she never makes (2026-12-07)."""
+    needs, _ = _capability_needs(cap_key)
+    if not needs:
+        return ()
+    try:
+        from ..services import workflow_capabilities
+        from ..tools.builtin import build_default_registry
+
+        if cap_key not in workflow_capabilities.ON_THE_BRANCH:
+            return needs
+        specs = {t.name: t for t in _registry(build_default_registry).specs()}
+        builders = {str(getattr(specs.get(t), "permission", "") or "")
+                    for t in workflow_capabilities.BRANCH_TOOLS}
+        cap = workflow_capabilities.CAPABILITIES.get(cap_key)
+        own = {str(getattr(specs.get(t), "permission", "") or "")
+               for t in capability_tools(cap) if t not in workflow_capabilities.BRANCH_TOOLS}
+        return tuple(p for p in needs if p not in builders or p in own)
+    except Exception:  # noqa: BLE001 — unknown here: check everything, as before
+        return needs
+
+
 def _capability_is_code(cap_key: str) -> bool:
     """Is this capability BOSS's own deterministic code, run in-process with no agent
     (Capability.is_code: KG clause intake, compliance closure)? Its step acts as nobody's agent."""

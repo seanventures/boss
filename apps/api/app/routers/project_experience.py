@@ -436,7 +436,10 @@ def _card_agents(project_id: str, run_input: dict[str, Any], chosen: dict[str, A
 
 
 def _may(request: Request, permission: str, project_id: str) -> bool:
-    """Does THIS caller hold `permission` here? A read, never a refusal (nothing is recorded)."""
+    """Does THIS caller hold `permission` here? A read, never a refusal (nothing is recorded).
+    A permission held but needing a fresh second factor (agent:publish is step_up) IS held: the
+    step-up is asked when the action is taken, as the console's own permission check says. An
+    Admin read `can_add_agents: false` until they had just stepped up (walk A-2, 2026-12-07)."""
     from apps.api.app import identity_guard
     from apps.api.app.routers.identity_access import request_identity
     from boss_engine.identity import authz
@@ -450,7 +453,8 @@ def _may(request: Request, permission: str, project_id: str) -> bool:
         return mode != "enforce"
     try:
         scope = ResolvedScope.in_project(ctx.principal.org_id, project_id)
-        return bool(authz.check(ctx, permission, scope).allowed)
+        decided = authz.check(ctx, permission, scope)
+        return bool(decided.allowed) or decided.reason == authz.DenyReason.STEP_UP_REQUIRED
     except Exception:  # noqa: BLE001 — unsure is no
         return False
 
