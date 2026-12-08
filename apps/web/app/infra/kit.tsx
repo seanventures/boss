@@ -7,7 +7,7 @@
  * URL writer. Tokens only (`inf-` classes in infra.css); no inline style, no hex.
  */
 import { useSearchParams } from "next/navigation";
-import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 
 import type { AttentionItem } from "../../lib/agents-live-board";
@@ -43,13 +43,23 @@ export function useUrlState<T>(read: (search: string) => T): [T, () => void] {
     : typeof window === "undefined" ? "" : window.location.search));
   const reader = useRef(read);
   reader.current = read;
+  // ONE RE-READ, THE SAME FUNCTION EVERY RENDER, AND A NEW STATE ONLY WHEN THE ADDRESS MOVED
+  // (UI walk 2026-12-07, X-1: React #185 during Infra › + Add). A fresh `reread` each render made
+  // every caller's `go` new each render, so each effect keyed on `go` ran on every render; and a
+  // re-read of an unchanged address still set a new object, a render that could feed that loop.
+  const seen = useRef<string | null>(null);
+  const sync = useCallback(() => {
+    const search = window.location.search;
+    if (seen.current === search) return;
+    seen.current = search;
+    setState(reader.current(search));
+  }, []);
   useEffect(() => {
-    const sync = () => setState(reader.current(window.location.search));
     sync();
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
-  }, []);
-  return [state, () => setState(reader.current(window.location.search))];
+  }, [sync]);
+  return [state, sync];
 }
 
 // ── the state dot (§4.2): colour is never the only signal ───────────────────────────────────

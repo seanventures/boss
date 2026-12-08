@@ -364,6 +364,7 @@ def _steps(connection: Connection, run_ids: list[str]) -> dict[str, dict[str, di
     rows = connection.execute(text(
         "SELECT DISTINCT ON (s.workflow_run_id, s.step_id) s.workflow_run_id, s.step_id, "
         "s.step_kind, s.status, s.decision_id, s.output, s.started_at, s.completed_at, "
+        "s.lease_expires_at, "
         "dd.status AS decision_status FROM workflow_step_runs s "
         "LEFT JOIN decisions dd ON dd.id = s.decision_id WHERE s.workflow_run_id = ANY(:ids) "
         "ORDER BY s.workflow_run_id, s.step_id, s.iteration DESC, s.created_at DESC"),
@@ -378,7 +379,8 @@ def _steps(connection: Connection, run_ids: list[str]) -> dict[str, dict[str, di
                               and r["decision_status"] in OPEN_STATUSES),
             "waiting_on_person": bool(r["status"] == "waiting"
                                       and output.get("waiting_on_person")),
-            "started_at": r["started_at"], "completed_at": r["completed_at"]}
+            "started_at": r["started_at"], "completed_at": r["completed_at"],
+            "lease_expires_at": r["lease_expires_at"]}
     return out
 
 
@@ -930,6 +932,28 @@ def _input_file(run_input: Mapping[str, Any]) -> Optional[str]:
     return name.strip().rsplit("/", 1)[-1][:120] or None
 
 
+def step_is_live(step: Mapping[str, Any], now: datetime) -> bool:
+    """A step a worker holds NOW: running or leased with its lease still current. An expired
+    lease is a worker that stopped answering (stuck_work's "lost"), never live work."""
+    if str(step.get("status") or "") not in ("running", "leased"):
+        return False
+    lease = aware(step.get("lease_expires_at"))
+    return lease is None or lease > now
+
+
+def _moved_at(run: Mapping[str, Any], run_steps: Mapping[str, Mapping[str, Any]],
+              latest: Optional[Mapping[str, Any]]) -> Optional[datetime]:
+    """The newest sign of life of a workflow run: its own row, a step starting or ending, or
+    its latest build's last activity."""
+    seen = [aware(run.get("updated_at"))]
+    for st in run_steps.values():
+        seen += [aware(st.get("completed_at")), aware(st.get("started_at"))]
+    if latest is not None:
+        seen += [aware(latest.get("last_activity")), aware(latest.get("updated_at"))]
+    got = [t for t in seen if t is not None]
+    return max(got) if got else None
+
+
 def _run_items(connection: Connection, project_id: str, limit: int,
                roster: Mapping[str, Mapping[str, Any]], now: datetime,
                standalone: dict[str, dict[str, Any]], horizon: float,
@@ -1090,6 +1114,11 @@ def _run_items(connection: Connection, project_id: str, limit: int,
             "updated_at": iso(r["updated_at"]),
             "last_attempt_at": iso((latest or {}).get("created_at")) or iso(r["created_at"]),
             "stalled_since": iso(since),
+            # WHEN IT LAST MOVED (P-6): the run, any of its steps, or its latest build's own last
+            # activity (agent turns included) — the clock `settle` reads, so a run that claims to
+            # be live but has not moved past the stall horizon is Stalled on every surface.
+            "moved_at": iso(_moved_at(r, run_steps, latest)),
+            "live_step": any(step_is_live(st, now) for st in run_steps.values()),
             "stages": _checks_failing_review(_with_station_facts(_merge_held_ship(_built(
                 _reviewed_in_build(_with_merge(_decided(stages(
                     spec, run_steps, has_pr=bool(pr_url) and merge is None, finished=finished),
@@ -1519,6 +1548,102 @@ def _with_why(connection: Connection, found: list[dict[str, Any]]) -> None:
                 w["stalled_since"] = w.get("stalled_since") or why.get("since")
 
 
+#: ONE STATUS PER PIECE OF WORK (UI walk 2026-12-07, P-6): the key every surface filters and
+#: counts by — Overview's Latest activity, the Work tab and the Runs tab — and the word it says.
+STATUS_KEYS = ("running", "stalled", "waiting", "done", "failed", "stopped")
+_GOOD = ("completed", "merged")
+
+
+def status_key(item: Mapping[str, Any]) -> str:
+    """A row's one status key, from its settled work_state and its own status."""
+    state, status = str(item.get("state") or ""), str(item.get("status") or "")
+    if state == "needs_you":
+        return "waiting"
+    if state == "stalled":
+        return "stalled"
+    if state in ("planned", "running"):
+        return "running"
+    if status in _GOOD:
+        return "done"
+    if status == "cancelled":
+        return "stopped"
+    if state == "done":
+        return "done"
+    return "failed"
+
+
+def status_of(item: Mapping[str, Any]) -> dict[str, Any]:
+    """{key, word, since, title}: what every surface says about this row, made once here."""
+    key = status_key(item)
+    state = str(item.get("state") or "")
+    why = item.get("why") if isinstance(item.get("why"), dict) else {}
+    # A live wait says what it is (never a bare "Running" over a build in a queue or a timer).
+    live = ("Queued" if state == "planned" or why.get("who") == "queue"
+            else "Timer" if why.get("code") == "timer"
+            else "Retrying" if why.get("code") == "retrying" else "Running")
+    word = {"running": live, "stalled": "Stalled",
+            "waiting": "Waiting on you", "done": "Done", "failed": "Failed",
+            "stopped": "Stopped"}[key]
+    since = None
+    if key == "stalled":
+        since = item.get("stalled_since") or why.get("since") or item.get("moved_at")
+    elif key == "waiting":
+        since = why.get("since") or item.get("moved_at") or item.get("updated_at")
+    title = {"running": why.get("words") or "Moving now",
+             "stalled": why.get("words") or "Started, but nothing has moved for a long while",
+             "waiting": why.get("words") or "It waits on a person",
+             }.get(key, word)
+    return {"key": key, "word": word, "since": since or None, "title": str(title)}
+
+
+def _quiet_is_stalled(found: list[dict[str, Any]], now: datetime, horizon: float) -> None:
+    """RUNNING MEANS IT MOVED (P-6: four runs quiet for 8 days read "Running 2"): a workflow run
+    that claims to be live, has no step working and has not moved past the stall horizon is
+    Stalled, since it last moved.
+
+    It flips ONLY when nothing explains the silence: no wait reason at all, or one that says it
+    is stuck or its worker was lost. A wait with its own words keeps them — a queue (a slot,
+    next in line, a quota, a person's build first, a host), a manager hand-off, a retry backing
+    off, a timer step (a 7-day grace period), GitHub, the environment, or a person. A lost
+    worker is Stalled even while its step still claims the lease."""
+    for w in found:
+        if w.get("source") != "workflow_run" or w.get("state") not in ("running", "planned"):
+            continue
+        why = w.get("why") if isinstance(w.get("why"), dict) else None
+        lost = bool(why) and (why.get("code") == "lost" or why.get("who") == "stuck")
+        if why and not lost:
+            continue
+        if w.get("github_wait"):
+            continue
+        if w.get("live_step") and not lost:
+            continue
+        moved = _parse_iso(w.get("moved_at"))
+        if moved is not None and (now - moved).total_seconds() >= horizon:
+            w["state"] = "stalled"
+            w["stalled_since"] = w.get("stalled_since") or iso(moved)
+
+
+def _parse_iso(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return aware(value)
+    try:
+        d = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def settle(connection: Connection, found: list[dict[str, Any]], now: datetime,
+           horizon: float) -> None:
+    """THE ONE PASS that decides each row's status, shared by the Work view (Overview, Work) and
+    the Runs view: what it waits for (`_with_why`), whether a quiet run is Stalled, then the
+    status every surface shows (`shown`)."""
+    _with_why(connection, found)
+    _quiet_is_stalled(found, now, horizon)
+    for w in found:
+        w["shown"] = status_of(w)
+
+
 def failure_words(error: Any) -> str:
     """A failure in words (build_failure.failure_words: the one wording, redacted for people)."""
     from ..build_failure import failure_words as words_
@@ -1536,7 +1661,7 @@ def everything(connection: Connection, project_id: str, *, limit: int = 60,
     standalone = _standalone_groups(connection, project_id, limit)
     found = (_run_items(connection, project_id, limit, roster, now, standalone, horizon)
              + _build_items(connection, project_id, standalone, roster, now, horizon))
-    _with_why(connection, found)
+    settle(connection, found, now, horizon)
     onboarding_row = _onboarding_item(connection, project_id, roster, now, onboarding)
     if onboarding_row is not None:
         found.append(onboarding_row)
@@ -1657,5 +1782,6 @@ def view(connection: Connection, project_id: str, *, state: Optional[str] = None
                          "kinds": ["feature", "bug", "ticket"]}}
 
 
-__all__ = ["STATIONS", "attempt_state", "clean_title", "counts", "everything", "items",
-           "kind_of", "label_attempts", "matching", "run_state", "stages", "view"]
+__all__ = ["STATIONS", "STATUS_KEYS", "attempt_state", "clean_title", "counts", "everything",
+           "items", "kind_of", "label_attempts", "matching", "run_state", "settle", "stages",
+           "status_key", "status_of", "view"]

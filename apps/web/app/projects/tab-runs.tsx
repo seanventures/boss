@@ -19,7 +19,7 @@ import {
 } from "@phosphor-icons/react";
 
 import {
-  PX_PATHS, RUN_BUCKETS, RUN_BUCKET_WORDS, parseRuns, pxHref, runName, tookWords, usePxRead, workWhen, writePxUrl,
+  PX_PATHS, RUN_BUCKETS, RUN_BUCKET_WORDS, parseRuns, pxHref, runName, runStatus, tookWords, usePxRead, workWhen, writePxUrl,
   type RunBucket, type RunRow, type RunRowAction, type Runs,
 } from "../../lib/project-experience";
 import { FX_RUNS } from "../../lib/project-experience-fixtures";
@@ -91,13 +91,25 @@ export function openRun(ctx: PxCtx, runId: string): void {
 export function RunLane({ r, testid }: { r: RunRow; testid?: string }) {
   const steps = r.steps ?? [];
   // WHO DID EACH STEP (W1 ②): the agent's face on its step, and its name in the tooltip.
+  // W1 ②: ✓ Plan [H] — the step's mark, its name, then who did it (the face, named in the tooltip).
   if (steps.length) return <Flow testid={testid} nodes={steps.map((s) => ({
     label: s.name, state: s.state,
-    icon: s.you ? <Face agent={{ name: "You" }} size={14} /> : s.agent ? <Face agent={s.agent} size={14} /> : undefined,
-    title: [s.name, s.you ? "You" : s.agent?.name, s.sub].filter(Boolean).join(" · "),
+    after: s.you ? <span className="px-fl-who" data-testid={testid ? `${testid}-who-${s.id}` : undefined}><Face agent={{ name: "You" }} size={14} /></span>
+      : s.agent ? <span className="px-fl-who" data-testid={testid ? `${testid}-who-${s.id}` : undefined}><Face agent={s.agent} size={14} /></span> : undefined,
+    title: [s.name, s.you ? "You" : s.agent?.name ? `by ${s.agent.name}` : "", s.sub].filter(Boolean).join(" · "),
   }))} />;
   if (r.flow.length) return <Flow testid={testid} nodes={r.flow.map((f) => ({ label: f.label, state: f.state }))} />;
   return null;
+}
+
+/** A run's status chip: the one status (lib runStatus, P-6) the Overview says too, with since when. */
+export function RunStatusTag({ r, testid }: { r: Parameters<typeof runStatus>[0]; testid?: string }) {
+  const st = runStatus(r);
+  return (
+    <span data-testid={testid} data-status={st.key}>
+      <Tag tone={BUCKET_TONE[st.key]} title={st.line === st.word ? st.title : `${st.line} · ${st.title}`}>{st.word}</Tag>
+    </span>
+  );
 }
 
 export function stoppedWords(r: RunRow): string {
@@ -242,7 +254,7 @@ export function RunRowActions({ r, ctx, onActed }: { r: RunRow; ctx: PxCtx; onAc
 function RunListRow({ r, ctx, onOpen, onActed }: { r: RunRow; ctx: PxCtx; onOpen: () => void; onActed?: () => void }) {
   return (
     <div role="listitem" className="px-wk px-runs-row" data-s={r.state} data-testid={`px-runs-row-${r.id}`} onClick={onOpen}>
-      <Tag tone={BUCKET_TONE[r.bucket]}>{RUN_BUCKET_WORDS[r.bucket]}</Tag>
+      <RunStatusTag r={r} testid={`px-runs-status-${r.id}`} />
       <span style={{ minWidth: 0 }}>
         <button type="button" className="px-wk-t px-ell" style={{ display: "block", maxWidth: "100%" }} data-testid={`px-runs-open-${r.id}`}
                 title={`Open this run — ${runName(r)}`} onClick={(e) => { e.stopPropagation(); onOpen(); }}>{runName(r)}</button>
@@ -251,14 +263,15 @@ function RunListRow({ r, ctx, onOpen, onActed }: { r: RunRow; ctx: PxCtx; onOpen
           {r.links.pr ? <span className="px-mono">PR #{r.links.pr.number}</span> : null}
           {stoppedWords(r) ? <span className="px-ell" title={stoppedWords(r)} data-testid={`px-runs-stopped-${r.id}`}>{stoppedWords(r)}</span> : null}
         </span>
-        <span className="px-hide-phone" style={{ display: "block", marginTop: 4 }}><RunLane r={r} /></span>
+        <span className="px-hide-phone px-runs-lane"><RunLane r={r} testid={`px-runs-lane-${r.id}`} /></span>
       </span>
       <span className="px-row px-hide-phone" style={{ gap: 6 }}>
         <span className="px-faces">{r.agents.slice(0, 3).map((a, i) => <Face key={`${a.name}-${i}`} agent={a} size={20} />)}</span>
         <span className="px-mono px-faint" style={{ fontSize: "var(--fs-meta)" }} title="Started · took">{[workWhen(r), tookWords(r.took_s)].filter(Boolean).join(" · ")}</span>
         <Cost usd={r.cost_usd} list={r.list_usd} />
       </span>
-      <RunRowActions r={r} ctx={ctx} onActed={onActed} />
+      {/* Its own cell even when the run offers no action, so every row keeps the header's columns. */}
+      <span className="px-runs-acts"><RunRowActions r={r} ctx={ctx} onActed={onActed} /></span>
       {r.bucket === "waiting" ? (
         <button type="button" className="px-btn" data-kind="amber" data-size="s" data-testid={`px-runs-you-${r.id}`}
                 title="It waits on you: open what it asks" onClick={(e) => { e.stopPropagation(); ctx.open("work", r.id); }}>
@@ -290,7 +303,7 @@ function RunView({ ctx, runId, list }: { ctx: PxCtx; runId: string; list: RunRow
           <CaretLeft size={14} aria-hidden /></button>
         <button type="button" className="px-icon-btn" data-testid="px-run-next" disabled={!next} aria-label="Older run" title={next ? `Older: ${runName(next)}` : "No older run"} onClick={() => next && go(next.id)}>
           <CaretRight size={14} aria-hidden /></button>
-        {shown ? <Tag tone={BUCKET_TONE[shown.bucket]}>{RUN_BUCKET_WORDS[shown.bucket]}</Tag> : null}
+        {shown ? <RunStatusTag r={shown} testid="px-run-status" /> : null}
         {shown ? <span className="px-faint px-mono" style={{ fontSize: "var(--fs-meta)" }}>{[shown.workflow + (shown.run_number ? ` #${shown.run_number}` : ""), workWhen(shown), tookWords(shown.took_s)].filter(Boolean).join(" · ")}</span> : null}
         <span className="px-spacer" />
         <button type="button" className="px-btn" data-size="s" data-testid="px-run-ask" title="Ask the captain about this run"

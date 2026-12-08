@@ -11,6 +11,7 @@
  *   - Cost breakdown formatted from `cost_usd_micros`
  */
 import React from "react";
+import { tidyIds } from "../../lib/work-links";
 
 export type RunKind = "workflow" | "build" | "meeting" | "deploy" | string;
 
@@ -277,7 +278,7 @@ export function RunInspector({
 
                   {step.error ? (
                     <p className="wf-red" data-testid="ri-step-error">
-                      {step.error}
+                      {tidyIds(step.error)}
                     </p>
                   ) : null}
 

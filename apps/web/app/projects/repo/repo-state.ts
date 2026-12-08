@@ -13,7 +13,7 @@
  *              `repo_browse_off` and the tab shows the old History list instead.
  */
 import type {
-  RepoBlameResponse, RepoCommitsResponse, RepoCompareResponse, RepoFileResponse, RepoRef, RepoRefsResponse,
+  RepoBlameResponse, RepoCommit, RepoCommitsResponse, RepoCompareResponse, RepoFileResponse, RepoRef, RepoRefsResponse,
   RepoSearchResponse, RepoTreeResponse,
 } from "@boss/api-client";
 
@@ -71,7 +71,9 @@ export function repoPatch(s: Partial<RepoState>): Record<string, string | null> 
     // The ref rides through every view, Compare and Pull requests included, so Commits after a
     // compare is still on the branch the person picked (walk R-6).
     [PARAMS.ref]: keep("ref", true),
-    [PARAMS.path]: keep("path", fileish),
+    // One commit's diff keeps the file it was opened from, so </> there browses THAT file at
+    // the commit, never the README (walk R-6).
+    [PARAMS.path]: keep("path", fileish || (v === "compare" && !!s.sha)),
     [PARAMS.base]: keep("base", v === "compare" && !s.sha),
     [PARAMS.head]: keep("head", v === "compare" && !s.sha),
     [PARAMS.sha]: keep("sha", v === "compare"),
@@ -154,10 +156,12 @@ export function repoRefusal(e: unknown): { code: string; sentence: string } {
 
 /** Compare opens on something to compare: the default branch against the newest other branch
  *  (one click from the tab to a diff). Null when the repository has one branch. */
-export function defaultCompare(refs: Pick<RepoRefsResponse, "branches" | "default_branch"> | null): { base: string; head: string } | null {
+export function defaultCompare(refs: Pick<RepoRefsResponse, "branches" | "default_branch"> | null, picked: string | null = null): { base: string; head: string } | null {
   if (!refs) return null;
   const main = refs.default_branch ?? refs.branches.find((b) => b.default)?.name ?? refs.branches[0]?.name ?? null;
   if (!main) return null;
+  // THE BRANCH THE PERSON PICKED IS WHAT COMPARE SHOWS (walk R-6): main ← their branch.
+  if (picked && picked !== main) return { base: main, head: picked };
   const others = refs.branches.filter((b) => b.name !== main);
   if (!others.length) return null;
   const newest = [...others].sort((x, y) => (y.date ?? "").localeCompare(x.date ?? ""))[0];
@@ -262,16 +266,71 @@ export function sizeWords(bytes: number | null | undefined): string {
 export type RepoPr = {
   number: number; title: string; state: "open" | "merged" | "closed" | string; href: string;
   branch: string | null; base_branch: string | null; head_sha: string | null;
+  source?: "local" | "github"; created_at?: string | null;
 };
 
-/** A local change set row (/v1/projects/{p}/local-changes) or a GitHub PR's change page view. */
-export function prFromRow(raw: unknown, href: string): RepoPr | null {
+/** A local change set row (/v1/projects/{p}/local-changes) or a GitHub PR's change page view.
+ *  `source`: which list its facts are keyed in (/repo/pulls: `changes` or `prs`). */
+export function prFromRow(raw: unknown, href: string, source: "local" | "github" = "local"): RepoPr | null {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const n = Number(r.number);
   if (!Number.isFinite(n) || n <= 0) return null;
   const s = (v: unknown) => (typeof v === "string" && v ? v : null);
   return { number: n, title: s(r.title) ?? `#${n}`, state: s(r.state) ?? "open", href,
-           branch: s(r.branch), base_branch: s(r.base_branch), head_sha: s(r.head_sha) };
+           branch: s(r.branch), base_branch: s(r.base_branch), head_sha: s(r.head_sha), source,
+           created_at: s(r.created_at) };
+}
+
+// ── the Pull requests list's facts (GET /repo/pulls; walk R-14, W3d ②) ───────────────────────
+
+export type PullChecks = { state: "running" | "passing" | "failing" | "none"; words: string };
+export type PullAgent = { name: string; role_key: string; avatar?: unknown };
+export type PullFacts = { created_at: string | null; checks: PullChecks; agents: PullAgent[]; run: RepoBuild | null };
+export type RepoPulls = { repository: string; changes: Record<string, PullFacts>; prs: Record<string, PullFacts> };
+
+const CHECK_STATES = ["running", "passing", "failing", "none"] as const;
+function parseFacts(v: unknown): PullFacts {
+  const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+  const c = (x.checks && typeof x.checks === "object" ? x.checks : {}) as Record<string, unknown>;
+  const st = (CHECK_STATES as readonly string[]).includes(String(c.state)) ? c.state as PullChecks["state"] : "none";
+  const run = x.run && typeof x.run === "object" ? x.run as RepoBuild : null;
+  return {
+    created_at: typeof x.created_at === "string" ? x.created_at : null,
+    checks: { state: st, words: typeof c.words === "string" && c.words ? c.words : "No checks recorded" },
+    agents: (Array.isArray(x.agents) ? x.agents : []).filter((a): a is Record<string, unknown> => !!a && typeof a === "object")
+      .map((a) => ({ name: String(a.name ?? a.role_key ?? "Agent"), role_key: String(a.role_key ?? ""), avatar: a.avatar })),
+    run: run && run.id ? run : null,
+  };
+}
+export function parsePulls(v: unknown): RepoPulls {
+  const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+  const map = (m: unknown) => Object.fromEntries(Object.entries(m && typeof m === "object" ? m as Record<string, unknown> : {}).map(([k, f]) => [k, parseFacts(f)]));
+  return { repository: typeof x.repository === "string" ? x.repository : "", changes: map(x.changes), prs: map(x.prs) };
+}
+/** A PR's facts: a local change by its number, a GitHub PR by its PR number. */
+export function factsFor(p: RepoPr, pulls: RepoPulls | null): PullFacts | null {
+  if (!pulls) return null;
+  return (p.source === "github" ? pulls.prs : pulls.changes)[String(p.number)] ?? null;
+}
+export const pullsApi = {
+  facts: (p: string, repo: string | null) => idGet<unknown>(`${base(p)}/pulls${qs({ repo })}`).then(parsePulls),
+};
+
+/** A commit with its size (GET /repo/commits: git's shortstat; for a file's history, that file's part). */
+export type SizedCommit = RepoCommit & { additions?: number; deletions?: number; files?: number };
+
+/** A commit's size, as the Commits list says it ("+31 −4 · 3 files"); empty when unknown. */
+export function commitSize(c: { additions?: number; deletions?: number; files?: number }): string {
+  if (c.additions == null && c.deletions == null) return "";
+  const files = c.files ? ` · ${c.files} file${c.files === 1 ? "" : "s"}` : "";
+  return `+${c.additions ?? 0} −${c.deletions ?? 0}${files}`;
+}
+
+/** A diff side by side only where it reads (walk R-5): a narrow screen (768 px and under) is
+ *  always unified; the person's Split stays their choice everywhere wider. */
+export const NARROW_DIFF = "(max-width: 768px)";
+export function shownLayout(picked: "unified" | "split", narrow: boolean): "unified" | "split" {
+  return narrow ? "unified" : picked;
 }
 
 /** The open PR that covers this compare: same head branch (or head sha) and the same base. */

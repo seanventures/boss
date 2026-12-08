@@ -32,7 +32,7 @@ from sqlalchemy.engine import Connection
 from . import work as work_service
 from .common import agents
 
-BUCKETS = ("running", "stalled", "waiting", "done", "failed", "stopped")
+BUCKETS = work_service.STATUS_KEYS
 GOOD = ("completed", "merged")
 MAX_LIMIT = 200
 
@@ -40,20 +40,8 @@ Hidden = Callable[[Iterable[str]], set]
 
 
 def bucket_of(item: dict[str, Any]) -> str:
-    """A run row's filter bucket (the Workflows area's Done/Failed, plus Running, Waiting and
-    Stopped)."""
-    state, status = str(item.get("state") or ""), str(item.get("status") or "")
-    if state == "needs_you":
-        return "waiting"
-    if state == "stalled":
-        return "stalled"
-    if state in ("planned", "running"):
-        return "running"
-    if status in GOOD:
-        return "done"
-    if status == "cancelled":
-        return "stopped"
-    return "failed"
+    """A run row's filter bucket: the one status every surface shows (work.status_key)."""
+    return work_service.status_key(item)
 
 
 def _took_s(item: dict[str, Any]) -> Optional[int]:
@@ -101,9 +89,11 @@ def _items(connection: Connection, project_id: str, limit: int,
     now = datetime.now(timezone.utc)
     roster = agents(connection, project_id)
     standalone = work_service._standalone_groups(connection, project_id, limit)
+    horizon = work_service._horizon()
     found = work_service._run_items(connection, project_id, limit, roster, now, standalone,
-                                    work_service._horizon(), only=only)
-    work_service._with_why(connection, found)
+                                    horizon, only=only)
+    # THE SAME PASS the Overview and the Work tab read (work.settle): one status per run.
+    work_service.settle(connection, found, now, horizon)
     work_service._in_plain_words(found)
     return found
 
@@ -189,11 +179,12 @@ def good_facts(connection: Connection, project_id: str, row: dict[str, Any],
     for step in row.get("steps") or []:
         if isinstance(step, dict) and str(step.get("id")) in who:
             step.update(who[str(step["id"])])
-    row["tests"], row["code_sha"] = None, None
+    row["tests"], row["code_sha"], row["code_at"] = None, None, None
     try:
         with connection.begin_nested():
             build = connection.execute(text(
-                "SELECT pull_request_url, decision_id FROM code_task_runs WHERE project_id = :p "
+                "SELECT pull_request_url, decision_id, finalize_ctx->>'final_head_sha' AS head_sha "
+                "FROM code_task_runs WHERE project_id = :p "
                 "AND finalize_ctx->>'workflow_run_id' = :r AND pull_request_url IS NOT NULL "
                 "ORDER BY created_at DESC LIMIT 1"), {"p": project_id, "r": rid}).mappings().first()
             pr_url = (build or {}).get("pull_request_url")
@@ -202,14 +193,20 @@ def good_facts(connection: Connection, project_id: str, row: dict[str, Any],
                 pr = links.get("pr") if isinstance(links.get("pr"), dict) else {}
                 pr_url = pr.get("external_url")
             tests = tests_of(connection, project_id, pr_url) if pr_url else None
-            sha = ""
+            sha, code_at = "", None
             if build and build.get("decision_id"):
                 sha = pr_merge.merged_shas(connection, project_id, [str(build["decision_id"])]).get(
                     str(build["decision_id"]), "")
+                code_at = "merged" if sha else None
+            if not sha and build and build.get("head_sha"):
+                # MERGED OUTSIDE BOSS (on GitHub) or not merged yet: the commit the build left on
+                # its branch is still the code this run produced — said as "built", not merged.
+                sha, code_at = str(build["head_sha"]), "built"
     except Exception:  # noqa: BLE001 — the card still draws; a fact it cannot read is left out
         return
     row["tests"] = tests
     row["code_sha"] = str(sha or "")[:40] or None
+    row["code_at"] = code_at if row["code_sha"] else None
 
 
 def _newest_good_id(connection: Connection, project_id: str) -> Optional[str]:

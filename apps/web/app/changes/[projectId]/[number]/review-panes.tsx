@@ -72,6 +72,12 @@ export function splitRows(h: DiffHunk): Pair[] {
   return out;
 }
 
+/** Every changed line on one side and no context: an added (or deleted) file. */
+export function oneSided(file: Pick<DiffFile, "hunks">): boolean {
+  const kinds = new Set(file.hunks.flatMap((h) => h.lines.map((l) => l.kind)).filter((k) => k !== "note"));
+  return kinds.size === 1 && (kinds.has("add") || kinds.has("del"));
+}
+
 function Code1({ text, lang }: { text: string; lang: string }) {
   return <>{highlight(text, lang).map((s, si) => s.t === "plain"
     ? <React.Fragment key={si}>{s.v}</React.Fragment> : <span key={si} className={`tk-${s.t}`}>{s.v}</span>)}</>;
@@ -95,7 +101,9 @@ export function DiffTable({ file, inline, review, layout = "unified" }: {
     return n ? <tr className="cs-inline cs-pin" data-testid="change-set-pinned"><td colSpan={cols}>{n}</td></tr> : null;
   };
   const top = (cols: number) => (placed?.top ? <tr className="cs-inline cs-pin"><td colSpan={cols}>{placed.top}</td></tr> : null);
-  if (layout === "split") {
+  // A FILE WITH ONE SIDE (added or deleted whole) is one column even in Split: side by side
+  // would leave a blank half (walk R-5).
+  if (layout === "split" && !oneSided(file)) {
     return (
       <div className="cs-diff" role="region" aria-label={`Diff of ${file.path}, side by side`} tabIndex={0} data-layout="split">
         <table className="gr-split"><tbody>

@@ -354,7 +354,9 @@ describe("controls call their real routes and say what happened", () => {
     await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
     await settle(12);
     expect(calls.some((c) => c.path.endsWith("/work/plan") && new URLSearchParams(c.search).get("app") === "crun_app1")).toBe(true);
-    expect(tid("px-nw-title")!.textContent).toBe("Change Lead Inbox onto PR #4"); // never the raw run-id branch (walk A-4)
+    // Never the raw run-id branch (walk A-4); the exact branch stays in the tooltip.
+    expect(tid("px-nw-title")!.textContent).toBe("Change Lead Inbox onto PR #4");
+    expect(tid("px-nw-title-onto")!.getAttribute("title")).toContain("boss/code/crun_app1");
     await type(tid("px-compose-text"), "Add dark mode");
     await press(start());
     expect(calls.find((c) => c.method === "POST" && c.path === `/v1/projects/${P}/work`)?.body).toMatchObject({ app: "crun_app1" });

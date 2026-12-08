@@ -165,6 +165,19 @@ def _iso(epoch: str, tz: str) -> Optional[str]:
         return None
 
 
+_STAT = re.compile(r"(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?")
+
+
+def shortstat(text_: str) -> dict[str, int]:
+    """{files, additions, deletions} from git's --shortstat line (a commit's size, W3c "+31 −4");
+    an empty commit (a merge with no change of its own) is 0 · 0 · 0."""
+    m = _STAT.search(text_ or "")
+    if not m:
+        return {"files": 0, "additions": 0, "deletions": 0}
+    return {"files": int(m.group(1)), "additions": int(m.group(2) or 0),
+            "deletions": int(m.group(3) or 0)}
+
+
 def _is_binary(data: bytes) -> bool:
     return b"\x00" in data[:_BINARY_PROBE]
 
@@ -656,8 +669,10 @@ class GitRepo:
         rel = check_path(path, allow_root=True)
         limit = max(1, min(int(limit or 30), HISTORY_CAP))
         skip = max(0, int(skip or 0))
-        args = ["log", f"--max-count={limit + 1}", f"--skip={skip}",
-                "--format=%H%x1f%P%x1f%an%x1f%aI%x1f%s%x1e"]
+        # Each record leads with \x1e, so the --shortstat line git prints after it (the commit's
+        # size: files, +lines, −lines; for a file's history, that file's part) stays with it.
+        args = ["log", f"--max-count={limit + 1}", f"--skip={skip}", "--shortstat",
+                "--format=%x1e%H%x1f%P%x1f%an%x1f%aI%x1f%s"]
         if search:
             needle = str(search)
             if "\x00" in needle or len(needle) > 200:
@@ -669,12 +684,14 @@ class GitRepo:
         args += [sha, "--"] + ([rel] if rel else [])
         items = []
         for record in self.git(args).split("\x1e"):
-            parts = record.strip("\n").split("\x1f")
+            head, _, rest = record.strip("\n").partition("\n")
+            parts = head.split("\x1f")
             if len(parts) < 5:
                 continue
             commit, parents, author, date, subject = parts
             items.append({"sha": commit, "short": commit[:7], "parents": parents.split(),
-                          "author": author, "date": date, "message": subject})
+                          "author": author, "date": date, "message": subject,
+                          **shortstat(rest)})
         more = len(items) > limit
         return {"ref": name, "sha": sha, "path": rel, "items": items[:limit], "skip": skip,
                 "has_more": more, "next_skip": skip + limit if more else None}
@@ -828,6 +845,25 @@ def bindings(c: Any, project_id: str) -> list[dict[str, Any]]:
         "default_branch, connection_id FROM github_repository_bindings WHERE project_id = :p "
         "AND status = 'active' ORDER BY (role = 'primary') DESC, created_at"),
         {"p": project_id}).mappings()]
+
+
+def browsable(rows: list[dict[str, Any]], project_id: str) -> list[dict[str, Any]]:
+    """The bindings the Repo tab can open here, one per repository (walk R-9): never another
+    project's local repository (the local provider refuses it), never the same repository
+    twice. Only a project with two or more of these shows a repository picker."""
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for r in rows:
+        owner = str(r.get("owner") or "")
+        if local_repo.is_local_owner(owner) and owner != local_repo.OWNER_PREFIX + project_id:
+            continue
+        # One per (host, repository): the same owner/name on GitHub and on a GHES host are two.
+        key = (str(r.get("host") or "github").lower(), str(r.get("full_name") or "").lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(r)
+    return out
 
 
 def binding_for(c: Any, project_id: str, repo: Optional[str] = None) -> dict[str, Any]:
@@ -1226,6 +1262,7 @@ __all__ = [
     "PROVIDERS", "RepoBrowseError", "SKIP_DIRS", "TREE_CAP", "WorkTreeSnapshot", "binding_for",
     "bindings", "browse_mirror_path", "check_path", "check_ref", "classify_fetch_error",
     "compile_pattern", "cut_at_line", "deepen",
-    "described", "list_files", "locate", "open_repo",
+    "browsable", "described", "list_files", "locate", "open_repo",
+    "shortstat",
     "read_file", "read_lines", "safe_path", "search",
 ]

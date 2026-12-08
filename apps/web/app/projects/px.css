@@ -964,13 +964,28 @@ button.px-h-num:focus-visible { outline: 2px solid var(--accent-text); outline-o
 .px-pv-hero { display: flex; flex-direction: column; }
 
 /* ── Runs (W2a): one column grid for the header and every row, so the names sit over their
-   columns (UI walk 2026-12-07, P-10). Under 760px the meta column folds away. ─────────── */
+   columns (UI walk 2026-12-07, P-10). Under 1100px the meta moves to a second line; under
+   760px it folds away. ─────────── */
 .px-runs-row, .px-runs-head { grid-template-columns: 5.4rem minmax(0, 1fr) minmax(0, 17rem) 4rem 1.4rem; }
 .px-runs-row > :nth-child(3) { justify-content: flex-end; min-width: 0; }
 .px-runs-head { display: grid; gap: 12px; align-items: center; padding: 8px 12px; font-size: var(--fs-tag); font-weight: 600; letter-spacing: .02em;
   text-transform: uppercase; color: var(--faint); border-bottom: 1px solid var(--border); }
 .px-runs-head > :nth-child(3) { text-align: right; }
 .px-runs-row:first-child { border-top: 0; }
+.px-runs-acts { display: inline-flex; justify-content: flex-end; min-width: 0; }
+/* W1 ②: who did the step sits after its name (✓ Plan [H]). */
+.px-fl-who { display: inline-flex; align-items: center; margin-left: 2px; flex: none; }
+/* R-15 (UI walk 2026-12-07, at 768): the step lane is ONE line that scrolls sideways inside its
+   cell, never a vertical stack of pills (the page-wide .px-fl rule wraps). */
+.px-runs-lane { display: block; margin-top: 4px; min-width: 0; max-width: 100%; }
+.px-runs-row .px-fl { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
+/* Under 1100px the meta (agents · started · took · cost) takes the row's second line, so the
+   run's name and its lane keep the width (at 768 the title was cut to 14 characters). */
+@media (max-width: 1100px) {
+  .px-runs-row, .px-runs-head { grid-template-columns: 5.4rem minmax(0, 1fr) auto 1.4rem; }
+  .px-runs-row > :nth-child(3) { grid-column: 2 / -1; grid-row: 2; justify-content: flex-start; }
+  .px-runs-head > :nth-child(3) { display: none; }
+}
 @media (max-width: 760px) {
   .px-runs-row { grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 8px; }
 }

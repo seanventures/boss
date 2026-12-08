@@ -1637,7 +1637,8 @@ def workflow_wait_reason(connection: Any, wfr_id: str, *,
     if run is None or run["status"] in ("completed", "cancelled"):
         return None
     steps = [dict(r) for r in connection.execute(text(
-        "SELECT s.step_id, s.status, s.lease_expires_at, s.last_error, s.updated_at, "
+        "SELECT s.step_id, s.status, s.step_kind, s.run_after, s.lease_expires_at, s.last_error, "
+        "s.updated_at, "
         "d.status AS decision_status, d.question FROM workflow_step_runs s LEFT JOIN decisions d "
         "ON d.id = s.decision_id WHERE s.workflow_run_id = :w ORDER BY s.created_at"),
         {"w": wfr_id}).mappings().all()]
@@ -1695,6 +1696,15 @@ def workflow_wait_reason(connection: Any, wfr_id: str, *,
                        f"{span_words(_mins((now - lease).total_seconds()))} ago", "", lease)
         if s["status"] in ("running", "leased"):
             return None
+    # A TIMER STEP IS A WAIT BY DESIGN (a 7-day grace period, workflow_catalogue): it waits
+    # until its own wake time (no model needed), never "Stuck" for being quiet meanwhile.
+    timer = next((s for s in steps if s["status"] == "waiting" and s.get("step_kind") == "timer"
+                  and _aware(s.get("run_after")) is not None and _aware(s.get("run_after")) > now),
+                 None)
+    if timer is not None:
+        left = _mins((_aware(timer["run_after"]) - now).total_seconds())
+        return out("timer", "boss", f"Waiting on its timer: {timer['step_id']} ends in "
+                   f"{span_words(left)}", "", timer["updated_at"])
     project = connection.execute(text("SELECT project_id FROM workflow_runs WHERE id = :w"),
                                  {"w": wfr_id}).scalar()
     needs = _needs_model(connection, project, run["updated_at"])

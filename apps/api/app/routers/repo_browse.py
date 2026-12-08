@@ -9,6 +9,7 @@ GET /v1/projects/{id}/repo/compare?base=&head=          commits, files and the u
 GET /v1/projects/{id}/repo/search?q=&ref=&path=&glob=   lines matching a regex at a ref
 GET /v1/projects/{id}/repo/links?sha=&branch=           the change and build each came from
 GET /v1/projects/{id}/repo/about                        clone, and the app's own part (scope)
+GET /v1/projects/{id}/repo/pulls                        per change / PR: checks, agents, opened
 
 Every route: `repository:read` on the project (the agents' source tools hold the same
 permission), and `repo` (a binding id or owner/name; default the primary) must be a repository
@@ -228,7 +229,8 @@ def _read(project_id: str, repo: Optional[str], fn: Callable[[Any], dict[str, An
                 repositories = [
                     {"id": r["id"], "full_name": r["full_name"], "host": r["host"],
                      "role": r["role"], "default_branch": r["default_branch"]}
-                    for r in repo_browse.bindings(connection, project_id)]
+                    for r in repo_browse.browsable(repo_browse.bindings(connection, project_id),
+                                                   project_id)]
         except repo_browse.RepoBrowseError as error:
             return JSONResponse(error.body(), status_code=error.status)
     try:
@@ -343,11 +345,57 @@ def repo_links(project_id: str, repo: Optional[str] = _REPO,
                branch: list[str] = Query(default=[])) -> Any:
     """Per commit sha and per branch: the change it belongs to and the BOSS build that made it
     (the Repo tab's PR and build chips). Only keys with a link come back."""
+    from boss_engine.services import repo_browse
     from boss_engine.services import repo_provenance as rp
 
-    return _recorded(project_id, repo, lambda c, b: {
-        "repository": b["full_name"],
-        **rp.links(c, project_id, b["full_name"], rp.clean_keys(sha, "sha"), rp.clean_keys(branch, "branch"))})
+    if not getattr(get_settings(), "repo_browse_enabled", True):
+        return JSONResponse({"error": "repo_browse_off",
+                             "message": "Repository browsing is turned off on this install."},
+                            status_code=404)
+    # Phase 1, the database: the change sets and their builds, and what they name directly.
+    opener = None
+    with begin(_engine) as connection:
+        _require(connection, project_id)
+        try:
+            binding = repo_browse.binding_for(connection, project_id, repo)
+            shas, branches = rp.clean_keys(sha, "sha"), rp.clean_keys(branch, "branch")
+            changes, runs = rp.rows(connection, project_id, binding["full_name"], branches)
+            body = {"repository": binding["full_name"],
+                    **rp.links_from(project_id, changes, runs, shas, branches)}
+            rest = [s for s in shas if s not in body["commits"]]
+        except repo_browse.RepoBrowseError as error:
+            return JSONResponse(error.body(), status_code=error.status)
+        # Its own try: a repository BOSS cannot locate keeps the chips the database named,
+        # never turns the whole answer into a refusal.
+        if rest and any(c.get("base_sha") and c.get("head_sha") for c in changes):
+            try:
+                opener = repo_browse.locate(connection, _settings, project_id, repo)
+            except repo_browse.RepoBrowseError:
+                opener = None
+    # Phase 2, git (outside the transaction): a commit inside a change's base..head range
+    # carries that change's chip too (walk R-8). A repository it cannot open leaves the chips
+    # the database named.
+    if opener is not None:
+        try:
+            found = opener()
+
+            def rev_list(b: str, h: str) -> list[str]:
+                return str(found.git(["rev-list", "--max-count=300", f"{b}..{h}"])).split()
+
+            body["commits"].update(rp.range_links(project_id, changes, runs, rest, rev_list))
+        except repo_browse.RepoBrowseError:
+            pass
+    return body
+
+
+@router.get(BASE + "/pulls")
+@permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
+def repo_pulls(project_id: str, repo: Optional[str] = _REPO) -> Any:
+    """Per change set and per pull request of this repository: when it opened, its checks (its
+    build's test outcome), the agents that built it, and the build (W3d ②)."""
+    from boss_engine.services import repo_provenance as rp
+
+    return _recorded(project_id, repo, lambda c, b: rp.pulls(c, project_id, b["full_name"]))
 
 
 @router.get(BASE + "/about")
