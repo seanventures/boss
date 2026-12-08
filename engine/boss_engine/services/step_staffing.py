@@ -1276,24 +1276,24 @@ def current_fingerprint(connection: Connection, settings: Any, project_id: str) 
 
 
 def stored_proposal(connection: Connection, project_id: str, version_id: str, key: str,
-                    print_: str) -> Optional[dict[str, Any]]:
+                    print_: str, *, touch: bool = False) -> Optional[dict[str, Any]]:
     """The judged proposal kept for exactly this version, prompt (or schedule) and fingerprint.
 
-    A READ NEVER WAITS ON A ROW LOCK (re-walk 3, N-4/M-6: one start card read took 8.48 s). The
-    kept row is touched (`used_at`) only when no other transaction holds it — a start's own
-    transaction does, from `staff_run` to its commit, and so does Start's early consent check —
-    and is otherwise read as it is. `used_at` is housekeeping; the card's 3 s cap is not."""
+    A READ WRITES NOTHING AND TAKES NO LOCK (re-walk 3, N-4/M-6: one start card read took 8.48 s;
+    the #497 review). The read path used to TOUCH the kept row (`UPDATE … SET used_at`), so the
+    start card's POST /work/staffing wrote on every read and queued behind any transaction holding
+    the row — a start's own holds it from `staff_run` to its commit. A read is now a plain SELECT
+    (it sees the last committed row and never waits on a row lock). `touch=True` is for a run
+    that actually starts on the kept judgment (`staff_run`, a schedule's firing): only then is
+    `used_at` (what telemetry_retention keeps a judgment by) moved."""
     args = {"p": project_id, "v": version_id, "k": key, "f": print_}
     match = ("project_id = :p AND workflow_version_id = :v AND brief_hash = :k "
              "AND fingerprint = :f")
+    sql = (f"UPDATE {TABLE} SET used_at = now() WHERE {match} RETURNING proposal" if touch
+           else f"SELECT proposal FROM {TABLE} WHERE {match} LIMIT 1")
     try:
         with connection.begin_nested():
-            row = connection.execute(text(
-                f"UPDATE {TABLE} SET used_at = now() WHERE id IN (SELECT id FROM {TABLE} "
-                f"WHERE {match} FOR UPDATE SKIP LOCKED) RETURNING proposal"), args).scalar()
-            if row is None:
-                row = connection.execute(text(
-                    f"SELECT proposal FROM {TABLE} WHERE {match} LIMIT 1"), args).scalar()
+            row = connection.execute(text(sql), args).scalar()
     except Exception:  # noqa: BLE001 — no table yet: nothing kept
         return None
     return dict(row) if isinstance(row, dict) else None
@@ -1356,7 +1356,8 @@ def staff_run(connection: Connection, settings: Any, project_id: str, spec: dict
         with connection.begin_nested():
             if version_id:
                 kept = stored_proposal(connection, project_id, version_id, brief_hash,
-                                       current_fingerprint(connection, settings, project_id))
+                                       current_fingerprint(connection, settings, project_id),
+                                       touch=True)
                 if kept is not None:
                     return {**run_input, RUN_STAFFING: {**kept, "settled": "stored"}}
             inherited = _inherited(connection, project_id, parent_run_id, version_id, spec)
@@ -1731,7 +1732,8 @@ def for_schedule(connection: Connection, settings: Any, project_id: str, schedul
     try:
         with connection.begin_nested():
             kept = stored_proposal(connection, project_id, version_id, schedule_key(schedule_id),
-                                   current_fingerprint(connection, settings, project_id))
+                                   current_fingerprint(connection, settings, project_id),
+                                   touch=True)
     except Exception:  # noqa: BLE001
         return None
     if kept is None:

@@ -9,9 +9,17 @@
  *  reads as words ("no_authority:" → "no authority:"). Shas are cut to 7. THE SAME RULE as the
  *  engine's plain_words.plain_ids (UI walk 2026-12-08, P-9); the raw text goes in a tooltip. */
 export function tidyIds(text: string): string {
-  return text
-    .replace(/(?<![=/\w])(?:(?:build|run)\s+)?crun_([0-9a-f]{8})[0-9a-f]*\b/gi, (_m, id: string) => `build ${id.toLowerCase()}`)
-    .replace(/(?<![=/\w])(?:run\s+)?wfr_([0-9a-z]{8})[0-9a-z]*\b/gi, (_m, id: string) => `run ${id.toLowerCase()}`)
+  return tidyRunIds(text)
     .replace(/(?<![\w/=.-])([a-z]+(?:_[a-z]+)+)(?=:\s)/g, (_m, code: string) => code.replace(/_/g, " "))
     .replace(/\b([0-9a-f]{7})[0-9a-f]{5,33}\b/g, "$1");
+}
+
+/** Only the run-id half of tidyIds: `crun_…` / `wfr_…` — ids only the engine writes. What a graph
+ *  read's names and titles get (lib/kg-view localizeNames): those strings can be a person's own
+ *  (a rule's title, edited and saved back), so the wider rules (snake_case before a colon, a
+ *  long hex cut to 7) would rewrite their words on the next save. */
+export function tidyRunIds(text: string): string {
+  return text
+    .replace(/(?<![=/\w])(?:(?:build|run)\s+)?crun_([0-9a-f]{8})[0-9a-f]*\b/gi, (_m, id: string) => `build ${id.toLowerCase()}`)
+    .replace(/(?<![=/\w])(?:run\s+)?wfr_([0-9a-z]{8})[0-9a-z]*\b/gi, (_m, id: string) => `run ${id.toLowerCase()}`);
 }

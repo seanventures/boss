@@ -10,7 +10,7 @@
  * permission their route checks in lib/identity/write-permissions.ts; the screens pre-grey them
  * (components/gated.tsx).
  */
-import { tidyIds } from "./plain-ids";
+import { tidyRunIds } from "./plain-ids";
 import { apiErrorText } from "./api-error";
 import { apiWrite } from "./api-write";
 import { API_URL } from "./client";
@@ -96,16 +96,17 @@ export function localizeName(name: string, now = Date.now()): string {
 }
 
 /** localizeName over a response: every `label`, `name` and `title` string, at any depth — and
- *  the raw run ids in it as words (lib/plain-ids tidyIds, re-walk 3 Q-7: every graph read comes
+ *  the raw run ids in it as words (lib/plain-ids tidyRunIds, re-walk 3 Q-7: every graph read comes
  *  through here, so "Learned so far", the canvas, the tree and search all read "build 1343da4a",
- *  never "crun_1343da4a350647…"). Ids themselves (`id`, `node_id`, …) are never touched. */
+ *  never "crun_1343da4a350647…"). Ids themselves (`id`, `node_id`, …) are never touched; only
+ *  engine run ids are, never a person's words (a rule's title is edited and saved back). */
 export function localizeNames<T>(body: T): T {
   const walk = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(walk);
     if (!v || typeof v !== "object") return v;
     const out: Record<string, unknown> = {};
     for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-      out[k] = typeof x === "string" && (k === "label" || k === "name" || k === "title") ? localizeName(tidyIds(x)) : walk(x);
+      out[k] = typeof x === "string" && (k === "label" || k === "name" || k === "title") ? localizeName(tidyRunIds(x)) : walk(x);
     }
     return out;
   };
@@ -113,7 +114,10 @@ export function localizeNames<T>(body: T): T {
 }
 
 /** One GET, said in words when it fails. `status` 0 means nothing answered. */
-export async function kgRead<T>(path: string, params: Record<string, string | number | boolean | null | undefined>, signal?: AbortSignal): Promise<Read<T>> {
+/** `authored`: the body is a person's own writing that an editor saves back (the wiki): returned
+ *  exactly as stored, never re-worded for display. */
+export async function kgRead<T>(path: string, params: Record<string, string | number | boolean | null | undefined>, signal?: AbortSignal,
+                                opts: { authored?: boolean } = {}): Promise<Read<T>> {
   for (let attempt = 0; ; attempt += 1) {
     let status = 0;
     let body: unknown = null;
@@ -124,7 +128,7 @@ export async function kgRead<T>(path: string, params: Record<string, string | nu
       if (r.ok) {
         // The overview's Domain and Context kinds (the ontology packs' words and colours).
         if (body && typeof body === "object" && "kinds" in (body as object)) registerKinds((body as { kinds?: never }).kinds);
-        return { ok: true, data: localizeNames(body) as T };
+        return { ok: true, data: (opts.authored ? body : localizeNames(body)) as T };
       }
       if (isMissingRoute(r.status, body)) return { ok: false, status: r.status, error: UNAVAILABLE, unavailable: true };
     } catch (e) {

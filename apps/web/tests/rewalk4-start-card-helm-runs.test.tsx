@@ -298,6 +298,11 @@ describe("Q-7: Knowledge Graph reads say run ids as words", () => {
     expect(body.nodes[0].label).toBe("run 98ff0700");
     expect(body.nodes[0].name).toBe("run 98ff0700");
   });
+  it("a person's own words in a graph read are never re-worded (a rule's title is edited and saved back)", () => {
+    const title = "Mask card_number: never logged · sha 0123456789abcdef0123";
+    expect(localizeNames({ rules: [{ title }] }).rules[0].title).toBe(title);
+    expect(read("lib/wiki.ts").match(/\{ authored: true \}/g)?.length).toBe(3);
+  });
   it("the engine's twin says the same", () => {
     expect(read("../../engine/boss_engine/services/plain_words.py")).toContain('(?:(?:build|run)\\s+)?crun_');
   });
