@@ -8,6 +8,7 @@ GET  /v1/projects/{id}/work/{work}/story          §3  one piece of work, step b
 POST /v1/projects/{id}/work                       §3  new work, through THE start door
 GET  /v1/projects/{id}/work/plan?kind=&workflow_key=&detail=  §3  Helm's plan: strip, estimates, options
 POST /v1/projects/{id}/work/understand            §3  Helm's understanding: the brief, one turn
+POST /v1/projects/{id}/work/staffing              §3  the start card's agents: who, why, swaps (T5)
 POST /v1/projects/{id}/plan                       §6  New work › Add to Next (nothing starts)
 GET  /v1/projects/{id}/knowledge                  §4  Repo & knowledge
 GET  /v1/projects/{id}/deployments                §5  Deployments
@@ -322,6 +323,10 @@ class NewWorkBody(BaseModel):
     notify_channel: Optional[str] = None
     #: The Issue chip: {"mode": "create"} files the work in the project's tracker first.
     issue: Optional[dict[str, Any]] = None
+    #: THE START CARD'S SWAPS (BOSSAPP-1568): {step_id: role_key}, this run only. Checked here
+    #: (start_card_staffing.start_agents: on duty, the step's kind of work, Passport, whoever
+    #: builds never checks) and recorded with what they move as input.step_agents; 422 refused.
+    step_agents: Optional[dict[str, str]] = None
 
 
 def _brief_fields(payload: "NewWorkBody", said: str) -> dict[str, Any]:
@@ -356,6 +361,184 @@ def _title_of(text_in: str, fallback: str) -> str:
     from boss_engine.services.project_experience.titles import shorten
 
     return shorten(text_in or "", 6) or fallback
+
+
+def _run_words(payload: "NewWorkBody", said: str, kind: str, project_name: str, *,
+               link: Optional[str] = None, ticket: Optional[dict[str, Any]] = None
+               ) -> tuple[str, dict[str, Any]]:
+    """(the run's title, its directive and the brief's fields): ONE derivation for Start and
+    the start card, so the card's proposal is the one Start reuses (same prompt, same store)."""
+    from boss_engine.services.project_experience import new_work
+    from boss_engine.services.project_experience.titles import strip_label
+
+    briefed = _brief_fields(payload, said)
+    title = (strip_label(" ".join((payload.title or "").split()))[:80]
+             or briefed.pop("title", None)
+             or (new_work.ticket_title(said, link, ticket) if kind == "ticket" else None)
+             or _title_of(said, project_name))
+    briefed.pop("title", None)
+    return title, briefed
+
+
+def _with_inputs(payload: "NewWorkBody", chosen: dict[str, Any],
+                 run_input: dict[str, Any]) -> dict[str, Any]:
+    """The named workflow's own declared inputs under the run's words (422 for any other)."""
+    if not (payload.workflow_key and isinstance(payload.inputs, dict) and payload.inputs):
+        return run_input
+    # ONLY WHAT THE WORKFLOW DECLARES. A card's inputs are a caller's words: one the
+    # version's input_schema does not list (ticket, repository, source_ref, profile,
+    # extends_run_id …) would be carried into the run as if BOSS had set it.
+    from boss_engine.services.workflows import declared_input_names
+
+    spec = (chosen.get("resolved") or {}).get("spec") or {}
+    if isinstance(spec, str):
+        import json as _json
+
+        spec = _json.loads(spec or "{}")
+    schema = spec.get("input_schema") if isinstance(spec, dict) else {}
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    allowed = {str(n) for n in props} if isinstance(props, dict) \
+        else set(declared_input_names(schema))
+    stray = sorted(str(k) for k in payload.inputs if str(k) not in allowed)
+    if stray:
+        raise HTTPException(status_code=422, detail={
+            "error": "undeclared_inputs",
+            "message": f"{payload.workflow_key} does not declare: {', '.join(stray)}. "
+                       f"It takes: {', '.join(sorted(allowed)) or 'no inputs'}."})
+    return {**{str(k): v for k, v in payload.inputs.items()}, **run_input}
+
+
+def _start_keys(chosen: dict[str, Any]) -> dict[str, str]:
+    from boss_engine.services import start_project
+
+    if chosen.get("workflow_key"):
+        return {"workflow_key": str(chosen["workflow_key"]), "work_class": ""}
+    return {"workflow_key": "",
+            "work_class": str(chosen.get("work_class") or start_project.NEW_APP_CLASS)}
+
+
+def _card_agents(project_id: str, run_input: dict[str, Any], chosen: dict[str, Any],
+                 picks: dict[str, Any]) -> dict[str, str]:
+    """input.step_agents for the person's swaps, or a 422 that names every refused swap."""
+    from boss_engine.services import start_card_staffing
+
+    if not isinstance(picks, dict):
+        raise HTTPException(status_code=422, detail={
+            "error": "bad_step_agents", "message": "step_agents is {step id: agent key}."})
+    try:
+        return start_card_staffing.start_agents(
+            _engine, _settings, project_id, run_input=run_input, picks=picks,
+            **_start_keys(chosen))
+    except start_card_staffing.PickRefused as refused:
+        raise HTTPException(status_code=422, detail={
+            "error": "step_agent_refused", "message": str(refused),
+            "refused": refused.refused}) from None
+
+
+def _may(request: Request, permission: str, project_id: str) -> bool:
+    """Does THIS caller hold `permission` here? A read, never a refusal (nothing is recorded)."""
+    from apps.api.app import identity_guard
+    from apps.api.app.routers.identity_access import request_identity
+    from boss_engine.identity import authz
+    from boss_engine.identity.scope import ResolvedScope
+
+    mode = getattr(request.state, "identity_mode", None) or identity_guard.IDENTITY_MODE.get() or ""
+    if mode in ("", "off"):
+        return True
+    ctx = getattr(request.state, "identity", None) or request_identity(request)
+    if ctx is None:
+        return mode != "enforce"
+    try:
+        scope = ResolvedScope.in_project(ctx.principal.org_id, project_id)
+        return bool(authz.check(ctx, permission, scope).allowed)
+    except Exception:  # noqa: BLE001 — unsure is no
+        return False
+
+
+class StaffingBody(NewWorkBody):
+    #: The words as typed so far (may be empty: the defaults are shown).
+    text: str = Field("", max_length=_MAX_BRIEF)
+    #: The console's word that the words are settled (Helm read them, or the box lost focus):
+    #: only then may the decision model be asked. Typing sends false: the rule's pick shows.
+    judge: bool = True
+
+
+#: A person's card may ask the model at most once per this many seconds per project; a call
+#: inside the window shows what is already judged, or the rule's pick (it never waits).
+JUDGE_EVERY_S = 6.0
+_JUDGED_AT: dict[tuple[str, str], float] = {}
+
+
+def _may_judge_now(actor: str, project_id: str) -> bool:
+    import time
+
+    now = time.monotonic()
+    for key in [k for k, at in _JUDGED_AT.items() if now - at > 600]:
+        _JUDGED_AT.pop(key, None)
+    last = _JUDGED_AT.get((actor, project_id))
+    if last is not None and now - last < JUDGE_EVERY_S:
+        return False
+    _JUDGED_AT[(actor, project_id)] = now
+    return True
+
+
+@router.post("/v1/projects/{project_id}/work/staffing")
+@permit(P.PROJECT_READ, scope=Scope.project(path="project_id"))
+def project_work_staffing(project_id: str, payload: StaffingBody,
+                          request: Request) -> dict[str, Any]:
+    """THE START CARD'S AGENTS (BOSSAPP-1568): who BOSS picks for every step of the work this
+    body would start, why, every agent that could take each swappable step (and why the others
+    cannot), a weak match's template, and the person's `step_agents` swaps applied — with what
+    they move (Preview follows Build; whoever builds never checks) and the swaps refused. Writes
+    nothing. The decision model is asked (once, cached, the store Start reads) only for a caller
+    who may start work; anyone who may read the project sees the picks."""
+    from boss_engine.services import start_card_staffing, start_project
+    from boss_engine.services.project_experience import new_work
+
+    kind = (payload.kind or "feature").strip().lower()
+    if kind not in new_work.KINDS:
+        raise HTTPException(status_code=422, detail={
+            "error": "bad_kind", "message": "kind is feature, bug or ticket."})
+    said = (payload.text or "").strip()
+    with begin(_engine) as connection:
+        try:
+            page = start_project.view(connection, project_id)
+        except LookupError as error:
+            raise _missing(error) from None
+        try:
+            chosen = new_work.choose(connection, project_id, kind, payload.workflow_key or None)
+        except LookupError as error:
+            raise HTTPException(status_code=422, detail={
+                "error": "unknown_workflow", "message": str(error)}) from None
+    run_input: dict[str, Any] = {}
+    if said:
+        link = (payload.source_url or "").strip() or (new_work.ticket_link(said)
+                                                      if kind == "ticket" else None)
+        title, briefed = _run_words(payload, said, kind, page["name"], link=link)
+        run_input = _with_inputs(payload, chosen, {"title": title, "work_kind": kind, **briefed})
+    may_start = _may(request, P.WORKFLOW_RUN_START, project_id)
+    judge = may_start and bool(said) and payload.judge \
+        and _may_judge_now(_actor(request), project_id)
+    out = start_card_staffing.card(
+        _engine, _settings, project_id, run_input=run_input,
+        picks={str(k): str(v) for k, v in (payload.step_agents or {}).items()},
+        may_judge=judge, **_start_keys(chosen))
+    if may_start and said and payload.judge and not judge \
+            and (out.get("model") or {}).get("status") != "decided":
+        # Asked again inside the window: the console reads it again shortly (it never waits).
+        out["pending"] = True
+    out["can_start"] = may_start
+    out["can_add_agents"] = _may(request, P.AGENT_PUBLISH, project_id)
+    if not may_start:
+        # G9: whom to ask — the project's owners, who hold workflow:run:start (names only).
+        from boss_engine.services.ticket_reach import owner_names
+
+        try:
+            with begin(_engine) as connection:
+                out["ask"] = owner_names(connection, project_id)
+        except Exception:  # noqa: BLE001 — the card still says what is needed
+            out["ask"] = []
+    return out
 
 
 @router.post("/v1/projects/{project_id}/work")
@@ -453,14 +636,13 @@ def project_new_work(project_id: str, payload: NewWorkBody, request: Request) ->
         link = ticket.get("url") or None
     issue = new_work.issue_of(payload.source_ref, link, repo) or (
         new_work.issue_of_ticket(ticket) if ticket else None)
-    from boss_engine.services.project_experience.titles import strip_label
-
-    briefed = _brief_fields(payload, said)
-    title = (strip_label(" ".join((payload.title or "").split()))[:80]
-             or briefed.pop("title", None)
-             or (new_work.ticket_title(said, link, ticket) if kind == "ticket" else None)
-             or _title_of(said, page["name"]))
-    briefed.pop("title", None)
+    title, briefed = _run_words(payload, said, kind, page["name"], link=link, ticket=ticket)
+    run_input: dict[str, Any] = _with_inputs(payload, chosen,
+                                             {"title": title, "work_kind": kind, **briefed})
+    # THE START CARD'S SWAPS, checked BEFORE anything is written (a tracker issue, a run): a
+    # refused swap is a 422 that leaves nothing behind.
+    card_agents = (_card_agents(project_id, run_input, chosen, payload.step_agents)
+                   if payload.step_agents else None)
     # THE ISSUE CHIP's "create": the work is filed in the project's tracker first, so the run,
     # its row and its pull request carry the issue. A tracker that refuses never stops Start.
     issue_error = None
@@ -472,29 +654,6 @@ def project_new_work(project_id: str, payload: NewWorkBody, request: Request) ->
         issue_error = made.get("error")
         if issue:
             link = issue["external_url"]
-    run_input: dict[str, Any] = {"title": title, "work_kind": kind, **briefed}
-    if payload.workflow_key and isinstance(payload.inputs, dict) and payload.inputs:
-        # ONLY WHAT THE WORKFLOW DECLARES. A card's inputs are a caller's words: one the
-        # version's input_schema does not list (ticket, repository, source_ref, profile,
-        # extends_run_id …) would be carried into the run as if BOSS had set it.
-        from boss_engine.services.workflows import declared_input_names
-
-        spec = (chosen.get("resolved") or {}).get("spec") or {}
-        if isinstance(spec, str):
-            import json as _json
-
-            spec = _json.loads(spec or "{}")
-        schema = spec.get("input_schema") if isinstance(spec, dict) else {}
-        props = schema.get("properties") if isinstance(schema, dict) else None
-        allowed = {str(n) for n in props} if isinstance(props, dict) \
-            else set(declared_input_names(schema))
-        stray = sorted(str(k) for k in payload.inputs if str(k) not in allowed)
-        if stray:
-            raise HTTPException(status_code=422, detail={
-                "error": "undeclared_inputs",
-                "message": f"{payload.workflow_key} does not declare: {', '.join(stray)}. "
-                           f"It takes: {', '.join(sorted(allowed)) or 'no inputs'}."})
-        run_input = {**{str(k): v for k, v in payload.inputs.items()}, **run_input}
     if repo:
         run_input["repository"] = repo
     if anchor:
@@ -527,7 +686,8 @@ def project_new_work(project_id: str, payload: NewWorkBody, request: Request) ->
         body["accept"] = list(payload.accept)
     if payload.dedupe_key:
         body["dedupe_key"] = payload.dedupe_key
-    started = start_delivery_workflow(WorkflowStartBody(**body), ticket=ticket or {})
+    started = start_delivery_workflow(WorkflowStartBody(**body), ticket=ticket or {},
+                                      card_agents=card_agents or None)
     run_id = str(((started or {}).get("run") or {}).get("id") or "")
     with begin(_engine) as connection:
         if run_id and payload.source_ref:

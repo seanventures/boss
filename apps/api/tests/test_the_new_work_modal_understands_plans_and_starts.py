@@ -275,8 +275,11 @@ def _start(world, client, pid, body):
                 detail = got.get("detail") if isinstance(got.get("detail"), dict) else got
                 ready = detail.get("readiness") if isinstance(detail.get("readiness"),
                                                               dict) else detail
-                body = {**body, "start_anyway": [m["key"] for m in
-                                                 (ready or {}).get("missing") or []]}
+                # Kept across every 409: a later refusal that is not readiness never drops
+                # what was already accepted.
+                body = {**body, "start_anyway": sorted(
+                    set(body.get("start_anyway") or [])
+                    | {m["key"] for m in (ready or {}).get("missing") or []})}
             r = client.post(f"/v1/projects/{pid}/work", json=body)
     return r
 

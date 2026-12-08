@@ -113,6 +113,10 @@ class Settings(BaseSettings):
     # propose an agent for each step from the prompt, the project's agents and their templates,
     # recorded on the run. Off: every run starts with the workflow's own agents. On by default.
     step_staffing_enabled: bool = Field(default=True, alias="BOSS_STEP_STAFFING")
+    # THE START CARD'S AGENTS (BOSSAPP-1568, services/start_card_staffing.py): New work shows the
+    # agent picked for every step, why, and lets the person swap one for this run. Every edition.
+    # Off: no Agents line on the card, and a swap sent to Start is refused. On by default.
+    start_card_agents_enabled: bool = Field(default=True, alias="BOSS_START_CARD_AGENTS")
     # THE PROJECT PAGE (BOSSAPP-1575, project_experience/runs.py): the Overview's preview hero,
     # last good run, Runs and Repo tabs, one-click Change and Build. Off: the page as it was
     # (8 tabs, "+ New work", the old Overview; the commit page stays its own page). On by default.

@@ -1,0 +1,112 @@
+/* THE START CARD'S AGENTS (BOSSAPP-1568): one line, collapsed; a panel in place (a drawer on a
+   phone); a picker; the create sheet. Existing tokens and the Workflows type scale only. */
+.sca { position: relative; min-width: 0; margin-top: 8px; }
+.sca-chip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; padding: 7px 10px; border: 1px solid var(--border-strong);
+  border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; font-size: var(--fs-meta); text-align: left; cursor: pointer; min-width: 0; }
+.sca-chip:hover, .sca[data-open] .sca-chip { border-color: var(--accent-line); }
+.sca-chip[data-weak] { border-color: color-mix(in srgb, var(--amber) 55%, transparent); }
+.sca-chip > svg { color: var(--accent-text); flex: none; }
+.sca-chg { display: inline-flex; align-items: center; gap: 3px; color: var(--accent-text); font-weight: 600; }
+.sca-panel { margin-top: 8px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface); min-width: 0; }
+.sca-h { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+.sca-hico { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-text); }
+.sca-title { font-size: var(--fs-row); }
+.sca-meta { font-size: var(--fs-meta); }
+.sca-how { color: var(--faint); cursor: help; }
+.sca-only-phone { display: none; }
+.sca-ro, .sca-note { display: flex; gap: 8px; align-items: flex-start; margin: 8px 12px 0; padding: 7px 10px; border-radius: var(--r-sm);
+  background: var(--surface-2); font-size: var(--fs-meta); line-height: 1.45; }
+.sca-note { color: var(--amber); background: var(--amber-soft); }
+.sca-list { list-style: none; margin: 0; padding: 4px 0; }
+.sca-row { display: grid; grid-template-columns: 22px minmax(70px, 110px) minmax(0, 1.4fr) auto minmax(0, 1fr) 30px; align-items: center; gap: 4px 10px;
+  padding: 6px 12px; border-top: 1px solid var(--border); font-size: var(--fs-meta); min-width: 0; }
+.sca-row:first-child { border-top: 0; }
+.sca-row[data-weak] { background: color-mix(in srgb, var(--amber) 6%, transparent); }
+.sca-n { width: 1.6em; height: 1.6em; border-radius: 5px; display: inline-grid; place-items: center; font-size: var(--fs-tag); font-weight: 800;
+  border: 1.5px solid var(--border-strong); color: var(--faint); background: var(--surface-2); }
+.sca-n[data-you] { border-color: var(--amber); background: var(--amber); color: #1b1300; border-radius: 50%; }
+.sca-step { font-weight: 600; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sca-who { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sca-youface { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--amber-soft); color: var(--amber); flex: none; }
+.sca-amber { color: var(--amber); }
+.sca-tag { justify-self: start; font-family: var(--font-mono, ui-monospace, monospace); letter-spacing: .04em; }
+.sca-why { display: inline-flex; align-items: center; gap: 4px; min-width: 0; border: 0; background: none; padding: 0; color: var(--faint);
+  font: inherit; font-size: var(--fs-meta); text-align: left; cursor: pointer; }
+span.sca-why { cursor: help; }
+button.sca-why:hover { color: var(--ink); }
+.sca-act { display: flex; justify-content: flex-end; }
+.sca-act .px-icon-btn[data-on] { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); }
+.sca-lock { color: var(--faint); display: inline-grid; place-items: center; width: 28px; height: 28px; cursor: help; }
+.sca-reason, .sca-warn { grid-column: 2 / -1; padding: 6px 0 4px; font-size: var(--fs-meta); line-height: 1.5; }
+.sca-reason p { margin: 0 0 6px; color: var(--ink); }
+.sca-sig { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 6px; padding: 0; color: var(--faint); }
+.sca-sig b { color: var(--ink); font-weight: 600; }
+.sca-warn { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--amber-soft); }
+.sca-warn > span:first-of-type { flex: 1 1 260px; min-width: 0; }
+.sca-row[data-loading] .sca-sk { grid-column: 4 / -1; height: 10px; border-radius: 5px; background: var(--surface-2); }
+.sca-f { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--border); font-size: var(--fs-tag); color: var(--faint); }
+.sca-veil { display: none; }
+/* the picker and the create sheet */
+.sca-sheetveil { position: fixed; inset: 0; background: color-mix(in srgb, var(--ink) 22%, transparent); z-index: 60; }
+.sca-pick { position: fixed; z-index: 61; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(520px, calc(100vw - 32px)); max-height: min(640px, calc(100vh - 48px));
+  overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: var(--shadow-lg, 0 18px 48px rgba(0, 0, 0, .22));
+  padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-meta); }
+.sca-make { width: min(640px, calc(100vw - 32px)); }
+.sca-pick-h { display: flex; align-items: center; gap: 8px; font-size: var(--fs-row); }
+.sca-pick-s { display: flex; align-items: center; gap: 6px; color: var(--faint); }
+.sca-pick-s .px-input { flex: 1; min-width: 0; }
+.sca-pick-g { display: flex; align-items: center; gap: 4px; margin-top: 4px; font-size: var(--fs-tag); }
+.sca-opt { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; grid-template-areas: "f n s" "f u u"; align-items: center; gap: 2px 8px; width: 100%;
+  padding: 6px 8px; border: 1px solid transparent; border-radius: 9px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.sca-opt > :first-child { grid-area: f; }
+.sca-opt:hover:not([aria-disabled]), .sca-opt[data-on] { border-color: var(--accent-line); background: var(--accent-soft); }
+.sca-opt[data-no] { cursor: not-allowed; opacity: .72; grid-template-areas: "f n n" "f u u"; }
+.sca-opt-nm { grid-area: n; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sca-fit { grid-area: s; display: flex; align-items: center; gap: 6px; color: var(--faint); }
+.sca-fit i { display: block; width: 48px; height: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.sca-fit b { display: block; height: 100%; background: var(--accent); }
+.sca-opt-sub { grid-area: u; display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.sca-opt-why { grid-area: u; display: flex; align-items: center; gap: 5px; color: var(--faint); }
+.sca-skill { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--fs-tag); padding: 0 6px; border-radius: 5px; background: var(--surface-2); color: var(--faint); }
+.sca-empty { margin: 4px 8px; }
+.sca-pick-f { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); margin-top: 4px; }
+.sca-tpls { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; }
+.sca-tpl { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface);
+  color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0; }
+.sca-tpl[data-on] { border-color: var(--accent-line); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
+.sca-tpl b { display: flex; gap: 6px; align-items: center; }
+
+@media (max-width: 1100px) {
+  .sca-row { grid-template-columns: 22px minmax(60px, 96px) minmax(0, 1fr) auto 30px; }
+  .sca-row > .sca-why { grid-column: 2 / 5; grid-row: 2; }
+}
+@media (max-width: 760px) {
+  /* 400: the panel is a drawer over the card; the picker a bottom sheet. */
+  .sca-veil { display: block; position: fixed; inset: 0; z-index: 58; background: color-mix(in srgb, var(--ink) 22%, transparent); }
+  .sca-panel { position: fixed; left: 0; right: 0; bottom: 0; z-index: 59; margin: 0; max-height: 78vh; overflow: auto; border-radius: 14px 14px 0 0; }
+  .sca-only-phone { display: inline; }
+  .sca-row { grid-template-columns: 22px minmax(0, 1fr) auto 30px; padding: 7px 12px; }
+  .sca-row > .sca-n { grid-column: 1; grid-row: 1; }
+  .sca-row > .sca-step { grid-column: 2 / 3; grid-row: 1; }
+  .sca-row > .sca-tag { grid-column: 3 / 4; grid-row: 1; }
+  .sca-row > .sca-act { grid-column: 4 / 5; grid-row: 1 / 4; align-self: start; }
+  .sca-row > .sca-who { grid-column: 2 / 4; grid-row: 2; }
+  .sca-row > .sca-why { grid-column: 2 / 4; grid-row: 3; }
+  .sca-reason, .sca-warn { grid-column: 1 / -1; }
+  .sca-pick { top: auto; bottom: 0; left: 0; right: 0; transform: none; width: auto; max-height: 82vh; border-radius: 14px 14px 0 0;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+}
+
+/* 1440 and up (the 1600 frame): the expanded panel sits in the modal's right column. */
+.sca-slot:empty { display: none; }
+.sca-side { margin: 0 0 12px; }
+.sca-side .sca-panel { margin-top: 0; }
+.sca-side .sca-row { grid-template-columns: 22px minmax(0, 1fr) auto 30px; }
+.sca-side .sca-row > .sca-n { grid-column: 1; grid-row: 1; }
+.sca-side .sca-row > .sca-step { grid-column: 2 / 3; grid-row: 1; }
+.sca-side .sca-row > .sca-tag { grid-column: 3 / 4; grid-row: 1; }
+.sca-side .sca-row > .sca-act { grid-column: 4 / 5; grid-row: 1 / 4; align-self: start; }
+.sca-side .sca-row > .sca-who { grid-column: 2 / 4; grid-row: 2; }
+.sca-side .sca-row > .sca-why { grid-column: 2 / 4; grid-row: 3; }
+.sca-side .sca-reason, .sca-side .sca-warn { grid-column: 1 / -1; }
+.sca-model { font-family: var(--font-mono, ui-monospace, monospace); letter-spacing: .04em; flex: none; }

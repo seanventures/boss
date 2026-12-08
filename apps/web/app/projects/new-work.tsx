@@ -43,7 +43,7 @@ import {
 import { FX_WORK_PLAN } from "../../lib/project-experience-fixtures";
 import {
   MAX_BRIEF_CHARS, PRIORITIES, PRIORITY_WORDS, addToNext, anchorWords, composerApp, pickedWords, briefLength, issueIsBug, issueLinkIn, newDraftId, parsePlanDetail, planDetailPath, readDraft, startNewWork,
-  QUALITY_RANK, readingWords, understand, writeDraft, type Brief, type QualityPresetKey, type ChatMsg, type IssueChoice, type IssueRead, type PlanDetail, type Priority, type Understanding,
+  QUALITY_RANK, readingWords, understand, workBody, writeDraft, type Brief, type QualityPresetKey, type ChatMsg, type IssueChoice, type IssueRead, type PlanDetail, type Priority, type Understanding,
 } from "../../lib/new-work";
 import { BriefCard, Marked, type BriefRow } from "./brief-card";
 import { Face, Flow, Said } from "./kit";
@@ -53,6 +53,7 @@ import { importAndStart, ticketWorkflow } from "../../lib/tickets";
 import { RUN_PROFILES, profileWords, useDefaultProfile, type RunProfile } from "../../lib/run-profiles";
 import { NewWorkTicket, RecognisesLine, useResolvedTicket } from "./new-work-ticket";
 import { PRESET_ICON } from "../setup/quality-bar-row";
+import { StartCardAgents } from "./start-card-agents";
 import "./new-work.css";
 
 export type Kind = WorkKind;
@@ -165,6 +166,13 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const [refusal, setRefusal] = useState<Readiness | null>(null);
   const [startAnyway, setStartAnyway] = useState<string[]>([]);
   const [fileNote, setFileNote] = useState("");
+  // THE START CARD'S SWAPS (BOSSAPP-1568): this run only, kept with the draft.
+  const [agentPicks, setAgentPicks] = useState<Record<string, string>>(restored?.agents ?? {});
+  const agentsEsc = useRef<(() => boolean) | null>(null);
+  // The modal's right column, where the expanded Agents panel goes at 1600 (G).
+  const [agentsSlot, setAgentsSlot] = useState<HTMLDivElement | null>(null);
+  // The words the person left the box with: the card may ask the model about them (P2-4).
+  const [settledText, setSettledText] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
@@ -212,8 +220,9 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   // ── keep the draft (Esc, ✕, a reload) ─────────────────────────────────────────────────────
   useEffect(() => {
     writeDraft(pid, { id: draftId, kind, text, chat, brief, confirmed, priority: priority.by === "you" ? priority.v : null,
-                      notify: notify.by === "you" ? notify.v : "", issue: issueChoice, workflow: picked.by === "you" ? picked.v : "", at: Date.now() });
-  }, [pid, draftId, kind, text, chat, brief, confirmed, priority, notify, issueChoice, picked]);
+                      notify: notify.by === "you" ? notify.v : "", issue: issueChoice, workflow: picked.by === "you" ? picked.v : "", at: Date.now(),
+                      agents: agentPicks });
+  }, [pid, draftId, kind, text, chat, brief, confirmed, priority, notify, issueChoice, picked, agentPicks]);
 
   // ── focus, Esc, ⌘↵ ─────────────────────────────────────────────────────────────────────────
   const startRef = useRef<() => void>(() => {});
@@ -230,6 +239,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   useAreaKeydown((e) => {
     if (e.key === "Escape") {
       e.preventDefault(); e.stopPropagation();
+      if (agentsEsc.current?.()) return;
       if (layer.current.pop) setPop(null);
       else if (layer.current.editor) setEditor(false);
       else closeRef.current();
@@ -396,6 +406,8 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     ...(barPick && barPick !== projectBar ? { quality_bar: barPick } : {}),
   });
   const locked = Boolean(refusal) && unaccepted(refusal, startAnyway).length > 0;
+  // The card is read once Helm has read the words (one judgment per read, never per keystroke).
+  const agentsReady = status === "ready" || status === "fallback" || (status === "idle" && (!chatGate.allowed || text.trim().length < 12));
   // THE BRIEF'S LENGTH (AR-21): never cut; a counter near the limit, Start held past it.
   const len = briefLength(words());
   // AN APP THAT IS NOT THIS PROJECT'S holds Start: it never quietly builds on main instead.
@@ -422,7 +434,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
       return;
     }
     try {
-      let r = await startNewWork(pid, kind, t, fields(startAnyway));
+      let r = await startNewWork(pid, kind, t, { ...fields(startAnyway), ...(Object.keys(agentPicks).length ? { step_agents: agentPicks } : {}) });
       // NOT READY (409 from THE start door): the project's checklist, and Start anyway with ticks.
       if (!r.ok && r.readiness) { setRefusal(r.readiness as Readiness); return; }
       // AN ENGINE WITHOUT §3's POST: the project's normal start door.
@@ -532,6 +544,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
                 rows={editor ? 18 : Math.min(12, Math.max(4, lines(text)))} inputMode={kind === "ticket" ? "url" : undefined}
                 data-testid="px-compose-text"
                 onChange={(e) => { setText(e.target.value); setBack(false); if (confirmed) setConfirmed(false); }}
+                onBlur={() => setSettledText(text)}
                 onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); void attach(e.clipboardData.files); } }}
                 onDragOver={(e) => e.preventDefault()} onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); void attach(e.dataTransfer.files); } }} />
       <div className="px-nw-tools">
@@ -565,6 +578,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const replies = lastAsk?.from === "helm" && lastAsk.ask ? lastAsk.replies ?? [] : [];
   const side = (
     <aside className="px-nw-side" aria-label="Talk it through with Helm" data-testid="px-nw-chat">
+      <div ref={setAgentsSlot} className="sca-slot" />
       <div className="px-row" style={{ gap: 8 }}>
         <Face agent={helm ?? { name: "Helm", role_key: "engineering_captain" }} size={22} state={talking ? "working" : "idle"} />
         <b className="px-nw-h">Talk it through</b>
@@ -910,6 +924,14 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
                 {pickedOpen ? <CaretUp size={12} aria-hidden /> : <SlidersHorizontal size={12} aria-hidden />} {pickedOpen ? "Done" : "Change"}</button>
             </div>
             <div id="px-nw-defs-box" className="px-nw-defs-box" hidden={!pickedOpen} data-testid="px-nw-defs-box">{defs}</div>
+            {tk ? null : (
+              // WHO DOES EACH STEP (BOSSAPP-1568): one line, collapsed; Change opens the panel.
+              <StartCardAgents projectId={pid} actor={ctx.actor} picks={agentPicks} onPicks={setAgentPicks} escRef={agentsEsc}
+                               wide={agentsSlot}
+                               body={agentsReady ? { kind, text: words(), ...workBody(kind, words(), fields([])),
+                                                     judge: status === "ready" || status === "fallback" || (Boolean(text.trim()) && settledText === text) } : null}
+                               planSteps={steps.map((x) => ({ id: x.id, label: x.label, you: x.you, agent: x.agent }))} />
+            )}
             {planBox}
             {refusal ? (
               <div className="px-nw-refused" data-testid="px-compose-readiness">

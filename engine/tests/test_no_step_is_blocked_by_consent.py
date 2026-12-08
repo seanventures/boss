@@ -101,8 +101,11 @@ def _start_consented(env, version, run_input):  # noqa: F811
     """Start as the person; on 409 consent_required, grant exactly what the sheet asked."""
     def start():
         with env.engine.begin() as c, lineage.acting(session_ctx(ALICE)):
+            # A start card's swaps go in as the door passes them (input.step_agents is server-only).
+            card = run_input.get("step_agents") or None
             return workflows.start_run(c, project_id=env.project, actor="ceo", input_data=run_input,
-                                       dedupe_key=f"dk_{uuid.uuid4().hex[:8]}", workflow_version_id=version["id"])
+                                       dedupe_key=f"dk_{uuid.uuid4().hex[:8]}", workflow_version_id=version["id"],
+                                       card_agents=card)
     try:
         return start()
     except consent.ConsentRequired as asked:
