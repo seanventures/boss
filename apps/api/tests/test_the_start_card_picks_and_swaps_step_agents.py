@@ -453,6 +453,10 @@ def test_an_admin_may_add_an_agent_from_the_card_without_a_fresh_step_up(world, 
     world.bind(admin, "admin")
     with world.acting_as(world.ctx(admin, mfa=False)):
         assert _card(client, project)["can_add_agents"] is True
+    # A personal access token scoped to agent:publish can never step up: not shown as able.
+    pat = world.key_ctx(admin, ("project:read", "agent:publish", "workflow_run:start"))
+    with world.acting_as(pat):
+        assert _card(client, project)["can_add_agents"] is False
     viewer = world.person("card-viewer-2")
     world.bind(viewer, "viewer")
     with world.acting_as(world.ctx(viewer, mfa=False)):
