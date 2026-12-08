@@ -131,6 +131,21 @@ export function keptPicks(picks: Record<string, string>, card: AgentsCard): Reco
   return Object.fromEntries(Object.entries(picks).filter(([k, v]) => !refused.has(`${k}=${v}`)));
 }
 
+/** The picker's empty "can run" list: an empty search lists every agent, so with nothing typed
+ *  the list is empty only when no other agent here can run the step (never "matches “”"). */
+export function noMatchWords(query: string, label: string): string {
+  const q = query.trim();
+  return q ? `No agent here matches “${q}”.` : `No other agent here can run ${label}.`;
+}
+
+/** The step's agent named as the picker names it ("Forge · Software Engineer"): its role here,
+ *  never its template, so the row and the picker say the same thing. */
+export function roleNameOf(step: CardStep): string {
+  if (!step.agent) return "";
+  const c = step.candidates.find((x) => x.role_key === step.agent!.role_key);
+  return c && c.roleName && c.roleName !== step.agent.name ? c.roleName : "";
+}
+
 /** Sample mode (px_demo=1): the wireframe's Feature delivery card. */
 function DEMO_CARD(picks: Record<string, string>): R {
   const ag = (role_key: string, name: string) => ({ role_key, name, avatar: "" });

@@ -435,8 +435,18 @@ def _card_agents(project_id: str, run_input: dict[str, Any], chosen: dict[str, A
             "refused": refused.refused}) from None
 
 
-def _may(request: Request, permission: str, project_id: str) -> bool:
-    """Does THIS caller hold `permission` here? A read, never a refusal (nothing is recorded)."""
+def _may_show(request: Request, permission: str, project_id: str, *,
+              step_up_later: bool = False) -> bool:
+    """DISPLAY ONLY: should the console SHOW this caller a control that needs `permission` here?
+    A read, never a refusal (nothing is recorded), and never the authority for an action: the
+    action's own route still decides it (@permit).
+
+    `step_up_later`: a permission held but needing a fresh second factor (agent:publish is
+    step_up) counts as held — the step-up is asked when the action is taken, as the console's
+    own permission check says (an Admin read `can_add_agents: false` until they had just stepped
+    up: walk A-2, 2026-12-07). Only for an interactive SIGN-IN SESSION, the one caller that can
+    step up: a personal access token or a run token never can, so for them it stays false.
+    Off by default, so a step-up permission passed here is never relaxed by accident."""
     from apps.api.app import identity_guard
     from apps.api.app.routers.identity_access import request_identity
     from boss_engine.identity import authz
@@ -450,7 +460,13 @@ def _may(request: Request, permission: str, project_id: str) -> bool:
         return mode != "enforce"
     try:
         scope = ResolvedScope.in_project(ctx.principal.org_id, project_id)
-        return bool(authz.check(ctx, permission, scope).allowed)
+        decided = authz.check(ctx, permission, scope)
+        if decided.allowed:
+            return True
+        can_step_up = (ctx.session is not None and ctx.credential is None
+                       and ctx.run_token is None)
+        return bool(step_up_later and can_step_up
+                    and decided.reason == authz.DenyReason.STEP_UP_REQUIRED)
     except Exception:  # noqa: BLE001 — unsure is no
         return False
 
@@ -516,7 +532,7 @@ def project_work_staffing(project_id: str, payload: StaffingBody,
                                                       if kind == "ticket" else None)
         title, briefed = _run_words(payload, said, kind, page["name"], link=link)
         run_input = _with_inputs(payload, chosen, {"title": title, "work_kind": kind, **briefed})
-    may_start = _may(request, P.WORKFLOW_RUN_START, project_id)
+    may_start = _may_show(request, P.WORKFLOW_RUN_START, project_id)
     judge = may_start and bool(said) and payload.judge \
         and _may_judge_now(_actor(request), project_id)
     out = start_card_staffing.card(
@@ -528,7 +544,8 @@ def project_work_staffing(project_id: str, payload: StaffingBody,
         # Asked again inside the window: the console reads it again shortly (it never waits).
         out["pending"] = True
     out["can_start"] = may_start
-    out["can_add_agents"] = _may(request, P.AGENT_PUBLISH, project_id)
+    out["can_add_agents"] = _may_show(request, P.AGENT_PUBLISH, project_id,
+                                       step_up_later=True)
     if not may_start:
         # G9: whom to ask — the project's owners, who hold workflow:run:start (names only).
         from boss_engine.services.ticket_reach import owner_names

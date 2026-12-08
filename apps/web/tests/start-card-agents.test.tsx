@@ -255,16 +255,83 @@ describe("on its own", () => {
   });
 
   it("a weak match warns on the line; Create from template is held without agent:publish", async () => {
-    engine({ weak: true, canAdd: false });
-    await mountAs(<Harness />, "owner");
+    const calls = engine({ weak: true, canAdd: false });
+    await mountAs(<Harness />, "operator");
     await wait(700);
     expect(tid("sca-chip-weak")?.textContent).toContain("1 step needs a better agent");
     await press(tid("sca-chip"));
     const make = tid("sca-weak-make-review") as HTMLButtonElement;
-    expect(make.disabled).toBe(true);
-    expect(make.getAttribute("title")).toBe("Owners and admins can add agents");
+    expect(make.getAttribute("aria-disabled")).toBe("true");
+    expect(make.getAttribute("data-permission")).toBe("agent:publish");
+    expect(make.getAttribute("title")).toMatch(/Publish agents/);
+    await press(make);
+    expect(tid("sca-make")).toBeNull();
+    expect(calls.some((c) => c.path.startsWith("/v1/agent-templates"))).toBe(false);
     await press(tid("sca-weak-keep-review"));
     expect(tid("sca-weak-review")).toBeNull();
+  });
+
+  it("A-2: an Admin may Create from template, on the permissions the server gave the session", async () => {
+    // The card's own can_add_agents is not what gates it: the session's agent:publish is.
+    engine({ weak: true, canAdd: false });
+    await mountAs(<Harness />, "admin");
+    await wait(700);
+    await press(tid("sca-chip"));
+    const make = tid("sca-weak-make-review") as HTMLButtonElement;
+    expect(make.getAttribute("aria-disabled")).toBeNull();
+    expect(make.getAttribute("data-can")).toBe("yes");
+    expect(make.getAttribute("title")).not.toMatch(/Owners and admins/);
+    await press(make);
+    expect(tid("sca-make")).not.toBeNull();
+    await press(tid("sca-make-close"));
+    await press(tid("sca-swap-build"));
+    const pickerMake = tid("sca-picker-make") as HTMLButtonElement;
+    expect(pickerMake.disabled).toBe(false);
+    expect(pickerMake.getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("A-1: an empty search lists every agent who can run the step, and never says it matched “”", async () => {
+    engine();
+    await mountAs(<Harness />, "owner");
+    await wait(700);
+    await press(tid("sca-chip"));
+    await press(tid("sca-swap-build"));
+    expect(tid("sca-picker-empty")).toBeNull();
+    for (const k of ["frontend_engineer", "backend_engineer", "engineering_captain"]) expect(tid(`sca-opt-${k}`)).not.toBeNull();
+    // A search that matches nobody says what was searched; clearing it lists them all again.
+    const find = tid("sca-picker-find") as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(find, "zzz");
+      find.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle();
+    expect(tid("sca-picker-empty")?.textContent).toBe("No agent here matches “zzz”.");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(find, "");
+      find.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle();
+    expect(tid("sca-picker-empty")).toBeNull();
+    expect(tid("sca-opt-backend_engineer")).not.toBeNull();
+  });
+
+  it("A-6: the row names its agent as the picker does, and a swapped row has Back to BOSS's pick", async () => {
+    const calls = engine();
+    await mountAs(<Harness />, "owner");
+    await wait(700);
+    await press(tid("sca-chip"));
+    expect(tid("sca-who-build")?.textContent).not.toContain("Frontend Developer"); // its template, not its role
+    await press(tid("sca-swap-build"));
+    await press(tid("sca-opt-backend_engineer"));
+    await wait(700);
+    expect(lastPicks(calls)).toEqual({ build: "backend_engineer" });
+    const back = tid("sca-row-back-build");
+    expect(back?.getAttribute("title")).toContain("Back to BOSS's pick");
+    expect(back?.querySelector("svg")).not.toBeNull();
+    await press(back);
+    await wait(700);
+    expect(lastPicks(calls)).toBeUndefined();
+    expect(tid("sca-row-back-build")).toBeNull();
   });
 
   it("Create from template makes the agent and picks it for the step", async () => {

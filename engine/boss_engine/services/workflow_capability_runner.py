@@ -2226,7 +2226,7 @@ def advisory_start_failure(why: str, base: str) -> dict[str, Any]:
 
 
 #: The tools a step may start work on the build's branch with (in-process, by capability).
-_BRANCH_TOOLS = frozenset({"extend_code_task"})
+_BRANCH_TOOLS = workflow_capabilities.BRANCH_TOOLS
 
 
 def _start_on_the_branch(ctx, connection: Connection, *, project_id: str, actor: str,
@@ -3927,7 +3927,7 @@ def repository_words(full_name: str) -> str:
 
 #: Tool-less capabilities that start work on the build's branch (extend_code_task): they take
 #: the builder's authority themselves, in _start_on_the_branch.
-_ON_THE_BRANCH = frozenset({"plrr", "more_tests"})
+_ON_THE_BRANCH = workflow_capabilities.ON_THE_BRANCH
 
 
 _ACCEPTANCE_RECHECK_THEN = "recheck_acceptance"

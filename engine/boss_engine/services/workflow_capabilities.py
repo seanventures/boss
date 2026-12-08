@@ -135,6 +135,15 @@ def _cap(**kwargs: Any) -> Capability:
     return Capability(**kwargs)
 
 
+#: WORK ON THE BUILD'S BRANCH (PLRR, More tests): the runner starts it through `BRANCH_TOOLS`
+#: as the BUILDER the branch's task runs as (workflow_capability_runner._start_on_the_branch),
+#: never as the step's own agent. So those tools' permissions are the builder's to hold, and the
+#: step's agent (Vera on More tests) is never checked for them
+#: (identity.consent.step_agent_needs).
+ON_THE_BRANCH = frozenset({"plrr", "more_tests"})
+BRANCH_TOOLS = frozenset({"extend_code_task"})
+
+
 #: The catalogue of what a step can be. Ordered as a delivery flow reads, because this is also
 #: the order the builder palette shows them in.
 CAPABILITIES: dict[str, Capability] = {
