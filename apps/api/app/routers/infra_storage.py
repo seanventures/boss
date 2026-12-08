@@ -232,9 +232,9 @@ def get_rules(request: Request,
     from boss_engine.services import storage_rules
 
     with begin(get_engine()) as connection:
-        storage_rules.ensure_defaults(connection)
+        # A read seeds nothing: the shipped rules not saved yet are shown as they would be.
         _pid, _org_id, is_op = _caller_scope(connection, request)
-        rules = storage_rules.list_rules(connection, host_id)
+        rules = storage_rules.list_rules(connection, host_id, unsaved_defaults=True)
         if not is_op:
             rules = [{**r, "created_by": None, "decision_id": None} for r in rules]
         return {"rules": rules,

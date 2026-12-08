@@ -499,7 +499,10 @@ def _may_judge_now(actor: str, project_id: str) -> bool:
 
 
 @router.post("/v1/projects/{project_id}/work/staffing")
-@permit(P.PROJECT_READ, scope=Scope.project(path="project_id"))
+# A preview of who would run each step: no project object changes. The only rows it touches are the
+# kept staffing judgment (a cache Start reads) and, for a caller who holds workflow:run:start, the
+# judging model call's receipt; a project:read caller is never judged for.
+@permit(P.PROJECT_READ, scope=Scope.project(path="project_id"), readonly_post=True)
 def project_work_staffing(project_id: str, payload: StaffingBody,
                           request: Request) -> dict[str, Any]:
     """THE START CARD'S AGENTS (BOSSAPP-1568): who BOSS picks for every step of the work this

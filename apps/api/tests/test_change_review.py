@@ -330,6 +330,12 @@ def github(engine, world, monkeypatch):
              "f": json.dumps({"builder_name": "Forge"}),
              "u": f"https://github.com/{owner}/{repo}/pull/41",
              "usage": json.dumps({"cost_usd_micros": 410000})})
+        # The change page's cost is the build's model calls (run_retrospective.build_spend, the
+        # one cost source since d75cafa91), not the run's own usage counter.
+        db.execute(text(
+            "INSERT INTO llm_calls (id, project_id, code_task_run_id, stage, engine, model, "
+            "cost_usd_micros) VALUES (:id, :p, :r, 'implement', 'native', 'test-model', 410000)"),
+            {"id": f"llm_{uuid.uuid4().hex[:8]}", "p": pid, "r": run_id})
     fake = FakeGitHub(owner, repo)
     made: list[tuple] = []
 

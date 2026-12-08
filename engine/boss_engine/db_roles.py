@@ -107,6 +107,8 @@ _CREATE_INDEX = re.compile(
 _CREATE_SEQUENCE = re.compile(rf"CREATE\s+SEQUENCE\s+IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
 _CREATE_VIEW = re.compile(rf"CREATE\s+OR\s+REPLACE\s+VIEW\s+{_QNAME}", re.I)
 _CREATE_FUNCTION = re.compile(rf"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+{_QNAME}\s*\(", re.I)
+#: A function's dollar-quoted body ($$ … $$ or $tag$ … $tag$), as pg_proc.prosrc keeps it.
+_DOLLAR_BODY = re.compile(r"\bAS\s+(\$[A-Za-z_]*\$)(.*?)\1", re.I | re.S)
 _CREATE_EXTENSION = re.compile(rf"CREATE\s+EXTENSION\s+IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
 _CREATE_SCHEMA = re.compile(rf"CREATE\s+SCHEMA\s+IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
 _ALTER_TABLE = re.compile(rf"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_QNAME}\s+(.*)\Z", re.I | re.S)
@@ -167,8 +169,24 @@ def _applied(dbapi_connection: Any, statement: str) -> Optional[bool]:
     m = _CREATE_FUNCTION.match(text)
     if m:
         name = _unquote(m.group(1)).split(".")[-1]
-        return bool(_scalar(dbapi_connection, "SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = %s)",
-                            (name,)))
+        if not _scalar(dbapi_connection, "SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = %s)",
+                       (name,)):
+            return False
+        # Applied only when a function of that name already has THIS body (a lazy create the
+        # migration ran). A different body is a REPLACE, not a create already applied: it goes to
+        # the server as written, which lets the owner migrate and refuses anyone else (an app
+        # role swapping the audit log's append-only trigger function, F1 test_13), never a
+        # silent no-op that tells the caller it worked.
+        body = _DOLLAR_BODY.search(text, m.end())
+        if body is None:
+            return None
+        # The body as written, or as SQLAlchemy's text() sent it (a literal % doubled for the
+        # driver's pyformat; psycopg undoes it on the way to the server).
+        same = _scalar(dbapi_connection,
+                       "SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = %s "
+                       "AND prosrc IN (%s, %s))",
+                       (name, body.group(2), body.group(2).replace("%%", "%")))
+        return True if same else None
     m = _ALTER_TABLE.match(text)
     if m:
         from .db import _split_top_level_commas

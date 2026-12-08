@@ -47,9 +47,11 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _row(connection: Any, host_id: Optional[str]) -> Optional[dict]:
-    """The threshold row that applies to the host (its own, else the install-wide one)."""
-    storage_rules.ensure_defaults(connection)
+def _row(connection: Any, host_id: Optional[str], *, seed: bool = True) -> Optional[dict]:
+    """The threshold row that applies to the host (its own, else the install-wide one). A read
+    (`seed=False`) seeds nothing: no row yet is no test mark."""
+    if seed:
+        storage_rules.ensure_defaults(connection)
     return connection.execute(text(
         "SELECT * FROM retention_rules WHERE kind = 'threshold' AND (host_id IS NULL OR "
         "host_id = :h) ORDER BY host_id NULLS LAST LIMIT 1"), {"h": host_id or ""}).mappings().first()
@@ -63,7 +65,7 @@ def _rule(row: Optional[dict]) -> dict:
 def state(connection: Any, host_id: Optional[str] = None) -> Optional[dict]:
     """The test's mark on the thresholds now, or None: {level, until, by, moved: {key: [before,
     set]}}. What the storage card shows ("thresholds moved for a test until …")."""
-    mark = _rule(_row(connection, host_id)).get(MARK)
+    mark = _rule(_row(connection, host_id, seed=False)).get(MARK)
     return dict(mark) if isinstance(mark, dict) else None
 
 

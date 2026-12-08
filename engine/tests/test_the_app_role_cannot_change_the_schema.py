@@ -233,6 +233,26 @@ def test_lazy_ddl_already_applied_is_a_no_op_for_the_app_role(world):
         assert c.execute(text("SELECT 1")).scalar() == 1
 
 
+def test_a_function_replace_is_a_no_op_only_with_the_body_the_migration_applied(world):
+    """A lazy CREATE OR REPLACE FUNCTION already applied (the same body) is a no-op for the app
+    role; one with another body is a REPLACE the server judges, and refuses: the app role never
+    swaps an append-only trigger function, and is never told it did (BOSSAPP-1621)."""
+    with world["owner"].connect() as c:
+        body = c.execute(text("SELECT prosrc FROM pg_proc WHERE proname = "
+                              "'tool_call_audit_append_only'")).scalar()
+    assert body and "$$" not in body
+    head = "CREATE OR REPLACE FUNCTION tool_call_audit_append_only() RETURNS trigger LANGUAGE plpgsql AS "
+    with world["app"].begin() as c:
+        c.exec_driver_sql(head + "$$" + body + "$$")
+        c.execute(text(head + "$$" + body + "$$"))
+    with pytest.raises(DBAPIError):
+        with world["app"].begin() as c:
+            c.execute(text(head + "$$ BEGIN RETURN OLD; END $$"))
+    with world["owner"].connect() as c:
+        assert c.execute(text("SELECT prosrc FROM pg_proc WHERE proname = "
+                              "'tool_call_audit_append_only'")).scalar() == body
+
+
 def test_lazy_ddl_that_was_never_migrated_is_refused_before_the_server_and_the_transaction_lives(world):
     with world["app"].begin() as c:
         with pytest.raises(db_roles.SchemaNotMigrated):
