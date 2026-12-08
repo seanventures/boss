@@ -303,7 +303,8 @@ export function nextLine(w: WorkItem, stages: Stage[], opts: { nowMs?: number; h
   }
   if (w.state === "stalled") {
     const open = SCREENS.build(w) ?? SCREENS.workflow(w);
-    return { say: "Stalled", sub: w.why?.words || "Nothing has moved. Open it to retry or stop it.", tone: "you",
+    // ONE STALLED TITLE (N-8): the engine's `shown.title` ("Nothing has moved for 8 days").
+    return { say: "Stalled", sub: w.shown?.title || w.why?.words || "Nothing has moved. Open it to retry or stop it.", tone: "you",
              buttons: open ? [btn(open.screen === "build" ? "Open build" : "Open workflow", open.href, "amber", "open")] : [] };
   }
   if (w.state === "failed") {

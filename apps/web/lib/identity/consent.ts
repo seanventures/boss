@@ -96,11 +96,15 @@ export function consentFromBody(raw: unknown): ConsentRequest | null {
         && (inner as Record<string, unknown>).error === "consent_required") return consentFromBody(inner);
   }
   if (b.error !== "consent_required") return null;
+  // Each agent once (the API dedupes too: consent.agent_rows): a title never names one twice.
+  const seenAgents = new Set<string>();
   const agents = (Array.isArray(b.agents) ? b.agents : []).flatMap((a) => {
     if (!a || typeof a !== "object") return [];
     const x = a as Record<string, unknown>;
     const id = str(x.id);
-    return id ? [{ id, name: str(x.name) || id, role_key: str(x.role_key ?? x.roleKey) || null }] : [];
+    if (!id || seenAgents.has(id)) return [];
+    seenAgents.add(id);
+    return [{ id, name: str(x.name) || id, role_key: str(x.role_key ?? x.roleKey) || null }];
   });
   const gh = b.github && typeof b.github === "object" ? b.github as Record<string, unknown> : null;
   const github: ConsentGithub | null = gh ? {

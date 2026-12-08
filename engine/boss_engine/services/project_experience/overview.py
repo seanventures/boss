@@ -53,6 +53,26 @@ def stage_of(got: Mapping[str, bool], *, active: bool) -> str:
     return furthest
 
 
+def status_label_of(stage: str, items: Iterable[Mapping[str, Any]]) -> str:
+    """THE HEADER'S STATUS (UI walk 2026-12-08, N-7): the stage's label, except that "Working"
+    is said only while a run or build really moves — by the one status every row shows
+    (`shown`, work.settle). A project whose work only waits on a person says "Waiting on you";
+    only stalled runs, "Stalled"; nothing moving (failed, done), "Idle". Planned and ticket
+    rows (no `shown`) never make it Working."""
+    label = STATUS_LABELS[stage]
+    if stage != "working":
+        return label
+    keys = {str((w.get("shown") or {}).get("key") or "") for w in items
+            if isinstance(w, Mapping) and w.get("source") != "onboarding"}
+    if "running" in keys:
+        return label
+    if "waiting" in keys:
+        return "Waiting on you"
+    if "stalled" in keys:
+        return "Stalled"
+    return "Idle"
+
+
 def journey(project_id: str, got: Mapping[str, bool], stage: str, *, needs_you: int = 0,
             subs: Optional[Mapping[str, str]] = None, details: Optional[Mapping[str, str]] = None,
             prod_waits: bool = False, active: bool = True,
@@ -644,7 +664,7 @@ def view(connection: Connection, project_id: str, *, now: Optional[datetime] = N
                     "health": worst(envs)[0], "health_reason": worst(envs)[1],
                     "status_label": (failed["word"] if failed is not None and not failed["beside"]
                                      else "Waiting for your consent" if awaiting_consent is not None
-                                     else STATUS_LABELS[stage]),
+                                     else status_label_of(stage, items)),
                     "awaiting_consent": awaiting_consent,
                     "build_failed": failed,
                     "archived": project["archived_at"] is not None},

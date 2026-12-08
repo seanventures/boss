@@ -1739,6 +1739,19 @@ _INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
 _INFLIGHT_LOCK = threading.Lock()
 #: How long a re-staff waits for a judgment of the same start still in flight.
 INFLIGHT_WAIT_SECONDS = 300.0
+#: The start-door judgments running now, one per (project, workflow, work class, prompt):
+#: {key: (thread, its result box)}. A caller for a key already here joins that thread.
+_STARTING: dict[tuple[str, str, str, str], tuple[threading.Thread, dict[str, Any]]] = {}
+_STARTING_LOCK = threading.Lock()
+#: A start card's read starts no new judgment while this many are running in this process
+#: (each holds a pooled connection for its model call): it answers by rule and reads again.
+MAX_JUDGMENTS = 4
+
+
+def judgments_in_flight() -> int:
+    """How many start-door judgments are running in this process now."""
+    with _STARTING_LOCK:
+        return len(_STARTING)
 
 
 @contextmanager
@@ -1812,7 +1825,8 @@ def _outside(decide: Decide) -> Decide:
 def settle_for_start(engine: Any, settings: Any, project_id: str, *, run_input: dict[str, Any],
                      workflow_key: str = "", work_class: str = "",
                      decide: Optional[Decide] = None,
-                     wait_s: float = JUDGE_SECONDS) -> Optional[dict[str, Any]]:
+                     wait_s: float = JUDGE_SECONDS,
+                     only_if_free: bool = False) -> Optional[dict[str, Any]]:
     """A person's start: the proposal, judged by the ONE model call BEFORE the start's
     transaction — never while a transaction, a row lock or the `workflow_reach` lock is held —
     and passed to `start_run(staffing=...)`. Reused from the durable store when this version,
@@ -1822,7 +1836,16 @@ def settle_for_start(engine: Any, settings: Any, project_id: str, *, run_input: 
     plain and the judgment, still running on its own connection, is kept and applied to the
     steps not yet started by the after-commit re-staff. Refuses to ask a model when the caller
     holds a transaction (db.open_transactions): the plain proposal then. None when off, with no
-    prompt, or when the version is unknown. Never raises."""
+    prompt, or when the version is unknown. Never raises.
+
+    ONE JUDGMENT PER START IN FLIGHT (N-4, 2026-12-08): a second caller for the same project,
+    workflow and prompt while the first is still being judged (the start card's re-read, a
+    Start pressed while the card's read runs, a request the browser aborted that the server kept
+    running) JOINS that judgment, never makes a second model call: each one held a pooled
+    connection for the whole model call, and a person typing piled them up until the identity
+    check could not get a connection and answered 503. `only_if_free` (the card's read): when
+    MAX_JUDGMENTS are already running, start none and return None (the caller answers by rule,
+    pending)."""
     from .. import db as _db
 
     brief = brief_of(run_input)
@@ -1831,15 +1854,37 @@ def settle_for_start(engine: Any, settings: Any, project_id: str, *, run_input: 
     if _db.open_transactions():
         return _settle(engine, settings, project_id, brief, workflow_key=workflow_key,
                        work_class=work_class, decide=None)
-    box: dict[str, Any] = {}
+    key = (project_id, workflow_key, work_class, _brief_hash(brief))
+    with _STARTING_LOCK:
+        running = _STARTING.get(key)
+        if running is None:
+            if only_if_free and len(_STARTING) >= MAX_JUDGMENTS:
+                # Every judgment slot is taken: this caller (a start card's read) is answered by
+                # rule now and reads again later; it never queues a model call behind the rest.
+                return None
+            box: dict[str, Any] = {}
 
-    def work() -> None:
-        box["proposal"] = _settle(engine, settings, project_id, brief,
-                                  workflow_key=workflow_key, work_class=work_class,
-                                  decide=decide or ask_model)
+            def work() -> None:
+                try:
+                    box["proposal"] = _settle(engine, settings, project_id, brief,
+                                              workflow_key=workflow_key, work_class=work_class,
+                                              decide=decide or ask_model)
+                finally:
+                    with _STARTING_LOCK:
+                        if (_STARTING.get(key) or (None, None))[1] is box:
+                            _STARTING.pop(key, None)
 
-    thread = _db.spawn_thread(work, name=f"step-staffing-{project_id}", daemon=True,
-                              as_background=True)
+            thread = _db.spawn_thread(work, name=f"step-staffing-{project_id}", daemon=True,
+                                      as_background=True, start=False)
+            running = _STARTING[key] = (thread, box)
+            try:
+                thread.start()
+            except Exception:  # noqa: BLE001 — no thread: nothing in flight, the rule decides
+                _STARTING.pop(key, None)
+                _log.warning("step staffing: the judgment for %s could not start", project_id,
+                             exc_info=True)
+                return None
+    thread, box = running
     thread.join(max(0.0, float(wait_s)))
     if thread.is_alive():
         _log.info("step staffing: the judgment for %s took over %.0fs; the run starts plain "

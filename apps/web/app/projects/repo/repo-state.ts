@@ -20,6 +20,7 @@ import type {
 import { formatDate } from "../../../lib/datetime";
 import { IdentityError, idGet } from "../../../lib/identity/api";
 import { TABS } from "../../../lib/project-experience";
+import { BOSS_BRANCH } from "../../../lib/new-work";
 
 export type RepoView = "code" | "blame" | "commits" | "branches" | "compare" | "pulls" | "search";
 export const REPO_VIEWS: RepoView[] = ["code", "blame", "commits", "branches", "compare", "pulls", "search"];
@@ -107,7 +108,7 @@ function qs(o: Record<string, string | number | boolean | null | undefined>): st
 
 const inFlight = new Map<string, Promise<unknown>>();
 /** One request for the same read asked twice at once; forgotten once it settles. */
-function shared<T>(key: string, load: () => Promise<T>): Promise<T> {
+export function shared<T>(key: string, load: () => Promise<T>): Promise<T> {
   const had = inFlight.get(key) as Promise<T> | undefined;
   if (had) return had;
   const p = load();
@@ -267,6 +268,10 @@ export type RepoPr = {
   number: number; title: string; state: "open" | "merged" | "closed" | string; href: string;
   branch: string | null; base_branch: string | null; head_sha: string | null;
   source?: "local" | "github"; created_at?: string | null;
+  /** The repository it is in (a local change set's row says it; /repo/pulls rows are this one's). */
+  repository?: string | null;
+  /** The build that made it, when BOSS knows (/repo/pulls). */
+  run_id?: string | null;
 };
 
 /** A local change set row (/v1/projects/{p}/local-changes) or a GitHub PR's change page view.
@@ -278,7 +283,40 @@ export function prFromRow(raw: unknown, href: string, source: "local" | "github"
   const s = (v: unknown) => (typeof v === "string" && v ? v : null);
   return { number: n, title: s(r.title) ?? `#${n}`, state: s(r.state) ?? "open", href,
            branch: s(r.branch), base_branch: s(r.base_branch), head_sha: s(r.head_sha), source,
-           created_at: s(r.created_at) };
+           created_at: s(r.created_at), repository: s(r.repository), run_id: s(r.run_id) };
+}
+
+/** ONE LIST, MANY SOURCES (walk N-1): the rows /repo/pulls answered, then whatever a slower read
+ *  adds (the local change sets' own list, a PR's live view from its host), merged by where the
+ *  row opens. A later read refreshes a row's words and state but never blanks what was known;
+ *  newest number first. */
+export function mergePrs(...lists: (RepoPr | null)[][]): RepoPr[] {
+  const by = new Map<string, RepoPr>();
+  for (const list of lists) {
+    for (const p of list) {
+      if (!p) continue;
+      const key = p.href.toLowerCase();
+      const was = by.get(key);
+      if (!was) { by.set(key, p); continue; }
+      const keep = <K extends keyof RepoPr>(k: K): RepoPr[K] => (p[k] ?? was[k]) as RepoPr[K];
+      by.set(key, { ...was, ...p, href: was.href, title: p.title && p.title !== `#${p.number}` ? p.title : was.title,
+                       branch: keep("branch"), base_branch: keep("base_branch"), head_sha: keep("head_sha"),
+                       created_at: keep("created_at") ?? null, run_id: keep("run_id") ?? null, repository: keep("repository") ?? null,
+                       source: was.source ?? p.source });
+    }
+  }
+  return [...by.values()].sort((x, y) => y.number - x.number);
+}
+
+/** A branch's name as a row says it (walk N-10/P-9). A BOSS build branch (`boss/code/crun_…`) is a
+ *  machine name: the row says its build's title when known, else "BOSS build branch", and the
+ *  exact branch lives in the tooltip. Any other branch is its own name. THE ONE RULE for every
+ *  Repo-tab row that prints a branch (lib/new-work.ts ontoWords is the composer's). */
+export function branchWords(name: string | null | undefined, build?: string | null): { words: string; tip: string; machine: boolean } {
+  const n = String(name ?? "");
+  if (!BOSS_BRANCH.test(n)) return { words: n, tip: n, machine: false };
+  const t = String(build ?? "").trim();
+  return { words: t ? `Build: ${t.length > 48 ? `${t.slice(0, 47)}…` : t}` : "BOSS build branch", tip: `BOSS build branch ${n}`, machine: true };
 }
 
 // ── the Pull requests list's facts (GET /repo/pulls; walk R-14, W3d ②) ───────────────────────
@@ -286,7 +324,7 @@ export function prFromRow(raw: unknown, href: string, source: "local" | "github"
 export type PullChecks = { state: "running" | "passing" | "failing" | "none"; words: string };
 export type PullAgent = { name: string; role_key: string; avatar?: unknown };
 export type PullFacts = { created_at: string | null; checks: PullChecks; agents: PullAgent[]; run: RepoBuild | null };
-export type RepoPulls = { repository: string; changes: Record<string, PullFacts>; prs: Record<string, PullFacts> };
+export type RepoPulls = { repository: string; items: RepoPr[]; changes: Record<string, PullFacts>; prs: Record<string, PullFacts> };
 
 const CHECK_STATES = ["running", "passing", "failing", "none"] as const;
 function parseFacts(v: unknown): PullFacts {
@@ -305,7 +343,13 @@ function parseFacts(v: unknown): PullFacts {
 export function parsePulls(v: unknown): RepoPulls {
   const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
   const map = (m: unknown) => Object.fromEntries(Object.entries(m && typeof m === "object" ? m as Record<string, unknown> : {}).map(([k, f]) => [k, parseFacts(f)]));
-  return { repository: typeof x.repository === "string" ? x.repository : "", changes: map(x.changes), prs: map(x.prs) };
+  const repository = typeof x.repository === "string" ? x.repository : "";
+  const items = (Array.isArray(x.items) ? x.items : []).map((r) => {
+    const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
+    const href = typeof o.href === "string" && o.href.startsWith("/") ? o.href : null;
+    return href ? prFromRow({ repository, ...o }, href, o.source === "github" ? "github" : "local") : null;
+  }).filter((p): p is RepoPr => !!p);
+  return { repository, items, changes: map(x.changes), prs: map(x.prs) };
 }
 /** A PR's facts: a local change by its number, a GitHub PR by its PR number. */
 export function factsFor(p: RepoPr, pulls: RepoPulls | null): PullFacts | null {
@@ -313,7 +357,10 @@ export function factsFor(p: RepoPr, pulls: RepoPulls | null): PullFacts | null {
   return (p.source === "github" ? pulls.prs : pulls.changes)[String(p.number)] ?? null;
 }
 export const pullsApi = {
-  facts: (p: string, repo: string | null) => idGet<unknown>(`${base(p)}/pulls${qs({ repo })}`).then(parsePulls),
+  /** The list's rows and their facts, one read (the Pull requests view, Compare and About this
+   *  file ask at once: one request). */
+  facts: (p: string, repo: string | null) => shared(`${base(p)}/pulls${qs({ repo })}`,
+    () => idGet<unknown>(`${base(p)}/pulls${qs({ repo })}`).then(parsePulls)),
 };
 
 /** A commit with its size (GET /repo/commits: git's shortstat; for a file's history, that file's part). */
@@ -379,13 +426,14 @@ export const provenanceApi = {
   about: (p: string, repo: string | null) => idGet<RepoAbout>(`${base(p)}/about${qs({ repo })}`),
 };
 
-const MERGED_PR = /Merge pull request #(\d+)/;
+const MERGED_PR = /Merge pull request #(\d+)|^[^\n]*\(#(\d+)\)\s*(?:\n|$)/;
 
-/** A GitHub merge commit names its PR in its message ("Merge pull request #12 from …"). */
+/** A GitHub merge commit names its PR in its message: "Merge pull request #12 from …", or a
+ *  squash merge's subject "Route new tickets to a queue (#12)". */
 export function prFromMessage(projectId: string, repository: string, message: string): RepoChange | null {
   const m = MERGED_PR.exec(message);
   if (!m) return null;
-  const n = Number(m[1]);
+  const n = Number(m[1] ?? m[2]);
   return { source: "github", number: n, state: "merged", title: "", pr_url: null,
            href: `/changes/${encodeURIComponent(projectId)}/${n}?repo=${encodeURIComponent(repository)}` };
 }

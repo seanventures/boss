@@ -852,7 +852,9 @@ def _merge_links(members: list[dict[str, Any]], merge: Optional[Mapping[str, Any
     if done is not None:
         out["merged_pr"] = {"number": done.get("pull_request_number")
                             or pr_number(done["pull_request_url"]),
-                            "external_url": done["pull_request_url"]}
+                            "external_url": done["pull_request_url"],
+                            # The commit BOSS merged it as: the Last good run's "Code at" (P-5).
+                            "sha": str(done.get("merged_sha") or "") or None}
     if merge is not None and merge.get("pull_request_url"):
         url = merge["pull_request_url"]
         after = (out["merged_pr"] or {}).get("number") \
@@ -1572,7 +1574,28 @@ def status_key(item: Mapping[str, Any]) -> str:
     return "failed"
 
 
-def status_of(item: Mapping[str, Any]) -> dict[str, Any]:
+def quiet_words(seconds: float) -> str:
+    """How long a run has been quiet, as a person says it: "40 min", "5 hours", "8 days"."""
+    s = max(0, int(seconds))
+    if s < 3600:
+        return f"{max(1, s // 60)} min"
+    if s < 48 * 3600:
+        h = s // 3600
+        return f"{h} hour{'' if h == 1 else 's'}"
+    return f"{s // 86400} days"
+
+
+def stalled_title(since: Any, why: Mapping[str, Any], now: Optional[datetime] = None) -> str:
+    """ONE STALLED TITLE (UI walk 2026-12-08, N-8): "Nothing has moved for 8 days", from the
+    moment it went quiet, whichever path found it stalled (stuck_work's "Stuck: … 211h 13m",
+    the stall horizon's "a long while"). A lost worker adds why, in the same sentence."""
+    at = _parse_iso(since)
+    span = quiet_words(((now or datetime.now(timezone.utc)) - at).total_seconds()) if at else ""
+    head = f"Nothing has moved for {span}" if span else "Nothing has moved for a long while"
+    return f"{head} · its worker stopped answering" if why.get("code") == "lost" else head
+
+
+def status_of(item: Mapping[str, Any], now: Optional[datetime] = None) -> dict[str, Any]:
     """{key, word, since, title}: what every surface says about this row, made once here."""
     key = status_key(item)
     state = str(item.get("state") or "")
@@ -1590,7 +1613,7 @@ def status_of(item: Mapping[str, Any]) -> dict[str, Any]:
     elif key == "waiting":
         since = why.get("since") or item.get("moved_at") or item.get("updated_at")
     title = {"running": why.get("words") or "Moving now",
-             "stalled": why.get("words") or "Started, but nothing has moved for a long while",
+             "stalled": stalled_title(since, why, now),
              "waiting": why.get("words") or "It waits on a person",
              }.get(key, word)
     return {"key": key, "word": word, "since": since or None, "title": str(title)}
@@ -1641,7 +1664,7 @@ def settle(connection: Connection, found: list[dict[str, Any]], now: datetime,
     _with_why(connection, found)
     _quiet_is_stalled(found, now, horizon)
     for w in found:
-        w["shown"] = status_of(w)
+        w["shown"] = status_of(w, now)
 
 
 def failure_words(error: Any) -> str:
@@ -1694,6 +1717,11 @@ def _in_plain_words(found: list[dict[str, Any]]) -> None:
         why = item.get("why")
         if isinstance(why, dict) and isinstance(why.get("words"), str):
             item["why"] = {**why, "words": plain_sentence(why["words"])}
+        # A step's own sentence (the Runs row's "Deploy: …", the lane's tooltip): P-9.
+        for key in ("stages", "steps"):
+            for st in item.get(key) or []:
+                if isinstance(st, dict) and isinstance(st.get("sub"), str):
+                    st["sub"] = plain_sentence(st["sub"])
 
     for w in found:
         if isinstance(w, dict):

@@ -1057,6 +1057,8 @@ export type Runs = {
   enabled: boolean; items: RunRow[]; counts: Record<RunBucket | "all", number>;
   workflows: { key: string; name: string; count: number }[];
   last_good: RunRow | null; latest: RunRow | null; total: number | null; cost_usd: number;
+  /** The listed runs' list price on a subscription (no money spent): costWords says both. */
+  list_usd: number;
 };
 export const parseRunRow = (v: unknown): RunRow => {
   const x = o(v); const st = o(x.stopped_at);
@@ -1078,6 +1080,7 @@ export const parseRuns = (v: unknown): Runs => {
     counts: { all: n(c.all), running: n(c.running), stalled: n(c.stalled), waiting: n(c.waiting), done: n(c.done), failed: n(c.failed), stopped: n(c.stopped) },
     workflows: a(x.workflows).map((w) => ({ key: s(o(w).key), name: s(o(w).name, s(o(w).key)), count: n(o(w).count) })).filter((w) => w.key),
     last_good: row(x.last_good), latest: row(x.latest), total: nn(x.total), cost_usd: n(x.cost_usd),
+    list_usd: n(x.list_usd),
   };
 };
 /** "3h 32m" · "45m" · "2d 4h" (a run's duration in words; nothing for an unknown one). */

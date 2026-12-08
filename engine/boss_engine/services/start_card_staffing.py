@@ -49,6 +49,12 @@ _log = logging.getLogger(__name__)
 WEAK_FIT = 0.15
 #: How many skills a candidate row lists.
 SKILLS_SHOWN = 4
+#: How long the card's read waits for the model's judgment before answering by rule, `pending`
+#: (the console reads again). Start's own door waits T4.JUDGE_SECONDS; a read never does.
+READ_WAIT_SECONDS = 3.0
+#: Create from template: how much a template's fit to the STEP (its kind of work) weighs against
+#: its fit to the prompt. Above 1: the step's purpose outweighs incidental words in the prompt.
+STEP_PURPOSE_WEIGHT = 2.0
 
 #: How T4 decided each step → the card's tag (wireframe legend).
 TAGS = {"model": "prompt", "ranked": "prompt", "default": "default", "only_holder": "default",
@@ -346,28 +352,45 @@ def _crosses(role: str, sid: str, sides: dict[str, str], final: dict[str, dict[s
 
 
 def templates_for(settings: Any, brief: str, kin_roles: set[str], linked: set[str],
-                  limit: int = 3) -> list[dict[str, Any]]:
-    """The Agency templates for this step's kind of work, best fit to the prompt first, that no
-    agent here is linked to yet: what Create from template offers (section D)."""
+                  limit: int = 3, *, step: Optional[dict[str, Any]] = None,
+                  role: str = "") -> list[dict[str, Any]]:
+    """The Agency templates for this step's kind of work, that no agent here is linked to yet:
+    what Create from template offers (section D), best first.
+
+    THE STEP'S PURPOSE OUTRANKS THE PROMPT'S WORDS (walk N-6, 2026-12-08). Ranked by the prompt
+    alone, a HelpDesk prompt about "AI" and "code" put "AI-Generated Code Security Auditor" BEST
+    for the More tests step, ahead of Test Automation Engineer: incidental words beat the kind
+    of work. So, in this order:
+      1. a template written for the step's own role (`role`: the step's default, e.g. qa for
+         More tests, security_reviewer for Security review) comes before any other kin;
+      2. then by fit = how well it fits the prompt + STEP_PURPOSE_WEIGHT x how well it fits the
+         step itself (its capability's label and summary, its skills, its ask).
+    `fit` stays the prompt's fit (what the weak-match rule, G5, compares)."""
     try:
         from . import agent_templates
 
         root = agent_templates._root(settings)  # noqa: SLF001
         idf, unseen, vectors = agent_templates._index(root)  # noqa: SLF001
         want = T4._unit(T4._words(brief), idf, unseen) if brief.strip() else {}  # noqa: SLF001
+        need = T4._unit(T4.step_words(step), idf, unseen) if step else {}  # noqa: SLF001
+        role = str(role or "").strip().lower()
         scored = []
         for t in agent_templates._catalogue(root):  # noqa: SLF001
             if (kin_roles and t["role_key"] not in kin_roles) or t["id"] in linked:
                 continue
-            fit = T4._cos(want, vectors.get(t["id"]) or {}) if want else 0.0  # noqa: SLF001
-            scored.append((fit, t))
+            vec = vectors.get(t["id"]) or {}
+            fit = T4._cos(want, vec) if want else 0.0  # noqa: SLF001
+            step_fit = T4._cos(need, vec) if need else 0.0  # noqa: SLF001
+            own = bool(role) and t["role_key"] == role
+            scored.append((own, fit + STEP_PURPOSE_WEIGHT * step_fit, fit, step_fit, t))
     except Exception:  # noqa: BLE001 — no catalogue: nothing to offer
         _log.debug("start card: no template catalogue", exc_info=True)
         return []
-    scored.sort(key=lambda x: -x[0])
+    scored.sort(key=lambda x: (not x[0], -x[1], x[4]["id"]))
     return [{"template_id": t["id"], "name": t["name"], "division": t.get("division_label") or "",
-             "fit": round(fit, 3), "role_key": t["role_key"], "why": _about(t.get("description"))}
-            for fit, t in scored[:limit]]
+             "fit": round(fit, 3), "step_fit": round(step_fit, 3), "own_role": own,
+             "role_key": t["role_key"], "why": _about(t.get("description"))}
+            for own, _, fit, step_fit, t in scored[:limit]]
 
 
 def _about(text_: Any) -> str:
@@ -398,7 +421,7 @@ def _proposal(engine: Any, settings: Any, project_id: str, run_input: dict[str, 
     if may_judge and brief:
         got = T4.settle_for_start(engine, settings, project_id, run_input=run_input,
                                   workflow_key=workflow_key, work_class=work_class,
-                                  wait_s=wait_s)
+                                  wait_s=wait_s, only_if_free=True)
         if got is not None:
             return got, False
         plain = T4._settle(engine, settings, project_id, brief, workflow_key=workflow_key,  # noqa: SLF001
@@ -410,8 +433,13 @@ def _proposal(engine: Any, settings: Any, project_id: str, run_input: dict[str, 
 
 def card(engine: Any, settings: Any, project_id: str, *, run_input: dict[str, Any],
          workflow_key: str = "", work_class: str = "", picks: Optional[dict[str, str]] = None,
-         may_judge: bool = True, wait_s: float = T4.JUDGE_SECONDS) -> dict[str, Any]:
-    """The start card's Agents panel for this start, with the person's swaps applied."""
+         may_judge: bool = True, wait_s: float = READ_WAIT_SECONDS) -> dict[str, Any]:
+    """The start card's Agents panel for this start, with the person's swaps applied.
+
+    A READ THAT NEVER WAITS ON A MODEL (N-4): it waits at most READ_WAIT_SECONDS for the
+    judgment (joining one already in flight for this prompt, never starting a second, and none
+    at all while every judgment slot is busy), then answers by rule with `pending`, and the
+    console reads again. A model that is slow or busy is never a failed read."""
     if not enabled(settings):
         return {"enabled": False, "available": False, "steps": [], "start_agents": {},
                 "refused": [], "reason": "Agents are not picked on the start card here "
@@ -508,7 +536,8 @@ def build(connection: Connection, settings: Any, project_id: str, spec: dict[str
             best = max((x["brief_fit"] for x in ranked[sid]
                         if not eligible[sid].get(x["role_key"], ("x",))[0]), default=0.0)
             row["templates"] = templates_for(
-                settings, brief, _kin_roles(by_id[sid], agents, passport, settings), linked)
+                settings, brief, _kin_roles(by_id[sid], agents, passport, settings), linked,
+                step=by_id[sid], role=_own_role(by_id[sid]))
             top = row["templates"][0] if row["templates"] else None
             # G5: nobody here fits the prompt, and a template for this kind of work does.
             if brief.strip() and how != "picked" and best < WEAK_FIT and top \
@@ -531,6 +560,15 @@ def build(connection: Connection, settings: Any, project_id: str, spec: dict[str
                   "steps": len(model.get("steps") or [])},
         "settled": proposal.get("settled") or "rule",
     }
+
+
+def _own_role(step: dict[str, Any]) -> str:
+    """The role whose kind of work this step IS: its default agent (More tests: qa), or none for
+    an agent step that names nobody."""
+    binding = step.get("binding") if isinstance(step.get("binding"), dict) else {}
+    if binding.get("agent_work"):
+        return ""
+    return str(step_agents.named_agent(step) or "")
 
 
 def _kin_roles(step: dict[str, Any], agents: list[dict[str, Any]], passport: Callable[[str], Any],

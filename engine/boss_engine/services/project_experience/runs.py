@@ -180,33 +180,58 @@ def good_facts(connection: Connection, project_id: str, row: dict[str, Any],
         if isinstance(step, dict) and str(step.get("id")) in who:
             step.update(who[str(step["id"])])
     row["tests"], row["code_sha"], row["code_at"] = None, None, None
+    links = row.get("links") if isinstance(row.get("links"), dict) else {}
     try:
         with connection.begin_nested():
+            cols = ("SELECT id, pull_request_url, decision_id, "
+                    "finalize_ctx->>'final_head_sha' AS head_sha FROM code_task_runs ")
             build = connection.execute(text(
-                "SELECT pull_request_url, decision_id, finalize_ctx->>'final_head_sha' AS head_sha "
-                "FROM code_task_runs WHERE project_id = :p "
-                "AND finalize_ctx->>'workflow_run_id' = :r AND pull_request_url IS NOT NULL "
-                "ORDER BY created_at DESC LIMIT 1"), {"p": project_id, "r": rid}).mappings().first()
+                cols + "WHERE project_id = :p AND finalize_ctx->>'workflow_run_id' = :r "
+                "AND pull_request_url IS NOT NULL ORDER BY created_at DESC LIMIT 1"),
+                {"p": project_id, "r": rid}).mappings().first()
+            if build is None and row.get("build_id"):
+                # THE ROW'S OWN BUILD (walk 2026-12-08 P-5): a build linked to its run another
+                # way than finalize_ctx still left the code this run produced.
+                build = connection.execute(text(cols + "WHERE project_id = :p AND id = :b"),
+                                           {"p": project_id, "b": str(row["build_id"])}
+                                           ).mappings().first()
+            build = dict(build) if build else None
             pr_url = (build or {}).get("pull_request_url")
             if not pr_url:
-                links = row.get("links") if isinstance(row.get("links"), dict) else {}
                 pr = links.get("pr") if isinstance(links.get("pr"), dict) else {}
                 pr_url = pr.get("external_url")
             tests = tests_of(connection, project_id, pr_url) if pr_url else None
-            sha, code_at = "", None
+            merged = {}
             if build and build.get("decision_id"):
-                sha = pr_merge.merged_shas(connection, project_id, [str(build["decision_id"])]).get(
-                    str(build["decision_id"]), "")
-                code_at = "merged" if sha else None
-            if not sha and build and build.get("head_sha"):
-                # MERGED OUTSIDE BOSS (on GitHub) or not merged yet: the commit the build left on
-                # its branch is still the code this run produced — said as "built", not merged.
-                sha, code_at = str(build["head_sha"]), "built"
+                merged = pr_merge.merged_shas(connection, project_id, [str(build["decision_id"])])
+            if build and not build.get("head_sha"):
+                # The commits the build judged (quality_bar.build_commits: its merge commit,
+                # its recorded head, the head its merge card recorded) — the one rule.
+                from ..quality_bar import build_commits
+
+                judged = build_commits(connection, str(build["id"]))
+                build["head_sha"] = judged[0] if judged else None
     except Exception:  # noqa: BLE001 — the card still draws; a fact it cannot read is left out
         return
     row["tests"] = tests
-    row["code_sha"] = str(sha or "")[:40] or None
-    row["code_at"] = code_at if row["code_sha"] else None
+    row["code_sha"], row["code_at"] = code_of(build, merged, links.get("merged_pr"))
+
+
+def code_of(build: Optional[dict[str, Any]], merged: dict[str, str],
+            merged_pr: Any) -> tuple[Optional[str], Optional[str]]:
+    """THE CODE A GOOD RUN LEFT, as (sha, "merged" | "built"), else (None, None): the sha BOSS
+    merged (its merge decision, else the merged PR's own record), else — merged outside BOSS or
+    not merged yet — the commit the build left on its branch. Facts on record only."""
+    sha = ""
+    if build and build.get("decision_id"):
+        sha = str(merged.get(str(build["decision_id"])) or "")
+    if not sha and isinstance(merged_pr, dict):
+        sha = str(merged_pr.get("sha") or "")
+    if sha:
+        return sha[:40], "merged"
+    if build and build.get("head_sha"):
+        return str(build["head_sha"])[:40], "built"
+    return None, None
 
 
 def _newest_good_id(connection: Connection, project_id: str) -> Optional[str]:
@@ -280,7 +305,10 @@ def view(connection: Connection, project_id: str, *, status: Optional[str] = Non
             "workflows": sorted(flows.values(), key=lambda f: -f["count"]),
             "last_good": good, "latest": rows[0] if rows else None,
             "total": _total(connection, project_id), "listed": len(rows),
-            "cost_usd": round(sum(float(r.get("cost_usd") or 0) for r in listed), 2)}
+            # ONE COST RULE (N-3): money billed, and the list price of runs on a subscription,
+            # summed from the very rows listed (the footer says what the rows say).
+            "cost_usd": round(sum(float(r.get("cost_usd") or 0) for r in listed), 2),
+            "list_usd": round(sum(float(r.get("list_usd") or 0) for r in listed), 2)}
 
 
-__all__ = ["BUCKETS", "bucket_of", "good_facts", "matching", "step_agents_of", "view"]
+__all__ = ["BUCKETS", "bucket_of", "code_of", "good_facts", "matching", "step_agents_of", "view"]

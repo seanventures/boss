@@ -20,7 +20,7 @@ import { PX_PATHS, parseRuns, pxHref, runName, tookWords, usePxRead, workWhen, w
 import { rootBuildOf } from "../../lib/work-links";
 import { FX_RUNS } from "../../lib/project-experience-fixtures";
 import { Cockpit } from "../factory/cockpit";
-import { CardFailed, Drawer, Ico, Tag } from "./kit";
+import { CardFailed, Cost, Drawer, Ico, Tag } from "./kit";
 import { RunLane, openRun, stoppedWords } from "./tab-runs";
 import type { PxCtx } from "./project-page";
 
@@ -147,9 +147,10 @@ export function LastGoodRunCard({ ctx }: { ctx: PxCtx }) {
         <b className="px-ell" style={{ display: "block" }} title={runName(g)} data-testid="px-ov-lastgood-title">{runName(g)}</b>
         <small className="px-faint px-mono" data-testid="px-ov-lastgood-meta">
           {[g.workflow + (g.run_number ? ` #${g.run_number}` : ""), workWhen(g), tookWords(g.took_s)].filter(Boolean).join(" · ")}
-          {/* W1 ②: the run's cost, always said — "no cost on record" rather than a silent gap. */}
-          <span data-testid="px-ov-lastgood-cost" title={g.cost_usd ? "What this run's builds cost" : "No model cost was recorded for this run"}>
-            {" · "}{g.cost_usd ? `$${g.cost_usd.toFixed(2)}` : "no cost on record"}</span></small>
+          {/* W1 ②: the run's cost, always said — "no cost on record" rather than a silent gap.
+              ONE COST RULE (N-3): costWords, so a run on a subscription reads "≈ $14.95 plan"
+              here as in its Runs row, never "no cost on record" beside it. */}
+          <span data-testid="px-ov-lastgood-cost">{" · "}<Cost usd={g.cost_usd} list={g.list_usd} empty="no cost on record" /></span></small>
         <div style={{ margin: "10px 0" }}><RunLane r={g} testid="px-ov-lastgood-lane" /></div>
         <div className="px-row px-wrap" data-testid="px-ov-lastgood-proof">
           {g.links.pr ? <a className="px-chip" href={g.links.pr.external_url} target="_blank" rel="noreferrer noopener" data-testid="px-ov-lastgood-pr"
