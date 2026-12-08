@@ -144,9 +144,16 @@ def reload_commands(settings: Any) -> list[str]:
     return [line.strip() for line in raw.splitlines() if line.strip()]
 
 
-def root_problem(settings: Any, directory: str) -> Optional[str]:
+def root_problem(settings: Any, directory: str, sample_dir: Optional[str] = None) -> Optional[str]:
     """Why `directory` may not be written, or None: it must sit strictly under an allowed root,
-    with no `..` (checked again on the machine against the resolved path, preflight)."""
+    with no `..` (checked again on the machine against the resolved path, preflight).
+    `sample_dir`: the ONE folder a sample project's own stand-in reads (`_sample_dir`), allowed
+    for that project's local target only, exactly that folder."""
+    if sample_dir and str(directory or "") and \
+            posixpath.normpath(str(directory)) == posixpath.normpath(sample_dir):
+        # Exactly the folder BOSS built from its resolved sample root (never a realpath of the
+        # candidate: a symlink would resolve to itself and pass).
+        return None
     roots = deploy_roots(settings)
     if not roots:
         return ("no config deploy roots are configured (BOSS_CONFIG_DEPLOY_ROOTS), so BOSS writes "
@@ -176,7 +183,8 @@ _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def reload_problem(settings: Any, command: Optional[str], url: Optional[str] = None,
-                   host_address: Optional[str] = None) -> Optional[str]:
+                   host_address: Optional[str] = None,
+                   sample_project: Optional[str] = None) -> Optional[str]:
     if command and command.strip() not in reload_commands(settings):
         return (f"the reload command {command.strip()[:80]!r} is not in the operator's allowlist "
                 "(BOSS_CONFIG_RELOAD_COMMANDS). Use a listed command, a reload_url, or none.")
@@ -186,10 +194,27 @@ def reload_problem(settings: Any, command: Optional[str], url: Optional[str] = N
         host = (urlsplit(str(url)).hostname or "").lower()
         allowed = str(url).strip() in reload_urls(settings) or host in _LOOPBACK or (
             host_address and host == str(host_address).strip().lower())
+        if not allowed and sample_project:
+            # The sample project's OWN stand-in gateway (BOSSAPP-1592), as BOSS recorded it.
+            from .standin_gateway import is_standin_url
+
+            allowed = is_standin_url(settings, url, sample_project)
         if not allowed:
             return (f"the reload URL {str(url)[:80]!r} is neither loopback, the target's own host, "
                     "nor in the operator's allowlist (BOSS_CONFIG_RELOAD_URLS).")
     return None
+
+
+def _sample_dir(connection: Connection, settings: Any, project_id: Optional[str],
+                directory: str, host_id: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """(the sample folder, the sample project) when `directory` is a SAMPLE project's own
+    stand-in folder on this machine (no host); (None, None) for anything else."""
+    if host_id or not project_id:
+        return None, None
+    from .standin_gateway import project_sample_dir
+
+    found = project_sample_dir(connection, settings, project_id, directory)
+    return (found, project_id) if found else (None, None)
 
 
 def _host_address(connection: Connection, host_id: Optional[str]) -> Optional[str]:
@@ -296,8 +321,9 @@ def create_config_target(connection: Connection, settings: Settings, *, project_
         if url and not str(url).startswith(("http://", "https://")):
             raise ConfigDeployError(f"{what} must be an http(s) URL.", f"Got {str(url)[:80]!r}.")
     directory = posixpath.normpath(directory)
-    problem = root_problem(settings, directory) or reload_problem(
-        settings, reload_command, reload_url, _host_address(connection, host_id))
+    sample_dir, sample_project = _sample_dir(connection, settings, project_id, directory, host_id)
+    problem = root_problem(settings, directory, sample_dir) or reload_problem(
+        settings, reload_command, reload_url, _host_address(connection, host_id), sample_project)
     if problem:
         raise ConfigDeployError(problem)
     if reload_command or reload_url:
@@ -351,7 +377,7 @@ def create_config_target(connection: Connection, settings: Settings, *, project_
     checked: dict[str, Any] = {}
     if transport == "local":
         try:
-            checked = check_target_directory(LocalShell(directory), settings, directory)
+            checked = check_target_directory(LocalShell(directory), settings, directory, sample_dir)
         except Exception:  # noqa: BLE001 — a check that could not run says nothing
             checked = {}
     return {**({"directory_check": checked} if checked else {}),
@@ -704,9 +730,11 @@ def _policy_problem(connection: Connection, project_id: str, target: ConfigTarge
 def plan_problem(connection: Connection, project_id: str, target: ConfigTarget,
                  settings: Any = None) -> Optional[dict[str, str]]:
     if settings is not None:
-        why = root_problem(settings, target.directory) or reload_problem(
+        sample_dir, sample_project = _sample_dir(connection, settings, project_id,
+                                                 target.directory, target.host_id)
+        why = root_problem(settings, target.directory, sample_dir) or reload_problem(
             settings, target.reload_command, target.reload_url,
-            _host_address(connection, target.host_id))
+            _host_address(connection, target.host_id), sample_project)
         if why:
             return {"headline": why, "action": "Recreate the target within the operator's rules.",
                     "reason": "config_target_not_allowed"}
@@ -1397,17 +1425,20 @@ def dir_problem_words(directory: str, code: int, said: str = "") -> str:
     return f"{directory} does not exist and {why}. {fix}"
 
 
-def check_target_directory(shell: Any, settings: Any, directory: str) -> dict[str, Any]:
+def check_target_directory(shell: Any, settings: Any, directory: str,
+                           sample_dir: Optional[str] = None) -> dict[str, Any]:
     """A config target's preflight, read-only: {ok, state: exists|will_create, problem}."""
-    done = shell.run(ensure_dir_script(directory, _roots_for(settings), create=False), timeout=30)
+    done = shell.run(ensure_dir_script(directory, _roots_for(settings, sample_dir), create=False),
+                     timeout=30)
     if done.ok:
         return {"ok": True, "state": "exists" if "BOSS_DIR_EXISTS" in done.stdout else "will_create"}
     return {"ok": False, "problem": dir_problem_words(directory, done.code, done.stdout + done.stderr)}
 
 
-def _roots_for(settings: Any) -> list[str]:
-    """The allowed roots as written and as this machine resolves them."""
-    roots = deploy_roots(settings)
+def _roots_for(settings: Any, sample_dir: Optional[str] = None) -> list[str]:
+    """The allowed roots as written and as this machine resolves them (and a sample project's
+    own stand-in folder's parent, for that project's target only)."""
+    roots = deploy_roots(settings) + ([posixpath.dirname(sample_dir)] if sample_dir else [])
     return sorted({*roots, *(os.path.realpath(r) for r in roots)})
 
 
@@ -1570,8 +1601,12 @@ def apply_config(engine: Any, settings: Settings, *, row: dict, governance: dict
         if not trow:
             return {"status": "failed", "reason": "the deployment target no longer exists"}
         cfg = read_target(dict(trow))
-        refused = root_problem(settings, cfg.directory) or reload_problem(
-            settings, cfg.reload_command, cfg.reload_url, _host_address(c, cfg.host_id))
+        sample_dir, sample_project = _sample_dir(
+            c, settings, str(trow["project_id"]), cfg.directory,
+            cfg.host_id or ("ssh" if cfg.transport != "local" else None))
+        refused = root_problem(settings, cfg.directory, sample_dir) or reload_problem(
+            settings, cfg.reload_command, cfg.reload_url, _host_address(c, cfg.host_id),
+            sample_project)
         if refused:
             return {"status": "blocked", "reason": refused}
         packet = _loads(row.get("release_packet"), {}) or {}
@@ -1635,7 +1670,7 @@ def apply_config(engine: Any, settings: Settings, *, row: dict, governance: dict
         if not undo:
             # A rollback puts back what a deploy replaced: it never makes a directory.
             with rec.step("directory", label="Make sure the directory exists") as h:
-                made = sh.run(ensure_dir_script(cfg.directory, _roots_for(settings)), timeout=30,
+                made = sh.run(ensure_dir_script(cfg.directory, _roots_for(settings, sample_dir)), timeout=30,
                               write=True)
                 say(h, (made.stdout + made.stderr).strip())
                 if not made.ok:
@@ -1654,7 +1689,7 @@ def apply_config(engine: Any, settings: Settings, *, row: dict, governance: dict
             if pre.ok:
                 real = next((line[len("BOSS_REAL "):].strip() for line in pre.stdout.splitlines()
                              if line.startswith("BOSS_REAL ")), "")
-                outside = root_problem(settings, real) if real else "the directory could not be resolved"
+                outside = root_problem(settings, real, sample_dir) if real else "the directory could not be resolved"
                 if outside:
                     reason = f"resolved to {real or '?'}: {outside}"
                     h.failed(reason)

@@ -18,7 +18,7 @@ import (
 // space-free, alphanumeric-ish -- and is deliberately placed where it will
 // fail schema validation (auth.type only allows a fixed enum), so the
 // schema error message would otherwise echo it verbatim.
-const secretShapedValue = "sk_live_4242424242424242"
+const secretShapedValue = "fake_key_4242424242424242" // FAKE: not a real key of any service
 
 func writeSecretShapedSchemaViolation(t *testing.T) string {
 	t.Helper()

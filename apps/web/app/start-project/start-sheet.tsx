@@ -27,6 +27,8 @@ import {
 import { ReadinessPanel, unaccepted, type Readiness } from "../workflow-readiness-ui";
 import { ImportRepo } from "./import-repo";
 import { SampleNeeds, useSampleStart } from "./sample-start";
+import { SampleGallery, useSampleList } from "./sample-gallery";
+import { sampleFromUrl } from "../../lib/samples";
 import { post } from "../workflows/delivery-api";
 import "./start-project.css";
 
@@ -40,6 +42,9 @@ export function knowledgePresetHref(projectId: string, homeId: string, tab: "doc
   p.set("kg_tab", tab);
   return `/?${p.toString()}`;
 }
+
+/** Try a sample, when the gallery is on (wireframe G, note 1). */
+const SAMPLE_CHOICE = { time: "2–8 min", line: "An app, an API gateway, or banking data. BOSS sets it up; you try it.", cta: "Pick a sample" };
 
 function refusalText(e: unknown): string {
   if (e instanceof IdentityError) {
@@ -77,8 +82,21 @@ export function StartProjectSheet({ step, onStep, onClose, projectId, homeId, go
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose, busy]);
 
-  const presets = allPresets();
+  // TRY A SAMPLE OPENS THE GALLERY (BOSSAPP-1592, wireframe G); with "BOSS samples" off, or the
+  // list unreadable, it is the one-press Hello world as before.
+  const samples = useSampleList(projectId);
+  const galleryOn = !!samples && samples.enabled;
+  const [gallery, setGallery] = useState<{ key: string | null } | null>(null);
+  const askedGallery = React.useRef(false);
+  useEffect(() => {
+    if (askedGallery.current || !galleryOn || step !== "sample") return;
+    askedGallery.current = true;
+    setGallery({ key: sampleFromUrl() });
+  }, [galleryOn, step]);
+  // The banking presets are gallery cards when the gallery is on (G12).
+  const presets = allPresets().filter((p) => !galleryOn || p.kind !== "knowledge_graph");
   const grid = all ? presets : shownPresets(presets);
+  const galleryPresets = galleryOn ? samples.items.filter((i) => i.kind !== "app") : [];
 
   /** The sample: a Hello World project (its code on this machine), then the template applied
    *  as its first app — one path with Add a project's chip (sample-start.tsx). */
@@ -160,7 +178,7 @@ export function StartProjectSheet({ step, onStep, onClose, projectId, homeId, go
           <span style={{ flex: 1 }} />
           <button type="button" className="spj-more spj-sample-link" data-testid="start-tab-sample" disabled={!!busy}
                   aria-current={step === "sample" || step === "choose" ? "page" : undefined}
-                  onClick={() => { setRefusal(null); sample.reset(); setError(null); onStep("sample"); }}>
+                  onClick={() => { setRefusal(null); sample.reset(); setError(null); if (galleryOn) setGallery({ key: null }); else onStep("sample"); }}>
             <Flask size={13} aria-hidden /> Try a sample</button>
           <button type="button" className="spj-close" aria-label="Close" title="Close (Esc)" data-testid="start-close"
                   disabled={!!busy} onClick={onClose}><X size={16} weight="bold" aria-hidden /></button>
@@ -169,20 +187,31 @@ export function StartProjectSheet({ step, onStep, onClose, projectId, homeId, go
         {step === "choose" ? (
           <>
             <div className="spj-choices" data-testid="start-choices">
-              {CHOICES.map((c) => (
-                <button key={c.key} type="button" className="spj-choice" data-highlight={c.highlight || undefined}
-                        data-testid={`start-${c.key}`} disabled={!!busy}
-                        onClick={() => onStep(c.key)}>
-                  <span className="spj-tag">{c.time}</span>
-                  <b>{c.title}</b>
-                  <span className="spj-line">{c.line}</span>
-                  <span className="spj-cta">{c.cta}</span>
-                </button>
-              ))}
+              {CHOICES.map((c0) => {
+                const c = c0.key === "sample" && galleryOn ? { ...c0, ...SAMPLE_CHOICE } : c0;
+                return (
+                  <button key={c.key} type="button" className="spj-choice" data-highlight={c.highlight || undefined}
+                          data-testid={`start-${c.key}`} disabled={!!busy}
+                          onClick={() => (c.key === "sample" && galleryOn ? setGallery({ key: null }) : onStep(c.key))}>
+                    <span className="spj-tag">{c.time}</span>
+                    <b>{c.title}</b>
+                    <span className="spj-line">{c.line}</span>
+                    <span className="spj-cta">{c.cta}</span>
+                  </button>
+                );
+              })}
             </div>
             <section aria-labelledby={`${titleId}-presets`}>
               <h3 id={`${titleId}-presets`} className="spj-sub">Or start from a preset</h3>
               <div className="spj-presets" data-testid="start-presets">
+                {galleryPresets.map((it) => (
+                  <GatedButton key={it.key} permission="project:create" className="spj-preset" data-testid={`preset-sample-${it.key}`}
+                               data-kind="knowledge_graph" disabled={!!busy} title={it.line}
+                               onClick={() => setGallery({ key: it.key })}>
+                    <b>{it.title}</b>
+                    <span>{it.existing ? "Sample · you have it" : `Sample · ${it.minutes} min`}</span>
+                  </GatedButton>
+                ))}
                 {grid.map((p) => (
                   <GatedButton key={p.key} permission="project:create" className="spj-preset" data-testid={`preset-${p.key}`}
                                data-kind={p.kind} disabled={!!busy}
@@ -268,5 +297,13 @@ export function StartProjectSheet({ step, onStep, onClose, projectId, homeId, go
       </div>
     </div>
   );
+  if (gallery && galleryOn) {
+    return (
+      <SampleGallery list={samples} homeId={homeId} initialKey={gallery.key} go={go} onClose={onClose}
+                     onBack={() => setGallery(null)}
+                     helloWorld={{ run: () => void sample.run(), busy: busy === "sample", refusal: sample.refusal,
+                                   accepted: sample.accepted, accept: sample.accept, error }} />
+    );
+  }
   return typeof document === "undefined" ? sheet : createPortal(sheet, document.body);
 }

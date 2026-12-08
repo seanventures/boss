@@ -14,7 +14,8 @@ routes:
       audience: "northgate"
       scopes: ["payments.read"]
       jwks_url: "https://issuer.lumenpay.example/.well-known/jwks.json"
-      api_key: "sk_live_4242424242424242"
+      # FAKE, for the example: not a real key of any service. gwlint flags it as inlined.
+      api_key: "fake-demo-key-0000000000000000"
     cors:
       allow_origins: ["*"]
       allow_credentials: true

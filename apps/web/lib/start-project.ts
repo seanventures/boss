@@ -45,6 +45,8 @@ export function clearStepParam(): void {
     url.searchParams.delete(NEW_PROJECT_PARAM);
     // A "Build it" prefill (brief, title) is consumed with the sheet.
     url.searchParams.delete("brief"); url.searchParams.delete("title");
+    // So is a sample deep link's `sample` (lib/samples sampleHref).
+    url.searchParams.delete("sample");
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
   } catch { /* non-browser */ }
 }

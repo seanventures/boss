@@ -1607,6 +1607,18 @@ async def lifespan(_: FastAPI):
         print(f"[lifespan] ensure_schema skipped — DB not ready or migration error: {exc}")
     _install_shipped_cast()
     _map_agent_templates()
+    # THE SAMPLES' STAND-IN GATEWAYS (BOSSAPP-1592) start again with the API, on their recorded
+    # ports; a target whose stand-in moved to another address is pointed at it.
+    try:
+        from boss_engine.services import sample_projects as _samples
+
+        _resumed, _moved = _samples.resume(engine, settings)
+        if _resumed:
+            print(f"[lifespan] sample stand-in gateways started: {_resumed}"
+                  + (f" ({_moved} target(s) pointed at a new address)" if _moved else ""))
+    except Exception as exc:  # noqa: BLE001 — a sample's gateway never stops the API booting
+        print(f"[lifespan] sample stand-in gateways not started: {type(exc).__name__}")
+
     try:
         import asyncio as _asyncio
 
@@ -28945,7 +28957,7 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
     except _run_tags.RunTagError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     if payload.get("agreement_content_hash") or payload.get("agreement_binding_token"):
-        if any(payload.get(key) for key in ("from_run", "from_discovery", "replaces_run", "rerun_of", "sample")):
+        if any(payload.get(key) for key in ("from_run", "from_discovery", "replaces_run", "rerun_of", "sample", "sample_input")):
             raise HTTPException(409, "This agreement is for new work. Review a separate intent before adopting or replacing work.")
         # A first-work agreement cannot acquire hidden adoption/extension fields through
         # the existing start handler's input normalization.
@@ -29095,6 +29107,19 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
             # alternative is a run against an app that does not exist.
             raise HTTPException(status_code=409, detail=why_no_sample(str(wanted or "")))
         run_input = {**chosen, **run_input}
+
+    # TRY IT ON A SAMPLE (BOSSAPP-1592): the partner's shipped file, attached as if the partner
+    # had sent it. Only on the org's API partner onboarding sample, for its onboarding workflow.
+    if payload.get("sample_input"):
+        from boss_engine.services import sample_projects as _samples
+
+        with _tx() as connection:
+            try:
+                tried = _samples.try_input(connection, project_id, workflow_key,
+                                           str(payload.get("sample_input")))
+            except _samples.SampleError as error:
+                raise HTTPException(status_code=error.status, detail=error.body()) from None
+        run_input = {**tried, **run_input}
 
     # BUILD ONTO AN APP THAT EXISTS. `extends_run_id` names a build of the app; every build
     # step of this run then continues that app — its branch, its repository, its lineage — and

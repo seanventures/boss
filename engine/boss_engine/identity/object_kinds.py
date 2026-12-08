@@ -778,6 +778,9 @@ NON_OBJECT_IDS: dict[str, str] = {
     "idp_binding_id": _IDENTITY,
     "publish_id": ("a label echoed onto a tenant handoff paper (tenant_handoff, no project): "
                    "nothing is read by it"),
+    #: POST /v1/samples/{key}/setup (BOSSAPP-1592): the console's own key for the setup it starts,
+    #: held in memory per org (sample_projects._JOBS) and never a row
+    "setup_id": _IDEMPOTENCY,
 }
 
 

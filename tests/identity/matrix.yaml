@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2611 operations.
+# 2618 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -2143,6 +2143,13 @@
 "GET /v1/safety/branch-protection/checklist": ["permit policy:read @ org", "OAPVU"]
 "POST /v1/safety/branch-protection/simulate": ["permit policy:manage @ org", "OA"]
 "POST /v1/safety/branch-protection/verify": ["permit policy:read @ org", "OAPVU"]
+"GET /v1/samples": ["permit template:read @ org", "OAPVU"]
+"GET /v1/samples/{sample_key}/connect-options": ["permit template:read @ org", "OAPVU"]
+"POST /v1/samples/{sample_key}/reset": ["permit project:create @ org", "OA"]
+"GET /v1/samples/{sample_key}/setup": ["permit template:read @ org", "OAPVU"]
+"POST /v1/samples/{sample_key}/setup": ["permit project:create @ org", "OA"]
+"POST /v1/samples/{sample_key}/setup/rows/{row_key}/retry": ["permit project:create @ org", "OA"]
+"GET /v1/samples/{sample_key}/try": ["permit template:read @ org", "OAPVU"]
 "GET /v1/sandboxes": ["permit sandbox:read @ org", "OAPV"]
 "GET /v1/sandboxes/helpers": ["permit sandbox:read @ org", "OAPV"]
 "DELETE /v1/sandboxes/{sandbox_id}": ["permit sandbox:manage @ sandbox(path=sandbox_id)", "OA"]

@@ -5,7 +5,7 @@
  * approves. Changing a holder is identity administration: approval_rule:manage, with step-up
  * (the guarded call asks for a fresh second factor). The API refuses a tier left with nobody.
  */
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Armchair, Plus, X } from "@phosphor-icons/react";
 
 import { showToast } from "../../client-forms";
@@ -31,6 +31,16 @@ function SeatCardView({ card, twoPerson, people, shared }: { card: SeatCard; two
   const [adding, setAdding] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // `?seat=cao` (a sample's "Name one", BOSSAPP-1592): that seat is brought into view, marked.
+  const box = useRef<HTMLElement>(null);
+  const [asked, setAsked] = useState(false);
+  useEffect(() => {
+    try {
+      if (new URL(window.location.href).searchParams.get("seat") !== card.key) return;
+      setAsked(true);
+      box.current?.scrollIntoView?.({ block: "center" });
+    } catch { /* non-browser */ }
+  }, [card.key]);
   const ids = card.holders.map((h) => h.id);
   const candidates = people.filter((p) => !ids.includes(p.id));
   const save = async (next: string[], done: string) => {
@@ -49,7 +59,8 @@ function SeatCardView({ card, twoPerson, people, shared }: { card: SeatCard; two
     }
   };
   return (
-    <section className="idn-gcard" data-testid={`seat-${card.key}`}>
+    <section ref={box} className="idn-gcard" data-testid={`seat-${card.key}`} data-asked={asked || undefined}
+             style={asked ? { boxShadow: "0 0 0 2px var(--amber)" } : undefined}>
       <span className="idn-gcard-h">
         <span className="idn-ico"><Armchair size={16} aria-hidden /></span>
         <span className="idn-grow"><b>{card.label}</b>
