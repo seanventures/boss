@@ -258,6 +258,9 @@ export type WorkItem = {
   source_label: string;
   /** When it stopped moving (ISO), for a `stalled` item. */
   stalled_since: string;
+  /** THE STATUS EVERY SURFACE SAYS (engine work.status_of, P-6): Overview, Work and Runs read
+   *  this one record, so one run never reads Running in one place and Stalled in another. */
+  shown?: ShownStatus | null;
   /** Every attempt of this piece of work, newest first (empty when it had only one). */
   attempts: Attempt[]; attempt_count: number; followups: number; retries: number;
   /** "Run #43": the workflow run's number in its project (null for a build on its own). */
@@ -712,6 +715,7 @@ export const parseWorkItem = (v: unknown): WorkItem => {
     why: parseWaitReason(x.why), diagnosis: parseDiagnosis(x.diagnosis),
     source_label: s(x.source_label) || SOURCE_WORDS[s(x.source)] || "",
     stalled_since: s(x.stalled_since),
+    shown: parseShown(x.shown),
     attempts: a(x.attempts).map(parseAttempt).filter((t) => t.id),
     attempt_count: n(x.attempt_count), followups: n(x.followups), retries: n(x.retries),
     run_number: nn(x.run_number), created_at: s(x.created_at), updated_at: s(x.updated_at),
@@ -996,6 +1000,33 @@ export const parseWork = (v: unknown): WorkList => ({ items: a(o(v).items).map(p
 
 // ── the Runs tab (BOSSAPP-1575) ──────────────────────────────────────────────────────────────
 
+/** One status, as the engine said it (work.status_of): its key (the Runs bucket), word, since. */
+export type ShownStatus = { key: RunBucket; word: string; since: string; title: string };
+export function parseShown(v: unknown): ShownStatus | null {
+  const x = o(v);
+  if (!(RUN_BUCKETS as readonly string[]).includes(s(x.key))) return null;
+  return { key: x.key as RunBucket, word: s(x.word), since: s(x.since), title: s(x.title) };
+}
+const SHOWN_WORDS: Record<RunBucket, string> = {
+  running: "Running", stalled: "Stalled", waiting: "Waiting on you", done: "Done", failed: "Failed", stopped: "Stopped",
+};
+/** THE ONE STATUS FUNCTION (P-6) the Overview and the Runs tab both call. The engine decides it
+ *  (work.status_of: a run quiet past the stall horizon is Stalled, never Running); an older
+ *  engine without `shown` gets the same mapping from the row's own state. `line` adds when, in
+ *  the viewer's time: "Stalled · since Nov 29". */
+export function runStatus(w: Pick<WorkItem, "state" | "status" | "stalled_since" | "shown" | "why">): ShownStatus & { line: string } {
+  const key: RunBucket = w.shown?.key ?? (
+    w.state === "needs_you" ? "waiting" : w.state === "stalled" ? "stalled"
+      : w.state === "planned" || w.state === "running" ? "running"
+      : w.status === "completed" || w.status === "merged" ? "done" : w.status === "cancelled" ? "stopped"
+      : w.state === "done" ? "done" : "failed");
+  const word = w.shown?.word || (key === "running" && w.state === "planned" ? "Queued" : SHOWN_WORDS[key]);
+  const since = w.shown?.since || (key === "stalled" ? w.stalled_since : key === "waiting" ? (w.why?.since ?? "") : "");
+  const title = w.shown?.title || w.why?.words || word;
+  const at = since && (key === "stalled" || key === "waiting") ? localWith(since, { month: "short", day: "numeric" }) : "";
+  return { key, word, since, title, line: at ? `${word} · since ${at}` : word };
+}
+
 /** One status per run everywhere (P-6): `stalled` is the Work row's own state, never Running. */
 export const RUN_BUCKETS = ["running", "stalled", "waiting", "done", "failed", "stopped"] as const;
 export type RunBucket = (typeof RUN_BUCKETS)[number];
@@ -1013,6 +1044,9 @@ export type RunRow = WorkItem & {
   /** The last good run's proof (runs.good_facts): its build's tests and the commit BOSS merged. */
   tests?: { passed: boolean; count: number | null; state: string } | null;
   code_sha?: string | null;
+  /** Whether `code_sha` is the commit BOSS merged ("merged") or the one the build left on its
+   *  branch when the merge happened elsewhere ("built"). */
+  code_at?: "merged" | "built" | null;
 };
 /** ONE NAME FOR ONE RUN (P-5): the run's own title, as its run view says it; the short label only
  *  when it has none. The Overview card, the Runs row and Latest activity all say this. */
@@ -1032,7 +1066,7 @@ export const parseRunRow = (v: unknown): RunRow => {
     actions: a(x.actions).map((y) => o(y)).filter((y) => y.key === "rerun" || y.key === "retry_step")
       .map((y) => ({ key: y.key as RunRowAction["key"], label: s(y.label), enabled: y.enabled === true, reason: s(y.reason), step_id: s(y.step_id), title: s(y.title) })),
     ...(x.tests && typeof x.tests === "object" ? { tests: { passed: o(x.tests).passed === true, count: nn(o(x.tests).count), state: s(o(x.tests).state) } } : {}),
-    ...(s(x.code_sha) ? { code_sha: s(x.code_sha) } : {}),
+    ...(s(x.code_sha) ? { code_sha: s(x.code_sha), code_at: x.code_at === "built" ? "built" : "merged" } : {}),
     stopped_at: s(st.name) || s(st.step_id) ? { step_id: s(st.step_id), name: s(st.name, s(st.step_id)), state: s(st.state), sub: s(st.sub), index: n(st.index), of: n(st.of) } : null,
   };
 };

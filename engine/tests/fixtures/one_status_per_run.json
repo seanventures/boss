@@ -1,0 +1,46 @@
+{
+  "about": "P-6 (UI walk 2026-12-07): one project's runs as work.settle sees them (`raw`) and the one status every surface must show (`shown`). engine/tests/test_one_status_per_run.py settles `raw` and must get `shown`; apps/web/tests/one-status-per-run.test.tsx serves the settled rows to the Overview and to Runs and both must say the same.",
+  "now": "2026-12-07T20:00:00+00:00",
+  "horizon_seconds": 3300,
+  "runs": [
+    {
+      "raw": {"id": "wfr_quiet_a", "source": "workflow_run", "state": "running", "status": "waiting", "label": "Bump esbuild",
+              "title": "Open a draft PR bumping esbuild", "moved_at": "2026-11-29T10:00:00+00:00", "live_step": false, "why": null, "stalled_since": null},
+      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-29T10:00:00+00:00", "title": "Started, but nothing has moved for a long while"}
+    },
+    {
+      "raw": {"id": "wfr_quiet_b", "source": "workflow_run", "state": "running", "status": "waiting", "label": "Route tickets",
+              "title": "Route new tickets to a queue", "moved_at": "2026-11-29T09:00:00+00:00", "live_step": false, "stalled_since": null,
+              "why": {"code": "lost", "who": "boss", "words": "Step build: its worker stopped answering 8 days ago", "since": "2026-11-29T09:00:00+00:00"}},
+      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-29T09:00:00+00:00", "title": "Step build: its worker stopped answering 8 days ago"}
+    },
+    {
+      "raw": {"id": "wfr_wait", "source": "workflow_run", "state": "needs_you", "status": "waiting", "label": "Dependency CVE",
+              "title": "Start the dependency CVE workflow", "moved_at": "2026-11-29T08:00:00+00:00", "live_step": false, "stalled_since": null,
+              "why": {"code": "person", "who": "you", "words": "Waiting for you: Approve the deploy?", "since": "2026-11-29T08:00:00+00:00"}},
+      "shown": {"key": "waiting", "word": "Waiting on you", "since": "2026-11-29T08:00:00+00:00", "title": "Waiting for you: Approve the deploy?"}
+    },
+    {
+      "raw": {"id": "wfr_stalled", "source": "workflow_run", "state": "stalled", "status": "waiting", "label": "SLA timers",
+              "title": "Add SLA timers to tickets", "moved_at": "2026-11-28T12:00:00+00:00", "live_step": false,
+              "stalled_since": "2026-11-28T12:00:00+00:00", "why": null},
+      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-28T12:00:00+00:00", "title": "Started, but nothing has moved for a long while"}
+    },
+    {
+      "raw": {"id": "wfr_live", "source": "workflow_run", "state": "running", "status": "running", "label": "Dark mode",
+              "title": "Add dark mode", "moved_at": "2026-12-07T10:00:00+00:00", "live_step": true, "stalled_since": null, "why": null},
+      "shown": {"key": "running", "word": "Running", "since": null, "title": "Moving now"}
+    },
+    {
+      "raw": {"id": "wfr_github", "source": "workflow_run", "state": "running", "status": "running", "label": "Merge duplicates",
+              "title": "Merge duplicate tickets", "moved_at": "2026-12-01T10:00:00+00:00", "live_step": false, "stalled_since": null,
+              "why": {"code": "github", "who": "boss", "words": "Waiting for GitHub: BOSS pushes it again at 20:30", "since": null}},
+      "shown": {"key": "running", "word": "Running", "since": null, "title": "Waiting for GitHub: BOSS pushes it again at 20:30"}
+    },
+    {
+      "raw": {"id": "wfr_done", "source": "workflow_run", "state": "done", "status": "completed", "label": "Queue routing",
+              "title": "Queue routing", "moved_at": "2026-11-20T10:00:00+00:00", "live_step": false, "stalled_since": null, "why": null},
+      "shown": {"key": "done", "word": "Done", "since": null, "title": "Done"}
+    }
+  ]
+}

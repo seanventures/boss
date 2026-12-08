@@ -158,3 +158,36 @@
 }
 .rp-cred { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 @media (max-width: 760px) { .rp-cred { white-space: normal; } }
+
+/* Commits: each commit's size, +lines −lines (walk R-8, W3c) */
+.rp-size { flex: none; white-space: nowrap; }
+.rp-size .cs-add { color: var(--green); }
+.rp-size .cs-del { color: var(--red); }
+
+/* Pull requests: checks, agents and age per PR (walk R-14, W3d ②) */
+.rp .lr-tag[data-tone="red"] { color: var(--red); background: var(--red-soft); }
+.rp .lr-tag[data-tone="amber"] { color: var(--amber); background: var(--amber-soft); }
+.rp-checks { display: inline-flex; align-items: center; gap: 3px; flex: none; white-space: nowrap; }
+.rp-checks[data-state="running"] svg { animation: rp-spin 1.2s linear infinite; }
+@keyframes rp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .rp-checks[data-state="running"] svg { animation: none; } }
+.rp-pr-faces { flex: none; }
+
+/* Split diff (walk R-5): a line is a line — never wrapped mid-word; the diff scrolls sideways
+   and the line-number gutters stay narrow. 768 px and under is unified (shownLayout). */
+.rp .cs-diff[data-layout="split"] { overflow-x: auto; }
+.rp .gr-split { min-width: 100%; width: max-content; }
+.rp .gr-split td.cs-no { width: 2.6rem; min-width: 2.6rem; }
+.rp .gr-split td.cs-code { white-space: pre; overflow-wrap: normal; word-break: normal; min-width: 20rem; }
+
+@media (max-width: 1280px) {
+  .rp .gr-split td.cs-code { min-width: 16rem; }
+}
+@media (max-width: 760px) {
+  .rp-pr { flex-wrap: wrap; }
+  .rp-pr .rp-crow-t { flex: 1 1 calc(100% - 30px); }
+}
+@media (max-width: 420px) {
+  .rp-crow .rp-size { font-size: .62rem; }
+  .rp-pr .lr-btn[data-testid="rp-pr-review"] { padding-inline: 8px; }
+}

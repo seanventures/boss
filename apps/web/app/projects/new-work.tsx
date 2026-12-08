@@ -42,7 +42,7 @@ import {
 } from "../../lib/project-experience";
 import { FX_WORK_PLAN } from "../../lib/project-experience-fixtures";
 import {
-  MAX_BRIEF_CHARS, PRIORITIES, PRIORITY_WORDS, addToNext, anchorWords, composerApp, pickedWords, briefLength, issueIsBug, issueLinkIn, newDraftId, parsePlanDetail, planDetailPath, readDraft, startNewWork,
+  MAX_BRIEF_CHARS, PRIORITIES, PRIORITY_WORDS, addToNext, anchorWords, composerApp, composerOnto, pickedWords, briefLength, issueIsBug, issueLinkIn, newDraftId, parsePlanDetail, planDetailPath, readDraft, startNewWork,
   QUALITY_RANK, readingWords, understand, workBody, writeDraft, type Brief, type QualityPresetKey, type ChatMsg, type IssueChoice, type IssueRead, type PlanDetail, type Priority, type Understanding,
 } from "../../lib/new-work";
 import { BriefCard, Marked, type BriefRow } from "./brief-card";
@@ -857,8 +857,8 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
           <span className="px-ico" data-c="teal" aria-hidden><PencilSimpleLine size={16} /></span>
           {/* W4a: "Change HelpDesk onto main" — the one primary action's own name (G1). */}
           <h2 id={titleId} className="px-nw-title" data-testid="px-nw-title">{newApp ? "New app" : "Change"}
-            {!newApp ? <span className="px-nw-onto" title={anchor ? `Builds onto ${anchor.app}'s branch ${anchor.branch}` : "Builds onto this project's branch"}>
-              {" "}{anchor?.app || ctx.overview.project.name} onto {anchor?.branch || repo?.branch || "main"}</span> : null}</h2>
+            {!newApp ? <span className="px-nw-onto" data-testid="px-nw-title-onto" title={composerOnto(anchor, ctx.overview.project.name, repo?.branch).title}>
+              {" "}{composerOnto(anchor, ctx.overview.project.name, repo?.branch).words}</span> : null}</h2>
           {anchorApp || anchor || anchorBad ? (
             // AN APP'S DOOR (AR-20): which app, which branch and which change Start builds onto.
             <span className="px-tag px-nw-anchor" data-testid="px-nw-anchor" data-tone={view.choose ? "amber" : anchorBad ? "red" : undefined}

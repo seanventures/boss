@@ -146,7 +146,10 @@ export function LastGoodRunCard({ ctx }: { ctx: PxCtx }) {
         {/* ONE NAME FOR ONE RUN (P-5): the run's own title, the same words Open run shows. */}
         <b className="px-ell" style={{ display: "block" }} title={runName(g)} data-testid="px-ov-lastgood-title">{runName(g)}</b>
         <small className="px-faint px-mono" data-testid="px-ov-lastgood-meta">
-          {[g.workflow + (g.run_number ? ` #${g.run_number}` : ""), workWhen(g), tookWords(g.took_s), g.cost_usd ? `$${g.cost_usd.toFixed(2)}` : ""].filter(Boolean).join(" · ")}</small>
+          {[g.workflow + (g.run_number ? ` #${g.run_number}` : ""), workWhen(g), tookWords(g.took_s)].filter(Boolean).join(" · ")}
+          {/* W1 ②: the run's cost, always said — "no cost on record" rather than a silent gap. */}
+          <span data-testid="px-ov-lastgood-cost" title={g.cost_usd ? "What this run's builds cost" : "No model cost was recorded for this run"}>
+            {" · "}{g.cost_usd ? `$${g.cost_usd.toFixed(2)}` : "no cost on record"}</span></small>
         <div style={{ margin: "10px 0" }}><RunLane r={g} testid="px-ov-lastgood-lane" /></div>
         <div className="px-row px-wrap" data-testid="px-ov-lastgood-proof">
           {g.links.pr ? <a className="px-chip" href={g.links.pr.external_url} target="_blank" rel="noreferrer noopener" data-testid="px-ov-lastgood-pr"
@@ -154,8 +157,10 @@ export function LastGoodRunCard({ ctx }: { ctx: PxCtx }) {
           {g.tests ? <span className="px-chip" data-testid="px-ov-lastgood-tests" data-tone={g.tests.passed ? "green" : "amber"}
                            title="The build's own test run, before the PR">
             <TestTube size={12} aria-hidden /> {testsWords(g.tests)}</span> : null}
-          {sha ? <span className="px-chip px-mono" data-testid="px-ov-lastgood-sha" title={`The code this run left on the default branch: ${g.code_sha}`}>
-            <GitCommit size={12} aria-hidden /> Code at {sha}</span> : null}
+          {sha ? <button type="button" className="px-chip px-mono" data-testid="px-ov-lastgood-sha"
+                         title={g.code_at === "built" ? `Browse the code this run built (${g.code_sha}) in Repo` : `Browse the code this run left on the default branch (${g.code_sha}) in Repo`}
+                         onClick={() => ctx.tab("repo", { rv: "code", ref: g.code_sha ?? null, path: null })}>
+            <GitCommit size={12} aria-hidden /> Code at {sha}</button> : null}
           <Tag tone="green">Succeeded</Tag>
         </div>
       </section>

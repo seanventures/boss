@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { localWith } from "../lib/local-time";
 import { ArrowClockwise, ArrowLeft, CornersIn, CornersOut, PauseCircle, SkipForward, TreeStructure, UsersThree, Warning } from "@phosphor-icons/react";
 import { StopReason } from "./workflows/stop-reason";
+import { tidyIds } from "../lib/work-links";
 import { ShareRunButton } from "./improve/share-run";
 import { OPEN_GATE, needsYou as gateNeedsYou, personWait, stepClock, waitsForMerge as mergeWait } from "../lib/step-timing";
 
@@ -2006,7 +2007,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
                 {DENIED.test(run.blocked_reason)
                   ? `You denied ${run.blocked_reason.replace(DENIED, "$1")}. Nothing shipped, `
                     + "reopen it with “Try … again”, or leave the run as it is."
-                  : run.blocked_reason}
+                  : tidyIds(run.blocked_reason)}
               </p>
             ) : null
     );
@@ -3595,7 +3596,9 @@ export function FailedStepActions({ step, capability, actions, busy, onRetry, on
         <>
           <GatedButton permission="workflow_run:control" projectId={projectId} type="button" className="cap-btn primary"
                   onClick={() => setRetryOpen(true)}
-                  disabled={!!busy || retryOpen || !retry.enabled} title={retry.reason ?? undefined}
+                  disabled={!!busy || retryOpen || !retry.enabled}
+                  title={retry.enabled ? `Run ${name} again; the steps before it stay done. You can say what should change.`
+                    : retry.reason || "Not available now"}
                   data-testid={`${idPrefix}-retry`}>
             <ArrowClockwise size={12} aria-hidden /> {busy === "Retry" ? "Queueing…" : retry.label}
           </GatedButton>
@@ -3608,7 +3611,9 @@ export function FailedStepActions({ step, capability, actions, busy, onRetry, on
       ) : null}
       {skip && !panelOpen ? (
         <GatedButton permission="workflow_run:control" projectId={projectId} type="button" className="cap-btn" onClick={() => setSkipOpen(true)}
-                disabled={!!busy || skipOpen || !skip.enabled} title={skip.reason ?? undefined}
+                disabled={!!busy || skipOpen || !skip.enabled}
+                title={skip.enabled ? `Go on without ${name}: it is marked skipped with your reason, and later steps are told so.`
+                  : skip.reason || "Not available now"}
                 data-testid={`${idPrefix}-skip`}>
           <SkipForward size={12} aria-hidden /> {busy === "Skip" ? "Skipping…" : skip.label}
         </GatedButton>
@@ -3642,8 +3647,8 @@ export function FailedStepActions({ step, capability, actions, busy, onRetry, on
           </label>
           <div className="dw-retry-actions">
             <button type="submit" className="cap-btn primary" disabled={!!busy}
-                    data-testid={`${idPrefix}-retry-confirm`}>
-              Retry {name}
+                    data-testid={`${idPrefix}-retry-confirm`} title={`Run ${name} again, with your note if you wrote one`}>
+              <ArrowClockwise size={12} aria-hidden /> Retry {name}
             </button>
             <button type="button" className="linklike"
                     onClick={() => { setRetryOpen(false); setRetryNote(""); }}>Cancel</button>
@@ -3670,8 +3675,9 @@ export function FailedStepActions({ step, capability, actions, busy, onRetry, on
           </label>
           <div className="dw-retry-actions">
             <button type="submit" className="cap-btn primary"
-                    disabled={!!busy || !skipWhy.trim()} data-testid={`${idPrefix}-skip-confirm`}>
-              Skip it
+                    disabled={!!busy || !skipWhy.trim()} data-testid={`${idPrefix}-skip-confirm`}
+                    title={skipWhy.trim() ? `Skip ${name} and carry on` : "Say why first; it is kept on the run's record"}>
+              <SkipForward size={12} aria-hidden /> Skip it
             </button>
             <button type="button" className="linklike"
                     onClick={() => { setSkipOpen(false); setSkipWhy(""); }}>Cancel</button>
@@ -4037,7 +4043,7 @@ function StepDetail({ step, stepIndex, capability, targets, hosts, runInput, onR
           ) : null}
           <p className={blocker?.cleared ? "dw-step-error dw-step-error-stale" : "dw-step-error"}
              data-testid="dw-step-error">
-            {blocker?.cleared ? "Recorded on the last attempt: " : ""}{step.error}
+            {blocker?.cleared ? "Recorded on the last attempt: " : ""}{tidyIds(step.error)}
           </p>
         </>
       ) : null}

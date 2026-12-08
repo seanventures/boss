@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 import shlex
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import text
@@ -92,10 +92,11 @@ def clean_keys(values: Iterable[Any], kind: str) -> list[str]:
     return out
 
 
-def links(c: Any, project_id: str, repository: str, shas: list[str], branches: list[str]) -> dict[str, Any]:
+def rows(c: Any, project_id: str, repository: str, branches: Iterable[str] = ()
+         ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The readers: the project's change sets on this repository, and the builds they name."""
     changes = [dict(r) for r in c.execute(text(
-        "SELECT number, state, title, branch, head_sha, merged_sha, run_id, github_pr_url "
+        "SELECT number, state, title, branch, base_sha, head_sha, merged_sha, run_id, github_pr_url "
         "FROM local_change_sets WHERE project_id = :p AND repository = :r "
         "ORDER BY created_at DESC LIMIT 500"), {"p": project_id, "r": repository}).mappings()]
     ids = {str(r["run_id"]) for r in changes if r.get("run_id")}
@@ -103,7 +104,141 @@ def links(c: Any, project_id: str, repository: str, shas: list[str], branches: l
     runs = [dict(r) for r in c.execute(text(
         "SELECT id, title, status FROM code_task_runs WHERE project_id = :p AND id = ANY(:ids)"),
         {"p": project_id, "ids": sorted(ids)}).mappings()] if ids else []
+    return changes, runs
+
+
+def links(c: Any, project_id: str, repository: str, shas: list[str], branches: list[str]) -> dict[str, Any]:
+    changes, runs = rows(c, project_id, repository, branches)
     return links_from(project_id, changes, runs, shas, branches)
+
+
+#: How many of the newest change sets a commit is looked for inside (one rev-list each).
+RANGE_CHANGES = 40
+
+
+def range_links(project_id: str, changes: Iterable[Mapping[str, Any]], runs: Iterable[Mapping[str, Any]],
+                shas: Iterable[str], rev_list: Callable[[str, str], list[str]]) -> dict[str, Any]:
+    """EVERY COMMIT OF A CHANGE CARRIES ITS CHIP (walk R-8): a commit that is neither the change's
+    merge nor its head (an earlier commit of the change, as a file's history lists it) belongs
+    to the change whose base..head range holds it. `rev_list(base, head)` names the commits of
+    one range; a range it cannot read is skipped. Only commits found come back."""
+    want = [str(s).lower() for s in shas]
+    if not want:
+        return {}
+    by_run = {str(r["id"]): r for r in runs}
+    order = sorted(changes, key=lambda r: (str(r.get("state")) != "open", -int(r["number"])))
+    out: dict[str, Any] = {}
+    for ch in order[:RANGE_CHANGES]:
+        base, head = str(ch.get("base_sha") or "").lower(), str(ch.get("head_sha") or "").lower()
+        if not (_SHA.match(base) and _SHA.match(head)) or base == head:
+            continue
+        try:
+            inside = [x.lower() for x in rev_list(base, head)]
+        except Exception:  # noqa: BLE001 — a range it cannot read (gone, never fetched)
+            continue
+        for s in want:
+            if s not in out and any(x.startswith(s) for x in inside):
+                rid = ch.get("run_id")
+                run = by_run.get(str(rid)) if rid else None
+                out[s] = {"change": _change(project_id, ch), "run": _run(project_id, run) if run else None}
+        if len(out) == len(want):
+            break
+    return out
+
+
+# ── the Pull requests list's facts (walk R-14, W3d ②): checks, agents, age ───────────────────
+
+_RUNNING = ("running", "repairing", "queued", "waiting_for_github", "waiting_on_environment")
+
+
+def checks_of(status: Any, tests: Optional[str]) -> dict[str, str]:
+    """One PR's checks, in a word (running · passing · failing · none) and a sentence, by the one
+    test outcome every surface shows (test_evidence.tests_state)."""
+    st = str(status or "")
+    if st in _RUNNING:
+        return {"state": "running", "words": "Checks running"}
+    if tests == "passed":
+        return {"state": "passing", "words": "Checks pass"}
+    if tests == "not_caused":
+        return {"state": "passing", "words": "Checks pass · the failures were there before"}
+    if tests == "failed":
+        return {"state": "failing", "words": "Checks failing"}
+    if st in ("failed", "blocked"):
+        return {"state": "failing", "words": "Its build failed"}
+    return {"state": "none", "words": "No checks recorded"}
+
+
+def _iso(v: Any) -> Optional[str]:
+    return v.isoformat() if hasattr(v, "isoformat") else (str(v) if v else None)
+
+
+def pulls_from(project_id: str, repository: str, changes: Iterable[Mapping[str, Any]],
+               prs: Iterable[Mapping[str, Any]], builds: Mapping[str, Mapping[str, Any]],
+               faces: Mapping[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """{changes: {number: facts}, prs: {number: facts}}: a change set's facts by its number, a
+    GitHub PR's by its PR number (its newest build); facts = {created_at, checks, agents, run}."""
+    def facts(created: Any, rid: Optional[str]) -> dict[str, Any]:
+        b = builds.get(str(rid)) if rid else None
+        return {"created_at": _iso(created),
+                "checks": checks_of(b.get("status"), b.get("tests")) if b
+                else {"state": "none", "words": "No build recorded"},
+                "agents": list(faces.get(str(rid), [])) if rid else [],
+                "run": _run(project_id, b) if b else None}
+    out_c = {str(int(ch["number"])): facts(ch.get("created_at"), ch.get("run_id")) for ch in changes}
+    out_p: dict[str, Any] = {}
+    for p in prs:   # newest first: a PR's facts are its newest build's
+        n = p.get("number")
+        if n and str(int(n)) not in out_p:
+            out_p[str(int(n))] = facts(p.get("created_at"), p.get("id"))
+    return {"repository": repository, "changes": out_c, "prs": out_p}
+
+
+def pulls(c: Any, project_id: str, repository: str) -> dict[str, Any]:
+    """The readers for pulls_from: change sets, the builds that opened GitHub PRs, each build's
+    test outcome, and the agents that took turns on it (batched: four queries per page)."""
+    import json
+
+    from .project_experience.common import agents as roster_of, face, pr_number
+    from .test_evidence import tests_state
+
+    changes = [dict(r) for r in c.execute(text(
+        "SELECT number, created_at, run_id FROM local_change_sets WHERE project_id = :p "
+        "AND repository = :r ORDER BY created_at DESC LIMIT 200"),
+        {"p": project_id, "r": repository}).mappings()]
+    prs = [dict(r) for r in c.execute(text(
+        "SELECT id, created_at, pull_request_url, pull_request_number FROM code_task_runs "
+        "WHERE project_id = :p AND pull_request_url ILIKE :u ORDER BY created_at DESC LIMIT 200"),
+        {"p": project_id, "u": f"%/{repository}/pull/%"}).mappings()]
+    for p in prs:
+        p["number"] = p.get("pull_request_number") or pr_number(p.get("pull_request_url"))
+    ids = sorted({str(x["run_id"]) for x in changes if x.get("run_id")} | {str(p["id"]) for p in prs})
+    builds: dict[str, dict[str, Any]] = {}
+    faces: dict[str, list[dict[str, Any]]] = {}
+    if ids:
+        for r in c.execute(text(
+                "SELECT id, title, status, state->'tests_passed' AS ok, state->'old_tests' AS old "
+                "FROM code_task_runs WHERE project_id = :p AND id = ANY(:ids)"),
+                {"p": project_id, "ids": ids}).mappings():
+            old = r["old"]
+            if isinstance(old, str):
+                try:
+                    old = json.loads(old)
+                except ValueError:
+                    old = None
+            tests = None
+            if r["ok"] is not None:
+                tests, _why = tests_state({"tests_passed": r["ok"], "old_tests": old or {}})
+            builds[str(r["id"])] = {"id": r["id"], "title": r["title"], "status": r["status"],
+                                    "tests": tests}
+        roster = roster_of(c, project_id)
+        for r in c.execute(text(
+                "SELECT code_task_run_id AS b, role_key, min(created_at) AS first FROM agent_turns "
+                "WHERE code_task_run_id = ANY(:ids) AND role_key IS NOT NULL AND role_key <> '' "
+                "GROUP BY 1, 2 ORDER BY 1, 3"), {"ids": ids}).mappings():
+            f = face(roster, r["role_key"])
+            if f:
+                faces.setdefault(str(r["b"]), []).append(f)
+    return pulls_from(project_id, repository, changes, prs, builds, faces)
 
 
 def scope_words(scope: Mapping[str, Any], full_name: str) -> dict[str, Any]:

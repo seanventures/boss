@@ -17,7 +17,7 @@ import { GatedButton } from "../../components/gated";
 import { useGuardedCall } from "../../components/identity/identity-provider";
 import { enc, idPost, IdentityError, refusalSentence } from "../../lib/identity/api";
 import { withConsent } from "../../lib/identity/consent";
-import { KIND_WORDS, WORK_ORDER, WORK_WORDS, navigateTo, needsYouCards, pageV2, pxHref, runName, waitingSinceWords, runAccept, startOnboarding, workWhen, writePxUrl, type NextItem, type WorkItem } from "../../lib/project-experience";
+import { KIND_WORDS, WORK_ORDER, WORK_WORDS, navigateTo, needsYouCards, pageV2, pxHref, runName, runStatus, waitingSinceWords, runAccept, startOnboarding, workWhen, writePxUrl, type NextItem, type WorkItem } from "../../lib/project-experience";
 import { Empty, Face, Flow, HEALTH_WORD, Ico, Journey, PxLink, REC_KIND_WORDS, Ring, Said, Spark, Stations, Tag, Timeline, Cost, CardFailed } from "./kit";
 import { notifyChanged } from "../changed";
 import { DemoLoginRow } from "./tab-settings";
@@ -365,13 +365,14 @@ function WorkBar({ by }: { by: Record<string, number> }) {
   );
 }
 
-/** What happened to a piece of work, in a word: the same state word the Work tab and Runs say. */
+/** What happened to a piece of work, in a word: THE status Runs says (lib runStatus, P-6), with a
+ *  finished change's PR named. */
 export function activityWord(w: WorkItem): string {
   if (w.resolved) return w.resolved.words;
   if (w.replaced_by) return "Replaced by a later build";
-  if (w.state === "done" && w.status === "cancelled") return "Stopped";
-  if (w.state === "done") return w.links.pr ? `${changeRef(w.links.pr.external_url, w.links.pr.number)} ${w.links.merged_pr ? "merged" : "opened"}` : "Done";
-  return WORK_WORDS[w.state];
+  const st = runStatus(w);
+  if (st.key === "done") return w.links.pr ? `${changeRef(w.links.pr.external_url, w.links.pr.number)} ${w.links.merged_pr ? "merged" : "opened"}` : "Done";
+  return st.line;
 }
 
 /** W1 ⑤: one line of the timeline — the dot, the work's whole name (two lines at most), then
@@ -387,7 +388,7 @@ function ActivityRow({ w, ctx }: { w: WorkItem; ctx: PxCtx }) {
       <span className="px-act-b">
         <button type="button" className="px-act-t" title={`${name} — opens the work`} onClick={open} data-testid={`px-ov-activity-open-${w.id}`}>{name}</button>
         <span className="px-act-sub">
-          <span data-testid={`px-ov-activity-word-${w.id}`} data-s={w.state}>{activityWord(w)}</span>
+          <span data-testid={`px-ov-activity-word-${w.id}`} data-s={w.state} data-status={runStatus(w).key} title={runStatus(w).title}>{activityWord(w)}</span>
           {who ? <span className="px-row" style={{ gap: 4 }} title={`Who: ${w.agents.map((a) => a.name).join(", ")}`}>{w.agents[0] ? <Face agent={w.agents[0]} size={14} /> : null}{who}</span> : null}
           {workWhen(w) ? <span className="px-mono">{workWhen(w)}</span> : null}
           <Cost usd={w.cost_usd} list={w.list_usd} />
@@ -407,7 +408,7 @@ function MiniRow({ w, ctx }: { w: WorkItem; ctx: PxCtx }) {
       <span className="px-dot" data-s={w.replaced_by || w.resolved ? undefined : w.state === "running" ? "now" : w.state === "needs_you" || w.state === "stalled" ? "you" : w.state === "failed" ? "bad" : w.state === "done" ? "done" : undefined} aria-hidden />
       <span style={{ minWidth: 0 }}>
         <button type="button" className="px-wk-t px-ell" style={{ display: "block", maxWidth: "100%" }} title={w.detail || w.label} onClick={(e) => { e.stopPropagation(); open(); }}>{w.label}</button>
-        <span className="px-wk-sub"><span>{w.resolved ? <span className="px-faint" data-testid={`px-ov-resolved-${w.id}`}>{w.resolved.words}</span> : w.replaced_by ? <span className="px-faint" data-testid={`px-ov-replaced-${w.id}`} title={`Replaced by ${w.replaced_by.label || "a later build"}`}>Replaced by a later build</span> : w.state === "failed" ? <b className="px-wk-failed" data-testid={`px-ov-failed-${w.id}`}>Failed</b> : w.state === "stalled" ? "Stalled" : w.links.pr ? <ChangeLink url={w.links.pr.external_url} number={w.links.pr.number} icon={false} className="px-linkbtn" merged={w.state === "done"} testid={`px-ov-pr-${w.id}`} /> : KIND_WORDS[w.kind] ?? w.kind}</span>{workWhen(w) ? <span className="px-mono">{workWhen(w)}</span> : null}
+        <span className="px-wk-sub"><span>{w.resolved ? <span className="px-faint" data-testid={`px-ov-resolved-${w.id}`}>{w.resolved.words}</span> : w.replaced_by ? <span className="px-faint" data-testid={`px-ov-replaced-${w.id}`} title={`Replaced by ${w.replaced_by.label || "a later build"}`}>Replaced by a later build</span> : w.state === "failed" ? <b className="px-wk-failed" data-testid={`px-ov-failed-${w.id}`}>Failed</b> : w.state === "stalled" ? <span data-testid={`px-ov-status-${w.id}`} title={runStatus(w).title}>{runStatus(w).line}</span> : w.links.pr ? <ChangeLink url={w.links.pr.external_url} number={w.links.pr.number} icon={false} className="px-linkbtn" merged={w.state === "done"} testid={`px-ov-pr-${w.id}`} /> : KIND_WORDS[w.kind] ?? w.kind}</span>{workWhen(w) ? <span className="px-mono">{workWhen(w)}</span> : null}
           <Cost usd={w.cost_usd} list={w.list_usd} /></span>
       </span>
       {/* 04 at 390: the station strip stays (wireframe .wk-row > .st); faces and the chevron go. */}
