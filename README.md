@@ -25,7 +25,7 @@ Credentials stay on the machine. A call to a hosted model sends that provider th
 4. Connect a model.
 5. Open one pull request.
 
-The [quickstart](docs/community/QUICKSTART.md) is those steps. A hostname and TLS are in the [hostname guide](docs/community/hostname.md). Passkeys, passwords, and an SSH tunnel are in [sign-in](docs/community/CONSOLE_AUTH.md). A company network (a proxy, TLS inspection, internal package mirrors) is in [enterprise network](docs/community/ENTERPRISE_NETWORK.md), and a Mac without Docker Desktop in [Colima](docs/community/COLIMA.md).
+The [quickstart](docs/community/QUICKSTART.md) is those steps. A hostname and TLS are in the [hostname guide](docs/community/hostname.md). Passkeys, passwords, and an SSH tunnel are in [sign-in](docs/community/CONSOLE_AUTH.md). A company network (a proxy, TLS inspection, internal package mirrors) is in [enterprise network](docs/community/ENTERPRISE_NETWORK.md), and a Mac without Docker Desktop in [Colima](docs/community/COLIMA.md). On Windows, with Docker Desktop and no Linux distribution to install, run `install.ps1` from PowerShell: see [Windows](docs/community/WINDOWS.md).
 
 You need Git on the install machine. If GitHub asks you to sign in, use an account that can read the repository. On Ubuntu or Debian without Git, first run `sudo apt-get update && sudo apt-get install -y git`.
 
@@ -71,6 +71,7 @@ The console, the Metatron terminal, the CLI, and MCP call the same API. [How the
 ## Where to go next
 
 - [Documentation](https://boss.sean.network/docs/)
+- [Onboard partner configs on your own API gateway](docs/community/ONBOARD_PARTNER_CONFIGS.md): the "Onboard a config file" workflow on your gateway's repository.
 - The [fifteen example workflows](examples/README.md). Installing an example, or an agent definition, does not start work.
 - [Contributing](CONTRIBUTING.md)
 - [Apache License 2.0](LICENSE). Other components keep their own licenses ([notices](THIRD-PARTY-NOTICES.md)).

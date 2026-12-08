@@ -1,6 +1,9 @@
 """The template A/B harness (BOSSAPP-1579, T16) measures what each arm claims to, and decides by
-stated rules, never on noise. No database, no model, no network: everything here is pure.
+stated rules, never on noise. No database, no model, no network: the staffing judgment is a
+stand-in callable here, and everything else is pure.
 
+* B, C and S take their templates from T4's pick (shortlist + one judgment), kept once per task;
+  with no judgment they refuse, never falling back to the words' top pick.
 * An arm's text is what it says: B is persona only, C procedural only (plus skills and MCP), D
   is the project at the same budget, A and S carry none.
 * The text reaches every model call through ONE seam (the shared task context, and the
@@ -44,7 +47,18 @@ def plans(suite):
     fx = suite["fixtures"][task["fixture"]]
     return {a: arms.arm_plan(a, settings=get_settings(), task=task,
                              fixture_root=resolve(suite, fx["path"]), fixture=fx,
-                             staffing_cfg=STAFFING) for a in arms.ARMS}
+                             staffing_cfg=STAFFING, decide=_second_pick)
+            for a in arms.ARMS}
+
+
+def _second_pick(close):
+    """A judgment that picks each seat's SECOND shortlisted template (so it is visibly not the
+    words' top pick), with a reason."""
+    picks = {c["step_id"]: [x["role_key"] for x in c["candidates"]
+                            if x["role_key"] != c["plain"]][1] for c in close}
+    return {"status": "decided", "assignments": picks,
+            "reasons": {sid: f"{sid}: judged" for sid in picks}, "suggestions": {},
+            "reason": "judged", "cost_usd_micros": 1500}
 
 
 # ── the arms' text ───────────────────────────────────────────────────────────────────────────
@@ -86,43 +100,227 @@ def test_each_arm_carries_only_its_own_text(plans):
         assert plans[a]["run_as"] is None
     staffed = plans["S"]["staffing"]["staffed"]
     assert plans["S"]["run_as"] == staffed["role"]
-    assert staffed["role"] is None or staffed["role"] in STAFFING["build_roles"]
-    assert staffed["ranker_fix"] in ("present", "absent")
+    assert staffed["role"] in STAFFING["build_roles"]
 
 
-def test_arm_s_uses_the_ranker_fix_when_the_base_has_it(monkeypatch, suite):
-    """With step_staffing.choose and stack_of_tree (PR #473) S passes the fixture's stack and
-    picks with choose(); without them it keeps the best-ranked template and says so."""
+# ── staffing: the pick T4 ships ──────────────────────────────────────────────────────────────
+
+def _task(suite, tid=TASK):
+    task = next(t for t in suite["tasks"] if t["id"] == tid)
+    fx = suite["fixtures"][task["fixture"]]
+    return task, fx, resolve(suite, fx["path"])
+
+
+def test_b_c_and_s_take_the_judged_pick_over_the_shipped_shortlist(suite, plans):
+    """B's and C's templates and S's build agent are T4's pick: the word SHORTLIST (at most
+    step_staffing.SHORTLIST templates plus the plain role agent), then ONE judgment over both
+    seats, given the fixture's stack. Not the words' top pick."""
     from boss_engine.services import step_staffing
 
-    task = next(t for t in suite["tasks"] if t["id"] == TASK)
-    fx = suite["fixtures"][task["fixture"]]
-    seen = {}
-    real_rank = step_staffing.rank
+    task, fx, root = _task(suite)
+    seen = []
 
-    def rank(*a, stack=None, **k):
-        seen["stack"] = stack
-        return real_rank(*a, **k)
+    def judge(close):
+        seen.append(close)
+        return _second_pick(close)
 
-    monkeypatch.setattr(step_staffing, "rank", rank)
-    monkeypatch.setattr(step_staffing, "stack_of_tree", lambda root: {"languages": ["js"]},
-                        raising=False)
-    monkeypatch.setattr(step_staffing, "choose",
-                        lambda ranked, default="": {"agent": None, "weak": True,
-                                                    "suggested": ranked[0]["role_key"]},
-                        raising=False)
-    plan = arms.arm_plan("S", settings=get_settings(), task=task,
-                         fixture_root=resolve(suite, fx["path"]), fixture=fx,
-                         staffing_cfg=STAFFING)
-    assert seen["stack"] == {"languages": ["js"]}
-    assert plan["staffing"]["staffed"]["ranker_fix"] == "present"
-    # The fix's fallback is the plain agent: S then runs as BOSS's default builder, like A.
-    assert plan["run_as"] is None and plan["staffing"]["staffed"]["weak"] is True
-    monkeypatch.delattr(step_staffing, "choose")
-    plan = arms.arm_plan("S", settings=get_settings(), task=task,
-                         fixture_root=resolve(suite, fx["path"]), fixture=fx,
-                         staffing_cfg=STAFFING)
-    assert plan["staffing"]["staffed"]["ranker_fix"] == "absent" and plan["run_as"]
+    crew = arms.staff(get_settings(), arms.task_brief(task), build_roles=STAFFING["build_roles"],
+                      review_roles=STAFFING["review_roles"], tree=root, decide=judge)
+    assert len(seen) == 1 and [c["step_id"] for c in seen[0]] == ["build", "review"]
+    for item in seen[0]:
+        keys = [c["role_key"] for c in item["candidates"]]
+        assert len(keys) <= step_staffing.SHORTLIST + 1 and keys[-1] == item["plain"]
+        assert item["stack"] == step_staffing.stack_of_tree(root)
+    assert item["plain"] == "adversarial_reviewer" and seen[0][0]["plain"] == "engineering_captain"
+    build = crew["build_seat"]
+    assert build["pick"] == build["shortlist"][1] != build["shortlist"][0]
+    assert build["why"] == "build: judged" and not build["weak"]
+    assert crew["available"] and crew["judgment"]["cost_usd_micros"] == 1500
+    assert plans["B"]["templates"] == plans["C"]["templates"] == {
+        "build": crew["build"], "review": crew["review"]}
+    assert plans["S"]["templates"] == {"build": crew["build"]}
+    assert plans["S"]["run_as"] == crew["build_role"]
+    assert all(p["staffing_unavailable"] is None for p in plans.values())
+
+
+def test_a_pick_off_the_shortlist_or_plain_runs_the_plain_agent_weak(suite):
+    task, fx, root = _task(suite)
+
+    def judge(close):
+        return {"status": "decided", "reasons": {"build": "nothing fits", "review": "made up"},
+                "assignments": {"build": "plain", "review": "agency_not_on_the_list"},
+                "suggestions": {}}
+
+    plan = {a: arms.arm_plan(a, settings=get_settings(), task=task, fixture_root=root,
+                             fixture=fx, staffing_cfg=STAFFING, decide=judge)
+            for a in ("A", "B", "S")}
+    crew = plan["S"]["staffing"]
+    assert crew["build"] is None and crew["build_seat"]["weak"]
+    assert "nothing fits" in crew["build_seat"]["why"]
+    assert crew["review"] is None and crew["review_seat"]["weak"]
+    # The plain agent is BOSS's default builder: S runs as A does, and B carries no template.
+    assert plan["S"]["run_as"] is None and plan["B"]["templates"] == {}
+    assert plan["B"]["block"] == "" and plan["B"]["staffing_unavailable"] is None
+
+
+@pytest.mark.parametrize("decide", [None, lambda close: {"status": "no_model",
+                                                         "reason": "no model answered"}])
+def test_without_a_judgment_every_templated_arm_says_so(suite, decide):
+    """No judgment: B, C, DB, DC and S refuse, in words, and never take the words' top pick."""
+    task, fx, root = _task(suite)
+    plan = {a: arms.arm_plan(a, settings=get_settings(), task=task, fixture_root=root,
+                             fixture=fx, staffing_cfg=STAFFING, decide=decide)
+            for a in arms.ARMS}
+    assert plan["A"]["staffing_unavailable"] is None
+    for a in ("B", "C", "DB", "DC", "S"):
+        assert "no staffing judgment" in plan[a]["staffing_unavailable"]
+        assert plan[a]["templates"] in ({}, {"build": None})
+    assert plan["S"]["run_as"] is None
+    text = matrix.render_staffing({TASK: plan["S"]["staffing"]})
+    assert "UNAVAILABLE" in text
+
+
+def test_a_judgment_is_asked_once_and_kept(tmp_path, suite):
+    task, fx, root = _task(suite)
+    from boss_engine.services import step_staffing
+
+    cache = arms.JudgmentCache(tmp_path / "judged.json")
+    asked = []
+
+    def ask(close):
+        asked.append(1)
+        return _second_pick(close)
+
+    brief, stack = arms.task_brief(task), step_staffing.stack_of_tree(root)
+    runs = [arms.staff(get_settings(), brief, build_roles=STAFFING["build_roles"],
+                       review_roles=STAFFING["review_roles"], tree=root,
+                       decide=cache.wrap(brief, stack, ask)) for _ in range(2)]
+    assert len(asked) == 1 and runs[1]["judgment"]["cached"]
+    assert runs[0]["build"] == runs[1]["build"]
+    # What the pick cost when it was made stays its cost, so the estimate's key holds.
+    assert runs[1]["judgment"]["cost_usd_micros"] == 1500
+    # A missing model and the dry run's stand-in are never kept.
+    other = arms.JudgmentCache(tmp_path / "other.json")
+    arms.staff(get_settings(), brief, build_roles=STAFFING["build_roles"],
+               review_roles=STAFFING["review_roles"], tree=root,
+               decide=other.wrap(brief, stack, None, fallback=arms.scripted_stand_in))
+    arms.staff(get_settings(), brief, build_roles=STAFFING["build_roles"],
+               review_roles=STAFFING["review_roles"], tree=root,
+               decide=other.wrap(brief, stack, lambda c: {"status": "no_model"}))
+    assert not (tmp_path / "other.json").exists()
+
+
+def _judged(build, review):
+    def judge(close):
+        out = {}
+        for c in close:
+            want = build if c["step_id"] == "build" else review
+            out[c["step_id"]] = (want if want == "plain" else
+                                 [x["role_key"] for x in c["candidates"]
+                                  if x["role_key"] != c["plain"]][0])
+        return {"status": "decided", "assignments": out, "reasons": {}, "suggestions": {},
+                "by": {"engine": "claude_code", "model": "m-1"}}
+    return judge
+
+
+@pytest.mark.parametrize("build,review,same", [
+    ("plain", "plain", {"B", "C", "DB", "DC", "S"}),
+    ("plain", "pick", {"S"}),
+    ("pick", "plain", set()),
+])
+def test_an_arm_with_no_template_fit_is_the_baseline_and_is_not_built(suite, build, review,
+                                                                       same):
+    task, fx, root = _task(suite)
+    plan = {a: arms.arm_plan(a, settings=get_settings(), task=task, fixture_root=root,
+                             fixture=fx, staffing_cfg=STAFFING, decide=_judged(build, review))
+            for a in arms.ARMS}
+    assert {a for a, p in plan.items() if p["same_as_baseline"]} == same
+    for a in same:
+        assert plan[a]["block"] == "" and plan[a]["run_as"] is None
+    # Not priced, so not in the spend, and the key moves.
+    cfg = matrix.load_matrix()
+    lanes = cfg["models"][:1]
+    blocks = {(TASK, a): p["block_tokens"] for a, p in plan.items()}
+    skip = {(TASK, a) for a in same}
+    est = matrix.estimate(cfg, lanes=lanes, arms=list(arms.ARMS), tasks=[TASK], repeat=1,
+                          block_tokens=blocks, skip=skip)
+    cells = {r["arm"]: r for r in est["rows"]}
+    assert all(cells[a]["builds"] == 0 and cells[a]["usd"] == 0 for a in same)
+    assert cells["A"]["builds"] == 1
+    if same:
+        assert est["spend_key"] != matrix.estimate(
+            cfg, lanes=lanes, arms=list(arms.ARMS), tasks=[TASK], repeat=1,
+            block_tokens=blocks)["spend_key"]
+        assert "no template fit" in matrix.render_estimate(est, list(arms.ARMS))
+
+
+def test_tasks_with_no_fit_are_left_out_of_the_gain_and_said():
+    base = _report("A", [1] * 5)
+    cand = _report("S", [3] * 5)
+    for r in cand["results"]:
+        if r["task_id"] == "t3":
+            r.update(skipped=True, same_as_baseline=True)
+    rows = {r["place"]: r for r in matrix.decide({("m", "A"): base, ("m", "S"): cand},
+                                                 models=["m"], arms=["A", "S"], rules=RULES,
+                                                 rule=RULE)}
+    s = rows["design_time"]["arms"]["S"]
+    assert s["tasks"] == ["t1", "t2"]
+    assert rows["design_time"]["no_fit"] == {"S": "1 of 3 tasks had no template fit"}
+    assert "1 of 3 tasks had no template fit" in matrix.render_decisions(list(rows.values()))
+
+
+def test_the_estimate_counts_judgment_calls_only_for_judged_tasks():
+    cfg = matrix.load_matrix()
+    est = matrix.estimate(cfg, lanes=cfg["models"][:1], arms=["A"], tasks=cfg["tasks"],
+                          repeat=1, block_tokens={}, staffing={})
+    assert est["staffing_calls"] == 0 and "staffing judgment" not in matrix.render_estimate(
+        est, ["A"])
+
+
+def test_the_staffing_record_names_the_model_that_judged(suite):
+    task, fx, root = _task(suite)
+    crew = arms.staff(get_settings(), arms.task_brief(task), build_roles=STAFFING["build_roles"],
+                      review_roles=STAFFING["review_roles"], tree=root,
+                      decide=_judged("pick", "pick"))
+    assert crew["judgment"]["by"] == {"engine": "claude_code", "model": "m-1"}
+    assert "by engine claude_code, model m-1" in matrix.render_staffing({TASK: crew})
+
+
+def test_a_real_run_never_asks_the_model_before_the_key(tmp_path):
+    """The real run reads kept judgments only: a missing one refuses before anything is paid."""
+    done = _bench("--models", "deepseek", "--arms", "A,B", "--repeat", "1", "--approve-spend",
+                  "000000000000", "--budget-usd", "1", tmp_path=tmp_path)
+    assert done.returncode == 2 and "run --estimate first" in done.stderr
+
+
+@pytest.mark.parametrize("assignments,said", [
+    ({}, "deterministic CSV dedup fix; no specialist matches"),
+    ({"build": "agency_not_on_the_list", "review": "plain"},
+     "the judgment named no agent from this step's list"),
+])
+def test_an_empty_answer_says_the_models_reason_and_only_an_off_list_one_says_so(suite,
+                                                                                 assignments,
+                                                                                 said):
+    task, fx, root = _task(suite)
+    crew = arms.staff(get_settings(), arms.task_brief(task), build_roles=STAFFING["build_roles"],
+                      review_roles=STAFFING["review_roles"], tree=root,
+                      decide=lambda close: {"status": "decided", "assignments": assignments,
+                                            "reasons": {}, "suggestions": {},
+                                            "reason": "deterministic CSV dedup fix; no "
+                                                      "specialist matches"})
+    assert crew["build"] is None and crew["build_seat"]["weak"]
+    assert said in crew["build_seat"]["why"]
+    if not assignments:
+        assert "named no agent" not in matrix.render_staffing({TASK: crew})
+
+
+def test_the_dry_runs_stand_in_says_it_is_not_a_judgment(suite):
+    task, fx, root = _task(suite)
+    crew = arms.staff(get_settings(), arms.task_brief(task), build_roles=STAFFING["build_roles"],
+                      review_roles=STAFFING["review_roles"], tree=root,
+                      decide=arms.scripted_stand_in)
+    assert crew["available"] and crew["judgment"]["stand_in"]
+    assert "not a judgment" in matrix.render_staffing({TASK: crew})
 
 
 def test_every_arm_sends_exactly_its_own_text_and_installs_nothing(plans):
@@ -231,6 +429,20 @@ def test_the_estimate_prices_each_cell_and_keys_the_plan():
     assert keyed["spend_key"] != matrix.estimate(
         cfg, lanes=lanes, arms=cfg["arms"], tasks=tasks, repeat=3, block_tokens=blocks,
         block_sha256=texts, budget_usd=200)["spend_key"]
+    # The picks are part of the plan: another pick is another key, and the judgment's cost is
+    # in the total.
+    picks = {t: {"build": "agency_x", "review": "agency_y", "staffed_role": "backend_engineer",
+                 "cost_usd_micros": 20_000} for t in tasks}
+    staffed = matrix.estimate(cfg, lanes=lanes, arms=cfg["arms"], tasks=tasks, repeat=3,
+                              block_tokens=blocks, block_sha256=texts, budget_usd=100,
+                              staffing=picks)
+    assert staffed["staffing_usd"] == pytest.approx(0.02 * len(tasks))
+    assert staffed["total_usd"] == pytest.approx(keyed["total_usd"] + 0.02 * len(tasks), abs=0.011)
+    moved = {**picks, tasks[0]: {**picks[tasks[0]], "build": None}}
+    assert staffed["spend_key"] != keyed["spend_key"] != matrix.estimate(
+        cfg, lanes=lanes, arms=cfg["arms"], tasks=tasks, repeat=3, block_tokens=blocks,
+        block_sha256=texts, budget_usd=100, staffing=moved)["spend_key"]
+    assert "staffing judgment: " in matrix.render_estimate(staffed, cfg["arms"])
 
 
 def test_claude_cache_writes_cost_more_than_reads():
@@ -252,14 +464,41 @@ def _bench(*args, tmp_path):
     env = {k: v for k, v in os.environ.items()
            if k not in ("DATABASE_URL", "BOSS_BENCH_DATABASE_URL", "BOSS_TEST_DATABASE_URL")}
     env["HOME"] = str(tmp_path)
+    env["XDG_CACHE_HOME"] = str(tmp_path / ".cache")
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "harness_bench.py"), "ab", *args],
                           capture_output=True, text=True, env=env, cwd=ROOT, timeout=300)
 
 
+def _keep_judgments(tmp_path):
+    """Judgments kept where the bench looks for them, as an earlier --estimate would have."""
+    from boss_engine.services import step_staffing
+
+    suite, cfg = load_suite(), matrix.load_matrix()
+    cache = arms.JudgmentCache(tmp_path / ".cache" / "boss-harness-bench"
+                               / "staffing-judgments.json")
+    for tid in cfg["tasks"]:
+        task, fx, root = _task(suite, tid)
+        brief, stack = arms.task_brief(task), step_staffing.stack_of_tree(root)
+        arms.staff(get_settings(), brief, build_roles=cfg["staffing"]["build_roles"],
+                   review_roles=cfg["staffing"]["review_roles"], tree=root,
+                   decide=cache.wrap(brief, stack, _second_pick))
+
+
+def test_the_estimate_refuses_without_a_judgment(tmp_path):
+    """No kept judgment and no bench database to ask through: refused, naming the tasks,
+    and no spend key is shown."""
+    est = _bench("--estimate", "--models", "deepseek", "--arms", "A,B", "--repeat", "1",
+                 tmp_path=tmp_path)
+    assert est.returncode == 2
+    assert "no staffing judgment for" in est.stderr and "spend key" not in est.stdout
+
+
 def test_a_real_run_needs_the_operators_spend_key(tmp_path):
+    _keep_judgments(tmp_path)
     est = _bench("--estimate", "--models", "deepseek", "--arms", "A,B", "--repeat", "1",
                  tmp_path=tmp_path)
     assert est.returncode == 0, est.stderr
+    assert "staffing per task" in est.stdout and "judged (kept from an earlier ask)" in est.stdout
     key = next(line.split()[2].rstrip(":") for line in est.stdout.splitlines()
                if line.startswith("spend key"))
     refused = _bench("--models", "deepseek", "--arms", "A,B", "--repeat", "1", tmp_path=tmp_path)
@@ -349,15 +588,15 @@ def test_project_context_is_judged_at_its_template_arms_tokens():
     assert rows["run_time"]["decision"] == "use project context instead"
 
 
-def test_staffing_waits_for_the_ranker_fix_and_c_says_what_it_does_not_grant():
+def test_staffing_is_decided_and_c_says_what_it_does_not_grant():
     cells = {"A": _report("A", [1] * 5), "C": _report("C", [1] * 5), "S": _report("S", [3] * 5)}
     reports = {("m", a): r for a, r in cells.items()}
     rows = {r["place"]: r for r in matrix.decide(reports, models=["m"], arms=list(cells),
-                                                 rules=RULES, rule=RULE, ranker_fix="absent")}
-    assert rows["design_time"]["decision"] == "waits for the ranker fix (#473): not decided"
+                                                 rules=RULES, rule=RULE)}
+    assert rows["design_time"]["decision"] == "keep S"
     assert "not granted" in rows["run_time"]["not_covered"]
     text = matrix.render_decisions(list(rows.values()))
-    assert "WAITS FOR THE RANKER FIX" in text and "skills and MCP tools are named" in text
+    assert "KEEP S" in text and "skills and MCP tools are named" in text
 
 
 def test_the_text_free_check_is_judged_only_where_token_counts_are_exact():

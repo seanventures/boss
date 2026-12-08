@@ -108,12 +108,24 @@ class ConfigTarget:
 
 
 def deploy_roots(settings: Any) -> list[str]:
-    """BOSS_CONFIG_DEPLOY_ROOTS: the only directory trees a config target may write under."""
+    """BOSS_CONFIG_DEPLOY_ROOTS: the only directory trees a config target may write under, plus
+    the host folders an install mounted for them (BOSS_CONFIG_TARGET_MOUNTS, set by the install's
+    BOSS_CONFIG_TARGET_DIRS: scripts/install/config_target_dirs.sh)."""
     raw = str(getattr(settings, "config_deploy_roots", "") or "")
-    roots = []
-    for part in raw.replace("\n", ",").split(","):
+    mounted = str(getattr(settings, "config_target_mounts", "") or "")
+    if mounted:
+        # DEFENCE IN DEPTH (review of #484): the mounted host folders are roots only while build
+        # sandboxes run as their own uids, as this process sees it — a shell-exported
+        # BOSS_SANDBOX_ISOLATION=off overrides .env in compose, past the installer's check.
+        from .sandbox_identity import mode as _isolation
+
+        if _isolation() != "required":
+            mounted = ""
+    roots: list[str] = []
+    for part in f"{raw},{mounted}".replace("\n", ",").split(","):
         part = part.strip()
-        if part.startswith("/"):
+        if part.startswith("/") and posixpath.normpath(part).strip("/") \
+                and posixpath.normpath(part) not in roots:
             roots.append(posixpath.normpath(part))
     return roots
 
@@ -143,7 +155,9 @@ def root_problem(settings: Any, directory: str, sample_dir: Optional[str] = None
     roots = deploy_roots(settings)
     if not roots:
         return ("no config deploy roots are configured (BOSS_CONFIG_DEPLOY_ROOTS), so BOSS writes "
-                "configuration nowhere. Set it to the directory trees configuration may go to.")
+                "configuration nowhere. Set it to the directory trees configuration may go to; on "
+                "an install, a folder on the install machine is BOSS_CONFIG_TARGET_DIRS in .env "
+                "(docs/community/DEPLOY_CONFIG.md).")
     raw = str(directory or "")
     norm = posixpath.normpath(raw)
     if not raw.startswith("/") or ".." in raw.split("/") or norm in ("/",):
@@ -889,6 +903,12 @@ def plan_config_deployment(rp: Any, connection: Connection, *, project_id: str, 
     _acc = _acceptance_notice.for_run(connection, workflow_run_id or None)
     if _acc:
         review[_acceptance_notice.KEY] = _acc
+    # A FILE ITS CHECKS NEVER JUDGED says so on the deploy card (validation_notice).
+    from . import validation_notice as _validation_notice
+
+    _vn = _validation_notice.for_run(connection, workflow_run_id or None)
+    if _vn:
+        review[_validation_notice.KEY] = _vn
     recommendation = {**review, "action": governed.DECISION_ACTION,
                       "deployment_run_id": deployment_run_id, "changeset_id": changeset["id"],
                       "target_id": cfg.id, "kind": PACKET_KIND}

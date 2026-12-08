@@ -96,7 +96,24 @@ class SpecPackService:
         return load_mapping(path)
 
     def _pack_path(self, pack_id: str) -> Path:
-        return self.settings.specpack_root / "packs" / f"{pack_id}.yaml"
+        """A pack is a file, `packs/<id>.yaml`, or a DIRECTORY, `packs/<id>/pack.yaml`, whose
+        rules, schemas and other artifacts sit beside it (API partner onboarding). The file
+        wins when both exist; a missing pack resolves to the file path (PackNotFoundError)."""
+        packs = self.settings.specpack_root / "packs"
+        single = packs / f"{pack_id}.yaml"
+        folder = packs / pack_id / "pack.yaml"
+        return folder if not single.exists() and folder.exists() else single
+
+    def _pack_files(self) -> list[Path]:
+        """Every pack BOSS ships: each `packs/*.yaml` and each `packs/*/pack.yaml` (a directory
+        pack), sorted by id. Every reader of the pack list goes through here, so a pack
+        directory is never invisible to one of them (it was: the loader globbed *.yaml only,
+        and the Northgate onboarding pack shipped in the image unread)."""
+        packs = self.settings.specpack_root / "packs"
+        found = {p.stem: p for p in packs.glob("*.yaml")}
+        for folder in packs.glob("*/pack.yaml"):
+            found.setdefault(folder.parent.name, folder)
+        return [found[k] for k in sorted(found)]
 
     def _role_path(self, role_key: str) -> Path:
         return self.settings.specpack_root / "roles" / f"{role_key}.yaml"
@@ -570,15 +587,16 @@ class SpecPackService:
 
     def list_available_packs(self) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
-        for path in sorted((self.settings.specpack_root / "packs").glob("*.yaml")):
+        for path in self._pack_files():
             payload = self._load_yaml(path)
-            pack_id = payload.get("id") or path.stem
+            pack_id = payload.get("id") or (path.stem if path.name != "pack.yaml"
+                                            else path.parent.name)
             installs = payload.get("installs") or {}
             items.append(
                 {
                     "pack_id": pack_id,
                     "version": payload.get("version", "0.0.0"),
-                    "description": payload.get("description", ""),
+                    "description": payload.get("description") or payload.get("summary") or "",
                     "status": payload.get("status", "draft"),
                     "requires": payload.get("requires", []),
                     "roles": installs.get("roles", []),

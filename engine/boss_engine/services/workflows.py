@@ -1697,12 +1697,89 @@ def shipped_workflow_keys(workflow_root: Path) -> frozenset[str]:
             source = yaml.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError):
             source = None
+        if isinstance(source, dict) and source.get("retired"):
+            # A RETIRED SHIPPED WORKFLOW frees its key (retire_specpack_workflows).
+            continue
         # Same rule as seed_specpack_workflows: the file's `id`, else its name.
         key = (str(source.get("id") or path.stem) if isinstance(source, dict)
                else path.stem).strip()
         if key:
             keys.add(key)
     return frozenset(keys)
+
+
+#: The key a retired shipped workflow keeps (its id, versions and runs stay; its key is freed).
+RETIRED_KEY_SUFFIX = "__retired"
+
+
+def retired_specpack_keys(workflow_root: Path) -> dict[str, str]:
+    """{key: why} for each specpack workflow file marked `retired: true`."""
+    out: dict[str, str] = {}
+    try:
+        paths = sorted(Path(workflow_root).glob("*.yaml"))
+    except OSError:
+        return out
+    for path in paths:
+        try:
+            source = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(source, dict) and source.get("retired"):
+            key = str(source.get("id") or path.stem).strip()
+            if key:
+                out[key] = str(source.get("retired_why") or "retired by BOSS")
+    return out
+
+
+def retire_specpack_workflows(connection: Connection, project_id: str, workflow_root: Path, *,
+                              actor: str = "boss") -> list[str]:
+    """RETIRE A SHIPPED WORKFLOW BOSS NO LONGER OFFERS, KEEPING ITS HISTORY (BOSSAPP-1593).
+
+    "Northgate API Gateway Onboarding" (specpack/workflows/api_gateway_onboarding.yaml) was
+    seeded into every project next to "Onboard a config file", which replaced it; and the
+    Library's API partner onboarding template installs under the same key,
+    `api_gateway_onboarding`, so it could not be installed beside it. A file marked
+    `retired: true` is no longer seeded (seed_specpack_workflows), and in a project that has it
+    this takes it out of the picker: its mappings go, its status becomes `retired`, and its key
+    becomes `<key>__retired` so the key is free. Its id, versions and runs stay: every past run
+    still reads. One with a run still going is left for the next boot. Idempotent; returns the
+    keys retired."""
+    retired = retired_specpack_keys(workflow_root)
+    if not retired:
+        return []
+    rows = connection.execute(text(
+        "SELECT id, workflow_key, name FROM workflow_definitions WHERE project_id = :p "
+        "AND workflow_key = ANY(:k) AND COALESCE(namespace, 'system') = :system "
+        "AND NOT COALESCE(is_catalogue, false)"),
+        {"p": project_id, "k": sorted(retired), "system": SYSTEM_NAMESPACE}).mappings().all()
+    done: list[str] = []
+    for row in rows:
+        live = connection.execute(text(
+            "SELECT count(*) FROM workflow_runs WHERE workflow_definition_id = :id AND status IN "
+            "('running', 'waiting', 'queued', 'validating', 'paused', 'blocked', 'compensating')"),
+            {"id": row["id"]}).scalar()
+        if int(live or 0):
+            continue
+        key = str(row["workflow_key"])
+        new_key = f"{key}{RETIRED_KEY_SUFFIX}"
+        if connection.execute(text(
+                "SELECT 1 FROM workflow_definitions WHERE project_id = :p AND workflow_key = :k"),
+                {"p": project_id, "k": new_key}).first():
+            new_key = f"{key}{RETIRED_KEY_SUFFIX}_{str(row['id'])[-8:]}"
+        connection.execute(text(
+            "DELETE FROM workflow_mappings WHERE workflow_version_id IN "
+            "(SELECT id FROM workflow_versions WHERE workflow_definition_id = :id)"),
+            {"id": row["id"]})
+        connection.execute(text(
+            "UPDATE workflow_definitions SET status = 'retired', workflow_key = :k, "
+            "updated_at = now() WHERE id = :id AND project_id = :p"),
+            {"k": new_key, "id": row["id"], "p": project_id})
+        emit_event(connection, project_id, "workflow.definition_retired", actor,
+                   "workflow_definition", str(row["id"]),
+                   {"workflow_key": key, "renamed_to": new_key, "name": row["name"],
+                    "why": retired[key]})
+        done.append(key)
+    return done
 
 
 def refuse_operator_edit_of_boss_workflow(definition: dict[str, Any], workflow_root: Path) -> None:
@@ -1719,7 +1796,12 @@ def refuse_operator_edit_of_boss_workflow(definition: dict[str, Any], workflow_r
     if str(definition.get("namespace") or SYSTEM_NAMESPACE) != SYSTEM_NAMESPACE:
         return
     key = str(definition.get("workflow_key") or "")
-    if key in shipped_workflow_keys(workflow_root):
+    # A RETIRED shipped workflow stays BOSS's own, under its key and its retired key
+    # (retire_specpack_workflows): its history is protected like any shipped workflow's. Only
+    # the system namespace is checked, so a team's own copy under the freed key is theirs.
+    retired = retired_specpack_keys(workflow_root)
+    base_key = key.split(RETIRED_KEY_SUFFIX, 1)[0] if RETIRED_KEY_SUFFIX in key else key
+    if key in shipped_workflow_keys(workflow_root) or base_key in retired:
         # This used to say "fork it in Workflow > Catalogue". The catalogue lists the product
         # templates, not BOSS's own workflows, so the advice could not be followed.
         raise WorkflowNamespaceError(
@@ -2333,6 +2415,14 @@ def adopt_operator_made_workflows_everywhere(
     """
     moved: dict[str, list[str]] = {}
     for project_id in connection.execute(text("SELECT id FROM projects")).scalars().all():
+        # The same boot-time pass takes out the shipped workflows BOSS retired
+        # (retire_specpack_workflows); never fails the adoption.
+        try:
+            with connection.begin_nested():
+                retire_specpack_workflows(connection, str(project_id), workflow_root,
+                                          actor=actor)
+        except Exception:  # noqa: BLE001
+            logger.warning("specpack_retire_failed", exc_info=True)
         keys = adopt_operator_made_workflows(connection, str(project_id), workflow_root,
                                              actor=actor)
         if keys:
@@ -9553,6 +9643,10 @@ def seed_specpack_workflows(
     for path in sorted(workflow_root.glob("*.yaml")):
         source = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(source, dict):
+            continue
+        if source.get("retired"):
+            # NO LONGER SHIPPED to a new project; one that has it is retired, history kept
+            # (retire_specpack_workflows).
             continue
         workflow_key = str(source.get("id") or path.stem).strip()
         definition_row = connection.execute(

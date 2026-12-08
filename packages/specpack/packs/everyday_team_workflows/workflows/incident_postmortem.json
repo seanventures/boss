@@ -1,0 +1,281 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        },
+        {
+          "name": "system",
+          "required": false
+        }
+      ],
+      "label": "Write the timeline",
+      "skill_id": "model.generate_text",
+      "summary": "A timeline in the notes' own words: what happened, when, who noticed."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "transcript",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        }
+      ],
+      "label": "Read the action items",
+      "skill_id": "meeting.extract_actions",
+      "summary": "What somebody has to do after this incident. Creates nothing."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "prompt",
+          "required": true
+        },
+        {
+          "name": "context",
+          "required": false
+        },
+        {
+          "name": "system",
+          "required": false
+        }
+      ],
+      "label": "Write the postmortem",
+      "skill_id": "model.generate_text",
+      "summary": "The postmortem document, from the timeline and the action items."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "required": false
+        }
+      ],
+      "label": "Email the postmortem",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Send the postmortem to the reviewer, once a person has read it."
+    },
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "actions",
+          "required": true
+        }
+      ],
+      "label": "File the action items",
+      "skill_id": "tracker.issues.create",
+      "summary": "Create the approved action items as issues in the work tracker."
+    }
+  ],
+  "description": "Paste incident notes. BOSS writes the timeline and the action items in parallel, drafts the postmortem, emails it for review and files the action items \u2014 each after approval.",
+  "example": "incident-postmortem",
+  "grants": {
+    "program_manager": [
+      "email.send_real_guarded",
+      "meeting.extract_actions",
+      "model.generate_text",
+      "tracker.issues.create"
+    ]
+  },
+  "key": "incident_postmortem",
+  "name": "Incident postmortem",
+  "skills": [
+    "email.send_real_guarded",
+    "meeting.extract_actions",
+    "model.generate_text",
+    "tracker.issues.create"
+  ],
+  "spec": {
+    "entry_step": "fork",
+    "input_schema": {
+      "properties": {
+        "chat_log": {
+          "description": "Optional. The incident channel, pasted.",
+          "format": "textarea",
+          "title": "Chat log"
+        },
+        "notes": {
+          "description": "What happened, as written during or after the incident. Times and names as recorded.",
+          "format": "textarea",
+          "title": "Incident notes"
+        },
+        "subject": {
+          "description": "Optional; defaults to Postmortem for review.",
+          "title": "Email subject"
+        },
+        "to": {
+          "description": "Who receives the postmortem for review.",
+          "format": "email",
+          "title": "Reviewer email"
+        }
+      },
+      "required": [
+        "notes",
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "branches": [
+          "timeline",
+          "actions"
+        ],
+        "id": "fork",
+        "join": "join",
+        "kind": "parallel"
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Write the timeline",
+          "inputs": {
+            "context": {
+              "default": "",
+              "from_input": "chat_log"
+            },
+            "prompt": {
+              "from_input": "notes"
+            },
+            "system": "The main text is a set of incident notes; the material, if any, is the chat log from the incident channel. Write the timeline as a list of timestamped lines in the order things happened: detection, escalation, mitigation, resolution. Use the times and names as written; if a time is not stated, say 'time not recorded' rather than estimating. Then write two sentences on impact: who was affected and for how long, from the notes only."
+          }
+        },
+        "captain": "program_manager",
+        "id": "timeline",
+        "kind": "capability",
+        "next": [
+          "join"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Read the action items",
+          "inputs": {
+            "context": {
+              "default": "",
+              "from_input": "chat_log"
+            },
+            "transcript": {
+              "from_input": "notes"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "actions",
+        "kind": "capability",
+        "next": [
+          "join"
+        ]
+      },
+      {
+        "id": "join",
+        "kind": "join",
+        "next": [
+          "write"
+        ],
+        "success_policy": "all",
+        "wait_for": [
+          "timeline",
+          "actions"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "custom_step": "@step:Write the postmortem",
+          "inputs": {
+            "context": {
+              "field": "actions",
+              "from_step": "actions"
+            },
+            "prompt": {
+              "field": "text",
+              "from_step": "timeline"
+            },
+            "system": "Write a blameless postmortem from the timeline (main text) and the action items (material, as JSON). Sections: Summary, Impact, Timeline, What went well, What went wrong, Where we got lucky, Action items (one line each, with owner as given or 'unassigned'). Do not add causes or fixes that the material does not support; where the cause is not established, say so under What went wrong. Markdown, no preamble."
+          }
+        },
+        "captain": "program_manager",
+        "id": "write",
+        "kind": "capability",
+        "next": [
+          "send"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Email the postmortem",
+          "inputs": {
+            "body": {
+              "field": "text",
+              "from_step": "write"
+            },
+            "subject": {
+              "default": "Postmortem for review",
+              "from_input": "subject"
+            },
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "send",
+        "kind": "capability",
+        "next": [
+          "file"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:File the action items",
+          "inputs": {
+            "actions": {
+              "field": "actions",
+              "from_step": "actions"
+            }
+          }
+        },
+        "captain": "program_manager",
+        "id": "file",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

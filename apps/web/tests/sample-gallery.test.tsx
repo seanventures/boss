@@ -193,8 +193,8 @@ describe("I · confirm and J · progress", () => {
     await mountGallery(LIST(), { initialKey: GW });
     expect(tid("smp-confirm")).not.toBeNull();
     await click(tid("smp-setup-go"));
-    const body = posted(calls, `/v1/samples/${GW}/setup`)[0].body as { job_id: string; gateway: unknown };
-    expect(body.job_id).toMatch(/^smp_[0-9a-f]{16}$/);
+    const body = posted(calls, `/v1/samples/${GW}/setup`)[0].body as { setup_id: string; gateway: unknown };
+    expect(body.setup_id).toMatch(/^smp_[0-9a-f]{16}$/);
     expect(body.gateway).toEqual({ mode: "standin" });
     expect(tid("smp-progress")).not.toBeNull();
     await wait(10);
@@ -203,6 +203,26 @@ describe("I · confirm and J · progress", () => {
     finish = true;
     await wait(40);
     expect(tid("smp-done-title")!.textContent).toBe("Northgate Gateway is ready");
+  });
+
+  it("what only an Owner may turn on is listed on its row and on Done", async () => {
+    const needs = ["skill: gateway-config-lint", "grant: deploy_config to Release manager"];
+    const withNeeds = job(ALL_DONE, {}, { workflow: { state: "owner", line: "Onboard a config file ready · an Owner turns on 2 more", needs } });
+    const going = job({ ...ALL_DONE, approvers: "running" }, {}, { workflow: { state: "owner", line: "an Owner turns on 2 more", needs } });
+    let finish = false;
+    stubFetch((c) => {
+      if (c.method === "POST" && c.path === `/v1/samples/${GW}/setup`) return { body: going };
+      if (c.method === "GET" && c.path === `/v1/samples/${GW}/setup`) return { body: finish ? withNeeds : going };
+      if (c.method === "GET" && c.path === `/v1/samples/${GW}/try`) return { body: tryView() };
+      return undefined;
+    });
+    await mountGallery(LIST(), { initialKey: GW });
+    await click(tid("smp-setup-go"));
+    await wait(10);
+    expect(tid("smp-row-needs-workflow")!.textContent).toContain("skill: gateway-config-lint");
+    finish = true;
+    await wait(40);
+    expect(tid("smp-done-owner-needs")!.textContent).toContain("grant: deploy_config to Release manager");
   });
 
   it("Connect yours sends the person's gateway", async () => {
@@ -499,8 +519,10 @@ describe("G · the entry points", () => {
 
   it("Add a project › Try a sample opens the gallery; More ways › Presets lists the banking samples as gallery cards", async () => {
     window.history.replaceState(null, "", "/?org=org_1&new_project=idea");
-    stubFetch((c) => (c.path === "/v1/samples" ? { body: LIST() } : undefined));
+    const listed = stubFetch((c) => (c.path === "/v1/samples" ? { body: LIST() } : undefined));
     await mountAs(menu());
+    // The org's "BOSS samples" switch is read through the project open now.
+    expect(listed.find((c) => c.path === "/v1/samples")!.search).toBe("?project_id=p1");
     await click(tid("ap-more-ways"));
     await click(tid("ap-way-presets"));
     expect(tid("ap-preset-sample-aml")).not.toBeNull();

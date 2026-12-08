@@ -29,7 +29,7 @@ import { useGuardedCall } from "../../components/identity/identity-provider";
 import { IdentityError } from "../../lib/identity/api";
 import { projectPageHref } from "../../lib/start-project";
 import {
-  expectSteps, fixesOf, isRunning, nameOneHref, newJobId, progressOf, samplesApi,
+  expectSteps, fixesOf, isRunning, nameOneHref, newJobId, ownerNeedsOf, progressOf, samplesApi,
   type Fix, type GatewayChoice, type Job, type JobRow, type SampleItem, type SampleList, type TryFile, type TryView,
 } from "../../lib/samples";
 import { StartRefusal, asReadiness, type PendingRefusal, type Readiness } from "../workflow-readiness-ui";
@@ -227,7 +227,7 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
     setView("progress");
     posting.current = true;
     try {
-      const body = { job_id: jobId, ...(item.kind === "gateway" ? { gateway } : {}) };
+      const body = { setup_id: jobId, ...(item.kind === "gateway" ? { gateway } : {}) };
       const j = await guarded(`Set up the ${item.title} sample.`, () => samplesApi.setup(item.key, body));
       setJob(j);
     } catch (e) {
@@ -478,6 +478,11 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
               <span className="smp-hico" aria-hidden><RI size={14} className={r.state === "running" ? "npx-spin" : undefined} /></span>
               <span className="smp-k">{r.label}</span>
               <span className="smp-v" title={r.detail} data-testid={`smp-row-line-${r.key}`}>{r.error || r.line || r.detail}</span>
+              {r.needs?.length ? (
+                <span className="smp-meta smp-amber-t" data-testid={`smp-row-needs-${r.key}`}
+                      title="Only an Owner may turn these on (skill:manage and agent_ability:assign)">
+                  <UserPlus size={12} aria-hidden /> An Owner turns on: {r.needs.join(", ")}</span>
+              ) : null}
               <span className="smp-st">
                 {r.state === "done" ? <span className="npx-tag" data-tone="green"><Check size={11} aria-hidden /> Done</span>
                   : r.state === "running" ? <span className="npx-tag" data-tone="blue"><CircleNotch size={11} className="npx-spin" aria-hidden /> Running</span>
@@ -549,6 +554,12 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
                       disabled={!!busy} onClick={() => void showSetup(item.key)}><Globe size={12} aria-hidden /> Set up the gateway</button></p>
           ) : null}
           {refusal ? <StartRefusal refusal={refusal} projectId={tried?.project_id} onDismiss={() => setRefusal(null)} /> : null}
+          {ownerNeedsOf(job).length ? (
+            <div className="smp-warnline" data-testid="smp-done-owner-needs">
+              <UserPlus size={15} aria-hidden />
+              <span><b>An Owner turns on the rest.</b> {ownerNeedsOf(job).join(", ")}: only an Owner may (skill:manage and agent_ability:assign).</span>
+            </div>
+          ) : null}
           {approvals?.needs_second ? (
             <div className="smp-warnline" data-testid="smp-second-approver">
               <UserPlus size={15} aria-hidden />
@@ -726,13 +737,13 @@ function knowledgeHref(projectId: string, homeId: string): string {
 
 /** The gallery's list, read once per sheet: null while loading, `false` when it can't be read
  *  (the sheet then keeps its one-press Hello world). */
-export function useSampleList(): SampleList | null | false {
+export function useSampleList(projectId?: string): SampleList | null | false {
   const [list, setList] = useState<SampleList | null | false>(null);
   useEffect(() => {
     const ctl = new AbortController();
-    samplesApi.list(ctl.signal).then((l) => setList(l && Array.isArray(l.items) ? l : false))
+    samplesApi.list(ctl.signal, projectId).then((l) => setList(l && Array.isArray(l.items) ? l : false))
       .catch(() => { if (!ctl.signal.aborted) setList(false); });
     return () => ctl.abort();
-  }, []);
+  }, [projectId]);
   return list;
 }

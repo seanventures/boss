@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # THE INSTALLER'S POST-START CHECK, authenticated with a credential that does not retire.
 #
 # Usage: post_check.sh --dir INSTALL_DIR [--api-url URL] [--project ID] [--wait SECONDS]

@@ -832,6 +832,7 @@ function ConsoleShellInner({
   // Depend on the query STRING (stable across router.refresh(), changes on real
   // navigation) so the area syncs from the URL on deep links like "View in Work →"
   // without the 7s auto-refresh snapping the user back.
+  const openedWith = useRef(false);
   useEffect(() => {
     // A RETIRED SURFACE IS REWRITTEN BEFORE ANYTHING READS IT. The server redirects these too;
     // this covers the URL changing under a mounted console (Back, a pushState from a panel).
@@ -848,9 +849,12 @@ function ConsoleShellInner({
     const shown = shownArea({
       routeMode, routeArea: deepLinkArea ?? null,
       requested: (legacy ?? new URLSearchParams(queryString)).get("area"),
+      // Only for the link the console OPENED with: a later URL change keeps the area it is on.
+      projectId: openedWith.current ? null : (legacy ?? new URLSearchParams(queryString)).get("project_id"),
       stored: window.localStorage.getItem("boss.area"),
       known: AREAS.map((a) => a.id), fallback: active,
     });
+    openedWith.current = true;
     if (shown) setActive(shown as AreaId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queryString]);

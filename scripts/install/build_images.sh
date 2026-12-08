@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Windows (Git Bash with Docker Desktop): the host shims. No-op elsewhere. scripts/install/windows/env.sh
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
+  _bw_env="$(dirname "${BASH_SOURCE[0]:-$0}")/windows/env.sh"; [ ! -f "$_bw_env" ] || . "$_bw_env"; unset _bw_env ;; esac
 # Build BOSS's images the way the installer does (BOSSAPP-1458), for every other path that builds
 # them: `boss toolchains enable|disable`, a remote update (remote.sh) and the self-fix installer.
 #

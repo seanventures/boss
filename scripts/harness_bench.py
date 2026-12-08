@@ -258,6 +258,22 @@ def run_config(*, suite, engine_spec, model, level, settings, overrides, caps, e
     return config, fp
 
 
+def bench_project(engine: Any) -> str:
+    """A fresh project on the bench database (its org and workspace made once). Neutral names:
+    nothing a model reads on it (the staffing judgment, the builds) says it is a benchmark."""
+    from sqlalchemy import text
+
+    project = f"p_{uuid.uuid4().hex[:14]}"
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO orgs (id, name) VALUES ('org_main', 'Main') "
+                       "ON CONFLICT DO NOTHING"))
+        c.execute(text("INSERT INTO workspaces (id, org_id, name) VALUES ('ws_main', "
+                       "'org_main', 'Main') ON CONFLICT DO NOTHING"))
+        c.execute(text("INSERT INTO projects (id, workspace_id, name, slug) "
+                       "VALUES (:p, 'ws_main', 'Main', :p)"), {"p": project})
+    return project
+
+
 # ── the world: a test database and a local GitHub ────────────────────────────────────────────
 
 class World:
@@ -290,14 +306,7 @@ class World:
             from boss_engine.services import transient_retry
 
             transient_retry.DELAYS = (0.2, 0.2)
-        self.project = f"p_bench{uuid.uuid4().hex[:10]}"
-        with self.engine.begin() as c:
-            c.execute(text("INSERT INTO orgs (id, name) VALUES ('org_bench', 'harness bench') "
-                           "ON CONFLICT DO NOTHING"))
-            c.execute(text("INSERT INTO workspaces (id, org_id, name) VALUES ('ws_bench', "
-                           "'org_bench', 'harness bench') ON CONFLICT DO NOTHING"))
-            c.execute(text("INSERT INTO projects (id, workspace_id, name, slug) "
-                           "VALUES (:p, 'ws_bench', 'harness bench', :p)"), {"p": self.project})
+        self.project = bench_project(self.engine)
 
     def now(self):
         with self.engine.begin() as c:
@@ -982,20 +991,118 @@ def cmd_estimate(args: argparse.Namespace) -> int:
 # ── the template A/B (BOSSAPP-1579, T16) ──────────────────────────────────────────────────────
 
 def _ab_plans(matrix_cfg: dict[str, Any], suite: dict[str, Any], tasks: list[dict[str, Any]],
-              arms: list[str], settings: Any) -> dict[tuple[str, str], dict[str, Any]]:
-    """What every arm does on every task (harness_bench/arms.py): pure, no database."""
+              arms: list[str], settings: Any, judge: Optional["StaffingJudge"] = None
+              ) -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, dict[str, Any]]]:
+    """What every arm does on every task (harness_bench/arms.py), and each task's staffing: T4's
+    pick, judged ONCE per task (`judge`, kept in its cache) and shared by B, C and S. Only A
+    needs no pick: with A alone nothing is judged."""
     from boss_engine.harness_bench import arms as arms_mod
 
-    plans = {}
+    plans, crews = {}, {}
+    staffing_cfg = matrix_cfg.get("staffing") or {}
     for task in tasks:
         fixture = suite["fixtures"][task["fixture"]]
+        root = resolve(suite, fixture["path"])
+        crew = None
+        if any(a != arms_mod.BASELINE for a in arms):
+            brief = arms_mod.task_brief(task)
+            stack = _stack_of(root)
+            crew = arms_mod.staff(settings, brief,
+                                  build_roles=staffing_cfg.get("build_roles") or (),
+                                  review_roles=staffing_cfg.get("review_roles") or (), tree=root,
+                                  decide=judge.decide(brief, stack) if judge else None)
+            crews[task["id"]] = crew
         for arm in arms:
             plans[(task["id"], arm)] = arms_mod.arm_plan(
-                arm, settings=settings, task=task, fixture_root=resolve(suite, fixture["path"]),
-                fixture=fixture, staffing_cfg=matrix_cfg.get("staffing") or {},
+                arm, settings=settings, task=task, fixture_root=root,
+                fixture=fixture, staffing_cfg=staffing_cfg,
                 sections=matrix_cfg.get("sections"),
-                max_block_tokens=int(matrix_cfg.get("max_block_tokens") or 3000))
-    return plans
+                max_block_tokens=int(matrix_cfg.get("max_block_tokens") or 3000),
+                crew=crew or {"available": arm == arms_mod.BASELINE, "staffed": {}})
+    return plans, crews
+
+
+def _stack_of(root: Path) -> dict[str, Any]:
+    from boss_engine.services import step_staffing
+
+    return step_staffing.stack_of_tree(root)
+
+
+def default_staffing_cache() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "boss-harness-bench" / "staffing-judgments.json"
+
+
+class StaffingJudge:
+    """THE STAFFING JUDGMENT the A/B's picks come from: step_staffing.ask_model, the call a
+    person's start door makes (`_outside`: committed, checkpointed), on a fresh project of the
+    bench's boss_test* database, routed by BOSS's own model routing. Judged once per task and
+    kept on disk (arms.JudgmentCache): the estimate makes the call, the run reuses the pick.
+
+    `dry_run`: never a model. A kept judgment is used when there is one; otherwise the
+    scripted stand-in (labelled, never kept), so the dry run costs $0. `cache_only` (the real
+    run): never a model either; a task without a kept judgment refuses ("run --estimate
+    first"), so nothing is paid before the spend key is checked."""
+
+    def __init__(self, settings: Any, *, db_url: Optional[str], cache_path: Path,
+                 dry_run: bool, cache_only: bool = False):
+        from boss_engine.harness_bench.arms import JudgmentCache
+
+        self.settings, self.db_url, self.dry_run = settings, db_url, dry_run
+        self.cache_only = cache_only
+        self.cache = JudgmentCache(cache_path)
+        self.engine = None
+        self.project: Optional[str] = None
+
+    def _open(self) -> None:
+        from sqlalchemy import create_engine
+
+        from boss_engine.db import ensure_schema
+
+        url = database_url(self.db_url)
+        os.environ["DATABASE_URL"] = url
+        self.engine = create_engine(url, future=True)
+        ensure_schema(self.engine)
+        from apps.api.app.bootstrap_ports import build_ports
+        from boss_engine.ports import configure_engine_ports
+
+        configure_engine_ports(build_ports(self.settings, self.engine))
+        self.project = bench_project(self.engine)
+
+    def _ask(self, brief: str):
+        from boss_engine.services import step_staffing
+
+        def ask(close: list[dict[str, Any]]) -> dict[str, Any]:
+            try:
+                if self.engine is None:
+                    self._open()
+            except Refused as exc:
+                return {"status": "no_model", "reason": f"the judgment needs the bench "
+                        f"database to reach BOSS's model: {exc}"}
+            with self.engine.connect() as c:
+                answer = step_staffing._outside(step_staffing.ask_model)(  # noqa: SLF001
+                    c, self.settings, self.project, brief, close)
+                if c.in_transaction():
+                    c.commit()
+            return answer
+
+        return ask
+
+    def decide(self, brief: str, stack: dict[str, Any]):
+        from boss_engine.harness_bench.arms import scripted_stand_in
+
+        if self.dry_run:
+            return self.cache.wrap(brief, stack, None, fallback=scripted_stand_in)
+        if self.cache_only:
+            return self.cache.wrap(brief, stack, None,
+                                   missing="no kept staffing judgment for this task: run "
+                                           "--estimate first (it asks, and the run reuses it)")
+        return self.cache.wrap(brief, stack, self._ask(brief))
+
+    def close(self) -> None:
+        if self.engine is not None:
+            with contextlib.suppress(Exception):
+                self.engine.dispose()
 
 
 def _install_role(world: "World", settings: Any, role_key: str) -> tuple[Optional[str], str]:
@@ -1055,7 +1162,13 @@ def cmd_ab(args: argparse.Namespace) -> int:
     dry = cfg.get("dry_run") or {}
     repeat = int(args.repeat or (dry.get("repeat") if args.dry_run else cfg["repeat"]) or 1)
     settings = get_settings()
-    plans = _ab_plans(cfg, suite, tasks, arms, settings)
+    judge = StaffingJudge(settings, db_url=args.db_url, dry_run=bool(args.dry_run),
+                          cache_only=not args.dry_run and not args.estimate,
+                          cache_path=Path(args.staffing_cache or default_staffing_cache()))
+    try:
+        plans, crews = _ab_plans(cfg, suite, tasks, arms, settings, judge)
+    finally:
+        judge.close()
     task_ids = [t["id"] for t in tasks]
     say(f"template A/B {cfg['matrix']} v{cfg['version']}: {len(task_ids)} task(s) x {len(arms)} "
         f"arm(s) x {len(lanes)} model(s) x {repeat} = {len(task_ids) * len(arms) * len(lanes) * repeat} builds")
@@ -1066,15 +1179,35 @@ def cmd_ab(args: argparse.Namespace) -> int:
                 + (f" (budget {p['budget_tokens']})" if p.get("budget_tokens") else "")
                 + (f", runs as {p['run_as'] or 'the default builder'} (staffed: "
                    f"{p['templates'].get('build') or 'the plain agent'}"
-                   f"{', weak fit' if p['staffing']['staffed'].get('weak') else ''}; ranker fix "
-                   f"{p['staffing']['staffed']['ranker_fix']})" if arm == "S" else "")
-                + (f", templates {p['templates']}" if arm in ("B", "C") else ""))
+                   f"{', weak' if p['staffing']['staffed'].get('weak') else ''})"
+                   if arm == "S" else "")
+                + (f", templates {p['templates']}" if arm in ("B", "C") else "")
+                + (f"; REFUSED: {p['staffing_unavailable']}" if p.get("staffing_unavailable")
+                   else "")
+                + ("; same as A (no template fit): not built" if p.get("same_as_baseline")
+                   else ""))
+    if crews:
+        print(mx.render_staffing(crews), flush=True)
+    unjudged = sorted({tid for (tid, _), p in plans.items() if p.get("staffing_unavailable")})
+    if unjudged:
+        said = sorted({str((crews[t].get("judgment") or {}).get("reason") or "")
+                       for t in unjudged} - {""})
+        raise Refused(f"no staffing judgment for {', '.join(unjudged)} ({'; '.join(said)}): "
+                      "B, C, DB, DC and S take "
+                      "their templates from T4's judged pick, and never fall back to the words' "
+                      "top pick (connect a model to the bench project's routing and run again)")
     block_tokens = {k: int(v["block_tokens"]) for k, v in plans.items()}
     if args.estimate or not args.dry_run:
         est = mx.estimate(cfg, lanes=lanes, arms=arms, tasks=task_ids, repeat=repeat,
                           block_tokens=block_tokens,
                           block_sha256={k: v["block_sha256"] for k, v in plans.items()},
-                          budget_usd=args.budget_usd)
+                          budget_usd=args.budget_usd,
+                          staffing={tid: {"build": c.get("build"), "review": c.get("review"),
+                                          "staffed_role": c.get("build_role"),
+                                          "cost_usd_micros": (c.get("judgment") or {}).get(
+                                              "cost_usd_micros")}
+                                    for tid, c in crews.items()},
+                          skip={k for k, v in plans.items() if v.get("same_as_baseline")})
         why_n = mx.first_run_repeat(len(task_ids))
         if args.estimate:
             print(mx.render_estimate(est, arms), flush=True)
@@ -1113,7 +1246,9 @@ def cmd_ab(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     world = None
     reports: dict[tuple[str, str], dict[str, Any]] = {}
-    spent_micros = 0
+    # The kept judgments are part of what this plan costs (made by its --estimate).
+    spent_micros = 0 if args.dry_run else sum(
+        int((c.get("judgment") or {}).get("cost_usd_micros") or 0) for c in crews.values())
     budget_micros = (int(round(args.budget_usd * 1e6)) if (args.budget_usd and not args.dry_run)
                      else None)
     timeout_s = int((suite.get("defaults") or {}).get("timeout_s", 1800))
@@ -1157,7 +1292,16 @@ def cmd_ab(args: argparse.Namespace) -> int:
                 for iteration in range(1, repeat + 1):
                     for task in tasks:
                         plan = plans[(task["id"], arm)]
-                        if budget_micros is not None and spent_micros >= budget_micros:
+                        if plan.get("same_as_baseline"):
+                            # No template fit: this build would be A's, byte for byte. Not
+                            # run, not paid, not counted in the arm's gain.
+                            r = {"task_id": task["id"], "kind": task["kind"],
+                                 "iteration": iteration, "skipped": True,
+                                 "same_as_baseline": True, "success": False,
+                                 "error": "no template fit: the same build as A"}
+                            say(f"{lane['name']} {arm} pass {iteration} {task['id']}: not "
+                                "built (no template fit: the same build as A)")
+                        elif budget_micros is not None and spent_micros >= budget_micros:
                             r = {"task_id": task["id"], "kind": task["kind"],
                                  "iteration": iteration, "skipped": True, "success": False,
                                  "error": "the budget was spent"}
@@ -1199,7 +1343,8 @@ def cmd_ab(args: argparse.Namespace) -> int:
                         results.append(r)
                         with world.engine.begin() as c:
                             store.add_result(c, run_id, r)
-                status = "incomplete" if any(r.get("skipped") for r in results) else "completed"
+                status = ("incomplete" if any(r.get("skipped") and not r.get("same_as_baseline")
+                                              for r in results) else "completed")
                 meta.update(status=status, finished_at=store.now_iso())
                 report = {"schema": REPORT_SCHEMA, "run": meta, "results": results,
                           "summary": store.summarize(results)}
@@ -1214,24 +1359,19 @@ def cmd_ab(args: argparse.Namespace) -> int:
         if not args.keep_work:
             for sub in ("github", "accept", "bare", "quality"):
                 shutil.rmtree(work / sub, ignore_errors=True)
-    fixes = sorted({p["staffing"]["staffed"]["ranker_fix"] for p in plans.values()})
     rows = mx.decide(reports, models=[lane["name"] for lane in lanes], arms=arms, rules=rules,
-                     rule=cfg.get("decision") or {},
-                     ranker_fix="present" if fixes == ["present"] else "absent")
+                     rule=cfg.get("decision") or {})
     print("", flush=True)
     print(mx.render_decisions(rows), flush=True)
     print(mx.render_text_tokens(plans, task_ids, arms), flush=True)
-    if "S" in arms:
-        say("arm S staffing: ranker fix " + "/".join(fixes)
-            + ("" if fixes == ["present"] else " (T4's stack/domain checks, PR #473, are not on "
-               "this base: S is reported but waits for the fix before it is decided)"))
+    if crews:
+        print(mx.render_staffing(crews), flush=True)
     summary = {"matrix": cfg["matrix"], "version": cfg["version"], "dry_run": bool(args.dry_run),
                "tasks": task_ids, "arms": arms, "models": [lane["name"] for lane in lanes],
                "repeat": repeat, "boss_sha": boss_sha, "boss_dirty": dirty,
                "wall_s": round(time.monotonic() - t_start, 1),
                "spent_usd": spent_micros / 1e6, "decisions": rows,
-               "ranker_fix": sorted({p["staffing"]["staffed"]["ranker_fix"]
-                                     for p in plans.values()}),
+               "staffing": crews,
                "plans": {f"{t}/{a}": {k: v for k, v in p.items() if k != "block"}
                          for (t, a), p in plans.items()},
                "reports": {f"{m}-{a}": str(out_dir / f"{m}-{a}.json") for (m, a) in reports}}
@@ -1318,6 +1458,9 @@ def build_parser() -> argparse.ArgumentParser:
     ab.add_argument("--scripted-caps", default="resume,read_only,turn_limit,reports_cost,streams_turns")
     ab.add_argument("--allow-unisolated", action="store_true")
     ab.add_argument("--keep-work", action="store_true")
+    ab.add_argument("--staffing-cache",
+                    help="where the staffing judgments are kept (default "
+                         "$XDG_CACHE_HOME or ~/.cache, boss-harness-bench/staffing-judgments.json)")
     return ap
 
 

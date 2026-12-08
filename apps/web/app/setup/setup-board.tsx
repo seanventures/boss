@@ -20,7 +20,7 @@
  */
 import { GatedButton, useGate } from "../../components/gated";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowClockwise, BookOpen, CaretDown, Cpu, GitBranch, Lightning, ShieldCheck, SlidersHorizontal, Ticket } from "@phosphor-icons/react";
+import { ArrowClockwise, BookOpen, CaretDown, Cpu, GitBranch, Lightning, Package, ShieldCheck, SlidersHorizontal, Ticket } from "@phosphor-icons/react";
 
 import { fetchSetup, SetupFailure, setupWrite } from "../../lib/setup-client";
 import {
@@ -30,6 +30,7 @@ import type { RowKey, SetupView } from "../../lib/setup-types";
 import { BuildDatabaseRow } from "./build-database-row";
 import { BuildSpeedRow } from "./build-speed-row";
 import { QualityBarRow, QualityGatesRow } from "./quality-bar-row";
+import { FeaturesRow } from "./features-row";
 import { AgentCapacityRow } from "./agent-capacity-row";
 import { EmbeddingModelRow } from "./embedding-model-row";
 import { CapacityRow } from "./capacity-row";
@@ -485,6 +486,8 @@ export function SetupBoard({ projectId, actor, initialView = null, layout = "cla
             setAdvancedOpen(true);
             window.setTimeout(() => refs.current.quality_gates?.scrollIntoView?.({ behavior: "smooth", block: "start" }), 50);
           }} /></div>
+        {/* FEATURES (sample wireframes G11): the org's BOSS samples switch. */}
+        <div><FeaturesRow projectId={projectId} /></div>
         {/* NO TRY IT HERE (operator, 2026-11-04: "Why trying out sample project is in Repos and
             Models"): Setup is connections only. The sample and the one-sentence PR live on the
             Welcome (step 3); `focus=try` opens it. */}
@@ -620,6 +623,11 @@ export function SetupBoard({ projectId, actor, initialView = null, layout = "cla
               <div ref={ref("quality_bar")}><QualityBarRow onEachGate={() => openAdvanced("quality_gates")} /></div>
             </SetupSection>
           ) : null}
+          {/* FEATURES (sample wireframes G11): the org's BOSS samples switch. */}
+          <SetupSection id="features" title="Features" icon={<Package size={16} />} summary="BOSS samples"
+                        focused={false}>
+            <FeaturesRow projectId={projectId} />
+          </SetupSection>
           {/* AUTONOMY (BOSSAPP-1441): the same one line as the classic board; set in Govern. */}
           <div className="su-sec-line"><AutonomySetupRow projectId={projectId} /></div>
           <details className="su-advanced su-advanced-all" data-testid="su-advanced-all" ref={classicRef}

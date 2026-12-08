@@ -84,7 +84,7 @@ export function StartProjectSheet({ step, onStep, onClose, projectId, homeId, go
 
   // TRY A SAMPLE OPENS THE GALLERY (BOSSAPP-1592, wireframe G); with "BOSS samples" off, or the
   // list unreadable, it is the one-press Hello world as before.
-  const samples = useSampleList();
+  const samples = useSampleList(projectId);
   const galleryOn = !!samples && samples.enabled;
   const [gallery, setGallery] = useState<{ key: string | null } | null>(null);
   const askedGallery = React.useRef(false);

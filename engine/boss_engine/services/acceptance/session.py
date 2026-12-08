@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 from . import probes as _probes
+from ..target_reach import TargetUnreachable as _TargetUnreachable
 from . import seal as _seal
 
 _log = logging.getLogger(__name__)
@@ -904,8 +905,11 @@ class AcceptanceSandbox:
         except urllib.error.HTTPError as exc:
             status, text = exc.code, exc.read(OUTPUT_CAP * 4).decode("utf-8", "replace")
         except Exception as exc:  # noqa: BLE001 — no response: an infra fact, recorded
+            from ..target_reach import no_response_words
+
             cmd.duration_ms = int((time.monotonic() - started) * 1000)
-            cmd.exit, cmd.stderr = 7, f"no response ({type(exc).__name__})"
+            cmd.exit, cmd.stderr = 7, (f"no response ({type(exc).__name__}): "
+                                       + no_response_words(url, exc))
             return self.record.add(cmd)
         cmd.duration_ms = int((time.monotonic() - started) * 1000)
         cmd.exit, cmd.status = 0, int(status)
@@ -2288,6 +2292,14 @@ def run_job(
     extracted_probes: list[dict[str, Any]] = []
     try:
         egress = LOOPBACK_TARGET if (mode == "environment" and deployed_url) else LOOPBACK
+        if egress == LOOPBACK_TARGET:
+            # A LOOPBACK TARGET IS NEVER REACHABLE FROM THE SEALED SANDBOX (target_reach,
+            # BOSSAPP-1593): said up front with its fix, instead of a session of "no response".
+            from .. import target_reach as _target_reach
+
+            _unreachable = _target_reach.loopback_problem(deployed_url)
+            if _unreachable:
+                raise _target_reach.TargetUnreachable(_unreachable)
         opener = sandbox_opener or open_sandbox
         sbx = opener(
             settings,
@@ -2356,6 +2368,8 @@ def run_job(
         )
     except AcceptanceFenceUnavailable as exc:
         infra_error = f"{FENCE_UNAVAILABLE}: {exc}"
+    except _TargetUnreachable as exc:
+        infra_error = f"the run's target cannot be reached: {exc}"
     except Exception as exc:  # noqa: BLE001 — infra failure is not_run, retryable
         infra_error = f"{type(exc).__name__}: {exc}"
     finally:

@@ -240,19 +240,15 @@ class SandboxValidationAdapter:
             )
 
     def _assert_allowed_executable(self, executable: str) -> None:
-        if "/" in executable or "\\" in executable:
+        # THE ONE RULE (sandbox.assert_allowed_executable): names on the allowlist, an absolute
+        # path exactly as listed, a repo wrapper (./mvnw); never another path.
+        from .sandbox import SandboxError, assert_allowed_executable
+
+        try:
+            assert_allowed_executable(executable, self.settings)
+        except SandboxError as exc:
             raise SandboxValidationConfigurationError(
-                "Validation commands must use allowlisted executable names, not paths."
-            )
-        allowed = {
-            item.strip()
-            for item in self.settings.sandbox_validation_allowed_commands.split(",")
-            if item.strip()
-        }
-        if executable not in allowed:
-            raise SandboxValidationConfigurationError(
-                f"Validation executable is not allowlisted: {executable}"
-            )
+                f"Validation executable is not allowlisted: {executable}. {exc}") from None
 
     def _truncate(self, output: str | bytes) -> str:
         if isinstance(output, bytes):

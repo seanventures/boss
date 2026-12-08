@@ -1,0 +1,130 @@
+{
+  "agent_packs": {},
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "to",
+          "required": true
+        },
+        {
+          "name": "body",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "required": false
+        }
+      ],
+      "label": "Email the handoff",
+      "skill_id": "email.send_real_guarded",
+      "summary": "Send the handoff to the incoming on-call, once a person has read it."
+    }
+  ],
+  "description": "The SRE agent reads what BOSS ran, what failed and what is still waiting over the handoff period, and writes the handoff \u2014 emailed to the incoming on-call once you approve.",
+  "example": "oncall-handoff",
+  "grants": {
+    "sre": [
+      "boss.fundamentals",
+      "email.send_real_guarded"
+    ]
+  },
+  "key": "oncall_handoff",
+  "name": "Oncall handoff",
+  "skills": [
+    "boss.fundamentals",
+    "email.send_real_guarded"
+  ],
+  "spec": {
+    "entry_step": "gather",
+    "input_schema": {
+      "properties": {
+        "gather_brief": {
+          "description": "Optional; leave blank for the stored brief.",
+          "examples": [
+            "Write the on-call handoff for the period in `period`. Using the BOSS read tools you hold, look at: workflow runs that failed or were dead-lettered, and why; decisions still waiting for a person; deployments made and their current health; anything running right now that started before the period ended. Add whatever the outgoing on-call wrote in `notes`. Write `handoff` as plain text under the headings: Still open, What broke and what was done, Deployed this period, Watch for, Notes from the outgoing on-call. Every item names the run, decision or deployment it refers to. Write `open_items` as a JSON list of the things the incoming on-call has to act on, one line each. Report only what the tools returned; if a tool could not be read, say so under Watch for."
+          ],
+          "format": "textarea",
+          "title": "Handoff brief"
+        },
+        "notes": {
+          "description": "Optional. Anything BOSS cannot see: pages, vendor tickets, things to watch.",
+          "format": "textarea",
+          "title": "Outgoing on-call notes"
+        },
+        "period": {
+          "description": "Optional; defaults to the last 7 days.",
+          "examples": [
+            "the last 7 days"
+          ],
+          "title": "Handoff period"
+        },
+        "to": {
+          "description": "Who receives the handoff.",
+          "format": "email",
+          "title": "Incoming on-call email"
+        }
+      },
+      "required": [
+        "to"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "agent_work": true,
+          "inputs": {
+            "instructions": {
+              "default": "Write the on-call handoff for the period in `period`. Using the BOSS read tools you hold, look at: workflow runs that failed or were dead-lettered, and why; decisions still waiting for a person; deployments made and their current health; anything running right now that started before the period ended. Add whatever the outgoing on-call wrote in `notes`. Write `handoff` as plain text under the headings: Still open, What broke and what was done, Deployed this period, Watch for, Notes from the outgoing on-call. Every item names the run, decision or deployment it refers to. Write `open_items` as a JSON list of the things the incoming on-call has to act on, one line each. Report only what the tools returned; if a tool could not be read, say so under Watch for.",
+              "from_input": "gather_brief"
+            },
+            "notes": {
+              "default": "",
+              "from_input": "notes"
+            },
+            "period": {
+              "default": "the last 7 days",
+              "from_input": "period"
+            }
+          },
+          "produces": [
+            "handoff",
+            "open_items"
+          ]
+        },
+        "captain": "sre",
+        "id": "gather",
+        "kind": "capability",
+        "next": [
+          "send"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Email the handoff",
+          "inputs": {
+            "body": {
+              "field": "handoff",
+              "from_step": "gather"
+            },
+            "subject": "On-call handoff",
+            "to": {
+              "from_input": "to"
+            }
+          }
+        },
+        "captain": "sre",
+        "id": "send",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

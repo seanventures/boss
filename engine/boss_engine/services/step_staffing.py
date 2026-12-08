@@ -900,11 +900,12 @@ def ask_model(connection: Connection, settings: Any, project_id: str, brief: str
         return {"status": "decided", "assignments": dict(args.get("assignments") or {}),
                 "reasons": dict(args.get("reasons") or {}),
                 "suggestions": dict(args.get("suggestions") or {}),
-                "reason": decision.reason or "", "cost_usd_micros": decision.cost_usd_micros}
+                "reason": decision.reason or "", "cost_usd_micros": decision.cost_usd_micros,
+                "by": dict(decision.by or {})}
     if decision.decided:
         return {"status": "decided", "assignments": {}, "reasons": {}, "suggestions": {},
                 "reason": decision.reason or "kept the defaults",
-                "cost_usd_micros": decision.cost_usd_micros}
+                "cost_usd_micros": decision.cost_usd_micros, "by": dict(decision.by or {})}
     if decision.status == NO_MODEL:
         return {"status": "no_model", "reason": decision.error or "no model answered"}
     return {"status": "undecided", "reason": decision.reason or decision.question or ""}
@@ -1019,10 +1020,7 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
         if cap_key in FOLLOWS:
             followers.append((step, leader))
         if ranked and len(close) < MAX_MODEL_STEPS:
-            close.append({"step_id": sid, "label": _label(step), "side": _side(cap_key),
-                          "plain": entry.get("agent") or "", "stack": stack or {},
-                          "candidates": [_candidate(by_key[r["role_key"]], r) for r in ranked],
-                          "templates": {r["role_key"]: r.get("template") for r in ranked}})
+            close.append(_close_item(step, sid, entry, ranked, by_key, stack))
     if close:
         _decide_close(close, out, _cached_judgment(scope, brief, stack, decide)
                       if cache and decide
@@ -1030,6 +1028,61 @@ def plan(spec: dict[str, Any], brief: str, agents: list[dict[str, Any]], *, sett
         # A step that follows another follows its FINAL agent, after the decision.
         for step, leader in followers:
             out["steps"][str(step["id"])] = _absent_default(staff(step, leader)[0], on_duty)
+    return out
+
+
+def _close_item(step: dict[str, Any], sid: str, entry: dict[str, Any],
+                ranked: list[dict[str, Any]], by_key: dict[str, dict[str, Any]],
+                stack: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """One staffable step as THE JUDGMENT reads it: its shortlist and its plain role agent."""
+    return {"step_id": sid, "label": _label(step), "side": _side(_capability(step)[0]),
+            "plain": entry.get("agent") or "", "stack": stack or {},
+            "candidates": [_candidate(by_key[r["role_key"]], r) for r in ranked],
+            "templates": {r["role_key"]: r.get("template") for r in ranked}}
+
+
+def judge_pools(brief: str, seats: list[dict[str, Any]], *, settings: Any,
+                stack: Optional[dict[str, Any]] = None,
+                decide: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]] = None
+                ) -> dict[str, Any]:
+    """THE SAME PICK `plan` MAKES, over candidate pools the caller already holds (the template
+    A/B bench, harness_bench/arms.py, which has catalogue templates rather than a project's
+    agents). Each seat is {"step": a workflow step (id, binding.capability), "default": its
+    plain role agent, "agents": the candidates, as `_profiles` shapes them}. Per seat: the
+    SHORTLIST (`rank`, `shortlist`: the best SHORTLIST plus the plain role agent), then ONE
+    judgment (`decide(close)`, e.g. `ask_model`) over every seat at once, applied by
+    `_decide_close` exactly as on a run: a pick outside the seat's own shortlist, an agent on
+    the other side of the run (separation of duties), "plain", or no answer keeps the plain
+    role agent, `weak`. None for `decide` is no judgment: every seat runs plain, `weak`.
+
+    {"steps": {step_id: entry + "shortlist": [role_key, ...]}, "model": {...}} — the entry is
+    `plan`'s ({agent, how, why, default, alternatives, weak?, suggested?})."""
+    out: dict[str, Any] = {"steps": {}, "model": {"connected": decide is not None,
+                                                  "asked": False, "status": "not_needed",
+                                                  "steps": []}}
+    weights = _idf(settings)
+    sides: dict[str, set[str]] = {"build": set(), "check": set()}
+    close: list[dict[str, Any]] = []
+    for seat in seats:
+        step = seat["step"]
+        sid = str(step["id"])
+        default = str(seat.get("default") or "")
+        agents = [a for a in seat.get("agents") or [] if a.get("lifecycle", "active") == "active"]
+        side = _side(_capability(step)[0])
+        if side and default:
+            sides[side].add(default)
+        short = shortlist(rank(brief, step, agents, default=default, weights=weights,
+                               settings=settings, stack=stack), default) if brief.strip() else []
+        entry = _entry(default or None, "default", "the workflow's default; no judgment of this "
+                       "prompt moved it", default=default,
+                       alternatives=_alternatives(short, default), weak=UNJUDGED)
+        entry["shortlist"] = [r["role_key"] for r in short]
+        out["steps"][sid] = entry
+        if short and len(close) < MAX_MODEL_STEPS:
+            close.append(_close_item(step, sid, entry, short,
+                                     {a["role_key"]: a for a in agents}, stack))
+    if close:
+        _decide_close(close, out, decide, sides)
     return out
 
 
@@ -1132,6 +1185,10 @@ def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
         out["model"]["cached"] = True
     if answer.get("cost_usd_micros"):
         out["model"]["cost_usd_micros"] = int(answer["cost_usd_micros"])
+    if isinstance(answer.get("by"), dict) and answer["by"]:
+        # Which model (and route) judged: recorded, never part of a cache key.
+        out["model"]["by"] = {k: str(v) for k, v in answer["by"].items()
+                              if isinstance(v, (str, int, float))}
     if status != "decided":
         for item in close:
             out["steps"][item["step_id"]]["why"] += (
@@ -1150,6 +1207,11 @@ def _decide_close(close: list[dict[str, Any]], out: dict[str, Any],
         side = item.get("side") or ""
         crosses = bool(side and sides and picked in sides["check" if side == "build" else "build"])
         reason = plain_text(reasons.get(sid))
+        if not picked:
+            # The step left out of the assignments (or none at all, "keep_defaults"): the model
+            # chose the plain role agent, and its overall reason says why.
+            picked = PLAIN
+            reason = reason or plain_text(answer.get("reason"))
         if picked in allowed and picked != plain and not crosses:
             previous = entry.get("agent")
             alternatives = [a for a in entry.get("alternatives") or [] if a["role_key"] != picked]

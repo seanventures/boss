@@ -37,7 +37,9 @@ export type SampleList = { enabled: boolean; items: SampleItem[] };
 export type JobState = "running" | "done" | "partial" | "failed";
 export type RowState = "waiting" | "running" | "done" | "failed" | "skipped" | "owner";
 export type Fix = { choice: "retry" | "port" | "connect" | "skip" | "standin"; label: string; port?: number; environment?: string; hint?: string };
-export type JobRow = { key: string; label: string; detail: string; state: RowState; line: string; error: string; fixes: Fix[] };
+export type JobRow = { key: string; label: string; detail: string; state: RowState; line: string; error: string; fixes: Fix[];
+                       /** What only an Owner may turn on (the pack's skills and agent grants). */
+                       needs?: string[] };
 export type Job = {
   id: string | null; sample_key: string; project_id: string | null; project_name: string | null;
   state: JobState; done: number; total: number; failed: number; rows: JobRow[];
@@ -61,8 +63,10 @@ export type TryView = {
 export type ResetResult = { ok: boolean; project_id: string; repo: string; removed: string[]; gateways: string[]; kept: string[] };
 
 export const samplesApi = {
-  list: (signal?: AbortSignal) => idGet<SampleList>("/v1/samples", { signal }),
-  setup: (key: string, body: { job_id?: string; gateway?: GatewayChoice } = {}) =>
+  /** `projectId`: the project open now, through which the org's "BOSS samples" switch is read. */
+  list: (signal?: AbortSignal, projectId?: string) =>
+    idGet<SampleList>(projectId ? `/v1/samples?project_id=${enc(projectId)}` : "/v1/samples", { signal }),
+  setup: (key: string, body: { setup_id?: string; gateway?: GatewayChoice } = {}) =>
     idPost<Job>(`/v1/samples/${enc(key)}/setup`, body),
   status: (key: string, signal?: AbortSignal) => idGet<Job>(`/v1/samples/${enc(key)}/setup`, { signal }),
   retry: (key: string, row: string, body: { choice: Fix["choice"]; port?: number; gateway?: GatewayChoice }) =>
@@ -131,4 +135,9 @@ export function sampleFromUrl(): string | null {
 /** The seat screen, opened on the seat a second approver goes in. */
 export function nameOneHref(a?: Pick<Approvals, "href" | "seat"> | null): string {
   return `${a?.href || "/identity/seats"}?seat=${encodeURIComponent(a?.seat || "cao")}`;
+}
+
+/** Everything the setup left for an Owner to turn on, once each (the rows' `needs`). */
+export function ownerNeedsOf(job: Pick<Job, "rows"> | null | undefined): string[] {
+  return [...new Set((job?.rows ?? []).flatMap((r) => r.needs ?? []))];
 }

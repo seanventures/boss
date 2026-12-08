@@ -62,6 +62,8 @@ const OPS: Record<string, Op> = {
   // Setup › Quality bar: the preset, and each gate's level (Advanced). Owner/Admin.
   quality_bar: { method: "PUT", path: () => "/v1/settings/quality_bar" },
   quality_bar_gates: { method: "PUT", path: () => "/v1/settings/quality_bar_gates" },
+  // Setup › Features › BOSS samples (sample wireframes G11): the org's switch, on by default.
+  boss_samples: { method: "PUT", path: () => "/v1/settings/boss_samples" },
   // Setup › Embedding model (the org's): save (the key in the body, into the vault), check, remove.
   embedding_model: { method: "POST", path: () => "/v1/setup/embedding-model" },
   embedding_model_check: { method: "POST", path: () => "/v1/setup/embedding-model/check" },

@@ -11,9 +11,12 @@ same governed pipeline (scripts/harness_bench.py `ab`, matrix.py):
     DB  B's token budget spent on PROJECT CONTEXT instead: code-graph    run time
         facts, conventions, past findings                                  (B's alternative)
     DC  the same at C's token budget                                      (C's alternative)
-    S   BUILD-AGENT STAFFING only: T4's ranker picks the build agent      design time
-        from the templates; the build runs as that agent's shipped role,
-        with no template text and nothing installed
+    S   BUILD-AGENT STAFFING only: T4's pick (shortlist + one model      design time
+        judgment) chooses the build agent from the templates; the build
+        runs as that agent's shipped role, no template text, nothing installed
+
+B and C use the SAME pick for their build and review templates: every template the A/B measures
+is one BOSS would actually put on the task (`staff`, below).
 
 TWO PLACES, MEASURED APART. Design time (S) is a template used to decide WHO builds. Run time
 (B, C, DB, DC) is text injected into EVERY model call of the build. The decision table
@@ -31,8 +34,9 @@ verbatim: implement, tests, review, security, acceptance and every repair round.
 the product reads it, and with no arm active the block is byte for byte what it was. The bench
 sets it per build (`injecting`), in its own process, never in an install.
 
-Everything here is pure: no database, no model, no network. It reads the template catalogue and
-the fixture tree from disk.
+Everything here is pure but the staffing judgment, which the caller hands in (`decide`): no
+database, no model, no network of its own. It reads the template catalogue and the fixture tree
+from disk, and keeps decided judgments in a JudgmentCache file.
 """
 from __future__ import annotations
 
@@ -41,7 +45,7 @@ import hashlib
 import re
 import threading
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 import yaml
 
@@ -227,14 +231,50 @@ def template_parts(t: dict[str, Any], patterns: Optional[dict[str, list[str]]] =
             "skills": skills, "mcp": mcp, "sections": seen}
 
 
-# ── staffing (design time): the same rankers T4 and T8 use ────────────────────────────────────
+# ── staffing: the pick T4 ships (shortlist + one model judgment) ──────────────────────────────
+#
+# B and C take their templates, and S its build agent, from THE SAME PICK a run's start makes
+# (services/step_staffing, PR #473): words make a SHORTLIST (the best SHORTLIST templates plus
+# the plain role agent), and ONE model judgment over the build and review seats picks, validated
+# against each seat's own shortlist, with separation of duties, falling back to the plain role
+# agent (`weak`). `step_staffing.judge_pools` is that code; nothing here re-implements it.
+#
+# The judgment is a model call, so it is made once per task and kept (JudgmentCache): the
+# estimate, the dry run and the real run read the same picks, and the picks are part of the plan
+# the operator approves. With no judgment (no model, no answer) a task's B, C, DB, DC and S say
+# so and the run refuses: it never falls back to the words' top pick.
+
+#: The steps judged, as the code-task workflow names them, and their plain role agents
+#: (workflow_catalogue.DEFAULT_STEP_AGENTS).
+BUILD_STEP = {"id": "build", "label": "implement the change", "binding": {"capability": "build"}}
+REVIEW_STEP = {"id": "review", "label": "review the change", "binding": {"capability": "review"}}
+SEATS = (("build", BUILD_STEP), ("review", REVIEW_STEP))
+#: The judgment's scope in the cache key (step_staffing._judgment_key).
+JUDGMENT_SCOPE = "harness-bench"
+#: Said by the dry run's stand-in, which is no judgment.
+STAND_IN = "scripted stand-in (dry run, $0): the first shortlisted template, not a judgment"
+
 
 def _as_agent(t: dict[str, Any]) -> dict[str, Any]:
-    """A template as step_staffing.rank reads an agent: its words are the linked template's."""
+    """A template standing as an agent (role_key = its id), as step_staffing reads one."""
     return {"role_key": t["id"], "name": t["name"], "team": t.get("division_label") or "",
-            "template": {"name": t["name"], "description": t.get("description") or "",
+            "lifecycle": "active",
+            "template": {"template_id": t["id"], "name": t["name"],
+                         "description": t.get("description") or "",
                          "division_label": t.get("division_label") or "",
                          "vibe": t.get("vibe") or ""}}
+
+
+def _plain_agent(settings: Any, role_key: str) -> dict[str, Any]:
+    """The step's plain role agent, from its shipped RoleSpec: the shortlist always holds it."""
+    from ..services.step_staffing import _shipped_kin_spec  # noqa: PLC2701 — the one reader
+
+    spec = _shipped_kin_spec(settings, role_key)
+    outcomes = spec.get("primary_outcomes") if isinstance(spec.get("primary_outcomes"), list) else []
+    return {"role_key": role_key, "name": str(spec.get("display_name") or spec.get("name")
+                                              or role_key.replace("_", " ")),
+            "mission": str(spec.get("mission") or ""), "outcomes": [str(o) for o in outcomes],
+            "team": str(spec.get("team") or ""), "lifecycle": "active", "template": None}
 
 
 def catalogue_pool(settings: Any, role_keys: Iterable[str]) -> list[dict[str, Any]]:
@@ -245,59 +285,132 @@ def catalogue_pool(settings: Any, role_keys: Iterable[str]) -> list[dict[str, An
     return [t for t in agent_templates.catalogue(settings) if t["role_key"] in wanted]
 
 
+def scripted_stand_in(close: list[dict[str, Any]]) -> dict[str, Any]:
+    """The dry run's stand-in for the judgment ($0, no model): each seat's first shortlisted
+    template. It exercises the text path end to end; it is labelled, and never cached."""
+    picks, reasons = {}, {}
+    for item in close:
+        first = next((c["role_key"] for c in item["candidates"]
+                      if c["role_key"] != item.get("plain")), "plain")
+        picks[item["step_id"]], reasons[item["step_id"]] = first, STAND_IN
+    return {"status": "decided", "assignments": picks, "reasons": reasons, "suggestions": {},
+            "reason": STAND_IN, "stand_in": True, "cost_usd_micros": 0,
+            "by": {"engine": "scripted stand-in"}}
+
+
+class JudgmentCache:
+    """Decided judgments kept on disk, keyed as step_staffing keys its own (prompt, stack,
+    shortlists, plain agents), so a repeat never asks again and every mode reads one pick.
+    Only a decided, real answer is kept: a missing model is asked again next time."""
+
+    def __init__(self, path: Optional[Path]):
+        self.path = Path(path) if path else None
+        self.asked = 0
+        self.hits = 0
+
+    def _load(self) -> dict[str, Any]:
+        import json
+
+        if self.path is None or not self.path.is_file():
+            return {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _save(self, key: str, answer: dict[str, Any]) -> None:
+        import json
+        import os
+
+        if self.path is None:
+            return
+        data = self._load()
+        data[key] = answer
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True, default=str), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def wrap(self, brief: str, stack: Optional[dict[str, Any]],
+             ask: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]],
+             *, fallback: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]] = None,
+             missing: str = "no judgment cached for this task and no model to ask here"
+             ) -> Callable[[list[dict[str, Any]]], dict[str, Any]]:
+        """The judgment for one task: from the cache, else `ask` (kept when decided), else
+        `fallback` (the dry run's stand-in), else "no_model" saying `missing`."""
+        from ..services.step_staffing import _judgment_key  # noqa: PLC2701 — the one key
+
+        def decide(close: list[dict[str, Any]]) -> dict[str, Any]:
+            key = _judgment_key(JUDGMENT_SCOPE, brief, stack, close)
+            kept = self._load().get(key)
+            if isinstance(kept, dict) and kept.get("status") == "decided":
+                self.hits += 1
+                return {**kept, "cached": True}
+            if ask is not None:
+                self.asked += 1
+                answer = dict(ask(close))
+                if answer.get("status") == "decided" and not answer.get("stand_in"):
+                    self._save(key, {k: v for k, v in answer.items() if k != "cached"})
+                return answer
+            if fallback is not None:
+                return dict(fallback(close))
+            return {"status": "no_model", "reason": missing}
+
+        return decide
+
+
 def staff(settings: Any, brief: str, *, build_roles: Iterable[str],
-          review_roles: Iterable[str], tree: Optional[Path] = None) -> dict[str, Any]:
-    """Who the templates would put on this task: the build agent and the reviewer, each by
-    step_staffing.rank (T4: TF-IDF fit of the template to the brief and the step).
-    Deterministic and free. `build_role` is the shipped role the build template was written for:
-    the agent S runs the build as."""
+          review_roles: Iterable[str], tree: Optional[Path] = None,
+          decide: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]] = None
+          ) -> dict[str, Any]:
+    """Who the templates put on this task, by the pick T4 ships (step_staffing.judge_pools):
+    per seat the shortlist, the pick (a template id, or None for the plain role agent), why,
+    and whether it is the plain fallback (`weak`). `decide(close)` is the ONE judgment
+    (step_staffing.ask_model on a project, or a JudgmentCache around it); None = no judgment.
+    `available` is False when no judgment was made: B, C, DB, DC and S then refuse.
+    `staffed` is S's pick: the build template and the shipped role it was written for."""
     from ..services import step_staffing
+    from ..services.workflow_catalogue import DEFAULT_STEP_AGENTS
 
-    weights = step_staffing._idf(settings)  # noqa: SLF001 — the ranker's own catalogue weights
-
-    def best(roles, step):
-        templates = catalogue_pool(settings, roles)
-        pool = [_as_agent(t) for t in templates]
-        ranked = step_staffing.rank(brief, step, pool, weights=weights)
-        role = next((t["role_key"] for t in templates if ranked and t["id"] == ranked[0]["role_key"]),
-                    None)
-        return (ranked[0]["role_key"] if ranked else None), role, ranked[:4]
-
-    build, build_role, build_alts = best(build_roles, {"id": "implement",
-                                                       "label": "implement the change"})
-    review, _, review_alts = best(review_roles, {"id": "review_code", "label": "review the change"})
-    return {"build": build, "build_role": build_role, "review": review,
-            "build_ranked": build_alts, "review_ranked": review_alts,
-            "staffed": staff_build(settings, brief, build_roles=build_roles, tree=tree,
-                                   weights=weights)}
-
-
-def staff_build(settings: Any, brief: str, *, build_roles: Iterable[str],
-                tree: Optional[Path], weights: Any = None) -> dict[str, Any]:
-    """Arm S's pick: who T4 would put on the build. With the ranker fix (PR #473:
-    `step_staffing.stack_of_tree` and `choose`) the fixture's stack is passed and `choose`
-    applies the stack, domain and surface checks, falling back to the plain agent (None) with
-    `weak` set. Without it, the best-ranked template, as before, and the record says the fix is
-    absent. {template, role, weak, suggested, ranker_fix}."""
-    from ..services import step_staffing
-
-    templates = catalogue_pool(settings, build_roles)
-    pool = [_as_agent(t) for t in templates]
-    step = {"id": "implement", "label": "implement the change"}
-    role_of = {t["id"]: t["role_key"] for t in templates}
-    fixed = hasattr(step_staffing, "choose") and hasattr(step_staffing, "stack_of_tree")
-    if fixed and tree is not None:
-        ranked = step_staffing.rank(brief, step, pool, weights=weights,
-                                    stack=step_staffing.stack_of_tree(tree))
-        pick = step_staffing.choose(ranked)
-        template = pick.get("agent")
-        return {"template": template, "role": role_of.get(template) if template else None,
-                "weak": bool(pick.get("weak")), "suggested": pick.get("suggested"),
-                "ranker_fix": "present"}
-    ranked = step_staffing.rank(brief, step, pool, weights=weights)
-    template = ranked[0]["role_key"] if ranked else None
-    return {"template": template, "role": role_of.get(template) if template else None,
-            "weak": None, "suggested": None, "ranker_fix": "absent"}
+    stack = step_staffing.stack_of_tree(tree) if tree is not None else None
+    pools = {"build": catalogue_pool(settings, build_roles),
+             "review": catalogue_pool(settings, review_roles)}
+    seats = []
+    for seat, step in SEATS:
+        default = DEFAULT_STEP_AGENTS[step["binding"]["capability"]]
+        seats.append({"step": step, "default": default,
+                      "agents": [_plain_agent(settings, default)]
+                      + [_as_agent(t) for t in pools[seat]]})
+    judged = step_staffing.judge_pools(brief, seats, settings=settings, stack=stack,
+                                       decide=decide)
+    model = judged["model"]
+    status = str(model.get("status") or "")
+    out: dict[str, Any] = {
+        "stack": stack or {},
+        "judgment": {"status": status, "reason": model.get("reason") or "",
+                     "cached": bool(model.get("cached")),
+                     "cost_usd_micros": int(model.get("cost_usd_micros") or 0),
+                     "stand_in": model.get("reason") == STAND_IN,
+                     "by": dict(model.get("by") or {})},
+        "available": status == "decided"}
+    role_of = {t["id"]: t["role_key"] for seat in pools.values() for t in seat}
+    for seat, step in SEATS:
+        entry = judged["steps"][step["id"]]
+        agent = entry.get("agent")
+        template = agent if agent in role_of else None
+        out[seat] = template
+        out[f"{seat}_seat"] = {
+            "shortlist": list(entry.get("shortlist") or []), "pick": template,
+            "plain": entry.get("default"), "weak": bool(entry.get("weak")) or template is None,
+            "suggested": entry.get("suggested"), "how": entry.get("how"),
+            "why": entry.get("why") or ""}
+    out["build_role"] = role_of.get(out["build"]) if out["build"] else None
+    out["staffed"] = {"template": out["build"], "role": out["build_role"],
+                      "weak": out["build_seat"]["weak"],
+                      "suggested": out["build_seat"]["suggested"],
+                      "why": out["build_seat"]["why"]}
+    return out
 
 
 # ── project context (arms DB and DC) ─────────────────────────────────────────────────────────
@@ -389,18 +502,38 @@ def project_context(root: Path, task: dict[str, Any], fixture: dict[str, Any], b
 
 # ── one arm, one task ────────────────────────────────────────────────────────────────────────
 
+def task_brief(task: dict[str, Any]) -> str:
+    """The prompt a task's build starts from, as the staffing judgment reads it."""
+    return f"{task.get('title', '')}\n{task.get('instructions', '')}"
+
+
 def arm_plan(arm: str, *, settings: Any, task: dict[str, Any], fixture_root: Path,
              fixture: dict[str, Any], staffing_cfg: dict[str, Any],
              sections: Optional[dict[str, list[str]]] = None, max_block_tokens: int = 3000,
-             findings: Iterable[str] = ()) -> dict[str, Any]:
+             findings: Iterable[str] = (), crew: Optional[dict[str, Any]] = None,
+             decide: Optional[Callable[[list[dict[str, Any]]], dict[str, Any]]] = None
+             ) -> dict[str, Any]:
     """What `arm` does on `task`: {arm, place, block, block_tokens, budget_tokens, run_as,
-    staffing, templates, sections}. `block` is what goes into every model call ('' for A and S);
-    `run_as` is the role the build runs as (S only; None = BOSS's default builder, as A)."""
+    staffing, templates, sections, staffing_unavailable}. `block` is what goes into every model
+    call ('' for A and S); `run_as` is the role the build runs as (S only; None = BOSS's default
+    builder, as A). `crew` is the task's staffing (`staff`, made once per task); without it,
+    `staff` is run here with `decide` as the judgment. With no judgment, every arm but A says
+    so in `staffing_unavailable` and carries no template."""
     if arm not in ARMS:
         raise ValueError(f"unknown arm {arm!r}: one of {', '.join(ARMS)}")
-    brief = f"{task.get('title', '')}\n{task.get('instructions', '')}"
-    crew = staff(settings, brief, build_roles=staffing_cfg.get("build_roles") or (),
-                 review_roles=staffing_cfg.get("review_roles") or (), tree=fixture_root)
+    brief = task_brief(task)
+    if crew is None:
+        crew = staff(settings, brief, build_roles=staffing_cfg.get("build_roles") or (),
+                     review_roles=staffing_cfg.get("review_roles") or (), tree=fixture_root,
+                     decide=decide)
+    unavailable = None
+    if not crew.get("available") and arm != BASELINE:
+        unavailable = ("no staffing judgment for this task ("
+                       + (crew.get("judgment") or {}).get("status", "none") + ": "
+                       + str((crew.get("judgment") or {}).get("reason") or "no model answered")
+                       + "); the arm refuses rather than fall back to the words' top pick")
+        crew = {**crew, "build": None, "review": None, "build_role": None,
+                "staffed": {**crew.get("staffed", {}), "template": None, "role": None}}
     root = Path(settings.specpack_root)
     picked = {seat: load_template(root, crew[seat]) for seat in ("build", "review") if crew.get(seat)}
     parts = {seat: template_parts(t, sections) for seat, t in picked.items()}
@@ -427,18 +560,25 @@ def arm_plan(arm: str, *, settings: Any, task: dict[str, Any], fixture_root: Pat
     else:
         body = text.get(arm, "")
     block = render_block(body)
+    run_as = crew["staffed"]["role"] if ARM_INFO[arm]["staffed"] else None
     return {
         "arm": arm, "place": ARM_INFO[arm]["place"], "label": ARM_INFO[arm]["label"],
         "block": block, "block_tokens": estimate_tokens(block),
         "block_sha256": hashlib.sha256(block.encode()).hexdigest(),
         "budget_tokens": budget,
-        # S runs as the role its pick was written for; a pick of "the plain agent" (the ranker
-        # fix's fallback) is BOSS's default builder, as A.
-        "run_as": crew["staffed"]["role"] if ARM_INFO[arm]["staffed"] else None,
+        # S runs as the role its pick was written for; a pick of the plain role agent (the
+        # judgment's fallback, `weak`) is BOSS's default builder, as A.
+        "run_as": run_as,
+        # NO TEMPLATE FIT: an arm that sends no text and runs as the default builder is A,
+        # byte for byte (every seat judged plain; for S, the build seat). Its builds are not
+        # run, paid or counted: the decision row says how many tasks had no fit.
+        "same_as_baseline": bool(arm != BASELINE and not unavailable and not block
+                                 and run_as is None),
         "staffing": crew,
         "templates": ({s: t["id"] for s, t in picked.items()} if arm in ("B", "C")
                       else {"build": crew["staffed"]["template"]} if arm == "S" else {}),
         "sections": {s: p["sections"] for s, p in parts.items()} if arm in ("B", "C") else {},
+        "staffing_unavailable": unavailable,
     }
 
 

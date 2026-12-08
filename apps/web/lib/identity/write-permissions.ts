@@ -119,6 +119,10 @@ export const WRITE_HELPERS: Readonly<Record<string, WriteGate | readonly Permiss
   "lib/workflow-api.ts#standardAct": "workflow:publish",          // POST /v1/delivery-workflows/standard (reset / take new)
   "lib/workflow-api.ts#installPack": "workflow:install",          // POST /v1/delivery-workflows/marketplace/install
   "lib/workflow-api.ts#uninstallPack": "workflow:install",        // POST /v1/delivery-workflows/marketplace/uninstall
+  // The Library's BOSS packs (sample wireframes C–E): the confirm's dry run, Add, Undo.
+  "lib/workflow-api.ts#previewPack": "workflow:install",          // POST …/marketplace/install {dry_run}
+  "lib/workflow-api.ts#addPack": "workflow:install",              // POST …/marketplace/install
+  "lib/workflow-api.ts#undoPackAdd": "workflow:install",          // POST …/marketplace/uninstall {undo}
   "lib/workflow-api.ts#updateInstalled": "workflow:install",      // POST /v1/delivery-workflows/marketplace/update
   // Sharing to the org Library: the project's workflow:publish AND the org-level workflow:share.
   "lib/workflow-api.ts#publishPack": ["workflow:publish", "workflow:share"],   // POST …/marketplace/publish
@@ -347,6 +351,7 @@ export const WRITE_OPS: Readonly<Record<string, Readonly<Record<string, WriteGat
     model_remove: "model_provider:manage", job: "setup:manage", budget: "budget:manage", try: "workflow_run:start",
     decision_key: "model_provider:manage", routing: "setup:manage", routing_catalogue: "model_provider:manage",
     ci_workflows: "github:connect", build_database: "settings:update", build_speed: "settings:update",
+    boss_samples: "settings:update", // Setup › Features › BOSS samples (PUT /v1/settings/boss_samples)
     release_hold: "entitlement:manage", embedding_model: "model_provider:manage",
     embedding_model_check: "model_provider:manage", embedding_model_remove: "model_provider:manage",
     agent_capacity: "project:update", claude_credential: "setup:manage",

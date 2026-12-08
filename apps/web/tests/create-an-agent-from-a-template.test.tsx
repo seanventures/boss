@@ -128,7 +128,7 @@ it("says the server's refusal on the confirm step and keeps the choice", async (
 it("words the confirm step for one of each and an unused shared agent", () => {
   const one = { ...OFFER, playbook_skill: null, base_role: { ...OFFER.base_role, named_on_steps: 0 } };
   expect(confirmLines(one, "  ", ["a"], ["b"])).toEqual([
-    "New agent API Tester, on its own role", "Holds 1 skill and 1 MCP server", "Integration Validator is not changed"]);
+    "New agent API Tester, on its own role", "Holds 1 skill and 1 MCP server", "Integration Validator is not changed (no step uses it)"]);
 });
 
 it("is gated on agent:publish: an operator sees why, and Review never opens the confirm step", async () => {

@@ -962,3 +962,32 @@ button.px-h-num:focus-visible { outline: 2px solid var(--accent-text); outline-o
   .px[data-v2] .px-head > :not(.px-title) { flex: none; }
 }
 .px-pv-hero { display: flex; flex-direction: column; }
+
+/* ── Runs (W2a): one column grid for the header and every row, so the names sit over their
+   columns (UI walk 2026-12-07, P-10). Under 760px the meta column folds away. ─────────── */
+.px-runs-row, .px-runs-head { grid-template-columns: 5.4rem minmax(0, 1fr) minmax(0, 17rem) 4rem 1.4rem; }
+.px-runs-row > :nth-child(3) { justify-content: flex-end; min-width: 0; }
+.px-runs-head { display: grid; gap: 12px; align-items: center; padding: 8px 12px; font-size: var(--fs-tag); font-weight: 600; letter-spacing: .02em;
+  text-transform: uppercase; color: var(--faint); border-bottom: 1px solid var(--border); }
+.px-runs-head > :nth-child(3) { text-align: right; }
+.px-runs-row:first-child { border-top: 0; }
+@media (max-width: 760px) {
+  .px-runs-row { grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 8px; }
+}
+.px-chip[data-tone="green"] { color: var(--green); }
+.px-chip[data-tone="amber"] { color: var(--amber); }
+
+/* ── Latest activity as a timeline (W1 ⑤, UI walk 2026-12-07 P-12): the dot on a line, the
+   work's whole name (two lines at most), then what happened · who · when. ─────────────── */
+.px-act { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.px-act-row { position: relative; display: grid; grid-template-columns: 1rem minmax(0, 1fr); gap: 10px; padding: 8px 2px; border-top: 1px solid var(--border); }
+.px-act-row:first-child { border-top: 0; }
+.px-act-row > .px-dot { margin-top: 5px; }
+.px-act-b { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.px-act-t { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; font-size: var(--fs-row); color: var(--ink); text-align: left; cursor: pointer;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.px-act-t:hover { color: var(--accent-text); }
+.px-act-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: var(--fs-meta); color: var(--muted); }
+.px-act-sub [data-s="failed"] { color: var(--red); font-weight: 600; }
+.px-act-sub [data-s="needs_you"], .px-act-sub [data-s="stalled"] { color: var(--amber); font-weight: 600; }
+html:has(.px[data-testid="px-project"]) { scrollbar-gutter: stable; }  /* P-15: the header never shifts between tabs */

@@ -63,7 +63,8 @@ models:
 
 # Who the templates may staff (arm S, and the templates B and C take their text from). The
 # pools are the role keys the step's kin hold (step_staffing: the Engineering Captain's kin for a
-# build, the reviewer seats for a review); the ranker is T4's.
+# build, the reviewer seats for a review); the pick is T4's: a word shortlist, then one model
+# judgment (harness_bench/arms.staff).
 staffing:
   build_roles: [software_engineer, backend_engineer, frontend_engineer]
   review_roles: [adversarial_reviewer, security_reviewer, qa]

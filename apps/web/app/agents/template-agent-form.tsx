@@ -15,7 +15,7 @@
  * publish. Refused, the form says why and its Review and Create stay greyed with that reason.
  */
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Check, Plus, UserPlus } from "@phosphor-icons/react";
+import { ArrowLeft, Check, Eye, Plus, UserPlus, X } from "@phosphor-icons/react";
 
 import { errorSentence, loadGrantable, type GrantableSkill } from "../../lib/agents";
 import { apiWrite } from "../../lib/api-write";
@@ -40,7 +40,7 @@ export function confirmLines(offer: TemplateOffer, name: string, skills: string[
   return [
     `New agent ${name.trim() || offer.name}, on its own role`,
     `Holds ${offer.playbook_skill ? "the playbook, " : ""}${skills.length} skill${skills.length === 1 ? "" : "s"} and ${servers.length} MCP server${servers.length === 1 ? "" : "s"}`,
-    `${offer.base_role.name} is not changed${steps ? ` (${steps} step${steps === 1 ? "" : "s"} use it)` : ""}`,
+    `${offer.base_role.name} is not changed (${steps ? `${steps} step${steps === 1 ? " uses" : "s use"} it` : "no step uses it"})`,
   ];
 }
 
@@ -126,7 +126,7 @@ export function TemplateAgentForm({ projectId, actor, templateId, onMade, onCanc
           ))}
         </ul>
         {failed ? <p className="aq-bad" role="alert" data-testid="aq-tpl-failed">{failed}</p> : null}
-        <div className="aq-row">
+        <div className="aq-row aq-tpl-acts">
           <button type="button" className="wf-btn wf-btn-sm" title="Change the name, skills or servers"
                   onClick={() => setStep("choose")} disabled={busy}>
             <ArrowLeft size={12} aria-hidden /> Back
@@ -173,9 +173,9 @@ export function TemplateAgentForm({ projectId, actor, templateId, onMade, onCanc
           </small>
         ) : null}
         {addable.length ? (
-          <label className="aq-row" title="Give it any other skill this project has">
+          <label className="aq-row aq-tpl-add" title="Give it any other skill this project has">
             <Plus size={12} aria-hidden />
-            <select aria-label="Add skill" data-testid="aq-tpl-add-skill" value=""
+            <select className="aq-select" aria-label="Add skill" data-testid="aq-tpl-add-skill" value=""
                     onChange={(e) => { const id = e.target.value; if (!id) return;
                                        setAdded([...added, id]); setSkills([...skills, id]); }}>
               <option value="">Add skill…</option>
@@ -207,12 +207,12 @@ export function TemplateAgentForm({ projectId, actor, templateId, onMade, onCanc
       </fieldset>
       {failed ? <p className="aq-bad" role="alert">{failed}</p> : null}
       {!gate.allowed ? <p className="detail" data-testid="aq-tpl-refused">{gate.reason}</p> : null}
-      <div className="aq-row">
-        <button type="button" className="wf-btn wf-btn-sm" onClick={onCancel} title="Close without creating">Cancel</button>
+      <div className="aq-row aq-tpl-acts">
+        <button type="button" className="wf-btn wf-btn-sm" onClick={onCancel} title="Close without creating"><X size={12} aria-hidden /> Cancel</button>
         <GatedButton permission="agent:publish" projectId={projectId} type="button" className="wf-btn wf-btn-primary"
                      data-testid="aq-tpl-review" disabled={!name.trim()}
                      title={name.trim() ? "See what will be made before it is" : "Give it a name first"}
-                     onClick={() => setStep("confirm")}>Review</GatedButton>
+                     onClick={() => setStep("confirm")}><Eye size={14} aria-hidden /> Review</GatedButton>
       </div>
     </div>
   );

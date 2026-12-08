@@ -218,6 +218,9 @@ class RepositoryTokenBody(_Body):
     token: str = Field(json_schema_extra={"writeOnly": True})
     connection_id: Optional[str] = None
     accept_database_fallback: bool = False
+    #: A GitHub Enterprise Server's https address the token is for (https://github.example.com);
+    #: empty: the install's GitHub (BOSSAPP-1593).
+    server_url: Optional[str] = Field(default=None, max_length=300)
 
 
 class RepositoryAppBody(_Body):

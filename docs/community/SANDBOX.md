@@ -28,6 +28,15 @@ Set these in `.env`, then restart (`boss update`).
 | `BOSS_SANDBOX_ISOLATION` | `required` (default) | A build never runs as BOSS's own user. |
 | | `auto` | Isolate when possible; otherwise run unisolated, with a warning in the log. |
 | | `off` | Never isolate. |
+| `BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS` | comma-separated programs | The programs a sandbox command (a build's checks, a repository's checker in `.boss/validators.yaml`) may start with. The default lists the usual toolchains: `python3`, `node`, `npm`, `go`, `java`, `make`, `mvn`, `gradle` and others. Setting it **replaces** the list, so keep the defaults you use. |
+
+**The allowlist is strict.** An entry is a program name found on `PATH` (`gwlint`) or an absolute path to one program (`/opt/partner-tools/bin/lint`), made of letters, digits and `. _ + -`. An absolute path is allowed only exactly as listed. An entry with a space, a shell character (`; | & $ > <` and so on), a relative path or `..` is ignored, and so is any program that runs whatever it is handed or runs as someone else: `sh`, `bash`, `zsh`, `env`, `sudo`, `su`, `xargs`, `busybox`, `setpriv`, `runuser`, `pkexec`, `chroot`, `nsenter`, `unshare`, `setsid`, `timeout`, `nice`, `stdbuf` and the like. An absolute entry must point at a program no repository or build can write: never a path inside a checkout, a sandbox, `/tmp` or a cache. Use a root-owned, read-only location such as a `BOSS_LOCAL_FENCED_BINARIES` mount. Each ignored entry is written to the log, and `boss check-onboarding` lists it. The command itself still runs without a shell. The program must also exist in BOSS's image, or under a root in `BOSS_LOCAL_FENCED_BINARIES`.
+
+For example, a partner linter installed at `/opt/partner-tools/bin/lint`:
+
+```
+BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS=pnpm,npm,npx,node,python3,pip,pytest,make,go,java,mvn,gradle,/opt/partner-tools/bin/lint
+```
 
 ## A skill's command runs in the same fence
 
@@ -89,6 +98,8 @@ Fix it one of three ways:
 - **Move BOSS** to a host that can fence.
 
 Nothing ever runs unfenced unless you choose `off`.
+
+The Acceptance Agent's sealed, loopback-only sandbox also needs `CONNMARK`. On a kernel without it (Docker Desktop's WSL2 kernel), BOSS keeps the sealed connection marks in a native nftables table (`inet boss_sealed`) instead. It falls back only when the iptables error names `CONNMARK` or the conntrack match. Any other error leaves the sealed sandbox off, and the API log prints the error. This includes an iptables-nft build that prints only `iptables-restore: line N failed` with no reason. Acceptance checks that run commands are then refused, and builds are not affected.
 
 !!! warning "Docker Desktop on macOS"
     The fence on Docker Desktop for Mac is not yet verified. Run `boss doctor` after installing: it tells you if builds are held.

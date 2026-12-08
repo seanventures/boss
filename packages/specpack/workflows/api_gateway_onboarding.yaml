@@ -9,6 +9,12 @@ description: >
   staging rollback on check failure, and single human production approval promotion
   with canonical deduplicated receipts.
 pack: api_gateway_onboarding
+# RETIRED (BOSSAPP-1593): "Onboard a config file" replaced it in every project, and the Library's
+# API partner onboarding template installs under this key. No new project gets it; a project that
+# has it keeps its runs (workflows.retire_specpack_workflows). The file stays as the reference the
+# services/api_gateway_onboarding.py validator and its tests read.
+retired: true
+retired_why: Replaced by "Onboard a config file"; the Library's API partner onboarding template uses this key.
 entry_step: validate_and_fix
 checks_must_pass: true
 more_tests: false

@@ -137,7 +137,7 @@ describe("one list, yours first", () => {
   it("says plainly when you have none of your own", async () => {
     stub.fetchLibrary.mockResolvedValue([LIBRARY[0]]);
     await mount();
-    expect($('[data-testid="wf-lib-yours-empty"]')?.textContent).toContain("No workflows of your own yet");
+    expect($('[data-testid="wf-lib-yours-empty"]')?.textContent).toContain("none yet");
   });
 });
 

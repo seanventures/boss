@@ -160,12 +160,26 @@ TRY_DIRECTIVE = "Get Lumen Pay's tenant file through our checks so we can onboar
 TRY_TARGET = "config/tenants/lumen-pay.yaml"
 
 
-def samples_enabled() -> bool:
-    """The org switch "BOSS samples" (G11). Flow 1 owns the switch; until it lands, the
-    environment's BOSS_SAMPLES (default on)."""
-    import os
+def samples_enabled(connection: Any, org_id: str, project_id: Optional[str] = None) -> bool:
+    """The org's "BOSS samples" switch (G11; Setup › Features), the Library's own reading of it
+    (workflow_marketplace.samples_enabled): at the project open now, else the org's first
+    project. On by default."""
+    from . import workflow_marketplace
 
-    return os.environ.get("BOSS_SAMPLES", "1").strip().lower() not in ("0", "false", "off", "no")
+    pid = project_id
+    if pid:
+        inside = connection.execute(text(
+            "SELECT 1 FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
+            "WHERE p.id = :p AND w.org_id = :o"), {"p": pid, "o": org_id}).first()
+        pid = pid if inside else None
+    if not pid:
+        pid = connection.execute(text(
+            "SELECT p.id FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
+            "WHERE w.org_id = :o AND p.archived_at IS NULL ORDER BY p.created_at, p.id LIMIT 1"),
+            {"o": org_id}).scalar()
+    if not pid:
+        return True
+    return workflow_marketplace.samples_enabled(connection, str(pid))
 
 
 def get(key: str) -> Sample:
@@ -186,12 +200,18 @@ class SampleError(Exception):
 
 # ── the adapter to Flow 1's pack install ─────────────────────────────────────────────────────
 
-def install_pack(connection: Any, project_id: str, pack_id: str, actor: str) -> Optional[dict]:
-    """Install BOSS pack `pack_id` on the project: the Library's own install path (POST
-    /v1/delivery-workflows/marketplace/install), nothing when it is installed already."""
+def install_pack(connection: Any, project_id: str, pack_id: str, actor: str, *,
+                 may_enable: bool = False) -> Optional[dict]:
+    """Add BOSS pack `pack_id` to the project through the Library's own Add
+    (workflow_marketplace.add_pack), nothing when it is here already. `may_enable` only for a
+    person who holds skill:manage and agent_ability:assign; otherwise what only an Owner may
+    turn on comes back as `owner_needs`."""
     from . import workflow_marketplace
 
-    return workflow_marketplace.ensure_installed(connection, project_id, pack_id, actor)
+    if workflow_marketplace.is_installed(connection, project_id, pack_id):
+        return None
+    return workflow_marketplace.add_pack(connection, project_id, pack_id, actor,
+                                         may_enable=may_enable)
 
 
 # ── reading what exists ───────────────────────────────────────────────────────────────────────
@@ -293,10 +313,12 @@ class Row:
     line: str = ""
     error: str = ""
     fixes: list[dict[str, Any]] = field(default_factory=list)
+    needs: list[str] = field(default_factory=list)
 
     def view(self) -> dict[str, Any]:
         return {"key": self.key, "label": self.label, "detail": self.detail, "state": self.state,
-                "line": self.line, "error": self.error, "fixes": list(self.fixes)}
+                "line": self.line, "error": self.error, "fixes": list(self.fixes),
+                "needs": list(self.needs)}
 
 
 @dataclass
@@ -346,7 +368,12 @@ class StepFailed(Exception):
 
 
 class StepOwner(Exception):
-    """The person may not do this row; an Owner sets it. The setup still finishes."""
+    """The person may not do this row (or all of it); an Owner sets it. The setup still
+    finishes. `needs`: what exactly the Owner turns on (the pack's skills and agent grants)."""
+
+    def __init__(self, line: str, needs: Optional[list[str]] = None):
+        super().__init__(line)
+        self.needs = list(needs or [])
 
 
 class StepSkipped(Exception):
@@ -366,6 +393,8 @@ class Context:
     principal_id: Optional[str]
     org_id: str
     check: Callable[[str, Optional[str]], None]
+    #: The project open in the console (the org switch is read through it), if any.
+    project_id: Optional[str] = None
 
 
 def _permission_words(error: Exception) -> str:
@@ -373,6 +402,23 @@ def _permission_words(error: Exception) -> str:
     if isinstance(detail, dict):
         return str(detail.get("message") or detail.get("error") or detail)[:300]
     return str(detail or error)[:300]
+
+
+def _holds(ctx: Context, permission: str, project_id: Optional[str]) -> bool:
+    """Whether the person holds `permission` (never raises)."""
+    if ctx.auth is None:
+        return False
+    try:
+        ctx.check(permission, project_id)
+    except Exception:  # noqa: BLE001 — a refusal is a no
+        return False
+    return True
+
+
+def workflows_validation_error() -> type:
+    from .workflows import WorkflowValidationError
+
+    return WorkflowValidationError
 
 
 def _checked(ctx: Context, permission: str, project_id: Optional[str]) -> None:
@@ -437,11 +483,18 @@ def _step_workflow(ctx: Context, job: Job) -> str:
             {"p": job.project_id, "k": "api_gateway_onboarding", "pk": GATEWAY_PACK}).scalar()
         if theirs:
             return f"Onboard a config file ready · {theirs} · already here"
+        may_enable = _holds(ctx, P.SKILL_MANAGE.value, job.project_id) and \
+            _holds(ctx, P.AGENT_ABILITY_ASSIGN.value, job.project_id)
         try:
-            got = install_pack(c, job.project_id, GATEWAY_PACK, ctx.actor)
-        except workflow_marketplace.MarketplaceError as error:
+            got = install_pack(c, job.project_id, GATEWAY_PACK, ctx.actor, may_enable=may_enable)
+        except (workflow_marketplace.MarketplaceError,
+                workflows_validation_error()) as error:
             raise StepFailed(f"Pack install: {error}") from None
-    added = "API gateway onboarding added" if got else "API gateway onboarding · already here"
+    added = "API partner onboarding pack added" if got else "API partner onboarding pack · already here"
+    needs = list((got or {}).get("owner_needs") or [])
+    if needs:
+        raise StepOwner(f"Onboard a config file ready · {added} · an Owner turns on "
+                        f"{len(needs)} more", needs)
     return f"Onboard a config file ready · {added}"
 
 
@@ -538,11 +591,14 @@ def _reach_problem(url: str) -> Optional[str]:
     import socket
     from urllib.parse import urlsplit
 
+    from . import target_reach
+
     host = (urlsplit(url).hostname or "").lower()
     if not host:
         return "Give your gateway's base URL."
-    if host in ("localhost",) or host.endswith(".localhost"):
-        return "Loopback is not reachable from the checks: give the gateway's network address."
+    loop = target_reach.loopback_problem(url, what="Your gateway's health URL")
+    if loop:
+        return loop
     try:
         addresses = {info[4][0] for info in socket.getaddrinfo(host, None)}
     except OSError:
@@ -553,7 +609,8 @@ def _reach_problem(url: str) -> Optional[str]:
         except ValueError:
             continue
         if ip.is_loopback:
-            return "Loopback is not reachable from the checks: give the gateway's network address."
+            return (f"{host} is a loopback address on this machine: the Acceptance sandbox never "
+                    "reaches loopback. Give the gateway's network address.")
         if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
             return f"{host} is not an address a gateway can be reached at."
     return None
@@ -709,6 +766,8 @@ def _run_row(ctx: Context, job: Job, row: Row) -> None:
         line, state, error, fixes = str(skipped), "skipped", "", skipped.fixes
     except StepOwner as owner:
         line, state, error, fixes = str(owner), "owner", "", []
+        with job.lock:
+            row.needs = owner.needs
     except StepFailed as failed:
         line, state, error, fixes = "", "failed", failed.error, failed.fixes
     except Exception as exc:  # noqa: BLE001 — a row fails in words; the others go on
@@ -804,7 +863,11 @@ def start_setup(ctx: Context, key: str, *, job_id: Optional[str] = None,
     if sample.kind == "app":
         raise SampleError(409, "not_a_setup_sample",
                           "Hello world starts from Try a sample: it builds the app as it is set up.")
-    if not samples_enabled():
+    from ..db import begin
+
+    with begin(ctx.engine) as c:
+        enabled = samples_enabled(c, ctx.org_id, ctx.project_id)
+    if not enabled:
         raise SampleError(403, "samples_off", "BOSS samples are switched off for this organization.")
     opts = _clean_options(options or {})
     with _JOBS_GUARD:
@@ -813,7 +876,10 @@ def start_setup(ctx: Context, key: str, *, job_id: Optional[str] = None,
         if live is not None and live.state == "running":
             return live.view()
         if job_id and job_id in _JOBS:
-            raise SampleError(409, "job_exists", "That setup id is in use.")
+            if _JOBS[job_id].org_id != ctx.org_id:
+                job_id = None        # another org's key: never theirs, never said to exist
+            else:
+                raise SampleError(409, "job_exists", "That setup id is in use.")
         job = _new_job(ctx, key, job_id, opts)
         _JOBS[job.id] = job
         _LATEST[(ctx.org_id, key)] = job.id
@@ -979,7 +1045,8 @@ def setup_view(connection: Any, settings: Any, org_id: str, key: str) -> Optiona
     return derived(connection, settings, org_id, key)
 
 
-def catalogue(connection: Any, settings: Any, org_id: str) -> dict[str, Any]:
+def catalogue(connection: Any, settings: Any, org_id: str,
+              project_id: Optional[str] = None) -> dict[str, Any]:
     """GET /v1/samples: every sample, in the gallery's order, with the org's project for it."""
     items = []
     for order, sample in enumerate(SAMPLES.values()):
@@ -1000,7 +1067,7 @@ def catalogue(connection: Any, settings: Any, org_id: str) -> dict[str, Any]:
             "creates": [{"kind": k, "label": label, "detail": d} for k, label, d in sample.creates],
             "rows": [{"key": k, "label": label, "detail": d} for k, label, d in sample.rows],
             "existing": have, "setup": setup})
-    return {"enabled": samples_enabled(), "items": items}
+    return {"enabled": samples_enabled(connection, org_id, project_id), "items": items}
 
 
 # ── Try it ─────────────────────────────────────────────────────────────────────────────────────

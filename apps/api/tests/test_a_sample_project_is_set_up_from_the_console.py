@@ -441,7 +441,7 @@ def test_connect_yours_refuses_loopback_and_says_only_answered_or_not(engine, cl
     world = _world(engine)
     job = _setup(world, client, gateway={"mode": "connect", "base_url": "http://127.0.0.1:9"}).json()
     gw = _rows(job)["gateway"]
-    assert gw["state"] == "failed" and "Loopback" in gw["error"], _said(job)
+    assert gw["state"] == "failed" and "loopback" in gw["error"].lower(), _said(job)
     with world.acting_as(world.ctx(world.owner)):
         again = client.post(f"/v1/samples/{KEY}/setup/rows/gateway/retry", json={
             "choice": "connect", "wait": True, "gateway": {"mode": "connect", "base_url": "http://192.0.2.1:9"}})
@@ -463,3 +463,33 @@ def test_at_boot_an_archived_samples_stand_in_is_forgotten(engine, client):
     assert started == 0
     assert not (standin_gateway.registry_root(main.settings) / pid).exists()
     assert not (standin_gateway.root(main.settings) / pid).exists()
+
+
+# ── ids a sample route takes are confined (F2): another org's project, another org's setup ──
+
+def test_another_orgs_project_is_refused_where_a_sample_route_takes_one(engine, client):
+    world, other = _world(engine), _world(engine)
+    with world.acting_as(world.ctx(world.owner)):
+        mine = client.get("/v1/samples", params={"project_id": world.project_a})
+        theirs = client.get("/v1/samples", params={"project_id": other.project_a})
+        setup = client.post(f"/v1/samples/{KEY}/setup",
+                            json={"project_id": other.project_a, "gateway": {"mode": "none"}})
+    assert mine.status_code == 200, mine.text
+    assert theirs.status_code in (403, 404), theirs.text
+    assert setup.status_code in (403, 404), setup.text
+
+
+def test_another_orgs_setup_id_is_never_theirs(engine, client):
+    if not local_repo.git_available():
+        pytest.skip("git is not installed here")
+    world, other = _world(engine), _world(engine)
+    first = _setup(world, client, setup_id="smp_shared_key_1", gateway={"mode": "none"}).json()
+    assert first["id"] == "smp_shared_key_1"
+    second = _setup(other, client, ctx=other.ctx(other.owner), setup_id="smp_shared_key_1",
+                    gateway={"mode": "none"})
+    assert second.status_code == 200, second.text
+    body = second.json()
+    assert body["id"] != "smp_shared_key_1" and body["project_id"] != first["project_id"]
+    # Each org reads only its own setup.
+    assert _get(other, client, f"/v1/samples/{KEY}/setup", ctx=other.ctx(other.owner)).json()["project_id"] \
+        == body["project_id"]

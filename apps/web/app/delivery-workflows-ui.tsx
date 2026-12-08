@@ -7,7 +7,8 @@ import type { Permission } from "../lib/identity/permissions.gen";
 import { routeForStep, useRunRoutes } from "./why-this-model";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { localWith } from "../lib/local-time";
-import { ArrowLeft, CornersIn, CornersOut, PauseCircle, Warning } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowLeft, CornersIn, CornersOut, PauseCircle, SkipForward, TreeStructure, UsersThree, Warning } from "@phosphor-icons/react";
+import { StopReason } from "./workflows/stop-reason";
 import { ShareRunButton } from "./improve/share-run";
 import { OPEN_GATE, needsYou as gateNeedsYou, personWait, stepClock, waitsForMerge as mergeWait } from "../lib/step-timing";
 
@@ -80,6 +81,7 @@ import { forEachProgress } from "../lib/workflow-for-each";
 import { LearnedStrip } from "./knowledge/learned-strip";
 import { FULL_PAGE, PAGE_PARAM, readFullPage } from "./workflows/full-page";
 import { RunWorkLine } from "./workflows/run-work-line";
+import { RunChecksNotice } from "./workflows/run-checks-notice";
 import { projectHref } from "../lib/project-experience";
 
 // Moved to app/workflows/ (Workflow Studio, phase 0); re-exported so existing imports hold.
@@ -1979,12 +1981,10 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
               // ("Stopped at Research: … Try it again, or skip it and carry on.") and the card
               // carries it with the buttons, so the decision is visible without opening anything.
               <div className="dw-blocked dw-stopped" data-testid="dw-run-stopped">
-                <p>
-                  {run.blocked_reason
+                <StopReason text={run.blocked_reason
                     || `Stopped at ${stoppedCapability?.label ?? stopped.step_id}: `
                        + `${stopped.error || run.error || "its work failed"}.`
-                       + stoppedAnswers(stepActions(run, stopped.step_id))}
-                </p>
+                       + stoppedAnswers(stepActions(run, stopped.step_id))} />
                 <FailedStepActions key={stopped.step_id} step={stopped}
                                    capability={stoppedCapability} busy={busy}
                                    projectId={runProject(run, projectId)}
@@ -2093,6 +2093,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
           </button>)}
         </header>
         {noticeFor(fullRun)}
+        <RunChecksNotice steps={fullRun.steps} />
         <LearnedStrip people projectId={runProject(fullRun, projectId)} actor={actor} runId={fullRun.id}
                       live={!/^(succeeded|completed|failed|cancelled|canceled|deadlettered)$/.test(fullRun.status)} />
         {pathFor(fullRun, true)}
@@ -2228,6 +2229,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
             </button>
             <RunTagChips tags={run.tags} onPick={pickTag} />
             {noticeFor(run)}
+            <RunChecksNotice steps={run.steps} />
             {open ? <LearnedStrip people projectId={runProject(run, projectId)} actor={actor} runId={run.id} live={!/^(succeeded|completed|failed|cancelled|canceled|deadlettered)$/.test(run.status)} /> : null}
             {open ? pathFor(run) : null}
           </article>
@@ -2615,7 +2617,7 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
         <button type="button" className="wf-tag" aria-pressed={showAgents}
                 data-testid="dw-run-agents" title={terminal ? "Agents, as run" : "Agents on this run"}
                 onClick={() => setShowAgents((v) => !v)}>
-          Agents
+          <UsersThree size={12} aria-hidden /> Agents
         </button>
         <CreditsButton chain={chain} runId={run.id} projectId={projectId} viewer={actor}
                        title={runSubject(run) ?? run.workflow_name} live={!terminal}
@@ -2624,7 +2626,7 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
           <button type="button" className="wf-link" data-testid="dw-run-open-workflow"
                   title={`${run.workflow_name} v${run.version}`}
                   onClick={() => onOpenWorkflow(run.workflow_key)}>
-            Open workflow
+            <TreeStructure size={12} aria-hidden /> Open workflow
           </button>
         ) : null}
         {onOpenFullPage ? (
@@ -3590,7 +3592,7 @@ export function FailedStepActions({ step, capability, actions, busy, onRetry, on
                   onClick={() => setRetryOpen(true)}
                   disabled={!!busy || retryOpen || !retry.enabled} title={retry.reason ?? undefined}
                   data-testid={`${idPrefix}-retry`}>
-            {busy === "Retry" ? "Queueing…" : retry.label}
+            <ArrowClockwise size={12} aria-hidden /> {busy === "Retry" ? "Queueing…" : retry.label}
           </GatedButton>
           <Explain label="What retrying this step does">
             {retry.enabled ? "Runs this step only; everything before it stays done. "
@@ -3603,7 +3605,7 @@ export function FailedStepActions({ step, capability, actions, busy, onRetry, on
         <GatedButton permission="workflow_run:control" projectId={projectId} type="button" className="cap-btn" onClick={() => setSkipOpen(true)}
                 disabled={!!busy || skipOpen || !skip.enabled} title={skip.reason ?? undefined}
                 data-testid={`${idPrefix}-skip`}>
-          {busy === "Skip" ? "Skipping…" : skip.label}
+          <SkipForward size={12} aria-hidden /> {busy === "Skip" ? "Skipping…" : skip.label}
         </GatedButton>
       ) : null}
       {skip && !panelOpen ? (

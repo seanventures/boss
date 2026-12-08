@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import secrets
 import shlex
@@ -33,10 +34,31 @@ def private_env(path: Path) -> list[str]:
             "server where BOSS is installed. Run this there, in its install directory "
             "(~/boss by default), or from here: "
             "ssh -t user@your-server 'cd ~/boss && python3 scripts/install/console_password.py show'")
+    if _on_windows():
+        # Windows has no POSIX mode bits (every file reports 0o666): the .env's NTFS ACL decides.
+        if _windows_acl().shared(path):
+            raise SystemExit(f"{path} must be private (only you, SYSTEM and Administrators) "
+                             "before reading credentials; the reason is above")
+        return path.read_text().splitlines()
     mode = stat.S_IMODE(path.stat().st_mode)
     if mode & 0o077:
         raise SystemExit(f"{path} must be private (chmod 600) before reading credentials")
     return path.read_text().splitlines()
+
+
+def _on_windows() -> bool:
+    return os.name == "nt"
+
+
+@functools.lru_cache(maxsize=None)
+def _windows_acl():
+    """scripts/install/windows_acl.py, loaded by path (this script runs from any directory)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "boss_windows_acl", Path(__file__).with_name("windows_acl.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def show_over_ssh(env_file: Path) -> str:
@@ -65,7 +87,16 @@ def reset(path: Path, lines: list[str]) -> None:
     revised = [f"{KEY}={new}" if line.startswith(KEY + "=") else line for line in lines]
     fd, temporary = tempfile.mkstemp(prefix=".env.console-", dir=path.parent)
     try:
-        os.fchmod(fd, 0o600)
+        if hasattr(os, "fchmod"):  # not on Windows before Python 3.13
+            os.fchmod(fd, 0o600)
+        if _on_windows():  # owner-only NTFS ACL before the new password is written
+            try:
+                _windows_acl().secure(Path(temporary))
+            except BaseException:
+                # Close it first: Windows cannot unlink an open file, and the cleanup's error
+                # would otherwise replace the real one.
+                os.close(fd)
+                raise
         with os.fdopen(fd, "w") as stream:
             stream.write("\n".join(revised) + "\n")
         os.replace(temporary, path)

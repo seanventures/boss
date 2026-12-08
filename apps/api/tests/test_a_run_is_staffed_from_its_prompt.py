@@ -25,8 +25,7 @@ UI = ("Sales dashboard: a React screen with responsive charts, accessible forms 
 
 @pytest.fixture
 def world(engine) -> IdentityWorld:
-    """One world per door: a second project in the same world trips an unrelated Passport
-    upgrade (agent_without_passport for its pm), with staffing on or off."""
+    """One world per door: each door starts its own project's first run."""
     w = IdentityWorld.create(engine)
     w.owner = w.person("staff-owner")
     w.bind(w.owner, "owner")

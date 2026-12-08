@@ -622,7 +622,7 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
   // TRY A SAMPLE OPENS THE GALLERY (BOSSAPP-1592, wireframe G): Hello world pre-selected (↵
   // still starts it), the API partner onboarding and banking samples beside it. With the "BOSS
   // samples" switch off, or the list unreadable, the chip starts Hello world as before.
-  const samples = useSampleList();
+  const samples = useSampleList(projectId);
   const galleryOn = !!samples && samples.enabled;
   const [gallery, setGallery] = useState<{ key: string | null } | null>(null);
   const askedGallery = useRef(false);

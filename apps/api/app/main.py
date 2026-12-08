@@ -7542,6 +7542,16 @@ def register_mcp(payload: McpServerRegisterRequest):
                 fresh = get_mcp_server(connection, payload.project_id, row["id"])
                 if fresh is not None:
                     row = fresh
+            # A CONNECTOR A WAITING WORKFLOW CALLS (the Library's "Use my connectors", a DQ pack
+            # installed waiting): what now has everything it needs is published, here, not at
+            # the next sample load or boot (sample wireframes E3).
+            try:
+                from boss_engine.services.workflow_catalogue import seed_now_unlocked
+
+                with connection.begin_nested():
+                    seed_now_unlocked(connection, payload.project_id, actor=payload.actor)
+            except Exception:  # noqa: BLE001 — the connector is registered either way
+                pass
             return row
         except McpServerConflict as error:
             # 409: the name is taken — a double-pressed Register used to make a second server
@@ -24594,7 +24604,7 @@ def get_project_settings(project_id: str) -> dict:
                 "source": source,
                 # A model knob is the org's (Setup writes it for every project); `source`
                 # 'project' on one is this project's pin, removable with scope='project'.
-                "scope": "org" if key in org_models.MODEL_KNOBS else "project",
+                "scope": "org" if org_models.is_org_knob(key) else "project",
             })
     return {"project_id": project_id, "knobs": knobs,
             # So the console can say WHY the list is short, and what to do about it, instead
@@ -27089,34 +27099,139 @@ def list_workflow_marketplace(project_id: str) -> dict:
             return {"project_id": project_id,
                     "items": workflow_marketplace.list_packs(
                         connection, project_id, visible_to={p["id"] for p in projects}),
-                    "projects": projects}
+                    "projects": projects,
+                    # The org's "BOSS samples" switch (Setup › Features): off hides the BOSS
+                    # packs in the Library's main view; this list stays.
+                    "boss_samples": workflow_marketplace.samples_enabled(connection, project_id)}
         except workflow_runtime.WorkflowError as error:
             raise _marketplace_refusal(error) from error
+
+
+def _holds(permission, project_id: str) -> bool:
+    """Whether the caller holds `permission` in this project (identity enforced); without
+    enforcement the route's own guard decided, as everywhere else."""
+    if not identity_guard.identity_enforced():
+        return True
+    ctx = identity_guard.REQUEST_IDENTITY.get()
+    if ctx is None:
+        return False
+    from boss_engine.identity import authz
+    from boss_engine.identity.scope import ResolvedScope
+
+    return authz.check(ctx, permission,
+                       ResolvedScope.in_project(ctx.principal.org_id, project_id)).allowed
+
+
+def _require_sample_load(connection, project_id: str, actor: str) -> None:
+    """LOADING A SAMPLE WRITES THE KNOWLEDGE GRAPH: the Library's "Load sample & add" needs what
+    Knowledge Graph › Documents needs (knowledge:manage), beside the route's workflow:install."""
+    from boss_engine.services.knowledge.service import MANAGE as KNOWLEDGE_MANAGE_ACT
+
+    if identity_guard.identity_enforced():
+        ctx = identity_guard.REQUEST_IDENTITY.get()
+        from boss_engine.identity import authz
+        from boss_engine.identity.scope import ResolvedScope
+
+        if ctx is None or not authz.check(
+                ctx, P.KNOWLEDGE_MANAGE,
+                ResolvedScope.in_project(ctx.principal.org_id, project_id)).allowed:
+            raise HTTPException(status_code=403, detail={
+                "error": "forbidden", "permission": P.KNOWLEDGE_MANAGE.value,
+                "message": "Loading the sample needs 'knowledge:manage' (owners and admins). "
+                           "Add it with your own connectors instead, or ask an owner."})
+    require_project_actor(connection, project_id, actor, KNOWLEDGE_MANAGE_ACT)
 
 
 @app.post("/v1/delivery-workflows/marketplace/install")
 @permit(P.WORKFLOW_INSTALL, scope=Scope.project(body="project_id"))
 def install_workflow_pack(payload: WorkflowPackBody) -> dict:
     """Install a pack: its workflows are copied into the project's own, each recording the pack
-    and version it came from. Installed already: brought to the pack's version."""
+    and version it came from. Installed already: brought to the pack's version.
+
+    The Library's Add (sample wireframes C–F): `dry_run` returns what it would add, writing
+    nothing (workflow_marketplace.preview); `with_samples` loads those Knowledge Graph samples
+    first, EACH IN ITS OWN TRANSACTION, then installs — so an install that fails keeps the
+    sample it loaded and says so (409 {error: install_failed, samples_loaded}), and Retry
+    without the samples resumes at the install; `on_clash` (keep_both | replace) answers a
+    workflow of the same key. The reply's `created` is what Undo removes."""
     payload = payload.payload()
     project_id = str(payload.get("project_id") or "").strip()
     pack_id = str(payload.get("pack_id") or "").strip()
     if not project_id or not pack_id:
         raise HTTPException(status_code=400, detail="project_id and pack_id are required")
     actor = _delivery_workflow_actor(payload)
+    samples = [str(k).strip() for k in payload.get("with_samples") or [] if str(k).strip()]
+    on_clash = str(payload.get("on_clash") or "").strip() or None
+    # REPLACE MINE RETIRES A TEAM'S WORKFLOW: the person must be able to delete workflows.
+    if on_clash == "replace" and not _holds(P.WORKFLOW_DELETE, project_id):
+        raise HTTPException(status_code=403, detail={
+            "error": "forbidden", "permission": P.WORKFLOW_DELETE.value,
+            "message": "Replacing your workflow needs 'workflow:delete'. Keep both instead, "
+                       "or ask an owner."})
     with begin(engine) as connection:
+        # WHO, FIRST: before any sample is loaded or anything is read for the Add.
         require_project_actor(connection, project_id, actor, "workflow_manage")
+        before = workflow_marketplace.standards_before(connection, project_id, pack_id)
+        # TURNING A SKILL ON OR GIVING ONE TO AN AGENT IS AN OWNER'S ACT (skill:manage,
+        # agent_ability:assign), not workflow:install's: without both, nothing is turned on and
+        # the workflows needing it are added Waiting on an Owner.
+        may_enable = (not workflow_marketplace.privileged_needs(connection, project_id, pack_id)
+                      or (_holds(P.SKILL_MANAGE, project_id)
+                          and _holds(P.AGENT_ABILITY_ASSIGN, project_id)))
+        if payload.get("dry_run"):
+            try:
+                return workflow_marketplace.preview(connection, project_id, pack_id,
+                                                    may_enable=may_enable)
+            except workflow_runtime.WorkflowError as error:
+                raise _marketplace_refusal(error) from error
+    loaded: list[dict] = []
+    if samples:
+        shipped = workflow_marketplace.SHIPPED_PACKS.get(pack_id)
+        unknown = [k for k in samples if not shipped or k not in shipped.samples]
+        if unknown:
+            raise HTTPException(status_code=422,
+                                detail=f"'{unknown[0]}' is not a sample of '{pack_id}'.")
+        with begin(engine) as connection:
+            _require_sample_load(connection, project_id, actor)
+        for key in samples:
+            try:
+                with begin(engine) as connection:
+                    loaded.append(workflow_marketplace.load_pack_sample(
+                        connection, project_id, key, actor))
+            except HTTPException:
+                raise
+            except Exception as error:  # noqa: BLE001 — said with the step it failed at
+                raise HTTPException(status_code=409, detail={
+                    "error": "sample_failed", "step": f"sample:{key}",
+                    "samples_loaded": [s["sample"] for s in loaded],
+                    "message": f"Loading the {workflow_marketplace.SAMPLES[key][0]} failed: "
+                               f"{str(error)[:300]}. Nothing was added."}) from error
+    with begin(engine) as connection:
         try:
-            return workflow_marketplace.install(connection, project_id, pack_id, actor)
+            result = workflow_marketplace.install(connection, project_id, pack_id, actor,
+                                                  on_clash=on_clash, may_enable=may_enable)
+            result = workflow_marketplace.with_seeded_by_samples(
+                connection, project_id, pack_id, before, result)
+            result["add_id"] = workflow_marketplace.record_add(
+                connection, project_id, pack_id, result, actor)
         except workflow_runtime.WorkflowError as error:
-            raise _marketplace_refusal(error) from error
+            if not loaded:
+                raise _marketplace_refusal(error) from error
+            refusal = _marketplace_refusal(error)
+            raise HTTPException(status_code=refusal.status_code, detail={
+                "error": "install_failed", "step": "install",
+                "samples_loaded": [s["sample"] for s in loaded],
+                "message": f"{', '.join(s['label'] for s in loaded)} loaded · install failed: "
+                           f"{refusal.detail}"}) from error
+    return {**result, "samples": loaded}
 
 
 @app.post("/v1/delivery-workflows/marketplace/uninstall")
 @permit(P.WORKFLOW_INSTALL, scope=Scope.project(body="project_id"))
 def uninstall_workflow_pack(payload: WorkflowPackBody) -> dict:
-    """Remove a pack's workflows (retired when they have runs). Refused while one is running."""
+    """Remove a pack's workflows (retired when they have runs). Refused while one is running.
+    With `add_id` (as an install returned it): Undo — only what that one Add made, as the
+    server recorded it."""
     payload = payload.payload()
     project_id = str(payload.get("project_id") or "").strip()
     pack_id = str(payload.get("pack_id") or "").strip()
@@ -27126,6 +27241,9 @@ def uninstall_workflow_pack(payload: WorkflowPackBody) -> dict:
     with begin(engine) as connection:
         require_project_actor(connection, project_id, actor, "workflow_manage")
         try:
+            if str(payload.get("add_id") or "").strip():
+                return workflow_marketplace.undo(connection, project_id, pack_id,
+                                                 str(payload["add_id"]).strip(), actor)
             return workflow_marketplace.uninstall(connection, project_id, pack_id, actor)
         except workflow_runtime.WorkflowError as error:
             raise _marketplace_refusal(error) from error

@@ -1,25 +1,46 @@
 # Guided Preview Plan & Operator Onboarding Guide — Northgate API Gateway
 
-**Program:** Guided Preview for 10–20 Developers (`api_gateway_onboarding` pack)  
+**Program:** Guided Preview for 10–20 Developers  
 **Reference Gateway:** **Northgate API Gateway** (neutral reference gateway; no customer-specific branding in product code, packs, or UI)  
 **Related Specs:** [PREVIEW_PLAN.md](../preview/PREVIEW_PLAN.md) · [PILOT_CHECKLIST.md](../preview/PILOT_CHECKLIST.md) · [API_GATEWAY_ONBOARDING.md](../design/API_GATEWAY_ONBOARDING.md) · [ONBOARDING.md](../preview/ONBOARDING.md)
 
+> **What runs today.** Partner onboarding runs as the **Onboard a config file** workflow. It reads
+> the checker, ruleset and contract tests from the gateway repository's own `.boss/` files. To set
+> it up on your own gateway, follow
+> [Onboard partner configs on your own API gateway](../community/ONBOARD_PARTNER_CONFIGS.md).
+> The `packages/specpack/packs/api_gateway_onboarding/` directory below is reference material:
+> BOSS's pack loader does not load it, and the workflow does not use it or
+> `services/api_gateway_onboarding.py`.
+
 ---
 
-## 1. Scope & Pack Artifacts
+## 1. Scope & Reference Material
 
 This guided preview equips a 10–20 developer platform cohort to automate partner tenant onboarding for the **Northgate API Gateway** through BOSS's governed workflow engine.
+
+What the **Onboard a config file** workflow uses:
+
+| What | Path | Role |
+|---|---|---|
+| Workflow | `engine/boss_engine/services/workflow_catalogue.py` (`onboard_config_file`) | Fix, review, checks, merge, staging, contract tests, Acceptance, production |
+| Checker declaration | `.boss/validators.yaml` in the gateway repository | Which checker runs on which files |
+| Ruleset | `.boss/rulesets/<name>.yaml` in the gateway repository | Severity and who may fix each finding |
+| Contract tests | `.boss/contract_tests.yaml` in the gateway repository | What staging must answer |
+| Northgate sample | `tests/e2e/fixtures/northgate-gateway/` | The three files filled in, with partner files |
+
+An older workflow spec, `packages/specpack/workflows/api_gateway_onboarding.yaml` (**Northgate API Gateway Onboarding**), is retired (`retired: true`). A new project does not get it. In a project that has it, BOSS takes it out of **Workflows** and renames its key `api_gateway_onboarding__retired`; its past runs are kept and still open. Use **Onboard a config file**. The Library's **API gateway onboarding** template, an editable copy of **Onboard a config file**, takes over the freed key `api_gateway_onboarding`.
+
+Reference material, **not loaded by BOSS's pack loader** (`specpack.list_available_packs` reads only `packs/*.yaml`) and not used by the workflow:
 
 | Artifact | Path | Role |
 |---|---|---|
 | Pack manifest | `packages/specpack/packs/api_gateway_onboarding/pack.yaml` | Declares pack metadata and governance invariants |
 | 20-rule API guideline book | `packages/specpack/packs/api_gateway_onboarding/rules/api-guidelines.yaml` | Non-engineer-readable security, format, API-design, and governance rules (`NG-001`–`NG-020`) |
 | Strict tenant JSON Schema | `packages/specpack/packs/api_gateway_onboarding/schemas/tenant-config.schema.json` | Draft 2020-12 strict schema (`additionalProperties: false`) for `tenants/<tenant>.yaml` |
-| Ready-to-run workflow | `packages/specpack/workflows/api_gateway_onboarding.yaml` | Native BOSS workflow spec validated by `workflows.normalise_workflow_spec` |
 | Onboarding & readiness engine | `engine/boss_engine/services/api_gateway_onboarding.py` | Validator, idempotent auto-fixer, staging/prod pipeline, and readiness evaluator |
 | Demo partner fixtures | `examples/api-gateway-onboarding/` | Neutral Northgate + Lumen Pay sample repository and reset script |
 
-**In scope:** tenant YAML validation (`NG-001`–`NG-020`), minimal idempotent fix PRs, governed staging `config_dir` deployment, contract + JWKS fail-closed + PII redaction verification, automatic staging rollback on check failure, single-approval production promotion with `bundle_sha256` byte identity, and canonical deduplicated receipts.
+**In scope:** tenant YAML validation (`NG-001`–`NG-020`), minimal idempotent fix PRs, governed staging `config_dir` deployment, contract + JWKS fail-closed + PII redaction verification, automatic staging rollback on check failure, two-person production promotion with `bundle_sha256` byte identity, and canonical deduplicated receipts.
 
 **Out of scope:** production customer traffic before readiness sign-off, unreviewed plaintext secrets, microVM execution claims (`BOSS_MICROVM_CLAIMS_FROZEN=true`), and air-gapped installs.
 
@@ -39,9 +60,9 @@ Complete once before inviting the 10–20 developer cohort:
    - Verify `BOSS_KMS_MASTER_KEY` is configured in `.env` so tenant vault references (`secret://northgate/tenants/<tenant>/...`) remain encrypted at rest and never appear in logs or PR diffs.
 4. **Northgate `config_dir` Targets**
    - Configure `BOSS_CONFIG_DEPLOY_ROOTS` (and `BOSS_CONFIG_RELOAD_URLS` / `BOSS_CONFIG_RELOAD_COMMANDS` if non-loopback).
-   - Register two `config_dir` targets for `Northgate API Gateway` via `config_deploy.create_config_target`:
+   - Register two `config_dir` targets for `Northgate API Gateway` in **Infra › Fleet › + Add › App target › Config folder**, or with `boss targets add config`:
      - `staging` (environment policy `requires_approval=false` optional once merge is reviewed)
-     - `production` (always requires a human approver; cannot be bypassed by policy or agent)
+     - `production` (always requires two people who did not request the run; cannot be bypassed by policy or agent)
 
 ---
 
@@ -76,9 +97,9 @@ assert report["verdict"] == "ready", report["blockers"]
 
 ---
 
-## 4. Single-Approval Production Flow
+## 4. Production Flow
 
-Every tenant onboarding PR follows a deterministic, auditable path with **one** human approval for production (never double-asking):
+Every tenant onboarding PR follows a deterministic, auditable path with **one** production card, approved by **two different people**, neither of them the requester:
 
 ```
 GitHub push/PR (tenants/<tenant>.yaml)
@@ -98,15 +119,15 @@ GitHub push/PR (tenants/<tenant>.yaml)
           │      3. PII redaction probe (log_raw_pii=false, declared pii_fields redacted)
           │      └─ Any failure → automatic staging rollback ChangeSet + Receipt
           │
-          └─► Single Production Approval Card (1 Decision, 1 ChangeSet)
-                 └─ Human approves once → byte-identical bundle_sha256 promoted
+          └─► One Production Approval Card (1 Decision, 1 ChangeSet)
+                 └─ Two people approve → byte-identical bundle_sha256 promoted
                                         → canonical Production Receipt (dedupe_key)
                                         → audit event trail complete (0 pending cards)
 ```
 
 ### Non-Negotiable Governance Invariants
 
-- **Never double-ask:** Production creates exactly one `ChangeSet` and one pending approval card. Approving that card promotes the exact staging `bundle_sha256` immediately without generating a second approval prompt.
+- **Never double-ask:** Production creates exactly one `ChangeSet` and one pending approval card. Once two different people approve that card, the exact staging `bundle_sha256` is promoted without a second card.
 - **Idempotent receipts:** Every rejection, staging deploy, staging rollback, and production promotion records a canonical `Receipt` keyed by a deterministic `dedupe_key`. Replaying the same GitHub event or approval produces **0 duplicate deploys**.
 - **Human-only production authority:** Agents (`agent:*`), bots, and non-human API keys are rejected when attempting to approve production promotions.
 - **Human-reserved security rules:** Plaintext secrets (`NG-006`) and sensitive paths like `/admin` or `/internal` (`NG-008`) are never silently fabricated or deleted by auto-fix — they remain explicitly open for human remediation.
@@ -115,7 +136,7 @@ GitHub push/PR (tenants/<tenant>.yaml)
 
 ## 5. Day-1 Operator & Developer Runbook
 
-1. **Validate a tenant file locally before opening a PR:**
+1. **Validate a tenant file locally before opening a PR:** run the repository's own checker, the one `.boss/validators.yaml` names (for Northgate, `go run ./cmd/gwlint validate <file> --json`). The snippet below runs the reference rules only; the workflow does not use it.
    ```python
    from pathlib import Path
    from boss_engine.services.api_gateway_onboarding import validate_tenant_config, autofix_tenant_config
@@ -129,7 +150,7 @@ GitHub push/PR (tenants/<tenant>.yaml)
    ```
 2. **Open a PR touching `tenants/<tenant>.yaml`:** BOSS validates the file automatically. If mechanical issues exist (missing auth, HTTP upstream, JWKS fail-open, raw PII logging, missing rate limit), review and merge BOSS's minimal fix PR.
 3. **Monitor staging & checks:** Once merged, verify staging deployment and the three verification suites (contract, JWKS fail-closed, PII redaction) show green on the run page.
-4. **Approve production once:** Open **Approvals**, verify the `bundle_sha256` matches staging, and approve the single production card. Confirm the production receipt and audit event appear under **Receipts** and **Activity**.
+4. **Approve production:** Open **Approvals**, verify the `bundle_sha256` matches staging, and approve the production card. A second person approves it too; the requester cannot. Confirm the production receipt and audit event appear under **Receipts** and **Activity**.
 
 ---
 

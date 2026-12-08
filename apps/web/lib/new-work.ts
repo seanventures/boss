@@ -383,3 +383,26 @@ export function keepNewWorkDraft(projectId: string, text: string, kind: WorkKind
   });
   return true;
 }
+
+// ── THE COMPOSER'S APP (UI walk 2026-12-07, P-1) ────────────────────────────────────────────────
+/** What the composer shows about the app Start builds onto. The engine offers only REAL apps
+ *  (new_work.app_choices: each repository's first app, and apps a person declared new), so a
+ *  project with one app never shows the picker. `choose`: several apps and none picked — a
+ *  question the picker on this page answers, never "go to another page". `held`: why Start
+ *  waits, in words a person acts on here. */
+export function composerApp(x: { appChoices: { runId: string; app: string }[]; appPick: string; anchorError: string; anchor: Anchor | null }): {
+  picker: boolean; choose: boolean; held: string;
+} {
+  const several = x.appChoices.length > 1;
+  const choose = several && !x.appPick && Boolean(x.anchorError);
+  const names = x.appChoices.slice(0, 3).map((c) => c.app).join(", ");
+  const held = choose
+    ? `This project has ${x.appChoices.length} apps (${names}${x.appChoices.length > 3 ? ", …" : ""}). Pick the one this changes under Application, or Create a new app.`
+    : x.anchorError ? `${x.anchorError}. Pick another app under Application, or Create a new app.` : "";
+  return { picker: several || Boolean(x.appPick) || Boolean(x.anchorError), choose, held };
+}
+
+/** "Minor Feature · Normal · Balanced · Standard · no issue": the picks folded into one line (W4a). */
+export function pickedWords(x: { workflow: string; priority: string; profile: string; quality: string; issue: string }): string {
+  return [x.workflow, x.priority, x.profile, x.quality, x.issue].map((w) => w.trim()).filter(Boolean).join(" · ");
+}

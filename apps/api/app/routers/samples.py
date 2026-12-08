@@ -48,8 +48,11 @@ class GatewayChoice(BaseModel):
 class SetupBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    job_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{6,64}$")
+    #: A key the console chooses so it can read the rows before this answers (in memory, per org).
+    setup_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{6,64}$")
     gateway: Optional[GatewayChoice] = None
+    #: The project open now: the org's "BOSS samples" switch is read through it.
+    project_id: Optional[str] = Field(default=None, max_length=120)
     #: Answer when the setup is done (the onboarding journey, a script); the console polls.
     wait: bool = False
     #: A pre-identity install's caller (ignored under identity: the signed-in person acts).
@@ -77,7 +80,8 @@ def _refused(error: Exception) -> JSONResponse:
     return JSONResponse(body, status_code=int(getattr(error, "status", 422) or 422))
 
 
-def _context(request: Request, legacy_actor: Optional[str] = None):
+def _context(request: Request, legacy_actor: Optional[str] = None,
+             project_id: Optional[str] = None):
     from apps.api.app import identity_guard
     from apps.api.app.routers.identity_access import require_permission
     from boss_engine.services.sample_projects import Context
@@ -92,7 +96,7 @@ def _context(request: Request, legacy_actor: Optional[str] = None):
         require_permission(None, permission, project_id, label="sample setup")
 
     return Context(settings=_settings, engine=_engine, auth=ctx, actor=actor,
-                   principal_id=principal, org_id=org, check=check)
+                   principal_id=principal, org_id=org, check=check, project_id=project_id)
 
 
 def _key_ok(key: str) -> None:
@@ -106,12 +110,14 @@ def _key_ok(key: str) -> None:
 
 @router.get("/v1/samples")
 @permit(P.TEMPLATE_READ, scope=Scope.org())
-def list_samples(request: Request) -> Any:
+def list_samples(request: Request, project_id: Optional[str] = None) -> Any:
+    """`project_id`: the project open now, through which the org's "BOSS samples" switch is
+    read (only a project of the caller's own organization counts)."""
     from boss_engine.services import sample_projects
 
-    ctx = _context(request)
+    ctx = _context(request, project_id=project_id)
     with begin(_engine) as connection:
-        return sample_projects.catalogue(connection, _settings, ctx.org_id)
+        return sample_projects.catalogue(connection, _settings, ctx.org_id, ctx.project_id)
 
 
 @router.post("/v1/samples/{sample_key}/setup")
@@ -121,9 +127,9 @@ def setup_sample(sample_key: str, request: Request, payload: SetupBody) -> Any:
 
     try:
         _key_ok(sample_key)
-        ctx = _context(request, payload.actor)
+        ctx = _context(request, payload.actor, payload.project_id)
         options = {"gateway": payload.gateway.model_dump(exclude_none=True)} if payload.gateway else {}
-        return sample_projects.start_setup(ctx, sample_key, job_id=payload.job_id,
+        return sample_projects.start_setup(ctx, sample_key, job_id=payload.setup_id,
                                            options=options, wait=payload.wait)
     except sample_projects.SampleError as error:
         return _refused(error)

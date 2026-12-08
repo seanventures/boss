@@ -1,0 +1,165 @@
+{
+  "agent_packs": {
+    "media_pack": [
+      "media_publisher",
+      "video_editor"
+    ]
+  },
+  "custom_steps": [
+    {
+      "binding_kind": "skill",
+      "inputs": [
+        {
+          "name": "media_artifact_id",
+          "required": true
+        },
+        {
+          "name": "title",
+          "required": true
+        },
+        {
+          "name": "description",
+          "required": false
+        }
+      ],
+      "label": "Publish to YouTube",
+      "skill_id": "publish_youtube",
+      "summary": "Upload the approved video as private."
+    }
+  ],
+  "description": "Post a video link and say what you want done to it in plain English. A video agent does the editing with the skills it holds; a publishing agent waits for you before it uploads.",
+  "example": "video-workflow",
+  "grants": {
+    "media_publisher": [
+      "publish_youtube"
+    ],
+    "video_editor": [
+      "media.fetch_link",
+      "media.fetch_image",
+      "media.read_document",
+      "video.trim",
+      "video.cut",
+      "video.reframe",
+      "video.caption",
+      "video.overlay_image",
+      "video.watermark",
+      "video.bookend"
+    ]
+  },
+  "key": "video_edit_and_publish",
+  "name": "Video edit and publish",
+  "skills": [
+    "media.fetch_link",
+    "media.fetch_image",
+    "media.read_document",
+    "video.trim",
+    "video.cut",
+    "video.reframe",
+    "video.caption",
+    "video.overlay_image",
+    "video.watermark",
+    "video.bookend",
+    "publish_youtube"
+  ],
+  "spec": {
+    "entry_step": "edit",
+    "input_schema": {
+      "properties": {
+        "asset_url": {
+          "description": "Optional. A link to a PICTURE or a short clip \u2014 ending slide, title card, logo, badge. Say in your instructions what it is for and the agent uses it accordingly: \"put the ending slide on the end\", \"keep the channel badge in the top-right corner\".\nWORTH KNOWING: converting landscape to portrait crops the sides, so a logo or badge sitting in a corner of the original is cut off. If you want it kept, link the image here and say where it goes \u2014 the agent fetches it and puts it back.",
+          "examples": [
+            "https://drive.google.com/file/d/FILE_ID/view"
+          ],
+          "format": "uri",
+          "title": "Picture or clip"
+        },
+        "description": {
+          "description": "Optional. Written in the brief, typed here, or left out.",
+          "title": "YouTube description"
+        },
+        "instructions": {
+          "description": "Plain English \u2014 say it the way you would to a person. The agent picks its own operations and their order from the skills it holds, so you describe the RESULT, not the steps.\nIt can keep a section, cut bits out of the middle, reframe to portrait or square, burn on a caption, put a picture on screen, add a logo, and join a title card or ending slide.\nTimecodes: seconds, M:SS or HH:MM:SS. If your timecodes came off the original recording, say so \u2014 each operation applies to the result of the one before it.\nGoing landscape to portrait CROPS THE SIDES, so anything in a corner of the original \u2014 a channel badge, a logo \u2014 is cut off. To keep it, link the image above and say where it belongs.\nIf it needs something it was not given, it says so rather than guessing.",
+          "examples": [
+            "Keep 3:42 to 4:50. Convert it to portrait for phones, taking the centre of the frame. The channel badge is already in the top corner \u2014 keep it exactly as it is. Put the ending slide on the end."
+          ],
+          "format": "textarea",
+          "title": "What you want done"
+        },
+        "title": {
+          "description": "Optional. Leave blank if your instructions point at a brief that contains it. The upload is PRIVATE either way, and YouTube refuses a video with no title, so the agent writes one from the brief if you have not.",
+          "title": "YouTube title"
+        },
+        "video_url": {
+          "description": "Optional. A direct link to the video file (.mp4, .mov) \u2014 needs no Google account \u2014 or a Google Drive share link, which needs Google connected. Not a YouTube or Vimeo page. Or leave it blank and put the link in your instructions.",
+          "examples": [
+            "https://drive.google.com/file/d/FILE_ID/view"
+          ],
+          "format": "uri",
+          "title": "Video link"
+        }
+      },
+      "required": [
+        "instructions"
+      ]
+    },
+    "steps": [
+      {
+        "approval": {
+          "mode": "auto"
+        },
+        "binding": {
+          "agent_work": true,
+          "inputs": {
+            "asset_url": {
+              "from_input": "asset_url"
+            },
+            "instructions": {
+              "from_input": "instructions"
+            },
+            "video_url": {
+              "from_input": "video_url"
+            }
+          },
+          "produces": [
+            "title",
+            "description"
+          ]
+        },
+        "captain": "video_editor",
+        "id": "edit",
+        "kind": "capability",
+        "next": [
+          "publish"
+        ]
+      },
+      {
+        "approval": {
+          "mode": "manual"
+        },
+        "binding": {
+          "custom_step": "@step:Publish to YouTube",
+          "inputs": {
+            "description": {
+              "field": "description",
+              "from_step": "edit",
+              "override_from_input": "description"
+            },
+            "media_artifact_id": {
+              "field": "media_artifact_id",
+              "from_step": "edit"
+            },
+            "title": {
+              "field": "title",
+              "from_step": "edit",
+              "override_from_input": "title"
+            }
+          }
+        },
+        "captain": "media_publisher",
+        "id": "publish",
+        "kind": "capability",
+        "next": []
+      }
+    ]
+  }
+}

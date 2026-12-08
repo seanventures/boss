@@ -370,6 +370,11 @@ KINDS: tuple[ObjectKind, ...] = (
     UniqueProjectKind("receipt", "SELECT project_id FROM receipts WHERE id = :id "
                                  "UNION SELECT project_id FROM receipts WHERE dedupe_key = :id "
                                  "AND NOT EXISTS (SELECT 1 FROM receipts WHERE id = :id)"),
+    # workflow_marketplace.record_add: one Library Add, written down as a receipt keyed
+    # `pack-add:<add_id>`; Undo (POST …/marketplace/uninstall {add_id}) names it.
+    UniqueProjectKind("workflow_pack_add", "SELECT project_id FROM receipts "
+                                           "WHERE dedupe_key = 'pack-add:' || :id "
+                                           "AND effect_kind = 'workflow.pack_add'"),
     SecurityScanRunKind(),
     # The app platform (APP_TEMPLATES_AND_SECURITY_LOOP.md; S0 day-1 interfaces)
     ObjectKind("security_scan", "security_scans"),
@@ -518,6 +523,8 @@ ID_PARAM_KINDS: dict[str, tuple[str, ...]] = {
     "project_id": ("project",), "project_ids": ("project",), "scope_id": ("project",),
     "request_id": ("access_request",),
     "act_id": ("agent_act",),
+    #: one Library Add (workflow_marketplace.record_add), undone by POST …/marketplace/uninstall
+    "add_id": ("workflow_pack_add",),
     "agent_group_version_id": ("agent_group_version",),
     "allocation_id": ("budget_allocation", "resource_allocation"),
     "parent_allocation_id": ("budget_allocation", "resource_allocation"),
@@ -771,6 +778,9 @@ NON_OBJECT_IDS: dict[str, str] = {
     "idp_binding_id": _IDENTITY,
     "publish_id": ("a label echoed onto a tenant handoff paper (tenant_handoff, no project): "
                    "nothing is read by it"),
+    #: POST /v1/samples/{key}/setup (BOSSAPP-1592): the console's own key for the setup it starts,
+    #: held in memory per org (sample_projects._JOBS) and never a row
+    "setup_id": _IDEMPOTENCY,
 }
 
 
