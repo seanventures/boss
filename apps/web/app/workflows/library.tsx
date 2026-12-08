@@ -28,6 +28,7 @@ import { AgentAvatar } from "../agent-avatar";
 import { agentMeta } from "../agent-chip";
 import { onChanged } from "../changed";
 import { formatDateTime } from "../../lib/datetime";
+import { useKeptState } from "../../lib/kept-view-state";
 import { openDockAbout } from "../../lib/dock-subject";
 import { missingRequired, workflowInputFields } from "../../lib/workflow-inputs";
 import { ReadinessPanel, unaccepted, useWorkflowReadiness } from "../workflow-readiness-ui";
@@ -333,7 +334,10 @@ export function Library(props: LibraryProps) {
   const [building, setBuilding] = useState(false);
   // STANDARDS FOLD TO A COUNT while the project has none of its own (wireframes A6): the BOSS
   // packs fill the page; the standards are seeded anyway.
-  const [standardsOpen, setStandardsOpen] = useState<boolean | null>(null);
+  // Kept across the start form, like See all (lib/kept-view-state; UI re-walk 2 M-8).
+  const [standardsKept, keepStandards] = useKeptState(`library.standards.${projectId}`, null);
+  const standardsOpen = standardsKept === null ? null : standardsKept === "1";
+  const setStandardsOpen = (open: boolean) => keepStandards(open ? "1" : "0");
   // With the org's BOSS samples off, nothing fills an empty Library: Standards open.
   const [bossShown, setBossShown] = useState(true);
   useEffect(() => {

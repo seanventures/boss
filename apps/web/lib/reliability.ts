@@ -48,6 +48,19 @@ async function getJson<T>(path: string): Promise<T | null> {
   }
 }
 
+/** Incident statuses that are over: a Try example never picks one. */
+const CLOSED_INCIDENT = new Set(["resolved", "dismissed", "closed"]);
+
+/** The project's newest open incident's id, or null when it has none (an example's pick,
+ *  lib/workflow-inputs EXAMPLE_PICK_KINDS). */
+export async function newestOpenIncident(projectId: string): Promise<string | null> {
+  const q = `project_id=${encodeURIComponent(resolveProjectId(projectId))}`;
+  const got = await getJson<{ items: ReliabilityIncident[] }>(`/v1/reliability/incidents?${q}&limit=30`);
+  const open = (got?.items ?? []).filter((i) => !CLOSED_INCIDENT.has(i.status));
+  open.sort((a, b) => String(b.last_seen).localeCompare(String(a.last_seen)));
+  return open[0]?.id ?? null;
+}
+
 export async function fetchReliabilityFeed(projectId = PROJECT_ID): Promise<ReliabilityFeed> {
   const resolved = resolveProjectId(projectId);
   const q = `project_id=${encodeURIComponent(resolved)}`;

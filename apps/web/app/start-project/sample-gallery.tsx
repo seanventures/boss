@@ -99,6 +99,23 @@ export function connectMissing(g: GatewayChoice): string | null {
   return missing.length ? `Fill in ${missing.join(" and ")}` : null;
 }
 
+/** WHY SET UP SAMPLE IS HELD for a connected gateway, or null (its disabled button's tooltip).
+ *  One rule for the button and the confirm's gateway row (UI re-walk 2 N-9): the gateway must be
+ *  filled in, open to this person, and CHECKED (Use this gateway) with no refusal. A refused
+ *  plan held only the form, and Set up sample posted the refused gateway into the step-up. */
+export function setupHeldBy(g: GatewayChoice, plan: ConnectPlan | null, denied: string | null): string | null {
+  if (g.mode !== "connect") return null;
+  if (denied) return "Connect yours is not open to you: choose Stand-in to set it up";
+  const missing = connectMissing(g);
+  if (missing) return `${missing} to set it up`;
+  if (!plan) return "Press Use this gateway first: BOSS checks it before setup";
+  if (!plan.ok) {
+    const why = plan.problems[0] ?? (plan.reload.ok ? "" : plan.reload.words ?? "");
+    return `BOSS refused this gateway${why ? `: ${why}` : ""}`;
+  }
+  return null;
+}
+
 function Flow({ steps, testid }: { steps: string[]; testid?: string }) {
   return (
     <span className="smp-flow" data-testid={testid}>
@@ -149,6 +166,8 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
   const [more, setMore] = useState(false);
   const [refusal, setRefusal] = useState<PendingRefusal | null>(null);
   const item = byKey(selected);
+  /** Set up sample held for the gateway (setupHeldBy): said as its tooltip and in the gateway row. */
+  const heldBy = item?.kind === "gateway" ? setupHeldBy(gateway, connectPlan, connectDenied) : null;
   // The sample project being set up (once it exists): Connect yours reads its hosts there.
   const sampleProjectId = job?.project_id ?? item?.existing?.project_id ?? null;
   // Connect your gateway's folders and Fleet hosts, read once the form opens.
@@ -260,7 +279,8 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
 
   // ── the presses ────────────────────────────────────────────────────────────────────────────
   const setUp = async () => {
-    if (!item || busy) return;
+    // ⌘↵ reaches here too: a held setup (a refused or unchecked gateway) is never posted.
+    if (!item || busy || heldBy) return;
     if (item.kind === "app") { helloWorld.run(); return; }
     setBusy("setup"); setError(null);
     // The confirm stays up (its button spinning) while the person confirms it's them; progress
@@ -447,7 +467,12 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
               ? `Your gateway${gateway.base_url ? ` at ${gateway.base_url}` : ""} · BOSS checks it answers`
               : r.key === "gateway" && gateway.mode === "none" ? "None for now · Try it waits until a gateway exists"
               : r.key === "approvers" && seats === "keep" ? "Seats left as they are · name approvers in Identity › Approval seats" : r.detail}</span>
-            <span className="npx-tag" data-tone={approvers ? "amber" : "blue"}>{approvers ? "Production needs a 2nd" : "New"}</span>
+            {r.key === "gateway" && heldBy ? (
+              <span className="npx-tag" data-tone="amber" data-testid="smp-confirm-gateway-held" title={heldBy}>
+                {connectPlan && !connectPlan.ok ? "Refused" : "Not checked"}</span>
+            ) : (
+              <span className="npx-tag" data-tone={approvers ? "amber" : "blue"}>{approvers ? "Production needs a 2nd" : "New"}</span>
+            )}
           </div>
         );
       })}
@@ -771,10 +796,8 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
           <span className="npx-spacer" />
           <button type="button" className="npx-btn" data-kind="ghost" data-testid="smp-back" title="Back to the samples" onClick={() => setView("gallery")}>
             <ArrowLeft size={13} aria-hidden /> Back</button>
-          <GatedButton permission="project:create" className="npx-primary" data-testid="smp-setup-go" disabled={!!busy || (gateway.mode === "connect" && !connectReady(gateway))}
-                       title={gateway.mode === "connect" && !connectReady(gateway)
-                         ? (connectDenied ? "Connect yours is not open to you: choose Stand-in to set it up" : `${connectMissing(gateway)} to set it up`)
-                         : "Creates everything listed · asks you to confirm it's you first (⌘↵)"} onClick={() => void setUp()}>
+          <GatedButton permission="project:create" className="npx-primary" data-testid="smp-setup-go" disabled={!!busy || !!heldBy}
+                       title={heldBy ?? "Creates everything listed · asks you to confirm it's you first (⌘↵)"} onClick={() => void setUp()}>
             {busy === "setup" ? <CircleNotch size={15} className="npx-spin" aria-hidden /> : <Play size={14} weight="fill" aria-hidden />} {busy === "setup" ? "Starting…" : "Set up sample"}<span className="npx-kbd2" aria-hidden>⌘↵</span>
           </GatedButton>
         </>

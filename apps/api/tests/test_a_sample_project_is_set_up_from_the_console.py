@@ -22,6 +22,7 @@ real routes, signed in, under enforce:
 from __future__ import annotations
 
 import socket
+import uuid
 import urllib.request
 
 import pytest
@@ -124,6 +125,33 @@ def test_connect_yours_refuses_loopback_at_the_preflight(engine, client, tmp_pat
     plan = loop.json()["plan"]
     assert plan["ok"] is False and "loopback" in plan["problems"][0].lower(), plan
     assert fine.json()["plan"]["ok"] is True, fine.text
+
+
+def test_setup_refuses_the_gateway_the_preflight_refused_before_anything_exists(engine, client):
+    """RE-WALK 2 N-9: Set up sample posted the loopback gateway the preflight had refused. The
+    setup refuses it too (422 gateway_refused, the preflight's own words), and no project and no
+    job is made. Authorization stays first: the route's project:create is checked before it."""
+    world = _world(engine)
+    with engine.connect() as db:
+        before = db.execute(text("SELECT count(*) FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
+                                 "WHERE w.org_id = :o"), {"o": world.org}).scalar()
+    refused = _setup(world, client, gateway={"mode": "connect", "base_url": "http://127.0.0.1:8080",
+                                             "directory": "/srv/tenants"})
+    assert refused.status_code == 422, refused.text
+    body = refused.json()
+    body = body.get("detail", body)
+    assert body["error"] == "gateway_refused" and "loopback" in body["message"].lower(), body
+    assert "retry the step" not in body["message"]
+    with engine.connect() as db:
+        after = db.execute(text("SELECT count(*) FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
+                                "WHERE w.org_id = :o"), {"o": world.org}).scalar()
+    assert after == before
+    # Without project:create the answer is the refusal of authority, never the gateway's words.
+    nobody = world.person(f"smp-nobody-{uuid.uuid4().hex[:6]}")
+    denied = _setup(world, client, ctx=world.ctx(nobody),
+                    gateway={"mode": "connect", "base_url": "http://127.0.0.1:8080", "directory": "/srv/tenants"})
+    assert denied.status_code == 403, denied.text
+    assert "loopback" not in denied.text
 
 
 def test_one_press_sets_the_whole_sample_up_for_real(engine, client):

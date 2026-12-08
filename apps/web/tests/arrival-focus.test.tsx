@@ -87,4 +87,30 @@ describe("arrival focus", () => {
     expect(scrolled).toHaveBeenCalledTimes(1);
     expect(place()!.getAttribute(ARRIVED_ATTR)).toBe("true");
   });
+
+  it("clicked through from another area: waits until its area is shown, then arrives (re-walk 2 N-2)", async () => {
+    // The console renders every area and reveals one with CSS: Documents is mounted, hidden,
+    // when Library's link is followed. Arriving then scrolled nothing and left the page at top.
+    const scrolled = vi.fn();
+    (HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = scrolled;
+    host = document.createElement("div");
+    host.style.display = "none";
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => { root!.render(<Page />); });
+    await act(async () => { showLate(true); });
+    window.history.pushState(null, "", "/?area=knowledge&kg_tab=documents&kg_focus=dq-rulebook");
+    await act(async () => { window.dispatchEvent(new PopStateEvent("popstate")); });
+    await wait(120);
+    expect(scrolled).not.toHaveBeenCalled();
+    expect(place()!.getAttribute(ARRIVED_ATTR)).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("kg_focus")).toBe("dq-rulebook");
+    // The console reveals the area (an attribute above the page changes).
+    await act(async () => { host!.style.display = ""; });
+    await wait(30);
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(place()!.getAttribute(ARRIVED_ATTR)).toBe("true");
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("load");
+    expect(new URLSearchParams(window.location.search).get("kg_focus")).toBeNull();
+  });
 });

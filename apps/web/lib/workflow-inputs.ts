@@ -152,6 +152,38 @@ export function fileStartExtras(schema: unknown, supplied: Record<string, string
   return out;
 }
 
+/** A workflow's own example (workflow_catalogue.example_for): keyed by its start form's field
+ *  names, with a value for every field the form requires. `picks` names fields whose value is
+ *  one of the project's records (an incident), chosen by `EXAMPLE_PICK_KINDS`. */
+export type WorkflowExample = {
+  title?: string;
+  directive?: string;
+  picks?: Record<string, string>;
+  [field: string]: unknown;
+};
+
+/** The record kinds an example may pick, and how: the project's newest open one. */
+export const EXAMPLE_PICK_KINDS = ["incident"] as const;
+
+/** TRY EXAMPLE FILLS THE FORM (UI re-walk 2 L-6 / M-1): the example's value for every field the
+ *  start form declares, by the field's own name, plus an example file's text. API partner
+ *  onboarding's form (Original file, Where the fixed file goes, Title) opened empty because only
+ *  `title` and `directive` were read off the example, into the brief, never into the form. */
+export function exampleInputs(schema: unknown, example: WorkflowExample | null | undefined): Record<string, string> {
+  if (!example) return {};
+  const out: Record<string, string> = {};
+  const names = new Set(workflowInputFields(schema).map((f) => f.name));
+  // The uploaded file's text travels with its name, though the form draws only the name.
+  if (names.has("start_from")) names.add("start_from_content");
+  for (const name of names) {
+    const raw = example[name];
+    const value = Array.isArray(raw) ? raw.map(String).join("\n")
+      : typeof raw === "string" || typeof raw === "number" || typeof raw === "boolean" ? String(raw) : "";
+    if (value.trim()) out[name] = value;
+  }
+  return out;
+}
+
 /** The starting values: each field's declared default, and "no" for a yes/no without one —
  *  an unticked box is an answer. */
 export function defaultInputs(fields: WorkflowInputField[]): Record<string, string> {

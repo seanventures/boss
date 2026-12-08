@@ -56,3 +56,49 @@ def test_every_knowledge_fix_lands_on_a_marked_place():
     for pack_id, needs in market.KNOWLEDGE_NEEDS.items():
         for _key, _label, _detail, _action, focus in needs:
             assert f'data-focus-key="{focus}"' in source, (pack_id, focus)
+
+
+def _unfilled(schema: dict, example: dict) -> list[str]:
+    """Required start-form fields the example leaves blank (a pick counts as filled)."""
+    picks = example.get("picks") or {}
+    return [f for f in schema.get("required") or []
+            if f not in picks and not (str(example.get(f) or "").strip()
+                                       if not isinstance(example.get(f), list) else example[f])]
+
+
+def test_every_example_fills_every_required_field_of_its_start_form():
+    """UI re-walk 2 L-6 / M-1: API partner onboarding's Try example opened its form with
+    Original file, Where the fixed file goes and Title empty. An example is keyed by its start
+    form's own field names and carries a value for every field that form requires, so Try
+    example can start as is; a project record (an incident) is a pick, never a made-up id."""
+    checked = 0
+    for entry in catalogue.CATALOGUE:
+        key = catalogue.brief_key_of(entry)
+        if not key:
+            continue
+        example = catalogue.example_for(key)
+        schema = catalogue.input_schema_for(entry)
+        assert not _unfilled(schema, example), (entry["key"], _unfilled(schema, example))
+        assert set(example.get("picks") or {}) <= set(catalogue.EXAMPLE_PICKS), entry["key"]
+        checked += 1
+    for pack_id, shipped in market.SHIPPED_PACKS.items():
+        if shipped.manifest:
+            continue
+        for w in market._shipped_workflows(None, "p", shipped, frozenset()):  # noqa: SLF001
+            example = catalogue.example_for(market.workflow_row(w)["brief_key"])
+            schema = w["spec"].get("input_schema") or {}
+            assert not _unfilled(schema, example), (pack_id, w["key"], _unfilled(schema, example))
+            checked += 1
+    assert checked >= 30
+
+
+def test_a_file_examples_original_file_comes_with_its_text():
+    example = catalogue.example_for("onboard_config_file")
+    assert example["start_from"] and example["target_path"] and example["title"]
+    assert "tenant" in example["start_from_content"]
+
+
+def test_an_incident_is_picked_never_invented():
+    example = catalogue.example_for("incident_response")
+    assert "incident_id" not in example
+    assert example["picks"] == {"incident_id": "incident"}

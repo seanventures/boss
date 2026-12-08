@@ -282,6 +282,21 @@
   background: var(--boss-c-eeb6e2d822); min-width: 0; align-self: start; display: flex; flex-direction: column; gap: 16px;
 }
 .np-plan-body { display: flex; flex-direction: column; gap: 16px; }
+/* THE RAIL SIZES ITS ROWS BY ITS OWN WIDTH, not the window's (UI re-walk 2 M-2: at 800 px the
+   step notes wrapped one word per line beside the agent's name, and a long step ran under its
+   face). Narrow, the agent goes under the step and the note gets the row. */
+.np-plan { container-type: inline-size; }
+@container (max-width: 380px) {
+  .np-timeline li { grid-template-columns: 1.47368rem minmax(0, 1fr); row-gap: 2px; }
+  .np-timeline li > .np-who { grid-column: 2; white-space: normal; }
+}
+/* A WORKFLOW'S OWN FORM (data-mode="form") is a few fields beside a long plan: the plan gets
+   the wider column, so neither leaves a big empty area. */
+.np[data-mode="form"] .np-body { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); }
+.np-upload { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.np-upload-btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; min-height: 40px; }
+.np-upload input[type="file"]:focus-visible + .np-upload-btn { outline: 2px solid var(--teal); outline-offset: 2px; }
+.np-upload-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
 .np-plan-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
 .np-plan-head h3 { margin: 0; font: 600 0.78947rem var(--sans); }
 .np-flow {
@@ -455,6 +470,13 @@
 /* A NARROW DESKTOP: the brief keeps its width; the side cards go to two across. */
 @media (max-width: 1180px) {
   .np-conn-grid, .np-ideas-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* A TABLET OR A NARROW WINDOW (≤1080 px, 768 included): the panes stack, the plan full width
+   under the brief, so neither column is squeezed to a strip (UI re-walk 2 M-2). */
+@media (max-width: 1080px) {
+  .np-body, .np[data-mode="form"] .np-body { grid-template-columns: minmax(0, 1fr); }
+  .np-plan { margin: 0 26px 26px; }
 }
 
 /* A PHONE: the panes stack, the plan folds to its one-line summary, every target ≥44px. */

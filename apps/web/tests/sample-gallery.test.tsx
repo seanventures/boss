@@ -324,6 +324,43 @@ describe("I · confirm and J · progress", () => {
     expect(posted(calls, `/v1/samples/${GW}/setup`)).toHaveLength(0);
   });
 
+  // UI re-walk 2 N-9: the loopback refusal showed, but Set up sample stayed enabled and posted
+  // the refused gateway into the step-up (the passkey sheet opened).
+  it("a refused gateway holds Set up sample (tooltip says why, ⌘↵ too) until it is changed and passes", async () => {
+    const why = "Your gateway's health URL is http://127.0.0.1:8080/readyz, a loopback address (127.0.0.1).";
+    let refuse = true;
+    const calls = stubFetch((c) => {
+      if (c.path === `/v1/samples/${GW}/connect-options`) {
+        if (!c.search.includes("base_url")) return { body: OPTIONS };
+        return { body: { ...OPTIONS, plan: refuse ? { ...PLAN_OK, ok: false, problems: [why] } : PLAN_OK } };
+      }
+      return c.method === "POST" ? { body: job({ project: "running" }) } : undefined;
+    });
+    await mountGallery(LIST(), { initialKey: GW });
+    await click(tid("smp-gw-connect"));
+    await type(tid("smp-gw-form-base"), "http://127.0.0.1:8080");
+    await type(tid("smp-gw-form-dir"), "/srv/gateways/tenants");
+    // Filled in but not checked: held.
+    expect(tid("smp-setup-go")!.hasAttribute("disabled")).toBe(true);
+    expect(tid("smp-setup-go")!.getAttribute("title")).toContain("Use this gateway");
+    await click(tid("smp-gw-form-go"));
+    expect(tid("smp-gw-form-plan")!.textContent).toContain("loopback");
+    const go = tid("smp-setup-go")!;
+    expect(go.hasAttribute("disabled")).toBe(true);
+    expect(go.getAttribute("title")).toBe(`BOSS refused this gateway: ${why}`);
+    expect(tid("smp-confirm-gateway-held")!.textContent).toBe("Refused");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })); });
+    expect(posted(calls, `/v1/samples/${GW}/setup`)).toHaveLength(0);
+    // Changed to a reachable address and checked: open again.
+    refuse = false;
+    await type(tid("smp-gw-form-base"), "https://192.0.2.40");
+    await click(tid("smp-gw-form-go"));
+    expect(tid("smp-setup-go")!.hasAttribute("disabled")).toBe(false);
+    expect(tid("smp-confirm-gateway-held")).toBeNull();
+    await click(tid("smp-setup-go"));
+    expect(posted(calls, `/v1/samples/${GW}/setup`)[0].body).toMatchObject({ gateway: { mode: "connect", base_url: "https://192.0.2.40" } });
+  });
+
   it("Use this gateway says what is missing until the form can be checked; a failed check says why in the form", async () => {
     stubFetch((c) => (c.path === `/v1/samples/${GW}/connect-options`
       ? (c.search.includes("base_url") ? { status: 500, body: { error: "boom", message: "The check failed." } } : { body: OPTIONS })

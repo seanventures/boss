@@ -6394,6 +6394,17 @@ def create_project_endpoint(request: Request, payload: ProjectCreateBody) -> Any
             return False
         return True
 
+    def may_read(project_id: str) -> bool:
+        # A KEYED SAMPLE IS RETURNED ONLY TO A CALLER WHO MAY READ IT (BOSSAPP-1617), the bar
+        # GET /v1/samples already holds: anyone else gets their own sample project.
+        from .routers.identity_access import require_permission as _require_permission
+
+        try:
+            _require_permission(None, P.PROJECT_READ.value, project_id, label="sample read")
+        except HTTPException:
+            return False
+        return True
+
     with begin(engine) as connection:
         if not identity_guard.identity_enforced() and principal and current_transport_authenticated.get():
             # Pre-identity installs: the same bar as running the bootstrap seed (member_manage on
@@ -6405,7 +6416,7 @@ def create_project_endpoint(request: Request, payload: ProjectCreateBody) -> Any
                 description=body.get("description"), actor=actor, principal=principal,
                 entitlements=entitlements, members=members, specpack=specpack,
                 project_type=body.get("project_type"),
-                sample_key=body.get("sample_key"), may_adopt=may_adopt,
+                sample_key=body.get("sample_key"), may_adopt=may_adopt, may_read=may_read,
             )
         except project_service.ProjectExists as clash:
             raise HTTPException(status_code=409, detail={

@@ -451,6 +451,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Shift swap board",
+        "directive": "A shift-swap board where staff offer a shift they cannot work, colleagues claim it, and the manager approves the swap. Used on a phone, mid-shift."
       }
     },
     {
@@ -811,6 +815,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Export swaps as CSV",
+        "directive": "In the existing Shift swap board: add a 'Download CSV' button to the approvals page that exports this month's approved swaps."
       }
     },
     {
@@ -1041,6 +1049,10 @@
         "more_tests": false,
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Recipe box",
+        "directive": "A recipe box: save recipes with ingredients and steps, search them by ingredient, and mark favourites. One page, no accounts."
       }
     },
     {
@@ -1454,6 +1466,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Recurring shift swaps",
+        "directive": "Let staff offer a recurring shift (every Tuesday for six weeks) in one action, with the manager approving the series or individual dates."
       }
     },
     {
@@ -1790,6 +1806,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Approvals page 500",
+        "directive": "In the Shift swap board, the approvals page returns HTTP 500 when a swap has no claimant. It should list the swap as unclaimed instead."
       }
     },
     {
@@ -2082,6 +2102,13 @@
         "more_tests": false,
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Order API: 18% of requests failing",
+        "directive": "Respond to the incident: Order API (staging): 18% of requests failing.",
+        "picks": {
+          "incident_id": "incident"
+        }
       }
     },
     {
@@ -2215,6 +2242,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Is a shift-swap app worth building?",
+        "directive": "Do hourly-staff teams of 20-200 people already have a good way to swap shifts, and would a manager pay for one that enforces approval rules?"
       }
     },
     {
@@ -2608,6 +2639,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Rota API",
+        "directive": "A small HTTP service that stores weekly rotas and answers 'who is on shift at time T' for other apps, with a health check and request metrics."
       }
     },
     {
@@ -2974,6 +3009,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "One-tap shift claim",
+        "directive": "Make claiming an offered shift one tap on a phone, with a clear confirmation and an undo for ten seconds."
       }
     },
     {
@@ -3365,6 +3404,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Harden swap approvals",
+        "directive": "Make sure only a shift's own manager can approve its swap: check for IDOR on the approve endpoint and for CSRF on the approvals form."
       }
     },
     {
@@ -3663,6 +3706,11 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Security review: Shift swap board",
+        "directive": "Check the approvals flow for injection and missing headers.",
+        "app_key": "shift-swap-board"
       }
     },
     {
@@ -4054,6 +4102,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Split shift times by timezone",
+        "directive": "Store shift start and end as UTC plus the site's timezone instead of local time, migrating existing rows, with a rollback that restores the old columns."
       }
     },
     {
@@ -4491,6 +4543,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Audit log for approvals",
+        "directive": "Record every swap approval and rejection in an append-only audit log with who, when and why, retained for a year."
       }
     },
     {
@@ -4888,6 +4944,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Slack swap alerts",
+        "directive": "Post a message to the team's Slack channel when a shift is offered, and update it when the swap is claimed or approved."
       }
     },
     {
@@ -5286,6 +5346,11 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Retire the legacy swap form",
+        "directive": "Remove the old paper-style swap request form now that the board replaces it; redirect its URL to the board.",
+        "notify_channel": "email:team@example.com"
       }
     },
     {
@@ -6339,6 +6404,10 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Team lunch poll",
+        "directive": "A lunch poll for a team: anyone proposes places, everyone votes once, the poll closes at 11:30 and shows the winner. Later: recurring polls, dietary tags and a Slack reminder."
       }
     },
     {
@@ -6475,6 +6544,13 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Rules in loan disbursement",
+        "directive": "Which dates, amounts and loan states allow a disbursement, and who may approve one.",
+        "scope": [
+          "pkg:owner/app:core:com.example.loans.disbursement"
+        ]
       }
     },
     {
@@ -6567,6 +6643,11 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Rules of the Loan DQ Rulebook v3.2",
+        "directive": "Read every rule card; the retired rules in the change log are not in force.",
+        "document_id": "kgn_rulebookdemo01"
       }
     },
     {
@@ -6662,6 +6743,11 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Trace Reg Z 1026.36(c) to repayment code",
+        "directive": "Check whether our repayment service credits payments as of the date of receipt and handles prepayments the way this clause requires.",
+        "document_id": "kgn_regz102636demo01"
       }
     },
     {
@@ -7181,6 +7267,11 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Investigate Reg Z 1026.36(c) clause",
+        "directive": "Check whether the connected repayment code and any prior incidents already cover crediting payments as of the date of receipt.",
+        "subject_id": "kgn_regz102636demo01"
       }
     },
     {
@@ -7905,6 +7996,12 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Reg Z 1026.36(c)(1)(i) repayment order",
+        "directive": "Check whether the connected repayment code and INC-2088's incident already cover crediting payments interest-first.",
+        "document_id": "kgn_regz102636doc001",
+        "subject_id": "kgn_regz102636demo01"
       }
     },
     {
@@ -8495,6 +8592,11 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Investigate ALERT-1",
+        "alert_id": "ALERT-1",
+        "directive": "The payroll fan-out on Harbor Point Cafe's payroll account."
       }
     },
     {
@@ -10577,6 +10679,11 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Investigate DQX-0588 v2 on COB 2026-10-05",
+        "exception_group_id": "EXG-20261005-0003",
+        "directive": "Principal outstanding no longer reconciles to its components."
       }
     },
     {
@@ -10722,6 +10829,11 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Escalation sweep",
+        "as_of": "2026-10-09",
+        "directive": "Run the daily escalation sweep across every open DQ incident."
       }
     },
     {
@@ -10805,6 +10917,11 @@
         },
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "DQ Monitor intake for COB 2026-10-07",
+        "cob": "2026-10-07",
+        "directive": "Ingest the latest COB and investigate all Error exception groups."
       }
     },
     {
@@ -11269,6 +11386,22 @@
         "checks_must_pass": true,
         "output_schema": {},
         "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Lumen Pay tenant onboarding",
+        "start_from": "lumen-pay.yaml",
+        "target_path": "config/tenants/lumen-pay.yaml",
+        "directive": "Fix the file this run started from so the repository's own checkers pass. Keep it a minimal edit of that file: change only what a finding asks for, add nothing it does not, and leave a finding the repository's rules say a person must decide for that person.",
+        "acceptance_criteria": [
+          "The tenant file passes the repository's checker; any finding it still reports that the rules reserve for a person is listed for that person (none when the checker passes)",
+          "No secret is written in the committed tenant file",
+          "Staging answers its health check (/healthz returns 200)",
+          "A request to /v1/payments without a token is refused with 401",
+          "/v1/admin/accounts is not published (403 or 404)",
+          "Every route of the tenant has a rate limit and a request-size cap",
+          "Every upstream of the tenant is reached over https"
+        ],
+        "start_from_content": "# Lumen Pay's first tenant file, as the partner sends it. Broken on purpose for the demo.\ntenant: lumen-pay\nowner: \"Lumen Pay Platform Team\"\ncontact: \"platform@lumenpay.example\"\ntier: standard\ndata_classification: pii\nroutes:\n  - path: /v1/payments\n    description: \"List recent payments for the authenticated merchant.\"\n    methods: [\"GET\"]\n    upstream: lumen-pay-core\n    auth:\n      type: jwt\n      issuer: \"https://issuer.lumenpay.example\"\n      audience: \"northgate\"\n      scopes: [\"payments.read\"]\n      jwks_url: \"https://issuer.lumenpay.example/.well-known/jwks.json\"\n      api_key: \"demo-not-a-real-key-0000\"\n    cors:\n      allow_origins: [\"*\"]\n      allow_credentials: true\n  - path: /v1/admin/accounts\n    description: \"Internal account admin surface, never meant for tenants.\"\n    methods: [\"GET\"]\n    upstream: lumen-pay-core\n    auth:\n      type: jwt\n      issuer: \"https://issuer.lumenpay.example\"\n      audience: \"northgate\"\n      scopes: [\"admin.read\"]\n      jwks_url: \"https://issuer.lumenpay.example/.well-known/jwks.json\"\n    rate_limit:\n      rps: 10\n      burst: 10\nupstreams:\n  lumen-pay-core:\n    url: \"http://lumen-pay-core.internal.example\"\n    timeout_ms: 2000\n"
       }
     }
   ],
