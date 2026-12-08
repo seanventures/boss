@@ -759,3 +759,8 @@
 @media (max-width: 720px) {
   .kg-wiki { grid-template-columns: 1fr; }
 }
+
+/* A LINK'S PLACE, ARRIVED AT (lib/arrival-focus, UI re-walk N-2): Library › Rulebook › Load sample
+   lands on the rulebook row, marked for a moment. */
+.kg-documents [data-focus-key] { scroll-margin: 24px; transition: box-shadow .3s ease; }
+.kg-documents [data-arrived] { box-shadow: 0 0 0 2px var(--accent-line); border-radius: var(--r); }

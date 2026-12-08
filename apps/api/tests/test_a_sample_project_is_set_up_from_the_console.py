@@ -101,6 +101,29 @@ def test_the_gallery_lists_the_samples_in_order(engine, client):
     assert gw["existing"] is None and gw["kind"] == "gateway"
     assert [r["key"] for r in gw["rows"]] == ["project", "repo", "workflow", "agents", "gateway",
                                               "targets", "approvers"]
+    # RE-WALK S-3: wireframe H's fifth card, "Coming soon", kept out of `items` and never set up.
+    assert [c["key"] for c in body["soon"]] == ["regulatory"]
+    with world.acting_as(world.ctx(world.owner)):
+        soon = client.post("/v1/samples/regulatory/setup", json={"wait": True})
+    assert soon.status_code == 404 and soon.json()["error"] == "unknown_sample", soon.text
+
+
+def test_connect_yours_refuses_loopback_at_the_preflight(engine, client, tmp_path, monkeypatch):
+    """RE-WALK N-9: `http://127.0.0.1:8080` passed Use this gateway (plan.ok true, no warning)
+    and was refused only after the step-up. The preflight asks the setup's own classifier."""
+    folder = tmp_path / "gw" / "tenants"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(main.settings, "config_deploy_roots", str(tmp_path / "gw"))
+    world = _world(engine)
+    with world.acting_as(world.ctx(world.owner)):
+        loop = client.get(f"/v1/samples/{KEY}/connect-options",
+                          params={"base_url": "http://127.0.0.1:8080", "directory": str(folder)})
+        fine = client.get(f"/v1/samples/{KEY}/connect-options",
+                          params={"base_url": "http://192.0.2.40:8080", "directory": str(folder)})
+    assert loop.status_code == 200, loop.text
+    plan = loop.json()["plan"]
+    assert plan["ok"] is False and "loopback" in plan["problems"][0].lower(), plan
+    assert fine.json()["plan"]["ok"] is True, fine.text
 
 
 def test_one_press_sets_the_whole_sample_up_for_real(engine, client):

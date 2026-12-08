@@ -59,7 +59,8 @@ function items(over: Partial<Record<string, Partial<SampleItem>>> = {}): SampleI
   ];
   return base.map((i) => ({ ...i, ...(over[i.key] ?? {}) }));
 }
-const LIST = (over: Partial<Record<string, Partial<SampleItem>>> = {}, enabled = true): SampleList => ({ enabled, items: items(over) });
+const SOON = [{ key: "regulatory", title: "Regulatory compliance", icon: "scales", line: "Trace a regulation to the rules, code and data it touches." }];
+const LIST = (over: Partial<Record<string, Partial<SampleItem>>> = {}, enabled = true): SampleList => ({ enabled, items: items(over), soon: SOON });
 const HAVE = { project_id: "northgate-gateway", name: "Northgate Gateway", runs: 2, created_at: "2026-12-07T10:00:00Z" };
 
 function job(states: Record<string, JobRow["state"]>, extra: Partial<Job> = {}, rowExtra: Record<string, Partial<JobRow>> = {}): Job {
@@ -118,11 +119,29 @@ describe("H · the gallery", () => {
     stubFetch(() => undefined);
     await mountGallery(LIST());
     const cards = $$('[data-testid^="smp-card-"]');
-    expect(cards.map((c) => c.getAttribute("data-testid"))).toEqual(["smp-card-hello-world", `smp-card-${GW}`, "smp-card-data-quality", "smp-card-aml"]);
+    expect(cards.map((c) => c.getAttribute("data-testid"))).toEqual(["smp-card-hello-world", `smp-card-${GW}`, "smp-card-data-quality", "smp-card-aml", "smp-card-regulatory"]);
     expect(tid("smp-card-hello-world")!.getAttribute("aria-selected")).toBe("true");
     expect(tid(`smp-creates-${GW}-gateway`)!.getAttribute("title")).toBe("Stand-in staging + production on this host");
     expect(tid("smp-primary")!.textContent).toContain("Set up Hello world");
-    expect($$(".smp-card").some((c) => /Regulatory/.test(c.textContent ?? ""))).toBe(false);
+    // RE-WALK S-3: wireframe H's fifth card. This test once pinned the Regulatory card ABSENT;
+    // the wireframe has it, greyed, "Coming soon" (the server's `soon`, never in `items`), so it
+    // is drawn and offers nothing to set up or select.
+    const soon = tid("smp-card-regulatory")!;
+    expect(soon.getAttribute("aria-disabled")).toBe("true");
+    expect(tid("smp-soon-regulatory")!.textContent).toContain("Coming soon");
+    expect(soon.querySelector("svg")).not.toBeNull();
+    expect(soon.querySelector("button")).toBeNull();
+    await click(soon);
+    expect(tid("smp-card-hello-world")!.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("re-walk S-3: a Hello world the org already has (the server's `existing`) says Open, not Set up", async () => {
+    stubFetch(() => undefined);
+    const go = vi.fn();
+    await mountGallery(LIST({ "hello-world": { existing: { project_id: "hello-world", name: "Hello World", runs: 1, created_at: null } } }), { go });
+    expect(tid("smp-setup-hello-world")).toBeNull();
+    await click(tid("smp-open-hello-world"));
+    expect(String(go.mock.calls[0][0])).toContain("hello-world");
   });
 
   it("Hello world's Set up, the primary and ↵ all start its one-press path", async () => {
@@ -656,6 +675,10 @@ describe("G · the entry points", () => {
     expect(tid("ap-preset-sample-aml")).not.toBeNull();
     expect(tid(`ap-preset-sample-${GW}`)).not.toBeNull();
     expect(tid("ap-preset-aml")).toBeNull();
+    // A sample on the way is never offered to set up; a name is never cut (re-walk N-11): the
+    // whole name is the tooltip's first words, and the menu wraps it (add-project.css).
+    expect(tid("ap-preset-sample-regulatory")).toBeNull();
+    expect(tid(`ap-preset-sample-${GW}`)!.getAttribute("title")).toMatch(/^API partner onboarding · /);
     await click(tid("ap-preset-sample-aml"));
     expect(tid("smp-confirm")!.getAttribute("data-kind")).toBe("data");
     await click(tid("smp-to-gallery"));
@@ -712,5 +735,15 @@ describe("G · the entry points", () => {
     await click(tid("smp-back-add"));
     await click(tid("start-tab-sample"));
     expect(tid("smp-gallery")).not.toBeNull();
+  });
+});
+
+describe("re-walk N-11 · Presets never cut a sample's name", () => {
+  it("the presets menu stacks name over detail and lets both wrap", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const css = readFileSync(join(__dirname, "..", "app", "start-project", "add-project.css"), "utf8");
+    expect(css).toMatch(/\.npx-presets \.npx-opt \{[^}]*flex-direction: column/);
+    expect(css).toMatch(/\.npx-presets \.npx-opt b, \.npx-presets \.npx-opt small \{[^}]*white-space: normal/);
   });
 });

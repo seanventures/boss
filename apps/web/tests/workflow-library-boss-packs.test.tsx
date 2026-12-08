@@ -468,7 +468,7 @@ describe("UI walk (merge wave) · Library gaps", () => {
       needs: [{ key: "ontology:banking-dq", label: "Knowledge kinds", ok: true, note: null },
               { key: "knowledge:rulebook", label: "A rulebook in Knowledge Graph", ok: false,
                 note: "not in Knowledge Graph", detail: "Load the sample rulebook in Knowledge Graph › Documents.",
-                fix: { kind: "knowledge", area: "knowledge", tab: "documents", label: "Load sample" } }],
+                fix: { kind: "knowledge", area: "knowledge", tab: "documents", label: "Load sample", focus: "dq-rulebook" } }],
       workflows: [{ key: "rulebook_extraction", name: "Extract Rules", description: "", steps: [] }] })];
     await mount();
     const card = $('[data-testid="wf-boss-card-rulebook-extraction"]')!;
@@ -483,6 +483,8 @@ describe("UI walk (merge wave) · Library gaps", () => {
     const href = new URL(go.getAttribute("href")!, "http://console.test");
     expect(href.searchParams.get("area")).toBe("knowledge");
     expect(href.searchParams.get("kg_tab")).toBe("documents");
+    // RE-WALK N-2: it lands ON the rulebook's Load button (kg_focus), not at the page's top.
+    expect(href.searchParams.get("kg_focus")).toBe("dq-rulebook");
     // Once the graph holds it, the server says ok and the card is a plain Add again.
     PACKS = PACKS.map((x) => x.id === "rulebook-extraction"
       ? { ...x, needs: [{ key: "knowledge:rulebook", label: "A rulebook in Knowledge Graph", ok: true, note: null }] } : x);

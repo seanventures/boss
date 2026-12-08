@@ -138,6 +138,14 @@ SAMPLES: dict[str, Sample] = {
               ("agents", "Agents", "The workflow's agents · with Passports"))),
 }
 
+#: SAMPLES ON THE WAY (wireframe H's fifth card): shown in the gallery, greyed, "Coming soon";
+#: never set up (they are not SAMPLES, so every setup route says unknown_sample). Kept apart from
+#: `items` so nothing that lists samples to set up (Presets, the start sheet) offers one.
+COMING_SOON: tuple[dict[str, str], ...] = (
+    {"key": "regulatory", "title": "Regulatory compliance", "icon": "scales",
+     "line": "Trace a regulation to the rules, code and data it touches."},
+)
+
 #: The partner's files the API partner onboarding sample ships (templates/samples/northgate-gateway/partner).
 PARTNER_FILES: dict[str, dict[str, Any]] = {
     "partner-bad": {
@@ -217,10 +225,11 @@ def install_pack(connection: Any, project_id: str, pack_id: str, actor: str, *,
 # ── reading what exists ───────────────────────────────────────────────────────────────────────
 
 def existing_project(connection: Any, org_id: str, key: str) -> Optional[dict[str, Any]]:
-    row = connection.execute(text(
-        "SELECT p.id, p.name, p.created_at FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
-        "WHERE w.org_id = :o AND p.sample_key = :k AND p.archived_at IS NULL "
-        "ORDER BY p.created_at, p.id LIMIT 1"), {"o": org_id, "k": key}).mappings().first()
+    """The org's project for this sample (projects.find_sample: keyed, or a Hello World made
+    before samples carried a key, UI re-walk S-3), with its run count; None."""
+    from .projects import find_sample
+
+    row = find_sample(connection, org_id, key)
     if row is None:
         return None
     runs = connection.execute(text("SELECT count(*) FROM workflow_runs WHERE project_id = :p"),
@@ -627,30 +636,35 @@ def _address_problem(host: str, raw: str) -> Optional[str]:
     return None
 
 
-def _reach_problem(url: str) -> Optional[str]:
-    """Why a gateway URL is not one staging and Acceptance can use (#484's loopback words,
-    then every address the name resolves to)."""
+def url_problem(url: str) -> tuple[Optional[str], list[str]]:
+    """THE ONE CLASSIFIER for a gateway URL BOSS will probe or deploy behind: (why it may not be
+    used, None) or (None, the addresses its name resolved to, ONCE). Loopback in words (#484),
+    then every address judged (_address_problem: metadata, mapped, shared, link-local…). The
+    preflight (connect_plan: Use this gateway) and the setup's probe (pinned_probe) both ask it,
+    so a URL the setup would refuse is refused before step-up too (UI re-walk N-9)."""
     from urllib.parse import urlsplit
 
     from . import target_reach
     from ..identity import http as safe_http
 
     parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    if not host:
-        return "Give your gateway's base URL."
+    host = (parts.hostname or "").lower().rstrip(".")
+    if parts.scheme not in ("http", "https") or not host:
+        return "Give your gateway's base URL (http:// or https://).", []
     loop = target_reach.loopback_problem(url, what="Your gateway's health URL")
     if loop:
-        return loop
+        return loop, []
     try:
-        addresses = safe_http._resolve(host, parts.port or (443 if parts.scheme == "https" else 80))  # noqa: SLF001
+        addresses = list(safe_http._resolve(host, parts.port or (443 if parts.scheme == "https" else 80)))  # noqa: SLF001
     except OSError:
-        return f"{host} does not resolve from this machine."
+        return f"{host} does not resolve from this machine.", []
+    if not addresses:
+        return f"{host} does not resolve from this machine.", []
     for raw in addresses:
         why = _address_problem(host, raw)
         if why:
-            return why
-    return None
+            return why, []
+    return None, addresses
 
 
 def pinned_probe(url: str, timeout: float = 5.0) -> tuple[Optional[str], Optional[int]]:
@@ -659,29 +673,14 @@ def pinned_probe(url: str, timeout: float = 5.0) -> tuple[Optional[str], Optiona
     Returns (why it may not be probed, None) or (None, the status; None when nothing answered)."""
     from urllib.parse import urlsplit
 
-    from . import contract_tests, target_reach
-    from ..identity import http as safe_http
+    from . import contract_tests
 
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower().rstrip(".")
-    if parts.scheme not in ("http", "https") or not host:
-        return "Give your gateway's base URL (http:// or https://).", None
-    loop = target_reach.loopback_problem(url, what="Your gateway's health URL")
-    if loop:
-        return loop, None
-    try:
-        addresses = safe_http._resolve(host, parts.port or (443 if parts.scheme == "https" else 80))  # noqa: SLF001
-    except OSError:
-        return f"{host} does not resolve from this machine.", None
-    if not addresses:
-        return f"{host} does not resolve from this machine.", None
-    for raw in addresses:
-        why = _address_problem(host, raw)
-        if why:
-            return why, None
+    why, addresses = url_problem(url)
+    if why:
+        return why, None
     try:
         status, _headers, _body = contract_tests._exchange(  # noqa: SLF001
-            url, "GET", {}, None, list(addresses), parts.netloc, timeout)
+            url, "GET", {}, None, addresses, urlsplit(url).netloc, timeout)
     except Exception:  # noqa: BLE001 — answered or not, never the far side's words
         return None, None
     return None, int(status)
@@ -706,6 +705,12 @@ def connect_plan(connection: Any, settings: Any, project_id: Optional[str],
     directory = str(conn.get("directory") or "").strip()
     host_id = str(conn.get("host_id") or "").strip() or None
     problems: list[str] = []
+    # THE SAME CLASSIFIER THE SETUP'S PROBE USES (url_problem): a loopback, metadata or
+    # unresolvable gateway is refused here, before step-up, not only once the setup runs.
+    if base:
+        why, _addresses = url_problem(health)
+        if why:
+            problems.append(why)
     host_address = None
     if host_id:
         from .deployment_fleet import get_host, host_usable_by
@@ -1324,7 +1329,8 @@ def catalogue(connection: Any, settings: Any, org_id: str,
             "creates": [{"kind": k, "label": label, "detail": d} for k, label, d in sample.creates],
             "rows": [{"key": k, "label": label, "detail": d} for k, label, d in sample.rows],
             "existing": have, "setup": setup})
-    return {"enabled": samples_enabled(connection, org_id, project_id), "items": items}
+    return {"enabled": samples_enabled(connection, org_id, project_id), "items": items,
+            "soon": [dict(c) for c in COMING_SOON]}
 
 
 # ── Try it ─────────────────────────────────────────────────────────────────────────────────────

@@ -276,6 +276,10 @@
 .npx-check button { margin-left: auto; background: none; border: 0; color: var(--faint); cursor: pointer; }
 .npx-ways { top: auto; bottom: calc(100% + 8px); left: auto; right: 0; width: 280px; }
 .npx-presets { display: flex; flex-direction: column; gap: 4px; max-height: 50vh; overflow-y: auto; }
+/* A PRESET'S NAME IS NEVER CUT (UI re-walk N-11: "API partner onbo…" in a 280 px menu): the name
+   on its own line, the detail under it, both wrapping; the tooltip says both in full. */
+.npx-presets .npx-opt { flex-direction: column; align-items: flex-start; gap: 1px; }
+.npx-presets .npx-opt b, .npx-presets .npx-opt small { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; max-width: 100%; }
 
 /* refusal, foot */
 .npx-refusal { border: 1px solid color-mix(in srgb, var(--amber) 55%, transparent); border-radius: 12px; padding: 4px 12px; background: color-mix(in srgb, var(--amber) 6%, var(--surface)); }

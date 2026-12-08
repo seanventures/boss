@@ -2366,6 +2366,17 @@ def example_for(workflow_key: str) -> Optional[dict[str, Any]]:
     return dict(brief["example"]) if brief else None
 
 
+def brief_key_of(entry: Optional[dict[str, Any]]) -> Optional[str]:
+    """THE KEY WHOSE EXAMPLE BRIEF A CATALOGUE ENTRY STARTS WITH (its start form's, too): a
+    Library template's (workflow_marketplace.PackTemplate) is its standard's, any other entry's
+    is its own. None when BOSS ships no brief for it (a data pack's workflow). One rule for the
+    start form (input_schema_for) and the Library card's Try example."""
+    if not entry:
+        return None
+    key = str(entry.get("brief_key") or entry.get("key") or "")
+    return key if key in BRIEFS and BRIEFS[key].get("example") else None
+
+
 def catalogue_summary(prd_auto_approve: Optional[bool] = None) -> list[dict[str, Any]]:
     """What a customer sees when choosing. Includes what the workflow will need from their
     project, so "you have not connected a repository" is said at the point of choosing.

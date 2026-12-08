@@ -14,7 +14,7 @@
  * One door for every read and write: lib/kg-view.ts. Writes are pre-greyed on knowledge:manage
  * (components/gated.tsx); the workflow start reuses app/workflows/delivery-api.ts `post("start")`.
  */
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { GatedButton } from "../../components/gated";
 import {
@@ -22,6 +22,7 @@ import {
   type KgClause, type KgDocument, type KgPack,
 } from "../../lib/kg-view";
 import { SCAN_START } from "../../lib/kg-view";
+import { KG_FOCUS, useArrivalFocus } from "../../lib/arrival-focus";
 import { post } from "../workflows/delivery-api";
 import { StartRefusal, asReadiness, type PendingRefusal } from "../workflow-readiness-ui";
 import { AmlSample } from "./kg-aml-sample";
@@ -314,7 +315,7 @@ function AddRegulation({ w, disabled, disabledWhy, onAdded }: {
   };
 
   return (
-    <form className="kg-doc-form" data-testid="kg-doc-form" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+    <form className="kg-doc-form" data-testid="kg-doc-form" data-focus-key="add-regulation" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <h3>Add regulation</h3>
       {disabled ? <p className="kg-quiet" data-testid="kg-doc-form-disabled">{disabledWhy}</p> : null}
       <label className="kg-field"><span>Title</span>
@@ -358,6 +359,10 @@ export function DocumentsTab({ projectId, actor, archived = false }: {
   const [pending, setPending] = useState<KgUploadPreview[]>([]);
   const [added, setAdded] = useState<string | null>(null);
   const [extractWhy, setExtractWhy] = useState<string | null>(null);
+  // A link that names a place here (Library › Rulebook › Load sample: ?kg_focus=dq-rulebook)
+  // lands on it: scrolled to, marked, its button focused (UI re-walk N-2).
+  const box = useRef<HTMLElement | null>(null);
+  useArrivalFocus(KG_FOCUS, box);
 
   const load = useCallback(async () => {
     const [d, p, u, dq] = await Promise.all([getDocuments(w), getPacks(w), getPendingUploads(w), getDqRulebookSample(w)]);
@@ -376,7 +381,7 @@ export function DocumentsTab({ projectId, actor, archived = false }: {
     : "Assign the banking-regulatory pack first (or a pack that includes it), then add a document.";
 
   return (
-    <section className="kg-documents" data-testid="kg-documents" aria-label="Regulation documents">
+    <section ref={box} className="kg-documents" data-testid="kg-documents" aria-label="Regulation documents">
       {error ? (
         <div className="kg-banner" data-tone="red" role="alert" data-testid="kg-documents-error">
           <span>{error}</span><button type="button" className="inf-link" onClick={() => void load()}>Retry</button>

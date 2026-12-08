@@ -6,6 +6,7 @@
  * press. Tokens only; no inline style.
  */
 import React, { useEffect, useRef, useState } from "react";
+import { CaretDown } from "@phosphor-icons/react";
 
 import { showToast } from "../client-forms";
 
@@ -42,8 +43,14 @@ export function CopyButton({ text, label = "Copy", testId, tip, icon }: {
 }
 
 /** A `▾` menu: a button that opens a list; Esc and an outside press close it. */
-export function Menu({ label, testId, items, tip, primary }: {
+/**
+ * A toolbar menu. A worded one (`+ Add`, `Ask BOSS`) carries its phosphor `icon` and a caret
+ * drawn by the menu, never a typed "+" or "▾" (UI re-walk X-3); a bare "⋯" stays as it is.
+ */
+export function Menu({ label, testId, items, tip, primary, icon }: {
   label: React.ReactNode; testId: string; tip?: string; primary?: boolean;
+  /** The action's phosphor icon; with it the menu draws its caret too. */
+  icon?: React.ReactNode;
   items: { key: string; label: string; testId: string; tip?: string; onPick: () => void; hidden?: boolean }[];
 }) {
   const [open, setOpen] = useState(false);
@@ -61,7 +68,7 @@ export function Menu({ label, testId, items, tip, primary }: {
     <span className="inf-pop" ref={box}>
       <button type="button" className={primary ? "ag-btn ag-btn-primary" : "ag-btn"} aria-haspopup="menu" aria-expanded={open}
               data-testid={testId} title={tip} onClick={() => setOpen((v) => !v)}>
-        {label}
+        {icon}{label}{icon ? <CaretDown size={11} weight="bold" aria-hidden /> : null}
       </button>
       {open ? (
         <span className="inf-menu" role="menu">

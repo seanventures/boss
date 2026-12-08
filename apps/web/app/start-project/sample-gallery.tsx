@@ -19,7 +19,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowArcLeft, ArrowClockwise, ArrowCounterClockwise, ArrowLeft, ArrowRight, ArrowSquareOut, ArrowUpRight, CaretRight, Check, CheckCircle, CheckSquare, Circle, CircleNotch, Code, Database, Detective, DotsThree, FileText, Fingerprint, Flask, Folder, FolderOpen, GitBranch, Globe, Graph, Info, Laptop, LinkSimple, ListChecks, LockSimple, Play, Plug, PlugsConnected, Robot, RocketLaunch, TreeStructure, User, UserPlus, Users, Warning, X, XCircle,
+  ArrowArcLeft, ArrowClockwise, ArrowCounterClockwise, ArrowLeft, ArrowRight, ArrowSquareOut, ArrowUpRight, CaretRight, Check, CheckCircle, CheckSquare, Circle, CircleNotch, Code, Database, Detective, DotsThree, FileText, Fingerprint, Flask, Folder, FolderOpen, GitBranch, Globe, Graph, Hourglass, Info, Laptop, LinkSimple, ListChecks, LockSimple, Play, Plug, PlugsConnected, Robot, RocketLaunch, Scales, TreeStructure, User, UserPlus, Users, Warning, X, XCircle,
 } from "@phosphor-icons/react";
 
 import { consoleHref } from "../console-href";
@@ -28,6 +28,7 @@ import { GatedButton } from "../../components/gated";
 import { useGuardedCall } from "../../components/identity/identity-provider";
 import { IdentityError } from "../../lib/identity/api";
 import { projectPageHref } from "../../lib/start-project";
+import { hostLabel } from "../../lib/host-label";
 import {
   expectSteps, fixesOf, isRunning, nameOneHref, newJobId, ownerNeedsOf, progressOf, samplesApi,
   type ConnectOptions, type ConnectPlan, type Fix, type GatewayChoice, type Job, type JobRow, type SampleItem, type SampleList, type TryFile, type TryView,
@@ -52,7 +53,7 @@ export type HelloWorldStart = {
 };
 
 const ICONS: Record<string, React.ComponentType<{ size?: number; weight?: "fill" | "duotone" | "bold" | "regular"; "aria-hidden"?: boolean }>> = {
-  code: Code, "plugs-connected": PlugsConnected, database: Database, detective: Detective,
+  code: Code, "plugs-connected": PlugsConnected, database: Database, detective: Detective, scales: Scales,
 };
 const ROW_ICONS: Record<string, React.ComponentType<{ size?: number; "aria-hidden"?: boolean }>> = {
   project: Folder, repo: GitBranch, workflow: TreeStructure, agents: Robot, gateway: Globe, targets: RocketLaunch,
@@ -415,6 +416,21 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
           </div>
         );
       })}
+      {(list.soon ?? []).map((it) => {
+        const I = ICONS[it.icon] || Flask;
+        return (
+          <div key={it.key} className="smp-card" role="option" aria-selected={false} aria-disabled="true" data-soon
+               data-testid={`smp-card-${it.key}`} title={`${it.title} · coming soon`}>
+            <div className="smp-row">
+              <span className="smp-ico" aria-hidden><I size={16} weight="duotone" /></span>
+              <span className="npx-spacer" />
+              <span className="npx-tag" data-tone="grey" data-testid={`smp-soon-${it.key}`}><Hourglass size={12} aria-hidden /> Coming soon</span>
+            </div>
+            <b className="smp-nm">{it.title}</b>
+            <p className="smp-ln">{it.line}</p>
+          </div>
+        );
+      })}
     </div>
   );
 
@@ -485,10 +501,10 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
         <select className="input" data-testid={`${testid}-host`} disabled={off} value={gateway.host_id ?? ""}
                 onChange={(e) => { setConnectPlan(null); setGateway((g) => ({ ...g, host_id: e.target.value || undefined })); }}>
           <option value="">This machine</option>
-          {(connectChoices?.hosts ?? []).map((h) => <option key={h.id} value={h.id}>{h.name} · {h.address}</option>)}
+          {(connectChoices?.hosts ?? []).map((h) => <option key={h.id} value={h.id}>{hostLabel(h, " · ")}</option>)}
         </select></label>
       {connectPlan && !connectPlan.ok ? (
-        <div className="smp-meta smp-amber-t" data-testid={`${testid}-plan`}>
+        <div className="smp-connect-plan smp-amber-t" role="alert" data-testid={`${testid}-plan`}>
           {connectPlan.problems.map((p) => <p key={p}><Warning size={12} aria-hidden /> {p}</p>)}
           {!connectPlan.reload.ok && connectPlan.reload.line ? (
             <p><Warning size={12} aria-hidden /> {connectPlan.reload.words} <code data-testid={`${testid}-line`}>{connectPlan.reload.line}</code></p>

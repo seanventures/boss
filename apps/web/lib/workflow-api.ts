@@ -438,7 +438,8 @@ function toNeed(raw: unknown): PackNeed {
              : fix.kind === "connector" ? { kind: "connector", name: str(fix.name) }
                : fix.kind === "knowledge" ? { kind: "knowledge", area: str(fix.area) || "knowledge",
                                               ...(str(fix.tab) ? { tab: str(fix.tab) } : {}),
-                                              ...(str(fix.label) ? { label: str(fix.label) } : {}) } : null };
+                                              ...(str(fix.label) ? { label: str(fix.label) } : {}),
+                                              ...(str(fix.focus) ? { focus: str(fix.focus) } : {}) } : null };
 }
 
 function toSample(raw: unknown): PackSample {

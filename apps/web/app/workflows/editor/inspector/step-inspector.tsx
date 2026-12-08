@@ -16,6 +16,7 @@ import type {
   EditorAction, EditorState, FlowLink, Palette, Problem, SpecStep, StepPatch, StepView,
 } from "../../../../lib/workflow-editor-types";
 import { errorLinkOf } from "../../../../lib/workflow-graph";
+import { hostLabel } from "../../../../lib/host-label";
 import { FAILURE_FIELDS, FailureSettings, hasFailureSettings } from "./failure-settings";
 import { AgentCombobox } from "./agent-combobox";
 import { ApproverSelect, BlockSettings, FieldError, blockFieldKeys } from "./block-settings";
@@ -543,7 +544,7 @@ export function DeployWhere({ step, projectId, onPatch }: {
       <select className="wf-input" value={chosen} data-testid="wf-deploy-where" aria-label="Where it deploys"
               onChange={(e) => onPatch({ input: { name: "host_id", source: e.target.value === ASK ? null : { value: e.target.value } } })}>
         <option value={ASK}>{verified.length === 1 ? `${verified[0].name} (the only machine)` : "Ask me at deploy time"}</option>
-        {verified.map((h) => <option key={h.id} value={h.id}>{h.name}{h.address ? `, ${h.address}` : ""}</option>)}
+        {verified.map((h) => <option key={h.id} value={h.id}>{hostLabel(h)}</option>)}
       </select>
       {hosts && !verified.length ? (
         <span className="wf-faint" data-testid="wf-deploy-where-none">

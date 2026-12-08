@@ -250,6 +250,17 @@ function OnTop({ children }: { children: React.ReactElement }) {
 }
 
 /** A right drawer over the tab (full screen under 640 px). URL state, so Back closes it. */
+/**
+ * ENTER IN A PICKER NEVER SUBMITS (UI re-walk N-12). Enter on a focused <select> inside an Infra
+ * form submitted it (Infra › + Add › App target: the native "Please fill out this field" bubble
+ * was all that stopped a half-filled Create). Enter there is the picker's own key; the form is
+ * submitted by its button (or Enter in a text field). Every Infra sheet and drawer holds it.
+ */
+export function holdEnterInPickers(e: React.KeyboardEvent): void {
+  const t = e.target as HTMLElement | null;
+  if (e.key === "Enter" && t?.tagName === "SELECT" && t.closest("form")) e.preventDefault();
+}
+
 export function Drawer({ label, testId, width = 440, expandable = false, onClose, head, children }: {
   label: string; testId: string; width?: 440 | 520 | 560 | 880; onClose: () => void; head: React.ReactNode; children: React.ReactNode;
   /** A drawer that reads better at a page's width (an app's health: its chart, traffic, incidents)
@@ -263,7 +274,7 @@ export function Drawer({ label, testId, width = 440, expandable = false, onClose
     <div className="inf-drawer-back" data-expanded={expanded || undefined}
          onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <aside ref={ref as React.RefObject<HTMLElement>} className="inf-drawer" data-width={width}
-             data-expanded={expanded || undefined} role="dialog"
+             data-expanded={expanded || undefined} role="dialog" onKeyDown={holdEnterInPickers}
              aria-modal="true" aria-label={label} data-testid={testId}>
         <header className="inf-drawer-head">
           {head}
@@ -302,6 +313,7 @@ export function Sheet({ title, testId, onClose, children, wide = false }: { titl
     <OnTop>
     <div className="inf-sheet-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <section ref={ref as React.RefObject<HTMLElement>} className="inf-sheet" data-wide={wide || undefined} role="dialog" aria-modal="true"
+               onKeyDown={holdEnterInPickers}
                aria-label={title} data-testid={testId}>
         <header className="inf-sheet-head">
           <h2>{title}</h2>

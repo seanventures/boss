@@ -29,6 +29,7 @@ import {
 } from "@phosphor-icons/react";
 
 import { AreaLink } from "../area-link";
+import { KG_FOCUS } from "../../lib/arrival-focus";
 import { Popover } from "./editor/inspector/popover";
 import { notifyChanged, onChanged } from "../changed";
 import { useCan } from "../../components/identity/identity-provider";
@@ -477,7 +478,7 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
               <DownloadSimple size={13} aria-hidden /> Add
             </button>
           ) : kgFix ? (
-            <AreaLink area="knowledge" params={{ kg_tab: kgFix.tab ?? "documents" }}
+            <AreaLink area="knowledge" params={{ kg_tab: kgFix.tab ?? "documents", ...(kgFix.focus ? { [KG_FOCUS]: kgFix.focus } : {}) }}
                       className="wf-btn wf-btn-sm" testId={`wf-boss-kg-${p.id}`}
                       title={`${kgFix.detail} Add comes back here once it is in.`}>
               <BookOpen size={13} aria-hidden /> {kgFix.label ?? "Open Knowledge Graph"}
