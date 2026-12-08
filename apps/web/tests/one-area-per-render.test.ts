@@ -110,7 +110,10 @@ describe("switching areas does not reach the server at all", () => {
   it("and Back still returns to the previous tab", () => {
     const at = SHELL.indexOf("const go = useCallback");
     const go = SHELL.slice(at, SHELL.indexOf("}, []);", at));
-    expect(go).toContain('url.searchParams.set("area", id)');
+    // The area is written through moveToArea (app/url-intent.ts), which sets `area` and drops
+    // the previous area's one-shot params; it is still pushed as a history entry.
+    expect(go).toContain("moveToArea(url.searchParams, id)");
+    expect(go).toContain("window.history.pushState(");
   });
 });
 

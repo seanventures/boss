@@ -73,6 +73,25 @@ GUARDED: dict[str, str] = {
     # P9c (BOSSAPP-1105/1106): subscription renewer and stream consumer skip archived projects.
     "services/intake_subscriptions.py::renew_due": "renew_due",
     "services/intake_streams.py::consume_due": "consume_due",
+    # Already skipping an archived project with live_sql / is_archived, never listed here.
+    "services/org_chain.py::poll_due": "poll_due",
+    "services/status_cards.py::sweep": "sweep",
+    "services/work_watchdogs.py::sweep": "sweep",
+    # The 60 s safety net wakes runs; each pass (`advance`) returns at once for an archived project.
+    "services/workflow_advancer.py::sweep": "advance",
+    # These started work for an archived project until the archive check was added with them:
+    # the failure owner retried/re-handed its failures, reflection spent model turns on it, the
+    # restart recovery restarted its builds, the agent-host lease took its jobs, Confluence
+    # carried out its approved writes, its ticket tracker was polled for new pickups, extension
+    # event pumps fed its events, and the autonomy sweep decided (carried out) its cards.
+    "services/failure_owner.py::sweep": "sweep",
+    "services/reflection.py::reflect_due": "reflect_due",
+    "services/build_restart_recovery.py::sweep": "sweep",
+    "services/run_plane.py::claim": "claim_for_host",
+    "services/confluence_publish.py::tick": "reconcile_pending",
+    "services/ticket_sync.py::tick": "tick",
+    "extensions/jobs.py::run_due": "run_due",
+    "services/autonomy_gate.py::sweep": "sweep",
 }
 
 #: New work refused at its door (ProjectArchived -> 409), checked the same way.
@@ -163,6 +182,56 @@ EXEMPT: dict[str, str] = {
     "services/system_doctor.py::tick": "the host's health, not a project's",
     "services/workflow_capability_runner.py::sweep_gate_timeouts":
         "runs only for the projects projects_with_work returned (archived ones are dropped)",
+    "services/workflow_capability_runner.py::tick_per_step":
+        "tick's per-step body; runs only for the projects projects_with_work returned",
+    # Not schedulers: the name matches the pattern, the function picks no work.
+    "dev/test_databases.py::sweep": "drops expired test databases/schemas; test tooling",
+    "dev/test_databases.py::sweep_quietly": "wraps dev/test_databases.sweep; test tooling",
+    "kernel/subagents.py::claim": "a branch-writer lock inside a run already started; starts nothing",
+    "services/subagent_runs.py::claim": "a branch-writer lock inside a run already started; "
+                                        "starts nothing",
+    "services/acceptance/dependencies.py::claim": "settles an acceptance item's dependency "
+                                                  "claim against manifests; not a scheduler",
+    "extensions/jobs.py::claim": "the lease on one extension job run_due (guarded) picked",
+    "services/first_mate.py::sweep_backlog": "a pure filter over the backlog items its caller "
+                                             "passes; reads and starts nothing",
+    "services/intake_guards.py::digest_due": "a predicate on one route's digest clock",
+    "services/proof_schedule.py::entry_due": "a predicate on one Models row's re-prove clock "
+                                             "(install-wide model keep-alive)",
+    "services/workflow_advancer.py::sweep_seconds": "the safety sweep's cadence, a number",
+    "identity/ratelimit.py::sweep_cutoff": "the rate-limit retention cutoff, a timestamp",
+    "services/run_plane.py::sweep": "wakes long-pollers whose targets have due jobs; the lease "
+                                    "(run_plane.claim) skips an archived project",
+    "services/run_plane.py::sweep_desired": "wakes hosts whose desired generation moved; "
+                                            "starts nothing",
+    "services/worker_longpoll.py::sweep": "wakes long-pollers whose kinds have due jobs; the "
+                                          "lease (jobs.claim_job) skips an archived project",
+    # Install-wide housekeeping and cleanup.
+    "identity/ratelimit.py::sweep": _CLEANUP + " (old rate-limit windows)",
+    "services/backup_scheduler.py::is_due": "the install's backup clock",
+    "services/backup_scheduler.py::tick": "backs up the install's database; no project work",
+    "services/capacity_steward.py::tick": "the host's capacity plan; starts no project work",
+    "services/storage_watch.py::tick": "the hosts' disk watch and cleanup; no project work",
+    "services/chat_turns.py::sweep_dead_owners": _CLEANUP + " (turns of a dead process)",
+    "services/chat_turns.py::sweep_orphans": _CLEANUP + " (turns whose heartbeat stopped)",
+    "services/mcp_renewal.py::sweep": _IDENTITY + " (MCP connection tokens)",
+    "services/mcp_stdio_supervisor.py::reap_tick": _CLEANUP,
+    "services/mcp_stdio_supervisor.py::sweep_orphan_containers": _CLEANUP,
+    "services/run_hooks.py::sweep": _CLEANUP + " (expires and disposes run hooks)",
+    "services/telemetry_retention.py::sweep": _CLEANUP + " (retention)",
+    "services/telemetry_retention.py::sweep_locked": "telemetry_retention.sweep under its lock",
+    "services/trace_payloads.py::sweep": _CLEANUP + " (trace payload tiering and expiry)",
+    "services/environment_blockers.py::tick": "re-probes the install's environment blockers "
+                                              "and clears the ones that cleared; starts no work",
+    "services/skill_sources.py::sync_due": "refreshes the skill catalog from its sources (an "
+                                           "org source serves every project); starts no work",
+    # Records or mirrors; the work it may lead to goes through a guarded door.
+    "services/event_intake.py::poll_due": "records polled events in the inbox; only "
+                                          "event_intake.claim (guarded) hands them to work",
+    "services/intake_guards.py::sweep_digests": "fires only through agent_triggers.fire, which "
+                                                "refuses an archived project's trigger",
+    "services/ticket_sync.py::sweep": "re-sends tracker status for runs that already happened "
+                                      "(receipts dedupe); starts no work",
 }
 
 _LEASE = "executes a job the worker leased; jobs.claim_job never leases an archived project's job"
@@ -237,6 +306,13 @@ WORKER_ROUTES: dict[str, str] = {
                                            "login's credentials; starts no project work",
     "/v1/shepherd/watch": _RECOVERY,
     "/v1/shepherd/autopilot": _RECOVERY,
+    # Each called from runner.py for a job the worker leased (its job_id + lease_token).
+    "/v1/acceptance-checks/run": _LEASE,
+    "/v1/agent-studio/runs/execute": _LEASE,
+    "/v1/quick-lane/step": _LEASE,
+    "/v1/setup/engine-check/execute": _LEASE,
+    "/v1/validation-reruns/{x}/run": _LEASE,
+    "/v1/run-data/migrate": _HOUSE + " (run data encryption's seal/re-wrap batch)",
 }
 
 

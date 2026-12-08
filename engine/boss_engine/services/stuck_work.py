@@ -1666,11 +1666,17 @@ def workflow_wait_reason(connection: Any, wfr_id: str, *,
                    "", gate["updated_at"])
     # WAITING ON THE ENVIRONMENT (environment_blockers, BOSSAPP-1561): a step parked on no
     # internet, a login, a limit or the disk says so — what, since when, and the fix.
-    parked = connection.execute(text(
-        "SELECT output->'env_blocker' FROM workflow_step_runs WHERE workflow_run_id = :w "
-        "AND status = 'ready' AND output ? 'env_blocker' "
-        "AND NOT (output->'env_blocker' ? 'resumed_at') ORDER BY updated_at DESC LIMIT 1"),
-        {"w": wfr_id}).scalar()
+    # Read whole, the blocker found in Python: run data encryption seals the step output, so an
+    # in-SQL key read would match ciphertext (design §5).
+    parked = None
+    for (raw,) in connection.execute(text(
+            "SELECT output FROM workflow_step_runs WHERE workflow_run_id = :w "
+            "AND status = 'ready' ORDER BY updated_at DESC"), {"w": wfr_id}).all():
+        output = json.loads(raw) if isinstance(raw, str) else raw
+        blocker = output.get("env_blocker") if isinstance(output, dict) else None
+        if isinstance(blocker, dict) and "resumed_at" not in blocker:
+            parked = blocker
+            break
     if isinstance(parked, dict) and parked.get("cause"):
         from .environment_blockers import wait_reason_for
 

@@ -341,13 +341,16 @@ def reflect_due(engine: Any, *, limit: int = 10) -> list[dict[str, Any]]:
     (so two API processes never both run it), then each named role — or every role with evidence
     — is reflected on. A project that never turned reflection on is never touched."""
     from ..db import background
+    from .projects_archive import live_sql
 
     with background():
         with engine.begin() as c:
+            # An archived project takes no new work: no scheduled model turns for it.
             claimed = c.execute(text(
                 "UPDATE reflection_settings SET last_run_at = now() WHERE project_id IN ("
                 "SELECT project_id FROM reflection_settings WHERE enabled AND (last_run_at IS NULL "
-                "OR last_run_at < now() - make_interval(hours => every_hours)) "
+                "OR last_run_at < now() - make_interval(hours => every_hours)) AND "
+                + live_sql("reflection_settings.project_id") + " "
                 "ORDER BY last_run_at NULLS FIRST LIMIT :l FOR UPDATE SKIP LOCKED) "
                 "RETURNING project_id, roles"), {"l": int(limit)}).mappings().all()
         done: list[dict[str, Any]] = []

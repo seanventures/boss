@@ -197,7 +197,9 @@ describe("states", () => {
     expect($$("[data-testid^=gv-value-]").every((v) => v.textContent === "—")).toBe(true);
     expect($$("[data-testid^=gv-more-]").every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
     expect($("[data-testid=gv]")!.textContent).not.toContain("No adjustable settings");
-    // D8: rows still read as names, never raw keys.
+    // D8: rows still read as names, never raw keys. The dynamic workflow design settings joined
+    // the board with BOSSAPP-1571/1572 (T9: a workflow BOSS designs, its fit thresholds and its
+    // design meeting's limits).
     expect($$("[data-testid^=gv-control-] .gv-name").map((n) => n.textContent)).toEqual([
       "Daily cap", "Monthly cap", "Burst", "Pace", "Review lanes", "Turn budget", "Review rounds",
       "Captain leads", "Captain self-improves", "Jobs at once", "Workers",
@@ -206,7 +208,11 @@ describe("states", () => {
       "Open the PR when checks fail", "Quality bar", "Tests per build", "Implement time limit",
       "Fewest parallel streams", "Most parallel streams",
       "Model pre-check at start", "Model pre-check cost cap (cents)", "Model pre-check turns",
-      "Model pre-check wait (seconds)", "Project default", "Per step"]);
+      "Model pre-check wait (seconds)",
+      "Dynamic workflow design", "Fits well from", "Fits with changes from",
+      "Design meeting cost cap (cents)", "Design meeting time limit (seconds)",
+      "Designed workflow steps at most", "Design meeting rounds", "Design meeting seats",
+      "Project default", "Per step"]);
   });
 
   it("frozen: one line above the board, with the way out", async () => {

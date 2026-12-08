@@ -81,6 +81,7 @@ import { forEachProgress } from "../lib/workflow-for-each";
 import { LearnedStrip } from "./knowledge/learned-strip";
 import { FULL_PAGE, PAGE_PARAM, readFullPage } from "./workflows/full-page";
 import { RunWorkLine } from "./workflows/run-work-line";
+import { CodeHoldForm } from "./workflows/code-hold-form";
 import { RunChecksNotice } from "./workflows/run-checks-notice";
 import { projectHref } from "../lib/project-experience";
 
@@ -1577,12 +1578,10 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId, embed = nul
             }}
             // BUILD ON WHAT THIS ALREADY FOUND. The server resolves the dossier from the run; the
             // payload names the workflow (not only the class) because `project.new` is shared.
-            onCodeHold={(run, choice) => {
-              // A REASON, ALWAYS: what the person reviewed is recorded on the run.
-              const reason = window.prompt(choice === "accept"
-                ? "What did you review? The rest of the run will use the new code."
-                : "Why move this run to the running BOSS release?");
-              if (!reason || !reason.trim()) return;
+            onCodeHold={(run, choice, reason) => {
+              // A REASON, ALWAYS: what the person reviewed is recorded on the run. Asked inline
+              // on the run (StepPath's code-hold form); the console never uses browser prompts.
+              if (!reason.trim()) return;
               void act(choice === "accept" ? "Resume on the new behaviour" : "Migrate to the running code",
                        choice === "accept" ? "accept_code_change" : "migrate_to_running_code",
                        { run_id: run.id, reason: reason.trim(),
@@ -1890,7 +1889,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
   onBuildOnThis: (run: Run) => void;
   onRecheck: (run: Run) => void;
   /** Answer a run held for a BOSS code change: go on with the new behaviour, or migrate it. */
-  onCodeHold?: (run: Run, choice: "accept" | "migrate") => void;
+  onCodeHold?: (run: Run, choice: "accept" | "migrate", reason: string) => void;
   onSetTarget: (runId: string, targetId: string) => void;
   onPrepareTarget: (runId: string, hostId: string) => void;
   onRunPreview: (buildRunId: string) => void;
@@ -2024,7 +2023,7 @@ export function RunsView({ runs, openRun, setOpenRun, onAdvance, busy, capabilit
                         onDelete={() => onDelete(run)}
                         onStopAndRerun={() => onStopAndRerun(run)}
                         onBuildOnThis={() => onBuildOnThis(run)}
-                        onCodeHold={(choice) => onCodeHold?.(run, choice)}
+                        onCodeHold={(choice, reason) => onCodeHold?.(run, choice, reason)}
                         onRerunFrom={onRerunFrom ? (stepId) => onRerunFrom(run, stepId) : undefined}
                         busy={busy}
                         onSetTarget={(targetId) => onSetTarget(run.id, targetId)}
@@ -2439,7 +2438,7 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
   /** Stop it and start the same workflow again from the beginning, in that order. */
   onStopAndRerun: () => void;
   onBuildOnThis: () => void;
-  onCodeHold?: (choice: "accept" | "migrate") => void;
+  onCodeHold?: (choice: "accept" | "migrate", reason: string) => void;
   onSetTarget: (targetId: string) => void; onPrepareTarget: (hostId: string) => void;
   onRunPreview: (buildRunId: string) => void;
   /** Re-read the runs, used after a binding lands so the step shows it. */
@@ -2545,6 +2544,8 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
   const [showAgents, setShowAgents] = useState(false);
   // The acceptance strip's "Report": the whole report, verdict first, in its dialog.
   const [accReport, setAccReport] = useState(false);
+  // The code-hold answer being asked for (accept / migrate) and its reason, inline on the run.
+  const [holdAsk, setHoldAsk] = useState<"accept" | "migrate" | null>(null);
   const closeAccReport = useCallback(() => setAccReport(false), []);
   // ON THE FULL PAGE THE WHOLE FLOW FITS FIRST: a 21-step run with loops and lanes is read as a
   // whole, then at 100% to read one part. In the row it stays roomy (FlowLane's run default).
@@ -2752,9 +2753,13 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
       <RunActionsBar run={run} busy={busy} handlers={{
         recheck: onRecheck, stop: onStop, stop_and_rerun: onStopAndRerun, rerun: onRerun,
         remove: onDelete, build_on_research: onBuildOnThis,
-        accept_code_change: () => onCodeHold?.("accept"),
-        migrate_to_running_code: () => onCodeHold?.("migrate"),
+        accept_code_change: () => setHoldAsk("accept"),
+        migrate_to_running_code: () => setHoldAsk("migrate"),
       }} />
+      {holdAsk && onCodeHold ? (
+        <CodeHoldForm key={holdAsk} ask={holdAsk} busy={busy} onCancel={() => setHoldAsk(null)}
+                      onAnswer={(choice, why) => { onCodeHold(choice, why); setHoldAsk(null); }} />
+      ) : null}
       {/* Share this run: a press, never a setting (docs/product/RUN_SCORECARDS.md). */}
       <ShareRunButton projectId={projectId} actor={actor} unitKind="workflow_run" unitId={run.id} />
     </div>

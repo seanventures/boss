@@ -7,6 +7,7 @@
  * stage, model, in/out, ms, ok/✗, retries, `Build `. `Logs ` opens the Activity log on
  * `llm_call`.
  */
+import { Sentence } from "../../components/sentence";
 import React, { useCallback, useEffect, useState } from "react";
 
 import { buildHref, logsHref } from "../../lib/infra-view";
@@ -51,11 +52,7 @@ export function callErrorSentence(ok: boolean, error: string | null | undefined)
 
 /** The error beside ok / ✗. More than six words is a paragraph. */
 export function CallErrorLine({ sentence }: { sentence: string | null }) {
-  if (!sentence) return null;
-  const long = sentence.split(/\s+/).filter(Boolean).length > 6;
-  return long
-    ? <p data-testid="obs-call-error" data-user-text>{sentence}</p>
-    : <span data-testid="obs-call-error" data-user-text>{sentence}</span>;
+  return <Sentence sentence={sentence} data-testid="obs-call-error" data-user-text />;
 }
 
 export function GroupDrawer({ projectId, group, keyName, row, since, onClose }: {

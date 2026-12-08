@@ -186,7 +186,10 @@ describe("the console's own areas are unaffected", () => {
                            shell.indexOf("Quick-action links"));
     expect(go).toContain("router.push");
     // Still a history entry, so Back returns to the previous tab.
-    expect(go).toContain('url.searchParams.set("area", id)');
+    // The area is written through moveToArea (app/url-intent.ts), which sets `area` and drops
+    // the previous area's one-shot params; it is still pushed as a history entry.
+    expect(go).toContain("moveToArea(url.searchParams, id)");
+    expect(go).toContain("window.history.pushState(");
 
     const page = readFileSync(join(APP, "page.tsx"), "utf8");
     // The area gate is now open — see one-area-per-render.test.ts. The soft navigation above

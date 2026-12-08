@@ -10,6 +10,7 @@
  * red under 15 % and at the 10 % hard floor. Read from GET /v1/infra/storage/summary every 60 s
  * (docs/infra/INFRA_AGENT_API.md §4); hand-drawn SVG like observability/spark.tsx. Tokens only.
  */
+import { formatDateTime } from "../../lib/datetime";
 import React, { useId, useState } from "react";
 import { ArrowRight, Bell, Broom, Clock, Cpu, Database, HardDrives, Laptop, Shield, TrendUp, Warning } from "@phosphor-icons/react";
 
@@ -217,7 +218,7 @@ export function StorageCardView({ s, projectId, orgId, sample, pendingDecisionId
       {s.qaPressure ? (
         <div className="sc-alert" role="status" data-tone="amber" data-testid="sc-qa-pressure">
           <Clock size={14} weight="bold" aria-hidden />
-          <span><b>Thresholds moved for a test</b> ({s.qaPressure.level}) until {new Date(s.qaPressure.until).toLocaleString()}.
+          <span><b>Thresholds moved for a test</b> ({s.qaPressure.level}) until {formatDateTime(s.qaPressure.until)}.
             They go back by themselves then, or now with <code>boss qa disk-pressure off</code>.</span>
         </div>
       ) : null}

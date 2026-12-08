@@ -52,6 +52,31 @@ WRITERS = {
 
 #: Every place one of the writers above is called from, and why that is safe.
 CALLERS = {
+    # A person enables an extension on a project (set_enabled); a new version's re-consent
+    # only turns it off (enabled=False registers nothing).
+    "extensions/registry.py::_set_project -> register_mcp_server":
+        "operator: a person enables an extension on a project",
+    # A person installs an agent template or an Agency crew/skill (POST agent-studio seed,
+    # agency crews): the template's playbook and the skill granted to the role they named.
+    "services/agent_studio.py::_attach_template_playbook -> assign_skill_to_role":
+        "operator: a person installs an agent template",
+    "services/agent_studio.py::install_agency_skill -> assign_skill_to_role":
+        "operator: a person installs an Agency skill with grant_to",
+    "services/ambient/asks.py::grant_access -> assign_skill_to_role":
+        "operator: a person grants the skill an agent's question asked for",
+    # BOSS's own storage-incident agent: created only when no row exists and the operator never
+    # removed it (asks seed_exclusions, SEED_PATHS below).
+    "services/infra_agent.py::ensure_deployed -> create_from_spec": "seed path below",
+    # A person's Sync of their MCP client inventory or their workstation's publish (POST /v1/mcp/sync*).
+    "services/mcp_inventory_sync.py::_register -> register_mcp_server":
+        "operator: a person syncs their MCP client inventory",
+    "services/mcp_inventory_sync.py::enable_workstation_reads -> grant_mcp":
+        "operator: a person grants a workstation's reads; explicit opt-outs (seed_exclusions) kept",
+    # A person applies a reviewed project import (POST /v1/projects/{id}/import).
+    "services/portability.py::_apply_op -> assign_skill_to_role": "operator: a person's import",
+    "services/portability.py::_apply_op -> grant_mcp": "operator: a person's import",
+    "services/portability.py::_apply_op -> register_mcp_server": "operator: a person's import",
+    "services/portability.py::_apply_op -> register_role": "operator: a person's import",
     "bootstrap.py::_seed_project_defaults -> ensure_mcp_server": "seed path below",
     "services/mcp_registry.py::ensure_mcp_server -> register_mcp_server": "seed path below",
     "services/skill_definitions.py::sync_role_skills -> assign_skill_to_role": "seed path below",
@@ -161,6 +186,7 @@ SEED_PATHS = [
     __import__("boss_engine.services.ambient.squad_demo", fromlist=["x"]).ensure_demo_roles,
     __import__("boss_engine.services.agent_templates", fromlist=["x"]).map_agents,
     __import__("boss_engine.services.agent_templates", fromlist=["x"]).decide_suggested,
+    __import__("boss_engine.services.infra_agent", fromlist=["x"]).ensure_deployed,
 ]
 
 

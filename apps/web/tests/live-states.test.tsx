@@ -103,7 +103,10 @@ describe("every Live state, by its words", () => {
     const skip = c.querySelector<HTMLButtonElement>('[data-testid="ag-att-answer-skip_step"]')!;
     expect([retry.textContent, retry.disabled]).toEqual(["Retry", false]);
     expect([skip.textContent, skip.disabled, skip.title]).toEqual(["Skip", true, "A required step cannot be skipped."]);
-    expect($('[data-testid="ag-mission-wfr_ship"] .ag-mission-now')?.textContent).toBe("Failed, step 3");
+    // A stopped mission also says its error after the step (d1e005dd9, the-stopped-mission-
+    // says-its-error.test.tsx): the row reads "Failed, step 3, <the run's error>".
+    expect($('[data-testid="ag-mission-wfr_ship"] .ag-mission-now')?.textContent)
+      .toBe("Failed, step 3, The sandbox ran out of disk.");
     expect($('[data-testid="ag-mission-wfr_ship"]')?.dataset.state).toBe("stopped");
   });
 

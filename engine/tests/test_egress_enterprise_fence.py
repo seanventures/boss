@@ -21,6 +21,8 @@ sys.path.insert(0, str(ROOT))
 
 from apps.egress.boss_egress import connect  # noqa: E402
 
+from ._fence_dns import fake_getaddrinfo  # noqa: E402
+
 REAL_HOST_GATEWAY_ADDRESSES = connect.host_gateway_addresses
 
 def _addr(ip: str, port: int = 443):
@@ -41,11 +43,13 @@ def _clean(monkeypatch):
 
 
 def _resolve(monkeypatch, table):
-    def fake(host, port, type=0):
+    # Only the test's own names are faked: the database the fence reads its GHES hosts from
+    # still resolves (engine/tests/_fence_dns.py says why that matters).
+    def answer(host, port):
         if host not in table:
             raise socket.gaierror("no such host")
         return [_addr(ip, port) for ip in table[host]]
-    monkeypatch.setattr(connect.socket, "getaddrinfo", fake)
+    monkeypatch.setattr(connect.socket, "getaddrinfo", fake_getaddrinfo(answer, owns=table))
 
 
 def _decide(host, port=443):

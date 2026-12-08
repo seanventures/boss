@@ -65,7 +65,10 @@ describe("stop and run again", () => {
   it("is one request that names the run it replaces, never a stop then a start", () => {
     const at = UI.indexOf("onStopAndRerun={async (run)");
     expect(at).toBeGreaterThan(-1);
-    const body = UI.slice(at, UI.indexOf("onBuildOnThis", at));
+    // The handler ends where the next handler prop begins (onCodeHold, BOSSAPP-1575, now sits
+    // between it and onBuildOnThis and calls act itself).
+    const next = UI.slice(at + 1).search(/\n\s+on[A-Z]\w*=/);
+    const body = UI.slice(at, next < 0 ? undefined : at + 1 + next);
     expect(body).toContain("replaces_run: run.id");
     expect(body).not.toContain('"stop"');
     expect(body.match(/act\(/g)?.length).toBe(1);

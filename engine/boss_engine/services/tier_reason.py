@@ -89,13 +89,16 @@ def for_gate(connection: Any, *, run_id: str, run_input: Mapping[str, Any], tier
         from sqlalchemy import text
 
         with connection.begin_nested():
+            # Read whole, the capability matched in Python: run data encryption seals the step
+            # output, so an in-SQL key read would match ciphertext (design §5).
             rows = connection.execute(text(
                 "SELECT output FROM workflow_step_runs WHERE workflow_run_id = :r "
-                "AND status = 'succeeded' AND output->>'capability' IN "
-                "('config_deploy', 'deploy') ORDER BY completed_at DESC NULLS LAST LIMIT 3"),
+                "AND status = 'succeeded' ORDER BY completed_at DESC NULLS LAST"),
                 {"r": run_id}).mappings().all()
-        for row in rows:
-            for f in _obj(row["output"]).get("files") or []:
+        deploys = [o for o in (_obj(r["output"]) for r in rows)
+                   if o.get("capability") in ("config_deploy", "deploy")][:3]
+        for output in deploys:
+            for f in output.get("files") or []:
                 name = str(_obj(f).get("path") or "")
                 if name and not any(x.endswith(name) for x in files):
                     files.append(name)

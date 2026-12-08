@@ -1639,6 +1639,7 @@ def tick(engine: Any, settings: Any, *, holder: str = HOLDER,
     """One scheduler tick: each poll-mode connection's poll, the card answers and the catch-up
     sweep — every job on its own lease, so exactly one process fires each."""
     from ..db import background
+    from . import projects_archive
 
     now = now or datetime.now(timezone.utc)
     ran: list[dict[str, Any]] = []
@@ -1647,6 +1648,9 @@ def tick(engine: Any, settings: Any, *, holder: str = HOLDER,
             rows = db.execute(text(
                 "SELECT id, project_id, provider_key, display_name, status, configuration, created_by "
                 "FROM work_tracker_providers WHERE status = 'active'")).mappings().all()
+            # An archived project's tracker is not polled: a ticket picked up there would start
+            # new work for a project its owner put away.
+            rows = projects_archive.drop_archived(db, rows)
         for raw in rows:
             row = dict(raw)
             row["configuration"] = dict(_json(row.get("configuration"), {}) or {})

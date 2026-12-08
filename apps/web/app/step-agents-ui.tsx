@@ -46,6 +46,7 @@ export function stepAgentChip(named: string | null | undefined, output: unknown,
 /** How the agent came to be the one, in the operator's words. */
 export const HOW_CHOSEN: Record<string, string> = {
   named: "named on the step",
+  proposed: "proposed for this run",
   model: "chosen by BOSS",
   word_overlap: "chosen by matching the instruction to skills",
   only_holder: "the only agent that could",

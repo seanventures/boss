@@ -7,6 +7,7 @@
  * answer is a 304 and no re-render. Nothing here refreshes the console, the promotion line
  * moves with this poll, not with a page refresh every 5 s as the old timeline did.
  */
+import { Sentence } from "../../components/sentence";
 import { GatedButton } from "../../components/gated";
 import React, { useState } from "react";
 import { RateIt } from "../improve/rate-it";
@@ -46,10 +47,7 @@ export function preflightDetailSentence(
 
 /** Beside the preflight label. More than six words is a paragraph. */
 export function View({ id, sentence }: { id: string | number; sentence: string | null }) {
-  if (!sentence) return null;
-  return sentence.split(/\s+/).filter(Boolean).length > 6
-    ? <p data-testid={`inf-deploy-preflight-why-${id}`} data-user-text>{sentence}</p>
-    : <span data-testid={`inf-deploy-preflight-why-${id}`} data-user-text>{sentence}</span>;
+  return <Sentence sentence={sentence} data-testid={`inf-deploy-preflight-why-${id}`} data-user-text />;
 }
 
 /** The actor is the person. A role key alone is the role that approved, not a person we invent. */
@@ -181,7 +179,7 @@ function DeployBody({ d, projectId, actor, refresh, onOpen }: {
         <StateWord w={shownWord(row, verdict)} />{" "}
         <span data-copy="data">{verdict === "approve" ? "Approved. Starting the deploy." : row.sentence}</span>
       </div>
-      <span className="inf-muted" style={{ display: "block" }} data-testid="inf-deploy-approver" data-copy="data">{approvalWords(row.approver, actor)}</span>
+      <div className="inf-muted" data-testid="inf-deploy-approver" data-copy="data">{approvalWords(row.approver, actor)}</div>
       {verdict === null && (row.can.approve || row.can.reject) ? (
         <DrawerSection label="Needs you" testId="inf-deploy-needs">
           <div className="inf-actions">

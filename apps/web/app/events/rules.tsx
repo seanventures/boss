@@ -15,6 +15,7 @@
  * daily cap). Writes: create / update (agent:deploy), on/off (agent:lifecycle), budget
  * (budget:manage).
  */
+import { Sentence } from "../../components/sentence";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Code, Plus, ShieldCheck, Trash, X } from "@phosphor-icons/react";
 
@@ -66,10 +67,7 @@ export function pausedReasonSentence(reason: string | null | undefined): string 
 
 /** Beside the rules list switch. More than six words is a paragraph. */
 export function PausedReason({ id, sentence }: { id: string; sentence: string | null }) {
-  if (!sentence) return null;
-  return sentence.split(/\s+/).filter(Boolean).length > 6
-    ? <p data-testid={`ev-rule-paused-why-${id}`} data-user-text>{sentence}</p>
-    : <span data-testid={`ev-rule-paused-why-${id}`} data-user-text>{sentence}</span>;
+  return <Sentence sentence={sentence} data-testid={`ev-rule-paused-why-${id}`} data-user-text />;
 }
 
 export function RulesTab() {

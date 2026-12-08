@@ -111,7 +111,9 @@ describe("Find a build renders its controls inside its panel", () => {
     expect(panel!.getAttribute("style")).toBeNull();
     expect(panel!.contains($("#boss-project-search"))).toBe(true);
     const tabs = $$("[data-testid^=bx-strip-filter-]");
-    expect(tabs.length).toBe(4);
+    // All, Building, Failed, Gated, Shipped: Failed joined the picker in 1ccff2e96 ("a failed
+    // build says so on the project, Command Center and Builds picker").
+    expect(tabs.length).toBe(5);
     for (const t of tabs) expect(panel!.contains(t)).toBe(true);
     const rows = $$(".bx-strip-item");
     expect(rows.length).toBe(2);

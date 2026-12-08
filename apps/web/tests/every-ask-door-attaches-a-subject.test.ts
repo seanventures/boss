@@ -66,7 +66,12 @@ describe("one way into the dock", () => {
     // resolver (engine/tests/test_an_ask_about_this_is_answered_from_its_record.py); this
     // side checks no door invents a kind outside the list.
     const kinds = new Set<string>(SUBJECT_KINDS);
-    const used = ALL.flatMap(([, src]) =>
+    // Only files that open the dock (or build its subject) hand a subject to it: a selection
+    // state elsewhere shaped `{ kind: "node", id }` (the SRE squad flow's drawer, 2127b76f0) is
+    // not a door and names no dock subject.
+    const dockFiles = ALL.filter(([, src]) =>
+      /openDockAbout\(|DockSubject|dockParams\(|subjectRef\(|dock-subject/.test(src));
+    const used = dockFiles.flatMap(([, src]) =>
       [...src.matchAll(/kind:\s*"([a-z_]+)",\s*id:/g)].map((m) => m[1]));
     expect(used.length).toBeGreaterThanOrEqual(5);
     expect(used.filter((k) => !kinds.has(k))).toEqual([]);

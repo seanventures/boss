@@ -213,12 +213,17 @@ def reconcile_pending(engine: Any, app_settings: Any, *, project_id: Optional[st
     """Perform every approved, unfinished Confluence write (HTTP outside any transaction). Run
     after an approval commits, when a sync starts, and on the worker's periodic tick
     (:func:`tick`), so a restart between the approval and the write loses nothing."""
+    from . import projects_archive
+
     with engine.begin() as db:
         if not db.execute(text("SELECT to_regclass('change_consents') IS NOT NULL")).scalar():
             return []
         rows = db.execute(text(
             "SELECT * FROM change_consents WHERE subject_kind = 'confluence' AND status = 'approved' "
-            "AND (CAST(:p AS TEXT) IS NULL OR project_id = :p) ORDER BY decided_at LIMIT :n"),
+            "AND (CAST(:p AS TEXT) IS NULL OR project_id = :p) "
+            # An archived project takes no new work: its approved writes wait for a restore.
+            "AND " + projects_archive.live_sql("change_consents.project_id") + " "
+            "ORDER BY decided_at LIMIT :n"),
             {"p": project_id, "n": limit}).mappings().all()
     done = []
     for raw in rows:

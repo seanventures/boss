@@ -309,12 +309,15 @@ def _cases_of(connection: Any, workflow_run_id: Optional[str]) -> list[dict]:
         return []
     from sqlalchemy import text
 
-    row = connection.execute(text(
+    # The output is read whole and its capability matched in Python: run data encryption seals
+    # the column, so an in-SQL key read would match ciphertext (design §5).
+    rows = connection.execute(text(
         "SELECT output FROM workflow_step_runs WHERE workflow_run_id = :w "
-        "AND status = 'succeeded' AND output->>'capability' = 'contract_test' "
-        "ORDER BY completed_at DESC NULLS LAST, created_at DESC LIMIT 1"),
-        {"w": workflow_run_id}).mappings().first()
-    out = _obj(row["output"]) if row else {}
+        "AND status = 'succeeded' "
+        "ORDER BY completed_at DESC NULLS LAST, created_at DESC"),
+        {"w": workflow_run_id}).mappings().all()
+    out = next((o for o in (_obj(r["output"]) for r in rows)
+                if o.get("capability") == "contract_test"), {})
     return [c for c in out.get("cases") or [] if isinstance(c, Mapping)]
 
 

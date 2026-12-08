@@ -262,8 +262,13 @@ def test_the_connect_proxy_allows_only_allowlisted_public_https(monkeypatch):
     monkeypatch.delenv("BOSS_EGRESS_CONNECT_ALLOW", raising=False)
     public = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.18.0.1", 443))
     private = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 443))
-    monkeypatch.setattr(connect.socket, "getaddrinfo", lambda h, p, type=0: [public] if h == "api.anthropic.com"
-                        else [private] if h == "registry.npmjs.org" else [public, private])
+    from ._fence_dns import fake_getaddrinfo
+
+    # Only the test's own names are faked; the database the fence reads its GHES hosts from
+    # still resolves (engine/tests/_fence_dns.py: a global fake fenced every host in CI).
+    monkeypatch.setattr(connect.socket, "getaddrinfo", fake_getaddrinfo(
+        lambda h, p: [public] if h == "api.anthropic.com"
+        else [private] if h == "registry.npmjs.org" else [public, private]))
     assert connect.decide(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\n")[1] == ""
     assert connect.decide(b"CONNECT api.anthropic.com:80 HTTP/1.1\r\n\r\n")[1] == "port_not_allowed"
     assert connect.decide(b"CONNECT github.com:443 HTTP/1.1\r\n\r\n")[1] == "host_not_allowed"

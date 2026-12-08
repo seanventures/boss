@@ -6,7 +6,7 @@ Desktop runs its own small VM, which it manages.
 
 The installer and the `boss` command are the same bash scripts as on Linux and macOS. On Windows
 they run in **Git for Windows' bash**, through a small Windows host layer in
-[`scripts/install/windows/`](../../scripts/install/windows/env.sh).
+[`scripts/install/windows/`](https://github.com/seanventures/boss/blob/main/scripts/install/windows/env.sh).
 
 ## What you need
 

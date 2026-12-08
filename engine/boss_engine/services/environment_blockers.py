@@ -888,12 +888,24 @@ def resolve(connection: Any, key: str, *, by: str, project_id: Optional[str] = N
                  observed_down=int(entry.get("probes") or 0) > 0)
     state["recent"] = (state["recent"] + [entry])[-KEEP_RECENT:]
     _store(connection, state)
-    steps = connection.execute(text("""
-        UPDATE workflow_step_runs SET run_after = now(),
-               output = jsonb_set(output, '{env_blocker,resumed_at}', to_jsonb(CAST(:at AS text))),
-               updated_at = now()
-         WHERE status = 'ready' AND output->'env_blocker'->>'key' = :k
-         RETURNING workflow_run_id"""), {"k": key, "at": now.isoformat()}).scalars().all()
+    # The parked steps are found and stamped in Python: run data encryption seals the step
+    # output, so an in-SQL key read or jsonb_set would match or merge ciphertext (design §5).
+    steps: list[str] = []
+    for step_id, run_id, raw, seen_at in connection.execute(text(
+            "SELECT id, workflow_run_id, output, updated_at FROM workflow_step_runs "
+            "WHERE status = 'ready'")).all():
+        output = json.loads(raw) if isinstance(raw, str) else raw
+        blocker = output.get("env_blocker") if isinstance(output, dict) else None
+        if not isinstance(blocker, dict) or blocker.get("key") != key:
+            continue
+        output = {**output, "env_blocker": {**blocker, "resumed_at": now.isoformat()}}
+        # Only the row as read: a step another pass moved meanwhile is no longer parked here.
+        if connection.execute(text(
+                "UPDATE workflow_step_runs SET run_after = now(), output = CAST(:o AS JSONB), "
+                "updated_at = now() WHERE id = :i AND status = 'ready' "
+                "AND updated_at IS NOT DISTINCT FROM :u"),
+                {"o": json.dumps(output, default=str), "i": step_id, "u": seen_at}).rowcount:
+            steps.append(run_id)
     runs = sorted(set(steps))
     if runs:
         connection.execute(text(

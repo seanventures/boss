@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { RUN_ACTION_KEYS } from "../app/delivery-workflows-ui";
 import { codeOnly } from "./_helpers/source";
 
 /**
@@ -168,8 +169,10 @@ describe("the footer is a row of actions, not a column of essays", () => {
     // REWRITTEN for server-decided actions (a cancelled run whose research failed offered
     // "Build on this research"): the row no longer hand-writes six buttons; it renders the
     // run's `actions`, one `dw-run-action` per action, each with its `Explain` beside it.
-    // Six keys, each with its own explanation in the view table — re-check, stop,
-    // stop-and-run-again, run again, remove, build-on-this-research.
+    // One explanation per run-level key in the view table — re-check, stop,
+    // stop-and-run-again, run again, remove, build-on-this-research, and (d66e93d31, a held run
+    // reaches a person) resume-on-the-new-behaviour and migrate-to-the-running-code. Counted from
+    // RUN_ACTION_KEYS, so a new key without its explanation fails here.
     const at = UI.indexOf("export function RunActionsBar(");
     const bar = UI.slice(at, UI.indexOf("\n}\n", at));
     expect(UI).toContain('data-testid="dw-run-actions"');
@@ -177,7 +180,7 @@ describe("the footer is a row of actions, not a column of essays", () => {
     expect(bar).toContain("<Explain label={view.explainLabel}>");
     const table = UI.slice(UI.indexOf("const RUN_ACTION_VIEW"), at);
     expect((table.match(/\n    explainLabel: "/g) ?? []).length
-      + (table.match(/, explainLabel: "/g) ?? []).length).toBe(6);
+      + (table.match(/, explainLabel: "/g) ?? []).length).toBe(RUN_ACTION_KEYS.length);
   });
 
   it("and none of them is followed by a permanent paragraph", () => {

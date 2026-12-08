@@ -227,13 +227,13 @@ export function ModelsTab({ projectId, url, go }: ObsTabProps) {
       ) : null}
       <StatStrip m={m} />
       {m.byCallClass.length > 0 ? (
-        <p className="obs-classes" data-testid="obs-call-classes">
+        <div className="obs-classes" data-testid="obs-call-classes">
           {m.byCallClass.map((c) => (
             <span key={c.callClass} data-testid="obs-call-class">
               {c.callClass} {c.calls.toLocaleString("en-US")} · {compact(c.cacheReadTokens)} read · {compact(c.cacheWriteTokens)} write
             </span>
           ))}
-        </p>
+        </div>
       ) : null}
       <div className="obs-controls">
         <span className="inf-seg" role="radiogroup" aria-label="Metric" data-testid="obs-metric">
