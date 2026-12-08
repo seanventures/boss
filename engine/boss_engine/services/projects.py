@@ -9,7 +9,7 @@ account's key; an agent run token never holds project:create, which is not deleg
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from sqlalchemy import text
 
@@ -63,14 +63,20 @@ def find_sample(connection, org_id: str, key: str) -> dict | None:
     return dict(row) if row is not None else None
 
 
-def _live_sample(connection, org_id: str, key: str) -> dict | None:
+def _live_sample(connection, org_id: str, key: str,
+                 may_adopt: Optional[Callable[[str], bool]] = None) -> dict | None:
     """The org's live project for this sample, or None. An archived row gives the key up so a
     deleted sample can be made again; a legacy one (LEGACY_SAMPLE_SLUGS) is stamped with the key
-    here, so it is the sample from now on. Held under the org+key lock for the rest of the
-    transaction."""
+    here, so it is the sample from now on, BUT ONLY WHEN `may_adopt(project_id)` says the caller
+    may manage that project (review of #493): an unkeyed project at the slug may be someone's own
+    project, and a caller who cannot update it never gets it back, stamped or bound to a repo.
+    No `may_adopt`, no adoption. Held under the org+key lock for the rest of the transaction."""
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                        {"k": f"project.sample:{org_id}:{key}"})
     row = find_sample(connection, org_id, key)
+    if row is not None and row.get("sample_key") is None and (
+            may_adopt is None or not may_adopt(str(row["id"]))):
+        row = None
     if row is not None:
         if row.get("sample_key") is None:
             connection.execute(text("UPDATE projects SET sample_key = :k WHERE id = :id"),
@@ -125,7 +131,8 @@ def ensure_sample_code(connection, settings, project_id: str, *, actor: str,
 def create(connection, settings, *, auth: Any, name: Any, slug: Any = None,
            description: Any = None, actor: str, principal: Optional[str] = None,
            entitlements: Any = None, members: Any = None, specpack: Any = None,
-           project_type: Any = None, sample_key: Any = None) -> dict:
+           project_type: Any = None, sample_key: Any = None,
+           may_adopt: Optional[Callable[[str], bool]] = None) -> dict:
     """Make the project in the caller's org (the default org when there is no verified identity),
     seed it like the default project, and record who made it: an `events` row in the new project
     and, for an identity principal, `project.created` in the org's security log.
@@ -147,7 +154,7 @@ def create(connection, settings, *, auth: Any, name: Any, slug: Any = None,
     key = _sample_key(sample_key)
     org_id = str(auth.principal.org_id) if auth is not None else str(settings.default_org_id)
     if key:
-        found = _live_sample(connection, org_id, key)
+        found = _live_sample(connection, org_id, key, may_adopt)
         if found is not None:
             return found
     explicit_slug = slug is not None and str(slug).strip() != ""

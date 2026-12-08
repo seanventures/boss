@@ -6383,6 +6383,17 @@ def create_project_endpoint(request: Request, payload: ProjectCreateBody) -> Any
     ctx = identity_guard.request_auth(request)
     principal = current_api_principal.get()
     actor = identity_guard.actor_for(ctx) if ctx is not None else (principal or "operator")
+    def may_adopt(project_id: str) -> bool:
+        # A HELLO WORLD MADE BEFORE SAMPLES CARRIED A KEY becomes the sample only for a caller who
+        # may update it (review of #493): never stamp, bind or return a project they cannot manage.
+        from .routers.identity_access import require_permission as _require_permission
+
+        try:
+            _require_permission(None, P.PROJECT_UPDATE.value, project_id, label="sample adopt")
+        except HTTPException:
+            return False
+        return True
+
     with begin(engine) as connection:
         if not identity_guard.identity_enforced() and principal and current_transport_authenticated.get():
             # Pre-identity installs: the same bar as running the bootstrap seed (member_manage on
@@ -6394,7 +6405,7 @@ def create_project_endpoint(request: Request, payload: ProjectCreateBody) -> Any
                 description=body.get("description"), actor=actor, principal=principal,
                 entitlements=entitlements, members=members, specpack=specpack,
                 project_type=body.get("project_type"),
-                sample_key=body.get("sample_key"),
+                sample_key=body.get("sample_key"), may_adopt=may_adopt,
             )
         except project_service.ProjectExists as clash:
             raise HTTPException(status_code=409, detail={

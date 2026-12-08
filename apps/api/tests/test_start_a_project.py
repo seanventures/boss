@@ -206,6 +206,22 @@ def test_one_hello_world_sample_per_organization(world, client, engine):
         assert listed.status_code == 200, listed.text
         hello = next(i for i in listed.json()["items"] if i["key"] == "hello-world")
         assert hello["existing"] and hello["existing"]["project_id"] == legacy.json()["id"], hello
+    # ONLY A CALLER WHO MAY UPDATE IT ADOPTS IT (review of #493): the unkeyed project at the
+    # slug may be someone's own. A member who may create projects but not update that one gets a
+    # sample of their own; the legacy project is not stamped, bound or returned to them.
+    maker = world.person(f"start-maker-{uuid.uuid4().hex[:6]}")
+    world.bind(maker, world.custom_role("project-maker", ("project:create",)))
+    with world.acting_as(world.ctx(maker)):
+        theirs = client.post("/v1/projects", json={"name": "Hello World", "sample_key": "hello-world"})
+    assert theirs.status_code == 201, theirs.text
+    assert theirs.json()["id"] != legacy.json()["id"]
+    with engine.begin() as db:
+        assert db.execute(text("SELECT sample_key FROM projects WHERE id = :p"),
+                          {"p": legacy.json()["id"]}).scalar() is None
+        # Theirs is deleted, giving the key up, so the owner's press below meets the legacy one.
+        db.execute(text("UPDATE projects SET archived_at = now(), archived_by = 'test', "
+                        "sample_key = NULL WHERE id = :p"), {"p": theirs.json()["id"]})
+    with world.acting_as(world.ctx(world.owner)):
         first = client.post("/v1/projects", json={"name": "Hello World", "sample_key": "hello-world"})
         second = client.post("/v1/projects", json={"name": "Hello World", "sample_key": "hello-world"})
         assert first.status_code == 201 and second.status_code == 201, (first.text, second.text)
