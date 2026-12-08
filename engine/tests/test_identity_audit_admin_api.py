@@ -6,7 +6,7 @@ fake of S1's authenticate (the router reads it through the guard's own helpers).
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.routing import APIRoute
@@ -41,10 +41,16 @@ def app_for(db, monkeypatch, ctx) -> FastAPI:
     return app
 
 
-def owner(db):
+def owner(db, now=NOW):
     community_install(db)
-    return fake_claim(db, name="Param", email="param@example.com", via="setup_token", now=NOW,
+    return fake_claim(db, name="Param", email="param@example.com", via="setup_token", now=now,
                       cfg=settings(legacy_console_auth="network"))
+
+
+def owner_claimed_today(db):
+    """Claimed on the router's own clock: the policy routes read the network bridge against
+    the wall clock, and a bridge claimed at the fixed NOW ended 30 days later (LEGACY_MAX_DAYS)."""
+    return owner(db, now=datetime.now(timezone.utc))
 
 
 def test_every_route_is_declared_and_only_the_epoch_is_open_to_any_signed_in_principal():
@@ -242,7 +248,7 @@ S4_COUNTS = {"people", "active", "invited", "disabled", "agents", "suspended_age
 
 
 def test_policy_has_s4s_shape_and_a_round_trip_changes_nothing(db, monkeypatch):
-    claim = owner(db)
+    claim = owner_claimed_today(db)
     client = TestClient(app_for(db, monkeypatch, claim.ctx))
     current = client.get("/v1/identity/policy").json()
     assert S4_POLICY_KEYS <= set(current) and "extra" not in current
@@ -289,7 +295,7 @@ def test_policy_refusals(db, monkeypatch):
 
 
 def test_require_sign_in_through_the_policy_and_never_back(db, monkeypatch):
-    claim = owner(db)
+    claim = owner_claimed_today(db)
     client = TestClient(app_for(db, monkeypatch, claim.ctx))
     current = client.get("/v1/identity/policy").json()
     off = client.put("/v1/identity/policy",

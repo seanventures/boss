@@ -668,7 +668,8 @@ def summary(connection: Any, host_id: Optional[str] = None) -> dict[str, Any]:
 
     host_id = host_id or (hosts(connection) or [local_host_id()])[0]
     th = storage_rules.thresholds(connection, host_id)
-    rules = storage_rules.list_rules(connection, host_id)
+    # A read: the shipped rules not seeded yet are shown as the watch will seed them.
+    rules = storage_rules.list_rules(connection, host_id, unsaved_defaults=True)
     sample = host_disk_sample(connection, host_id)
     series = used_series(connection, host_id, source=sample.get("source"))
     fc = forecast([(t, u) for t, u, _ in series], _f(sample.get("free_gb")),

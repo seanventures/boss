@@ -107,6 +107,8 @@ _CREATE_INDEX = re.compile(
 _CREATE_SEQUENCE = re.compile(rf"CREATE\s+SEQUENCE\s+IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
 _CREATE_VIEW = re.compile(rf"CREATE\s+OR\s+REPLACE\s+VIEW\s+{_QNAME}", re.I)
 _CREATE_FUNCTION = re.compile(rf"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+{_QNAME}\s*\(", re.I)
+#: A function's dollar-quoted body ($$ … $$ or $tag$ … $tag$), as pg_proc.prosrc keeps it.
+_DOLLAR_BODY = re.compile(r"\bAS\s+(\$[A-Za-z_]*\$)(.*?)\1", re.I | re.S)
 _CREATE_EXTENSION = re.compile(rf"CREATE\s+EXTENSION\s+IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
 _CREATE_SCHEMA = re.compile(rf"CREATE\s+SCHEMA\s+IF\s+NOT\s+EXISTS\s+{_QNAME}", re.I)
 _ALTER_TABLE = re.compile(rf"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_QNAME}\s+(.*)\Z", re.I | re.S)
@@ -166,9 +168,19 @@ def _applied(dbapi_connection: Any, statement: str) -> Optional[bool]:
             return bool(_scalar(dbapi_connection, lookup, (_quoted(name),)))
     m = _CREATE_FUNCTION.match(text)
     if m:
-        name = _unquote(m.group(1)).split(".")[-1]
-        return bool(_scalar(dbapi_connection, "SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = %s)",
-                            (name,)))
+        qualified = _unquote(m.group(1))
+        name = qualified.split(".")[-1]
+        schema = qualified.split(".")[0] if "." in qualified else None
+        if not _scalar(dbapi_connection, "SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = %s)",
+                       (name,)):
+            return False
+        # Applied only when a function of that name already has THIS definition — body, argument
+        # list, SECURITY DEFINER and SET clauses (a lazy create the migration ran). Anything else
+        # is a REPLACE, not a create already applied: it goes to the server as written, which lets
+        # the owner migrate (an attribute-only change included) and refuses anyone else (an app
+        # role swapping the audit log's append-only trigger function, F1 test_13), never a
+        # silent no-op that tells the caller it worked.
+        return True if _same_function(dbapi_connection, text, m, name, schema) else None
     m = _ALTER_TABLE.match(text)
     if m:
         from .db import _split_top_level_commas
@@ -187,6 +199,88 @@ def _applied(dbapi_connection: Any, statement: str) -> Optional[bool]:
                 return False
         return True
     return None
+
+
+#: Common type spellings, as pg_get_function_arguments() prints them.
+_TYPE_ALIASES = ((r"\btimestamptz\b", "timestamp with time zone"), (r"\btimestamp\b(?! with)",
+                  "timestamp without time zone"), (r"\bint8\b", "bigint"), (r"\bint4\b", "integer"),
+                 (r"\bint2\b", "smallint"), (r"\bint\b", "integer"), (r"\bbool\b", "boolean"),
+                 (r"\bvarchar\b", "character varying"), (r"\bfloat8\b", "double precision"),
+                 (r"\bdecimal\b", "numeric"))
+_SET_CLAUSE = re.compile(r"\bSET\s+([A-Za-z_][A-Za-z0-9_.]*)\s*(?:=|\bTO\b)\s*"
+                         r"((?:'[^']*'|[^\s,;]+)(?:\s*,\s*(?:'[^']*'|[^\s,;]+))*)", re.I)
+
+
+def _norm(value: str) -> str:
+    return re.sub(r"\s+", "", value.replace('"', "").replace("'", "").lower())
+
+
+def _norm_args(value: str) -> str:
+    out = " ".join(value.lower().split())
+    for pattern, word in _TYPE_ALIASES:
+        out = re.sub(pattern, word, out)
+    return _norm(out)
+
+
+def _function_args(text: str, opening: int) -> Optional[str]:
+    """The text between the parenthesis that opens at `opening` and the one that closes it."""
+    depth = 0
+    for i in range(opening, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[opening + 1:i]
+    return None
+
+
+def _same_function(dbapi_connection: Any, text: str, m: "re.Match[str]", name: str,
+                   schema: Optional[str]) -> bool:
+    """Is there already a function `name` with exactly the definition this statement creates?"""
+    args = _function_args(text, m.end() - 1)
+    body = _DOLLAR_BODY.search(text, m.end())
+    if args is None or body is None:
+        return False
+    attrs = text[m.end() + len(args):body.start()] + " " + text[body.end():]
+    secdef = bool(re.search(r"\bSECURITY\s+DEFINER\b", attrs, re.I))
+    config = sorted(_norm(f"{k}={v}") for k, v in _SET_CLAUSE.findall(attrs))
+    # Every other attribute a REPLACE can change on its own: volatility, STRICT, LEAKPROOF and
+    # the language (an owner's attribute-only migration is never mistaken for one applied).
+    volatile = next((w[0].lower() for w in re.findall(r"\b(IMMUTABLE|STABLE|VOLATILE)\b", attrs,
+                                                        re.I)), "v")
+    strict = bool(re.search(r"\bSTRICT\b|\bRETURNS\s+NULL\s+ON\s+NULL\s+INPUT\b", attrs, re.I))
+    leakproof = bool(re.search(r"(?<!NOT )\bLEAKPROOF\b", attrs, re.I))
+    language = re.search(r"\bLANGUAGE\s+'?([A-Za-z_][A-Za-z0-9_]*)'?", attrs, re.I)
+    if language is None:
+        return False
+    rows = []
+    cursor = dbapi_connection.cursor()
+    try:
+        # Unqualified: the schema the server would create it in (the first on search_path).
+        cursor.execute(
+            "SELECT p.prosrc, p.prosecdef, p.proconfig, pg_get_function_arguments(p.oid), "
+            "p.provolatile, p.proisstrict, p.proleakproof, l.lanname "
+            "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+            "JOIN pg_language l ON l.oid = p.prolang "
+            "WHERE p.proname = %s AND n.nspname = COALESCE(%s::text, current_schema())",
+            (name, schema))
+        rows = cursor.fetchall()
+    finally:
+        cursor.close()
+    # The body as written, or as SQLAlchemy's text() sent it (a literal % doubled for the
+    # driver's pyformat; psycopg undoes it on the way to the server).
+    bodies = {body.group(2), body.group(2).replace("%%", "%")}
+    for prosrc, prosecdef, proconfig, arguments, provolatile, proisstrict, proleakproof, lanname \
+            in rows:
+        if (prosrc in bodies and bool(prosecdef) == secdef
+                and sorted(_norm(c) for c in (proconfig or [])) == config
+                and _norm_args(arguments or "") == _norm_args(args)
+                and str(provolatile) == volatile and bool(proisstrict) == strict
+                and bool(proleakproof) == leakproof
+                and str(lanname).lower() == language.group(1).lower()):
+            return True
+    return False
 
 
 _INDEX_ON = re.compile(rf"\s+ON\s+(?:ONLY\s+)?{_QNAME}", re.I)

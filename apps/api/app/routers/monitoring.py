@@ -532,11 +532,11 @@ def build_monitoring_router(
     @permit(P.OBSERVABILITY_READ, scope=Scope.project(query="project_id"))
     def contact_points(project_id: str, request: Request, response: Response):
         def build(c, pid):
-            notify.ensure_root(c, pid)
-            return {"contact_points": [notify.contact_point_view(
-                {**dict(r), "config": mon._json(r["config"], {})}) for r in c.execute(text_sql(
-                    "SELECT * FROM contact_points WHERE project_id = :p ORDER BY created_at"),
-                    {"p": pid}).mappings()]}
+            with notify.as_seeded(c, pid):      # the default tree is shown, never written here
+                return {"contact_points": [notify.contact_point_view(
+                    {**dict(r), "config": mon._json(r["config"], {})}) for r in c.execute(text_sql(
+                        "SELECT * FROM contact_points WHERE project_id = :p ORDER BY created_at"),
+                        {"p": pid}).mappings()]}
         return _read(project_id, request, response, build)
 
     @router.post("/v1/contact-points", status_code=201)
@@ -561,8 +561,10 @@ def build_monitoring_router(
     @router.get("/v1/notification-policies")
     @permit(P.OBSERVABILITY_READ, scope=Scope.project(query="project_id"))
     def list_policies(project_id: str, request: Request, response: Response):
-        return _read(project_id, request, response,
-                     lambda c, pid: {"policies": notify.policies(c, pid)})
+        def build(c, pid):
+            with notify.as_seeded(c, pid):
+                return {"policies": notify.policies(c, pid)}
+        return _read(project_id, request, response, build)
 
     def _policy_values(payload: PolicyBody) -> dict[str, Any]:
         m = mon.validate_matchers(payload.matchers, allow_empty=True)
@@ -609,6 +611,7 @@ def build_monitoring_router(
     def edit_policy(policy_id: str, payload: PolicyBody):
         def go(c, pid, actor):
             v = _policy_values(payload)
+            notify.ensure_root(c, pid)              # the root a read showed (notify.as_seeded)
             found = c.execute(text_sql(
                 "UPDATE notification_policies SET name = :n, matchers = CASE WHEN parent_id IS "
                 " NULL THEN '[]'::jsonb ELSE CAST(:m AS JSONB) END, continue_matching = :c, "
@@ -645,7 +648,8 @@ def build_monitoring_router(
         pid = reader_project(payload.project_id)
         with begin(engine) as c:
             require_reader(c, pid)
-            return jsonable_encoder(notify.preview(c, pid, payload.labels))
+            with notify.as_seeded(c, pid):
+                return jsonable_encoder(notify.preview(c, pid, payload.labels))
 
     @router.put("/v1/alert-rules/{rule_id}/notify")
     @permit(P.OBSERVABILITY_MANAGE, scope=Scope.project(body="project_id"))

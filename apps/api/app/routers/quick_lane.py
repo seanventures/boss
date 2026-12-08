@@ -79,7 +79,8 @@ class WorkerStepBody(BaseModel):
 
 
 @router.post("/v1/quick-lane/triage")
-@permit(P.WORKFLOW_RUN_READ, scope=Scope.project(body="project_id"))
+# A suggestion: triage_quick_lane classifies the body it is sent and touches no row.
+@permit(P.WORKFLOW_RUN_READ, scope=Scope.project(body="project_id"), readonly_post=True)
 def triage_endpoint(body: TriageBody) -> dict[str, Any]:
     spec = {
         "title": body.title,

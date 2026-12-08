@@ -3,7 +3,9 @@
 
 Through the real routes, on real Postgres:
 * POST /v1/projects/{id}/work/staffing — the card: who, why, what may be swapped, the candidates
-  and why the others cannot; the ONE judgment T4 makes, kept, so Start reuses it;
+  and why the others cannot; a read that writes nothing;
+* POST /v1/projects/{id}/work/staffing/judge (workflow:run:start) — the ONE judgment T4 makes,
+  kept, so Start reuses it;
 * POST /v1/projects/{id}/work with `step_agents` — the swap is recorded on the run
   (input.step_agents), with what it moves (Preview follows Build), and with_run_agent then runs
   the step as the swapped agent; refused swaps are 422 with the reason;
@@ -105,10 +107,67 @@ def _start(client, project, body):
 
 
 def _card(client, project, **body):
-    r = client.post(f"/v1/projects/{project}/work/staffing",
-                    json={"kind": "feature", "text": UI, **body})
+    """As the console asks: the read (writes nothing), then — for a caller who may start work,
+    once the words are settled — the judgment route, whose card it shows."""
+    sent = {"kind": "feature", "text": UI, **body}
+    r = client.post(f"/v1/projects/{project}/work/staffing", json=sent)
     assert r.status_code == 200, r.text
-    return r.json()
+    card = r.json()
+    if card.get("can_start") and sent.get("judge", True) and (sent.get("text") or "").strip():
+        r = client.post(f"/v1/projects/{project}/work/staffing/judge", json=sent)
+        assert r.status_code == 200, r.text
+        card = r.json()
+    return card
+
+
+def _kept(engine, project) -> tuple:
+    """What the start card may write: the model calls, the kept proposals and their used_at."""
+    with engine.connect() as db:
+        pid = db.execute(text("SELECT id FROM projects WHERE slug = :s OR id = :s"),
+                         {"s": project}).scalar()
+        calls = db.execute(text("SELECT count(*) FROM llm_calls WHERE project_id = :p"),
+                           {"p": pid}).scalar()
+        kept = db.execute(text(
+            f"SELECT id, used_at, created_at FROM {step_staffing.TABLE} WHERE project_id = :p "
+            "ORDER BY id"), {"p": pid}).all()
+    return calls, [tuple(r) for r in kept]
+
+
+def test_the_read_route_writes_nothing_even_for_a_start_holder(world, client, engine, project):
+    """R5 for the read sent as a POST (readonly_post): for an owner, before and after a judgment
+    is kept, the read asks no model and writes no model call, no proposal, no used_at."""
+    path = f"/v1/projects/{project}/work/staffing"
+    with world.acting_as(world.ctx(world.owner)):
+        before = _kept(engine, project)
+        r = client.post(path, json={"kind": "feature", "text": UI})
+        assert r.status_code == 200, r.text
+        assert r.json()["can_start"] is True and r.json()["may_judge"] is False
+        assert step_staffing.ask_model.calls == [] and _kept(engine, project) == before
+        judged = client.post(path + "/judge", json={"kind": "feature", "text": UI})
+        assert judged.status_code == 200 and judged.json()["model"]["status"] == "decided"
+        after_judgment = _kept(engine, project)
+        assert len(after_judgment[1]) == len(before[1]) + 1, "the judge route keeps the proposal"
+        for _ in range(2):
+            again = client.post(path, json={"kind": "feature", "text": UI})
+            assert again.status_code == 200 and again.json()["model"]["status"] == "decided"
+        assert _kept(engine, project) == after_judgment, "the read touched nothing (used_at too)"
+        assert len(step_staffing.ask_model.calls) == 1
+
+
+def test_the_judge_route_needs_workflow_run_start(world, client, engine, project):
+    viewer = world.person("card-judge-viewer")
+    world.bind(viewer, "viewer")
+    with world.acting_as(world.ctx(viewer)):
+        before = _kept(engine, project)
+        refused = client.post(f"/v1/projects/{project}/work/staffing/judge",
+                              json={"kind": "feature", "text": UI})
+        assert refused.status_code == 403, refused.text
+        assert step_staffing.ask_model.calls == [] and _kept(engine, project) == before
+    with world.acting_as(world.ctx(world.owner)):
+        ok = client.post(f"/v1/projects/{project}/work/staffing/judge",
+                         json={"kind": "feature", "text": UI})
+        assert ok.status_code == 200, ok.text
+        assert len(_kept(engine, project)[1]) == len(before[1]) + 1
 
 
 def _row(card, sid):

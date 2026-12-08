@@ -113,8 +113,12 @@ def ensure_defaults(connection: Any) -> int:
     return added
 
 
-def list_rules(connection: Any, host_id: Optional[str] = None) -> list[dict[str, Any]]:
-    """Every rule that applies to `host_id` (its own rows win over install-wide ones)."""
+def list_rules(connection: Any, host_id: Optional[str] = None, *,
+               unsaved_defaults: bool = False) -> list[dict[str, Any]]:
+    """Every rule that applies to `host_id` (its own rows win over install-wide ones).
+    `unsaved_defaults` also lists each shipped rule not seeded yet, as ensure_defaults would seed
+    it (id None): a read shows the rules in force without writing them (the GET is read-only,
+    IDENTITY.md §15.4 R5); the storage watch and the first save seed them."""
     rows = connection.execute(text(
         "SELECT * FROM retention_rules WHERE host_id IS NULL OR host_id = :h "
         "ORDER BY kind, host_id NULLS LAST"), {"h": host_id or ""}).mappings().all()
@@ -123,6 +127,11 @@ def list_rules(connection: Any, host_id: Optional[str] = None) -> list[dict[str,
         kind = str(r["kind"])
         if kind not in seen or r.get("host_id"):
             seen[kind] = _public(r)
+    if unsaved_defaults:
+        for kind, rule in {**DEFAULT_RULES, "threshold": DEFAULT_THRESHOLDS}.items():
+            seen.setdefault(kind, _public({"id": None, "host_id": None, "kind": kind,
+                                           "rule": dict(rule), "enabled": True,
+                                           "source": "default", "created_by": "boss"}))
     return sorted(seen.values(), key=lambda x: KINDS.index(x["kind"]) if x["kind"] in KINDS else 99)
 
 
