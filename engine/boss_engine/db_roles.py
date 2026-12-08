@@ -245,23 +245,40 @@ def _same_function(dbapi_connection: Any, text: str, m: "re.Match[str]", name: s
     attrs = text[m.end() + len(args):body.start()] + " " + text[body.end():]
     secdef = bool(re.search(r"\bSECURITY\s+DEFINER\b", attrs, re.I))
     config = sorted(_norm(f"{k}={v}") for k, v in _SET_CLAUSE.findall(attrs))
+    # Every other attribute a REPLACE can change on its own: volatility, STRICT, LEAKPROOF and
+    # the language (an owner's attribute-only migration is never mistaken for one applied).
+    volatile = next((w[0].lower() for w in re.findall(r"\b(IMMUTABLE|STABLE|VOLATILE)\b", attrs,
+                                                        re.I)), "v")
+    strict = bool(re.search(r"\bSTRICT\b|\bRETURNS\s+NULL\s+ON\s+NULL\s+INPUT\b", attrs, re.I))
+    leakproof = bool(re.search(r"(?<!NOT )\bLEAKPROOF\b", attrs, re.I))
+    language = re.search(r"\bLANGUAGE\s+'?([A-Za-z_][A-Za-z0-9_]*)'?", attrs, re.I)
+    if language is None:
+        return False
     rows = []
     cursor = dbapi_connection.cursor()
     try:
+        # Unqualified: the schema the server would create it in (the first on search_path).
         cursor.execute(
-            "SELECT p.prosrc, p.prosecdef, p.proconfig, pg_get_function_arguments(p.oid) "
+            "SELECT p.prosrc, p.prosecdef, p.proconfig, pg_get_function_arguments(p.oid), "
+            "p.provolatile, p.proisstrict, p.proleakproof, l.lanname "
             "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-            "WHERE p.proname = %s AND (%s::text IS NULL OR n.nspname = %s)", (name, schema, schema))
+            "JOIN pg_language l ON l.oid = p.prolang "
+            "WHERE p.proname = %s AND n.nspname = COALESCE(%s::text, current_schema())",
+            (name, schema))
         rows = cursor.fetchall()
     finally:
         cursor.close()
     # The body as written, or as SQLAlchemy's text() sent it (a literal % doubled for the
     # driver's pyformat; psycopg undoes it on the way to the server).
     bodies = {body.group(2), body.group(2).replace("%%", "%")}
-    for prosrc, prosecdef, proconfig, arguments in rows:
+    for prosrc, prosecdef, proconfig, arguments, provolatile, proisstrict, proleakproof, lanname \
+            in rows:
         if (prosrc in bodies and bool(prosecdef) == secdef
                 and sorted(_norm(c) for c in (proconfig or [])) == config
-                and _norm_args(arguments or "") == _norm_args(args)):
+                and _norm_args(arguments or "") == _norm_args(args)
+                and str(provolatile) == volatile and bool(proisstrict) == strict
+                and bool(proleakproof) == leakproof
+                and str(lanname).lower() == language.group(1).lower()):
             return True
     return False
 

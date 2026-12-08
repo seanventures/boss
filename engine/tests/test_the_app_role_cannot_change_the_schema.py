@@ -288,6 +288,14 @@ def test_a_non_superuser_owner_replaces_a_function_body_and_its_attributes(world
             c.execute(text(head + "SECURITY DEFINER SET search_path = pg_catalog, pg_temp "
                                   "AS $$ BEGIN RETURN 2; END $$"))
         assert fn()[1:] == (True, ["search_path=pg_catalog, pg_temp"])
+        with owner.begin() as c:                                             # volatility, STRICT
+            c.execute(text(head + "STABLE STRICT SECURITY DEFINER SET search_path = pg_catalog, "
+                                  "pg_temp AS $$ BEGIN RETURN 2; END $$"))
+        with world["owner"].connect() as c:
+            assert tuple(c.execute(text(
+                "SELECT p.provolatile, p.proisstrict FROM pg_proc p JOIN pg_namespace n ON "
+                "n.oid = p.pronamespace WHERE n.nspname = :s AND p.proname = 'f'"),
+                {"s": name}).one()) == ("s", True)
     finally:
         owner.dispose()
         with world["owner"].begin() as c:
