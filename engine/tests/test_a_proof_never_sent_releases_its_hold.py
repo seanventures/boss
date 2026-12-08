@@ -86,14 +86,16 @@ def test_a_request_boss_could_not_build_is_a_bug_and_releases_the_hold(scope, pr
     assert KEY not in everything
 
 
-def test_a_send_after_the_request_left_still_holds(scope, monkeypatch):  # noqa: F811
-    """A read timeout may have been billed: that hold stays (unchanged behaviour)."""
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.WriteError,
+                                   httpx.RemoteProtocolError])
+def test_a_send_after_the_request_left_still_holds(scope, monkeypatch, error):  # noqa: F811
+    """A failure after connecting may have been billed: that hold stays (unchanged)."""
     e, p, _ = scope
 
     def slow(request):
-        raise httpx.ReadTimeout("read timed out", request=request)
+        raise error("failed after connecting", request=request)
 
     monkeypatch.setattr(setup_checks, "TRANSPORT", httpx.MockTransport(slow))
-    result = _prove(scope, "openrouter", "slow")
-    assert result.get("reconciliation_required") is True
+    result = _prove(scope, "openrouter", f"slow-{error.__name__}")
+    assert result.get("reconciliation_required") is True and not result.get("not_sent")
     assert _active_holds(e, p) == 1

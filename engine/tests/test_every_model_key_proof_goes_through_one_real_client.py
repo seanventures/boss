@@ -102,9 +102,12 @@ def test_no_connection_is_proven_not_sent(monkeypatch):
     assert answer.status == 0 and answer.not_sent == "unreachable"
 
 
-def test_a_read_timeout_after_sending_is_not_claimed_unsent(monkeypatch):
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.WriteError,
+                                   httpx.RemoteProtocolError])
+def test_a_failure_after_connecting_is_not_claimed_unsent(monkeypatch, error):
+    """Bytes may have reached the provider: the hold stays (not not_sent)."""
     def slow(request):
-        raise httpx.ReadTimeout("read timed out", request=request)
+        raise error("failed after connecting", request=request)
 
     monkeypatch.setattr(setup_checks, "TRANSPORT", httpx.MockTransport(slow))
     answer = setup_checks.model_http("POST", "https://api.openai.com/v1/chat/completions",
@@ -113,9 +116,15 @@ def test_a_read_timeout_after_sending_is_not_claimed_unsent(monkeypatch):
 
 
 def test_github_enterprise_pin_runs_through_the_real_client(monkeypatch):
-    """The GHES pin (#484) passes sni_hostname as a REAL httpx extension, to the checked IP."""
+    """The GHES pin (#484) passes sni_hostname as a REAL httpx extension, to the checked IP.
+    192.0.2.x (TEST-NET) is not global, so the server is listed as the operator's own private
+    GHES — the address rule (github_urls.address_problem) still runs and allows it."""
+    from boss_engine.identity import github_urls
+
+    monkeypatch.setenv(github_urls.PRIVATE_SERVERS_ENV, "ghe.example.test")
+    assert github_urls.address_problem("ghe.example.test", "192.0.2.10") is None
     monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a, **k: [
-        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", port))])
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", port))])
     sent: list[httpx.Request] = []
 
     def handler(request):
@@ -127,7 +136,7 @@ def test_github_enterprise_pin_runs_through_the_real_client(monkeypatch):
                                        headers={"Authorization": "token x"})
     assert answer.status == 200, answer.error
     [request] = sent
-    assert str(request.url) == "https://93.184.215.14/api/v3/user"
+    assert str(request.url) == "https://192.0.2.10/api/v3/user"
     assert request.headers["host"] == "ghe.example.test"
     assert request.extensions["sni_hostname"] == "ghe.example.test"
 

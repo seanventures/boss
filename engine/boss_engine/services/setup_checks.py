@@ -112,11 +112,14 @@ def default_http(method: str, url: str, *, headers: dict[str, str],
                 extensions = {"sni_hostname": host}
     except github_urls.UnsafeServerAddress as exc:
         return HttpAnswer(0, {}, None, f"UnsafeServerAddress: {exc}", not_sent="blocked")
+    client = None
     try:
         client = httpx.Client(timeout=timeout, follow_redirects=False, transport=TRANSPORT)
         request = client.build_request(method, send_url, headers=headers, json=json_body,
                                        extensions=extensions)
     except Exception as exc:  # noqa: BLE001 — nothing was sent; say whose fault it is
+        if client is not None:
+            client.close()
         return HttpAnswer(0, {}, None, f"BOSS could not build the request "
                                        f"({type(exc).__name__}: {str(exc)[:200]})",
                           not_sent="boss_bug")
