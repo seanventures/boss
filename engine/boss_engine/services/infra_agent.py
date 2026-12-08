@@ -114,6 +114,12 @@ def ensure_deployed(connection: Any, project_id: str, *, actor: str = "boss") ->
     try:
         if versions.active(connection, project_id, KEY) is None:
             if versions._role_row(connection, project_id, KEY) is None:  # noqa: SLF001 — the one existence check
+                # BOSS's own call (a storage incident), not a person's: an agent the operator
+                # removed stays removed (seed_exclusions); the executor runs without it.
+                from . import seed_exclusions
+
+                if seed_exclusions.is_excluded(connection, project_id, "role", KEY):
+                    return None
                 versions.create_from_spec(connection, project_id, AGENT_DOCUMENT, actor=actor, source="shipped")
             else:
                 versions.save_and_publish(connection, project_id, AGENT_DOCUMENT, actor=actor, key=KEY,

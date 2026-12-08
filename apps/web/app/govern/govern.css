@@ -320,12 +320,12 @@
 .gv-exec { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
 .gv-exec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .gv-exec-title { margin: 0; font-size: var(--fs-row); font-weight: 700; color: var(--ink); }
-.gv-exec-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.gv-exec-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.85rem, 1fr)); gap: 8px; }
 .gv-exec-kpi { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface-2, var(--surface)); }
 .gv-exec-k { font-size: var(--fs-tag); color: var(--muted); font-weight: 600; }
 .gv-exec-v { font-size: var(--fs-title); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink); }
 .gv-exec-sub { font-size: var(--fs-tag); color: var(--faint); font-variant-numeric: tabular-nums; }
-.gv-exec-splits { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.gv-exec-splits { display: grid; grid-template-columns: repeat(auto-fit, minmax(11.6rem, 1fr)); gap: 10px; }
 .gv-exec-table { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
 .gv-exec-tr { display: grid; grid-template-columns: 1.4fr 0.8fr 0.9fr 1fr; gap: 6px; align-items: center; }
 .gv-exec-th { color: var(--faint); font-weight: 700; font-size: var(--fs-tag); text-transform: uppercase; letter-spacing: .04em; }

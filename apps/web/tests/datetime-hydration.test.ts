@@ -146,6 +146,11 @@ describe("datetime helpers are hydration-safe", () => {
       "api/run-deployments/route.ts",
       // The console's page is a server component; the count is computed before hydration.
       "page.tsx",
+      // Date.now() only inside a click handler, never in render: a rerun's dedupe key fallback,
+      // a sign-in poll's deadline, a bulk preview's press key. Nothing it returns is drawn.
+      "projects/tab-runs.tsx",
+      "skills/mcp-account-setup.tsx",
+      "workflows/runs-bulk.tsx",
     ]);
     const files: string[] = [];
     const walk = (dir: string) => {

@@ -7,6 +7,7 @@
  * screen; these are counted over the whole window. A click adds or removes the value's token in
  * the query bar, the bar is the truth, the rail reflects it.
  */
+import { actorWords } from "../../lib/actor-words";
 import React, { useState } from "react";
 import {
   ArrowsLeftRight, Brain, ChatText, CloudArrowUp, Lightning, Prohibit, Queue, Receipt, Terminal,
@@ -147,7 +148,7 @@ export function FacetRail({ facets, tokens, showVerbose, onTokens, onVerbose }: 
       <Section id="actor" label="ACTOR" {...sec("actor")}>
         {(facets?.actors ?? []).map((a) => (
           <RailRow key={a.actor} k="actor" value={a.actor} pressed={has("actor", a.actor)} exact={exact} loaded={facets !== null} onToggle={() => toggle("actor", a.actor)} n={a.n} testid={`lx-actor-${a.actor}`}
-               label={<span data-user-text>{a.actor}</span>} />
+               label={<span data-user-text>{actorWords(a.actor)}</span>} />
         ))}
         {facets?.actors.length === 40 ? <li className="lx-rail-none">Showing 40 people.</li> : null}
       </Section>

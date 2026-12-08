@@ -541,7 +541,11 @@ def _noop(step_id: str, nxt: list[str]) -> dict[str, Any]:
 
 
 def _gate(step_id: str, nxt: list[str]) -> dict[str, Any]:
-    return {"id": step_id, "kind": "decision", "question": "Core smoke: go on?", "next": nxt}
+    # A PERSON'S gate: the author's "ask me" (approval mode manual). Without it, dev autonomy
+    # (BOSSAPP-1441) answers an Approval gate on a development install by itself, and its sweep
+    # raced the check's own approve: "409 Decision is already approved" on main and branches.
+    return {"id": step_id, "kind": "decision", "question": "Core smoke: go on?", "next": nxt,
+            "approval": {"mode": "manual"}}
 
 
 def _ts(value: Any) -> Optional[float]:

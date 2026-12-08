@@ -8,6 +8,7 @@
  * live), `Restart`, `Stop` and `Build ↗`, each only where the row's `can` allows. One poll
  * (`usePreviews`, 10 s); the bar moves only when the poll lands.
  */
+import { Sentence } from "../../components/sentence";
 import { GatedButton } from "../../components/gated";
 import React, { useState } from "react";
 import { ArrowClockwise, ArrowSquareOut, Scroll, StopCircle } from "@phosphor-icons/react";
@@ -35,8 +36,7 @@ export function restartWhySentence(reason: string | null | undefined): string | 
 /** A sentence over six words is a paragraph. Shorter stays a span. */
 function RestartWhy({ reason }: { reason: string | null }) {
   const sentence = restartWhySentence(reason);
-  if (!sentence) return null;
-  return sentence.split(/\s+/).filter(Boolean).length > 6 ? <p>{sentence}</p> : <span>{sentence}</span>;
+  return <Sentence sentence={sentence} />;
 }
 
 /** Time left: the fraction of (expires_at − created_at) still to run, and its words. */

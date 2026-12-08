@@ -207,7 +207,8 @@ describe.each(Object.entries(EXAMPLES))("the %s example", (key, form) => {
     expect(api.posts).toHaveLength(1);
     expect(api.posts[0]).toMatchObject({ action: "start", project_id: "p1", workflow_key: key });
     // Nothing it did not ask for: no directive, no run title passed off as a YouTube title.
-    expect(api.posts[0].input).toEqual(expected);
+    // Only the composer's own new-app mark rides along (DOOR_MARK).
+    expect(api.posts[0].input).toEqual({ ...expected, ...DOOR_MARK });
     expect(api.started).toEqual(["wfr_started"]);
   });
 
@@ -215,7 +216,8 @@ describe.each(Object.entries(EXAMPLES))("the %s example", (key, form) => {
     const api = await mount({ workflows: [installed(key, form)], startWith: key, checked: {} });
     for (const f of required) await type($(`[data-testid="dw-workflow-input-${f.name}"]`), valueFor(f.kind, f.name));
     await click($('[data-testid="dw-new-start"]'));
-    expect(Object.keys(api.posts[0].input ?? {}).sort()).toEqual(required.map((f) => f.name).sort());
+    expect(Object.keys(api.posts[0].input ?? {}).sort())
+      .toEqual([...required.map((f) => f.name), ...Object.keys(DOOR_MARK)].sort());
   });
 
   it("keeps its copy to labels and tooltips", async () => {
@@ -225,6 +227,11 @@ describe.each(Object.entries(EXAMPLES))("the %s example", (key, form) => {
     }
   });
 });
+
+/** The composer is a new-app door: every start it sends says so (input.new_app, 9f996d903, so
+ *  the build starts beside the project's other apps; the start door records who asked). It is
+ *  the door's mark, not a field the workflow declared. */
+const DOOR_MARK = { new_app: true } as const;
 
 describe("a malformed value is caught at the form", () => {
   it("an email field that is not an address blocks Start and says which", async () => {
@@ -258,7 +265,7 @@ describe("the start form's own types and defaults", () => {
     expect(urgent.type).toBe("checkbox");
     await click(urgent);
     await click($('[data-testid="dw-new-start"]'));
-    expect(api.posts[0].input).toEqual({ count: 5, urgent: true });
+    expect(api.posts[0].input).toEqual({ count: 5, urgent: true, ...DOOR_MARK });
   });
 });
 
@@ -297,6 +304,7 @@ describe("a catalogue product template keeps the product brief", () => {
       title: "A shift-swap board for the duty team.",
       directive: "A shift-swap board for the duty team.",
       notify_channel: "email:team@example.com",
+      ...DOOR_MARK,
     });
   });
 

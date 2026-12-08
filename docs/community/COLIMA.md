@@ -97,7 +97,7 @@ colima start boss
 
 Stopping keeps the VM and its volumes. Deleting the profile deletes BOSS's data: back up first
 (`./scripts/install/backup.sh --dir "$PWD"`, see the
-[installer guide](../../scripts/install/README.md)) before you delete or replace a profile.
+[installer guide](https://github.com/seanventures/boss/blob/main/scripts/install/README.md)) before you delete or replace a profile.
 
 ## Engine inner-sandbox support
 
@@ -148,7 +148,7 @@ probing a model is a separate check from bringing up the control plane.
 ## Weekly verification checklist
 
 Run this manual check on a real macOS host once per week as part of release readiness (see
-[TEST_TIERS.md](../operations/TEST_TIERS.md#release-gates)):
+[TEST_TIERS.md](https://github.com/seanventures/boss/blob/main/docs/operations/TEST_TIERS.md#release-gates)):
 
 1. Start from a clean checkout or release tag in a fresh directory on macOS with Colima installed.
 2. Ensure Colima is running with sufficient Docker resources (`colima start boss --runtime docker --vm-type vz --cpu 4 --memory 12 --disk 100` or equivalent profile).

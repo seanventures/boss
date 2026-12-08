@@ -15,7 +15,9 @@ describe("the BOSS agent dock asks for consent instead of failing", () => {
   it("returns a consent request from the chat call, not a bare status", () => {
     const fn = ACTIONS.slice(ACTIONS.indexOf("async function postJsonReturn"),
                              ACTIONS.indexOf("async function", ACTIONS.indexOf("async function postJsonReturn") + 10));
-    expect(fn).toContain('body.error === "consent_required"');
+    // The 409 body is read by the one consent reader every refusal uses (refusalOf →
+    // consentOfThrown, 2d1caede1), not a hand-written `body.error === "consent_required"`.
+    expect(fn).toContain("refusalOf(r.status, body)");
     expect(fn).toContain("data: { consent }");
   });
 

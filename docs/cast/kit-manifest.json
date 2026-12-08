@@ -188,6 +188,14 @@
       "visor": "lens",
       "callsign": "Vera"
     },
+    "acceptance_agent": {
+      "kit": "boss-v1",
+      "seed": "acceptance_agent",
+      "hat": "magnifier",
+      "emblem": "check",
+      "palette": "teal",
+      "visor": "scope"
+    },
     "release_manager": {
       "kit": "boss-v1",
       "seed": "release_manager",

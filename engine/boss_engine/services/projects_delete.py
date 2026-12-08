@@ -145,6 +145,15 @@ KEPT_TABLES: dict[str, str] = {
     "workspace_design_apps": "workspace design system apps",
     "workspace_design_systems": "workspace design systems",
     "golden_journey_results": "install daily golden-journey check results",
+    "model_call_lanes": "install model-call lanes (per provider)",
+    "model_call_slots": "install model-call slots (per provider, in flight)",
+    "org_isolation_policies": "the organization's isolation policy",
+    "org_mcp_url_allowlist": "the organization's MCP URL allowlist",
+    "org_super_admin_audit": "the organization's super-admin audit log",
+    "owner_maintenance_attempts": "install schema-owner maintenance log",
+    "run_data_master_keys": "install run-data encryption master keys",
+    "worker_ephemeral_credentials": "org worker credentials",
+    "workflow_advancers": "install workflow-advancer process registry",
 }
 #: Kept by prefix: identity (people, roles, keys, the security audit log), BOSS as an OIDC
 #: provider, and the install's telemetry.

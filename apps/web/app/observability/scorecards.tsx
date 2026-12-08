@@ -14,6 +14,7 @@
  * Every number is the server's (services/scorecards.view, services/experiments). Scores are only
  * compared within one score version.
  */
+import { Sentence } from "../../components/sentence";
 import { GatedButton } from "../../components/gated";
 import React, { useState } from "react";
 
@@ -205,11 +206,7 @@ export function promoteWhySentence(why: string | null | undefined): string | nul
 
 /** Beside "Not enough evidence". More than six words is a paragraph. */
 export function PromoteWhy({ sentence }: { sentence: string | null }) {
-  if (!sentence) return null;
-  const long = sentence.split(/\s+/).filter(Boolean).length > 6;
-  return long
-    ? <p data-testid="sc-promote-why" data-user-text="">{sentence}</p>
-    : <span data-testid="sc-promote-why" data-user-text="">{sentence}</span>;
+  return <Sentence sentence={sentence} data-testid="sc-promote-why" data-user-text="" />;
 }
 
 /** Why this experiment's verdict. A blank reason is nothing. */
@@ -220,11 +217,7 @@ export function compareWhySentence(why: string | null | undefined): string | nul
 
 /** Beside the verdict label. More than six words is a paragraph. */
 export function CompareWhy({ sentence }: { sentence: string | null }) {
-  if (!sentence) return null;
-  const long = sentence.split(/\s+/).filter(Boolean).length > 6;
-  return long
-    ? <p data-testid="sc-exp-why" data-user-text="">{sentence}</p>
-    : <span data-testid="sc-exp-why" data-user-text="">{sentence}</span>;
+  return <Sentence sentence={sentence} data-testid="sc-exp-why" data-user-text="" />;
 }
 
 function PromoteSheet({ e, arm, projectId, actor, onClose, onDone }: {

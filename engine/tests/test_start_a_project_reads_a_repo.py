@@ -49,10 +49,12 @@ def test_a_build_file_deep_in_the_tree_is_not_the_repos_build():
 def test_mapping_progress_from_the_repository_index():
     assert sp.mapping(None) == {"state": "not_started", "percent": 0, "done": False}
     assert sp.mapping({"status": "pending"})["state"] == "queued"
+    # The counts ride along (Import › "128 / 200 files", apps/web/app/start-project/import-repo.tsx).
     running = sp.mapping({"status": "running", "files": 200, "parsed": 128})
-    assert running == {"state": "running", "percent": 64, "done": False}
+    assert running == {"state": "running", "percent": 64, "done": False, "files": 200, "parsed": 128}
     assert sp.mapping({"status": "indexed", "graph": {"nodes": 900}}) == \
-        {"state": "done", "percent": 100, "done": True}
+        {"state": "done", "percent": 100, "done": True, "files": None, "parsed": None}
+    assert sp.mapping({"status": "indexed", "files": 200, "parsed": 198})["parsed"] == 200
     failed = sp.mapping({"status": "failed", "error": "clone refused"})
     assert failed["state"] == "failed" and failed["error"] == "clone refused"
 

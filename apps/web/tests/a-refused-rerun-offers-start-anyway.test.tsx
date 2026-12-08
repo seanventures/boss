@@ -143,6 +143,13 @@ describe("a refused Stop and run again", () => {
     expect(button, "the live run offers Stop and run again").not.toBeNull();
     await act(async () => { button!.click(); });
     await settle();
+    // Stop and run again ends work, so it is asked in place first (CONFIRM_FIRST, b1f94f660):
+    // nothing is sent until "Stop and restart" is pressed.
+    expect(posts).toEqual([]);
+    const yes = page.querySelector<HTMLButtonElement>('[data-testid="dw-stop-yes"]');
+    expect(yes, "asked in place before it is sent").not.toBeNull();
+    await act(async () => { yes!.click(); });
+    await settle();
     expect(posts.map((p) => p.action)).toEqual(["start"]);
     expect(posts[0].replaces_run).toBe("wfr_live");
     expect(page.querySelector('[data-testid="start-refusal"]')).not.toBeNull();

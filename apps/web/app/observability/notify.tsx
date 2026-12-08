@@ -12,6 +12,7 @@
  *
  * The router and the preview share one server function: what the preview says is what happens.
  */
+import { Sentence } from "../../components/sentence";
 import React, { useState } from "react";
 
 import { GatedButton } from "../../components/gated";
@@ -179,10 +180,7 @@ function sendsNotOnPage(returned: number): string | null {
 /** The server's error word, only for a failed or dead send. A sentence over six words is a paragraph. */
 function SendError({ status, errorWord }: { status: string; errorWord: string | null }) {
   if ((status !== "failed" && status !== "dead") || !errorWord?.trim()) return null;
-  const long = errorWord.trim().split(/\s+/).filter(Boolean).length > 6;
-  return long
-    ? <p data-testid="obs-send-error" data-copy="data">{errorWord}</p>
-    : <span data-testid="obs-send-error" data-copy="data">{errorWord}</span>;
+  return <Sentence sentence={errorWord.trim()} data-testid="obs-send-error" data-copy="data">{errorWord}</Sentence>;
 }
 
 function ContactPoints({ projectId, actor, cps, refresh }: Zone & { cps: ReturnType<typeof useContactPoints>; refresh: () => void }) {
@@ -223,7 +221,7 @@ function ContactPoints({ projectId, actor, cps, refresh }: Zone & { cps: ReturnT
                   {n.sev ? <SevFlag sev={n.sev} /> : null}
                   <div className="obs-strong obs-alert-what" data-user-text>
                     <span>{n.subject || n.kind}</span>
-                    {n.body ? <p data-testid="obs-send-body">{n.body}</p> : null}
+                    <Sentence sentence={n.body} data-testid="obs-send-body" />
                   </div>
                   {n.contactPoint ? <span className="inf-muted">{n.contactPoint}</span> : null}
                   <span className="ag-spacer" />
@@ -233,8 +231,8 @@ function ContactPoints({ projectId, actor, cps, refresh }: Zone & { cps: ReturnT
                 </li>
               ))}
             </ul>
-            {leftOff ? <p data-testid="obs-sends-more">{leftOff}</p> : null}
-            {outbox.data.capped ? <p data-testid="obs-sends-capped">This list is the newest matches. Older matches are not on this page.</p> : null}
+            <Sentence sentence={leftOff} data-testid="obs-sends-more" />
+            {outbox.data.capped ? <Sentence sentence="This list is the newest matches. Older matches are not on this page." data-testid="obs-sends-capped" /> : null}
           </>
           )}
         </>
@@ -256,10 +254,7 @@ export function quietChipText(hours: { start: string; end: string; timezone: str
 /** The zone is visible text. A sentence over six words is a paragraph. */
 function QuietHoursChip({ hours }: { hours: { start: string; end: string; timezone: string } }) {
   const title = `Low urgency waits; ${hours.timezone}`;
-  if (quietChipText(hours).trim().split(/\s+/).filter(Boolean).length > 6) {
-    return <p className="obs-chip" data-testid="obs-policy-quiet" title={title}>{quietChipText(hours)}</p>;
-  }
-  return <span className="obs-chip" data-testid="obs-policy-quiet" title={title}>{quietChipText(hours)}</span>;
+  return <Sentence sentence={quietChipText(hours)} className="obs-chip" data-testid="obs-policy-quiet" title={title} />;
 }
 
 function PolicySheet({ projectId, actor, policy, parent, cps, onClose, onSaved }: Zone & {

@@ -50,7 +50,10 @@ PINNED_WAITS = {
         "provide_github_token", "provide_openai_api_key", "retry_when_secret_set",
         "review_entitlement_sources", "sign_in_to_subscription_again", "store_proposed_secret",
         # Raised only when no safe move is left: a sign-in, a host or a key in a person's hand.
-        "stuck_work_needs_person"},
+        "stuck_work_needs_person",
+        # A deploy host's SSH key changed (BOSSAPP-1529): a key in a person's hand to verify;
+        # re-trusting a changed host key by itself would defeat the pin.
+        "host_key_changed"},
     "ask_prod_release": {
         "github.community.merge_authorization", "promote_agent_deployment",
         # Widening egress or a data boundary reaches outside; customer repo delegation
@@ -71,10 +74,18 @@ PINNED_WAITS = {
         "discovery_reconciliation", "reconcile_legacy_model_exposure",
         "reconcile_legacy_provider_exposure", "review_model_spend_and_host_effects_before_retry",
         "review_model_spend_and_receipts_before_retry", "typed_decision_lease_expired",
-        "typed_decision_reconciliation", "verify_provider_outcome_before_retry"},
+        "typed_decision_reconciliation", "verify_provider_outcome_before_retry",
+        # An operator agent's proposal to raise the daily cap / Pace (BOSSAPP-777): spend beyond
+        # what a person set.
+        "update_pace_or_daily_cap"},
     # A workflow BOSS designed: "Nothing designed runs or joins the library without a human
     # approval" (T9 acceptance, BOSSAPP-1572; design doc §3.3 "BOSS never auto-approves").
-    "explicit_stop": {"review_always_on_build", "approve_designed_workflow"},
+    # A self-fix touching a protected path (sandbox boundary, gates, governance): "a self-fix
+    # never touches a protected path" without a person (BOSSAPP-571/777); a tier-3 PR to review.
+    # The quick lane's last rung (BOSSAPP-795..799: coded facts -> decider -> a person): its
+    # escalation is the person the design names; auto-closed, nobody ever saw the run.
+    "explicit_stop": {"review_always_on_build", "approve_designed_workflow",
+                      "self_fix.review_protected_pr", "escalate_full_workflow"},
     # Decided per card, not per action (autonomy_gate._product_choice): no action waits for it.
     "ask_product_choice": set(),
 }
@@ -181,6 +192,8 @@ PINNED_PERSON_FORCING_WRITERS = {
     "engine/boss_engine/services/agent_loop.py", "engine/boss_engine/services/autonomy_gate.py",
     "engine/boss_engine/services/ci_gate.py", "engine/boss_engine/services/meeting_service.py",
     "engine/boss_engine/services/ruleset_changes.py",
+    # A self-fix's protected-path PR is a person's review (requires_person_approval, BOSSAPP-777).
+    "engine/boss_engine/services/self_fix_build.py",
     "engine/boss_engine/services/skill_catalogue.py",
     "engine/boss_engine/services/software_factory.py",
     "engine/boss_engine/services/work_agreement.py",
@@ -230,6 +243,17 @@ def test_outside_production_a_card_acts_or_waits_for_an_allowed_reason(action, m
         "action": action, "target_id": "t", "pr_base": "rel/x", "repo": "o/r",
         "amount_usd": 0.5}})
     assert found.acts or found.cls in autonomy_gate.ALLOWED_DEV_WAITS, (action, found)
+
+
+def test_an_escalated_quick_lane_run_waits_for_a_person_in_development(monkeypatch):
+    """Review of #481: escalate_full_workflow was `act` + records-only, so in development the
+    sweep closed the card with nothing started and the escalated run was seen by nobody."""
+    _dev_world(monkeypatch, prod=False)
+    for rec in ({"action": "escalate_full_workflow", "run_id": "qlr_1", "ci_reopen_count": 3},
+                {"action": "escalate_full_workflow", "run_id": "qlr_2", "findings": []}):
+        found = autonomy_gate.route(None, {"project_id": "p", "risk_tier": 1,
+                                           "recommendation": rec})
+        assert not found.acts and found.cls == autonomy_gate.EXPLICIT_STOP, found
 
 
 @pytest.mark.parametrize("action", sorted(a for a, r in autonomy_gate.ACTIONS.items()

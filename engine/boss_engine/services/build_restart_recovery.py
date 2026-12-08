@@ -61,6 +61,7 @@ _CANDIDATES = (
     "     OR (c.finalize_ctx->>'failure_class' IS NULL AND c.error LIKE :crash)) "
     "AND NOT EXISTS (SELECT 1 FROM code_task_runs n WHERE n.project_id = c.project_id "
     "  AND n.finalize_ctx->>'parent_run_id' = c.id) "
+    "AND {live} "
     "ORDER BY c.updated_at DESC LIMIT :n")
 
 
@@ -143,6 +144,7 @@ def repair_placeholder(connection: Any, settings: Any, run: Mapping[str, Any]) -
 def sweep(engine: Any, settings: Any, jobs: Any = None, *,
           now: Optional[datetime] = None) -> dict[str, Any]:
     """Restart, once, each build a BOSS bug stopped before BOSS was updated. Never raises."""
+    from . import projects_archive
     from .code_task_service import PROCESS_STARTED_AT, RetryNeedsPerson, retry_code_task
     from .core import emit_event
 
@@ -150,7 +152,9 @@ def sweep(engine: Any, settings: Any, jobs: Any = None, *,
     out: dict[str, Any] = {"restarted": [], "cannot_resume": []}
     try:
         with engine.begin() as c:
-            rows = [dict(r) for r in c.execute(text(_CANDIDATES), {
+            # An archived project takes no new work: its stopped builds wait for a restore.
+            rows = [dict(r) for r in c.execute(text(_CANDIDATES.format(
+                live=projects_archive.live_sql("c.project_id"))), {
                 "since": now - timedelta(hours=REACH_HOURS), "started": PROCESS_STARTED_AT,
                 "crash": _CRASH, "n": MAX_PER_TICK * 4}).mappings()]
             rows = [r for r in rows if updated_since(c, r["updated_at"])][:MAX_PER_TICK]

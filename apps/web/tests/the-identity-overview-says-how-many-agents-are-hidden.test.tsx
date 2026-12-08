@@ -137,8 +137,10 @@ describe("the identity overview says how many agents are hidden", () => {
     expect(agentsCard.querySelector(".idn-sub")?.textContent).toBe(`${suspended(12)} suspended`);
   });
 
-  it("calls agentRestSentence with agents.length", () => {
+  it("calls agentRestSentence with the org's total, falling back to agents.length", () => {
+    // The overview reads one page of agents, not the org (94b28a212, BOSSAPP-1538): the count
+    // comes from the list's own total when the page sends it, else from the agents it holds.
     const src = readFileSync(join(__dirname, "../app/identity/overview.tsx"), "utf8");
-    expect(src).toMatch(/agentRestSentence\(agents\.length\)/);
+    expect(src).toMatch(/agentRestSentence\(agentCounts\?\.all \?\? agents\.length\)/);
   });
 });

@@ -49,8 +49,12 @@ describe("the scan: every screen that gives a role asks grantReach", () => {
   // Screens that give an APP's own roles (an OIDC client's roles, F6: `role_key` of the app, which
   // carries no BOSS permission), not a BOSS role: the grant limit is about BOSS permissions.
   const APP_ROLE_SCREENS = new Set(["app/identity/app-sign-in/app-sign-in.tsx"]);
+  // Identity › Agents (94b28a212, edd212cc8) groups agent Passports by their AGENT role
+  // (`role_key` of a role agent, e.g. software_engineer): a read-only roster that gives no BOSS
+  // role to anyone. Held below to stay that way.
+  const AGENT_ROSTER_SCREENS = new Set(["app/identity/agents/agents-screen.tsx"]);
   const givers = ["app/identity", "components/identity", "app/account"].flatMap(walk)
-    .filter((f) => !APP_ROLE_SCREENS.has(f))
+    .filter((f) => !APP_ROLE_SCREENS.has(f) && !AGENT_ROSTER_SCREENS.has(f))
     .filter((f) => /\b(to_)?role_(id|key):/.test(readFileSync(join(WEB, f), "utf8")));
 
   it("finds the pickers (invite, service accounts, groups, a person, access requests)", () => {
@@ -67,6 +71,14 @@ describe("the scan: every screen that gives a role asks grantReach", () => {
       expect(src).toMatch(/\/v1\/oidc\/clients\//);
       expect(src).not.toMatch(/\b(to_)?role_id:/);
       expect(src).not.toMatch(/\/v1\/identity\/(roles|bindings)/);
+    }
+  });
+  it("the agent roster gives no BOSS role", () => {
+    for (const f of AGENT_ROSTER_SCREENS) {
+      const src = readFileSync(join(WEB, f), "utf8");
+      expect(src).not.toMatch(/\b(to_)?role_id:/);
+      expect(src).not.toMatch(/\/v1\/identity\/(roles|bindings)/);
+      expect(src).not.toMatch(/\bapiWrite\(|method:\s*["'](POST|PUT|PATCH|DELETE)/);
     }
   });
   it.each(givers)("%s mirrors the grant limit through grantReach", (file) => {

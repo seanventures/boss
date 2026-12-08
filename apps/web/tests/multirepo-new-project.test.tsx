@@ -90,8 +90,10 @@ describe("Where the code lives", () => {
     await type(tid("dw-new-directive"), BRIEF);
     await click(tid("dw-new-start"));
     expect(starts(before)[0].body).toEqual(body);
+    // `new_app: true`: every new-app door declares it, so the build starts beside the project's
+    // other apps instead of being refused for another app's unmerged change (9f996d903).
     expect(body).toEqual({ action: "start", project_id: "p1", actor: "ceo", workflow_key: KEY,
-                           input: { title: BRIEF, directive: BRIEF } });
+                           input: { title: BRIEF, directive: BRIEF, new_app: true } });
   });
 
   it("Several repos suggests the mapping, in build order, and says what agents may touch", async () => {
@@ -134,7 +136,8 @@ describe("Where the code lives", () => {
       { name: "Deploy config", binding_id: "bnd_infra", kind: "deploy_config", access: "read", depends_on: [] },
     ] });
     expect(calls[start].body).toEqual({ action: "start", project_id: "p1", actor: "ceo", workflow_key: KEY,
-      input: { title: BRIEF, directive: BRIEF, repo_layout: { mode: "multi", app_name: BRIEF } } });
+      input: { title: BRIEF, directive: BRIEF, new_app: true,
+               repo_layout: { mode: "multi", app_name: BRIEF } } });
   });
 
   it("a refused PUT says why and starts nothing", async () => {

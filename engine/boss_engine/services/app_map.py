@@ -1054,6 +1054,23 @@ def seed_app_map(
 
     # 4. Run deterministic scanner (and changed/lineage hints if unambiguous)
     scan = scan_repository(base)
+    # A NEW APP IS NONE OF THE APPS ALREADY ON THE TREE (ENT-FEAT-01): a person who asked for a
+    # new app beside the one app on main is not asking to change that app. Picking the scan's
+    # only app made Garden Swap's build "the Recipe Box app", and stayed_in_app then failed the
+    # new app for writing its own files. No map is seeded; the brief's folder (step 3) or the
+    # files the build writes place it.
+    from .app_scope import declared_new_app
+
+    if declared_new_app(fctx):
+        return AppMapResolution(
+            entry=None,
+            path=None,
+            root_path=None,
+            source="refused",
+            refusal=("A new app: none of the apps already in this repository is it, and the "
+                     "brief names no folder for it yet."),
+            candidates=tuple(a.as_dict() for a in scan.apps),
+        )
     if scan.selected is not None and len(scan.apps) == 1:
         sel = scan.selected
         entry = AppMapEntry(

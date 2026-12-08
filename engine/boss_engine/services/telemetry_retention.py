@@ -286,6 +286,9 @@ RETENTION_OWNERS: dict[str, str] = {
     "secret_access_events": "kept: who read which secret (audit)",
     "ip_allow_audit": "kept: allow-list decisions (audit)",
     "kg_audit": "kept: knowledge changes (audit)",
+    "org_super_admin_audit": "kept: a super-admin's cross-organization access (audit)",
+    "owner_maintenance_attempts": "kept: one row per owner-maintenance item (keyed by item, "
+                                  "bounded by db_roles.maintain's list; it never grows)",
     "guest_calls": "kept: sandbox guest calls (audit)",
     "host_events": "kept: operator actions on hosts (audit)",
     "cost_events": "kept: spend (finance records)",

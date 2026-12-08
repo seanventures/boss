@@ -28918,7 +28918,8 @@ def start_delivery_workflow_endpoint(payload: WorkflowStartBody) -> dict:
 
 def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = None, *,
                             ticket: Optional[dict] = None,
-                            staffing: Optional[dict] = None) -> dict:
+                            staffing: Optional[dict] = None,
+                            card_agents: Optional[dict] = None) -> dict:
     """THE start path behind POST /v1/delivery-workflows/start: the one door, for HTTP and the
     chat's start card (a route handler is FastAPI's to call: test_no_code_calls_a_route_handler).
 
@@ -29373,6 +29374,9 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
                 adopted=adopted,
                 precheck_record=precheck,
                 staffing=staffing,
+                # THE START CARD'S SWAPS, as start_card_staffing.start_agents checked them: the
+                # only way input.step_agents is written (a caller's own is dropped).
+                card_agents=card_agents,
             )
         except workflow_runtime.WorkflowMappingNotFoundError as error:
             # The honest failure: nobody chose a workflow for this class of work. Picking one
@@ -34235,6 +34239,24 @@ def conversation_propose_endpoint(conversation_id: str, payload: open_bodies.Pro
         action="propose", message="")
 
 
+def _start_with_card_agents(project_id: str, body: dict) -> dict:
+    """A conversation's start card through THE start door, its per-step agents CHECKED the way
+    New work's are (start_card_staffing.start_agents). A pick the run cannot make (another kind
+    of work, a Passport that lacks the step, whoever builds checking) is dropped, never trusted:
+    the step keeps BOSS's own proposal."""
+    from boss_engine.services import start_card_staffing
+
+    body = dict(body)
+    picks = body.pop("step_agents", None) or {}
+    checked = None
+    if picks:
+        checked = start_card_staffing.start_agents(
+            engine, settings, project_id, run_input=dict(body.get("input") or {}),
+            workflow_key=str(body.get("workflow_key") or ""),
+            work_class=str(body.get("work_class") or ""), picks=picks, drop_refused=True)
+    return start_delivery_workflow(WorkflowStartBody(**body), card_agents=checked or None)
+
+
 @app.post("/v1/conversations/{conversation_id}/start")
 @permit(P.WORKFLOW_RUN_START, scope=Scope.project(body="project_id"))
 def conversation_start_endpoint(conversation_id: str, payload: ConversationStartBody) -> dict:
@@ -34248,7 +34270,7 @@ def conversation_start_endpoint(conversation_id: str, payload: ConversationStart
                 connection, project_id=project_id, conversation_id=conversation_id,
                 actor=actor, proposal_id=str(payload.proposal_id or ""),
                 start_anyway=list(payload.start_anyway or []), inputs=payload.inputs,
-                starter=lambda body: start_delivery_workflow(WorkflowStartBody(**body)))
+                starter=lambda body: _start_with_card_agents(project_id, body))
         except _converse.ConverseError as error:
             raise _converse_refused(error) from error
 

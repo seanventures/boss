@@ -2160,10 +2160,12 @@ def run_order_api_incident_rehearsal(
     orch = orchestrator or SREIncidentSquadOrchestrator(policy=policy, rate_guard=rate_guard)
     webhook = _sample_order_api_webhook(provider, environment)
 
+    from .production import is_production_environment
+
     critic_dissent = DissentRecord(
         party="agent:adversarial_reviewer",
         seat="Reviewer",
-        stance="reject" if environment == "production" else "concern",
+        stance="reject" if is_production_environment(environment) else "concern",
         reason=f"Rollback also reverts coupon commit {ORDER_API_COUPON_SHA[:7]} shipped in the same release.",
         named_risk="Customers temporarily lose checkout coupon codes until forward fix ships.",
     )

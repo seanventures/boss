@@ -15,6 +15,7 @@
  * a reason (recorded, audited). Filing a ticket and waiving are the same services the MCP tools
  * call (one agent path).
  */
+import { formatDateTime } from "../../lib/datetime";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowSquareOut, ArrowsClockwise, CaretDown, CheckCircle, Funnel, GitBranch, MagnifyingGlass, Robot, ShieldCheck, Stack,
@@ -117,7 +118,7 @@ function Life({ steps }: { steps: LifeStep[] }) {
         const I = LIFE_ICON[st.key] ?? WarningCircle;
         return (
           <li key={st.key} className="acc-flow-n" data-key={st.key} data-state={st.state} data-testid={`acc-life-${st.key}`}
-              title={st.at ? new Date(st.at).toLocaleString() : undefined}>
+              title={st.at ? formatDateTime(st.at) : undefined}>
             <span className="acc-flow-ico" aria-hidden><I size={15} weight="bold" /></span>
             <span className="acc-flow-l">{st.label}</span>
             <span className="acc-flow-d">{st.detail}</span>

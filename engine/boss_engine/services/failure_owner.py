@@ -2279,6 +2279,7 @@ def sweep(engine: Any, settings: Any, *, now: Optional[datetime] = None, jobs: A
     """The always-on pass (monitor tick): every failed item gets its owner. Never raises; one
     item's trouble never costs another."""
     from ..db import begin
+    from . import projects_archive
 
     now = now or _now()
     since = now - timedelta(days=REACH_DAYS)
@@ -2305,6 +2306,10 @@ def sweep(engine: Any, settings: Any, *, now: Optional[datetime] = None, jobs: A
         try:
             with begin(engine) as c:
                 items = surface.failed(c, since, project_id)
+                # An archived project takes no new work (projects_archive): its failures wait
+                # for a restore instead of being retried, re-handed or re-asked by BOSS.
+                live = set(projects_archive.live_ids(c, {i.project_id for i in items}))
+                items = [i for i in items if not i.project_id or i.project_id in live]
         except Exception:  # noqa: BLE001 — a surface an install lacks
             log.warning("failure owner: could not read %s", key, exc_info=True)
             report["errors"] += 1

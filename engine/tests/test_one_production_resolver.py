@@ -49,6 +49,9 @@ NOT_A_NAME_LIST = {
     ("engine/boss_engine/services/project_experience/settings_view.py", "_SWITCH"),
     # Words in a deploy STEP's id ("deploy_prod") when the step names no environment.
     ("engine/boss_engine/services/project_experience/work_stages.py", "_PROD_WORDS"),
+    # The exact environment names the config pipeline looks targets up by (a key, not a
+    # classification): onboarding's "no production config target" warning (#484).
+    ("engine/boss_engine/services/onboarding_check.py", "_PIPELINE_ENVIRONMENTS"),
 }
 
 

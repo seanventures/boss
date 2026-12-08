@@ -157,7 +157,7 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
         <button type="button" role="radio" aria-checked={kind === "cloud"} className="inf-seg-btn" data-testid="inf-target-kind-cloud"
                 title="An app a cloud provider runs" onClick={() => setKind("cloud")}>Cloud account</button>
         <button type="button" role="radio" aria-checked={kind === "config"} className="inf-seg-btn" data-testid="inf-target-kind-config"
-                title="A config directory a system reads (a gateway's tenants folder): Onboard a config file deploys there" onClick={() => setKind("config")}>Config folder</button>
+                title="A folder a system reads, like a gateway's tenants; Onboard deploys there" onClick={() => setKind("config")}>Config folder</button>
       </div>
       <form className="inf-form" key={kind} onSubmit={(e) => { e.preventDefault(); void submit(new FormData(e.currentTarget)); }}>
         {kind === "machine" ? (

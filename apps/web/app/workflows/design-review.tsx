@@ -21,6 +21,7 @@
  * buttons on a phone.
  */
 // React by name: the suite renders with the classic runtime.
+import { actorWords } from "../../lib/actor-words";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowCounterClockwise, ArrowLeft, ArrowSquareOut, Books, BracketsCurly, CaretDown, CaretRight, CheckCircle,
@@ -561,7 +562,7 @@ function DesignReviewScreen({ projectId, draftId, onBack }: ReviewProps) {
                   <Play aria-hidden /> Start a run on it
                 </label>
                 <button type="button" className="wf-btn wf-btn-primary wd-approve"
-                        {...gate.props} title={!gate.allowed ? refusedTip : jsonUnapplied ? JSON_FIRST : undefined}
+                        title={!gate.allowed ? refusedTip : jsonUnapplied ? JSON_FIRST : undefined} {...gate.props}
                         data-tip={!gate.allowed ? refusedTip : jsonUnapplied ? JSON_FIRST
                           : edited ? "Publish your edited version to the library" : "Publish it to the project's library"}
                         aria-disabled={!gate.allowed || Boolean(busy) || jsonUnapplied || undefined}
@@ -571,7 +572,7 @@ function DesignReviewScreen({ projectId, draftId, onBack }: ReviewProps) {
                 </button>
                 {!rejecting ? (
                   <button type="button" className="wf-btn wf-btn-danger wd-reject"
-                          {...gate.props} title={gate.allowed ? undefined : refusedTip}
+                          title={gate.allowed ? undefined : refusedTip} {...gate.props}
                           data-tip={gate.allowed ? `Keep it out of the library; ${fallback} keeps running` : refusedTip}
                           aria-disabled={!gate.allowed || Boolean(busy) || undefined}
                           onClick={() => { if (gate.allowed && !busy) setRejecting(true); }} data-testid="design-reject">
@@ -601,7 +602,7 @@ function DesignReviewScreen({ projectId, draftId, onBack }: ReviewProps) {
               </>
             ) : approved ? (
               <div className="wd-outcome" data-testid="design-approved">
-                <p><CheckCircle aria-hidden /> Approved{design.decided_by ? ` by ${design.decided_by}` : ""}.</p>
+                <p><CheckCircle aria-hidden /> Approved{design.decided_by ? ` by ${actorWords(design.decided_by)}` : ""}.</p>
                 <a className="wf-btn wf-btn-sm" href={libraryHref}
                    onClick={go({ area: "delivery_workflows", tab: "library", wf: libraryKey })}
                    data-tip="Open it in the library" data-testid="design-library-link">
@@ -617,7 +618,7 @@ function DesignReviewScreen({ projectId, draftId, onBack }: ReviewProps) {
               </div>
             ) : design.status === "rejected" ? (
               <div className="wd-outcome" data-testid="design-rejected">
-                <p><XCircle aria-hidden /> Rejected{design.decided_by ? ` by ${design.decided_by}` : ""}.</p>
+                <p><XCircle aria-hidden /> Rejected{design.decided_by ? ` by ${actorWords(design.decided_by)}` : ""}.</p>
                 {design.reject_reason ? <p className="wf-faint">“{design.reject_reason}”</p> : null}
                 <p className="wf-faint">{fallback} keeps running.</p>
               </div>

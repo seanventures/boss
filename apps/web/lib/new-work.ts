@@ -269,6 +269,8 @@ export type StartFields = {
   quality_bar?: string;
   /** Execution lane (BOSSAPP-799): quick fix vs full workflow vs auto triage. */
   lane?: "auto" | "quick" | "full";
+  /** The start card's swaps (BOSSAPP-1568): {step id: agent key}, this run only. */
+  step_agents?: Record<string, string>;
 };
 
 /** The body Start and Add to Next send: the words, the confirmed brief, the chips. */
@@ -287,6 +289,7 @@ export function workBody(kind: WorkKind, text: string, f: StartFields): R {
     ...(f.profile ? { profile: f.profile } : {}),
     ...(f.quality_bar ? { quality_bar: f.quality_bar } : {}),
     ...(f.lane && f.lane !== "auto" ? { lane: f.lane } : {}),
+    ...(f.step_agents && Object.keys(f.step_agents).length ? { step_agents: f.step_agents } : {}),
   };
 }
 
@@ -307,6 +310,8 @@ export const addToNext = (projectId: string, kind: WorkKind, text: string, f: St
 export type Draft = {
   id: string; kind: WorkKind; text: string; chat: ChatMsg[]; brief: Brief | null; confirmed: boolean;
   priority: Priority | null; notify: string; issue: IssueChoice; workflow: string; at: number;
+  /** The start card's swaps, kept with the draft (BOSSAPP-1568). */
+  agents?: Record<string, string>;
 };
 const DRAFT_KEY = (projectId: string) => `boss.newWork.draft.${projectId}`;
 export const newDraftId = () => `nw${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -324,6 +329,7 @@ export function readDraft(projectId: string): Draft | null {
       brief: parseBrief(x.brief), confirmed: x.confirmed === true,
       priority: (PRIORITIES as string[]).includes(s(x.priority)) ? (s(x.priority) as Priority) : null,
       notify: s(x.notify), issue: parseIssueChoice(x.issue), workflow: s(x.workflow), at: n(x.at),
+      agents: Object.fromEntries(Object.entries(o(x.agents)).map(([k, v]) => [k, s(v)]).filter(([, v]) => v)),
     };
   } catch { return null; }
 }

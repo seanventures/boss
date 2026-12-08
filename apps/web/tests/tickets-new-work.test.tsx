@@ -67,7 +67,8 @@ async function openModal() {
   await settle(10);
   await press(tid("px-head-new-work"));
 }
-const writes = (calls: Call[]) => calls.filter((c) => c.method !== "GET" && !c.path.endsWith("/work/understand"));
+// Helm's read and the start card's agents (BOSSAPP-1568) are reads sent as POSTs, never writes.
+const writes = (calls: Call[]) => calls.filter((c) => c.method !== "GET" && !c.path.endsWith("/work/understand") && !c.path.endsWith("/work/staffing"));
 
 beforeEach(() => { try { window.localStorage.clear(); } catch { /* none */ } });
 afterEach(() => { unmount(); });

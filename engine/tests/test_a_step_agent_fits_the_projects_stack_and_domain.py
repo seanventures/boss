@@ -380,10 +380,13 @@ def _real():
 def _start(pg_engine, pid, version_id, run_input, **kw):
     from boss_engine.services import workflows
 
+    run_input = dict(run_input)
+    # A start card's swaps go in as the door passes them (input.step_agents is server-only).
+    card = run_input.pop(step_agents_key(), None)
     with pg_engine.begin() as conn:
-        run = workflows.start_run(conn, project_id=pid, actor="ceo", input_data=dict(run_input),
+        run = workflows.start_run(conn, project_id=pid, actor="ceo", input_data=run_input,
                                   dedupe_key=f"dk_{uuid.uuid4().hex[:8]}",
-                                  workflow_version_id=version_id, **kw)
+                                  workflow_version_id=version_id, card_agents=card, **kw)
     return run["id"]
 
 
@@ -645,6 +648,43 @@ def test_a_step_moves_only_to_an_agent_the_person_consented_to(monkeypatch, auth
     monkeypatch.setattr(grants, "load", lambda gid, db=None: grant)
     monkeypatch.setattr(grants, "is_live", lambda g: True)
     assert ss._covered(None, "p", "wfr_1", "frontend_engineer") is ok  # noqa: SLF001
+
+
+def _input_becomes_unreadable(pg_engine, run_id):
+    """Another writer leaves the run's input as something other than an object."""
+    def corrupt(*_a, **_k):
+        with pg_engine.begin() as conn:
+            conn.execute(text("UPDATE workflow_runs SET input = CAST(:v AS JSONB) WHERE id = :r"),
+                         {"v": '["not", "an", "object"]', "r": run_id})
+        return True
+    return corrupt
+
+
+def _raw_input(pg_engine, run_id):
+    with pg_engine.connect() as conn:
+        return conn.execute(text("SELECT input FROM workflow_runs WHERE id = :r"),
+                            {"r": run_id}).scalar()
+
+
+@pytest.mark.parametrize("hook", ["_stale_pending", "_wait_inflight"])
+def test_a_run_input_read_as_no_object_is_never_written_whole(pg_engine, committed,
+                                                               monkeypatch, hook):
+    """Review of #481: the re-staff writes the run's input WHOLE (sealed at rest). A value read
+    under the lock that is not an object was treated as {} and the write kept only the staffing
+    key: every other input of the run was wiped. Now nothing is written."""
+    pid, version_id = committed
+    run_id = _plain_run(pg_engine, pid, version_id, monkeypatch)
+    monkeypatch.setattr(ss, hook, _input_becomes_unreadable(pg_engine, run_id))
+    got = ss.restaff_run(pg_engine, _real(), pid, run_id, decide=_ui_b)
+    assert got == {"status": "skipped", "reason": "run input unreadable"}
+    assert _raw_input(pg_engine, run_id) == ["not", "an", "object"]
+
+
+def test_the_input_object_reads_only_an_object():
+    assert ss._input_object({"a": 1}) == {"a": 1}  # noqa: SLF001
+    assert ss._input_object('{"a": 1}') == {"a": 1}  # noqa: SLF001
+    for value in (None, [], "x", '["a"]', 3):
+        assert ss._input_object(value) is None  # noqa: SLF001
 
 
 def test_a_pending_restaff_left_by_a_restart_ages_out():

@@ -185,6 +185,10 @@ CARRIED_OUT_ON_APPROVAL = frozenset({
     # A WORKFLOW BOSS DESIGNED (workflow_design_review, BOSSAPP-1572): approving publishes the
     # draft into the library once, with its provenance; only a person may (require_a_person).
     "approve_designed_workflow",
+    # A Pace / daily-cap change an operator agent proposed (propose_pace_change, BOSSAPP-777):
+    # approving sets the project's daily cap and/or Pace and releases its budget holds
+    # (DecisionService._handle_approved_follow_on).
+    "update_pace_or_daily_cap",
 })
 
 #: "Request changes" DOES SOMETHING ONLY FOR THESE: DecisionService._handle_non_approved_follow_on
@@ -309,6 +313,19 @@ RECORDED_ON_APPROVAL = frozenset({
     "gateway_tool_call",
     "gateway_ask_person",
     "gateway_request_approval",
+    # A deploy host's SSH key no longer matches its pin (host_key_pin, BOSSAPP-1529): the person
+    # checks whether the host was rebuilt and re-verifies it in Infra; the card starts nothing.
+    "host_key_changed",
+    # The quick lane's escalations (quick_lane.limits CI reopen cap, quick_lane.validator
+    # unresolved disagreement): the answer is recorded; the run stays escalated and nothing is
+    # started on approval (the full workflow is started by a person, not by this card).
+    "escalate_full_workflow",
+    # The quick lane's validated PR (quick_lane.service): approving records the person's merge
+    # decision; BOSS does not merge the PR from this card.
+    "merge_pull_request",
+    # A self-fix that touches a protected path (self_fix_build._create_protected_pr_decision,
+    # BOSSAPP-777): the person reviews the tier-3 PR and merges it by hand; no install ticket.
+    "self_fix.review_protected_pr",
 })
 #: The parked-call cards above: the waiting agent carries the answer out, so an approved one
 #: has nothing left to mark executed, and Approve says who acts on it.

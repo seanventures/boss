@@ -79,6 +79,7 @@ default) turns the model judgment off alone: every staffable step then runs as i
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -1468,6 +1469,17 @@ def _covered(connection: Connection, project_id: str, run_id: str, role_key: str
         return False
 
 
+def _input_object(value: Any) -> Optional[dict[str, Any]]:
+    """The run's input as a dict, or None when the value read is not one (a whole-input write
+    from anything else would wipe every other key of the run's input)."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return dict(value) if isinstance(value, dict) else None
+
+
 def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
                 decide: Optional[Decide] = None) -> dict[str, Any]:
     """THE AFTER-COMMIT RE-STAFF of a run that started plain: the one judgment, made with no
@@ -1488,11 +1500,24 @@ def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
             return {"status": "skipped", "reason": "nothing pending"}
         if _stale_pending(staffing):
             # Left pending by a restart: the run keeps its plain role agents.
+            # Read whole and written whole under the row lock: run data encryption seals the
+            # run input, so an in-SQL jsonb_set would merge plaintext into ciphertext (design §5).
             with connection.begin_nested():
+                locked = connection.execute(text(
+                    "SELECT input FROM workflow_runs WHERE id = :r AND project_id = :p FOR UPDATE"),
+                    {"r": run_id, "p": project_id}).scalar()
+                locked = _input_object(locked)
+                if locked is None:
+                    # Not an object we can read (sealed, or not JSON): a whole write would
+                    # replace the run's input with only the staffing key. Leave it as it is.
+                    return {"status": "skipped", "reason": "run input unreadable"}
+                expired = dict(locked.get(RUN_STAFFING) or {})
+                expired["restaff"] = "expired"
                 connection.execute(text(
-                    "UPDATE workflow_runs SET input = jsonb_set(input, :path, '\"expired\"') "
+                    "UPDATE workflow_runs SET input = CAST(:i AS JSONB) "
                     "WHERE id = :r AND project_id = :p"),
-                    {"path": "{" + RUN_STAFFING + ",restaff}", "r": run_id, "p": project_id})
+                    {"i": _json_dumps({**locked, RUN_STAFFING: expired}),
+                     "r": run_id, "p": project_id})
             connection.commit()
             return {"status": "skipped", "reason": "pending too long"}
         version_id = str(run["workflow_version_id"])
@@ -1532,7 +1557,10 @@ def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
             row = connection.execute(text(
                 "SELECT input FROM workflow_runs WHERE id = :r AND project_id = :p FOR UPDATE"),
                 {"r": run_id, "p": project_id}).scalar()
-            current = row if isinstance(row, dict) else {}
+            current = _input_object(row)
+            if current is None:
+                # Never write the input whole from a value we could not read as an object.
+                return {"status": "skipped", "reason": "run input unreadable"}
             now_staffing = dict(current.get(RUN_STAFFING) or {})
             if now_staffing.get("restaff") != "pending":
                 return {"status": "skipped", "reason": "already re-staffed"}
@@ -1548,10 +1576,11 @@ def restaff_run(engine: Any, settings: Any, project_id: str, run_id: str, *,
                                  else str(status or "undecided"),
                                  "model": judged.get("model") or now_staffing.get("model"),
                                  "restaffed": moved})
+            # The input read whole under FOR UPDATE above, written whole (sealed at rest, §5).
             connection.execute(text(
-                "UPDATE workflow_runs SET input = jsonb_set(input, :path, CAST(:s AS JSONB)) "
+                "UPDATE workflow_runs SET input = CAST(:i AS JSONB) "
                 "WHERE id = :r AND project_id = :p"),
-                {"path": "{" + RUN_STAFFING + "}", "s": _json_dumps(now_staffing),
+                {"i": _json_dumps({**current, RUN_STAFFING: now_staffing}),
                  "r": run_id, "p": project_id})
             from .core import emit_event
 

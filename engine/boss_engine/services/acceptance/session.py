@@ -2065,6 +2065,16 @@ class LeaseRefused(RuntimeError):
         self.status = status
 
 
+def _json_obj(value: Any) -> Any:
+    """A JSONB value as read back (a dict, or a JSON string on some drivers)."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value
+
+
 def _server_payload(connection: Any, job: Mapping[str, Any]) -> dict[str, Any]:
     """The job's payload as BOSS wrote it, made safe to run: nothing that names a clone source
     or a credential, and the egress target only when the run itself deployed there."""
@@ -2078,10 +2088,13 @@ def _server_payload(connection: Any, job: Mapping[str, Any]) -> dict[str, Any]:
     wfr = str(data.get("workflow_run_id") or "")
     if url:
         # THE ONE EGRESS HOST IS THE RUN'S OWN TARGET: a URL some step of this run deployed to.
-        deployed = bool(wfr) and connection.execute(_text(
-            "SELECT 1 FROM workflow_step_runs WHERE workflow_run_id = :r AND project_id = :p "
-            "AND output->>'deployed_url' = :u LIMIT 1"),
-            {"r": wfr, "p": data["project_id"], "u": url}).first() is not None
+        # Each step's output is read whole and its URL compared in Python: run data encryption
+        # seals the column, so an in-SQL key read would match ciphertext (design §5).
+        deployed = bool(wfr) and any(
+            isinstance(o, dict) and str(o.get("deployed_url") or "") == url
+            for o in (_json_obj(r[0]) for r in connection.execute(_text(
+                "SELECT output FROM workflow_step_runs WHERE workflow_run_id = :r "
+                "AND project_id = :p"), {"r": wfr, "p": data["project_id"]}).all()))
         if not deployed:
             data.pop("deployed_url", None)
             data.pop("deployment_id", None)

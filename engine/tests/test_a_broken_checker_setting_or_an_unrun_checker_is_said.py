@@ -137,12 +137,15 @@ class _Conn:
 
 
 def test_a_cards_notice_is_the_runs_latest_build():
-    conn = _Conn([{"checks_state": "config_error", "checks_problem": "broken"},
+    # The newest step without checks (a deploy, say) is passed over: the newest BUILD decides.
+    conn = _Conn([{"deployed": True},
+                  {"checks_state": "config_error", "checks_problem": "broken"},
                   {"checks_state": "passed"}])
     n = validation_notice.for_run(conn, "wfr_1")
     assert n == {"state": "config_error", "words": "Checker settings broken", "reason": "broken",
                  "workflow_run_id": "wfr_1"}
-    assert conn.sql[0][1] == {"r": "wfr_1"} and "checks_state" in conn.sql[0][0]
+    # The key is tested in Python, never in SQL: the step output is sealed at rest (§5).
+    assert conn.sql[0][1] == {"r": "wfr_1"} and "checks_state" not in conn.sql[0][0]
     assert validation_notice.for_run(_Conn([{"checks_state": "passed"}]), "wfr_2") is None
     assert validation_notice.for_run(_Conn([]), None) is None
 

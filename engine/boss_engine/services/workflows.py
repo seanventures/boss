@@ -3614,9 +3614,14 @@ NEW_APP_INPUT = "new_app"
 #: version that will run, never taken from a caller — a caller names agents through the start
 #: card's `step_agents`, which beats the proposal.
 STAFFING_INPUT = "step_staffing"
+#: THE START CARD'S SWAPS (step_agents.RUN_STEP_AGENTS, BOSSAPP-1568): {step_id: role_key}, which
+#: beat BOSS's proposal and a soft default at run time. Written ONLY through start_run's
+#: `card_agents`, which a door fills from start_card_staffing.start_agents (on duty, the step's
+#: kind of work or skills, Passport, whoever builds never checks) — never from a caller's input.
+CARD_AGENTS_INPUT = "step_agents"
 SERVER_ONLY_INPUTS = frozenset({"replaces", CHECKED_REPLACES_KEY, "quality_bar",
                                 "quality_bar_gates", "_quality_bar_by", "_quality_bar_raised",
-                                SPEC_BY_START_KEY, NEW_APP_INPUT, STAFFING_INPUT,
+                                SPEC_BY_START_KEY, NEW_APP_INPUT, STAFFING_INPUT, CARD_AGENTS_INPUT,
                                 "skip_without_host", "skip_without_deploy_ask"})
 
 
@@ -3676,8 +3681,13 @@ def start_run(
     declared_new_app: bool = False,
     concurrency_key: Optional[str] = None,
     staffing: Any = None,
+    card_agents: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """Start a run.
+
+    `card_agents` ({step_id: role_key}): the start card's swaps, as CHECKED by the door
+    (start_card_staffing.start_agents). The only way `input.step_agents` is written; a caller's
+    own is dropped with every SERVER_ONLY_INPUTS key.
 
     `staffing` (step_staffing, BOSSAPP-1567): who BOSS proposes for each step. A proposal a
     person's start door judged BEFORE its transaction (`step_staffing.settle_for_start`) or a
@@ -3736,6 +3746,8 @@ def start_run(
         input_data[SPEC_BY_START_KEY] = str(spec_approved_by_start).strip()
     if declared_new_app is True:
         input_data[NEW_APP_INPUT] = True
+    if card_agents:
+        input_data[CARD_AGENTS_INPUT] = {str(k): str(v) for k, v in card_agents.items() if v}
     for key, value in (adopted or {}).items():
         if not str(key).startswith(ADOPT_PREFIX):
             raise WorkflowValidationError(f"{key!r} is not an adoption key")

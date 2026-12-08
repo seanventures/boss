@@ -38,7 +38,10 @@ function audit(selector = ".fx, .fx-sheet") {
   return {
     surfaces: roots.length,
     over: [...new Set(roots.flatMap((r) => overBudget(r)))],
-    paragraphs: roots.flatMap((r) => [...r.querySelectorAll("p")].map((p) => p.textContent ?? "")),
+    // A <p> of BOSS's own copy is the failure. A reason the engine or an operator wrote is theirs
+    // (data-user-text, as for `over`): the waive sheet shows a check's long "why it cannot be
+    // waived" as a paragraph by design (7e32659ee, the-waive-sheet-says-why-...test.tsx).
+    paragraphs: roots.flatMap((r) => [...r.querySelectorAll("p:not([data-user-text])")].map((p) => p.textContent ?? "")),
     banned: [...new Set(roots.flatMap(visibleRuns).filter((t) => BANNED.test(t)))],
   };
 }
