@@ -8,6 +8,13 @@ and each operation's `operationId` is rewritten to the stable method+path ID the
 (scripts/metatron_tui.operation_records) and the MCP matrix use, so a FastAPI-generated ID that
 collides or changes never reaches the contract. The `info` block (title, version, description) is
 kept from the file already there: the version is the release's to bump.
+
+ONE FORM, WHATEVER THE FASTAPI VERSION. A file field is written `{type: string, format: binary}`
+(the pinned FastAPI's form; newer ones say `contentMediaType: application/octet-stream`), so the
+file does not churn with the laptop's library. `--check` compares only what the terminal and MCP
+depend on — each operation's method, path and id, its parameters, and its request body's media
+types and field names with their binary-ness — never the YAML byte for byte, so a schema detail
+another FastAPI renders differently is not a stale contract.
 """
 from __future__ import annotations
 
@@ -20,6 +27,22 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "api" / "openapi.yaml"
 HTTP_METHODS = {"get", "put", "post", "delete", "patch", "options", "head", "trace"}
+BINARY = "application/octet-stream"
+
+
+def canonical_binary(node: Any) -> Any:
+    """Every binary string field in one form: {type: string, format: binary}."""
+    if isinstance(node, dict):
+        if node.get("type") == "string" and (
+                node.get("format") == "binary" or node.get("contentMediaType") == BINARY):
+            node.pop("contentMediaType", None)
+            node["format"] = "binary"
+        for value in node.values():
+            canonical_binary(value)
+    elif isinstance(node, list):
+        for value in node:
+            canonical_binary(value)
+    return node
 
 
 def build() -> dict[str, Any]:
@@ -35,6 +58,7 @@ def build() -> dict[str, Any]:
         for method, spec in methods.items():
             if method in HTTP_METHODS and isinstance(spec, dict):
                 spec["operationId"] = stable_operation_id(method, path)
+    canonical_binary(document)
     if CONTRACT.exists():
         import yaml
 
@@ -44,6 +68,50 @@ def build() -> dict[str, Any]:
     return document
 
 
+def _resolve(document: dict[str, Any], schema: Any, seen: frozenset[str] = frozenset()) -> dict:
+    if not isinstance(schema, dict):
+        return {}
+    ref = schema.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/components/schemas/") and ref not in seen:
+        target = ((document.get("components") or {}).get("schemas") or {}).get(ref.rsplit("/", 1)[-1])
+        return _resolve(document, target, seen | {ref})
+    return schema
+
+
+def projection(document: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    """What the terminal and MCP read from the contract, per (METHOD, path)."""
+    from scripts.metatron_tui import is_binary_schema
+
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for path, methods in (document.get("paths") or {}).items():
+        if not isinstance(methods, dict):
+            continue
+        shared = [p for p in methods.get("parameters") or [] if isinstance(p, dict)]
+        for method, spec in methods.items():
+            if method not in HTTP_METHODS or not isinstance(spec, dict):
+                continue
+            params = sorted({(str(p.get("in")), str(p.get("name")), bool(p.get("required")))
+                             for p in shared + list(spec.get("parameters") or [])
+                             if isinstance(p, dict)})
+            body = spec.get("requestBody") or {}
+            media = {}
+            for kind, content in ((body.get("content") or {}) if isinstance(body, dict) else {}).items():
+                schema = _resolve(document, (content or {}).get("schema"))
+                media[kind] = sorted((name, is_binary_schema(_resolve(document, field)))
+                                     for name, field in (schema.get("properties") or {}).items())
+            out[(method.upper(), path)] = {"operation_id": spec.get("operationId"),
+                                           "parameters": params, "body": media}
+    return out
+
+
+def differences(written: dict[str, Any], mounted: dict[str, Any], limit: int = 10) -> list[str]:
+    a, b = projection(written), projection(mounted)
+    lines = [f"missing from the contract: {k[0]} {k[1]}" for k in sorted(set(b) - set(a))]
+    lines += [f"no longer mounted: {k[0]} {k[1]}" for k in sorted(set(a) - set(b))]
+    lines += [f"changed: {k[0]} {k[1]}" for k in sorted(set(a) & set(b)) if a[k] != b[k]]
+    return lines[:limit] + ([f"… and {len(lines) - limit} more"] if len(lines) > limit else [])
+
+
 def render(document: dict[str, Any]) -> str:
     import yaml
 
@@ -51,15 +119,19 @@ def render(document: dict[str, Any]) -> str:
 
 
 def main(argv: list[str]) -> int:
-    text = render(build())
+    mounted = build()
     if "--check" in argv:
-        current = CONTRACT.read_text(encoding="utf-8") if CONTRACT.exists() else ""
-        if current != text:
+        import yaml
+
+        written = yaml.safe_load(CONTRACT.read_text(encoding="utf-8")) if CONTRACT.exists() else {}
+        found = differences(written or {}, mounted)
+        if found:
             print("api/openapi.yaml is not the mounted Community contract; run "
-                  "PYTHONPATH=.:engine python3 scripts/export_community_openapi.py", file=sys.stderr)
+                  "PYTHONPATH=.:engine python3 scripts/export_community_openapi.py\n  "
+                  + "\n  ".join(found), file=sys.stderr)
             return 1
         return 0
-    CONTRACT.write_text(text, encoding="utf-8")
+    CONTRACT.write_text(render(mounted), encoding="utf-8")
     print(f"wrote {CONTRACT.relative_to(ROOT)}")
     return 0
 

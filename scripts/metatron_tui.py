@@ -1188,10 +1188,35 @@ def format_decision(payload: Mapping[str, Any]) -> str:
 MULTIPART_FILE_LIMIT_BYTES = 64 * 1024 * 1024
 
 
-def _multipart_body(body: Any) -> tuple[bytes, str]:
-    """A multipart/form-data body from `/op`'s JSON object: a value "@PATH" (or a list of them)
-    attaches that local file under the field's name, as curl's -F does; any other scalar is a
-    plain form field. Returns (bytes, content type)."""
+def is_binary_schema(schema: Any) -> bool:
+    """Is this a file field? A binary string however the contract spells it (`format: binary`,
+    or `contentMediaType: application/octet-stream`), alone, as an array's items, or in an
+    anyOf/oneOf with null."""
+    if not isinstance(schema, dict):
+        return False
+    if schema.get("type") == "string" and (
+            schema.get("format") == "binary"
+            or schema.get("contentMediaType") == "application/octet-stream"):
+        return True
+    if schema.get("type") == "array":
+        return is_binary_schema(schema.get("items"))
+    return any(is_binary_schema(option) for key in ("anyOf", "oneOf")
+               for option in schema.get(key) or [])
+
+
+def multipart_file_fields(document: Mapping[str, Any], request_body: Mapping[str, Any]) -> frozenset[str]:
+    """The form fields of a multipart operation that take a file (is_binary_schema)."""
+    media = ((request_body or {}).get("content") or {}).get("multipart/form-data") or {}
+    schema = _object_schema(document, media.get("schema") or {})
+    return frozenset(name for name, field in (schema.get("properties") or {}).items()
+                     if is_binary_schema(field))
+
+
+def _multipart_body(body: Any, file_fields: frozenset[str] = frozenset()) -> tuple[bytes, str]:
+    """A multipart/form-data body from `/op`'s JSON object. In a FILE field (`file_fields`, what
+    the operation's schema marks binary) a value "@PATH" (or a list of them) attaches that local
+    file, as curl's -F does; every other field is sent exactly as given, "@" and all, and never
+    opens a file. Returns (bytes, content type)."""
     import mimetypes
     import secrets as _secrets
 
@@ -1206,7 +1231,9 @@ def _multipart_body(body: Any) -> tuple[bytes, str]:
             if isinstance(item, (dict, list)) or item is None:
                 raise ValueError(f"form field {name} must be a scalar, or \"@PATH\" for a file")
             head = f'--{boundary}\r\nContent-Disposition: form-data; name="{quote(str(name), safe="")}"'
-            if isinstance(item, str) and item.startswith("@"):
+            if name in file_fields:
+                if not (isinstance(item, str) and item.startswith("@")):
+                    raise ValueError(f'form field {name} takes a file: give "@PATH"')
                 path = Path(item[1:]).expanduser()
                 if not path.is_file():
                     raise ValueError(f"form field {name}: no such file {path}")
@@ -1499,7 +1526,7 @@ class MetatronClient:
 
     def request(self, method: str, path: str, body: Any = None, *,
                 timeout: Optional[float] = None, turn: bool = False,
-                multipart: bool = False) -> Any:
+                multipart: bool = False, file_fields: frozenset[str] = frozenset()) -> Any:
         url = join_url(self.config.api_url, path)
         headers = {
             "Accept": "application/json",
@@ -1507,7 +1534,7 @@ class MetatronClient:
         }
         if multipart:
             try:
-                encoded, headers["Content-Type"] = _multipart_body(body)
+                encoded, headers["Content-Type"] = _multipart_body(body, file_fields)
             except (OSError, ValueError) as exc:
                 return _command_error(str(exc))
         else:
@@ -2442,8 +2469,15 @@ class MetatronClient:
                 if not self.project_id:
                     return _command_error(NO_PROJECT_MESSAGE)
                 body = {"project_id": self.project_id, **body}
-        return self.request(operation["method"], path, body,
-                            multipart=bool(operation.get("multipart")))
+        multipart = bool(operation.get("multipart"))
+        file_fields: frozenset[str] = frozenset()
+        if multipart:
+            document = self._openapi()
+            if document.get("__http_error__") or document.get("__command_error__"):
+                return document
+            file_fields = multipart_file_fields(document, operation["request_body"])
+        return self.request(operation["method"], path, body, multipart=multipart,
+                            file_fields=file_fields)
 
     def coverage(self) -> dict[str, Any]:
         catalog = self._catalog()

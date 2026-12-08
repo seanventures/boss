@@ -28634,7 +28634,7 @@ def skip_delivery_step(run_id: str, payload: WorkflowSkipStepBody) -> dict:
 
     A failed step stops its run; that is the rule for every kind of step since research that
     died was recorded as succeeded and the workflow walked on into a panel, an auto-approved
-    spec and a build (boss-1, 2026-10-02). Stopping is only half of it: the operator then needs
+    spec and a build (a dogfood run, 2026-10-02). Stopping is only half of it: the operator then needs
     to choose between trying the step again (retry-step) and going on without it (this). The
     reason is required and kept, with who skipped it, on the step and in the run's events.
 

@@ -13,8 +13,8 @@ This page maps the HTTP controls the Metatron terminal can reach, measured again
 | Enterprise (static snapshot) | **1,035** | **1,022** | **1,020** | 13 non-`/v1/` routes, plus 2 inbound webhook receivers |
 
 - In this repository, the Community contract is `api/openapi.yaml`. The Enterprise source keeps the same Community snapshot at `api/openapi.community.yaml` and its own contract at `api/openapi.yaml`.
-- Every Community `/v1/` operator operation has a unique stable operation ID and a JSON/path/query shape addressable by `/op`; an upload takes a multipart form, with each file given as `"@PATH"`. The 61 protocol routes remain outside the authenticated `/v1/` operator command.
-- `api/openapi.yaml` is written from the routes the Community API mounts (`scripts/export_community_openapi.py`); a test fails when it falls behind.
+- Every Community `/v1/` operator operation has a unique stable operation ID and a JSON/path/query shape addressable by `/op`; an upload takes a multipart form: in a field the contract marks as a file (`format: binary`), `"@PATH"` attaches that local file (64 MB at most); every other field is sent exactly as written. The 61 protocol routes remain outside the authenticated `/v1/` operator command.
+- `api/openapi.yaml` is written from the routes the Community API mounts (`scripts/export_community_openapi.py`), with one form for file fields whatever the FastAPI version; a test fails when its operations, parameters or body fields fall behind the mounted API.
 - The two unaddressable Enterprise `/v1/` routes are inbound webhook receivers that require request-signature headers; they are not operator actions. All 1,035 static Enterprise operations have a unique `operationId`.
 - The terminal's stable method-and-path alias remains available even if a live server uses a different runtime ID.
 
