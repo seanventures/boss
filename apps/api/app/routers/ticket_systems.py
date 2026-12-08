@@ -32,6 +32,7 @@ from boss_engine.services import ticket_intake as intake
 from boss_engine.services import ticket_reach as reach
 
 from ..db import begin, get_engine
+from ..request_bodies import TicketSystemUpdateBody
 
 router = APIRouter(tags=["ticket-systems"])
 
@@ -332,7 +333,7 @@ def test_ticket_system(connection_id: str, payload: Optional[TicketActorBody] = 
 @router.patch("/v1/ticket-systems/{connection_id}")
 @permit(P.INTEGRATION_MANAGE, scope=Scope.of("work_tracker_provider", path="connection_id"))
 def update_ticket_system(connection_id: str,
-                         payload: dict[str, Any] = Body(..., description=(
+                         payload: TicketSystemUpdateBody = Body(..., description=(
                              "Any of: mappings [{external_project, boss_project_id, default}], "
                              "write_back {comment, transition, link_pr}, status_map {todo, "
                              "doing, review, done}, pickup {label, mode: ask|auto_start}, "
@@ -341,6 +342,7 @@ def update_ticket_system(connection_id: str,
                              "is stored."))) -> dict:
     """Change settings. Only what is named changes. A mapping onto another BOSS project needs
     integration:manage there too, and gives that project a mirror of this connection."""
+    payload = payload.payload()  # the dict it always read (documented fields)
     body = dict(payload or {})
     actor_claim = body.pop("actor", None)
     oauth_app = body.pop("oauth_app", None)

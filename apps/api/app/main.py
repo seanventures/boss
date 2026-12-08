@@ -16402,11 +16402,12 @@ def console_command_center_endpoint(project_id: str, request: Request) -> dict:
 
 @app.post("/v1/command-center/clean-up")
 @permit(P.SYSTEM_OPERATE, scope=Scope.project(body="project_id"))
-def command_center_clean_up_endpoint(payload: dict):
+def command_center_clean_up_endpoint(payload: open_bodies.CommandCenterCleanUpBody):
     """The Command Center's Clean up (the In flight card's old-builds row): closes the project's
     Shepherd questions older than a week — answered when their build already ended, and the
     build stopped (the console's own Stop) when it is still marked live with no progress. The
     same rows command_center_view groups into `cleanup`. Body: {project_id, actor}."""
+    payload = payload.payload()  # the dict it always read (documented fields)
     from boss_engine.services import system_doctor
 
     project_id = str((payload or {}).get("project_id") or "").strip()
@@ -33463,9 +33464,10 @@ def code_task_recheck_endpoint(run_id: str, payload: RecheckBody) -> dict:
 
 @app.post("/v1/code-tasks/{run_id}/review-pr-again/run")
 @permit(P.WORKER_LEASE)
-def code_task_review_pr_again_run_endpoint(run_id: str, payload: dict) -> dict:
+def code_task_review_pr_again_run_endpoint(run_id: str, payload: open_bodies.WorkerLeaseRunBody) -> dict:
     """Worker-invoked: run one queued `pull_request.review_again` job here, where the reviewer
     CLI and the project's GitHub connection are."""
+    payload = payload.payload()  # the dict it always read (documented fields)
     from boss_engine.services import pr_review_again
 
     require_worker_principal()

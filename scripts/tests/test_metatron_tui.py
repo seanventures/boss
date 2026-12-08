@@ -999,16 +999,39 @@ def test_community_snapshot_maps_every_operator_operation():
     contract = community_path if community_path.exists() else ROOT / "api" / "openapi.yaml"
     document = yaml.safe_load(contract.read_text(encoding="utf-8"))
     records = tui.operation_records(document)
-    assert len(records) == 983
     operator_records = [record for record in records if record["path"].startswith("/v1/")]
-    assert len(operator_records) == 970
-    assert all(record["addressable"] for record in operator_records)
+    assert len(operator_records) > 2000, "the contract is the mounted Community API, not a sample"
+    assert all(record["addressable"] for record in operator_records), [
+        (r["method"], r["path"], r["limitation"]) for r in operator_records if not r["addressable"]][:5]
     assert len({record["operation_id"] for record in records}) == len(records)
     assert all(record["operation_id"] == record["runtime_operation_id"] for record in records)
+    keys = {(record["method"], record["path"]) for record in records}
+    assert ("POST", "/v1/projects/{project_id}/work/staffing/judge") in keys
+    # The pages say the contract's own numbers (not a release's old ones).
+    total, operator = len(records), len(operator_records)
+    said = lambda n: (f"{n:,}", str(n))  # noqa: E731
     features = (ROOT / "docs/community/FEATURES.md").read_text(encoding="utf-8")
     terminal = (ROOT / "docs/community/TERMINAL_CAPABILITY_MATRIX.md").read_text(encoding="utf-8")
-    assert "983" in features and "986" not in features
-    assert "983" in terminal and "970" in terminal and "986" not in terminal
+    assert any(f"All {n} mounted Community operations" in features for n in said(total))
+    assert any(f"**{n}**" in terminal for n in said(total))
+    assert any(f"**{n}**" in terminal for n in said(operator))
+    assert any(f"checks all {n} Community snapshot operations" in terminal for n in said(total))
+
+
+def test_the_community_contract_is_the_mounted_api():
+    """api/openapi.yaml is written from the routes the Community API mounts, never by hand: a
+    route added without it fails here, with the command that writes it."""
+    if (ROOT / "api" / "openapi.community.yaml").exists():
+        pytest.skip("the Enterprise source keeps the Community contract at openapi.community.yaml")
+    if importlib.util.find_spec("fastapi") is None:
+        pytest.skip("API dependencies are not installed")
+    env = os.environ.copy()
+    env.pop("DATABASE_URL", None)
+    env["PYTHONPATH"] = os.pathsep.join((str(ROOT), str(ROOT / "engine")))
+    result = subprocess.run([sys.executable, "scripts/export_community_openapi.py", "--check"],
+                            cwd=ROOT, env=env, capture_output=True, text=True, timeout=120,
+                            check=False)
+    assert result.returncode == 0, result.stderr[-600:]
 
 
 def test_private_snapshot_maps_every_operator_operation_except_inbound_callbacks():
@@ -1056,8 +1079,15 @@ print(json.dumps({'openapi': len(records), 'operator': len(operator)}))
         capture_output=True, text=True, timeout=30, check=False,
     )
     assert result.returncode == 0, result.stderr
-    counts = json.loads(result.stdout)
-    assert counts == {"openapi": 983, "operator": 970}
+    # The last line is the script's (the API's import logs its route coverage before it).
+    counts = json.loads(result.stdout.strip().splitlines()[-1])
+    yaml = pytest.importorskip("yaml")
+    contract = tui.operation_records(yaml.safe_load(
+        (ROOT / "api" / "openapi.yaml").read_text(encoding="utf-8")))
+    if not (ROOT / "api" / "openapi.community.yaml").exists():
+        # The live Community API and its written contract are the same operations.
+        assert counts["openapi"] == len(contract)
+    assert counts["operator"] > 2000
 
 
 def test_schedule_edit_uses_typed_op_input_and_returns_the_api_result():

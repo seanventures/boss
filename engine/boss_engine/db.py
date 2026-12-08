@@ -512,6 +512,9 @@ SERVICE_SCHEMAS: tuple[str, ...] = (
     "boss_engine.services.sre_runbooks:_DDL",
     "boss_engine.services.knowledge.age:_SCHEMA",
     "boss_engine.services.governed_code_task_service:CODE_TASK_CACHE_SCHEMA_SQL",
+    # The HA scheduler's fencing leases (BOSSAPP-1524): only its lazy ensure created the table,
+    # which the app role may not run (BOSSAPP-1622).
+    "boss_engine.services.ha_control_plane:_SCHEDULER_LEASES_DDL",
 )
 
 #: How long a boot DDL statement waits for its table lock. A boot statement that queues for an

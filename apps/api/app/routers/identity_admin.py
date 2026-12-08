@@ -59,6 +59,7 @@ def _when(value: Optional[str]) -> Optional[datetime]:
 
 
 from apps.api.app.identity_guard import actor_is_a_filter as _actor_is_a_filter  # noqa: E402
+from ..request_bodies import LegacyExtendBody, ShadowDenialExplainBody
 
 
 def build_identity_admin_router(*, start_background: Optional[bool] = None) -> APIRouter:
@@ -261,7 +262,8 @@ def build_identity_admin_router(*, start_background: Optional[bool] = None) -> A
 
     @router.post("/v1/identity/shadow-report/explain")
     @permit(P.SECURITY_POLICY_MANAGE, scope=Scope.org())
-    def explain_shadow_denial(request: Request, payload: dict = Body(...)):
+    def explain_shadow_denial(request: Request, payload: ShadowDenialExplainBody = Body(...)):
+        payload = payload.payload()  # the dict it always read (documented fields)
         ctx = _context(request)
         if ctx is None:
             return _refuse(401, "unauthenticated")
@@ -304,7 +306,8 @@ def build_identity_admin_router(*, start_background: Optional[bool] = None) -> A
 
     @router.post("/v1/identity/legacy/{path}/extend")
     @permit(P.SECURITY_POLICY_MANAGE, scope=Scope.org())
-    def extend_legacy(request: Request, path: str, payload: dict = Body(...)):
+    def extend_legacy(request: Request, path: str, payload: LegacyExtendBody = Body(...)):
+        payload = payload.payload()  # the dict it always read (documented fields)
         ctx = _context(request)
         if ctx is None:
             return _refuse(401, "unauthenticated")
