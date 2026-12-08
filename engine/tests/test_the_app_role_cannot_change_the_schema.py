@@ -253,6 +253,49 @@ def test_a_function_replace_is_a_no_op_only_with_the_body_the_migration_applied(
                               "'tool_call_audit_append_only'")).scalar() == body
 
 
+def test_a_non_superuser_owner_replaces_a_function_body_and_its_attributes(world):
+    """The owner's path through the guard (a non-superuser that owns its schema, as a managed
+    database's owner is): a new body, and an attribute-only change (SECURITY DEFINER, SET
+    search_path), reach the server and are applied — only the same definition is a no-op."""
+    name, password = f"boss_own_t{uuid.uuid4().hex[:8]}", secrets.token_hex(16)
+    with world["owner"].begin() as c:
+        c.execute(text(f"CREATE ROLE {name} LOGIN NOSUPERUSER PASSWORD '{password}'"))
+        c.execute(text(f"CREATE SCHEMA {name} AUTHORIZATION {name}"))
+        c.execute(text(f'GRANT CONNECT ON DATABASE "{world["db"]}" TO {name}'))
+    owner = create_engine(world["owner"].url.set(username=name, password=password), future=True)
+
+    def fn() -> tuple:
+        with world["owner"].connect() as c:
+            return tuple(c.execute(text(
+                "SELECT p.prosrc, p.prosecdef, p.proconfig FROM pg_proc p JOIN pg_namespace n ON "
+                "n.oid = p.pronamespace WHERE n.nspname = :s AND p.proname = 'f'"), {"s": name}).one())
+
+    head = f"CREATE OR REPLACE FUNCTION {name}.f(p_n INT) RETURNS INT LANGUAGE plpgsql "
+    try:
+        with owner.connect() as c:
+            assert not c.execute(text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")).scalar()
+        with owner.begin() as c:
+            c.execute(text(head + "AS $$ BEGIN RETURN 1; END $$"))
+        assert fn() == (" BEGIN RETURN 1; END ", False, None)
+        with owner.begin() as c:
+            c.execute(text(head + "AS $$ BEGIN RETURN 2; END $$"))           # a new body
+        assert fn()[0] == " BEGIN RETURN 2; END "
+        with owner.begin() as c:                                             # attributes only
+            c.execute(text(head + "SECURITY DEFINER SET search_path = pg_catalog, pg_temp "
+                                  "AS $$ BEGIN RETURN 2; END $$"))
+        assert fn()[1:] == (True, ["search_path=pg_catalog, pg_temp"])
+        with owner.begin() as c:                                             # the same: a no-op
+            c.execute(text(head + "SECURITY DEFINER SET search_path = pg_catalog, pg_temp "
+                                  "AS $$ BEGIN RETURN 2; END $$"))
+        assert fn()[1:] == (True, ["search_path=pg_catalog, pg_temp"])
+    finally:
+        owner.dispose()
+        with world["owner"].begin() as c:
+            c.execute(text(f"DROP SCHEMA IF EXISTS {name} CASCADE"))
+            c.execute(text(f'REVOKE CONNECT ON DATABASE "{world["db"]}" FROM {name}'))
+            c.execute(text(f"DROP ROLE IF EXISTS {name}"))
+
+
 def test_lazy_ddl_that_was_never_migrated_is_refused_before_the_server_and_the_transaction_lives(world):
     with world["app"].begin() as c:
         with pytest.raises(db_roles.SchemaNotMigrated):

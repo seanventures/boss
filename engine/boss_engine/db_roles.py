@@ -168,25 +168,19 @@ def _applied(dbapi_connection: Any, statement: str) -> Optional[bool]:
             return bool(_scalar(dbapi_connection, lookup, (_quoted(name),)))
     m = _CREATE_FUNCTION.match(text)
     if m:
-        name = _unquote(m.group(1)).split(".")[-1]
+        qualified = _unquote(m.group(1))
+        name = qualified.split(".")[-1]
+        schema = qualified.split(".")[0] if "." in qualified else None
         if not _scalar(dbapi_connection, "SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = %s)",
                        (name,)):
             return False
-        # Applied only when a function of that name already has THIS body (a lazy create the
-        # migration ran). A different body is a REPLACE, not a create already applied: it goes to
-        # the server as written, which lets the owner migrate and refuses anyone else (an app
+        # Applied only when a function of that name already has THIS definition — body, argument
+        # list, SECURITY DEFINER and SET clauses (a lazy create the migration ran). Anything else
+        # is a REPLACE, not a create already applied: it goes to the server as written, which lets
+        # the owner migrate (an attribute-only change included) and refuses anyone else (an app
         # role swapping the audit log's append-only trigger function, F1 test_13), never a
         # silent no-op that tells the caller it worked.
-        body = _DOLLAR_BODY.search(text, m.end())
-        if body is None:
-            return None
-        # The body as written, or as SQLAlchemy's text() sent it (a literal % doubled for the
-        # driver's pyformat; psycopg undoes it on the way to the server).
-        same = _scalar(dbapi_connection,
-                       "SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = %s "
-                       "AND prosrc IN (%s, %s))",
-                       (name, body.group(2), body.group(2).replace("%%", "%")))
-        return True if same else None
+        return True if _same_function(dbapi_connection, text, m, name, schema) else None
     m = _ALTER_TABLE.match(text)
     if m:
         from .db import _split_top_level_commas
@@ -205,6 +199,71 @@ def _applied(dbapi_connection: Any, statement: str) -> Optional[bool]:
                 return False
         return True
     return None
+
+
+#: Common type spellings, as pg_get_function_arguments() prints them.
+_TYPE_ALIASES = ((r"\btimestamptz\b", "timestamp with time zone"), (r"\btimestamp\b(?! with)",
+                  "timestamp without time zone"), (r"\bint8\b", "bigint"), (r"\bint4\b", "integer"),
+                 (r"\bint2\b", "smallint"), (r"\bint\b", "integer"), (r"\bbool\b", "boolean"),
+                 (r"\bvarchar\b", "character varying"), (r"\bfloat8\b", "double precision"),
+                 (r"\bdecimal\b", "numeric"))
+_SET_CLAUSE = re.compile(r"\bSET\s+([A-Za-z_][A-Za-z0-9_.]*)\s*(?:=|\bTO\b)\s*"
+                         r"((?:'[^']*'|[^\s,;]+)(?:\s*,\s*(?:'[^']*'|[^\s,;]+))*)", re.I)
+
+
+def _norm(value: str) -> str:
+    return re.sub(r"\s+", "", value.replace('"', "").replace("'", "").lower())
+
+
+def _norm_args(value: str) -> str:
+    out = " ".join(value.lower().split())
+    for pattern, word in _TYPE_ALIASES:
+        out = re.sub(pattern, word, out)
+    return _norm(out)
+
+
+def _function_args(text: str, opening: int) -> Optional[str]:
+    """The text between the parenthesis that opens at `opening` and the one that closes it."""
+    depth = 0
+    for i in range(opening, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[opening + 1:i]
+    return None
+
+
+def _same_function(dbapi_connection: Any, text: str, m: "re.Match[str]", name: str,
+                   schema: Optional[str]) -> bool:
+    """Is there already a function `name` with exactly the definition this statement creates?"""
+    args = _function_args(text, m.end() - 1)
+    body = _DOLLAR_BODY.search(text, m.end())
+    if args is None or body is None:
+        return False
+    attrs = text[m.end() + len(args):body.start()] + " " + text[body.end():]
+    secdef = bool(re.search(r"\bSECURITY\s+DEFINER\b", attrs, re.I))
+    config = sorted(_norm(f"{k}={v}") for k, v in _SET_CLAUSE.findall(attrs))
+    rows = []
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute(
+            "SELECT p.prosrc, p.prosecdef, p.proconfig, pg_get_function_arguments(p.oid) "
+            "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE p.proname = %s AND (%s::text IS NULL OR n.nspname = %s)", (name, schema, schema))
+        rows = cursor.fetchall()
+    finally:
+        cursor.close()
+    # The body as written, or as SQLAlchemy's text() sent it (a literal % doubled for the
+    # driver's pyformat; psycopg undoes it on the way to the server).
+    bodies = {body.group(2), body.group(2).replace("%%", "%")}
+    for prosrc, prosecdef, proconfig, arguments in rows:
+        if (prosrc in bodies and bool(prosecdef) == secdef
+                and sorted(_norm(c) for c in (proconfig or [])) == config
+                and _norm_args(arguments or "") == _norm_args(args)):
+            return True
+    return False
 
 
 _INDEX_ON = re.compile(rf"\s+ON\s+(?:ONLY\s+)?{_QNAME}", re.I)
