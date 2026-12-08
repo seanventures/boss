@@ -615,3 +615,36 @@ describe("UI walk (merge wave) · Library gaps", () => {
     expect(p.onStart).toHaveBeenCalledWith("api_gateway_onboarding", example);
   });
 });
+
+describe("re-walk 3 Q-11 · after Add the card stays where it was", () => {
+  const order = () => $$('[data-testid="wf-boss-grid"] > article').map((c) => c.dataset.testid);
+
+  it("keeps its slot while the list is open (a fresh visit sorts afresh)", async () => {
+    await mount();
+    const before = order();
+    expect(before[1]).toBe("wf-boss-card-sre-helpdesk");
+    await click($('[data-testid="wf-boss-add-sre-helpdesk"]'));
+    await click($('[data-testid="wf-boss-add-go"]'));
+    expect($('[data-testid="wf-boss-added-sre-helpdesk"]')).not.toBeNull();
+    expect(order()).toEqual(before);
+    await remount();
+    expect(order().indexOf("wf-boss-card-sre-helpdesk")).toBeGreaterThan(1);
+  });
+
+  it("keepPlaces: packs on screen keep their places, a new one goes after them", async () => {
+    const { keepPlaces } = await import("../app/workflows/library-boss-packs");
+    const packs = fresh().map((x) => x as never as Parameters<typeof keepPlaces>[1][number]);
+    const ids = keepPlaces(["sre-helpdesk", "api-gateway-onboarding"], packs).map((x) => x.id);
+    expect(ids.slice(0, 2)).toEqual(["sre-helpdesk", "api-gateway-onboarding"]);
+    expect(ids).toHaveLength(4);
+  });
+
+  it("the name wraps to two lines and the Added chip never shrinks into it", () => {
+    const css = readFileSync(join(__dirname, "../app/workflows/library.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const name = css.match(/\.wf-boss-name \{([^}]*)\}/)![1];
+    expect(name).not.toMatch(/white-space: nowrap/);
+    expect(name).not.toMatch(/text-overflow: ellipsis/);
+    expect(name).toMatch(/-webkit-line-clamp: 2/);
+    expect(css).toMatch(/\.wf-boss-card-top > \.wf-tag \{ flex: none; white-space: nowrap; \}/);
+  });
+});

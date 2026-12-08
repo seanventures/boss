@@ -85,6 +85,7 @@ import { RunWorkLine } from "./workflows/run-work-line";
 import { CodeHoldForm } from "./workflows/code-hold-form";
 import { RunChecksNotice } from "./workflows/run-checks-notice";
 import { projectHref } from "../lib/project-experience";
+import { replaceUrl } from "../lib/url-write";
 
 // Moved to app/workflows/ (Workflow Studio, phase 0); re-exported so existing imports hold.
 export { CaptainCanRunIt, DefineStepForm };
@@ -202,6 +203,8 @@ export type Installed = {
   steps?: { id: string; label: string; kind: string; mine: boolean; approval: string;
             /** WHO RUNS IT. Empty means different things by kind, see the card. */
             captain?: string; agent_work?: boolean; capability?: string | null;
+            /** The name a person reads (the capability's label): `label` may be a raw key. */
+            title?: string;
             /** A Deploy step's words and the environment whose policy ships it unasked
              *  (approval "policy"), from deploy_policy.step_answer. */
             says?: string; policy?: string }[];
@@ -2486,7 +2489,7 @@ function StepPath({ run, capabilities, targets, hosts, onRetryStep, onSkipStep, 
     try {
       const url = new URL(window.location.href);
       if (id) url.searchParams.set("step", id); else url.searchParams.delete("step");
-      window.history.replaceState(window.history.state, "", url.toString());
+      replaceUrl(url.toString());
     } catch { /* non-browser */ }
   }, []);
   useEffect(() => {

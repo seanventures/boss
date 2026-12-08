@@ -56,6 +56,7 @@ import { useCan } from "../../../components/identity/identity-provider";
 import { useAreaKeydown } from "../../../lib/area-keys";
 import { hostOf, listOutsideAgents } from "../../agents/outside-agents-actions";
 import { PipelineView, type OutsideAgentOption } from "../pipeline-view";
+import { pushUrl, replaceUrl } from "../../../lib/url-write";
 
 const BLOCK_REMOVED: Record<ControlBlock, string> = {
   condition: "Branch removed", parallel: "Parallel steps removed", bounded_loop: "Repeat removed",
@@ -100,8 +101,8 @@ function writeUrl(patch: Record<string, string | null>, push = false) {
     }
     const next = `${url.pathname}${url.search}${url.hash}`;
     if (next === `${window.location.pathname}${window.location.search}${window.location.hash}`) return;
-    if (push) window.history.pushState(window.history.state, "", next);
-    else window.history.replaceState(window.history.state, "", next);
+    if (push) pushUrl(next);
+    else replaceUrl(next);
   } catch { /* not in a browser */ }
 }
 

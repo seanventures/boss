@@ -33,6 +33,7 @@ import { actOnSystemFindingAction } from "../system-health-actions";
 import { actOnInfraAttentionAction } from "../infra/infra-attention-actions";
 import { StorageDeleteByDecision } from "../infra/storage-delete-decision";
 import type { AttentionAction, AttentionAnswer, AttentionItem } from "../../lib/agents-live-board";
+import type { TwinNote } from "../../lib/attention-twins";
 import { useIdentityVersion } from "../../lib/use-agent-identities";
 import { AgFace } from "./agent-face";
 import { RunFace, nameOf } from "./run-face";
@@ -113,6 +114,9 @@ export type AttentionCardProps = {
   orgId?: string | null;
   /** The header's search names someone else: this card's face dims (walk D10). */
   dim?: boolean;
+  /** Another card in the same list reads the same: what tells this one apart
+   *  (lib/attention-twins, re-walk 3 Q-8). */
+  twin?: TwinNote;
 };
 
 type Busy = null | string;
@@ -139,7 +143,7 @@ export function infraOpenPatch(open: string): Record<string, string | null> {
   return patch;
 }
 
-export function AttentionCard({ item, projectId, actor, density = "card", focusKey, enter, still, onDone, onRefresh, orgId, dim }: AttentionCardProps) {
+export function AttentionCard({ item, projectId, actor, density = "card", focusKey, enter, still, onDone, onRefresh, orgId, dim, twin }: AttentionCardProps) {
   useIdentityVersion();
   // Approve/Reject pre-greyed for a viewer who may not decide (P1-18); A/R do nothing either.
   const decideGate = useGate("decision:approve");
@@ -389,6 +393,7 @@ export function AttentionCard({ item, projectId, actor, density = "card", focusK
         ) : <span className="ag-att-kind">{kindWord(item)}</span>}
         {run?.id && item.kind === "failed_step" ? <span className="ag-att-failed">, Failed</span> : null}
         {run?.id && item.kind === "approval" ? <span className="ag-att-kind">, {kindWord(item)}</span> : null}
+        {twin ? <span className="ag-att-step" data-testid="ag-att-twin" title={twin.title} data-user-text>, {twin.text}</span> : null}
       </div>
 
       {density === "row" && item.detail ? (

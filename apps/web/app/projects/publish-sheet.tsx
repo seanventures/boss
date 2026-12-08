@@ -22,6 +22,7 @@ import { accountsOf } from "../../lib/start-project";
 import { PUBLISH_STEPS, localFirstApi, publishSteps, type LocalRepo, type PublishRefusal, type PublishResult } from "../../lib/local-first";
 import { useRegistry } from "../start-project/import-repo";
 import "./publish.css";
+import { replaceUrl } from "../../lib/url-write";
 
 export function PublishSheet({ projectId, local, prefill = "", onClose, onDone }: {
   projectId: string; local: LocalRepo | null;
@@ -193,7 +194,7 @@ export function LocalPublishChip({ projectId, onPublished }: { projectId: string
   const close = () => {
     setOpen(null);
     if (published.current) { published.current = false; onPublished?.(); }
-    try { const u = new URL(window.location.href); if (u.searchParams.has("publish")) { u.searchParams.delete("publish"); window.history.replaceState(window.history.state, "", u.toString()); } } catch { /* non-browser */ }
+    try { const u = new URL(window.location.href); if (u.searchParams.has("publish")) { u.searchParams.delete("publish"); replaceUrl(u.toString()); } } catch { /* non-browser */ }
   };
   return (
     <>

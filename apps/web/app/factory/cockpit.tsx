@@ -34,6 +34,7 @@ import { showToast } from "../client-forms";
 import { notifyChanged } from "../changed";
 import { AgFaceStack } from "../agents/agent-face";
 import { AttentionCard } from "../agents/attention-card";
+import { twinNotes } from "../../lib/attention-twins";
 import { useNow, useBand } from "../agents/live-util";
 import { CreditsButton } from "../agents/run-credits";
 import { useRunChain } from "../agents/run-acts";
@@ -576,7 +577,7 @@ function CockpitView({ c, projectId, runId, actor, onClose, onOpenBuild, refresh
         <div className="fx-strip" data-testid="fx-strip" aria-label="Needs you" role="region">
           {c.attention.map((item) => (
             <AttentionCard key={item.id} item={item} projectId={projectId} actor={actor} still={still}
-                           onDone={refresh} onRefresh={refresh} />
+                           onDone={refresh} onRefresh={refresh} twin={twinNotes(c.attention).get(item.id)} />
           ))}
         </div>
       ) : null}

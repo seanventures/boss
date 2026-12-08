@@ -82,7 +82,9 @@ class Verdict:
     @property
     def words(self) -> str:
         if self.prod and not self.known:
-            return f"BOSS could not tell whether this is production ({self.evidence}), so it is"
+            # Plain words, no brackets: this is quoted inside other sentences (the start form's
+            # merge note read "…lands (BOSS could not tell … (where … is not set), so it is)").
+            return f"BOSS could not tell, so it treats this as production: {self.evidence}"
         return ("production" if self.prod else "not production") + f": {self.evidence}"
 
 
@@ -334,8 +336,8 @@ def resolve_merge(connection: Any, *, project_id: Optional[str], repo: Any,
         return _dev("dev", "merge_base", f"{base} is not a default or release branch")
     if default and base.lower() != default.lower():
         # git-flow: the default branch is `develop` and `main` / `release/*` is what ships.
-        return _prod("merge_base", f"{base} is a release branch of {full or 'the repository'}; "
-                                   "where it ships is not set", known=False)
+        return _prod("merge_base", f"{base} is a release branch of {full or 'the repository'} "
+                                   "and nobody has said where it ships", known=False)
     ships = str((binding or {}).get("default_branch_ships_to") or "").strip()
     if ships == SHIPS_NOWHERE:
         return _dev("dev", "default_branch_ships_to", f"{base} ships nowhere (set on the repo)")
@@ -344,7 +346,7 @@ def resolve_merge(connection: Any, *, project_id: Optional[str], repo: Any,
         return Verdict(verdict.prod, verdict.known, verdict.tier, "default_branch_ships_to",
                        f"{base} ships to target {ships}: {verdict.evidence}")
     return _prod("default_branch_ships_to",
-                 f"where {full or 'the repository'}'s {base} ships is not set", known=False)
+                 f"nobody has said where {full or 'the repository'}'s {base} ships", known=False)
 
 
 #: Branch names that are what a repository releases from, whatever its default branch is.

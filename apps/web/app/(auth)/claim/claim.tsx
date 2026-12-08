@@ -37,6 +37,7 @@ import { HOST_COMMANDS, onLoopback, overSsh, setupLinkCommand } from "../../../l
 import { RecoveryCodesView } from "../recovery-codes";
 import { AFTER_CLAIM } from "../../../lib/identity/claim-resume";
 import { TotpStep } from "../enrol/totp-step";
+import { replaceUrl } from "../../../lib/url-write";
 
 type Claim = NonNullable<AuthOptions["claim"]>;
 type Stage = "form" | "protect" | "passkey" | "also-totp" | "totp" | "codes";
@@ -58,7 +59,7 @@ const SEAT_WORDS: Record<string, string> = {
 export function forgetLinkToken(): void {
   if (typeof window === "undefined" || !window.location.hash) return;
   const { pathname, search } = window.location;
-  window.history.replaceState(window.history.state, "", `${pathname}${search}`);
+  replaceUrl(`${pathname}${search}`);
 }
 
 function minutesLeft(iso: string | null, now: number): number | null {

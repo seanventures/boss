@@ -20,6 +20,7 @@ import React, { useEffect, useRef, useState } from "react";
 import type { Band, System } from "../../lib/obs-view";
 import { buildHref } from "../../lib/infra-view";
 import { AttentionCard } from "../agents/attention-card";
+import { twinNotes } from "../../lib/attention-twins";
 import { ago, plainClick, useNow } from "../agents/live-util";
 import type { ObsTabProps } from "./obs-home";
 import { leaveTo } from "./obs-util";
@@ -246,7 +247,7 @@ export function SystemTab({ projectId, actor, orgId, system }: ObsTabProps) {
               <div key={f.id} className="obs-finding" data-new={fresh.has(f.id) ? "1" : undefined} data-anim={fresh.has(f.id) ? "1" : undefined}
                    data-testid="obs-finding">
                 <AttentionCard item={f} projectId={projectId} actor={actor} orgId={orgId ?? undefined}
-                               onRefresh={system.refresh} onDone={system.refresh} />
+                               onRefresh={system.refresh} onDone={system.refresh} twin={twinNotes(s.findings).get(f.id)} />
               </div>
             ))}
           </div>

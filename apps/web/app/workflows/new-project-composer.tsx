@@ -62,7 +62,7 @@ import {
   KEEPS_WORKING, QUICK, SPEC, appLine, appMatches, approvalsWord, checksWithKind, costKey,
   costRange, counts, defaultPath, featureInput, findApp, landsAs, matchIdea, monogram, normalizeChannel,
   pathCards, readyWord, workingWord, type Asks,
-  quickChange, rememberMode, rememberedMode, routeTimeline, timelineOf, toggleKind,
+  quickChange, rememberMode, rememberedMode, routeTimeline, stepsWord, timelineOf, toggleKind,
   youApproveWord, type ComposeMode, type CostHistory, type TimelineStep,
 } from "./compose-plan";
 import type { CatalogueEntry, Installed } from "../delivery-workflows-ui";
@@ -1124,13 +1124,15 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
     const steps = timelineOf({ steps: w?.steps ?? [], gates: e?.gates ?? null,
                                automatic: e?.automatic_approvals ?? null, mode,
                                asks: asks?.workflows?.[key] ?? null });
-    const n = w?.step_count ?? e?.step_count ?? counts(steps).steps;
-    return { sub: `${n} steps`, gates: approvalsWord(counts(steps).approvals) };
+    // THE RAIL'S OWN ROWS, never the catalogue's step_count: the header said "9 steps" over a
+    // rail of ten rows (re-walk 3 Q-10). The count is only for a workflow with no steps drawn.
+    const sub = steps.length ? stepsWord(counts(steps)) : stepsWord({ steps: w?.step_count ?? e?.step_count ?? 0 });
+    return { sub, gates: approvalsWord(counts(steps).approvals) };
   };
 
   const summary = `${adding ? (cards.find((c) => c.key === addPath)?.short ?? "") : (
     cards.find((c) => c.key === draft.workflowKey)?.short ?? pathName(draft.workflowKey))}`
-    + `, ${total.steps} steps, ${approvalsWord(total.approvals)}`;
+    + `, ${stepsWord(total)}, ${approvalsWord(total.approvals)}`;
 
   const readyDots = readiness?.checked?.length ? (
     <div className="np-ready" data-testid="np-ready">
@@ -1613,7 +1615,9 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
 
   const currentName = (adding ? cards.find((c) => c.key === addPath)?.short
     : cards.find((c) => c.key === draft.workflowKey)?.short) ?? pathName(current);
-  const currentFacts = cardFacts(current);
+  // The plan's header counts the rail drawn under it: one source (re-walk 3 Q-10).
+  const currentFacts = current.startsWith("@") || !timeline.length ? cardFacts(current)
+    : { sub: stepsWord(total), gates: approvalsWord(total.approvals) };
 
   const startLabel = busy ? "Starting…"
     : adding ? (addPath === QUICK ? (proposal?.proposal ? "Start the change" : "Propose the change")
@@ -1709,7 +1713,7 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
           {several ? (() => {
             const code = mapRepoNames("code").length;
             return <span className="np-chip" data-testid="np-cost-several">{code} {code === 1 ? "repository" : "repositories"}, {code} linked {code === 1 ? "PR" : "PRs"}, you approve once</span>;
-          })() : <span className="np-chip">{total.steps} steps, {youApproveWord(total.approvals)}</span>}
+          })() : <span className="np-chip">{stepsWord(total)}, {youApproveWord(total.approvals)}</span>}
           <HelpTip label="Cost" text={deploysOnlyWithYou
             ? "Starting spends model budget. It stops and asks before it deploys anything."
             : "Starting spends model budget. A deploy your environment's policy ships on its own does not stop to ask."} />
