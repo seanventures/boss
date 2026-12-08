@@ -325,6 +325,8 @@ export const WRITE_HELPERS: Readonly<Record<string, WriteGate | readonly Permiss
   // lib/start-card-agents.ts — New work › the start card's agents (POST /v1/projects/{id}/work/staffing,
   // BOSSAPP-1568): a read sent as a POST; the swaps themselves ride on Start (workflow_run:start).
   "lib/start-card-agents.ts#loadStartCardAgents": "project:read",
+  // …/work/staffing/judge: the decision model asked and its judgment kept (a write).
+  "lib/start-card-agents.ts#judgeStartCardAgents": "workflow_run:start",
 };
 
 /** Dispatchers: the first string literal a call passes names the operation. */

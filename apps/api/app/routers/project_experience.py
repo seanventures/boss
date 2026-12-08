@@ -499,9 +499,9 @@ def _may_judge_now(actor: str, project_id: str) -> bool:
 
 
 @router.post("/v1/projects/{project_id}/work/staffing")
-# A preview of who would run each step: no project object changes. The only rows it touches are the
-# kept staffing judgment (a cache Start reads) and, for a caller who holds workflow:run:start, the
-# judging model call's receipt; a project:read caller is never judged for.
+# A read (R5): who BOSS would pick for each step, by the rule or the judgment already kept. It
+# never asks the model and writes no row; a caller who may start work asks for the judgment at
+# /work/staffing/judge.
 @permit(P.PROJECT_READ, scope=Scope.project(path="project_id"), readonly_post=True)
 def project_work_staffing(project_id: str, payload: StaffingBody,
                           request: Request) -> dict[str, Any]:
@@ -509,8 +509,25 @@ def project_work_staffing(project_id: str, payload: StaffingBody,
     body would start, why, every agent that could take each swappable step (and why the others
     cannot), a weak match's template, and the person's `step_agents` swaps applied — with what
     they move (Preview follows Build; whoever builds never checks) and the swaps refused. Writes
-    nothing. The decision model is asked (once, cached, the store Start reads) only for a caller
-    who may start work; anyone who may read the project sees the picks."""
+    nothing: the judgment shown is the one already kept (the store Start reads), else the rule's.
+    Anyone who may read the project sees the picks."""
+    return _staffing_card(project_id, payload, request, judge=False)
+
+
+@router.post("/v1/projects/{project_id}/work/staffing/judge")
+@permit(P.WORKFLOW_RUN_START, scope=Scope.project(path="project_id"))
+def project_work_staffing_judge(project_id: str, payload: StaffingBody,
+                                request: Request) -> dict[str, Any]:
+    """THE START CARD'S JUDGMENT: asks the decision model (once, cached per project, version and
+    prompt — the store Start reads) for the words this body carries, and answers the card as
+    /work/staffing does. A WRITE: the model call's reservation and receipt and the kept
+    proposal, so only a caller who may start work asks. It never waits past the card's cap
+    (`pending`: read the card again shortly)."""
+    return _staffing_card(project_id, payload, request, judge=True)
+
+
+def _staffing_card(project_id: str, payload: StaffingBody, request: Request, *,
+                   judge: bool) -> dict[str, Any]:
     from boss_engine.services import start_card_staffing, start_project
     from boss_engine.services.project_experience import new_work
 
@@ -535,14 +552,15 @@ def project_work_staffing(project_id: str, payload: StaffingBody,
                                                       if kind == "ticket" else None)
         title, briefed = _run_words(payload, said, kind, page["name"], link=link)
         run_input = _with_inputs(payload, chosen, {"title": title, "work_kind": kind, **briefed})
-    may_start = _may_show(request, P.WORKFLOW_RUN_START, project_id)
-    judge = may_start and bool(said) and payload.judge \
+    # The judge route is declared workflow:run:start; the read asks only to show the buttons.
+    may_start = True if judge else _may_show(request, P.WORKFLOW_RUN_START, project_id)
+    judged = judge and bool(said) and payload.judge \
         and _may_judge_now(_actor(request), project_id)
     out = start_card_staffing.card(
         _engine, _settings, project_id, run_input=run_input,
         picks={str(k): str(v) for k, v in (payload.step_agents or {}).items()},
-        may_judge=judge, **_start_keys(chosen))
-    if may_start and said and payload.judge and not judge \
+        may_judge=judged, **_start_keys(chosen))
+    if judge and said and payload.judge and not judged \
             and (out.get("model") or {}).get("status") != "decided":
         # Asked again inside the window: the console reads it again shortly (it never waits).
         out["pending"] = True

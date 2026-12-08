@@ -27,7 +27,7 @@ import { GatedButton, useGate } from "../../components/gated";
 import { TemplateAgentForm } from "../agents/template-agent-form";
 import type { Agent } from "../../lib/project-experience";
 import {
-  chipWords, decidedWords, keptPicks, loadStartCardAgents, noMatchWords, oneReadAtATime, roleNameOf, type AgentsCard, type Candidate, type CardStep, type StepTag,
+  chipWords, decidedWords, judgeStartCardAgents, keptPicks, loadStartCardAgents, noMatchWords, oneReadAtATime, roleNameOf, wantsJudgment, type AgentsCard, type Candidate, type CardStep, type StepTag,
 } from "../../lib/start-card-agents";
 import { Face } from "./kit";
 import "./start-card-agents.css";
@@ -101,13 +101,23 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
   // ── the card: re-read when what Start would send, or a swap, changes ─────────────────────
   // ONE READ IN FLIGHT (N-4): a newer read waits for the one the server is still answering
   // (aborting it in the browser never stopped it on the server), and an overtaken one is never sent.
-  const readOne = useRef(oneReadAtATime(loadStartCardAgents)).current;
+  // The read writes nothing; for a person who may start work, the judgment is asked next, in the
+  // same single read in flight, and its card is shown (the server caps its wait; `pending` reads
+  // again). The press-free judge route is workflow_run:start; the read said can_start first.
+  const starter = useGate("workflow_run:start", projectId);
+  const readOne = useRef(oneReadAtATime(async (pid: string, b: Record<string, unknown>,
+                                               p: Record<string, string>, mayJudge: boolean) => {
+    const answer = await loadStartCardAgents(pid, b, p);
+    if (!mayJudge || !wantsJudgment(b, answer.card)) return answer;
+    const judged = await judgeStartCardAgents(pid, b, p);
+    return judged ? { card: judged, error: "" } : answer;
+  })).current;
   useEffect(() => {
     if (!key || !body || !reader.allowed) return;
     let live = true;
     const t = setTimeout(() => {
       setLoading(true);
-      void readOne(projectId, body, picks).then((answer) => {
+      void readOne(projectId, body, picks, starter.allowed).then((answer) => {
         if (!live || !answer) return;
         const { card: got, error: e } = answer;
         setLoading(false);
@@ -123,7 +133,7 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
     }, 500);
     return () => { clearTimeout(t); live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, projectId, again, reader.allowed]);
+  }, [key, projectId, again, reader.allowed, starter.allowed]);
   useEffect(() => {
     if (!card?.pending || again >= 3) return;
     const t = setTimeout(() => setAgain((x) => x + 1), 8000);

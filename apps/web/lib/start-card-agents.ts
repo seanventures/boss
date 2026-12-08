@@ -3,7 +3,10 @@
  * who BOSS picked for every step of the work New work would start, and the person's swaps.
  *
  *   POST /v1/projects/{id}/work/staffing   the card: {steps[], start_agents, refused[], counts,
- *                                          model, can_start, can_add_agents}  (project:read)
+ *                                          model, can_start, can_add_agents}  (project:read; a read
+ *                                          that writes nothing: the judgment already kept, or the rule's)
+ *   POST /v1/projects/{id}/work/staffing/judge   the same card, the decision model asked once for
+ *                                          these words and the judgment kept (workflow_run:start)
  *   POST /v1/projects/{id}/work            Start, with `step_agents` = the swaps (this run only)
  *
  * The card is collapsed by default (G1): one line, "Agents picked for N steps · Change". The
@@ -86,6 +89,33 @@ export function parseCard(v: unknown): AgentsCard {
 }
 
 export const staffingPath = (projectId: string) => `/v1/projects/${encodeURIComponent(projectId)}/work/staffing`;
+export const judgePath = (projectId: string) => `${staffingPath(projectId)}/judge`;
+
+/** Is the judgment worth asking for this card? Only for a caller who may start work, once the
+ *  words are settled (`judge` not false) and said, and while nothing is decided for them yet. */
+export function wantsJudgment(body: R, card: AgentsCard | null): boolean {
+  return Boolean(card && card.canStart && body.judge !== false && s(body.text).trim()
+    && card.model.status !== "decided");
+}
+
+/** THE JUDGMENT (a write: the model call and the kept proposal, workflow_run:start): asked only
+ *  after the read, for a caller the read said may start work (wantsJudgment). It answers the same
+ *  card; the server never waits past the card's cap (`pending`: the card reads again shortly).
+ *  Null when it could not be had: the read's card stands. */
+export async function judgeStartCardAgents(projectId: string, body: R, picks: Record<string, string>,
+                                           signal?: AbortSignal): Promise<AgentsCard | null> {
+  if (isPxDemo()) return null;
+  try {
+    const res = await apiWrite(judgePath(projectId), {
+      method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal,
+      body: JSON.stringify({ ...body, ...(Object.keys(picks).length ? { step_agents: picks } : {}) }),
+    });
+    if (!res.ok) return null;
+    return parseCard(await res.json());
+  } catch {
+    return null;
+  }
+}
 
 /** A status the read is asked again for, once, quietly: the control plane was busy or briefly
  *  unreachable (502/503/504, or no answer at all). Anything else is the answer. */
