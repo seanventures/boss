@@ -738,14 +738,17 @@ def connect_plan(connection: Any, settings: Any, project_id: Optional[str],
             "ok": not problems and reload["ok"]}
 
 
-def _holds_role(ctx: Context, permission: str, project_id: Optional[str]) -> bool:
-    """Whether the person's ROLES grant `permission` there, a fresh step-up aside (never raises).
+def _holds_for_read(ctx: Context, permission: str, project_id: Optional[str], *,
+                    method: str) -> bool:
+    """FOR READ-ONLY ROUTES ONLY (GET): whether the person's ROLES grant `permission` there, a
+    fresh step-up aside (never raises). Any other HTTP method is refused (False): a write must
+    check the permission itself, fresh step-up included (`_checked`).
 
     For a READ gated on a step-up permission (Connect yours' choices): the PDP answers
     step_up_required only after the permission was found in the person's base set, so a signed-in
     session that is merely not fresh holds it. A key or an agent run never counts that way, and
     every WRITE still checks the permission itself, fresh step-up included (`_checked`)."""
-    if ctx.auth is None:
+    if ctx.auth is None or str(method or "").upper() != "GET":
         return False
     try:
         ctx.check(permission, project_id)
@@ -761,19 +764,21 @@ def _holds_role(ctx: Context, permission: str, project_id: Optional[str]) -> boo
 CONNECT_WHO = "an Owner or Admin of the organization"
 
 
-def may_connect(ctx: "Context", project_id: Optional[str]) -> bool:
+def may_connect(ctx: "Context", project_id: Optional[str], *, method: str) -> bool:
     """Whether the person may see where a gateway's files go (deploy roots, host addresses):
     deployment_target:manage at the sample project, or org-wide before it exists. A READ: the
-    role decides; the setup that writes the targets asks for a fresh step-up itself."""
+    role decides; the setup that writes the targets asks for a fresh step-up itself. `method`
+    is the request's HTTP method: anything but GET is refused."""
     from ..identity.permissions_gen import P
 
     if ctx.auth is None:
         return True          # a pre-identity install: the transport key is the operator's
-    return _holds_role(ctx, P.DEPLOYMENT_TARGET_MANAGE.value, project_id or None)
+    return _holds_for_read(ctx, P.DEPLOYMENT_TARGET_MANAGE.value, project_id or None,
+                           method=method)
 
 
 def connect_options(connection: Any, settings: Any, ctx: "Context",
-                    project_id: Optional[str]) -> dict[str, Any]:
+                    project_id: Optional[str], *, method: str) -> dict[str, Any]:
     """The form's choices: the install-machine folders BOSS may deploy config into (#484's
     mounted config-target folders and the operator's roots), and the verified Fleet hosts the
     sample project may use (the org's verified ones before it exists). Raises SampleError 403
@@ -781,7 +786,7 @@ def connect_options(connection: Any, settings: Any, ctx: "Context",
     from ..identity.permissions_gen import P
     from . import config_deploy
 
-    if not may_connect(ctx, project_id):
+    if not may_connect(ctx, project_id, method=method):
         raise SampleError(403, "forbidden",
                           f"Only {CONNECT_WHO} can connect a gateway (deployment_target:manage). "
                           "Use the stand-in, or ask one of them.",

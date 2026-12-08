@@ -158,7 +158,8 @@ def sample_connect_options(sample_key: str, request: Request, project_id: Option
                 if found is None or found["project_id"] != project_id:
                     raise sample_projects.SampleError(
                         422, "not_this_sample", "project_id is this sample's own project.")
-            out = sample_projects.connect_options(connection, _settings, ctx, ctx.project_id)
+            out = sample_projects.connect_options(connection, _settings, ctx, ctx.project_id,
+                                                  method=request.method)
             if base_url:
                 out["plan"] = sample_projects.connect_plan(connection, _settings, ctx.project_id, {
                     "base_url": base_url[:500], "reload_path": (reload_path or "")[:200],

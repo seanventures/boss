@@ -823,6 +823,25 @@ def test_an_org_admin_may_connect_without_a_fresh_step_up(engine, client):
     assert write.status_code == 401 and write.json().get("error") == "step_up_required", write.text
 
 
+def test_the_role_only_check_is_for_reads_only():
+    """`_holds_for_read` answers by role only on a GET; any other method is refused outright,
+    before the PDP is even asked (a write checks the permission itself, fresh step-up included)."""
+    asked = []
+
+    class _Ctx:
+        auth = object()
+
+        def check(self, permission, project_id):
+            asked.append(permission)
+
+    for method in ("POST", "PUT", "PATCH", "DELETE", ""):
+        assert sample_projects._holds_for_read(_Ctx(), "deployment_target:manage", None,  # noqa: SLF001
+                                               method=method) is False
+    assert asked == []
+    assert sample_projects._holds_for_read(_Ctx(), "deployment_target:manage", None,  # noqa: SLF001
+                                           method="GET") is True
+
+
 def test_connect_yours_is_org_wide_before_the_project_and_says_who(engine, client):
     """Before the sample project exists the check is org-wide: an Admin of ONE other project
     is refused, and the refusal names who can (the console shows it on the disabled form)."""
