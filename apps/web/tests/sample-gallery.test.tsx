@@ -225,19 +225,61 @@ describe("I · confirm and J · progress", () => {
     expect(tid("smp-done-owner-needs")!.textContent).toContain("grant: deploy_config to Release manager");
   });
 
-  it("Connect yours sends the person's gateway", async () => {
-    const calls = stubFetch((c) => (c.method === "POST" ? { body: job({ project: "running" }) } : undefined));
+  const OPTIONS = { folders: ["/srv/gateways"], hosts: [{ id: "host_1", name: "edge-1", address: "192.0.2.41" }] };
+  const PLAN_OK = { ok: true, problems: [], base_url: "https://192.0.2.40", health_url: "https://192.0.2.40/readyz",
+                    directory: "/srv/gateways/tenants", host_id: "host_1", host_address: "192.0.2.41",
+                    reload: { url: "https://192.0.2.40/-/reload", ok: true, line: null } };
+  const pick = async (el: HTMLElement | null, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(el, value);
+      el!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+
+  it("Connect yours: folder and Fleet host from the install's choices, checked, then sent", async () => {
+    const calls = stubFetch((c) => {
+      if (c.path === `/v1/samples/${GW}/connect-options`) {
+        return { body: c.search.includes("base_url") ? { ...OPTIONS, plan: PLAN_OK } : OPTIONS };
+      }
+      return c.method === "POST" ? { body: job({ project: "running" }) } : undefined;
+    });
     await mountGallery(LIST(), { initialKey: GW });
     await click(tid("smp-gw-connect"));
     expect(tid("smp-setup-go")!.hasAttribute("disabled")).toBe(true);
+    expect($$('[data-testid="smp-gw-form-host"] option').map((o) => o.textContent)).toEqual(["This machine", "edge-1 · 192.0.2.41"]);
     await type(tid("smp-gw-form-base"), "https://192.0.2.40");
     await type(tid("smp-gw-form-reload"), "/-/reload");
     await type(tid("smp-gw-form-health"), "/readyz");
+    await type(tid("smp-gw-form-dir"), "/srv/gateways/tenants");
+    await pick(tid("smp-gw-form-host"), "host_1");
     await click(tid("smp-gw-form-go"));
+    const checked = calls.filter((c) => c.path === `/v1/samples/${GW}/connect-options` && c.search.includes("base_url")).at(-1)!;
+    expect(new URLSearchParams(checked.search).get("host_id")).toBe("host_1");
+    expect(new URLSearchParams(checked.search).get("project_id")).toBe("home");
     expect(tid("smp-confirm-gateway")!.textContent).toContain("Your gateway at https://192.0.2.40");
     await click(tid("smp-setup-go"));
     expect(posted(calls, `/v1/samples/${GW}/setup`)[0].body).toMatchObject({
-      gateway: { mode: "connect", base_url: "https://192.0.2.40", reload_path: "/-/reload", health_path: "/readyz" } });
+      gateway: { mode: "connect", base_url: "https://192.0.2.40", reload_path: "/-/reload", health_path: "/readyz",
+                 directory: "/srv/gateways/tenants", host_id: "host_1" } });
+  });
+
+  it("Connect yours: a reload URL BOSS may not call says the exact .env line, and nothing is sent", async () => {
+    const line = "BOSS_CONFIG_RELOAD_URLS=https://192.0.2.40/-/reload";
+    const calls = stubFetch((c) => (c.path === `/v1/samples/${GW}/connect-options`
+      ? { body: c.search.includes("base_url")
+          ? { ...OPTIONS, plan: { ...PLAN_OK, ok: false, host_id: null, host_address: null,
+                                  reload: { url: "https://192.0.2.40/-/reload", ok: false, line, words: "BOSS calls a reload URL only when the install allows it." } } }
+          : OPTIONS }
+      : undefined));
+    await mountGallery(LIST(), { initialKey: GW });
+    await click(tid("smp-gw-connect"));
+    await type(tid("smp-gw-form-base"), "https://192.0.2.40");
+    await type(tid("smp-gw-form-reload"), "/-/reload");
+    await type(tid("smp-gw-form-dir"), "/srv/gateways/tenants");
+    await click(tid("smp-gw-form-go"));
+    expect(tid("smp-gw-form-line")!.textContent).toBe(line);
+    expect(tid("smp-gw-form")).not.toBeNull();
+    expect(posted(calls, `/v1/samples/${GW}/setup`)).toHaveLength(0);
   });
 
   it("a refused setup says why and stays on the confirm", async () => {
@@ -290,14 +332,18 @@ describe("L1 · a failed row's fixes", () => {
     expect(posted(calls, `/v1/samples/${GW}/setup/rows/gateway/retry`).at(-1)!.body).toEqual({ choice: "skip" });
   });
 
-  it("Connect your gateway opens the form in place and posts it", async () => {
-    const calls = stubFetch(running(() => undefined));
+  it("Connect your gateway opens the form in place, checks it and posts it", async () => {
+    const calls = stubFetch((c) => (c.path === `/v1/samples/${GW}/connect-options`
+      ? { body: { folders: ["/srv/gateways"], hosts: [], plan: { ok: true, problems: [], base_url: "https://192.0.2.41", health_url: "",
+                  directory: "/srv/gateways/t", host_id: null, host_address: null, reload: { url: null, ok: true, line: null } } } }
+      : running(() => undefined)(c)));
     await mountGallery(listRunning, { initialKey: GW });
     await click(tid("smp-fix-gateway-connect"));
     await type(tid("smp-fix-form-base"), "https://192.0.2.41");
+    await type(tid("smp-fix-form-dir"), "/srv/gateways/t");
     await click(tid("smp-fix-form-go"));
     expect(posted(calls, `/v1/samples/${GW}/setup/rows/gateway/retry`).at(-1)!.body)
-      .toEqual({ choice: "connect", gateway: { mode: "connect", base_url: "https://192.0.2.41" } });
+      .toEqual({ choice: "connect", gateway: { mode: "connect", base_url: "https://192.0.2.41", directory: "/srv/gateways/t" } });
   });
 
   it("a row with no named fix offers Retry", async () => {

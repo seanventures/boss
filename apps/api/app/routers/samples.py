@@ -42,6 +42,8 @@ class GatewayChoice(BaseModel):
     reload_path: Optional[str] = Field(default=None, max_length=200)
     health_path: Optional[str] = Field(default=None, max_length=200)
     directory: Optional[str] = Field(default=None, max_length=500)
+    #: A verified Fleet host the folder is on (none: a folder on the install machine).
+    host_id: Optional[str] = Field(default=None, max_length=120)
     ports: Optional[dict[str, int]] = None
 
 
@@ -63,7 +65,8 @@ class RetryBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     choice: str = Field(default="retry", pattern=r"^(retry|port|connect|skip|standin)$")
-    port: Optional[int] = Field(default=None, ge=1024, le=65535)
+    #: A stand-in's port: BOSS's own range only.
+    port: Optional[int] = Field(default=None, ge=18000, le=18999)
     gateway: Optional[GatewayChoice] = None
     wait: bool = False
     actor: Optional[str] = Field(default=None, max_length=120)
@@ -117,7 +120,41 @@ def list_samples(request: Request, project_id: Optional[str] = None) -> Any:
 
     ctx = _context(request, project_id=project_id)
     with begin(_engine) as connection:
-        return sample_projects.catalogue(connection, _settings, ctx.org_id, ctx.project_id)
+        listed = sample_projects.catalogue(connection, _settings, ctx.org_id, ctx.project_id)
+    # A sample project the caller may not read is not described to them.
+    for item in listed["items"]:
+        have = item.get("existing")
+        if have and not sample_projects._holds(ctx, P.PROJECT_READ.value, have["project_id"]) \
+                and ctx.auth is not None:  # noqa: SLF001
+            item["existing"], item["setup"] = None, None
+    return listed
+
+
+@router.get("/v1/samples/{sample_key}/connect-options")
+@permit(P.TEMPLATE_READ, scope=Scope.org())
+def sample_connect_options(sample_key: str, request: Request, project_id: Optional[str] = None,
+                           base_url: Optional[str] = None, reload_path: Optional[str] = None,
+                           health_path: Optional[str] = None, directory: Optional[str] = None,
+                           host_id: Optional[str] = None) -> Any:
+    """Connect your gateway, before anything is saved: the folders and Fleet hosts the tenant
+    files may go to, and — given a base URL and reload path — whether BOSS may call that reload
+    URL, with the exact .env line when it may not. Reads only; probes nothing."""
+    from boss_engine.services import sample_projects
+
+    try:
+        _key_ok(sample_key)
+        sample_projects.get(sample_key)
+        ctx = _context(request, project_id=project_id)
+        with begin(_engine) as connection:
+            out = sample_projects.connect_options(connection, _settings, ctx, ctx.project_id)
+            if base_url:
+                out["plan"] = sample_projects.connect_plan(connection, _settings, ctx.project_id, {
+                    "base_url": base_url[:500], "reload_path": (reload_path or "")[:200],
+                    "health_path": (health_path or "")[:200], "directory": (directory or "")[:500],
+                    "host_id": (host_id or "")[:120]})
+        return out
+    except sample_projects.SampleError as error:
+        return _refused(error)
 
 
 @router.post("/v1/samples/{sample_key}/setup")

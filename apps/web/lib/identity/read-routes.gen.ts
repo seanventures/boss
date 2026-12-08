@@ -798,6 +798,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["safety/branch-protection", "policy:read"],
   ["safety/branch-protection/checklist", "policy:read"],
   ["samples", "template:read"],
+  ["samples/{}/connect-options", "template:read"],
   ["samples/{}/setup", "template:read"],
   ["samples/{}/try", "template:read"],
   ["sandboxes", "sandbox:read"],

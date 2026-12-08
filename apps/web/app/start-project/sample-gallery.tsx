@@ -30,7 +30,7 @@ import { IdentityError } from "../../lib/identity/api";
 import { projectPageHref } from "../../lib/start-project";
 import {
   expectSteps, fixesOf, isRunning, nameOneHref, newJobId, ownerNeedsOf, progressOf, samplesApi,
-  type Fix, type GatewayChoice, type Job, type JobRow, type SampleItem, type SampleList, type TryFile, type TryView,
+  type ConnectOptions, type ConnectPlan, type Fix, type GatewayChoice, type Job, type JobRow, type SampleItem, type SampleList, type TryFile, type TryView,
 } from "../../lib/samples";
 import { StartRefusal, asReadiness, type PendingRefusal, type Readiness } from "../workflow-readiness-ui";
 import { post } from "../workflows/delivery-api";
@@ -130,11 +130,18 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
   const [note, setNote] = useState<string | null>(null);
   const [gateway, setGateway] = useState<GatewayChoice>({ mode: "standin" });
   const [connectOpen, setConnectOpen] = useState(false);
+  const [connectChoices, setConnectChoices] = useState<ConnectOptions | null>(null);
+  const [connectPlan, setConnectPlan] = useState<ConnectPlan | null>(null);
   const [resetAsk, setResetAsk] = useState(false);
   const [more, setMore] = useState(false);
   const [refusal, setRefusal] = useState<PendingRefusal | null>(null);
   const posting = useRef(false);
   const item = byKey(selected);
+  // Connect your gateway's folders and Fleet hosts, read once the form opens.
+  useEffect(() => {
+    if (!connectOpen || !item || connectChoices) return;
+    samplesApi.connectOptions(item.key, homeId).then(setConnectChoices).catch(() => setConnectChoices({ folders: [], hosts: [] }));
+  }, [connectOpen, item, homeId, connectChoices]);
 
   // ── reading the server's state (persistence: the server is the record) ────────────────────
   const loadTry = useCallback(async (key: string) => {
@@ -399,21 +406,57 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
     </div>
   ) : null;
 
+  /** Check the person's gateway the way the setup will (folder, host, reload allowlist), then
+   *  hand it on; a plan that is not ok stays in the form with what to change. */
+  const checkConnect = async (onSubmit: (g: GatewayChoice) => void) => {
+    if (!item) return;
+    const g: GatewayChoice = { mode: "connect", base_url: gateway.base_url, reload_path: gateway.reload_path || undefined,
+                               health_path: gateway.health_path || undefined, directory: gateway.directory || undefined,
+                               host_id: gateway.host_id || undefined };
+    setError(null);
+    try {
+      const got = await samplesApi.connectOptions(item.key, homeId, g);
+      setConnectPlan(got.plan ?? null);
+      if (got.plan && !got.plan.ok) return;
+      onSubmit(g);
+    } catch (e) {
+      setError(sampleWords(e));
+    }
+  };
+
   const connectForm = (onSubmit: (g: GatewayChoice) => void, testid: string, submitLabel: string) => (
     <div className="smp-connect" data-testid={testid}>
-      <label><span>Base URL</span>
+      <label title="Your gateway's address, as BOSS's machine reaches it"><span>Base URL</span>
         <input className="input" data-testid={`${testid}-base`} placeholder="https://192.0.2.40" value={gateway.base_url ?? ""}
-               onChange={(e) => setGateway((g) => ({ ...g, base_url: e.target.value }))} /></label>
-      <label><span>Reload path</span>
+               onChange={(e) => { setConnectPlan(null); setGateway((g) => ({ ...g, base_url: e.target.value })); }} /></label>
+      <label title="Called after each deploy; leave empty if your gateway reloads by itself"><span>Reload path</span>
         <input className="input" data-testid={`${testid}-reload`} placeholder="/-/reload" value={gateway.reload_path ?? ""}
-               onChange={(e) => setGateway((g) => ({ ...g, reload_path: e.target.value }))} /></label>
-      <label><span>Health path</span>
+               onChange={(e) => { setConnectPlan(null); setGateway((g) => ({ ...g, reload_path: e.target.value })); }} /></label>
+      <label title="Checked after each deploy; must answer 200"><span>Health path</span>
         <input className="input" data-testid={`${testid}-health`} placeholder="/readyz" value={gateway.health_path ?? ""}
-               onChange={(e) => setGateway((g) => ({ ...g, health_path: e.target.value }))} /></label>
+               onChange={(e) => { setConnectPlan(null); setGateway((g) => ({ ...g, health_path: e.target.value })); }} /></label>
+      <label title="Where your gateway reads its tenant files; BOSS writes them here. On this machine, a folder the install mounted for config targets (BOSS_CONFIG_TARGET_DIRS)"><span>Tenant folder</span>
+        <input className="input" data-testid={`${testid}-dir`} list={`${testid}-dirs`} placeholder="/srv/gateway/tenants" value={gateway.directory ?? ""}
+               onChange={(e) => { setConnectPlan(null); setGateway((g) => ({ ...g, directory: e.target.value })); }} />
+        <datalist id={`${testid}-dirs`}>{(connectChoices?.folders ?? []).map((f) => <option key={f} value={`${f}/`} />)}</datalist></label>
+      <label title="The machine that folder is on: this one, or a verified host in Infra › Fleet"><span>On</span>
+        <select className="input" data-testid={`${testid}-host`} value={gateway.host_id ?? ""}
+                onChange={(e) => { setConnectPlan(null); setGateway((g) => ({ ...g, host_id: e.target.value || undefined })); }}>
+          <option value="">This machine</option>
+          {(connectChoices?.hosts ?? []).map((h) => <option key={h.id} value={h.id}>{h.name} · {h.address}</option>)}
+        </select></label>
+      {connectPlan && !connectPlan.ok ? (
+        <div className="smp-meta smp-amber-t" data-testid={`${testid}-plan`}>
+          {connectPlan.problems.map((p) => <p key={p}><Warning size={12} aria-hidden /> {p}</p>)}
+          {!connectPlan.reload.ok && connectPlan.reload.line ? (
+            <p><Warning size={12} aria-hidden /> {connectPlan.reload.words} <code data-testid={`${testid}-line`}>{connectPlan.reload.line}</code></p>
+          ) : null}
+        </div>
+      ) : null}
       <button type="button" className="npx-btn" data-size="s" data-testid={`${testid}-go`}
-              disabled={!/^https?:\/\//.test(gateway.base_url ?? "") || !!busy}
-              title="BOSS checks the health path answers before it uses your gateway"
-              onClick={() => onSubmit({ mode: "connect", base_url: gateway.base_url, reload_path: gateway.reload_path || undefined, health_path: gateway.health_path || undefined })}>
+              disabled={!/^https?:\/\//.test(gateway.base_url ?? "") || !(gateway.directory ?? "").startsWith("/") || !!busy}
+              title="BOSS checks the folder, the host and the reload URL first; at setup it checks the health path answers"
+              onClick={() => void checkConnect(onSubmit)}>
         <LinkSimple size={13} aria-hidden /> {submitLabel}</button>
     </div>
   );
@@ -655,7 +698,7 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
           <span className="npx-spacer" />
           <button type="button" className="npx-btn" data-kind="ghost" data-testid="smp-back" title="Back to the samples" onClick={() => setView("gallery")}>
             <ArrowLeft size={13} aria-hidden /> Back</button>
-          <GatedButton permission="project:create" className="npx-primary" data-testid="smp-setup-go" disabled={!!busy || (gateway.mode === "connect" && !/^https?:\/\//.test(gateway.base_url ?? ""))}
+          <GatedButton permission="project:create" className="npx-primary" data-testid="smp-setup-go" disabled={!!busy || (gateway.mode === "connect" && (!/^https?:\/\//.test(gateway.base_url ?? "") || !(gateway.directory ?? "").startsWith("/")))}
                        title="Creates everything listed (⌘↵)" onClick={() => void setUp()}>
             {busy === "setup" ? <CircleNotch size={15} className="npx-spin" aria-hidden /> : <Play size={14} weight="fill" aria-hidden />} Set up sample<span className="npx-kbd2" aria-hidden>⌘↵</span>
           </GatedButton>

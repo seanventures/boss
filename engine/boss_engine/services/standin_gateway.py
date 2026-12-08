@@ -94,12 +94,38 @@ def _registry_file(settings: Any, project_id: str, environment: str) -> Path:
     return reg / _safe(project_id) / f"{environment}.json"
 
 
-def environment_dir(settings: Any, project_id: str, environment: str) -> Path:
+def canonical_root(settings: Any) -> Optional[Path]:
+    """The sample root as this machine resolves IT (never a path below it): every sample folder
+    is this, then `<project>/<environment>/tenants` with no symlink in between."""
     base = root(settings)
+    return Path(os.path.realpath(base)) if base is not None else None
+
+
+def environment_dir(settings: Any, project_id: str, environment: str) -> Path:
+    base = canonical_root(settings)
     if base is None:
         raise RuntimeError("BOSS has no artifacts directory, so a stand-in gateway has nowhere to live.")
     env = environment if environment in ENVIRONMENTS else "staging"
     return base / _safe(project_id) / env
+
+
+def symlink_below_root(settings: Any, path: Path) -> Optional[str]:
+    """The first component of `path` BELOW the sample root that is a symlink (or not under the
+    root at all), else None. A symlinked sample folder would let a deploy, a reset or the stand-in
+    reach wherever it points (another project's folder, /etc)."""
+    base = canonical_root(settings)
+    if base is None:
+        return str(path)
+    try:
+        rel = Path(path).relative_to(base)
+    except ValueError:
+        return str(path)
+    here = base
+    for part in rel.parts:
+        here = here / part
+        if os.path.islink(here):
+            return str(here)
+    return None
 
 
 def tenants_dir(settings: Any, project_id: str, environment: str) -> Path:
@@ -158,9 +184,11 @@ class _Running:
 
     def routes(self) -> set[str]:
         found: set[str] = set()
-        if not self.directory.is_dir():
+        if not self.directory.is_dir() or self.directory.is_symlink():
             return found
         for f in self.directory.glob("*.y*ml"):
+            if f.is_symlink() or not f.is_file():
+                continue
             with contextlib.suppress(OSError):
                 found |= set(_ROUTE.findall(f.read_text(errors="replace")))
         return found
@@ -181,6 +209,8 @@ def _ports_in_use() -> set[int]:
 
 def _handler(gw: _Running):
     class Handler(http.server.BaseHTTPRequestHandler):
+        #: A client that stops talking is dropped after this (it never holds a slot for long).
+        timeout = 10
         def _send(self, code: int, body: bytes = b"", kind: str = "text/plain") -> None:
             self.send_response(code)
             self.send_header("Content-Type", kind)
@@ -280,6 +310,8 @@ def start(settings: Any, project_id: str, environment: str, *, port: Optional[in
     env = environment if environment in ENVIRONMENTS else "staging"
     key = (project_id, env)
     directory = tenants_dir(settings, project_id, env)
+    if symlink_below_root(settings, directory) is not None:
+        raise RuntimeError("The sample's gateway folder is a symlink; BOSS serves only its own folder.")
     recorded = _read_registry(settings, project_id, env) or {}
     with _GUARD:
         running = _RUNNING.get(key)
@@ -394,9 +426,11 @@ def project_sample_dir(connection: Any, settings: Any, project_id: str,
         return None
     norm = posixpath.normpath(str(directory))
     for env in ENVIRONMENTS:
-        mine = str(tenants_dir(settings, project_id, env))
-        if norm in {posixpath.normpath(mine), os.path.realpath(mine)}:
-            return mine
+        # THE EXPECTED PATH, BUILT FROM THE RESOLVED ROOT — never the candidate's own realpath,
+        # which a symlinked folder would make equal to wherever it points.
+        mine = tenants_dir(settings, project_id, env)
+        if norm == posixpath.normpath(str(mine)) and symlink_below_root(settings, mine) is None:
+            return str(mine)
     return None
 
 
@@ -409,13 +443,19 @@ def reset_files(settings: Any, project_id: str) -> list[str]:
     for env in ENVIRONMENTS:
         folder = environment_dir(settings, project_id, env)
         tenants = folder / "tenants"
+        if symlink_below_root(settings, tenants) is not None:
+            # A symlinked folder is never followed: what it points at is not the sample's.
+            log.warning("reset left %s alone: a symlink below the sample root", env)
+            continue
         if tenants.is_dir():
             for f in tenants.iterdir():
-                if f.is_file():
+                if f.is_file() and not f.is_symlink():
                     removed.append(f"{env}/{f.name}")
                     f.unlink()
+                elif f.is_symlink():
+                    f.unlink()       # the link itself, never its target
         versions = folder / ".boss-versions"
-        if versions.is_dir():
+        if versions.is_dir() and not versions.is_symlink():
             shutil.rmtree(versions, ignore_errors=True)
     return removed
 

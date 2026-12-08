@@ -149,8 +149,10 @@ def root_problem(settings: Any, directory: str, sample_dir: Optional[str] = None
     with no `..` (checked again on the machine against the resolved path, preflight).
     `sample_dir`: the ONE folder a sample project's own stand-in reads (`_sample_dir`), allowed
     for that project's local target only, exactly that folder."""
-    if sample_dir and str(directory or "") and posixpath.normpath(str(directory)) in {
-            posixpath.normpath(sample_dir), os.path.realpath(sample_dir)}:
+    if sample_dir and str(directory or "") and \
+            posixpath.normpath(str(directory)) == posixpath.normpath(sample_dir):
+        # Exactly the folder BOSS built from its resolved sample root (never a realpath of the
+        # candidate: a symlink would resolve to itself and pass).
         return None
     roots = deploy_roots(settings)
     if not roots:

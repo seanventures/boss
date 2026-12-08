@@ -49,7 +49,16 @@ export type Job = {
 export type GatewayChoice = {
   mode: "standin" | "connect" | "none";
   base_url?: string; reload_path?: string; health_path?: string; directory?: string;
+  /** A verified Fleet host the folder is on; none = a folder on the install machine. */
+  host_id?: string;
 };
+
+export type ConnectPlan = {
+  ok: boolean; problems: string[]; base_url: string; health_url: string; directory: string;
+  host_id: string | null; host_address: string | null;
+  reload: { url: string | null; ok: boolean; line: string | null; words?: string };
+};
+export type ConnectOptions = { folders: string[]; hosts: { id: string; name: string; address: string }[]; plan?: ConnectPlan };
 
 export type TryFile = { key: "partner-bad" | "partner-corrected" | "partner-unsafe"; label: string; title: string; line: string; expect: string[]; more: boolean };
 export type Approvals = { waiver: boolean; needed: number; needs_second: boolean; others: string[]; words: string; who?: string | null; href: string; seat: string };
@@ -73,6 +82,17 @@ export const samplesApi = {
     idPost<Job>(`/v1/samples/${enc(key)}/setup/rows/${enc(row)}/retry`, body),
   tryView: (key: string, signal?: AbortSignal) => idGet<TryView>(`/v1/samples/${enc(key)}/try`, { signal }),
   reset: (key: string) => idPost<ResetResult>(`/v1/samples/${enc(key)}/reset`, {}),
+  /** Connect your gateway's choices, and — with a base URL — the plan checked before saving. */
+  connectOptions: (key: string, projectId: string, g: GatewayChoice | null = null) => {
+    const q = new URLSearchParams({ project_id: projectId });
+    if (g?.base_url) {
+      for (const k of ["base_url", "reload_path", "health_path", "directory", "host_id"] as const) {
+        const v = g[k];
+        if (v) q.set(k, v);
+      }
+    }
+    return idGet<ConnectOptions>(`/v1/samples/${enc(key)}/connect-options?${q.toString()}`);
+  },
 };
 
 // ── pure rules ────────────────────────────────────────────────────────────────────────────────

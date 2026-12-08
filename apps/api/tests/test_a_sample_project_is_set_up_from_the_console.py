@@ -245,9 +245,10 @@ def test_a_busy_port_fails_only_the_gateway_row_and_its_fix_finishes_it(engine, 
     world = _world(engine)
     holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        holder.bind(("127.0.0.1", 0))   # the address the stand-in binds (this_host, patched)
+        # A port in BOSS's stand-in range, held on the address the stand-in binds (this_host).
+        busy = next(p for p in range(18500, 18999) if standin_gateway.port_free(p))
+        holder.bind(("127.0.0.1", busy))
         holder.listen(1)
-        busy = holder.getsockname()[1]
         job = _setup(world, client, gateway={"mode": "standin", "ports": {"staging": busy}}).json()
         rows = _rows(job)
         assert job["state"] == "partial", _said(job)
@@ -437,16 +438,26 @@ def test_reset_waits_for_the_samples_runs(engine, client):
     assert out.status_code == 409 and out.json()["error"] == "runs_active", out.text
 
 
-def test_connect_yours_refuses_loopback_and_says_only_answered_or_not(engine, client):
+def test_connect_yours_refuses_loopback_and_says_only_answered_or_not(engine, client, tmp_path,
+                                                                    monkeypatch):
+    folder = tmp_path / "gw" / "tenants"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(main.settings, "config_deploy_roots", str(tmp_path / "gw"))
     world = _world(engine)
-    job = _setup(world, client, gateway={"mode": "connect", "base_url": "http://127.0.0.1:9"}).json()
-    gw = _rows(job)["gateway"]
-    assert gw["state"] == "failed" and "loopback" in gw["error"].lower(), _said(job)
+    # No folder: said before anything is probed.
+    nofolder = _setup(world, client, gateway={"mode": "connect", "base_url": "http://192.0.2.1:9"}).json()
+    assert "tenant files" in _rows(nofolder)["gateway"]["error"], _said(nofolder)
     with world.acting_as(world.ctx(world.owner)):
+        loop = client.post(f"/v1/samples/{KEY}/setup/rows/gateway/retry", json={
+            "choice": "connect", "wait": True,
+            "gateway": {"mode": "connect", "base_url": "http://127.0.0.1:9", "directory": str(folder)}})
+        gw = _rows(loop.json())["gateway"]
+        assert gw["state"] == "failed" and "loopback" in gw["error"].lower(), gw
         again = client.post(f"/v1/samples/{KEY}/setup/rows/gateway/retry", json={
-            "choice": "connect", "wait": True, "gateway": {"mode": "connect", "base_url": "http://192.0.2.1:9"}})
+            "choice": "connect", "wait": True,
+            "gateway": {"mode": "connect", "base_url": "http://192.0.2.1:9", "directory": str(folder)}})
     row = _rows(again.json())["gateway"]
-    assert row["state"] == "failed" and row["error"] == "Your gateway did not answer at http://192.0.2.1:9.", row
+    assert row["state"] == "failed" and row["error"] == "Your gateway at http://192.0.2.1:9 did not answer.", row
 
 
 def test_at_boot_an_archived_samples_stand_in_is_forgotten(engine, client):
@@ -493,3 +504,230 @@ def test_another_orgs_setup_id_is_never_theirs(engine, client):
     # Each org reads only its own setup.
     assert _get(other, client, f"/v1/samples/{KEY}/setup", ctx=other.ctx(other.owner)).json()["project_id"] \
         == body["project_id"]
+
+
+# ── security review 2 of #485: B1 symlinks, B2 pinned probe, B3 Connect yours works ─────────
+
+def test_a_symlinked_sample_folder_is_never_followed(engine, client, tmp_path):
+    """B1: a sample folder that is a symlink (to another project's folder, to /etc) is refused
+    at plan and at apply's resolved-path check, the stand-in will not serve it, and Reset never
+    touches what it points at."""
+    import os
+    import shutil
+
+    from boss_engine.services import config_deploy
+
+    if not local_repo.git_available():
+        pytest.skip("git is not installed here")
+    _free_or_skip(18080)
+    _free_or_skip(18081)
+    world = _world(engine)
+    pid = _setup(world, client).json()["project_id"]
+    standin_gateway.stop_all()
+    tenants = standin_gateway.tenants_dir(main.settings, pid, "staging")
+    with engine.begin() as c:
+        canonical, _ = config_deploy._sample_dir(c, main.settings, pid, str(tenants), None)  # noqa: SLF001
+    assert canonical == str(tenants)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.yaml").write_text("not the sample's\n")
+    shutil.rmtree(tenants)
+    os.symlink(outside, tenants)
+    with engine.begin() as c:
+        assert config_deploy._sample_dir(c, main.settings, pid, str(tenants), None) == (None, None)  # noqa: SLF001
+        row = c.execute(text("SELECT * FROM deployment_targets WHERE project_id = :p AND "
+                             "environment = 'staging'"), {"p": pid}).mappings().one()
+        assert config_deploy.plan_problem(c, pid, config_deploy.read_target(dict(row)), main.settings)
+    # Apply's check of the RESOLVED path (what the machine says the folder is): refused.
+    assert config_deploy.root_problem(main.settings, os.path.realpath(tenants), canonical)
+    with pytest.raises(RuntimeError):
+        standin_gateway.start(main.settings, pid, "staging")
+    with world.acting_as(world.ctx(world.owner)):
+        out = client.post(f"/v1/samples/{KEY}/reset", json={})
+    assert out.status_code == 200, out.text
+    assert (outside / "keep.yaml").read_text() == "not the sample's\n"
+
+
+class _Gateway:
+    """A gateway answering on loopback that tests reach through a PINNED name (the probe's
+    resolver and dialer are patched; the probe itself refuses loopback names)."""
+
+    def __init__(self, *, redirect: bool = False):
+        import http.server
+        import threading
+
+        gw = self
+        self.requests: list[str] = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                gw.requests.append(self.path)
+                if redirect:
+                    self.send_response(302)
+                    self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+                    self.end_headers()
+                    return
+                self.send_response(200 if self.path in ("/readyz", "/healthz") else 404)
+                self.end_headers()
+
+            def do_POST(self):  # noqa: N802
+                gw.requests.append("POST " + self.path)
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *a):
+                return
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+
+
+def _pin(monkeypatch, gw: "_Gateway", answers):
+    """`gw.example` resolves to `answers` (one list per lookup); every dial goes to the gateway."""
+    import socket as _socket
+
+    from boss_engine.identity import http as safe_http
+
+    lookups: list[str] = []
+    dialed: list[str] = []
+
+    def resolve(host, port):
+        lookups.append(host)
+        return list(answers[min(len(lookups), len(answers)) - 1])
+
+    def dial(scheme, host, ip, port, timeout):
+        dialed.append(ip)
+        return _socket.create_connection(("127.0.0.1", gw.port), timeout=timeout)
+
+    monkeypatch.setattr(safe_http, "_resolve", resolve)
+    monkeypatch.setattr(safe_http, "_open_connection", dial)
+    return lookups, dialed
+
+
+def test_the_connect_probe_never_follows_a_redirect(monkeypatch):
+    gw = _Gateway(redirect=True)
+    try:
+        _pin(monkeypatch, gw, [["192.0.2.50"]])
+        why, status = sample_projects.pinned_probe(f"http://gw.example:{gw.port}/readyz")
+        assert why is None and status == 302
+        assert gw.requests == ["/readyz"]          # one request; the metadata URL never asked
+    finally:
+        gw.stop()
+
+
+@pytest.mark.parametrize("address", ["169.254.169.254", "::ffff:169.254.169.254", "100.64.1.1",
+                                     "0.0.0.0", "127.0.0.1"])
+def test_the_connect_probe_refuses_metadata_mapped_shared_and_loopback(monkeypatch, address):
+    gw = _Gateway()
+    try:
+        _, dialed = _pin(monkeypatch, gw, [[address]])
+        why, status = sample_projects.pinned_probe(f"http://gw.example:{gw.port}/readyz")
+        assert why and status is None and dialed == [] and gw.requests == []
+    finally:
+        gw.stop()
+
+
+def test_the_connect_probe_is_pinned_against_dns_rebinding(monkeypatch):
+    gw = _Gateway()
+    try:
+        lookups, dialed = _pin(monkeypatch, gw, [["192.0.2.50"], ["169.254.169.254"]])
+        why, status = sample_projects.pinned_probe(f"http://gw.example:{gw.port}/readyz")
+        assert why is None and status == 200
+        assert lookups == ["gw.example"] and dialed == ["192.0.2.50"]
+    finally:
+        gw.stop()
+
+
+def test_connect_yours_makes_targets_deploys_land_in(engine, client, tmp_path, monkeypatch):
+    """B3: the person's gateway, a folder the install mounted for config targets, and a reload
+    URL. Until the URL is allowed the row says the exact .env line; once it is, the gateway and
+    targets rows are done and the targets deploy into the person's folder."""
+    from boss_engine.services import config_deploy
+
+    if not local_repo.git_available():
+        pytest.skip("git is not installed here")
+    gw = _Gateway()
+    try:
+        _pin(monkeypatch, gw, [["192.0.2.50"]])
+        mounted = tmp_path / "gateway-config"
+        (mounted / "tenants").mkdir(parents=True)
+        monkeypatch.setattr(main.settings, "config_deploy_roots", str(mounted))
+        base = f"http://gw.example:{gw.port}"
+        choice = {"mode": "connect", "base_url": base, "reload_path": "/-/reload",
+                  "health_path": "/readyz", "directory": str(mounted / "tenants")}
+        world = _world(engine)
+        # BEFORE SAVING: the form's check says the line to add.
+        with world.acting_as(world.ctx(world.owner)):
+            seen = client.get(f"/v1/samples/{KEY}/connect-options", params={
+                "project_id": world.project_a, **{k: v for k, v in choice.items() if k != "mode"}})
+        assert seen.status_code == 200, seen.text
+        plan = seen.json()["plan"]
+        assert plan["reload"]["ok"] is False
+        assert plan["reload"]["line"] == f"BOSS_CONFIG_RELOAD_URLS={base}/-/reload"
+        assert str(mounted) in seen.json()["folders"]
+        first = _setup(world, client, gateway=choice).json()
+        rows = _rows(first)
+        assert rows["gateway"]["state"] == "failed"
+        assert f"BOSS_CONFIG_RELOAD_URLS={base}/-/reload" in rows["gateway"]["error"]
+        # The operator adds the line; Check again.
+        monkeypatch.setattr(main.settings, "config_reload_urls", f"{base}/-/reload")
+        with world.acting_as(world.ctx(world.owner)):
+            again = client.post(f"/v1/samples/{KEY}/setup/rows/gateway/retry",
+                                json={"choice": "retry", "wait": True})
+        rows = _rows(again.json())
+        assert rows["gateway"]["state"] == "done" and rows["targets"]["state"] == "done", _said(again.json())
+        pid = again.json()["project_id"]
+        with engine.begin() as c:
+            for env in ("staging", "production"):
+                row = c.execute(text("SELECT * FROM deployment_targets WHERE project_id = :p AND "
+                                     "environment = :e"), {"p": pid, "e": env}).mappings().one()
+                cfg = config_deploy.read_target(dict(row))
+                assert cfg.directory == str(mounted / "tenants") and cfg.transport == "local"
+                assert cfg.reload_url == f"{base}/-/reload" and cfg.health_url == f"{base}/readyz"
+                # A deploy to it is planned into the person's folder: nothing refuses it.
+                assert config_deploy.plan_problem(c, pid, cfg, main.settings) is None
+        assert "/readyz" in gw.requests
+    finally:
+        gw.stop()
+
+
+def test_a_sample_the_caller_cannot_read_is_not_described(engine, client):
+    if not local_repo.git_available():
+        pytest.skip("git is not installed here")
+    world = _world(engine)
+    _setup(world, client, gateway={"mode": "none"})
+    # Someone who may read the gallery (template:read) but not the sample project.
+    reader = world.person("sample-gallery-reader")
+    world.bind(reader, world.custom_role("gallery_only", ("template:read",)))
+    with world.acting_as(world.ctx(reader)):
+        got = client.get("/v1/samples")
+    assert got.status_code == 200, got.text
+    listed = {i["key"]: i for i in got.json()["items"]}
+    assert listed[KEY]["existing"] is None and listed[KEY]["setup"] is None
+    with world.acting_as(world.ctx(world.owner)):
+        mine = {i["key"]: i for i in client.get("/v1/samples").json()["items"]}
+    assert mine[KEY]["existing"]["project_id"]
+
+
+def test_a_retry_port_is_bosss_own_range(engine, client):
+    world = _world(engine)
+    with world.acting_as(world.ctx(world.owner)):
+        out = client.post(f"/v1/samples/{KEY}/setup/rows/gateway/retry",
+                          json={"choice": "port", "port": 17999})
+    assert out.status_code == 422, out.text
+
+
+def test_finished_setups_are_not_kept_forever():
+    from boss_engine.services.sample_projects import Job, _evict, _JOBS, _JOBS_GUARD, MAX_JOBS
+
+    with _JOBS_GUARD:
+        for n in range(MAX_JOBS + 30):
+            _JOBS[f"old_{n}"] = Job(id=f"old_{n}", key=KEY, org_id="org_x", actor="t",
+                                    principal_id=None, rows=[], state="done",
+                                    started_at=f"2026-01-01T00:00:{n:05d}")
+        _evict()
+        assert len(_JOBS) <= MAX_JOBS

@@ -231,7 +231,8 @@ def existing_project(connection: Any, org_id: str, key: str) -> Optional[dict[st
 
 
 def add_config_target(connection: Any, settings: Any, project_id: str, environment: str, *,
-                      directory: str, reload_url: str, health_url: str, actor: str) -> dict[str, Any]:
+                      directory: str, reload_url: str, health_url: str, actor: str,
+                      host_id: Optional[str] = None) -> dict[str, Any]:
     """What POST /v1/projects/{p}/config-targets does after its permission check (the caller
     checked deployment_target:manage, and deployment:production for production): the target
     made by config_deploy.create_config_target, and any run waiting on it resumed now."""
@@ -240,7 +241,7 @@ def add_config_target(connection: Any, settings: Any, project_id: str, environme
     created = config_deploy.create_config_target(
         connection, settings, project_id=project_id, app_name=GATEWAY_APP,
         environment=environment, directory=directory, reload_url=reload_url or None,
-        health_url=health_url, actor=actor)
+        health_url=health_url, actor=actor, host_id=host_id)
     point = connection.begin_nested()
     try:
         from . import deploy_target_preflight
@@ -254,9 +255,11 @@ def add_config_target(connection: Any, settings: Any, project_id: str, environme
 
 
 def repoint_target(connection: Any, target_id: str, *, reload_url: Optional[str],
-                   health_url: str, actor: str) -> None:
-    """Point a sample's config target at its stand-in again (it moved to another port or
-    address): its reload and health URLs only, the same row, audited."""
+                   health_url: str, actor: str, directory: Optional[str] = None,
+                   host: Optional[dict[str, Any]] = None) -> None:
+    """Point a sample's config target at its gateway again (the stand-in moved, or the person
+    connected their own): its URLs, and — `directory` given, already checked by connect_plan or
+    built by BOSS — its folder and host. The same row, audited."""
     import json
 
     from .config_deploy import TARGET_KIND, _loads
@@ -270,6 +273,8 @@ def repoint_target(connection: Any, target_id: str, *, reload_url: Optional[str]
     for res in _loads(row["required_resources"], []) or []:
         if isinstance(res, dict) and res.get("kind") == TARGET_KIND:
             res = {**res, "reload_url": reload_url or None}
+            if directory:
+                res = {**res, "directory": directory, "transport": "ssh" if host else "local"}
         resources.append(res)
     connection.execute(text(
         "UPDATE deployment_targets SET required_resources = CAST(:r AS JSONB), "
@@ -277,13 +282,20 @@ def repoint_target(connection: Any, target_id: str, *, reload_url: Optional[str]
         "updated_at = now() WHERE id = :i"),
         {"r": json.dumps(resources), "d": json.dumps([health_url]),
          "h": json.dumps([{"url": health_url, "expected_status": 200}]), "i": target_id})
+    if directory:
+        ref = (f"{host.get('ssh_user') or 'root'}@{host['address']}:{int(host.get('ssh_port') or 22)}:"
+               f"{directory}" if host else f"local:{directory}")
+        connection.execute(text("UPDATE deployment_targets SET target_ref = :r, host_id = :h "
+                                "WHERE id = :i"),
+                           {"r": ref, "h": (host or {}).get("id"), "i": target_id})
     emit_event(connection, str(row["project_id"]), "deployment_target.repointed", actor,
                "deployment_target", target_id, {"health_url": health_url, "reload_url": reload_url})
 
 
 def _target(connection: Any, project_id: str, environment: str) -> Optional[dict[str, Any]]:
     row = connection.execute(text(
-        "SELECT id, status, health_checks, required_resources FROM deployment_targets "
+        "SELECT id, status, health_checks, required_resources, target_ref, host_id "
+        "FROM deployment_targets "
         "WHERE project_id = :p AND app_name = :a AND environment = :e"),
         {"p": project_id, "a": GATEWAY_APP, "e": environment}).mappings().first()
     return dict(row) if row else None
@@ -404,6 +416,14 @@ def _permission_words(error: Exception) -> str:
     return str(detail or error)[:300]
 
 
+def _sponsor(connection: Any, ctx: "Context") -> Optional[str]:
+    """Who answers for the sample's agents: the org's first Owner, as boot, factory_launch and
+    consent choose (an Admin who set the sample up is not the accountable person)."""
+    from ..identity import consent
+
+    return consent._first_owner(connection, ctx.org_id) or ctx.principal_id  # noqa: SLF001
+
+
 def _holds(ctx: Context, permission: str, project_id: Optional[str]) -> bool:
     """Whether the person holds `permission` (never raises)."""
     if ctx.auth is None:
@@ -425,6 +445,12 @@ def _checked(ctx: Context, permission: str, project_id: Optional[str]) -> None:
     try:
         ctx.check(permission, project_id)
     except Exception as error:  # noqa: BLE001 — the route's refusal (an HTTPException)
+        said = str(getattr(error, "detail", "") or "")
+        if "step_up" in said:
+            # NOT FRESH, NOT FORBIDDEN: the person confirms it's them and retries the row.
+            raise StepFailed("Confirm it's you to finish this row.",
+                             [{"choice": "retry", "label": "Confirm it's you",
+                               "hint": "BOSS asks you to confirm, then does this row"}]) from None
         if getattr(error, "status_code", None) in (401, 403):
             raise StepOwner(f"Needs {permission} · an Owner sets this") from None
         raise
@@ -518,7 +544,7 @@ def _step_agents(ctx: Context, job: Job) -> str:
             from ..identity import passports
 
             outcome = passports.upgrade_from_roles(org_id=ctx.org_id, db=c,
-                                                   default_sponsor=ctx.principal_id,
+                                                   default_sponsor=_sponsor(c, ctx),
                                                    project_id=job.project_id)
             mine = set(str(a) for a in c.execute(text(
                 "SELECT agent_id FROM roles WHERE project_id = :p AND agent_id IS NOT NULL"),
@@ -543,7 +569,6 @@ def _gateway_fixes(busy_env: str, suggested: Optional[int]) -> list[dict[str, An
 
 def _step_gateway(ctx: Context, job: Job) -> str:
     from . import standin_gateway as sg
-    from .config_deploy import probe
 
     mode = str(job.options.get("gateway") or "standin")
     if mode == "none":
@@ -556,22 +581,7 @@ def _step_gateway(ctx: Context, job: Job) -> str:
         from ..identity.permissions_gen import P
 
         _checked(ctx, P.DEPLOYMENT_TARGET_MANAGE.value, job.project_id)
-        conn = job.options.get("connect") or {}
-        base = str(conn.get("base_url") or "").rstrip("/")
-        health = base + "/" + str(conn.get("health_path") or "/readyz").lstrip("/")
-        if not base.startswith(("http://", "https://")):
-            raise StepFailed("Give your gateway's base URL (http:// or https://).",
-                             _gateway_fixes("staging", None))
-        why = _reach_problem(health)
-        if why:
-            raise StepFailed(why, _gateway_fixes("staging", None)[1:])
-        ok, _said = probe(health, timeout=5.0)
-        if not ok:
-            # Answered or not, nothing more: never the far side's own words.
-            raise StepFailed(f"Your gateway did not answer at {base}.",
-                             [{"choice": "retry", "label": "Check again"}]
-                             + _gateway_fixes("staging", None)[1:])
-        return f"Your gateway at {base} answers"
+        return _connect_check(ctx, job)
     ports = dict(job.options.get("ports") or {})
     started = []
     for env in sg.ENVIRONMENTS:
@@ -584,40 +594,185 @@ def _step_gateway(ctx: Context, job: Job) -> str:
     return "Stand-in running · " + ", ".join(started)
 
 
-def _reach_problem(url: str) -> Optional[str]:
-    """Why a gateway URL is not one staging and Acceptance can use: loopback (the Acceptance
-    sandbox never reaches it), link-local or unspecified (cloud metadata and the like)."""
+_SHARED_SPACE = "100.64.0.0/10"
+
+
+def _address_problem(host: str, raw: str) -> Optional[str]:
+    """Why an address a gateway name resolves to is not one BOSS may probe or deploy behind."""
     import ipaddress
-    import socket
+
+    try:
+        ip = ipaddress.ip_address(str(raw).split("%", 1)[0])
+    except ValueError:
+        return f"{host} resolves to something that is not an address."
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        return f"{host} is an IPv4-mapped address: give the gateway's IPv4 address itself."
+    if ip.is_loopback:
+        return (f"{host} is a loopback address on this machine: the Acceptance sandbox never "
+                "reaches loopback. Give the gateway's network address.")
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved or (
+            ip.version == 4 and ip in ipaddress.ip_network(_SHARED_SPACE)):
+        return f"{host} is not an address a gateway can be reached at."
+    return None
+
+
+def _reach_problem(url: str) -> Optional[str]:
+    """Why a gateway URL is not one staging and Acceptance can use (#484's loopback words,
+    then every address the name resolves to)."""
     from urllib.parse import urlsplit
 
     from . import target_reach
+    from ..identity import http as safe_http
 
-    host = (urlsplit(url).hostname or "").lower()
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
     if not host:
         return "Give your gateway's base URL."
     loop = target_reach.loopback_problem(url, what="Your gateway's health URL")
     if loop:
         return loop
     try:
-        addresses = {info[4][0] for info in socket.getaddrinfo(host, None)}
+        addresses = safe_http._resolve(host, parts.port or (443 if parts.scheme == "https" else 80))  # noqa: SLF001
     except OSError:
         return f"{host} does not resolve from this machine."
     for raw in addresses:
-        try:
-            ip = ipaddress.ip_address(raw.split("%", 1)[0])
-        except ValueError:
-            continue
-        if ip.is_loopback:
-            return (f"{host} is a loopback address on this machine: the Acceptance sandbox never "
-                    "reaches loopback. Give the gateway's network address.")
-        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
-            return f"{host} is not an address a gateway can be reached at."
+        why = _address_problem(host, raw)
+        if why:
+            return why
     return None
 
 
+def pinned_probe(url: str, timeout: float = 5.0) -> tuple[Optional[str], Optional[int]]:
+    """GET `url` once: the name resolved ONCE, every address checked, the connection made to a
+    checked address (no second lookup: DNS rebinding finds nothing), and no redirect followed.
+    Returns (why it may not be probed, None) or (None, the status; None when nothing answered)."""
+    from urllib.parse import urlsplit
+
+    from . import contract_tests, target_reach
+    from ..identity import http as safe_http
+
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if parts.scheme not in ("http", "https") or not host:
+        return "Give your gateway's base URL (http:// or https://).", None
+    loop = target_reach.loopback_problem(url, what="Your gateway's health URL")
+    if loop:
+        return loop, None
+    try:
+        addresses = safe_http._resolve(host, parts.port or (443 if parts.scheme == "https" else 80))  # noqa: SLF001
+    except OSError:
+        return f"{host} does not resolve from this machine.", None
+    if not addresses:
+        return f"{host} does not resolve from this machine.", None
+    for raw in addresses:
+        why = _address_problem(host, raw)
+        if why:
+            return why, None
+    try:
+        status, _headers, _body = contract_tests._exchange(  # noqa: SLF001
+            url, "GET", {}, None, list(addresses), parts.netloc, timeout)
+    except Exception:  # noqa: BLE001 — answered or not, never the far side's words
+        return None, None
+    return None, int(status)
+
+
+def reload_allow_line(url: str) -> str:
+    """The exact .env line that lets BOSS call this reload URL."""
+    return f"BOSS_CONFIG_RELOAD_URLS={url}"
+
+
+def connect_plan(connection: Any, settings: Any, project_id: Optional[str],
+                 conn: dict[str, Any]) -> dict[str, Any]:
+    """What "Connect your gateway" will make, checked before anything is saved: the folder the
+    tenant files go to (a folder the install mounted for config targets, or a Fleet host's), and
+    whether the reload URL is one BOSS may call — with the exact .env line when it is not."""
+    from . import config_deploy
+
+    base = str(conn.get("base_url") or "").rstrip("/")
+    reload_path = str(conn.get("reload_path") or "").strip()
+    reload_url = (base + "/" + reload_path.lstrip("/")) if (base and reload_path) else ""
+    health = (base + "/" + str(conn.get("health_path") or "/readyz").lstrip("/")) if base else ""
+    directory = str(conn.get("directory") or "").strip()
+    host_id = str(conn.get("host_id") or "").strip() or None
+    problems: list[str] = []
+    host_address = None
+    if host_id:
+        from .deployment_fleet import get_host, host_usable_by
+
+        host = get_host(connection, host_id)
+        if not host or (project_id and not host_usable_by(connection, host_id, project_id)):
+            problems.append("That Fleet host is not one this project may use.")
+        elif host.get("status") != "verified":
+            problems.append(f"Host {host.get('name')} is {host.get('status')}, not verified: "
+                            "verify it in Infra › Fleet first.")
+        else:
+            host_address = str(host.get("address") or "")
+    if not directory.startswith("/"):
+        problems.append("Say where your gateway reads its tenant files (an absolute folder).")
+    elif not host_id:
+        why = config_deploy.root_problem(settings, directory)
+        if why:
+            problems.append(why)
+    reload = {"url": reload_url or None, "ok": True, "line": None}
+    if reload_url:
+        why = config_deploy.reload_problem(settings, None, reload_url, host_address)
+        if why:
+            reload = {"url": reload_url, "ok": False, "line": reload_allow_line(reload_url),
+                      "words": ("BOSS calls a reload URL only when the install allows it. Add "
+                                "this line to the install's .env (comma-separated with any URLs "
+                                "already there) and restart BOSS, or leave the reload path empty "
+                                "if your gateway reloads by itself.")}
+    return {"base_url": base, "health_url": health, "reload": reload, "directory": directory,
+            "host_id": host_id, "host_address": host_address, "problems": problems,
+            "ok": not problems and reload["ok"]}
+
+
+def connect_options(connection: Any, settings: Any, ctx: "Context",
+                    project_id: Optional[str]) -> dict[str, Any]:
+    """The form's choices: the install-machine folders BOSS may deploy config into (#484's
+    mounted config-target folders and the operator's roots), and the verified Fleet hosts the
+    project may use (only for a person who may manage its targets)."""
+    from . import config_deploy
+    from ..identity.permissions_gen import P
+
+    hosts: list[dict[str, Any]] = []
+    if project_id and _holds(ctx, P.DEPLOYMENT_TARGET_MANAGE.value, project_id):
+        from .deployment_fleet import usable_hosts_sql
+
+        hosts = [dict(r) for r in connection.execute(text(
+            f"SELECT id, name, address FROM deployment_hosts WHERE status = 'verified' "
+            f"AND {usable_hosts_sql()} ORDER BY name"), {"p": project_id}).mappings()]
+    return {"folders": config_deploy.deploy_roots(settings), "hosts": hosts}
+
+
+def _connect_check(ctx: "Context", job: "Job") -> str:
+    from ..db import begin
+
+    conn = job.options.get("connect") or {}
+    with begin(ctx.engine) as c:
+        plan = connect_plan(c, ctx.settings, job.project_id, conn)
+    rest = _gateway_fixes("staging", None)[1:]
+    if plan["problems"]:
+        raise StepFailed(plan["problems"][0], [{"choice": "connect", "label": "Change it"}] + rest[1:])
+    if not plan["reload"]["ok"]:
+        raise StepFailed(f"{plan['reload']['words']} {plan['reload']['line']}",
+                         [{"choice": "retry", "label": "Check again"},
+                          {"choice": "connect", "label": "Change it"}] + rest[1:])
+    why, status = pinned_probe(plan["health_url"])
+    if why:
+        raise StepFailed(why, [{"choice": "connect", "label": "Change it"}] + rest[1:])
+    if status is None or not 200 <= status < 300:
+        said = ("answered with a redirect; BOSS does not follow one: give the health URL itself"
+                if status and 300 <= status < 400 else "did not answer")
+        raise StepFailed(f"Your gateway at {plan['base_url']} {said}.",
+                         [{"choice": "retry", "label": "Check again"}] + rest)
+    where = plan["directory"] + (f" on {plan['host_address']}" if plan["host_id"] else "")
+    return f"Your gateway at {plan['base_url']} answers · tenant files to {where}"
+
+
 def _urls_for(ctx: Context, job: Job, env: str) -> tuple[str, str, str]:
-    """(directory, reload_url, health_url) for this environment's target."""
+    """(directory, reload_url, health_url) for this environment's target (the host, for a
+    connected gateway, is the connect options' host_id)."""
     from . import standin_gateway as sg
 
     directory = str(sg.tenants_dir(ctx.settings, job.project_id, env))
@@ -627,7 +782,7 @@ def _urls_for(ctx: Context, job: Job, env: str) -> tuple[str, str, str]:
         reload_path = str(conn.get("reload_path") or "").strip()
         reload_url = (base + "/" + reload_path.lstrip("/")) if reload_path else ""
         health = base + "/" + str(conn.get("health_path") or "/readyz").lstrip("/")
-        return str(conn.get("directory") or directory), reload_url, health
+        return str(conn.get("directory") or ""), reload_url, health
     got = sg.status(ctx.settings, job.project_id, env)
     if not got:
         raise StepFailed("The stand-in gateway is not running.", [{"choice": "retry", "label": "Retry"}])
@@ -647,23 +802,40 @@ def _step_targets(ctx: Context, job: Job) -> str:
     _checked(ctx, P.DEPLOYMENT_TARGET_MANAGE.value, job.project_id)
     _checked(ctx, P.DEPLOYMENT_PRODUCTION.value, job.project_id)
     said = []
+    connected = str(job.options.get("gateway") or "standin") == "connect"
+    host_id = str((job.options.get("connect") or {}).get("host_id") or "").strip() or None \
+        if connected else None
     for env in ("staging", "production"):
         directory, reload_url, health_url = _urls_for(ctx, job, env)
         with begin(ctx.engine) as c:
+            if connected:
+                # Checked again here, at the target, as the route would: folder, host, reload.
+                plan = connect_plan(c, ctx.settings, job.project_id, job.options.get("connect") or {})
+                if not plan["ok"]:
+                    raise StepFailed((plan["problems"] or [plan["reload"].get("words", "")])[0][:300],
+                                     [{"choice": "connect", "label": "Change it"}])
             have = _target(c, job.project_id, env)
             if have is not None:
+                from .config_deploy import read_target
+                from .deployment_fleet import get_host
+
                 old_reload, old_health = _target_urls(have)
-                if (old_reload or "") != reload_url or (old_health or "") != health_url \
+                cfg = read_target({**have, "target_kind": "config_dir", "app_name": GATEWAY_APP})
+                moved = cfg.directory != directory or (cfg.host_id or None) != host_id
+                if moved or (old_reload or "") != reload_url or (old_health or "") != health_url \
                         or have.get("status") != "active":
                     repoint_target(c, str(have["id"]), reload_url=reload_url or None,
-                                   health_url=health_url, actor=ctx.actor)
+                                   health_url=health_url, actor=ctx.actor,
+                                   directory=directory if moved else None,
+                                   host=get_host(c, host_id) if (moved and host_id) else None)
                     said.append(f"{env} pointed at the gateway")
                 else:
                     said.append(f"{env} already here")
                 continue
             try:
                 add_config_target(c, ctx.settings, job.project_id, env, directory=directory,
-                                  reload_url=reload_url, health_url=health_url, actor=ctx.actor)
+                                  reload_url=reload_url, health_url=health_url, actor=ctx.actor,
+                                  host_id=host_id)
             except config_deploy.ConfigDeployError as error:
                 raise StepFailed(f"{env}: {error}"[:300]) from None
             said.append(f"{env} added")
@@ -718,7 +890,7 @@ def _step_banking_agents(ctx: Context, job: Job) -> str:
         if ctx.principal_id:
             from ..identity import passports
 
-            passports.upgrade_from_roles(org_id=ctx.org_id, db=c, default_sponsor=ctx.principal_id,
+            passports.upgrade_from_roles(org_id=ctx.org_id, db=c, default_sponsor=_sponsor(c, ctx),
                                          project_id=job.project_id)
         count = c.execute(text("SELECT count(*) FROM roles WHERE project_id = :p"),
                           {"p": job.project_id}).scalar() or 0
@@ -846,12 +1018,13 @@ def _clean_options(raw: dict[str, Any]) -> dict[str, Any]:
             if not base.startswith(("http://", "https://")):
                 raise SampleError(422, "bad_gateway", "Give your gateway's base URL (http:// or https://).")
             options["connect"] = {k: str(gateway.get(k) or "").strip()[:500]
-                                  for k in ("base_url", "reload_path", "health_path", "directory")}
+                                  for k in ("base_url", "reload_path", "health_path", "directory",
+                                            "host_id")}
         ports = gateway.get("ports")
         if isinstance(ports, dict):
             options["ports"] = {e: int(p) for e, p in ports.items()
                                 if e in ("staging", "production") and str(p).isdigit()
-                                and 1024 <= int(p) <= 65535}
+                                and 18000 <= int(p) <= 18999}
     return options
 
 
@@ -883,6 +1056,7 @@ def start_setup(ctx: Context, key: str, *, job_id: Optional[str] = None,
         job = _new_job(ctx, key, job_id, opts)
         _JOBS[job.id] = job
         _LATEST[(ctx.org_id, key)] = job.id
+        _evict()
     _spawn(ctx, job, None, wait)
     return job.view()
 
@@ -904,8 +1078,8 @@ def retry_row(ctx: Context, key: str, row_key: str, *, choice: str = "retry",
     if choice in ("port", "connect", "skip", "standin") and row_key != "gateway":
         raise SampleError(422, "bad_choice", "Only the gateway row takes that choice.")
     if choice == "port":
-        if not port or not (1024 <= int(port) <= 65535):
-            raise SampleError(422, "bad_port", "Give a port between 1024 and 65535.")
+        if not port or not (18000 <= int(port) <= 18999):
+            raise SampleError(422, "bad_port", "Give a port between 18000 and 18999.")
         env = next((f.get("environment") for f in row.fixes if f.get("choice") == "port"), "staging")
         ports = dict(job.options.get("ports") or {})
         ports[str(env)] = int(port)
@@ -944,6 +1118,20 @@ def _job_from_what_exists(ctx: Context, key: str) -> Job:
         _JOBS[job.id] = job
         _LATEST[(ctx.org_id, key)] = job.id
     return job
+
+
+#: Setups kept in memory: every org's latest per sample, and finished ones only up to this.
+MAX_JOBS = 200
+
+
+def _evict() -> None:
+    """Under _JOBS_GUARD: drop finished setups no org reads any more (not the latest of its
+    sample), oldest first, past MAX_JOBS."""
+    latest = set(_LATEST.values())
+    spare = [j for j in _JOBS.values() if j.id not in latest and j.state != "running"]
+    spare.sort(key=lambda j: j.finished_at or j.started_at or "")
+    while len(_JOBS) > MAX_JOBS and spare:
+        _JOBS.pop(spare.pop(0).id, None)
 
 
 def latest_job(org_id: str, key: str) -> Optional[Job]:
@@ -1201,7 +1389,9 @@ def reset(ctx: Context, key: str) -> dict[str, Any]:
             try:
                 sg.start(ctx.settings, found["project_id"], env)
                 restarted.append(env)
-            except sg.PortBusy:
+            except (sg.PortBusy, RuntimeError):
+                # Busy, or its folder is not BOSS's own (a symlink): left stopped, said by the
+                # setup's gateway row, never served.
                 pass
     with begin(ctx.engine) as c:
         from .core import emit_event
