@@ -19,15 +19,17 @@
  * The org's "BOSS samples" switch (Setup › Features) off: none of this shows.
  */
 // React by name: the suite renders with renderToStaticMarkup (classic runtime).
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
-  ArrowArcLeft, ArrowClockwise, ArrowUpRight, CaretDown, CaretRight, Check, CheckCircle, Database, Detective,
-  DotsThree, DownloadSimple, EyeSlash, Rocket, FileText, Flask, Heartbeat, Hourglass, Info, Lightning, ListChecks,
+  ArrowArcLeft, ArrowClockwise, ArrowUpRight, BookOpen, CaretDown, CaretRight, Check, CheckCircle, Database, Detective,
+  DotsThree, DownloadSimple, EyeSlash, FolderSimple, Rocket, FileText, Flask, Heartbeat, Hourglass, Info, Lightning, ListChecks,
   LockSimple, Package, Play, Plug, PlugsConnected, Robot, Scales, ShieldCheck, Trash, TreeStructure, UsersThree,
   Warning, X,
 } from "@phosphor-icons/react";
 
 import { AreaLink } from "../area-link";
+import { Popover } from "./editor/inspector/popover";
 import { notifyChanged, onChanged } from "../changed";
 import { useCan } from "../../components/identity/identity-provider";
 import { couldNot, reasonOf } from "../../lib/action-result";
@@ -68,13 +70,56 @@ export function missingConnectors(p: { needs: MarketPack["needs"] }): string[] {
   return p.needs.filter((n) => !n.ok && n.key.startsWith("mcp:")).map((n) => n.key.slice(4));
 }
 
-/** The locked card's one line: "Needs the AML sample". */
+/** What the SERVER says this pack still needs here and is a lock (not an optional note). */
+export function unmetNeeds(p: { needs: MarketPack["needs"] }): MarketPack["needs"] {
+  return p.needs.filter((n) => !n.ok && !n.optional);
+}
+
+/**
+ * The card's state, read from the server: its `state`, and its `needs`. A pack the server lists
+ * as ready while its own needs say something is missing is LOCKED (UI walk L-2: Regulatory and
+ * Rulebook offered a plain Add while their needs said "not set up"). Never a client list.
+ */
+export function cardState(p: MarketPack): string {
+  const state = p.state ?? (p.installed ? "added" : "ready");
+  return state === "ready" && unmetNeeds(p).length ? "needs" : state;
+}
+
+/** The Knowledge Graph step a locked pack's need asks for, when that is its fix. */
+export function knowledgeFix(p: { needs: MarketPack["needs"] }) {
+  for (const n of unmetNeeds(p)) {
+    if (n.fix && n.fix.kind === "knowledge") return { ...n.fix, detail: n.detail ?? n.label };
+  }
+  return null;
+}
+
+/** Knowledge Graph › Documents of this project (its tab named by the need), as a link. */
+export function knowledgeHref(tab = "documents"): string {
+  const p = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+  for (const k of ["lib", "wf", "run", "kg_node", "kg_scan", "kg_sub", "tab"]) p.delete(k);
+  p.set("area", "knowledge");
+  p.set("kg_tab", tab);
+  return `/?${p.toString()}`;
+}
+
+/** The locked card's one line: "Needs the AML sample", "Needs a rulebook in Knowledge Graph". */
 export function lockLine(p: MarketPack): string {
   const samples = p.samples ?? [];
   if (samples.length === 1) return `Needs the ${samples[0].label}`;
   if (samples.length > 1) return `Needs ${samples.length} samples: ${samples.map((s) => s.label).join(", ")}`;
-  const missing = missingConnectors(p);
+  const missing = unmetNeeds(p).map((n) => n.label.replace(/^(A|An) /, (a) => a.toLowerCase()));
   return missing.length ? `Needs ${missing.join(", ")}` : "Needs setup";
+}
+
+/**
+ * A FLOATING LAYER LIVES ON document.body. The Library renders inside an area section, and any
+ * ancestor with a transform, filter or containment is the containing block of position:fixed:
+ * the Add confirm centred itself on the 3,340px panel and its Undo toast scrolled away with it
+ * (UI walk L-1). Portalled, the dialog and toast are always the viewport's.
+ */
+function OnBody({ children }: { children: ReactNode }) {
+  if (typeof document === "undefined") return <>{children}</>;
+  return createPortal(children, document.body);
 }
 
 /** The toast after an Add: "Added X · 1 workflow · 3 agents · AML sample loaded". */
@@ -131,6 +176,7 @@ export function BossPacks(props: BossPacksProps) {
   const [expanded, setExpanded] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [menu, setMenu] = useState(false);
+  const stripMenuRef = useRef<HTMLButtonElement | null>(null);
   const [adding, setAdding] = useState<MarketPack | null>(null);
   const [toast, setToast] = useState<{ done: PackAdded; text: string } | null>(null);
   const [toastError, setToastError] = useState("");
@@ -193,6 +239,8 @@ export function BossPacks(props: BossPacksProps) {
   };
 
   const toastNode = toast || toastError ? (
+    <OnBody>
+    <div className="wf-boss-toast-host">
     <div className="wf-boss-toast" role="status" data-testid="wf-boss-toast">
       {toastError ? <Warning size={16} aria-hidden /> : <CheckCircle size={16} weight="fill" aria-hidden />}
       <span className="wf-boss-toast-text" data-user-text>{toastError || toast?.text}</span>
@@ -214,6 +262,8 @@ export function BossPacks(props: BossPacksProps) {
         <X size={13} aria-hidden />
       </button>
     </div>
+    </div>
+    </OnBody>
   ) : null;
 
   if (hasOwn && hidden && !expanded) {
@@ -277,19 +327,21 @@ export function BossPacks(props: BossPacksProps) {
             See all <CaretRight size={11} weight="bold" aria-hidden />
           </button>
           <span className="wf-boss-menu">
-            <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm wf-btn-icon" aria-label="More"
-                    aria-expanded={menu} title="More" data-testid="wf-boss-strip-menu" onClick={() => setMenu(!menu)}>
+            <button ref={stripMenuRef} type="button" className="wf-btn wf-btn-ghost wf-btn-sm wf-btn-icon" aria-label="More"
+                    aria-haspopup="menu" aria-expanded={menu} title="More" data-testid="wf-boss-strip-menu"
+                    onClick={() => setMenu(!menu)}>
               <DotsThree size={14} weight="bold" aria-hidden />
             </button>
-            {menu ? (
-              <span className="wf-pop wf-boss-pop" role="menu">
+            <Popover anchor={stripMenuRef} open={menu} onClose={() => setMenu(false)} label="BOSS workflows"
+                     role="menu" width={220} testId="wf-boss-strip-pop">
+              <div className="wf-boss-menu-list">
                 <button type="button" role="menuitem" className="wf-btn wf-btn-ghost wf-btn-sm" data-testid="wf-boss-hide"
                         title="Hide the strip in this project; a BOSS workflows link stays"
                         onClick={() => { writeHidden(projectId, true); setHidden(true); setMenu(false); }}>
                   <EyeSlash size={13} aria-hidden /> Hide for this project
                 </button>
-              </span>
-            ) : null}
+              </div>
+            </Popover>
           </span>
         </div>
       )}
@@ -332,11 +384,16 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
   onStart: BossPacksProps["onStart"]; onOpen: (key: string) => void;
   onAdd: () => void; onSetupSample?: (packId: string) => void; onRemoved: () => Promise<void>;
 }) {
-  const state = p.state ?? (p.installed ? "added" : "ready");
+  const state = cardState(p);
   const Icon = state === "needs" ? LockSimple : (ICONS[p.icon ?? ""] ?? Package);
   const first = p.workflows[0]?.key ?? "";
-  const example = first ? examples[first] : null;
+  // A template (API partner onboarding) starts with its standard's example brief.
+  const briefKey = p.workflows[0]?.brief_key ?? "";
+  const example = first ? (examples[first] ?? (briefKey ? examples[briefKey] : null)) : null;
+  // Locked on a document the Knowledge Graph lacks: the one action goes there (no sample to add).
+  const kgFix = state === "needs" && !(p.samples ?? []).length ? knowledgeFix(p) : null;
   const [menu, setMenu] = useState(false);
+  const menuRef = useRef<HTMLButtonElement | null>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
@@ -417,6 +474,11 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
                     title="See what it adds, then add" onClick={onAdd}>
               <DownloadSimple size={13} aria-hidden /> Add
             </button>
+          ) : kgFix ? (
+            <a className="wf-btn wf-btn-sm" data-testid={`wf-boss-kg-${p.id}`} href={knowledgeHref(kgFix.tab)}
+               title={`${kgFix.detail} Add comes back here once it is in.`}>
+              <BookOpen size={13} aria-hidden /> {kgFix.label ?? "Open Knowledge Graph"}
+            </a>
           ) : (
             <button type="button" className="wf-btn wf-btn-sm" data-testid={`wf-boss-add-${p.id}`}
                     title="Loads the sample, then adds the pack" onClick={onAdd}>
@@ -467,12 +529,14 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
         ) : null}
         {canRemove ? (
           <span className="wf-boss-menu">
-            <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm wf-btn-icon" aria-label={`More for ${p.name}`}
-                    title="More" aria-expanded={menu} data-testid={`wf-boss-menu-${p.id}`} onClick={() => setMenu(!menu)}>
+            <button ref={menuRef} type="button" className="wf-btn wf-btn-ghost wf-btn-sm wf-btn-icon" aria-label={`More for ${p.name}`}
+                    title="More" aria-haspopup="menu" aria-expanded={menu} data-testid={`wf-boss-menu-${p.id}`}
+                    onClick={() => setMenu(!menu)}>
               <DotsThree size={14} weight="bold" aria-hidden />
             </button>
-            {menu ? (
-              <span className="wf-pop wf-boss-pop" role="menu">
+            <Popover anchor={menuRef} open={menu} onClose={() => setMenu(false)} label={`More for ${p.name}`}
+                     role="menu" width={220} testId={`wf-boss-pop-${p.id}`}>
+              <div className="wf-boss-menu-list">
                 {first ? (
                   <button type="button" role="menuitem" className="wf-btn wf-btn-ghost wf-btn-sm"
                           onClick={() => { setMenu(false); onOpen(first); }}>
@@ -485,8 +549,8 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
                         onClick={() => { setMenu(false); setAsking(true); }}>
                   <Trash size={13} aria-hidden /> Remove from project
                 </button>
-              </span>
-            ) : null}
+              </div>
+            </Popover>
           </span>
         ) : null}
       </div>
@@ -498,7 +562,7 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
             <Trash size={13} aria-hidden /> {busy ? "Removing…" : "Remove"}
           </button>
           <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" title="Keep it in this project"
-                  onClick={() => setAsking(false)}>Cancel</button>
+                  onClick={() => setAsking(false)}><X size={13} aria-hidden /> Cancel</button>
         </div>
       ) : null}
       {said ? <p className="wf-pack-said" role="alert" data-tone="error">{said}</p> : null}
@@ -573,6 +637,7 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
         : locked ? "Add as Waiting" : "Add to project";
 
   return (
+    <OnBody>
     <div className="wf-modal-backdrop" role="presentation"
          onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
       <div className="wf-modal wf-boss-dialog" role="dialog" aria-modal="true" aria-labelledby="wf-boss-dialog-title"
@@ -591,7 +656,9 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
         {loadError ? (
           <p className="wf-lib-error" role="alert" data-testid="wf-boss-preview-error">
             <Warning size={14} aria-hidden /> <span data-user-text>{loadError}</span>
-            <button type="button" className="wf-link" onClick={() => void read()}>Retry</button>
+            <button type="button" className="wf-link" title="Read what it adds again" onClick={() => void read()}>
+              <ArrowClockwise size={12} aria-hidden /> Retry
+            </button>
           </p>
         ) : !preview ? (
           <p className="wf-lib-muted" data-testid="wf-boss-preview-loading">Reading what it adds…</p>
@@ -706,6 +773,25 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
                   </div>
                 </>
               ) : null}
+              <span className="wf-boss-lbl">Set for you</span>
+              <div className="wf-boss-chips" data-testid="wf-boss-chips">
+                <span className="wf-tag" data-kind="yours" data-testid="wf-boss-chip-project"
+                      title={`Adds to the project you are in (${projectId}). Open the Library in another project to add it there.`}>
+                  <FolderSimple size={12} aria-hidden /> Project · <span data-user-text>{projectId}</span>
+                </span>
+                <span className="wf-tag" data-kind="standard" data-testid="wf-boss-chip-updates"
+                      title="Takes BOSS's newer versions by itself until you change it; then an update waits for you">
+                  <ArrowClockwise size={12} aria-hidden /> Updates · from BOSS
+                </span>
+                <span className="wf-tag" data-kind="yours" data-testid="wf-boss-chip-agents"
+                      title={preview.adds.agents.length
+                        ? preview.adds.agents.map((a) => `${a.name}${a.new ? " (new)" : " (here)"}`).join(", ")
+                        : "Its steps use the agents this project already has"}>
+                  <Robot size={12} aria-hidden /> Agents · {preview.adds.agents.length
+                    ? `${preview.adds.agents.filter((a) => a.new).length} new, ${preview.adds.agents.filter((a) => !a.new).length} here`
+                    : "yours"}
+                </span>
+              </div>
               {preview.adds.skills.some((k) => k.owner) ? (
                 <p className="wf-boss-note" data-testid="wf-boss-owner-note">
                   <LockSimple size={13} aria-hidden /> Skills marked "needs an Owner" stay off; the workflows using them wait for an Owner.
@@ -725,8 +811,9 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
         <div className="wf-boss-foot">
           {onSetupSample && samples.length ? (
             <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" disabled={busy}
+                    title="A new project with this pack, its sample data and targets"
                     onClick={() => { onClose(); onSetupSample(pack.id); }}>
-              Set up the sample project instead
+              <Rocket size={13} aria-hidden /> Set up the sample project instead
             </button>
           ) : null}
           <span className="wf-lib-spacer" />
@@ -738,6 +825,7 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
         </div>
       </div>
     </div>
+    </OnBody>
   );
 }
 

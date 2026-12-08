@@ -471,14 +471,31 @@ SAMPLES: dict[str, tuple[str, str]] = {
 }
 
 
-#: WHAT A PACK RUNS ON THAT IS THE TEAM'S OWN DOCUMENT, not something Add can supply: said in
-#: the confirm, never a lock (the pack adds; a run asks for the document).
-KNOWLEDGE_NEEDS: dict[str, tuple[tuple[str, str, str], ...]] = {
+#: WHAT A PACK RUNS ON THAT IS THE TEAM'S OWN DOCUMENT, not something Add can supply:
+#: key -> (label, detail, the card's action). Met once the project's Knowledge Graph holds a
+#: confirmed document; until then the card is LOCKED like any unmet need (UI walk L-2: a
+#: "ready" card whose own needs said "not set up" offered a plain Add), and its one action opens
+#: Knowledge Graph › Documents, where the shipped sample rulebook loads.
+KNOWLEDGE_NEEDS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
     "banking-regulatory": (("knowledge:regulation", "A regulation in Knowledge Graph",
-                            "Add a regulation in Knowledge Graph › Documents; a run traces it."),),
+                            "Add a regulation in Knowledge Graph › Documents; a run traces it.",
+                            "Add a regulation"),),
     "rulebook-extraction": (("knowledge:rulebook", "A rulebook in Knowledge Graph",
-                             "Upload a rulebook in Knowledge Graph › Documents; a run reads it."),),
+                             "Load the sample rulebook, or upload yours, in Knowledge Graph › "
+                             "Documents; a run reads it.",
+                             "Load sample"),),
 }
+
+
+def _has_document(connection: Connection, project_id: str) -> bool:
+    """The project's Knowledge Graph holds a confirmed document (a regulation, a rulebook)."""
+    try:
+        with connection.begin_nested():
+            return connection.execute(
+                text("SELECT 1 FROM kg_nodes WHERE project_id = :p AND kind = 'document' "
+                     "AND valid_to IS NULL LIMIT 1"), {"p": project_id}).first() is not None
+    except Exception:  # noqa: BLE001 — an install without the graph has no document
+        return False
 
 
 def load_pack_sample(connection: Connection, project_id: str, sample_key: str,
@@ -520,10 +537,14 @@ def _needs(connection: Connection, project_id: str, contents: dict[str, Any]) ->
                         "ok": True, "note": None if have else "added",
                         "detail": f"The {pack} ontology pack: the kinds its steps read and "
                                   "write." + ("" if have else " Adding the pack adds it.")})
-    for key, label, detail in KNOWLEDGE_NEEDS.get(shipped.pack_id if shipped else "", ()):
-        out.append({"key": key, "label": label, "ok": False, "optional": True,
-                    "note": "add one to run it", "detail": detail,
-                    "fix": {"kind": "knowledge", "area": "knowledge"}})
+    knowledge = KNOWLEDGE_NEEDS.get(shipped.pack_id if shipped else "", ())
+    have_document = _has_document(connection, project_id) if knowledge else False
+    for key, label, detail, action in knowledge:
+        out.append({"key": key, "label": label, "ok": have_document,
+                    "note": None if have_document else "not in Knowledge Graph", "detail": detail,
+                    "fix": None if have_document else {
+                        "kind": "knowledge", "area": "knowledge", "tab": "documents",
+                        "label": action}})
     sample = list(shipped.samples) if shipped else []
     for wf in contents["workflows"]:
         entry = wf.get("entry") or {}
@@ -720,6 +741,8 @@ def list_packs(connection: Connection, project_id: str, *,
             "updated_at": row["updated_at"].isoformat() if row.get("updated_at") else None,
             "workflows": [{"key": w["key"], "name": w["name"], "description": w["description"],
                            "standard": bool(w.get("standard")),
+                           # A template's start form (and its example brief) is its standard's.
+                           "brief_key": w.get("brief_key") or None,
                            "steps": _step_line(w["spec"]),
                            "step_count": len(_step_line(w["spec"], limit=1000)),
                            "inputs": _inputs(w["spec"]),
@@ -794,7 +817,8 @@ def pack_state(connection: Connection, project_id: str, contents: dict[str, Any]
                rows: list[dict[str, Any]], needs: list[dict[str, Any]]) -> str:
     """ready | needs | waiting | added | update — the card's state here (wireframes A1).
 
-    needs: a connector is missing and the pack has a sample that brings it (the locked card).
+    needs: a connector is missing and the pack has a sample that brings it, or a document it
+    runs on is not in the Knowledge Graph yet (the locked card).
     waiting: added, and something it calls is still missing (published once it exists)."""
     shipped: Optional[ShippedPack] = contents.get("shipped")
     missing = [n for n in needs if not n.get("ok") and not n.get("optional")]
@@ -804,6 +828,8 @@ def pack_state(connection: Connection, project_id: str, contents: dict[str, Any]
             return "added"
         if not missing:
             return "ready"
+        if any(str(n.get("key", "")).startswith("knowledge:") for n in missing):
+            return "needs"
         from .knowledge.ontology_packs import has_pack
 
         given = all(has_pack(connection, project_id=project_id, pack_id=p)
