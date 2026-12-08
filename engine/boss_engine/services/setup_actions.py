@@ -1090,19 +1090,24 @@ def _key_proof(connection: Any, settings: Any, project_id: str, provider: str, *
     local = provider in setup_view.LOCALS
 
     def prove(bound) -> dict[str, Any]:
-        if env_name:
-            from .env_refs import assert_may_send
-            assert_may_send(env_name, details["endpoint"])
-        elif not local and api_key:
-            from urllib.parse import urlsplit
-            from .env_refs import CredentialMisdirected, destination_allowed, provider_binding
+        try:
+            if env_name:
+                from .env_refs import assert_may_send
+                assert_may_send(env_name, details["endpoint"])
+            elif not local and api_key:
+                from urllib.parse import urlsplit
+                from .env_refs import CredentialMisdirected, destination_allowed, provider_binding
 
-            host = (urlsplit(details["endpoint"]).hostname or "").lower().rstrip(".")
-            binding = provider_binding(
-                provider, [host] if provider == "custom" and host else (),
-                allow_private_http=(provider == "custom"))
-            if not destination_allowed(binding, details["endpoint"]):
-                raise CredentialMisdirected("Your model key", binding, host, details["endpoint"])
+                host = (urlsplit(details["endpoint"]).hostname or "").lower().rstrip(".")
+                binding = provider_binding(
+                    provider, [host] if provider == "custom" and host else (),
+                    allow_private_http=(provider == "custom"))
+                if not destination_allowed(binding, details["endpoint"]):
+                    raise CredentialMisdirected("Your model key", binding, host,
+                                                details["endpoint"])
+        except Exception as refused:
+            # BOSS's own send rule refused the destination: nothing was sent, nothing billed.
+            raise setup_checks.RequestNotSent(str(refused), "blocked") from refused
         result = setup_checks.complete_once(api=api, endpoint=details["endpoint"],
             api_key=str(bound.get("credential") or ""), model=details["model"], http=http)
         result["usage"] = {**result.get("usage", {}), "provider": provider}

@@ -377,22 +377,50 @@ class ConnectionSpend(TypedDecisionSpend):
         thread = spawn_thread(heartbeat, name="connection-proof-heartbeat", daemon=True, start=False)
         thread.start()
         proof = {}
+        not_sent = ""
         try:
             proof = call(bound)
             if not isinstance(proof, dict):
                 raise RuntimeError("Connection proof returned no typed result.")
         except Exception as error:
+            from .setup_checks import RequestNotSent
+
+            if isinstance(error, RequestNotSent):
+                not_sent = error.kind or "boss_bug"
             errors.append(self._safe_error(error))
         finally:
             stop.set()
             thread.join()
+        if not errors and proof.get("ok") is not True and proof.get("not_sent"):
+            # setup_checks.complete_once reports a proven-unsent request in its result.
+            not_sent = str(proof["not_sent"])
+            errors.append(self._safe_error(RuntimeError(str(proof.get("error") or not_sent))))
         model = str((self.candidate.get("supported_models") or [""])[0])
         label = provider_label(provider)
         self.outcome = outcome_of(
-            proof if not errors else {"ok": None, "error": str(errors[0])},
+            proof if not errors else {"ok": None, "error": str(errors[0]),
+                                      "not_sent": not_sent},
             model=model, provider=label, credential=self.credential,
         )
         try:
+            if not_sent:
+                # PROVABLY NEVER SENT (setup_checks.RequestNotSent): the provider was not asked,
+                # so nothing can have been billed. Settle at zero and release the hold — never
+                # "billing unknown" for a request that never left BOSS.
+                self.commit(lambda c: self._fail(
+                    c, authority, errors[0], event_type="connection.proof_not_sent"))
+                self.commit(lambda c: self.receipts.merge_result(
+                    c, authority.receipt_id, {"connection_outcome": self.outcome}))
+                return {
+                    "ok": False,
+                    "state": "unreachable" if not_sent == "unreachable" else "failed",
+                    "receipt_id": authority.receipt_id,
+                    "error": str(errors[0]),
+                    "not_sent": not_sent,
+                    "reconciliation_required": False,
+                    "outcome": self.outcome,
+                    "summary": self.outcome["summary"],
+                }
             if errors:
                 raise errors[0]
             # HTTP authentication/rate/model rejection is explicit no-completion
@@ -652,7 +680,10 @@ def outcome_of(proof, *, model, provider, credential="", cost_basis=None):
         "tokens": {k: usage[k] for k in ("prompt_tokens", "completion_tokens")
                    if _count(usage.get(k))},
     }
-    if proof.get("ok") is True:
+    if proof.get("not_sent"):
+        outcome["kind"] = "not_sent"
+        outcome["not_sent"] = str(proof["not_sent"])
+    elif proof.get("ok") is True:
         outcome["kind"] = "replied_ok"
         outcome["cost_basis"] = cost_basis
     elif proof.get("ok") is False and status in REFUSED_STATUSES:
@@ -680,6 +711,16 @@ def describe_outcome(outcome, provider="The provider"):
             return (f"{provider} replied OK, but BOSS has no price for {model}; the cost was "
                     "estimated conservatively and labelled unpriced.")
         return f"{provider} replied OK with {model}."
+    if kind == "not_sent":
+        cause = outcome.get("not_sent")
+        detail = f" ({message[:160]})" if message else ""
+        if cause == "unreachable":
+            head = f"BOSS could not reach {provider}{detail}"
+        elif cause == "blocked":
+            head = f"BOSS did not send the check to {provider}{detail}"
+        else:
+            head = f"A BOSS bug stopped the check before it was sent to {provider}{detail}"
+        return f"{head}. Nothing was sent, so nothing was billed and no hold remains."
     if kind == "refused":
         if "credit" in lowered or "balance" in lowered or "billing" in lowered or status == 402:
             why = "credit balance too low"

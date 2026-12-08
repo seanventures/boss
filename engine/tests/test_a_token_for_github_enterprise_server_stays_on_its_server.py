@@ -143,12 +143,15 @@ def test_a_name_that_rebinds_to_metadata_after_the_paste_is_refused_at_connect(m
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     sent: list[dict] = []
 
-    def request(method, url, *, headers=None, json=None, timeout=None, follow_redirects=None,
-                extensions=None):
-        sent.append({"url": url, "headers": headers, "extensions": extensions})
+    def handler(request):
+        # THE REAL CLIENT RUNS (setup_checks.TRANSPORT): a stand-in for httpx.request() once
+        # accepted `extensions`, which the real one does not (laptop P0, 2026-12-08).
+        sent.append({"url": str(request.url), "headers": request.headers,
+                     "extensions": {k: v for k, v in request.extensions.items()
+                                    if k == "sni_hostname"}})
         return httpx.Response(200, json={"login": "gw-bot"})
 
-    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(setup_checks, "TRANSPORT", httpx.MockTransport(handler))
     url = "https://rebind.example/api/v3/user"
     first = setup_checks.default_http("GET", url, headers={"Authorization": "token x"})
     assert first.status == 200
@@ -180,8 +183,8 @@ def test_a_private_server_the_operator_listed_is_pinned_and_reached(monkeypatch)
     monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a, **k: [
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.20.30.40", port))])
     sent: list[str] = []
-    monkeypatch.setattr(httpx, "request", lambda method, url, **k: (
-        sent.append(url), httpx.Response(200, json={}))[1])
+    monkeypatch.setattr(setup_checks, "TRANSPORT", httpx.MockTransport(lambda request: (
+        sent.append(str(request.url)), httpx.Response(200, json={}))[1]))
     refused = setup_checks.default_http("GET", "https://ghes.corp.example/api/v3/user", headers={})
     assert refused.status == 0 and not sent
     monkeypatch.setenv(setup_actions.PRIVATE_SERVERS_ENV, "ghes.corp.example")
