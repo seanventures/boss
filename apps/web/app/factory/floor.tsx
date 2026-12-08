@@ -20,6 +20,7 @@ import { GatedButton } from "../../components/gated";
 import { NEW_BUILD_TIP, openNewProject } from "../../lib/compose-links";
 import { useIdentityVersion } from "../../lib/use-agent-identities";
 import { AttentionCard } from "../agents/attention-card";
+import { twinNotes } from "../../lib/attention-twins";
 import { splitAttention } from "../agents/live-board";
 import { AgFaceStack } from "../agents/agent-face";
 import { RunFace, nameOf } from "../agents/run-face";
@@ -278,6 +279,7 @@ export function FloorView({ projectId, actor, floor, error, loading, refresh, pa
   const split = splitAttention(attention);
   const decisions = split.decisions;
   const cards = [...split.stopped, ...(moreCards ? decisions : decisions.slice(0, CARDS_SHOWN))];
+  const twins = twinNotes(cards);
   const grouped = builds.length > GROUP_AT;
   const rows = grouped || moreRows ? builds : builds.slice(0, ROWS_SHOWN);
   const stoppedShown = moreStopped ? stopped : stopped.slice(0, STOPPED_SHOWN);
@@ -331,6 +333,7 @@ export function FloorView({ projectId, actor, floor, error, loading, refresh, pa
               {cards.map((a) => (
                 <AttentionCard key={a.id} item={a} projectId={projectId} actor={actor}
                                enter={!firstIds.current?.has(a.id)} still={stillCard.get(a.id)} orgId={orgId}
+                               twin={twins.get(a.id)}
                                onDone={() => { setGone((g) => new Set(g).add(a.id)); refresh(); }}
                                onRefresh={refresh} />
               ))}

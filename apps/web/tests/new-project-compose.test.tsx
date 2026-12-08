@@ -211,7 +211,7 @@ describe("the plan's rules", () => {
     // The PRD approval is the panel's own decision, not one of yours.
     expect(t.find((s) => s.id === "spec_review")!.who.kind).not.toBe("you");
     // Every build asks to merge: that is one of your approvals, not a step of the workflow.
-    expect(plan.counts(t)).toEqual({ steps: 10, approvals: 2 });
+    expect(plan.counts(t)).toEqual({ steps: 10, approvals: 2, prs: 1 });
   });
 
   it("says a change as a change, and keeps what works after the build", () => {
@@ -220,7 +220,7 @@ describe("the plan's rules", () => {
     expect(t.map((s) => s.name)).toEqual(["Scope the change", "Build on its branch", "Keep what works", "Merge",
                                           "Preview", "Report", "Deploy", "Notify"]);
     expect(t[1].line).toBe("Adds to Lead-Triage Inbox — no re-scaffold");
-    expect(plan.counts(t)).toEqual({ steps: 6, approvals: 2 });
+    expect(plan.counts(t)).toEqual({ steps: 6, approvals: 2, prs: 1 });
     for (const route of [plan.QUICK, plan.SPEC]) {
       expect(plan.routeTimeline(route, "X").some((s) => s.keep)).toBe(true);
     }
@@ -289,7 +289,7 @@ describe("the plan counts every time you are asked, from the server's one answer
     const t = plan.timelineOf({ steps: w.steps!, mode: "add", app: "X", asks: asksYou });
     expect(t.map((x) => x.id)).toEqual(["meeting", "spec-meeting", "build", "keep", "merge-build", "preview", "report", "deploy", "notify"]);
     expect(t[0].who).toEqual({ kind: "agent", role: "pm" });
-    expect(plan.counts(t)).toEqual({ steps: 6, approvals: 3 });
+    expect(plan.counts(t)).toEqual({ steps: 6, approvals: 3, prs: 1 });
   });
 
   it("Lands as says what the build really does to the app's PR", () => {
@@ -355,7 +355,7 @@ describe("a new app", () => {
     expect($('[data-testid="np-ready"]')?.textContent).toContain("Models ready");
     // No history: no price is guessed.
     expect($('[data-testid="np-cost"]')?.textContent).not.toContain("cost");
-    expect($('[data-testid="np-cost"]')?.textContent).toContain("10 steps, you approve 2 times");
+    expect($('[data-testid="np-cost"]')?.textContent).toContain("10 steps + PR, you approve 2 times");
     expect($('[data-testid="np-deploy-note"]')?.textContent).toBe("Nothing deploys without your approval.");
   });
 

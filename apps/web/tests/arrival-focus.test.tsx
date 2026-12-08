@@ -10,7 +10,7 @@ import React, { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ARRIVED_ATTR, KG_FOCUS, useArrivalFocus, wantedPlace } from "../lib/arrival-focus";
+import { ARRIVED_ATTR, KG_FOCUS, arriveAt, useArrivalFocus, wantedPlace } from "../lib/arrival-focus";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,7 +29,7 @@ function Page() {
   const box = useRef<HTMLElement | null>(null);
   const [late, setLate] = useState(false);
   showLate = setLate;
-  useArrivalFocus(KG_FOCUS, box, { timeoutMs: 500 });
+  useArrivalFocus(KG_FOCUS, box, { timeoutMs: 500, settleMs: 10 });
   return (
     <section ref={box}>
       <p>Assign the banking-regulatory pack first.</p>
@@ -112,5 +112,90 @@ describe("arrival focus", () => {
     expect(place()!.getAttribute(ARRIVED_ATTR)).toBe("true");
     expect(document.activeElement?.getAttribute("data-testid")).toBe("load");
     expect(new URLSearchParams(window.location.search).get("kg_focus")).toBeNull();
+  });
+
+  it("drops the parameter so the router learns it: no Next state rides along (re-walk 3 Q-6)", async () => {
+    window.history.replaceState({ __NA: true }, "", "/?area=knowledge&kg_tab=documents&kg_focus=dq-rulebook");
+    (HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = vi.fn();
+    const replace = vi.spyOn(window.history, "replaceState");
+    await mount();
+    await act(async () => { showLate(true); });
+    await wait(40);
+    const drop = replace.mock.calls.find((c) => !String(c[2]).includes("kg_focus"));
+    expect(drop?.[0]).toBeNull();
+    replace.mockRestore();
+  });
+});
+
+/** A ResizeObserver the test drives: `grow()` reports a size change to every observer. */
+class FakeResizeObserver {
+  static all: FakeResizeObserver[] = [];
+  watched: Element[] = [];
+  constructor(private cb: ResizeObserverCallback) { FakeResizeObserver.all.push(this); }
+  observe(el: Element) { this.watched.push(el); if (this.watched.length === 1) queueMicrotask(() => this.cb([], this as unknown as ResizeObserver)); }
+  unobserve() {}
+  disconnect() { this.watched = []; FakeResizeObserver.all = FakeResizeObserver.all.filter((o) => o !== this); }
+  static grow() { for (const o of [...FakeResizeObserver.all]) if (o.watched.length) o.cb([], o as unknown as ResizeObserver); }
+}
+
+describe("arrival survives the page growing above the place (re-walk 3 N-2)", () => {
+  const realRO = globalThis.ResizeObserver;
+  afterEach(() => { (globalThis as { ResizeObserver?: unknown }).ResizeObserver = realRO; FakeResizeObserver.all = []; });
+
+  function placeIn(): HTMLElement {
+    host = document.createElement("div");
+    host.innerHTML = '<section><div data-testid="place"><button type="button" data-testid="load">Load</button></div></section>';
+    document.body.appendChild(host);
+    return host.querySelector<HTMLElement>('[data-testid="place"]')!;
+  }
+
+  it("re-aligns while panels above it grow, and marks it only once the layout has settled", async () => {
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
+    const scrolled = vi.fn();
+    (HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = scrolled;
+    const el = placeIn();
+    arriveAt(el, { settleMs: 60, maxMs: 2000 });
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(document.activeElement?.getAttribute("data-testid")).toBe("load");
+    // Its ancestors are watched: anything above it growing grows one of them.
+    expect(FakeResizeObserver.all[0].watched).toContain(host);
+    await wait(5);
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => { FakeResizeObserver.grow(); });
+      await wait(30);
+      expect(el.getAttribute(ARRIVED_ATTR)).toBeNull();
+    }
+    expect(scrolled.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(scrolled.mock.calls.at(-1)?.[0]).toMatchObject({ block: "center" });
+    await wait(90);
+    expect(el.getAttribute(ARRIVED_ATTR)).toBe("true");
+    const after = scrolled.mock.calls.length;
+    await act(async () => { FakeResizeObserver.grow(); });
+    await wait(30);
+    expect(scrolled.mock.calls.length).toBe(after);
+  });
+
+  it("a page that never stops growing is still marked, at the bound", async () => {
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
+    (HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = vi.fn();
+    const el = placeIn();
+    arriveAt(el, { settleMs: 50, maxMs: 120 });
+    for (let i = 0; i < 6; i += 1) { await act(async () => { FakeResizeObserver.grow(); }); await wait(25); }
+    expect(el.getAttribute(ARRIVED_ATTR)).toBe("true");
+  });
+
+  it("the person's own scroll wins: a wheel stops the re-aligning and marks it", async () => {
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
+    const scrolled = vi.fn();
+    (HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = scrolled;
+    const el = placeIn();
+    arriveAt(el, { settleMs: 500, maxMs: 2000 });
+    await wait(5);
+    await act(async () => { window.dispatchEvent(new Event("wheel")); });
+    expect(el.getAttribute(ARRIVED_ATTR)).toBe("true");
+    const after = scrolled.mock.calls.length;
+    await act(async () => { FakeResizeObserver.grow(); });
+    await wait(30);
+    expect(scrolled.mock.calls.length).toBe(after);
   });
 });

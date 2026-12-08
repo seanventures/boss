@@ -35,6 +35,7 @@ import { SeverityTag, TicketChip } from "../acceptance-report";
 import { Failed, Loading } from "./kit";
 import type { PxCtx } from "./project-page";
 import "../acceptance.css";
+import { replaceUrl } from "../../lib/url-write";
 
 type Status = "live" | "open" | "in_followup" | "fixed" | "waived" | "merged" | "all";
 const STATUS_WORDS: Record<Status, string> = {
@@ -58,7 +59,7 @@ function writeParam(k: string, v: string): void {
   try {
     const url = new URL(window.location.href);
     if (v) url.searchParams.set(k, v); else url.searchParams.delete(k);
-    window.history.replaceState(window.history.state, "", url.toString());
+    replaceUrl(url.toString());
   } catch { /* non-browser */ }
 }
 

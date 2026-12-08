@@ -21,6 +21,7 @@ import { openPlan } from "../../lib/converse-doors";
 import type { AttentionItem, LiveBoardState, Mission, Outcome } from "../../lib/agents-live-board";
 import { useIdentityVersion } from "../../lib/use-agent-identities";
 import { AttentionCard } from "./attention-card";
+import { twinNotes } from "../../lib/attention-twins";
 import { MissionRow, faceMatches, rowAnimates } from "./mission-row";
 import { RunFace, nameOf } from "./run-face";
 import { TeamZones } from "./team-zones";
@@ -192,6 +193,7 @@ export function LiveBoardView({ projectId, actor, live, paused, focusId, search,
   const overflow = decisions.length > room;
   const hiddenDecisions = decisions.length - room;
   const cards = [...stopped, ...(moreCards ? decisions : decisions.slice(0, room))];
+  const twins = twinNotes(cards);
   const asking = stopped.length + decisions.length;
   const missions = sortMissions(board.missions);
   // Every build the Floor draws under BUILDING, with the Floor's row: same rows, same count.
@@ -264,7 +266,7 @@ export function LiveBoardView({ projectId, actor, live, paused, focusId, search,
                 <AttentionCard key={a.id} item={a} projectId={projectId} actor={actor}
                                enter={!firstIds.current?.has(a.id)} still={stillCard.get(a.id)}
                                focusKey={focus?.id === a.id ? focus.n : undefined} orgId={orgId}
-                               dim={!faceMatches(a.roleKey, search)}
+                               dim={!faceMatches(a.roleKey, search)} twin={twins.get(a.id)}
                                onDone={() => { setGone((g) => new Set(g).add(a.id)); refresh(); }}
                                onRefresh={refresh} />
               ))}

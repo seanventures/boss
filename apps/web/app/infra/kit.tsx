@@ -13,6 +13,7 @@ import { createPortal } from "react-dom";
 import type { AttentionItem } from "../../lib/agents-live-board";
 import type { Tone, Word } from "../../lib/infra-view";
 import { AttentionCard } from "../agents/attention-card";
+import { twinNotes } from "../../lib/attention-twins";
 import { useAreaKeydown } from "../../lib/area-keys";
 
 // ── URL state ───────────────────────────────────────────────────────────────────────────────
@@ -150,12 +151,14 @@ export function NeedsYou({ items, projectId, actor, orgId, onRefresh, testId }: 
   const [all, setAll] = useState(false);
   if (!items.length) return null;
   const shown = all ? items : items.slice(0, CARDS_SHOWN);
+  // Two cards that read the same say what tells them apart (re-walk 3 Q-8).
+  const twins = twinNotes(items);
   return (
     <section className="inf-needs" aria-label="Needs you" data-testid={testId}>
       <div className="inf-needs-cards">
         {shown.map((it) => (
           <AttentionCard key={it.id} item={it} projectId={projectId} actor={actor} orgId={orgId ?? undefined}
-                         onRefresh={onRefresh} onDone={onRefresh} />
+                         onRefresh={onRefresh} onDone={onRefresh} twin={twins.get(it.id)} />
         ))}
       </div>
       {items.length > CARDS_SHOWN && !all ? (

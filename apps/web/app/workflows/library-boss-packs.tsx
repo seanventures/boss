@@ -56,6 +56,18 @@ export function orderPacks(packs: MarketPack[]): MarketPack[] {
     || (STATE_ORDER[a.state ?? "ready"] ?? 0) - (STATE_ORDER[b.state ?? "ready"] ?? 0));
 }
 
+/**
+ * A CARD STAYS WHERE IT WAS DRAWN (re-walk 3 Q-11). Adding a pack re-sorts it (added sorts last),
+ * so the card the person just pressed Add on jumped from slot 2 to the end and another card slid
+ * under the pointer. Packs already on screen keep their places for as long as the list is open;
+ * a pack that is new to it goes after them, in `orderPacks` order. A fresh visit sorts afresh.
+ */
+export function keepPlaces(drawn: readonly string[], next: readonly MarketPack[]): MarketPack[] {
+  const at = new Map(drawn.map((id, i) => [id, i]));
+  const known = next.filter((p) => at.has(p.id)).sort((a, b) => at.get(a.id)! - at.get(b.id)!);
+  return [...known, ...next.filter((p) => !at.has(p.id))];
+}
+
 /** "1 workflow · 9 steps · 20 rules" — what the card's meta line says. */
 export function packFacts(p: MarketPack): string[] {
   const steps = p.workflows.reduce((n, w) => n + (w.step_count ?? w.steps.length), 0);
@@ -212,7 +224,13 @@ export function BossPacks(props: BossPacksProps) {
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  const ordered = useMemo(() => orderPacks(packs ?? []), [packs]);
+  const placed = useRef<{ projectId: string; ids: string[] }>({ projectId, ids: [] });
+  const ordered = useMemo(() => {
+    const drawn = placed.current.projectId === projectId ? placed.current.ids : [];
+    const next = keepPlaces(drawn, orderPacks(packs ?? []));
+    placed.current = { projectId, ids: next.map((p) => p.id) };
+    return next;
+  }, [packs, projectId]);
   const tags = useMemo(() => {
     const counts = new Map<string, number>();
     for (const p of ordered) for (const t of p.tags ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);

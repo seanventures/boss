@@ -23,7 +23,7 @@ describe("a workflow with its own merge step is asked to merge there, once", () 
     const t = timelineOf({ steps: ONBOARD, mode: "new", asks });
     expect(t.map((s) => s.name)).toEqual(["Build", "Review", "Merge", "Staging", "Contract tests"]);
     expect(t.find((s) => s.id === "merge")!.who.kind).toBe("you");
-    expect(counts(t)).toEqual({ steps: 5, approvals: 2 });
+    expect(counts(t)).toEqual({ steps: 5, approvals: 2, prs: 0 });
   });
 
   it("a workflow without one still asks after its build", () => {
