@@ -137,7 +137,9 @@ export type PackNeed = { key: string; label: string; ok: boolean; note: string |
   /** Said in the confirm, never a lock. Every other unmet need locks the card. */
   optional?: boolean;
   fix?: { kind: "sample"; keys: string[] } | { kind: "connector"; name: string }
-    | { kind: "knowledge"; area: string; tab?: string; label?: string } | null };
+    | { kind: "knowledge"; area: string; tab?: string; label?: string;
+        /** The place on that tab the fix lands on (`kg_focus`): scrolled to and marked. */
+        focus?: string } | null };
 export type PackSample = { key: string; label: string; detail: string };
 export type PackRules = { pack: string; name: string; count: number; schema: boolean;
   rulebook: string; includes: string[] };

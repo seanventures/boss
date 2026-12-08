@@ -23,9 +23,10 @@
  */
 import { GatedButton } from "../../components/gated";
 import React, { useEffect, useState } from "react";
-import { Copy } from "@phosphor-icons/react";
+import { Copy, Plus } from "@phosphor-icons/react";
 
 import type { Rack } from "../../lib/infra-view";
+import { hostLabel } from "../../lib/host-label";
 import { healthUrlHint, reloadUrlProblem } from "../../lib/config-target";
 import { DEFAULT_MANIFEST_PATH, targetFormProblem } from "../../lib/stack-deploy";
 import { showToast } from "../client-forms";
@@ -166,7 +167,7 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
               <label className="inf-field"><span>VM</span>
                 {vms.length ? (
                   <select name="host_id" value={vm} onChange={(e) => setVm(e.target.value)} data-testid="inf-target-vm">
-                    {vms.map((h) => <option key={h.id} value={h.id}>{h.name}{h.address ? `, ${h.address}` : ""}</option>)}
+                    {vms.map((h) => <option key={h.id} value={h.id}>{hostLabel(h)}</option>)}
                   </select>
                 ) : <span className="inf-muted" title="A stack runs on a verified machine">No ready machine</span>}
               </label>
@@ -225,7 +226,7 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
               <label className="inf-field" title="Files travel over SSH under the VM's pinned key; this machine writes locally"><span>VM</span>
                 <select name="host_id" value={cfgVm} onChange={(e) => setCfgVm(e.target.value)} data-testid="inf-target-config-vm">
                   <option value="">This machine</option>
-                  {vms.map((h) => <option key={h.id} value={h.id}>{h.name}{h.address ? `, ${h.address}` : ""}</option>)}
+                  {vms.map((h) => <option key={h.id} value={h.id}>{hostLabel(h)}</option>)}
                 </select></label>
             </div>
             <div className="inf-form-row">
@@ -285,6 +286,7 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
         )}
         <div className="inf-actions">
           <GatedButton permission="deployment_target:manage" type="submit" className="ag-btn ag-btn-primary" disabled={busy || (kind === "machine" && !vms.length)} data-testid="inf-target-create">
+            <Plus size={14} weight="bold" aria-hidden />
             {busy ? "Creating…" : "Create"}
           </GatedButton>
           <ErrorLine error={error} testId="inf-target-sheet-error" />

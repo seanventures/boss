@@ -24,6 +24,9 @@
 .smp-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 14px; cursor: pointer; text-align: left;
   border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-2); color: var(--ink-soft); }
 .smp-card:hover { border-color: var(--accent-line); }
+/* A sample on the way (wireframe H): greyed, not selectable, no actions. */
+.smp-card[data-soon] { cursor: default; opacity: .62; border-style: dashed; }
+.smp-card[data-soon]:hover { border-color: var(--border-strong); }
 .smp-card[data-on] { border-color: var(--accent-line); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent-line); }
 .smp-nm { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-title); font-weight: 600; color: var(--ink); }
 .smp-ln { margin: 0; font-size: var(--fs-body); line-height: 1.45; color: var(--muted); }
@@ -59,6 +62,10 @@
 .smp-connect input { width: 100%; box-sizing: border-box; font-size: var(--fs-ui); }
 .smp-col .smp-connect { grid-template-columns: minmax(0, 1fr); }
 /* Notes span the form; the check button keeps its own width (never a faint full-width bar). */
+/* What Use this gateway refused, in the form, at the field labels' size (re-walk N-9). */
+.smp-connect-plan { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-meta); }
+.smp-connect-plan p { margin: 0; display: flex; gap: 6px; align-items: flex-start; font-size: var(--fs-meta); line-height: 1.4; overflow-wrap: anywhere; }
+.smp-connect-plan svg { flex-shrink: 0; margin-top: 2px; }
 .smp-connect-note { grid-column: 1 / -1; margin: 0; display: flex; gap: 6px; align-items: flex-start; font-size: var(--fs-meta); }
 .smp-connect-go { justify-self: start; display: inline-flex; }
 .smp-connect[data-denied] label { opacity: .6; }

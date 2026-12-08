@@ -32,7 +32,12 @@ export type SampleItem = {
   setup: { state: JobState | null; done: number | null; total: number | null; job_id: string | null } | null;
 };
 
-export type SampleList = { enabled: boolean; items: SampleItem[] };
+/** A sample on the way (wireframe H's fifth card): shown greyed, "Coming soon", never set up. */
+export type SoonSample = { key: string; title: string; line: string; icon: string };
+
+export type SampleList = { enabled: boolean; items: SampleItem[];
+  /** Kept apart from `items`, so nothing that offers samples to set up (Presets) lists one. */
+  soon?: SoonSample[] };
 
 export type JobState = "running" | "done" | "partial" | "failed";
 export type RowState = "waiting" | "running" | "done" | "failed" | "skipped" | "owner";

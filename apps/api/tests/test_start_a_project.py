@@ -190,19 +190,27 @@ def test_a_project_nobody_can_read_is_refused(world, client):
 
 
 def test_one_hello_world_sample_per_organization(world, client, engine):
-    """Try a sample is one project per org (BOSSAPP-1014). The key is the sample, not the
-    name and not the sheet: a plain Hello World is left alone, a taken slug gets the next
-    name once, and a second press returns that same project."""
+    """Try a sample is one project per org (BOSSAPP-1014). The key is the sample, not the name
+    and not the sheet, and a second press returns that same project.
+
+    A HELLO WORLD MADE BEFORE SAMPLES CARRIED A KEY IS THE SAMPLE (UI re-walk S-3). Try a sample
+    used to make "Hello World" by name, at slug hello-world, with no key. This test once pinned
+    that such a project is "left alone": the gallery then said Set up beside the project BOSS had
+    made, and the next press made a second Hello World. The org's live, unkeyed project at the
+    sample's own slug is now recognised (projects.LEGACY_SAMPLE_SLUGS): the gallery says Open and
+    the next press stamps the key on it instead of making another."""
     with world.acting_as(world.ctx(world.owner)):
-        plain = client.post("/v1/projects", json={"name": "Hello World", "slug": "hello-world"})
-        assert plain.status_code == 201, plain.text
+        legacy = client.post("/v1/projects", json={"name": "Hello World", "slug": "hello-world"})
+        assert legacy.status_code == 201, legacy.text
+        listed = client.get("/v1/samples")
+        assert listed.status_code == 200, listed.text
+        hello = next(i for i in listed.json()["items"] if i["key"] == "hello-world")
+        assert hello["existing"] and hello["existing"]["project_id"] == legacy.json()["id"], hello
         first = client.post("/v1/projects", json={"name": "Hello World", "sample_key": "hello-world"})
         second = client.post("/v1/projects", json={"name": "Hello World", "sample_key": "hello-world"})
         assert first.status_code == 201 and second.status_code == 201, (first.text, second.text)
         sample_id = first.json()["id"]
-        assert second.json()["id"] == sample_id
-        assert sample_id != "hello-world"
-        assert first.json()["name"].startswith("Hello World")
+        assert sample_id == legacy.json()["id"] == second.json()["id"]
         # The key, not the requested name: asking again under another name is still that project.
         again = client.post("/v1/projects", json={"name": "Not Hello World", "sample_key": "hello-world"})
         assert again.status_code == 201 and again.json()["id"] == sample_id
@@ -212,12 +220,11 @@ def test_one_hello_world_sample_per_organization(world, client, engine):
         rows = db.execute(text(
             "SELECT p.id, p.sample_key FROM projects p "
             "JOIN workspaces w ON w.id = p.workspace_id "
-            "WHERE w.org_id = :o AND (p.id = 'hello-world' OR p.sample_key = 'hello-world')"),
+            "WHERE w.org_id = :o AND (p.slug = 'hello-world' OR p.sample_key = 'hello-world')"),
             {"o": world.org}).all()
     by_id = {row[0]: row[1] for row in rows}
-    assert by_id["hello-world"] is None
-    assert by_id[sample_id] == "hello-world"
-    assert list(by_id.values()).count("hello-world") == 1
+    # Adopted, once: the legacy project carries the key, and no second Hello World was made.
+    assert by_id == {sample_id: "hello-world"}
 
     # A deleted sample can be made again, once. The archived row gives the key up.
     with engine.begin() as db:

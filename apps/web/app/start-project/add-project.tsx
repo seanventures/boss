@@ -760,13 +760,13 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
                     pack in one action; the knowledge-graph presets stay only with samples off. */}
                 {galleryPresets.map((it) => (
                   <GatedButton key={it.key} permission="project:create" className="npx-opt" data-testid={`ap-preset-sample-${it.key}`} disabled={!!busy}
-                               title={it.line} onClick={() => { setWays(null); setGallery({ key: it.key }); }}>
+                               title={`${it.title} · ${it.line}`} onClick={() => { setWays(null); setGallery({ key: it.key }); }}>
                     <b>{it.title}</b><small>{it.existing ? "sample · you have it" : `sample · ${it.minutes} min`}</small>
                   </GatedButton>
                 ))}
                 {allPresets().filter((p) => !galleryOn || p.kind !== "knowledge_graph").map((p) => (
                   <GatedButton key={p.key} permission="project:create" className="npx-opt" data-testid={`ap-preset-${p.key}`} disabled={!!busy}
-                               title={p.kind === "knowledge_graph" ? "A knowledge-graph project, opened on its sample" : "A project with this brief, ready to Start"}
+                               title={`${p.title} · ${p.kind === "knowledge_graph" ? "A knowledge-graph project, opened on its sample" : "A project with this brief, ready to Start"}`}
                                onClick={() => void pickPreset(p)}>
                     <b>{busy === p.key ? "Creating…" : p.title}</b><small>{p.label}</small>
                   </GatedButton>

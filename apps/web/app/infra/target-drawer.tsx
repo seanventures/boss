@@ -14,6 +14,7 @@
 import { GatedButton, useGate } from "../../components/gated";
 import React, { useState } from "react";
 
+import { hostLabel } from "../../lib/host-label";
 import { deployHref, buildHref, useTargetDetail, type DeployRow, type Rack, type TargetDetail } from "../../lib/infra-view";
 import { PulseStrip } from "../observability/pulse-strip";
 import { navigate } from "../agents/live-util";
@@ -168,7 +169,7 @@ function MoveSheet({ t, projectId, actor, racks, onClose, onMoved }: {
         }}>
           <label className="inf-field"><span>Machine</span>
             <select value={hostId} onChange={(e) => setHostId(e.target.value)} data-testid="inf-move-host">
-              {choices.map((c) => <option key={c.id} value={c.id}>{c.name}{c.address ? `, ${c.address}` : ""}</option>)}
+              {choices.map((c) => <option key={c.id} value={c.id}>{hostLabel(c)}</option>)}
             </select></label>
           <div className="inf-actions">
             <GatedButton permission="deployment_target:manage" type="submit" className="ag-btn ag-btn-primary" disabled={busy} data-testid="inf-move-submit">Move</GatedButton>

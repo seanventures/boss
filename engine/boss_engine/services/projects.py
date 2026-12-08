@@ -36,21 +36,45 @@ def _sample_key(value: Any) -> str | None:
     return key
 
 
+#: SAMPLES MADE BEFORE A PROJECT CARRIED ITS SAMPLE KEY (BOSSAPP-1014): the slug BOSS gave that
+#: sample's project then. Try a sample made "Hello World" by name (slug hello-world) with no key,
+#: so the gallery said Set up beside a project it had made, and the next press would make a
+#: second one (UI re-walk S-3). The org's live, unkeyed project at that slug IS the sample: the
+#: read says so (Open) and the find-or-create stamps the key on it, once.
+LEGACY_SAMPLE_SLUGS: dict[str, str] = {"hello-world": "hello-world"}
+
+_SAMPLE_COLUMNS = ("p.id, p.workspace_id, w.org_id, p.name, p.slug, p.description, p.project_type, "
+                   "p.created_at, p.sample_key")
+
+
+def find_sample(connection, org_id: str, key: str) -> dict | None:
+    """The org's live project for this sample (the oldest), keyed or a legacy one at its
+    `LEGACY_SAMPLE_SLUGS` slug; None. Reads only: `_live_sample` adopts a legacy one."""
+    row = connection.execute(text(
+        f"SELECT {_SAMPLE_COLUMNS} FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
+        "WHERE w.org_id = :o AND p.sample_key = :k AND p.archived_at IS NULL "
+        "ORDER BY p.created_at, p.id LIMIT 1"), {"o": org_id, "k": key}).mappings().first()
+    legacy = LEGACY_SAMPLE_SLUGS.get(key)
+    if row is None and legacy:
+        row = connection.execute(text(
+            f"SELECT {_SAMPLE_COLUMNS} FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
+            "WHERE w.org_id = :o AND p.slug = :s AND p.sample_key IS NULL AND p.archived_at IS NULL "
+            "ORDER BY p.created_at, p.id LIMIT 1"), {"o": org_id, "s": legacy}).mappings().first()
+    return dict(row) if row is not None else None
+
+
 def _live_sample(connection, org_id: str, key: str) -> dict | None:
     """The org's live project for this sample, or None. An archived row gives the key up so a
-    deleted sample can be made again. Held under the org+key lock for the rest of the transaction."""
+    deleted sample can be made again; a legacy one (LEGACY_SAMPLE_SLUGS) is stamped with the key
+    here, so it is the sample from now on. Held under the org+key lock for the rest of the
+    transaction."""
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                        {"k": f"project.sample:{org_id}:{key}"})
-    row = connection.execute(text(
-        """
-        SELECT p.id, p.workspace_id, w.org_id, p.name, p.slug, p.description, p.project_type
-        FROM projects p
-        JOIN workspaces w ON w.id = p.workspace_id
-        WHERE w.org_id = :o AND p.sample_key = :k AND p.archived_at IS NULL
-        ORDER BY p.created_at, p.id
-        LIMIT 1
-        """), {"o": org_id, "k": key}).mappings().first()
+    row = find_sample(connection, org_id, key)
     if row is not None:
+        if row.get("sample_key") is None:
+            connection.execute(text("UPDATE projects SET sample_key = :k WHERE id = :id"),
+                               {"k": key, "id": row["id"]})
         return {"project_id": str(row["id"]), "workspace_id": str(row["workspace_id"]),
                 "org_id": str(row["org_id"]), "name": row["name"], "slug": row["slug"],
                 "description": row["description"], "project_type": row["project_type"],

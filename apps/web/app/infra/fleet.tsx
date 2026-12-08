@@ -12,6 +12,7 @@
  */
 import { useGate, GatedButton } from "../../components/gated";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ChatCircleDots, HardDrives, Plus } from "@phosphor-icons/react";
 
 import type { Polled } from "../../lib/factory-floor";
 import type { Fleet, Rack, Resident, StageAction } from "../../lib/infra-view";
@@ -148,7 +149,9 @@ export function FleetTab({ projectId, actor, url, go, query, fleet }: InfraTabPr
           <Empty testId="infra-fleet-empty">
             <span>No machines yet</span>
             {canWrite && pre?.outwardSshAllowed ? (
-              <GatedButton permission="host:manage" type="button" className="ag-btn" data-testid="inf-empty-add-host" onClick={() => openInfraAdd("server")}>Add a server</GatedButton>
+              <GatedButton permission="host:manage" type="button" className="ag-btn" data-testid="inf-empty-add-host"
+                           title="One line, one hand-over of access; the agent sets it up" onClick={() => openInfraAdd("server")}>
+                <HardDrives size={14} aria-hidden />Add a server</GatedButton>
             ) : null}
           </Empty>
         ) : null}
@@ -224,9 +227,10 @@ export function InfraAddMenu({ projectId, actor, go, fleet, url }: InfraTabProps
     <>
       {pre.outwardSshAllowed ? (
         <GatedButton permission="host:manage" className="ag-btn ag-btn-primary" data-testid="infra-add-server-btn"
-                     title="One line, one hand-over of access; the agent sets it up" onClick={pick("server")}>Add a server</GatedButton>
+                     title="One line, one hand-over of access; the agent sets it up" onClick={pick("server")}>
+          <HardDrives size={14} aria-hidden />Add a server</GatedButton>
       ) : null}
-      <Menu label="+ Add ▾" testId="infra-add" tip="Add a machine, an app target, a secret or an account" items={[
+      <Menu label="Add" icon={<Plus size={14} weight="bold" aria-hidden />} testId="infra-add" tip="Add a machine, an app target, a secret or an account" items={[
         { key: "server", label: "Server", testId: "infra-add-server", hidden: !pre.outwardSshAllowed,
           tip: "Add a server: name it, hand over access once, and the agent sets it up", onPick: pick("server") },
         { key: "host", label: "Host", testId: "infra-add-host", hidden: !pre.outwardSshAllowed,
@@ -282,7 +286,7 @@ export function InfraAskBoss({ fleet, projectId }: InfraTabProps & { fleet: Poll
   const ask = (question: string) => openDockAbout({ subject: { kind: "fleet", id: projectId }, question,
                                                      role: "Deployment Manager", history: "push" });
   return (
-    <Menu label="Ask BOSS" testId="infra-ask" tip="Ask the Deployment Manager about your machines and deploys" items={[
+    <Menu label="Ask BOSS" icon={<ChatCircleDots size={14} aria-hidden />} testId="infra-ask" tip="Ask the Deployment Manager about your machines and deploys" items={[
       ...fleetStarters(host).map((s, i) => ({ key: `s${i}`, label: s.label, testId: "infra-ask-starter", tip: s.question, onPick: () => ask(s.question) })),
       { key: "open", label: "Ask anything", testId: "infra-ask-open", tip: "Open the Deployment Manager", onPick: () => ask("") },
     ]} />

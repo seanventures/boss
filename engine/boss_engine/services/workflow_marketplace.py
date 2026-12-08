@@ -472,18 +472,19 @@ SAMPLES: dict[str, tuple[str, str]] = {
 
 
 #: WHAT A PACK RUNS ON THAT IS THE TEAM'S OWN DOCUMENT, not something Add can supply:
-#: key -> (label, detail, the card's action). Met once the project's Knowledge Graph holds a
-#: confirmed document; until then the card is LOCKED like any unmet need (UI walk L-2: a
-#: "ready" card whose own needs said "not set up" offered a plain Add), and its one action opens
-#: Knowledge Graph › Documents, where the shipped sample rulebook loads.
-KNOWLEDGE_NEEDS: dict[str, tuple[tuple[str, str, str, str], ...]] = {
+#: key -> (label, detail, the card's action, the place on Knowledge Graph › Documents that action
+#: lands on: the console scrolls to it and marks it, `kg_focus`, UI re-walk N-2). Met once the
+#: project's Knowledge Graph holds a confirmed document; until then the card is LOCKED like any
+#: unmet need (UI walk L-2: a "ready" card whose own needs said "not set up" offered a plain
+#: Add), and its one action opens Knowledge Graph › Documents, where the sample rulebook loads.
+KNOWLEDGE_NEEDS: dict[str, tuple[tuple[str, str, str, str, str], ...]] = {
     "banking-regulatory": (("knowledge:regulation", "A regulation in Knowledge Graph",
                             "Add a regulation in Knowledge Graph › Documents; a run traces it.",
-                            "Add a regulation"),),
+                            "Add a regulation", "add-regulation"),),
     "rulebook-extraction": (("knowledge:rulebook", "A rulebook in Knowledge Graph",
                              "Load the sample rulebook, or upload yours, in Knowledge Graph › "
                              "Documents; a run reads it.",
-                             "Load sample"),),
+                             "Load sample", "dq-rulebook"),),
 }
 
 
@@ -539,12 +540,12 @@ def _needs(connection: Connection, project_id: str, contents: dict[str, Any]) ->
                                   "write." + ("" if have else " Adding the pack adds it.")})
     knowledge = KNOWLEDGE_NEEDS.get(shipped.pack_id if shipped else "", ())
     have_document = _has_document(connection, project_id) if knowledge else False
-    for key, label, detail, action in knowledge:
+    for key, label, detail, action, focus in knowledge:
         out.append({"key": key, "label": label, "ok": have_document,
                     "note": None if have_document else "not in Knowledge Graph", "detail": detail,
                     "fix": None if have_document else {
                         "kind": "knowledge", "area": "knowledge", "tab": "documents",
-                        "label": action}})
+                        "label": action, "focus": focus}})
     sample = list(shipped.samples) if shipped else []
     for wf in contents["workflows"]:
         entry = wf.get("entry") or {}
@@ -739,15 +740,7 @@ def list_packs(connection: Connection, project_id: str, *,
             "publisher": contents["publisher"],
             "version": contents["version"],
             "updated_at": row["updated_at"].isoformat() if row.get("updated_at") else None,
-            "workflows": [{"key": w["key"], "name": w["name"], "description": w["description"],
-                           "standard": bool(w.get("standard")),
-                           # A template's start form (and its example brief) is its standard's.
-                           "brief_key": w.get("brief_key") or None,
-                           "steps": _step_line(w["spec"]),
-                           "step_count": len(_step_line(w["spec"], limit=1000)),
-                           "inputs": _inputs(w["spec"]),
-                           "objective": str(w["spec"].get("objective") or "")[:1200]}
-                          for w in contents["workflows"]],
+            "workflows": [workflow_row(w) for w in contents["workflows"]],
             "tags": contents["tags"],
             # Every org project it is in, counted; the ids are narrowed by the API to the
             # projects the person may add to (`visible_to`).
@@ -777,6 +770,22 @@ def list_packs(connection: Connection, project_id: str, *,
             out[-1]["installed_version"] = contents["version"] if state == "added" else None
     return out
 
+
+
+def workflow_row(w: dict[str, Any]) -> dict[str, Any]:
+    """One pack workflow as the Library card lists it (GET …?view=marketplace)."""
+    from .workflow_catalogue import brief_key_of
+
+    return {"key": w["key"], "name": w["name"], "description": w["description"],
+            "standard": bool(w.get("standard")),
+            # THE EXAMPLE BRIEF ITS TRY EXAMPLE STARTS WITH: a template's is its standard's, a
+            # catalogue entry's or gated standard's its own, a data pack's none. Read off the
+            # catalogue entry: the workflow row itself never carries the key (UI re-walk L-6).
+            "brief_key": brief_key_of(w.get("entry")),
+            "steps": _step_line(w["spec"]),
+            "step_count": len(_step_line(w["spec"], limit=1000)),
+            "inputs": _inputs(w["spec"]),
+            "objective": str(w["spec"].get("objective") or "")[:1200]}
 
 def _fit(shipped: Optional[ShippedPack], words: set[str]) -> int:
     """How many of the pack's fit words this project's name and repositories say (0 = none)."""
