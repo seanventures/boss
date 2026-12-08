@@ -105,6 +105,13 @@ class RemoteProfile:
                     "accept the provider's retention terms before code is sent to it")
         if int(self.spend_ceiling_usd_micros or 0) <= 0:
             return f"remote agent {self.name!r} has no spend ceiling"
+        if self.token_env:
+            # A profile saved before the token rule (an upgrade) shows why it cannot run, and
+            # what the operator sets, before any work is handed to it.
+            try:
+                _hold_token(self.token_env, self.base_url)
+            except RemoteAgentError as exc:
+                return f"remote agent {self.name!r}: {exc}"
         return None
 
 
@@ -154,14 +161,22 @@ def _hold_token(token_env: str, base_url: str) -> None:
     operator's own name is listed in BOSS_SECRET_REF_ENV_ALLOW) and the profile's base_url is
     one of that credential's hosts (BOSS_CREDENTIAL_HOSTS for an operator's name). Checked when
     the profile is saved and again before every request carries the token."""
-    from .env_refs import CredentialMisdirected, assert_may_send, env_name_allowed, refusal
+    from urllib.parse import urlsplit
 
+    from .env_refs import ALLOW_VAR, HOSTS_VAR, NEVER, NEVER_SHAPED, CredentialMisdirected, \
+        assert_may_send, env_name_allowed, refusal
+
+    own = token_env in NEVER or bool(NEVER_SHAPED.search(token_env))
+    fix = "" if own else (
+        f" To keep using it, the operator sets {ALLOW_VAR}={token_env} and "
+        f"{HOSTS_VAR}={token_env.lower()}="
+        f"{(urlsplit(base_url or '').hostname or '<host>')} on the host.")
     if not env_name_allowed(token_env):
-        raise RemoteAgentError(refusal(token_env))
+        raise RemoteAgentError(refusal(token_env) + fix)
     try:
         assert_may_send(token_env, base_url)
     except CredentialMisdirected as exc:
-        raise RemoteAgentError(str(exc)) from None
+        raise RemoteAgentError(str(exc) + fix) from None
 
 
 def _validate(name: str, provider: str, base_url: str, token_env: str, ceiling_usd: Any) -> int:

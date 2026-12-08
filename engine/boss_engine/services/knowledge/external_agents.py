@@ -152,18 +152,33 @@ def _claim_secret(connection: Connection, project_id: str, secret_ref: str, *,
     ).mappings().first()
     if not row or row["project_id"] != project_id or row["status"] not in ("active",):
         raise ExternalAgentError("secret_ref_id is not an active secret of this project.")
+    # The LATEST write of the value decides who wrote it and when: the console re-saving an
+    # agent's secret under the same name lands on the same reference (put_secret's upsert keeps
+    # the row's created_at/created_by), and each write is recorded as a version.
+    latest = connection.execute(text(
+        "SELECT created_by, created_at > now() - make_interval(mins => :w) AS fresh "
+        "FROM secret_versions WHERE secret_ref_id = :i ORDER BY version DESC LIMIT 1"),
+        {"i": secret_ref, "w": CLAIM_WINDOW_MINUTES}).mappings().first() or row
+    written_now = bool(latest["fresh"]) and \
+        str(latest["created_by"] or "") in {w for w in written_by if w}
     metadata = row["metadata"] or {}
     if isinstance(metadata, str):
         metadata = json.loads(metadata or "{}")
     scheme, host, port = _server_of(endpoint_url)
     binding = f"external_agent:{scheme}://{host}:{port}"
     bound = str(metadata.get("bound_to") or "")
+    if bound == binding:
+        return
     if bound:
-        if bound != binding:
+        # Bound elsewhere: a value the registrant JUST wrote may move with them (the same agent
+        # name re-added for a new server), unless an active agent still sends it to the old one.
+        in_use = connection.execute(text(
+            "SELECT 1 FROM external_agents WHERE project_id = :p AND secret_ref = :i "
+            "AND status = 'active' LIMIT 1"), {"p": project_id, "i": secret_ref}).first()
+        if not written_now or in_use:
             raise ExternalAgentError("that secret belongs to another destination; write a new "
                                      "secret for this agent.")
-        return
-    if not (row["fresh"] and str(row["created_by"] or "") in {w for w in written_by if w}):
+    elif not written_now:
         raise ExternalAgentError("write this agent's secret now (Add outside agent stores it); "
                                  "a secret stored for something else is never sent to it.")
     connection.execute(text(

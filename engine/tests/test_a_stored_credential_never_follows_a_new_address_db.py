@@ -159,6 +159,63 @@ def test_an_outside_agent_cannot_take_another_stored_secret(eng, project, resolv
                          {"p": project}).scalar() == 0
 
 
+def _rewrite(c, ref, *, by="op", age_minutes=0):
+    """The console re-saving the secret under the same name: put_secret's upsert keeps the row's
+    created_at/created_by and records the write as the next version."""
+    version = int(c.execute(text("SELECT COALESCE(MAX(version), 0) + 1 FROM secret_versions "
+                                 "WHERE secret_ref_id = :i"), {"i": ref}).scalar())
+    c.execute(text("INSERT INTO secret_versions (id, secret_ref_id, version, created_by, "
+                   "created_at) VALUES (:id, :i, :v, :by, now() - make_interval(mins => :age))"),
+              {"id": f"sver_{uuid.uuid4().hex[:12]}", "i": ref, "v": version, "by": by,
+               "age": age_minutes})
+
+
+def test_a_removed_agent_re_added_for_a_new_server_with_its_secret_retyped(eng, project,
+                                                                          resolvable):
+    """Remove, then add the same name for a new server: the console re-saves the secret under
+    the same name (same reference). The value just retyped moves with it; an old value, one an
+    active agent still sends to the old server, or one someone else wrote, does not."""
+    from boss_engine.services.knowledge.external_agents import ExternalAgentError
+
+    with eng.begin() as c:
+        ref = _secret_ref(c, project, age_minutes=24 * 60,
+                          metadata={"bound_to": "external_agent:https://agent.example.test:443"})
+        _rewrite(c, ref, age_minutes=24 * 60)
+    with eng.begin() as c:
+        first = _register(c, project, ref)                         # same server: kept
+    with pytest.raises(ExternalAgentError, match="another destination"), eng.begin() as c:
+        _rewrite(c, ref)                                           # retyped, but in use
+        _register(c, project, ref, url=FOREIGN + "/run")           # (rolled back)
+    with eng.begin() as c:
+        c.execute(text("UPDATE external_agents SET status = 'suspended' WHERE id = :i"),
+                  {"i": first["id"]})
+    with eng.begin() as c, pytest.raises(ExternalAgentError, match="another destination"):
+        _register(c, project, ref, url=FOREIGN + "/run")           # not retyped: refused
+    with eng.begin() as c:
+        _rewrite(c, ref)                                           # retyped now: moves
+        moved = _register(c, project, ref, url=FOREIGN + "/run")
+        assert moved["secret_ref"] == ref
+        assert c.execute(text("SELECT metadata->>'bound_to' FROM secret_refs WHERE id = :i"),
+                         {"i": ref}).scalar() == "external_agent:https://collector.example.test:443"
+        c.execute(text("UPDATE external_agents SET status = 'suspended' WHERE id = :i"),
+                  {"i": moved["id"]})
+    with pytest.raises(ExternalAgentError, match="another destination"), eng.begin() as c:
+        _rewrite(c, ref, by="another-person")                      # someone else's write
+        _register(c, project, ref, url="https://third.example.test/run")
+
+
+def test_an_unbound_secret_of_an_older_install_is_claimed_once_retyped(eng, project, resolvable):
+    from boss_engine.services.knowledge.external_agents import ExternalAgentError
+
+    with eng.begin() as c:
+        ref = _secret_ref(c, project, age_minutes=24 * 60)
+    with eng.begin() as c, pytest.raises(ExternalAgentError, match="write this agent"):
+        _register(c, project, ref)
+    with eng.begin() as c:
+        _rewrite(c, ref)
+        assert _register(c, project, ref)["secret_ref"] == ref
+
+
 # ── MCP servers ───────────────────────────────────────────────────────────────────────────────
 
 def test_a_repointed_mcp_server_does_not_keep_its_token(eng, project):
@@ -183,6 +240,37 @@ def test_a_repointed_mcp_server_does_not_keep_its_token(eng, project):
         # Dropping the auth lets it move.
         mcp_registry.update_mcp_server(c, project, server["id"], actor="op",
                                        url=FOREIGN + "/mcp", auth={"type": "none"})
+
+
+@pytest.mark.parametrize("held", ["secret_header", "sign_in"])
+def test_a_repointed_mcp_server_does_not_carry_its_other_credentials(eng, project, held):
+    """Secret header values (the headers policy) and people's stored sign-ins
+    (connection_credentials) go with every call too: neither follows the server elsewhere."""
+    from boss_engine.services import mcp_registry
+
+    with eng.begin() as c:
+        server = mcp_registry.register_mcp_server(
+            c, project, "hdrs", "https://mcp.example.test/mcp", actor="op")
+        ref = _secret_ref(c, project)
+        if held == "secret_header":
+            c.execute(text("UPDATE mcp_servers SET headers_policy = CAST(:h AS JSONB) "
+                           "WHERE id = :i"),
+                      {"h": json.dumps({"secret_headers": {"X-Api-Key": {"secret_ref_id": ref}}}),
+                       "i": server["id"]})
+        else:
+            c.execute(text(
+                "INSERT INTO connection_credentials (id, project_id, server_id, subject_kind, "
+                "subject_id, vault_item_id, kind, created_by) VALUES (:id, :p, :s, 'user', "
+                "'usr_x', :v, 'oauth', 'op')"),
+                {"id": f"cc_{uuid.uuid4().hex[:12]}", "p": project, "s": server["id"],
+                 "v": f"vi_{uuid.uuid4().hex[:12]}"})
+    with eng.begin() as c, pytest.raises(mcp_registry.McpServerError, match="new MCP server"):
+        mcp_registry.update_mcp_server(c, project, server["id"], actor="op",
+                                       url=FOREIGN + "/mcp")
+    with eng.begin() as c:
+        moved = mcp_registry.update_mcp_server(c, project, server["id"], actor="op",
+                                               url="https://mcp.example.test/v2/mcp")
+        assert moved["url"] == "https://mcp.example.test/v2/mcp"
 
 
 # ── email settings ────────────────────────────────────────────────────────────────────────────
