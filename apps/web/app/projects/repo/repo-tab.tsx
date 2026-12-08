@@ -51,6 +51,7 @@ import {
   type RepoView, changeLabel, headerComment, mergeCommits, prFromMessage, provenanceApi, relatedTests,
   type RepoAbout, type RepoChange, type RepoLink, type RepoLinks,
   commitSize, factsFor, pullsApi, shownLayout, NARROW_DIFF, type PullChecks, type RepoPulls, type SizedCommit,
+  branchWords, mergePrs, shared,
 } from "./repo-state";
 
 const VIEWS: { key: RepoView; label: string; icon: typeof Code; tip: string }[] = [
@@ -299,7 +300,7 @@ function AboutFile({ ctx, st, go, refName, path, paths, changed, onCommit }: {
     () => repoApi.file(ctx.projectId, st.repo, refName, path));
   const said = headerComment(file.data?.text);
   const tests = relatedTests(paths, path);
-  const { prs } = usePrs(ctx);
+  const { prs } = usePrs(ctx, st.repo);
   const open = prs.filter((p) => p.state === "open" && p.branch).slice(0, 5);
   const touching = useRead<RepoPr[]>(open.length ? `touch:${ctx.projectId}:${st.repo ?? ""}:${path}:${open.map((p) => p.href).join("|")}` : null,
     () => Promise.all(open.map((p) => repoApi.compare(ctx.projectId, st.repo, p.base_branch ?? refName ?? "main", p.branch!)
@@ -422,8 +423,11 @@ function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = nu
           <ul className="rp-reflist" role="listbox" aria-label={kind}>
             {list.map((x) => (
               <li key={x.name} role="option" aria-selected={x.name === current}>
-                <button type="button" onClick={() => { setOpen(false); setQ(""); onPick(x.name); }} data-testid="rp-ref-item" title={x.message || x.name}>
-                  <span className="cs-mono cs-ell">{x.name}</span>
+                <button type="button" onClick={() => { setOpen(false); setQ(""); onPick(x.name); }} data-testid="rp-ref-item"
+                        title={kind === "branches" && branchWords(x.name).machine ? `${branchWords(x.name).tip}${x.message ? ` · ${x.message}` : ""}` : x.message || x.name}>
+                  {kind === "branches" && branchWords(x.name).machine
+                    ? <span className="cs-ell">{branchWords(x.name, links[x.name]?.run?.title).words}</span>
+                    : <span className="cs-mono cs-ell">{x.name}</span>}
                   {x.default ? <span className="lr-tag" data-tone="green">default</span> : null}
                   {kind === "branches" ? <ProvChips link={links[x.name]} plain /> : null}
                   <span className="cs-spacer" /><span className="cs-faint cs-small">{age(x.date)}</span>
@@ -716,7 +720,12 @@ function BranchesView({ refs, st, go, links }: {
     <li key={`${isTag ? "t" : "b"}:${name}`} className="rp-crow" data-testid={isTag ? "rp-tag" : "rp-branch"}>
       {isTag ? <Tag size={14} aria-hidden /> : <GitBranch size={14} aria-hidden />}
       <span className="rp-crow-t">
-        <button type="button" className="lr-link cs-mono cs-ell" onClick={() => go({ repo: st.repo, view: "code", ref: name })} title="Browse the code">{name}</button>
+        {(() => {
+          const bw = branchWords(name, isTag ? null : links[name]?.run?.title);
+          return (
+            <button type="button" className={`lr-link cs-ell${bw.machine ? "" : " cs-mono"}`} onClick={() => go({ repo: st.repo, view: "code", ref: name })}
+                    title={`Browse the code · ${bw.tip}`} data-testid="rp-branch-name">{bw.words}</button>);
+        })()}
         <span className="cs-faint cs-small cs-ell" title={msg}>{msg} · {age(date)}</span>
       </span>
       {isDefault ? <span className="lr-tag" data-tone="green">default</span> : null}
@@ -738,44 +747,89 @@ function BranchesView({ refs, st, go, links }: {
 
 // ── Pull requests and local changes, from the project (provider-neutral) ────────────────────
 
-function usePrs(ctx: PxCtx): { prs: RepoPr[]; loading: boolean } {
-  const [prs, setPrs] = useState<RepoPr[]>([]);
-  const [loading, setLoading] = useState(true);
+type PrList = { prs: RepoPr[]; facts: RepoPulls | null; known: boolean; enriching: boolean };
+
+/** THE PULL REQUESTS LIST (walk N-1): ONE fast source of truth, enrichment optional.
+ *  /repo/pulls answers the rows (change sets and the PRs BOSS builds opened) and their facts in
+ *  one read of what BOSS records; the list and its counts draw from it at once. Slower reads only
+ *  refine it, each merged as it lands and in parallel, never gating a row or a count: the local
+ *  change sets' own list (it reconciles branches moved outside BOSS), and with `live`, each
+ *  GitHub PR's live view (its title, state and branch on the host; seconds each). */
+function usePrs(ctx: PxCtx, repo: string | null, opts: { live?: boolean } = {}): PrList {
+  const pid = ctx.projectId;
+  const [facts, setFacts] = useState<RepoPulls | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [extra, setExtra] = useState<Record<string, RepoPr[]>>({});
+  const [localDone, setLocalDone] = useState(false);
+  const [live, setLive] = useState(0);
   const linked = useMemo(() => {
     const seen = new Map<string, number>();
     for (const w of ctx.work?.items ?? []) {
       for (const pr of [w.links.pr, w.links.merge_pr]) if (pr?.external_url && !seen.has(pr.external_url)) seen.set(pr.external_url, pr.number);
     }
-    return [...seen.entries()].slice(0, 12);
+    return [...seen.entries()];
   }, [ctx.work]);
-  const key = linked.map(([u]) => u).join("|");
+  // The fast read: rows + facts.
   useEffect(() => {
     let alive = true;
-    setLoading(true);
-    const pid = ctx.projectId;
-    const local = idGet<{ items: unknown[] }>(`/v1/projects/${encodeURIComponent(pid)}/local-changes`)
-      .then((r) => (r.items ?? []).map((x) => prFromRow(x, changeViewPath(pid, Number((x as { number?: unknown }).number)))))
-      .catch(() => [] as (RepoPr | null)[]);
-    // A PR linked from the project's work that is not a local change: its change page's own view
-    // names its branch, base and state.
-    const remote = Promise.all(linked.map(([url, n]) => {
-      const href = changeHref(url);
-      const m = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(url);
-      if (!m) return Promise.resolve(null);
-      return idGet<unknown>(`/v1/projects/${encodeURIComponent(pid)}/github-changes/${encodeURIComponent(m[1])}/${encodeURIComponent(m[2])}/${n || m[3]}`)
-        .then((raw) => { const cs = parseChangeSet(raw); return prFromRow({ ...cs, number: cs.number || n }, href, "github"); })
-        .catch(() => null);
-    }));
-    void Promise.all([local, remote]).then(([a, b]) => {
-      if (!alive) return;
-      const all = [...a, ...b].filter((x): x is RepoPr => !!x);
-      const seen = new Set<string>();
-      setPrs(all.filter((p) => (seen.has(p.href) ? false : (seen.add(p.href), true))).sort((x, y) => y.number - x.number));
-      setLoading(false);
-    });
+    setFacts(null); setFailed(false); setExtra({}); setLocalDone(false);
+    pullsApi.facts(pid, repo).then((r) => { if (alive) setFacts(r); }).catch(() => { if (alive) setFailed(true); });
     return () => { alive = false; };
-  }, [ctx.projectId, key]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { prs, loading };
+  }, [pid, repo]);
+  const repository = facts?.repository ?? null;
+  const settled = !!facts || failed;
+  // The local change sets' own list: this repository's only (all of them when it is unknown).
+  useEffect(() => {
+    if (!settled) return undefined;
+    let alive = true;
+    const path = `/v1/projects/${encodeURIComponent(pid)}/local-changes`;
+    shared(path, () => idGet<{ items: unknown[] }>(path))
+      .then((r) => {
+        if (!alive) return;
+        const rows = (r.items ?? []).map((x) => prFromRow(x, changeViewPath(pid, Number((x as { number?: unknown }).number))))
+          .filter((p): p is RepoPr => !!p && (!repository || !p.repository || p.repository.toLowerCase() === repository.toLowerCase()));
+        setExtra((was) => ({ ...was, local: rows }));
+      })
+      .catch(() => undefined)
+      .finally(() => { if (alive) setLocalDone(true); });
+    return () => { alive = false; };
+  }, [pid, settled, repository]);
+  // Each GitHub PR's live view, in parallel, one row at a time as each lands.
+  const liveKey = opts.live && settled ? `${repository ?? ""}|${linked.map(([u]) => u).join("|")}|${(facts?.items ?? []).filter((p) => p.source === "github" && p.state === "open").map((p) => p.href).join("|")}` : null;
+  useEffect(() => {
+    if (!liveKey) return undefined;
+    let alive = true;
+    const want = new Map<string, number>();
+    const inRepo = (owner: string, name: string) => !repository || `${owner}/${name}`.toLowerCase() === repository.toLowerCase();
+    for (const [url, n] of linked) {
+      const m = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(url);
+      if (m && inRepo(m[1], m[2])) want.set(`${m[1]}/${m[2]}/${n || m[3]}`, Number(n || m[3]));
+    }
+    for (const p of facts?.items ?? []) {
+      const m = p.source === "github" && p.state === "open" ? /^\/changes\/github\/([^/]+)\/([^/]+)\/(\d+)/.exec(p.href) : null;
+      if (m) want.set(`${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}/${m[3]}`, Number(m[3]));
+    }
+    const asks = [...want.entries()].slice(0, 12);
+    setLive(asks.length);
+    for (const [key, n] of asks) {
+      const [owner, name] = key.split("/");
+      const path = `/v1/projects/${encodeURIComponent(pid)}/github-changes/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${n}`;
+      shared(path, () => idGet<unknown>(path))
+        .then((raw) => {
+          if (!alive) return;
+          const cs = parseChangeSet(raw);
+          const row = prFromRow({ ...cs, number: cs.number || n }, changeHref(`https://github.com/${owner}/${name}/pull/${n}`), "github");
+          if (row) setExtra((was) => ({ ...was, [key]: [row] }));
+        })
+        .catch(() => undefined)
+        .finally(() => { if (alive) setLive((x) => Math.max(0, x - 1)); });
+    }
+    return () => { alive = false; setLive(0); };
+  }, [liveKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const prs = useMemo(() => mergePrs(facts?.items ?? [], ...Object.values(extra)), [facts, extra]);
+  // Counts are known once the fast read answered (or, refused, once the change sets' list did):
+  // never a 0 drawn while nothing is known.
+  return { prs, facts, known: !!facts || (failed && localDone), enriching: live > 0 };
 }
 
 const CHECK_ICON: Record<PullChecks["state"], typeof CheckCircle> = { passing: CheckCircle, failing: XCircle, running: CircleNotch, none: MinusCircle };
@@ -792,9 +846,9 @@ function ChecksChip({ checks, testid }: { checks: PullChecks; testid?: string })
 
 function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
   const age = useAge();
-  const { prs, loading } = usePrs(ctx);
-  // Checks, agents and age per PR (walk R-14): one batched read beside the list.
-  const facts = useRead<RepoPulls>(`pulls:${ctx.projectId}:${repo ?? ""}`, () => pullsApi.facts(ctx.projectId, repo));
+  // The rows, their counts and their facts (checks, agents, age: walk R-14) from one fast read;
+  // the hosts' live views refine rows as they land (walk N-1).
+  const { prs, facts, known, enriching } = usePrs(ctx, repo, { live: true });
   const [state, setState] = useState<"open" | "merged" | "closed">("open");
   const n = prCounts(prs);
   const shown = prs.filter((p) => (state === "closed" ? p.state !== "open" && p.state !== "merged" : p.state === state));
@@ -804,21 +858,27 @@ function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
         <span className="lr-seg" role="radiogroup" aria-label="Which pull requests">
           {(["open", "merged", "closed"] as const).map((s) => (
             <button key={s} type="button" role="radio" aria-checked={state === s} onClick={() => setState(s)} data-testid={`rp-pulls-${s}`}>
-              {s[0].toUpperCase() + s.slice(1)} {n[s]}</button>))}
+              {s[0].toUpperCase() + s.slice(1)} {known ? n[s] : <span className="cs-faint" aria-label="counting" title="Counting…">…</span>}</button>))}
         </span>
+        {known && enriching ? (
+          <span className="cs-faint cs-small rp-pulls-live" data-testid="rp-pulls-live" title="Reading each pull request's live state from its host; rows update as they land">
+            <CircleNotch size={12} aria-hidden className="rp-spin" />checking live state</span>) : null}
       </div>
-      {loading ? <div className="cs-loading" role="status" aria-label="Reading the pull requests"><i /><i /></div> : null}
+      {!known ? <div className="cs-loading" role="status" aria-label="Reading the pull requests"><i /><i /></div> : null}
       <ul className="rp-clist">
         {shown.map((p) => {
-          const f = factsFor(p, facts.data);
-          const opened = f?.created_at ?? p.created_at ?? null;
+          const f = factsFor(p, facts);
+          const opened = p.created_at ?? f?.created_at ?? null;
+          const head = branchWords(p.branch, f?.run?.title);
           return (
           <li key={p.href} className="rp-crow rp-pr" data-testid="rp-pr">
             <GitPullRequest size={14} aria-hidden />
             <span className="rp-crow-t">
               <a className="cs-ell" href={p.href} title="Open its review: conversation, checks, comments">{p.title} <span className="cs-faint">#{p.number}</span></a>
               <span className="cs-faint cs-small cs-ell">
-                {p.branch ? <><span className="cs-mono">{p.branch}</span> → <span className="cs-mono">{p.base_branch ?? "default"}</span></> : null}
+                {p.branch ? (
+                  <span data-testid="rp-pr-branch" title={`${head.tip} → ${p.base_branch ?? "the default branch"}`}>
+                    <span className={head.machine ? undefined : "cs-mono"}>{head.words}</span> → <span className="cs-mono">{p.base_branch ?? "default"}</span></span>) : null}
                 {opened && age(opened) ? <span data-testid="rp-pr-age" title={`Opened ${opened}`}>{p.branch ? " · " : ""}opened {age(opened)} ago</span> : null}
               </span>
             </span>
@@ -835,7 +895,7 @@ function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
           </li>);
         })}
       </ul>
-      {!loading && !shown.length ? <p className="cs-empty" data-testid="rp-pulls-none">No {state} pull requests.</p> : null}
+      {known && !shown.length ? <p className="cs-empty" data-testid="rp-pulls-none">No {state} pull requests{enriching ? " so far" : ""}.</p> : null}
     </div>
   );
 }
@@ -856,7 +916,7 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
   const b = st.sha ? (root ? EMPTY_TREE : parent.data ?? null) : st.base ?? dflt?.base ?? refs.default_branch ?? null;
   const h = st.sha ? st.sha : st.head ?? dflt?.head ?? null;
   const cmp = useRead<RepoCompareResponse>(b && h ? `cmp:${pid}:${st.repo ?? ""}:${b}:${h}` : null, () => repoApi.compare(pid, st.repo, b!, h!));
-  const { prs } = usePrs(ctx);
+  const { prs } = usePrs(ctx, st.repo);
   const [picked, setLayout] = useLayoutPref();
   const narrow = useNarrow();
   const layout = shownLayout(picked, narrow);

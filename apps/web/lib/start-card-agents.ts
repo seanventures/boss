@@ -87,25 +87,68 @@ export function parseCard(v: unknown): AgentsCard {
 
 export const staffingPath = (projectId: string) => `/v1/projects/${encodeURIComponent(projectId)}/work/staffing`;
 
+/** A status the read is asked again for, once, quietly: the control plane was busy or briefly
+ *  unreachable (502/503/504, or no answer at all). Anything else is the answer. */
+export const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+/** How long the quiet retry waits. */
+export const RETRY_AFTER_MS = 800;
+
+const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((done) => {
+  const t = setTimeout(done, ms);
+  signal?.addEventListener?.("abort", () => { clearTimeout(t); done(); }, { once: true });
+});
+
 /** The card for this start (the same body Start sends, plus the swaps). A background read: never
  *  a press, so typing never holds a press scope. Null when it could not be read (the card then
- *  says so, and Start works without it). */
+ *  says so, and Start works without it). A TRANSIENT failure (walk N-4: two reads answered 503
+ *  while the brief was typed) is asked again once, quietly, before anything is said. */
 export async function loadStartCardAgents(projectId: string, body: R, picks: Record<string, string>,
                                           signal?: AbortSignal): Promise<{ card: AgentsCard | null; error: string }> {
   if (isPxDemo()) return { card: parseCard(DEMO_CARD(picks)), error: "" };
-  try {
-    const res = await apiWrite(staffingPath(projectId), {
-      method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal,
-      body: JSON.stringify({ ...body, ...(Object.keys(picks).length ? { step_agents: picks } : {}) }),
-    });
-    let parsed: unknown = null;
-    try { parsed = await res.json(); } catch { /* empty */ }
-    if (!res.ok) return { card: null, error: s(o(o(parsed).detail).message) || s(o(parsed).message) || `The API answered ${res.status}.` };
-    return { card: parseCard(parsed), error: "" };
-  } catch (e) {
-    if (e instanceof DOMException && e.name === "AbortError") return { card: null, error: "" };
-    return { card: null, error: e instanceof Error ? e.message : "no answer" };
+  let last = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) { await pause(RETRY_AFTER_MS, signal); if (signal?.aborted) return { card: null, error: "" }; }
+    try {
+      const res = await apiWrite(staffingPath(projectId), {
+        method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store", signal,
+        body: JSON.stringify({ ...body, ...(Object.keys(picks).length ? { step_agents: picks } : {}) }),
+      });
+      let parsed: unknown = null;
+      try { parsed = await res.json(); } catch { /* empty */ }
+      if (res.ok) return { card: parseCard(parsed), error: "" };
+      last = s(o(o(parsed).detail).message) || s(o(parsed).message) || `The API answered ${res.status}.`;
+      if (!TRANSIENT_STATUSES.has(res.status)) return { card: null, error: last };
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return { card: null, error: "" };
+      last = e instanceof Error ? e.message : "no answer";
+    }
   }
+  return { card: null, error: last };
+}
+
+/** ONE READ IN FLIGHT (walk N-4). The card re-reads as the words change; a browser abort stops
+ *  only the browser, so the server kept running every superseded read and they piled up while a
+ *  person typed. This runs `read` for the LATEST call only, after the one in flight has
+ *  finished; a call overtaken by a newer one resolves `null` without being sent. */
+export function oneReadAtATime<A extends unknown[], T>(read: (...args: A) => Promise<T>): (...args: A) => Promise<T | null> {
+  let inFlight: Promise<unknown> | null = null;
+  let latest = 0;
+  return async (...args: A) => {
+    const mine = ++latest;
+    while (inFlight) {
+      await inFlight.catch(() => undefined);
+      if (mine !== latest) return null;
+    }
+    if (mine !== latest) return null;
+    const p = read(...args);
+    inFlight = p;
+    try {
+      const got = await p;
+      return mine === latest ? got : null;
+    } finally {
+      if (inFlight === p) inFlight = null;
+    }
+  };
 }
 
 /** The collapsed line's words (G1): "Agents picked for 7 steps". */

@@ -384,7 +384,7 @@ def require_authority(*, org_id: Optional[str], project_id: Optional[str], role_
         # pending grant (that needs a person at a console).
         raise ConsentRequired(offer_link(db, ctx, {
             "error": "consent_required", "task": task[:200], "task_run_id": None,
-            "agents": [{"id": p.agent_id, "name": _name(db, p.agent_id), "role_key": p.role_key} for p in agents],
+            "agents": agent_rows(db, agents),
             "permissions": sorted(needed), "projects": [project_id] if project_id else [],
             **repo_blocks(repos, needs, summary=False, db=db),
             "durations": [{"kind": "standing", "label": f"For {int(pol.delegation_default_days)} days",
@@ -398,7 +398,7 @@ def require_authority(*, org_id: Optional[str], project_id: Optional[str], role_
         "error": "consent_required",
         "task": task[:200],
         "task_run_id": grants.PENDING_PREFIX + secrets.token_urlsafe(12),
-        "agents": [{"id": p.agent_id, "name": _name(db, p.agent_id), "role_key": p.role_key} for p in agents],
+        "agents": agent_rows(db, agents),
         "permissions": sorted(needed),
         "projects": [project_id] if project_id else [],
         **repo_blocks(repos, needs, db=db),
@@ -477,6 +477,22 @@ def pending_consent(db: Any, consent_id: str, *, principal_id: str) -> Optional[
         return None
     body = dict(row) if isinstance(row, dict) else __import__("json").loads(row)
     return {**body, "consent_id": consent_id, "grant_href": GRANT_PATH + consent_id}
+
+
+def agent_rows(db: Any, agents: Iterable[Any]) -> list[dict[str, Any]]:
+    """THE ONE LIST of agents a consent body names (the sheet's title, its rows, what a link
+    shows): each agent ONCE, in first-seen order. A workflow with two build steps asks for the
+    same role twice, and the sheet read "Software Engineer, Software Engineer" (walk N-5,
+    2026-12-08). Keyed by the agent's id, so a grant still names every agent the work runs as."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for p in agents or ():
+        aid = str(getattr(p, "agent_id", "") or "")
+        if not aid or aid in seen:
+            continue
+        seen.add(aid)
+        out.append({"id": aid, "name": _name(db, aid), "role_key": getattr(p, "role_key", None)})
+    return out
 
 
 def _name(db: Any, principal_id: str) -> str:
@@ -823,7 +839,7 @@ def _agents(db: Any, project_id: str, role_keys: list[str]):
 
     out = []
     upgraded = False
-    for rk in role_keys:
+    for rk in dict.fromkeys(role_keys):   # a role asked twice (two build steps) is one agent
         aid = runs.agent_for_role(db, project_id, rk)
         seat = aid   # the first answer: a re-resolve that finds nothing never turns a refusal off
         p = passports.get(aid, db=db) if aid else None
@@ -852,7 +868,8 @@ def _agents(db: Any, project_id: str, role_keys: list[str]):
             if (aid or seat) and lineage._enforced():  # noqa: SLF001
                 raise AgentWithoutPassport(rk)
             return None
-        out.append(p)
+        if all(q.agent_id != p.agent_id for q in out):
+            out.append(p)
     return out
 
 
@@ -899,7 +916,7 @@ def _consent_body(db: Any, *, ctx_person: str, org_id: str, agents, needed, proj
     return {
         "error": "consent_required", "scope": scope, "task": task[:200],
         "task_run_id": None if standing_only else grants.PENDING_PREFIX + secrets.token_urlsafe(12),
-        "agents": [{"id": p.agent_id, "name": _name(db, p.agent_id), "role_key": p.role_key} for p in agents],
+        "agents": agent_rows(db, agents),
         "permissions": sorted(needed), "projects": [project_id] if project_id else [],
         **repo_blocks(repos, needs, db=db),
         "durations": durations, "max_days": int(pol.delegation_max_days),

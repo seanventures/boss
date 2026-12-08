@@ -27,7 +27,7 @@ import { GatedButton, useGate } from "../../components/gated";
 import { TemplateAgentForm } from "../agents/template-agent-form";
 import type { Agent } from "../../lib/project-experience";
 import {
-  chipWords, decidedWords, keptPicks, loadStartCardAgents, noMatchWords, roleNameOf, type AgentsCard, type Candidate, type CardStep, type StepTag,
+  chipWords, decidedWords, keptPicks, loadStartCardAgents, noMatchWords, oneReadAtATime, roleNameOf, type AgentsCard, type Candidate, type CardStep, type StepTag,
 } from "../../lib/start-card-agents";
 import { Face } from "./kit";
 import "./start-card-agents.css";
@@ -99,13 +99,17 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
   picksRef.current = picks;
 
   // ── the card: re-read when what Start would send, or a swap, changes ─────────────────────
+  // ONE READ IN FLIGHT (N-4): a newer read waits for the one the server is still answering
+  // (aborting it in the browser never stopped it on the server), and an overtaken one is never sent.
+  const readOne = useRef(oneReadAtATime(loadStartCardAgents)).current;
   useEffect(() => {
     if (!key || !body || !reader.allowed) return;
-    const ctl = new AbortController();
+    let live = true;
     const t = setTimeout(() => {
       setLoading(true);
-      void loadStartCardAgents(projectId, body, picks, ctl.signal).then(({ card: got, error: e }) => {
-        if (ctl.signal.aborted) return;
+      void readOne(projectId, body, picks).then((answer) => {
+        if (!live || !answer) return;
+        const { card: got, error: e } = answer;
         setLoading(false);
         setError(e);
         if (!got) return;
@@ -117,7 +121,7 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
         }
       });
     }, 500);
-    return () => { clearTimeout(t); ctl.abort(); };
+    return () => { clearTimeout(t); live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, projectId, again, reader.allowed]);
   useEffect(() => {

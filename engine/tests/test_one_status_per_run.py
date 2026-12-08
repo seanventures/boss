@@ -36,7 +36,7 @@ def _settled() -> list[dict]:
     found = _raw()
     work._quiet_is_stalled(found, NOW, float(FIXTURE["horizon_seconds"]))
     for w in found:
-        w["shown"] = work.status_of(w)
+        w["shown"] = work.status_of(w, NOW)
     return found
 
 
@@ -89,3 +89,21 @@ def test_a_build_row_and_a_planned_row_keep_their_own_rule():
     assert build["state"] == "running"  # a build's own staleness is attempt_state's rule
     assert work.status_of({"state": "planned"})["word"] == "Queued"
     assert work.status_of({"state": "done", "status": "cancelled"})["key"] == "stopped"
+
+
+def test_every_stalled_row_says_it_by_one_rule():
+    """N-8 (UI walk 2026-12-08): one Stalled run read "Stuck: nothing has moved for 211h 13m"
+    (stuck_work's words), the others "Started, but nothing has moved for a long while" (the
+    horizon's). Every Stalled title is now "Nothing has moved for <span>", from its since."""
+    stuck = {"id": "s", "source": "workflow_run", "state": "stalled", "status": "running",
+             "stalled_since": "2026-11-29T00:47:00+00:00",
+             "why": {"code": "quiet", "who": "stuck", "words": "Stuck: nothing has moved for 211h 13m"}}
+    quiet = {"id": "q", "source": "workflow_run", "state": "stalled", "status": "running",
+             "stalled_since": "2026-11-29T10:00:00+00:00"}
+    a, b = work.status_of(stuck, NOW)["title"], work.status_of(quiet, NOW)["title"]
+    assert a == "Nothing has moved for 8 days" and b == "Nothing has moved for 8 days"
+    for w in _settled():
+        if w["shown"]["key"] == "stalled":
+            assert w["shown"]["title"].startswith("Nothing has moved for "), w["id"]
+            assert "Stuck" not in w["shown"]["title"] and "long while" not in w["shown"]["title"]
+    assert work.quiet_words(30 * 60) == "30 min" and work.quiet_words(5 * 3600) == "5 hours"

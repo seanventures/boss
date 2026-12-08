@@ -173,6 +173,12 @@
 @media (prefers-reduced-motion: reduce) { .rp-checks[data-state="running"] svg { animation: none; } }
 .rp-pr-faces { flex: none; }
 
+/* Pull requests load in one fast read; each host's live state refines rows as it lands (walk N-1) */
+.rp-pulls-live { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.rp-spin { animation: rp-spin 1.2s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .rp-spin { animation: none; } }
+@media (max-width: 420px) { .rp-pulls-live { flex-basis: 100%; } }
+
 /* Split diff (walk R-5): a line is a line — never wrapped mid-word; the diff scrolls sideways
    and the line-number gutters stay narrow. 768 px and under is unified (shownLayout). */
 .rp .cs-diff[data-layout="split"] { overflow-x: auto; }

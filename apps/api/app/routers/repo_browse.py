@@ -9,7 +9,7 @@ GET /v1/projects/{id}/repo/compare?base=&head=          commits, files and the u
 GET /v1/projects/{id}/repo/search?q=&ref=&path=&glob=   lines matching a regex at a ref
 GET /v1/projects/{id}/repo/links?sha=&branch=           the change and build each came from
 GET /v1/projects/{id}/repo/about                        clone, and the app's own part (scope)
-GET /v1/projects/{id}/repo/pulls                        per change / PR: checks, agents, opened
+GET /v1/projects/{id}/repo/pulls                        the PR list's rows, and per row: checks, agents, opened
 
 Every route: `repository:read` on the project (the agents' source tools hold the same
 permission), and `repo` (a binding id or owner/name; default the primary) must be a repository
@@ -360,8 +360,11 @@ def repo_links(project_id: str, repo: Optional[str] = _REPO,
             binding = repo_browse.binding_for(connection, project_id, repo)
             shas, branches = rp.clean_keys(sha, "sha"), rp.clean_keys(branch, "branch")
             changes, runs = rp.rows(connection, project_id, binding["full_name"], branches)
+            # The builds that opened PRs here: a commit that is one's head or merge, and its
+            # `boss/code/<run>` branch, carry that PR and build (walk R-8).
+            builds = rp.pr_builds(connection, project_id, binding["full_name"]) if shas or branches else []
             body = {"repository": binding["full_name"],
-                    **rp.links_from(project_id, changes, runs, shas, branches)}
+                    **rp.links_from(project_id, changes, runs, shas, branches, builds)}
             rest = [s for s in shas if s not in body["commits"]]
         except repo_browse.RepoBrowseError as error:
             return JSONResponse(error.body(), status_code=error.status)
@@ -391,8 +394,10 @@ def repo_links(project_id: str, repo: Optional[str] = _REPO,
 @router.get(BASE + "/pulls")
 @permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
 def repo_pulls(project_id: str, repo: Optional[str] = _REPO) -> Any:
-    """Per change set and per pull request of this repository: when it opened, its checks (its
-    build's test outcome), the agents that built it, and the build (W3d ②)."""
+    """The Pull requests list in one fast read (walk N-1): `items`, the change sets and the PRs
+    BOSS builds opened here (number, title, state, branch → base, where it opens, when it
+    opened), and per change / PR its checks (its build's test outcome), the agents that built it
+    and the build (W3d ②). Only what BOSS records: never a call to the provider."""
     from boss_engine.services import repo_provenance as rp
 
     return _recorded(project_id, repo, lambda c, b: rp.pulls(c, project_id, b["full_name"]))

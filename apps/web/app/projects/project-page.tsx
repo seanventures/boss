@@ -326,6 +326,12 @@ export function ProjectPage({ projectId, actor, orgId, homeId }: { projectId: st
   );
 }
 
+/** The header status chip's tone (N-7): green only while work moves; a wait or a stall is
+ *  amber, nothing moving is idle grey (the engine's overview.status_label_of says which). */
+export function statusTone(label: string | null | undefined): "green" | "amber" | "idle" {
+  return label === "Waiting on you" || label === "Stalled" ? "amber" : label === "Idle" ? "idle" : "green";
+}
+
 /** Health word, then " · " and the p95 words, only when that p95 string is non-empty. */
 export function healthChipText(healthWord: string, p95: string): string {
   return p95 ? `${healthWord} · ${p95}` : healthWord;
@@ -492,7 +498,7 @@ export function Header({ ctx, onboarding, v2 = false }: { ctx: PxCtx; onboarding
             </span>
           ) : null}
           {!onboarding && p.build_failed && !p.build_failed.beside ? null : (
-          <span className="px-tag" data-tone={onboarding ? "blue" : "green"} data-testid="px-head-status" title="Project stage on the journey">{onboarding ? <><Compass size={11} aria-hidden /> Onboarding</>
+          <span className="px-tag" data-tone={onboarding ? "blue" : statusTone(p.status_label)} data-testid="px-head-status" title="Project stage on the journey · Working only while a run moves">{onboarding ? <><Compass size={11} aria-hidden /> Onboarding</>
             : <>{(() => { const I = STAGE_ICON[p.stage] ?? Compass; return <I size={11} aria-hidden />; })()} {p.status_label || "Ready"}</>}</span>
           )}
           {onboarding && elapsed ? <span className="px-mono px-faint" style={{ fontSize: "var(--fs-meta)" }} data-testid="px-head-elapsed">{clockWords(elapsed)}</span> : null}

@@ -6,13 +6,13 @@
     {
       "raw": {"id": "wfr_quiet_a", "source": "workflow_run", "state": "running", "status": "waiting", "label": "Bump esbuild",
               "title": "Open a draft PR bumping esbuild", "moved_at": "2026-11-29T10:00:00+00:00", "live_step": false, "why": null, "stalled_since": null},
-      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-29T10:00:00+00:00", "title": "Started, but nothing has moved for a long while"}
+      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-29T10:00:00+00:00", "title": "Nothing has moved for 8 days"}
     },
     {
       "raw": {"id": "wfr_quiet_b", "source": "workflow_run", "state": "running", "status": "waiting", "label": "Route tickets",
               "title": "Route new tickets to a queue", "moved_at": "2026-11-29T09:00:00+00:00", "live_step": false, "stalled_since": null,
               "why": {"code": "lost", "who": "boss", "words": "Step build: its worker stopped answering 8 days ago", "since": "2026-11-29T09:00:00+00:00"}},
-      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-29T09:00:00+00:00", "title": "Step build: its worker stopped answering 8 days ago"}
+      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-29T09:00:00+00:00", "title": "Nothing has moved for 8 days · its worker stopped answering"}
     },
     {
       "raw": {"id": "wfr_wait", "source": "workflow_run", "state": "needs_you", "status": "waiting", "label": "Dependency CVE",
@@ -24,7 +24,7 @@
       "raw": {"id": "wfr_stalled", "source": "workflow_run", "state": "stalled", "status": "waiting", "label": "SLA timers",
               "title": "Add SLA timers to tickets", "moved_at": "2026-11-28T12:00:00+00:00", "live_step": false,
               "stalled_since": "2026-11-28T12:00:00+00:00", "why": null},
-      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-28T12:00:00+00:00", "title": "Started, but nothing has moved for a long while"}
+      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-28T12:00:00+00:00", "title": "Nothing has moved for 9 days"}
     },
     {
       "raw": {"id": "wfr_live", "source": "workflow_run", "state": "running", "status": "running", "label": "Dark mode",
@@ -43,7 +43,7 @@
               "title": "Rename the ticket queues", "moved_at": "2026-11-29T09:00:00+00:00", "stalled_since": null,
               "run_steps": [{"step_id": "build", "status": "leased", "lease_expires_at": "2026-11-29T09:30:00+00:00"}],
               "why": {"code": "lost", "who": "boss", "words": "Step build: its worker stopped answering 8 days ago", "since": "2026-11-29T09:30:00+00:00"}},
-      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-29T09:00:00+00:00", "title": "Step build: its worker stopped answering 8 days ago"}
+      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-29T09:00:00+00:00", "title": "Nothing has moved for 8 days · its worker stopped answering"}
     },
     {
       "raw": {"id": "wfr_queued", "source": "workflow_run", "state": "running", "status": "running", "label": "Queued build",

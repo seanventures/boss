@@ -19,7 +19,7 @@ import {
 } from "@phosphor-icons/react";
 
 import {
-  PX_PATHS, RUN_BUCKETS, RUN_BUCKET_WORDS, parseRuns, pxHref, runName, runStatus, tookWords, usePxRead, workWhen, writePxUrl,
+  PX_PATHS, RUN_BUCKETS, RUN_BUCKET_WORDS, costWords, parseRuns, pxHref, runName, runStatus, tookWords, usePxRead, workWhen, writePxUrl,
   type RunBucket, type RunRow, type RunRowAction, type Runs,
 } from "../../lib/project-experience";
 import { FX_RUNS } from "../../lib/project-experience-fixtures";
@@ -32,11 +32,14 @@ import type { PxCtx } from "./project-page";
 /** How long the Runs search waits after the last key before the list follows (P-11). */
 export const SEARCH_PAUSE_MS = 300;
 
-/** The Runs footer (W2a): "6 runs · $4.29 in total", and says so when no cost is on record. */
-export function runsFoot(count: number, usd: number): string {
+/** The Runs footer (W2a): "6 runs · $4.29 in total", "6 runs · ≈ $21.80 at list price in total"
+ *  on a subscription, and "no cost recorded yet" only when no row has either. ONE COST RULE (N-3):
+ *  costWords, the same words as every row and the Last good run card. */
+export function runsFoot(count: number, usd: number, list = 0): string {
   const runs = `${count} run${count === 1 ? "" : "s"}`;
   if (!count) return runs;
-  return usd > 0 ? `${runs} · $${usd.toFixed(2)} in total` : `${runs} · no cost recorded yet`;
+  const c = costWords(usd, list);
+  return c ? `${runs} · ${c.text}${c.plan ? " at list price" : ""} in total` : `${runs} · no cost recorded yet`;
 }
 
 const BUCKET_TIPS: Record<RunBucket, string> = {
@@ -195,7 +198,7 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
         )}
       {runs ? (
         <div className="px-row px-faint" style={{ fontSize: "var(--fs-meta)", justifyContent: "space-between" }} data-testid="px-runs-foot">
-          <span data-testid="px-runs-total">{runsFoot(runs.items.length, runs.cost_usd)}</span>
+          <span data-testid="px-runs-total">{runsFoot(runs.items.length, runs.cost_usd, runs.list_usd)}</span>
           <a href={pxHref(`?project_id=${encodeURIComponent(ctx.projectId)}&area=delivery_workflows`)} data-testid="px-runs-all-workflows"
              title="Every run, of every project, in Workflows">All workflows in Workflows <ArrowSquareOut size={10} aria-hidden /></a>
         </div>

@@ -4058,8 +4058,9 @@ function StepDetail({ step, stepIndex, capability, targets, hosts, runInput, onR
         step.status === "succeeded" ? null : (
           <p className="dw-step-note"
              data-tone={phase === "failed_on" ? "bad" : undefined}
+             title={tidyIds(String(step.output.note)) !== String(step.output.note) ? String(step.output.note) : undefined}
              data-testid="dw-step-note">
-            {String(step.output.note)}
+            {tidyIds(String(step.output.note))}
           </p>
         )
       ) : null}

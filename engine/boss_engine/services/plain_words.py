@@ -19,6 +19,13 @@ _RETRY_TAIL = re.compile(r"\s*·\s*retry\s*\d+\b", re.I)
 #: The prefix the review-repair loop writes on its own retry note (work_provenance).
 _REPAIR_PREFIX = "Autonomous review-repair"
 _REPAIR_ROUND = re.compile(r"^\s*Auto review-repair round (\d+)", re.I)
+#: A RAW RUN ID IN A SENTENCE (UI walk 2026-12-08, P-9): "build crun_ad50ce9f01e1…" reads
+#: "build ad50ce9f", a workflow run "run 1a2b3c4d" — THE SAME RULE as apps/web/lib/work-links.ts
+#: tidyIds. Never inside a link or a path (`?build=crun_…`, `boss/code/crun_…`).
+_BUILD_ID = re.compile(r"(?<![=/\w])(?:build\s+)?crun_([0-9a-f]{8})[0-9a-f]*\b", re.I)
+_RUN_ID = re.compile(r"(?<![=/\w])(?:run\s+)?wfr_([0-9a-z]{8})[0-9a-z]*\b", re.I)
+#: An error code said before its colon ("Pilot: no_authority: …") reads as words.
+_CODE_COLON = re.compile(r"(?<![\w/=.-])([a-z]+(?:_[a-z]+)+)(?=:\s)")
 #: seat_policy.skip_reason's record sentence.
 _NOT_CONVENED = re.compile(r"not convened:\s*profile\s*'([^']*)'\s*does not include this seat", re.I)
 
@@ -134,7 +141,17 @@ def plain_sentence(text: Any) -> str:
         s = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(key)}(?![A-Za-z0-9_])", words(key), s)
     # "['Review passed', 'Must-haves met']" from a Python list printed into a sentence.
     s = re.sub(r"\[\s*'([^\]]*)'\s*\]", lambda m: m.group(1).replace("', '", ", "), s)
-    return s
+    return plain_ids(s)
+
+
+def plain_ids(text: Any) -> str:
+    """Raw run ids and error codes in a sentence, as a person reads them (P-9):
+    "Pilot: no_authority: build crun_ad50ce9f01e1… and its lineage back to crun_de5396b5…" →
+    "Pilot: no authority: build ad50ce9f and its lineage back to build de5396b5"."""
+    s = str(text or "")
+    s = _BUILD_ID.sub(lambda m: f"build {m.group(1).lower()}", s)
+    s = _RUN_ID.sub(lambda m: f"run {m.group(1).lower()}", s)
+    return _CODE_COLON.sub(lambda m: m.group(1).replace("_", " "), s)
 
 
 def leaks(text: Any) -> list[str]:
@@ -150,4 +167,6 @@ def leaks(text: Any) -> list[str]:
     for key in _gate_keys():
         if "_" in key and re.search(rf"(?<![A-Za-z0-9_]){re.escape(key)}(?![A-Za-z0-9_])", s):
             found.append(key)
+    if _BUILD_ID.search(s) or _RUN_ID.search(s):
+        found.append("run id")
     return found

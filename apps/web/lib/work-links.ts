@@ -111,11 +111,14 @@ export function latestLinks(items: WorkItem[], now?: number | null): LatestLink[
 }
 
 /** Engine prose names builds by their raw id (`crun_ad50ce9f01e14534b230`); a person reads
- *  "build ad50ce9f". Shas are cut to 7. */
+ *  "build ad50ce9f" ("build crun_…" never reads "build build …"), an error code before its colon
+ *  reads as words ("no_authority:" → "no authority:"). Shas are cut to 7. THE SAME RULE as the
+ *  engine's plain_words.plain_ids (UI walk 2026-12-08, P-9); the raw text goes in a tooltip. */
 export function tidyIds(text: string): string {
   return text
-    .replace(/\bcrun_([0-9a-f]{8})[0-9a-f]*\b/gi, "build $1")
-    .replace(/\bwfr_([0-9a-z]{8})[0-9a-z]*\b/gi, "run $1")
+    .replace(/(?<![=/\w])(?:build\s+)?crun_([0-9a-f]{8})[0-9a-f]*\b/gi, (_m, id: string) => `build ${id.toLowerCase()}`)
+    .replace(/(?<![=/\w])(?:run\s+)?wfr_([0-9a-z]{8})[0-9a-z]*\b/gi, (_m, id: string) => `run ${id.toLowerCase()}`)
+    .replace(/(?<![\w/=.-])([a-z]+(?:_[a-z]+)+)(?=:\s)/g, (_m, code: string) => code.replace(/_/g, " "))
     .replace(/\b([0-9a-f]{7})[0-9a-f]{5,33}\b/g, "$1");
 }
 
