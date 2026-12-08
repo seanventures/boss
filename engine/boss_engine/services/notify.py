@@ -31,8 +31,9 @@ import hashlib
 import json
 import logging
 import secrets
+from contextlib import contextmanager
 from datetime import datetime, time as dtime, timedelta, timezone
-from typing import Any, Mapping, Optional
+from typing import Any, Iterator, Mapping, Optional
 
 from ..ports import sql
 from . import monitoring as mon
@@ -119,11 +120,31 @@ def ensure_console(connection, project_id: str) -> str:
         "ORDER BY created_at LIMIT 1"), {"p": project_id}).scalar()
     if cid:
         return str(cid)
-    cid = make_id("cp")
+    cid = seeded_id("cp_console", project_id)
     connection.execute(sql(
         "INSERT INTO contact_points (id, project_id, name, kind, verified_at, created_by) "
-        "VALUES (:i, :p, 'Console', 'console', now(), 'boss')"), {"i": cid, "p": project_id})
+        "VALUES (:i, :p, 'Console', 'console', now(), 'boss') ON CONFLICT (id) DO NOTHING"),
+        {"i": cid, "p": project_id})
     return cid
+
+
+def seeded_id(prefix: str, project_id: str) -> str:
+    """The id of a row ensure_root seeds, the same every time for a project: what a read showed
+    (as_seeded) is what the first write creates, so the console can edit it by that id."""
+    return f"{prefix}_{project_id}"
+
+
+@contextmanager
+def as_seeded(connection, project_id: str) -> Iterator[None]:
+    """READ THE DEFAULT TREE WITHOUT WRITING IT (IDENTITY.md §15.4 R5, a GET writes no rows): the
+    read inside sees the project's console, owner email and root policy as ensure_root seeds them,
+    in a savepoint that is rolled back after. Every write path seeds them for real first."""
+    point = connection.begin_nested()
+    try:
+        ensure_root(connection, project_id)
+        yield
+    finally:
+        point.rollback()
 
 
 def ensure_root(connection, project_id: str) -> dict[str, Any]:
@@ -136,14 +157,15 @@ def ensure_root(connection, project_id: str) -> dict[str, Any]:
     cps = [ensure_console(connection, project_id)]
     email = owner_email(connection, project_id)
     if email:
-        cid = make_id("cp")
+        cid = seeded_id("cp_owner", project_id)
         connection.execute(sql(
             "INSERT INTO contact_points (id, project_id, name, kind, config, verified_at, "
-            " created_by) VALUES (:i, :p, :n, 'email', CAST(:c AS JSONB), now(), 'boss')"),
+            " created_by) VALUES (:i, :p, :n, 'email', CAST(:c AS JSONB), now(), 'boss') "
+            "ON CONFLICT (id) DO NOTHING"),
             {"i": cid, "p": project_id, "n": "Project owner",
              "c": json.dumps({"address": email})})
         cps.append(cid)
-    pid_ = make_id("np")
+    pid_ = seeded_id("np_root", project_id)
     connection.execute(sql(
         "INSERT INTO notification_policies (id, project_id, parent_id, name, matchers, group_by, "
         " group_wait_s, group_interval_s, repeat_interval_s, contact_point_ids) VALUES (:i, :p, "
@@ -230,6 +252,7 @@ def send_test(connection, project_id: str, cp_id: str, *, actor: str,
               now: Optional[datetime] = None) -> dict[str, Any]:
     """A test message carrying a one-time code; entering it verifies the contact point."""
     now = now or _now()
+    ensure_root(connection, project_id)     # a seeded contact point a read showed (as_seeded)
     cp = _cp_row(connection, project_id, cp_id)
     if not cp:
         raise LookupError("No such contact point")
@@ -246,6 +269,7 @@ def send_test(connection, project_id: str, cp_id: str, *, actor: str,
 
 
 def verify(connection, project_id: str, cp_id: str, code: str, *, actor: str) -> dict[str, Any]:
+    ensure_root(connection, project_id)
     cp = _cp_row(connection, project_id, cp_id)
     if not cp:
         raise LookupError("No such contact point")

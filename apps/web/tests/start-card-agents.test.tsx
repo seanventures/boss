@@ -242,6 +242,30 @@ describe("on its own", () => {
     expect(onPicks).toHaveBeenLastCalledWith({});
   });
 
+  it("the read writes nothing; only a person who may start work asks the judge route, once", async () => {
+    const JUDGE = `${STAFF}/judge`;
+    const stub = (canStart: boolean) => stubFetch((c) => {
+      if (c.method === "POST" && c.path === STAFF) {
+        const read = card({}, { canStart });
+        return { body: { ...read, model: { ...read.model, status: "rule", asked: false } } };
+      }
+      if (c.method === "POST" && c.path === JUDGE) return { body: card({}, { canStart }) };
+      return { body: { ok: true } };
+    });
+    let calls = stub(true);
+    await mountAs(<Harness />, "owner");
+    await wait(700);
+    expect(calls.filter((c: Call) => c.path === STAFF)).toHaveLength(1);
+    expect(calls.filter((c: Call) => c.path === JUDGE)).toHaveLength(1);
+    expect(tid("sca-chip")?.textContent).toContain("Change");
+    unmount();
+    calls = stub(false);
+    await mountAs(<Harness />, "viewer");
+    await wait(700);
+    expect(calls.filter((c: Call) => c.path === STAFF)).toHaveLength(1);
+    expect(calls.filter((c: Call) => c.path === JUDGE)).toHaveLength(0);
+  });
+
   it("read-only: View, every reason, no swap", async () => {
     engine({ canStart: false });
     await mountAs(<Harness />, "viewer");

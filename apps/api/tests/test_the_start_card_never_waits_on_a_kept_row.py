@@ -73,7 +73,7 @@ def test_a_card_read_never_waits_on_a_kept_judgment_another_transaction_holds(
     with engine.connect() as db:
         pid = db.execute(text("SELECT id FROM projects WHERE slug = :s"), {"s": project}).scalar()
     with world.acting_as(world.ctx(world.owner)):
-        first = client.post(path, json={"kind": "feature", "text": UI})
+        first = client.post(path + "/judge", json={"kind": "feature", "text": UI})
         assert first.status_code == 200, first.text
         assert first.json()["pending"] is False, "the quick judgment landed and was kept"
         with engine.connect() as db:
