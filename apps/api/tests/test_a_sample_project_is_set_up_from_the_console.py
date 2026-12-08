@@ -200,18 +200,23 @@ def _start(client, body):
 def test_try_it_starts_the_run_with_the_partners_file(engine, client):
     if not local_repo.git_available():
         pytest.skip("git is not installed here")
+    import uuid as _uuid
+
     world = _world(engine)
-    job = _setup(world, client).json()
+    # No stand-in (no port this test does not own) and its own dedupe keys: nothing here
+    # depends on what other rows or processes the database or the machine hold.
+    job = _setup(world, client, gateway={"mode": "none"}).json()
     assert job["state"] == "done", _said(job)
     pid = job["project_id"]
+    key_bad, key_elsewhere = (f"try-{_uuid.uuid4().hex}" for _ in range(2))
     with world.acting_as(world.ctx(world.owner)):
         started = _start(client, {
             "project_id": pid, "workflow_key": "onboard_config_file",
-            "sample_input": "partner-bad", "dedupe_key": "try-bad-1"})
+            "sample_input": "partner-bad", "dedupe_key": key_bad})
         # ON ANOTHER PROJECT the partner's file is refused, in words.
         elsewhere = client.post("/v1/delivery-workflows/start", json={
             "project_id": world.project_a, "workflow_key": "onboard_config_file",
-            "sample_input": "partner-bad", "dedupe_key": "try-bad-2"})
+            "sample_input": "partner-bad", "dedupe_key": key_elsewhere})
     assert elsewhere.status_code in (403, 409), elsewhere.text
     if elsewhere.status_code == 409:
         assert "not_the_sample" in elsewhere.text
@@ -222,7 +227,7 @@ def test_try_it_starts_the_run_with_the_partners_file(engine, client):
         with world.acting_as(world.ctx(world.owner)):
             started = _start(client, {
                 "project_id": pid, "workflow_key": "onboard_config_file",
-                "sample_input": "partner-bad", "dedupe_key": "try-bad-1", "start_anyway": missing})
+                "sample_input": "partner-bad", "dedupe_key": key_bad, "start_anyway": missing})
     assert started.status_code in (200, 201), started.text
     body = started.json()
     run_id = (body.get("run") or body)["id"]
@@ -663,7 +668,7 @@ def test_connect_yours_makes_targets_deploys_land_in(engine, client, tmp_path, m
         # BEFORE SAVING: the form's check says the line to add.
         with world.acting_as(world.ctx(world.owner)):
             seen = client.get(f"/v1/samples/{KEY}/connect-options", params={
-                "project_id": world.project_a, **{k: v for k, v in choice.items() if k != "mode"}})
+                k: v for k, v in choice.items() if k != "mode"})
         assert seen.status_code == 200, seen.text
         plan = seen.json()["plan"]
         assert plan["reload"]["ok"] is False
@@ -731,3 +736,67 @@ def test_finished_setups_are_not_kept_forever():
                                     started_at=f"2026-01-01T00:00:{n:05d}")
         _evict()
         assert len(_JOBS) <= MAX_JOBS
+
+
+# ── re-review of #485: R1 a symlinked root, R2 IPv6 metadata, connect-options for a Viewer ──
+
+def test_a_symlinked_sample_root_is_refused_everywhere(tmp_path, monkeypatch):
+    """R1: <artifacts>/sample-gateways planted as a symlink: nothing reads, writes or deletes
+    through it — not forget, start, reset_files nor project_sample_dir."""
+    import os
+
+    elsewhere = tmp_path / "elsewhere"
+    victim = elsewhere / "victim-project" / "staging" / "tenants"
+    victim.mkdir(parents=True)
+    (victim / "keep.yaml").write_text("not BOSS's\n")
+    planted = tmp_path / "artifacts" / "sample-gateways"
+    planted.parent.mkdir()
+    os.symlink(elsewhere, planted)
+    monkeypatch.setattr(standin_gateway, "root", lambda settings=None: planted)
+
+    class _NoDb:
+        def execute(self, *a, **k):
+            raise AssertionError("a symlinked root is refused before any lookup")
+
+    assert standin_gateway.canonical_root(main.settings) is None
+    with pytest.raises(RuntimeError):
+        standin_gateway.start(main.settings, "victim-project", "staging", port=18555)
+    assert standin_gateway.reset_files(main.settings, "victim-project") == []
+    assert standin_gateway.project_sample_dir(_NoDb(), main.settings, "victim-project",
+                                              str(victim)) is None
+    standin_gateway.forget(main.settings, "victim-project")
+    assert (victim / "keep.yaml").read_text() == "not BOSS's\n"
+    assert os.path.islink(planted)
+
+
+@pytest.mark.parametrize("address", [
+    "fd00:ec2::254",                          # AWS IMDS over IPv6
+    "2002:a9fe:a9fe::1",                      # 6to4 carrying 169.254.169.254
+    "2001:0:a9fe:a9fe::1",                    # Teredo server 169.254.169.254
+    "2001:0:4136:e378:8000:63bf:5601:5601",   # Teredo client 169.254.169.254
+])
+def test_ipv6_ways_to_the_metadata_service_are_refused(monkeypatch, address):
+    gw = _Gateway()
+    try:
+        _, dialed = _pin(monkeypatch, gw, [[address]])
+        why, status = sample_projects.pinned_probe(f"http://gw.example:{gw.port}/readyz")
+        assert why and status is None and dialed == []
+    finally:
+        gw.stop()
+
+
+def test_a_viewer_sees_no_deploy_roots_or_host_addresses(engine, client):
+    world = _world(engine)
+    viewer = world.person("sample-connect-viewer")
+    world.bind(viewer, world.custom_role("gallery_viewer", ("template:read", "project:read")))
+    with world.acting_as(world.ctx(viewer)):
+        out = client.get(f"/v1/samples/{KEY}/connect-options",
+                         params={"base_url": "http://192.0.2.9", "directory": "/srv/x"})
+    assert out.status_code == 403, out.text
+    assert "folders" not in out.text and "hosts" not in out.text
+    with world.acting_as(world.ctx(world.owner)):
+        mine = client.get(f"/v1/samples/{KEY}/connect-options")
+        other = client.get(f"/v1/samples/{KEY}/connect-options", params={"project_id": world.project_a})
+    assert mine.status_code == 200 and "folders" in mine.json(), mine.text
+    # Only the sample's own project is asked about, never another one.
+    assert other.status_code == 422 and other.json()["error"] == "not_this_sample", other.text

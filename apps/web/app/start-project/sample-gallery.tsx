@@ -137,11 +137,13 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
   const [refusal, setRefusal] = useState<PendingRefusal | null>(null);
   const posting = useRef(false);
   const item = byKey(selected);
+  // The sample project being set up (once it exists): Connect yours reads its hosts there.
+  const sampleProjectId = job?.project_id ?? item?.existing?.project_id ?? null;
   // Connect your gateway's folders and Fleet hosts, read once the form opens.
   useEffect(() => {
     if (!connectOpen || !item || connectChoices) return;
-    samplesApi.connectOptions(item.key, homeId).then(setConnectChoices).catch(() => setConnectChoices({ folders: [], hosts: [] }));
-  }, [connectOpen, item, homeId, connectChoices]);
+    samplesApi.connectOptions(item.key, sampleProjectId).then(setConnectChoices).catch(() => setConnectChoices({ folders: [], hosts: [] }));
+  }, [connectOpen, item, sampleProjectId, connectChoices]);
 
   // ── reading the server's state (persistence: the server is the record) ────────────────────
   const loadTry = useCallback(async (key: string) => {
@@ -415,7 +417,7 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
                                host_id: gateway.host_id || undefined };
     setError(null);
     try {
-      const got = await samplesApi.connectOptions(item.key, homeId, g);
+      const got = await samplesApi.connectOptions(item.key, sampleProjectId, g);
       setConnectPlan(got.plan ?? null);
       if (got.plan && !got.plan.ok) return;
       onSubmit(g);

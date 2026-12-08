@@ -83,15 +83,17 @@ export const samplesApi = {
   tryView: (key: string, signal?: AbortSignal) => idGet<TryView>(`/v1/samples/${enc(key)}/try`, { signal }),
   reset: (key: string) => idPost<ResetResult>(`/v1/samples/${enc(key)}/reset`, {}),
   /** Connect your gateway's choices, and — with a base URL — the plan checked before saving. */
-  connectOptions: (key: string, projectId: string, g: GatewayChoice | null = null) => {
-    const q = new URLSearchParams({ project_id: projectId });
+  /** `projectId`: the SAMPLE project being set up, once it exists (never the project open now). */
+  connectOptions: (key: string, projectId: string | null, g: GatewayChoice | null = null) => {
+    const q = new URLSearchParams(projectId ? { project_id: projectId } : {});
     if (g?.base_url) {
       for (const k of ["base_url", "reload_path", "health_path", "directory", "host_id"] as const) {
         const v = g[k];
         if (v) q.set(k, v);
       }
     }
-    return idGet<ConnectOptions>(`/v1/samples/${enc(key)}/connect-options?${q.toString()}`);
+    const qs = q.toString();
+    return idGet<ConnectOptions>(`/v1/samples/${enc(key)}/connect-options${qs ? `?${qs}` : ""}`);
   },
 };
 

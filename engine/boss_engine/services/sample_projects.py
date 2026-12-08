@@ -605,8 +605,19 @@ def _address_problem(host: str, raw: str) -> Optional[str]:
         ip = ipaddress.ip_address(str(raw).split("%", 1)[0])
     except ValueError:
         return f"{host} resolves to something that is not an address."
-    if ip.version == 6 and ip.ipv4_mapped is not None:
-        return f"{host} is an IPv4-mapped address: give the gateway's IPv4 address itself."
+    if ip.version == 6:
+        if ip.ipv4_mapped is not None:
+            return f"{host} is an IPv4-mapped address: give the gateway's IPv4 address itself."
+        if ip == ipaddress.ip_address("fd00:ec2::254"):
+            return f"{host} is a cloud metadata address, not a gateway."
+        # An IPv4 address carried inside IPv6 (6to4, Teredo) is judged as that IPv4 address.
+        inner = [ip.sixtofour] if ip.sixtofour is not None else []
+        if ip.teredo is not None:
+            inner += list(ip.teredo)
+        for v4 in inner:
+            why = _address_problem(host, str(v4))
+            if why:
+                return why
     if ip.is_loopback:
         return (f"{host} is a loopback address on this machine: the Acceptance sandbox never "
                 "reaches loopback. Give the gateway's network address.")
@@ -727,22 +738,39 @@ def connect_plan(connection: Any, settings: Any, project_id: Optional[str],
             "ok": not problems and reload["ok"]}
 
 
+def may_connect(ctx: "Context", project_id: Optional[str]) -> bool:
+    """Whether the person may see where a gateway's files go (deploy roots, host addresses):
+    deployment_target:manage at the sample project, or org-wide before it exists."""
+    from ..identity.permissions_gen import P
+
+    if ctx.auth is None:
+        return True          # a pre-identity install: the transport key is the operator's
+    return _holds(ctx, P.DEPLOYMENT_TARGET_MANAGE.value, project_id or None)
+
+
 def connect_options(connection: Any, settings: Any, ctx: "Context",
                     project_id: Optional[str]) -> dict[str, Any]:
     """The form's choices: the install-machine folders BOSS may deploy config into (#484's
     mounted config-target folders and the operator's roots), and the verified Fleet hosts the
-    project may use (only for a person who may manage its targets)."""
+    sample project may use (the org's verified ones before it exists). Raises SampleError 403
+    for a person who may not manage deployment targets: they see neither."""
     from . import config_deploy
-    from ..identity.permissions_gen import P
 
-    hosts: list[dict[str, Any]] = []
-    if project_id and _holds(ctx, P.DEPLOYMENT_TARGET_MANAGE.value, project_id):
+    if not may_connect(ctx, project_id):
+        raise SampleError(403, "forbidden", "Connecting a gateway needs deployment_target:manage.")
+    if project_id:
         from .deployment_fleet import usable_hosts_sql
 
-        hosts = [dict(r) for r in connection.execute(text(
+        rows = connection.execute(text(
             f"SELECT id, name, address FROM deployment_hosts WHERE status = 'verified' "
-            f"AND {usable_hosts_sql()} ORDER BY name"), {"p": project_id}).mappings()]
-    return {"folders": config_deploy.deploy_roots(settings), "hosts": hosts}
+            f"AND {usable_hosts_sql()} ORDER BY name"), {"p": project_id}).mappings()
+    else:
+        rows = connection.execute(text(
+            "SELECT h.id, h.name, h.address FROM deployment_hosts h JOIN projects p "
+            "ON p.id = h.project_id JOIN workspaces w ON w.id = p.workspace_id "
+            "WHERE h.status = 'verified' AND w.org_id = :o ORDER BY h.name"),
+            {"o": ctx.org_id}).mappings()
+    return {"folders": config_deploy.deploy_roots(settings), "hosts": [dict(r) for r in rows]}
 
 
 def _connect_check(ctx: "Context", job: "Job") -> str:

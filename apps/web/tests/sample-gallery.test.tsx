@@ -255,7 +255,8 @@ describe("I · confirm and J · progress", () => {
     await click(tid("smp-gw-form-go"));
     const checked = calls.filter((c) => c.path === `/v1/samples/${GW}/connect-options` && c.search.includes("base_url")).at(-1)!;
     expect(new URLSearchParams(checked.search).get("host_id")).toBe("host_1");
-    expect(new URLSearchParams(checked.search).get("project_id")).toBe("home");
+    // Not the project open now: the sample's own project, and there is none before setup.
+    expect(new URLSearchParams(checked.search).has("project_id")).toBe(false);
     expect(tid("smp-confirm-gateway")!.textContent).toContain("Your gateway at https://192.0.2.40");
     await click(tid("smp-setup-go"));
     expect(posted(calls, `/v1/samples/${GW}/setup`)[0].body).toMatchObject({
@@ -344,6 +345,10 @@ describe("L1 · a failed row's fixes", () => {
     await click(tid("smp-fix-form-go"));
     expect(posted(calls, `/v1/samples/${GW}/setup/rows/gateway/retry`).at(-1)!.body)
       .toEqual({ choice: "connect", gateway: { mode: "connect", base_url: "https://192.0.2.41", directory: "/srv/gateways/t" } });
+    // The sample project being set up is the one asked about.
+    const asked = calls.filter((c) => c.path === `/v1/samples/${GW}/connect-options`);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((c) => new URLSearchParams(c.search).get("project_id") === "northgate-gateway")).toBe(true);
   });
 
   it("a row with no named fix offers Retry", async () => {

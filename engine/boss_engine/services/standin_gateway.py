@@ -81,10 +81,34 @@ def _safe(project_id: str) -> str:
     return re.sub(r"[^a-z0-9-]", "-", str(project_id).lower())[:80] or "project"
 
 
+def _own_dir(path: Optional[Path]) -> Optional[Path]:
+    """`path` resolved, only when it is BOSS's own real folder: not a symlink itself, and
+    resolving to exactly its resolved parent plus its own name (so no link above it moved it
+    elsewhere either). Made when missing — mkdir never follows a link at the last component.
+    None when it is not (every caller then refuses: nothing is read, written or removed)."""
+    if path is None:
+        return None
+    if os.path.islink(path):
+        return None
+    try:
+        os.mkdir(path, 0o755)
+    except FileExistsError:
+        pass
+    except OSError:
+        return None
+    if os.path.islink(path) or not os.path.isdir(path):
+        return None
+    canonical = Path(os.path.realpath(path))
+    if canonical != Path(os.path.realpath(path.parent)) / path.name:
+        return None
+    return canonical
+
+
 def registry_root(settings: Any) -> Optional[Path]:
-    """Where stand-ins are recorded: beside the sample root, never inside a deployable folder."""
+    """Where stand-ins are recorded: beside the sample root, never inside a deployable folder,
+    and never through a symlink."""
     base = root(settings)
-    return base.parent / "sample-gateway-registry" if base is not None else None
+    return _own_dir(base.parent / "sample-gateway-registry") if base is not None else None
 
 
 def _registry_file(settings: Any, project_id: str, environment: str) -> Path:
@@ -96,9 +120,9 @@ def _registry_file(settings: Any, project_id: str, environment: str) -> Path:
 
 def canonical_root(settings: Any) -> Optional[Path]:
     """The sample root as this machine resolves IT (never a path below it): every sample folder
-    is this, then `<project>/<environment>/tenants` with no symlink in between."""
-    base = root(settings)
-    return Path(os.path.realpath(base)) if base is not None else None
+    is this, then `<project>/<environment>/tenants` with no symlink in between. None — and every
+    sample folder refused — when the root itself is a symlink or resolves elsewhere."""
+    return _own_dir(root(settings))
 
 
 def environment_dir(settings: Any, project_id: str, environment: str) -> Path:
@@ -417,7 +441,7 @@ def project_sample_dir(connection: Any, settings: Any, project_id: str,
     environments' `tenants`), else None. A project without a sample key has none."""
     from sqlalchemy import text
 
-    if root(settings) is None or not directory:
+    if canonical_root(settings) is None or not directory:
         return None
     is_sample = connection.execute(text(
         "SELECT 1 FROM projects WHERE id = :p AND sample_key IS NOT NULL AND archived_at IS NULL"),
@@ -440,6 +464,9 @@ def reset_files(settings: Any, project_id: str) -> list[str]:
     import shutil
 
     removed: list[str] = []
+    if canonical_root(settings) is None:
+        log.warning("reset left the sample's gateway files alone: its root is not BOSS's own folder")
+        return removed
     for env in ENVIRONMENTS:
         folder = environment_dir(settings, project_id, env)
         tenants = folder / "tenants"
@@ -466,9 +493,15 @@ def forget(settings: Any, project_id: str) -> None:
 
     for env in ENVIRONMENTS:
         stop(project_id, env)
-    for path in (root(settings), registry_root(settings)):
-        if path is not None:
-            shutil.rmtree(path / _safe(project_id), ignore_errors=True)
+    for path in (canonical_root(settings), registry_root(settings)):
+        # Only through BOSS's own folders, never through a link at or below them.
+        if path is None:
+            continue
+        mine = path / _safe(project_id)
+        if os.path.islink(mine):
+            mine.unlink()            # the link itself, never what it points at
+            continue
+        shutil.rmtree(mine, ignore_errors=True)
 
 
 def resume_all(settings: Any, alive: Optional[Any] = None) -> list[dict[str, Any]]:

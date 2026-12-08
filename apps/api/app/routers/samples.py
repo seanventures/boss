@@ -138,7 +138,11 @@ def sample_connect_options(sample_key: str, request: Request, project_id: Option
                            host_id: Optional[str] = None) -> Any:
     """Connect your gateway, before anything is saved: the folders and Fleet hosts the tenant
     files may go to, and — given a base URL and reload path — whether BOSS may call that reload
-    URL, with the exact .env line when it may not. Reads only; probes nothing."""
+    URL, with the exact .env line when it may not. Reads only; probes nothing.
+
+    `project_id` is the SAMPLE project being set up (none before it exists). Everything here —
+    deploy roots, host addresses, the plan — is for a person who holds deployment_target:manage
+    there (org-wide before the project exists); anyone else is refused 403."""
     from boss_engine.services import sample_projects
 
     try:
@@ -146,6 +150,11 @@ def sample_connect_options(sample_key: str, request: Request, project_id: Option
         sample_projects.get(sample_key)
         ctx = _context(request, project_id=project_id)
         with begin(_engine) as connection:
+            if project_id:
+                found = sample_projects.existing_project(connection, ctx.org_id, sample_key)
+                if found is None or found["project_id"] != project_id:
+                    raise sample_projects.SampleError(
+                        422, "not_this_sample", "project_id is this sample's own project.")
             out = sample_projects.connect_options(connection, _settings, ctx, ctx.project_id)
             if base_url:
                 out["plan"] = sample_projects.connect_plan(connection, _settings, ctx.project_id, {
