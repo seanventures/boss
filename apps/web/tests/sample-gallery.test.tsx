@@ -283,6 +283,83 @@ describe("I · confirm and J · progress", () => {
     expect(posted(calls, `/v1/samples/${GW}/setup`)).toHaveLength(0);
   });
 
+  // UI walk of #485 (S-2): an Admin's Connect yours answered 403 and the form did nothing.
+  it("Connect yours refused (403): says who can, the form is disabled with that tooltip, nothing is sent", async () => {
+    const who = "Only an Owner or Admin of the organization can connect a gateway (deployment_target:manage). Use the stand-in, or ask one of them.";
+    const calls = stubFetch((c) => (c.path === `/v1/samples/${GW}/connect-options`
+      ? { status: 403, body: { error: "forbidden", message: who, permission: "deployment_target:manage", who: "an Owner or Admin of the organization" } }
+      : undefined));
+    await mountGallery(LIST(), { initialKey: GW });
+    await click(tid("smp-gw-connect"));
+    expect(tid("smp-gw-form-denied")!.textContent).toContain(who);
+    for (const k of ["base", "reload", "health", "dir", "host"]) expect(tid(`smp-gw-form-${k}`)!.hasAttribute("disabled")).toBe(true);
+    const go = tid("smp-gw-form-go")!;
+    expect(go.hasAttribute("disabled")).toBe(true);
+    expect(go.getAttribute("title")).toBe(who);
+    expect(go.getAttribute("data-kind")).toBe("primary");
+    expect(tid("smp-gw-connect")!.getAttribute("title")).toBe(who);
+    expect(tid("smp-setup-go")!.getAttribute("title")).toContain("choose Stand-in");
+    // Back to the stand-in: the setup is open again.
+    await click(tid("smp-gw-standin"));
+    expect(tid("smp-setup-go")!.hasAttribute("disabled")).toBe(false);
+    expect(posted(calls, `/v1/samples/${GW}/setup`)).toHaveLength(0);
+  });
+
+  it("Use this gateway says what is missing until the form can be checked; a failed check says why in the form", async () => {
+    stubFetch((c) => (c.path === `/v1/samples/${GW}/connect-options`
+      ? (c.search.includes("base_url") ? { status: 500, body: { error: "boom", message: "The check failed." } } : { body: OPTIONS })
+      : undefined));
+    await mountGallery(LIST(), { initialKey: GW });
+    await click(tid("smp-gw-connect"));
+    expect(tid("smp-gw-form-go")!.getAttribute("title")).toBe("Fill in a Base URL (http:// or https://) and a Tenant folder (starting with /)");
+    expect(tid("smp-gw-form-missing")).not.toBeNull();
+    await type(tid("smp-gw-form-base"), "http://127.0.0.1:8080");
+    expect(tid("smp-gw-form-go")!.getAttribute("title")).toBe("Fill in a Tenant folder (starting with /)");
+    await type(tid("smp-gw-form-dir"), "/srv/gateways/tenants");
+    expect(tid("smp-gw-form-missing")).toBeNull();
+    expect(tid("smp-gw-form-go")!.hasAttribute("disabled")).toBe(false);
+    await click(tid("smp-gw-form-go"));
+    expect(tid("smp-gw-form-error")!.textContent).toContain("The check failed.");
+  });
+
+  it("Approver › Leave as is keeps the org's seats: the row says so and the setup posts approvers keep", async () => {
+    const calls = stubFetch((c) => (c.method === "POST" ? { body: job({ project: "running" }) } : c.method === "GET" ? { body: job({ project: "running" }) } : undefined));
+    await mountGallery(LIST(), { initialKey: GW });
+    expect(tid("smp-approver-me")!.getAttribute("aria-pressed")).toBe("true");
+    await click(tid("smp-approver-keep"));
+    expect(tid("smp-approver-keep")!.getAttribute("aria-pressed")).toBe("true");
+    expect(tid("smp-confirm-approvers")!.textContent).toContain("Seats left as they are");
+    await click(tid("smp-setup-go"));
+    expect(posted(calls, `/v1/samples/${GW}/setup`)[0].body).toMatchObject({ approvers: "keep", gateway: { mode: "standin" } });
+  });
+
+  it("the confirm says a step-up comes first", async () => {
+    stubFetch(() => undefined);
+    await mountGallery(LIST(), { initialKey: GW });
+    expect(tid("smp-confirm-stepup")!.textContent).toContain("confirm it's you");
+    expect(tid("smp-setup-go")!.getAttribute("title")).toContain("confirm it's you first");
+  });
+
+  it("a 404 while polling stops polling and returns to the confirm with why", async () => {
+    let gone = false;
+    const calls = stubFetch((c) => {
+      if (c.method === "POST" && c.path === `/v1/samples/${GW}/setup`) return { body: job({ project: "running" }) };
+      if (c.method === "GET" && c.path === `/v1/samples/${GW}/setup`) return gone ? undefined : { body: job({ project: "running" }) };
+      return undefined;
+    });
+    await mountGallery(LIST(), { initialKey: GW });
+    await click(tid("smp-setup-go"));
+    expect(tid("smp-progress")).not.toBeNull();
+    gone = true;
+    await wait(40);
+    const polls = () => calls.filter((c) => c.method === "GET" && c.path === `/v1/samples/${GW}/setup`).length;
+    const after404 = polls();
+    await wait(40);
+    expect(polls()).toBe(after404);
+    expect(tid("smp-confirm")).not.toBeNull();
+    expect(tid("smp-error")!.textContent).toContain("not on the server any more");
+  });
+
   it("a refused setup says why and stays on the confirm", async () => {
     stubFetch((c) => (c.method === "POST" ? { status: 403, body: { error: "forbidden", message: "You may not create projects (project:create)." } } : undefined));
     await mountGallery(LIST(), { initialKey: GW });

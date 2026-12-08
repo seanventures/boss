@@ -412,3 +412,176 @@ describe("words", () => {
       .toBe("Added AML · 1 workflow · AML sample loaded");
   });
 });
+
+describe("UI walk (merge wave) · Library gaps", () => {
+  /** The Library as the console renders it: inside an area section (.panel-stack). */
+  async function mountInPanel(over: Obj = {}) {
+    p = props(over);
+    const panel = document.createElement("section");
+    panel.className = "panel-stack";
+    host = panel;
+    document.body.appendChild(panel);
+    root = createRoot(panel);
+    await act(async () => root!.render(<BossPacks {...(p as Parameters<typeof BossPacks>[0])} />));
+    await settle();
+  }
+
+  it("L-1: the Add confirm and the Added toast mount on the body, outside the area panel", async () => {
+    await mountInPanel();
+    await click($('[data-testid="wf-boss-add-sre-helpdesk"]'));
+    const dialog = $('[data-testid="wf-boss-dialog"]')!;
+    expect(dialog.closest(".panel-stack")).toBeNull();
+    expect(dialog.closest(".wf-modal-backdrop")?.parentElement).toBe(document.body);
+    await click($('[data-testid="wf-boss-add-go"]'));
+    const toast = $('[data-testid="wf-boss-toast"]')!;
+    expect(toast.closest(".panel-stack")).toBeNull();
+    expect(toast.parentElement?.className).toBe("wf-boss-toast-host");
+    expect(toast.parentElement?.parentElement).toBe(document.body);
+    // Undo still works from the body.
+    await click($('[data-testid="wf-boss-toast-undo"]'));
+    expect(writes.some((w) => w.action === "market_uninstall")).toBe(true);
+  });
+
+  it("L-6: the Added card's ⋯ menu floats under its button, with icons, and Remove works", async () => {
+    await mountInPanel();
+    await click($('[data-testid="wf-boss-menu-everyday-team-workflows"]'));
+    const pop = $('[data-testid="wf-boss-pop-everyday-team-workflows"]')!;
+    expect(pop.closest(".panel-stack")).toBeNull();
+    expect(pop.className).toContain("wf-pop-float");
+    expect(pop.getAttribute("role")).toBe("menu");
+    const items = [...pop.querySelectorAll('[role="menuitem"]')];
+    expect(items.length).toBe(2);
+    for (const item of items) {
+      expect(item.className).toContain("wf-btn");
+      expect(item.querySelector("svg")).not.toBeNull();
+    }
+    await click($('[data-testid="wf-boss-remove-everyday-team-workflows"]'));
+    expect($('[data-testid="wf-boss-pop-everyday-team-workflows"]')).toBeNull();
+    await click($('[data-testid="wf-boss-remove-go-everyday-team-workflows"]'));
+    expect(writes.filter((w) => w.action === "market_uninstall")).toHaveLength(1);
+  });
+
+  it("L-2: a pack whose server needs are unmet is locked, even if its state says ready, and its action opens Knowledge Graph", async () => {
+    PACKS = [...fresh(), pack({
+      id: "rulebook-extraction", name: "Rulebook extraction", icon: "file-text", kind: "standards",
+      summary: "Turn a rulebook into rules.", state: "ready",
+      needs: [{ key: "ontology:banking-dq", label: "Knowledge kinds", ok: true, note: null },
+              { key: "knowledge:rulebook", label: "A rulebook in Knowledge Graph", ok: false,
+                note: "not in Knowledge Graph", detail: "Load the sample rulebook in Knowledge Graph › Documents.",
+                fix: { kind: "knowledge", area: "knowledge", tab: "documents", label: "Load sample" } }],
+      workflows: [{ key: "rulebook_extraction", name: "Extract Rules", description: "", steps: [] }] })];
+    await mount();
+    const card = $('[data-testid="wf-boss-card-rulebook-extraction"]')!;
+    expect(card.dataset.state).toBe("needs");
+    expect($('[data-testid="wf-boss-need-rulebook-extraction"]')?.textContent).toContain("Needs a rulebook in Knowledge Graph");
+    // No plain Add: the one action is the server's fix, a link to Knowledge Graph › Documents.
+    expect($('[data-testid="wf-boss-add-rulebook-extraction"]')).toBeNull();
+    const go = $('[data-testid="wf-boss-kg-rulebook-extraction"]') as HTMLAnchorElement;
+    expect(go.textContent).toContain("Load sample");
+    expect(go.querySelector("svg")).not.toBeNull();
+    expect(go.title).toContain("Knowledge Graph");
+    const href = new URL(go.getAttribute("href")!, "http://console.test");
+    expect(href.searchParams.get("area")).toBe("knowledge");
+    expect(href.searchParams.get("kg_tab")).toBe("documents");
+    // Once the graph holds it, the server says ok and the card is a plain Add again.
+    PACKS = PACKS.map((x) => x.id === "rulebook-extraction"
+      ? { ...x, needs: [{ key: "knowledge:rulebook", label: "A rulebook in Knowledge Graph", ok: true, note: null }] } : x);
+    await remount();
+    expect($('[data-testid="wf-boss-card-rulebook-extraction"]')?.dataset.state).toBe("ready");
+    expect($('[data-testid="wf-boss-add-rulebook-extraction"]')).not.toBeNull();
+  });
+
+  it("review #488: a connector-only need never locks a ready card on the client, and the lock line names the connector", async () => {
+    PACKS = [...fresh(), pack({
+      id: "conn-ready", name: "Connector pack", summary: "Calls kyc.", state: "ready",
+      needs: [{ key: "mcp:kyc", label: "Connector kyc", ok: false, note: "not set up",
+                fix: { kind: "connector", name: "kyc" } }],
+      workflows: [{ key: "conn_wf", name: "Conn", description: "", steps: [] }] }),
+    pack({
+      id: "conn-locked", name: "Connector locked", summary: "Calls kyc.", state: "needs",
+      needs: [{ key: "mcp:kyc", label: "Connector kyc", ok: false, note: "not set up",
+                fix: { kind: "connector", name: "kyc" } }],
+      workflows: [{ key: "conn_wf2", name: "Conn 2", description: "", steps: [] }] })];
+    await mount();
+    expect($('[data-testid="wf-boss-card-conn-ready"]')?.dataset.state).toBe("ready");
+    const add = $('[data-testid="wf-boss-add-conn-ready"]')!;
+    expect(add.textContent).toBe(" Add");
+    expect(add.textContent).not.toContain("sample");
+    expect($('[data-testid="wf-boss-need-conn-locked"]')?.textContent).toBe(" Needs kyc");
+    expect(lockLine(PACKS.find((x) => x.id === "conn-locked") as never)).toBe("Needs kyc");
+  });
+
+  it("review #488: the Knowledge Graph action is an in-console AreaLink that keeps the project", async () => {
+    window.history.replaceState(null, "", "/?org=o1&project_id=p9&area=delivery_workflows");
+    PACKS = [...fresh(), pack({
+      id: "banking-regulatory", name: "Regulatory compliance", kind: "standards", state: "needs",
+      summary: "Trace a regulation.",
+      needs: [{ key: "knowledge:regulation", label: "A regulation in Knowledge Graph", ok: false,
+                note: "not in Knowledge Graph", detail: "Add a regulation in Knowledge Graph › Documents.",
+                fix: { kind: "knowledge", area: "knowledge", tab: "documents", label: "Add a regulation" } }],
+      workflows: [{ key: "banking_regulatory_compliance", name: "Reg", description: "", steps: [] }] })];
+    await mount();
+    const go = $('[data-testid="wf-boss-kg-banking-regulatory"]') as HTMLAnchorElement;
+    const href = new URLSearchParams(go.getAttribute("href")!.split("?")[1]);
+    expect(Object.fromEntries(href)).toEqual({ area: "knowledge", project_id: "p9", kg_tab: "documents" });
+    // ConsoleShell's capture-phase link handler reveals it in place; the link never races it
+    // with a bare boss:navigate (which would drop kg_tab).
+    const navs: unknown[] = [];
+    const onNav = (e: Event) => navs.push((e as CustomEvent).detail);
+    const shell = (e: MouseEvent) => e.preventDefault();
+    window.addEventListener("boss:navigate", onNav);
+    document.addEventListener("click", shell, true);
+    try {
+      await act(async () => { go.click(); });
+    } finally {
+      document.removeEventListener("click", shell, true);
+      window.removeEventListener("boss:navigate", onNav);
+      window.history.replaceState(null, "", "/");
+    }
+    expect(navs).toEqual([]);
+  });
+
+  it("review #488: a portalled ⋯ menu is reachable by keyboard and gives focus back", async () => {
+    await mountInPanel();
+    const trigger = $('[data-testid="wf-boss-menu-everyday-team-workflows"]')!;
+    trigger.focus();
+    await click(trigger);
+    const pop = $('[data-testid="wf-boss-pop-everyday-team-workflows"]')!;
+    const items = [...pop.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(document.activeElement).toBe(items[0]);
+    await act(async () => { pop.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    expect(document.activeElement).toBe(items[1]);
+    await act(async () => { pop.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    expect(document.activeElement).toBe(items[0]);
+    await act(async () => { pop.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
+    expect(document.activeElement).toBe(items[1]);
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    await settle();
+    expect($('[data-testid="wf-boss-pop-everyday-team-workflows"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    // Closed from its own item (Open): focus is back on the trigger, not lost on the body.
+    await click(trigger);
+    await click($('[data-testid="wf-boss-pop-everyday-team-workflows"]')!.querySelector<HTMLElement>('[role="menuitem"]'));
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("L-5: the confirm says the project, the updates and the agents as chips with tooltips", async () => {
+    await mount();
+    await click($('[data-testid="wf-boss-add-sre-helpdesk"]'));
+    expect($('[data-testid="wf-boss-chip-project"]')?.textContent).toContain("p1");
+    expect($('[data-testid="wf-boss-chip-updates"]')?.title).toContain("BOSS");
+    expect($('[data-testid="wf-boss-chip-agents"]')?.textContent).toContain("1 new, 1 here");
+    expect($('[data-testid="wf-boss-chip-agents"]')?.title).toContain("AML Analyst (new)");
+  });
+
+  it("L-6: an Added template pack offers Try example with its standard's example brief", async () => {
+    const example = { title: "Partner tenant onboarding", directive: "Onboard it" };
+    PACKS = fresh().map((x) => x.id === "api-gateway-onboarding" ? {
+      ...x, state: "added", installed: true,
+      workflows: [{ key: "api_gateway_onboarding", name: "API gateway onboarding", description: "",
+                    steps: [], brief_key: "onboard_config_file" }] } : x);
+    await mount({ examples: { onboard_config_file: example } });
+    await click($('[data-testid="wf-boss-example-api-gateway-onboarding"]'));
+    expect(p.onStart).toHaveBeenCalledWith("api_gateway_onboarding", example);
+  });
+});

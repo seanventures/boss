@@ -415,3 +415,49 @@ def test_a_build_left_on_auto_counts_its_default_builder_and_a_run_time_check_is
     # Swapping the build to be pins the run-time review to someone who is not be.
     final, start, refused = start_card_staffing.apply_picks(spec, entries, {"build": "be"}, **kw)
     assert refused == [] and final["review"]["agent"] in ("ec", "qa") and start["review"] != "be"
+
+
+# ── The UI walk of 2026-12-07 (A-1, A-2) ─────────────────────────────────────────────────────
+
+
+def test_no_step_shows_its_own_agent_as_unable_to_run_it(world, client, engine, project):
+    """A-1: More tests was staffed with Vera while its picker listed Vera under "Can't run More
+    tests · Passport lacks code_task:retry". Through the real route, with real Passports: on every
+    swappable row the step's agent and its default are among those who CAN run it."""
+    with engine.begin() as db:
+        pid = db.execute(text("SELECT id FROM projects WHERE slug = :s"), {"s": project}).scalar()
+        shipped_cast.install_roles(db, pid, ["qa", "release_manager", "adversarial_reviewer"])
+    with world.acting_as(world.ctx(world.owner)):
+        card = _card(client, project)
+    rows = [s for s in card["steps"] if s["swappable"]]
+    assert rows, card
+    checked = 0
+    for row in rows:
+        cands = {c["role_key"]: c for c in row["candidates"]}
+        for who in {(row["agent"] or {}).get("role_key"), row.get("default")} - {None, ""}:
+            if who in cands:
+                checked += 1
+                assert cands[who]["eligible"], (row["id"], who, cands[who]["blocked_why"])
+    assert checked, "the card named an agent on at least one swappable step"
+    tests = next((s for s in card["steps"] if s["id"].endswith("more_tests")), None)
+    if tests is not None and tests["swappable"]:
+        vera = next(c for c in tests["candidates"] if c["role_key"] == "qa")
+        assert vera["eligible"] and vera["blocked_by"] is None, vera
+
+
+def test_an_admin_may_add_an_agent_from_the_card_without_a_fresh_step_up(world, client, project):
+    """A-2: Create from template sat disabled ("Owners and admins can add agents") for an Admin.
+    agent:publish is step_up: held, and the passkey is asked when the agent is made — so the
+    card says the Admin may add agents. A viewer still may not."""
+    admin = world.person("card-admin")
+    world.bind(admin, "admin")
+    with world.acting_as(world.ctx(admin, mfa=False)):
+        assert _card(client, project)["can_add_agents"] is True
+    # A personal access token scoped to agent:publish can never step up: not shown as able.
+    pat = world.key_ctx(admin, ("project:read", "agent:publish", "workflow_run:start"))
+    with world.acting_as(pat):
+        assert _card(client, project)["can_add_agents"] is False
+    viewer = world.person("card-viewer-2")
+    world.bind(viewer, "viewer")
+    with world.acting_as(world.ctx(viewer, mfa=False)):
+        assert _card(client, project)["can_add_agents"] is False

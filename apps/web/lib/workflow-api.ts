@@ -405,7 +405,8 @@ function toPack(raw: unknown): MarketPack {
       return { key: str(row.key), name: str(row.name) || str(row.key), description: str(row.description),
                steps: strings(row.steps),
                step_count: typeof row.step_count === "number" ? row.step_count : strings(row.steps).length,
-               inputs: strings(row.inputs), objective: str(row.objective) };
+               inputs: strings(row.inputs), objective: str(row.objective),
+               ...(str(row.brief_key) ? { brief_key: str(row.brief_key) } : {}) };
     }),
     tags: strings(p.tags), installed_in: strings(p.installed_in),
     ...(typeof p.used_count === "number" ? { used_count: p.used_count } : {}),
@@ -435,7 +436,9 @@ function toNeed(raw: unknown): PackNeed {
            detail: str(row.detail) || null, ...(row.optional === true ? { optional: true } : {}),
            fix: !fix ? null : fix.kind === "sample" ? { kind: "sample", keys: strings(fix.keys) }
              : fix.kind === "connector" ? { kind: "connector", name: str(fix.name) }
-               : fix.kind === "knowledge" ? { kind: "knowledge", area: str(fix.area) || "knowledge" } : null };
+               : fix.kind === "knowledge" ? { kind: "knowledge", area: str(fix.area) || "knowledge",
+                                              ...(str(fix.tab) ? { tab: str(fix.tab) } : {}),
+                                              ...(str(fix.label) ? { label: str(fix.label) } : {}) } : null };
 }
 
 function toSample(raw: unknown): PackSample {

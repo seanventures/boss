@@ -237,6 +237,9 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const layer = useRef({ pop, editor, full });
   layer.current = { pop, editor, full };
   useAreaKeydown((e) => {
+    // A sheet above the composer (Start's consent, a step-up) answers its own keys: Esc closed
+    // the composer behind the consent sheet and left the sheet up (walk A-3).
+    if (aboveComposer()) return;
     if (e.key === "Escape") {
       e.preventDefault(); e.stopPropagation();
       if (agentsEsc.current?.()) return;
@@ -857,6 +860,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
           <span className="px-ico" data-c="teal" aria-hidden><PencilSimpleLine size={16} /></span>
           {/* W4a: "Change HelpDesk onto main" — the one primary action's own name (G1). */}
           <h2 id={titleId} className="px-nw-title" data-testid="px-nw-title">{newApp ? "New app" : "Change"}
+            {/* ONE TITLE RULE (#489 + #491): lib composerOnto = app + ontoWords, raw branch in the tooltip. */}
             {!newApp ? <span className="px-nw-onto" data-testid="px-nw-title-onto" title={composerOnto(anchor, ctx.overview.project.name, repo?.branch).title}>
               {" "}{composerOnto(anchor, ctx.overview.project.name, repo?.branch).words}</span> : null}</h2>
           {anchorApp || anchor || anchorBad ? (
@@ -968,6 +972,12 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
 }
 
 /** "the PRD, the deploy ×2": what a person approves, each once, with how often. */
+/** Is a sheet open ABOVE the composer (consent, step-up: the identity sheets drawn on the
+ *  step-up layer at the end of <body>)? Then its own keys are its own. */
+export function aboveComposer(doc: Document | undefined = typeof document === "undefined" ? undefined : document): boolean {
+  return Boolean(doc?.querySelector(".idn-sheet-wrap[data-layer='step-up'], [data-testid='step-up-sheet']"));
+}
+
 function approveWords(steps: { approve: string; label: string }[]): string {
   const n = new Map<string, number>();
   for (const s of steps) { const w = s.approve || s.label.toLowerCase(); n.set(w, (n.get(w) ?? 0) + 1); }

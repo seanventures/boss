@@ -206,23 +206,30 @@ export function anchorWords(anchor: Anchor): string {
     const ref = changeRef(anchor.prUrl, anchor.prNumber, false);
     return `${name} · ${ref} merged; this starts a new change from ${anchor.branch}`;
   }
-  return anchor.prNumber ? `building on ${name} · ${changeRef(anchor.prUrl, anchor.prNumber, true)}`
-    : `building on ${name} · ${BOSS_BRANCH.test(anchor.branch) ? "its build branch" : anchor.branch}`;
+  // The anchor tag names the exact branch (the heading says it in words: ontoWords).
+  return anchor.prNumber ? `building on ${name} · ${changeRef(anchor.prUrl, anchor.prNumber, true)}` : `building on ${name} · ${anchor.branch}`;
 }
 
 /** A BOSS build branch (`boss/code/crun_…`): a machine name, never a heading's words. */
 export const BOSS_BRANCH = /^boss\//;
 
-/** THE COMPOSER'S HEADING (W4a "Change HelpDesk onto main", walk A-4/P-4): the app and the
- *  branch in words — a BOSS build branch reads as its change ("PR #4") or "its build branch",
- *  never `boss/code/crun_db82…`; the raw branch stays in the tooltip. */
+/** The composer title's "onto …" (W4a: "Change HelpDesk onto main"): a person's word for where
+ *  Start builds, never a raw run-id branch (`boss/code/crun_…`, walk A-4). The exact branch stays
+ *  in the title's tooltip and the anchor tag. THE ONE RULE for the branch words. */
+export function ontoWords(anchor: Anchor | null | undefined, repoBranch?: string | null): string {
+  if (!anchor) return repoBranch || "main";
+  if (anchor.mode === "new_change") return anchor.branch || repoBranch || "main";
+  if (anchor.prNumber) return changeRef(anchor.prUrl, anchor.prNumber, false);
+  if (BOSS_BRANCH.test(anchor.branch)) return "its build branch";
+  return anchor.branch || repoBranch || "main";
+}
+
+/** THE COMPOSER'S HEADING (W4a, walk A-4/P-4): "<app> onto <ontoWords>", with the exact branch
+ *  in its tooltip. */
 export function composerOnto(anchor: Anchor | null | undefined, projectName: string, repoBranch?: string | null): { words: string; title: string } {
-  const app = anchor?.app || projectName;
   const branch = anchor?.branch || repoBranch || "main";
-  const onto = !BOSS_BRANCH.test(branch) ? branch
-    : anchor?.prNumber ? changeRef(anchor.prUrl, anchor.prNumber, true) : "its build branch";
   return {
-    words: `${app} onto ${onto}`,
+    words: `${anchor?.app || projectName} onto ${ontoWords(anchor, repoBranch)}`,
     title: anchor ? `Builds onto ${anchor.app || "this app"}'s branch ${anchor.branch}` : `Builds onto this project's branch ${branch}`,
   };
 }

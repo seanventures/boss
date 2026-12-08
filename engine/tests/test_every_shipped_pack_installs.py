@@ -109,8 +109,9 @@ def test_the_library_lists_every_shipped_pack_with_its_state(eng, project):
     assert any(not n["ok"] and n["fix"] == {"kind": "sample", "keys": ["aml"]}
                for n in listed["banking-aml"]["needs"])
     assert listed["banking-dq"]["state"] == "needs"
-    assert listed["banking-regulatory"]["state"] == "ready"
-    assert listed["rulebook-extraction"]["state"] == "ready"
+    # A document they run on is not in the Knowledge Graph: locked, not a plain Add (walk L-2).
+    assert listed["banking-regulatory"]["state"] == "needs"
+    assert listed["rulebook-extraction"]["state"] == "needs"
     # API partner onboarding carries the Northgate onboarding rules from its pack directory.
     rules = listed["api-gateway-onboarding"]["rules"]
     assert rules["count"] == 20 and rules["schema"] is True
@@ -309,12 +310,34 @@ def test_the_samples_switch_reads_off_however_it_is_written():
         assert market.parse_switch(word) is True, word
 
 
-def test_regulatory_says_it_runs_on_a_regulation_without_locking(eng, project):
+def test_a_pack_whose_document_is_missing_is_locked_until_the_graph_holds_one(eng, project):
+    """UI walk L-2: the server listed Regulatory and Rulebook as "ready" while their own needs
+    said "not set up", so the card offered a plain Add. An unmet need is a lock, said by the
+    server; the card's one action opens Knowledge Graph › Documents. A document there unlocks."""
+    with eng.begin() as c:
+        listed = _listed(c, project)
+    for pack_id, key in (("banking-regulatory", "knowledge:regulation"),
+                         ("rulebook-extraction", "knowledge:rulebook")):
+        item = listed[pack_id]
+        need = next(n for n in item["needs"] if n["key"] == key)
+        assert need["ok"] is False and not need.get("optional"), pack_id
+        assert need["fix"]["kind"] == "knowledge" and need["fix"]["tab"] == "documents"
+        assert need["fix"]["label"] and "Knowledge Graph" in need["detail"]
+        assert item["state"] == "needs", pack_id
+    assert listed["rulebook-extraction"]["needs"][-1]["fix"]["label"] == "Load sample"
+
+    from boss_engine.services.knowledge import documents
+    from boss_engine.services.knowledge.ontology_packs import set_project_pack
+
+    with eng.begin() as c:
+        set_project_pack(c, project_id=project, pack_id="banking-regulatory", set_by="ceo")
+        documents.add_document(c, project_id=project, title="A regulation", source_url="",
+                               citation="Reg 1", clauses=[{"section": "1", "text": "Keep records."}])
     with eng.begin() as c:
         item = _listed(c, project)["banking-regulatory"]
     need = next(n for n in item["needs"] if n["key"] == "knowledge:regulation")
-    assert need["optional"] is True and "Knowledge Graph" in need["detail"]
-    assert item["state"] == "ready"
+    assert need["ok"] is True and need["fix"] is None
+    assert item["state"] != "needs"
 
 
 def _own(c, project, key="incident_response", *, catalogue_row=False, namespace=None):

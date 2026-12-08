@@ -147,7 +147,7 @@ def eligibility(step: dict[str, Any], agents: list[dict[str, Any]], passport: Ca
                 settings: Any, names: dict[str, str]) -> dict[str, tuple[str, str]]:
     """{role_key: (blocked_by, why)} for every project agent: blocked_by "" when it may take the
     step (before separation of duties, which depends on the rest of the run)."""
-    from ..identity.consent import _capability_needs
+    from ..identity.consent import step_agent_needs
 
     binding = step.get("binding") if isinstance(step.get("binding"), dict) else {}
     out: dict[str, tuple[str, str]] = {}
@@ -170,7 +170,7 @@ def eligibility(step: dict[str, Any], agents: list[dict[str, Any]], passport: Ca
         return out
     cap_key, _ = T4._capability(step)  # noqa: SLF001
     default = step_agents.named_agent(step)
-    needs = tuple(_capability_needs(cap_key)[0])
+    needs = step_agent_needs(cap_key)
     kin = {a["role_key"] for a in T4._kin(default, agents, passport, settings)}  # noqa: SLF001
     for a in agents:
         key = a["role_key"]
@@ -598,9 +598,9 @@ def _signals(mine: Optional[dict[str, Any]], entry: dict[str, Any], agents: list
     if a.get("holds"):
         out.append({"kind": "skills", "label": "Holds",
                     "value": ", ".join(list(a["holds"])[:SKILLS_SHOWN])})
-    from ..identity.consent import _capability_needs
+    from ..identity.consent import step_agent_needs
 
-    needs = _capability_needs(T4._capability(step)[0])[0]  # noqa: SLF001
+    needs = step_agent_needs(T4._capability(step)[0])  # noqa: SLF001
     if needs:
         out.append({"kind": "passport", "label": "Passport",
                     "value": "covers " + ", ".join(sorted(needs))

@@ -320,9 +320,10 @@ describe("the shared Library (design PR #287)", () => {
     expect(p.onOpen).toHaveBeenLastCalledWith("incident_response");
   });
 
-  it("an installed workflow is in Yours, from Library, with Review update when you changed it", async () => {
+  it("an installed BOSS workflow is in Yours with a BOSS tag, with Review update when you changed it", async () => {
     await mount();
-    expect($("wf-card-from-market-incident_response")!.textContent).toBe("from Library · v1.0 · Modified");
+    expect($("wf-card-from-market-incident_response")!.textContent).toBe("BOSS · v1.0 · Modified");
+    expect($("wf-card-boss-incident_response")!.className).toContain("wf-tag");
     expect($("wf-card-incident_response")!.textContent).toContain("Yours");
     expect($("wf-card-incident_response")!.textContent).not.toContain("Standard");
     await press("wf-card-update-incident_response");

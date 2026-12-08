@@ -20,6 +20,10 @@ A project with no workflows of its own sees them as a grid; once it has its own,
 - A **locked** pack (AML, Banking data quality) needs data and connectors. **Load sample & add**
   loads the Knowledge Graph sample and adds the pack in one step. **Use my connectors** adds it
   as **Waiting**; it is published by itself once the connectors exist.
+- Regulatory compliance and Rulebook extraction run on a document in the Knowledge Graph. Until
+  the project has one, their cards are locked too, and their one action (**Add a regulation**,
+  **Load sample**) opens Knowledge Graph › Documents. Once a document is there, the card is a
+  plain **Add**.
 - Adding needs `workflow:install`; loading a sample also needs `knowledge:manage`. A pack that
   would turn a skill on, or give one to an agent, does so only for someone who holds
   `skill:manage` and `agent_ability:assign` (an Owner or Admin). For anyone else it adds the
