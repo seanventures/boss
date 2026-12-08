@@ -203,3 +203,66 @@ def test_a_helm_turn_holds_no_lock_while_the_model_thinks(world, client, engine,
                         json={"kind": "feature", "text": UI})
     assert r.status_code == 200, r.text
     assert seen.get("free") is True, "the org's audit lock was held while the model thought"
+
+
+# ── a question is never a gate (review of #495) ──────────────────────────────────────────────
+
+#: The ONLY places that may ask `authz.check(..., question=True)`: helpers whose answer only
+#: shows or greys a control or fills a picker. A new caller is a review, never a quiet addition:
+#: a gate that asks a question decides without auditing its deny.
+QUESTION_CALLERS = {("apps/api/app/routers/project_experience.py", "_may_show"),
+                    ("apps/api/app/main.py", "_library_projects")}
+
+
+def _question_callers() -> set[tuple[str, str]]:
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    found: set[tuple[str, str]] = set()
+    for base in ("apps/api/app", "engine/boss_engine"):
+        for path in sorted((root / base).rglob("*.py")):
+            source = path.read_text(encoding="utf-8")
+            if "question" not in source:
+                continue
+            tree = ast.parse(source)
+
+            def visit(node: ast.AST, owner: str) -> None:
+                for child in ast.iter_child_nodes(node):
+                    name = owner
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        name = child.name
+                    if isinstance(child, ast.Call):
+                        fn = child.func
+                        callee = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+                        asks = [k for k in child.keywords if k.arg == "question"
+                                and not (isinstance(k.value, ast.Constant) and k.value.value is False)]
+                        if callee in ("check", "_check") and asks:
+                            found.add((path.relative_to(root).as_posix(), owner))
+                    visit(child, name)
+
+            visit(tree, "<module>")
+    return found
+
+
+def test_only_display_helpers_ask_a_question():
+    """`question=True` skips the audit: no route, gate or write may pass it (a source scan)."""
+    assert _question_callers() <= QUESTION_CALLERS, (
+        f"authz.check(question=True) from a new caller: {_question_callers() - QUESTION_CALLERS}")
+
+
+def test_a_question_is_not_audited_but_the_same_deny_is(monkeypatch):
+    from types import SimpleNamespace
+
+    from boss_engine.identity import authz
+    from boss_engine.identity.scope import ResolvedScope
+
+    audited: list[str] = []
+    monkeypatch.setattr(authz, "_audit", lambda ctx, decision, event: audited.append(event))
+    ctx = SimpleNamespace(principal=SimpleNamespace(org_id="org_q", id="usr_q"))
+    scope = ResolvedScope.in_project("org_q", "prj_q")
+    asked = authz.check(ctx, "no:such:permission", scope, question=True)
+    assert not asked.allowed and audited == []
+    gated = authz.check(ctx, "no:such:permission", scope)
+    assert not gated.allowed and audited == ["authz.denied"], "a gate's deny is still audited"
+    assert authz._QUESTION.get() is False, "a question never leaks into the next check"

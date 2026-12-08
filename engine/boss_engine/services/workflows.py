@@ -3680,7 +3680,7 @@ def consent_before_judgment(engine: Any, settings: Any, project_id: str, *,
             version_id = _start_version(connection, project_id, workflow_key=workflow_key,
                                         work_class=work_class)
             if not version_id:
-                return
+                return False
             version = _version_row(connection, project_id, version_id)
             spec = _published_spec(version["spec"], project_roster(connection, project_id))
             input_data = {k: v for k, v in (run_input or {}).items()
