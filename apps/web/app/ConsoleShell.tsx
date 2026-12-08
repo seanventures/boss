@@ -105,12 +105,14 @@ import {
 } from "@phosphor-icons/react";
 import {
   communityNavCopy,
+  editionDisplayName,
   isCommunityEdition,
   isCommunityPrimaryNavVisible,
   normalizeEditionId,
   shouldShowPaidNavBadge,
 } from "../lib/edition";
 import { EditionChip } from "./edition-ui";
+import { BOSS_RELEASE_URL, bossProductLabel } from "../lib/release";
 import { ChatFullscreenButton, useChatFullscreen } from "../components/chat-fullscreen";
 import { areaVisibilityCss } from "../lib/area-visibility";
 import type { AreaId } from "../lib/area-ids";
@@ -2087,6 +2089,13 @@ function ShellMenuRows({ org, onSwitchOrg, edition, budgetState, tone, projects,
       <div className="bx-menu-sep" role="separator">System</div>
       <div className="bx-system-panel" data-testid="menu-system">
         <div><span>Edition</span><EditionChip editionId={edition} /></div>
+        {/* WHICH BOSS THIS IS (lib/release.ts): the release, from the build's own version. */}
+        <div><span>Version</span>
+          <a className="bx-system-version" data-testid="menu-version" href={BOSS_RELEASE_URL}
+             target="_blank" rel="noopener noreferrer" title="Release notes for this version">
+            {bossProductLabel(editionDisplayName(edition))}
+          </a>
+        </div>
         <div><span>Budget</span><strong className={`bx-system-budget ${tone}`}>{budgetState || "unknown"}</strong></div>
         <div><span>Console</span><ConsoleToggle current="v1" orgId={org?.id} /></div>
       </div>

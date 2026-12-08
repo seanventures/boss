@@ -1,5 +1,5 @@
 # ==============================================================================
-# BOSS Official Kubernetes Helm Chart — High-Availability Production Profile (v1.3.1)
+# BOSS Official Kubernetes Helm Chart — High-Availability Production Profile (v1.4.0)
 # Ticket: BOSSAPP-1524
 #
 # Usage:
@@ -54,7 +54,7 @@ api:
 worker:
   replicaCount: 4
   terminationGracePeriodSeconds: 120
-  codeVersion: "1.3.1"
+  codeVersion: "1.4.0"
   leaseTtlSeconds: 60
   heartbeatIntervalSeconds: 15
   selfFenceSeconds: 30
@@ -69,10 +69,10 @@ worker:
     podAntiAffinity: "soft"
     topologyKey: "kubernetes.io/hostname"
 
-# Per-version pinned worker pools (BOSSAPP-1518) active for v1.3.1
+# Per-version pinned worker pools (BOSSAPP-1518) active for v1.4.0
 workerVersionPools:
-  - version: "1.3.1"
-    imageTag: "1.3.1"
+  - version: "1.4.0"
+    imageTag: "1.4.0"
     replicaCount: 2
     minReplicas: 1
     maxReplicas: 16

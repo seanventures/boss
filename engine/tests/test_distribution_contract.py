@@ -9,8 +9,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE = ROOT / "engine"
-RELEASE_VERSION = "1.0.0-rc.10.32"
-PYTHON_RELEASE_VERSION = "1.0.0rc10.post32"
+RELEASE_VERSION = "1.4.0"
+PYTHON_RELEASE_VERSION = "1.4.0"
 
 
 def _json(path: Path) -> dict[str, object]:
@@ -27,6 +27,10 @@ def test_release_versions_are_aligned() -> None:
     assert f'version = "{PYTHON_RELEASE_VERSION}"' in pyproject
     assert f'__version__ = "{PYTHON_RELEASE_VERSION}"' in init
     assert f"version: {RELEASE_VERSION}" in (ROOT / "api/openapi.yaml").read_text()
+    # The Helm chart's appVersion is the tag the install pages pin (scripts/tests/
+    # test_install_pages_name_the_latest_release.py); the console reads apps/web/package.json.
+    chart = (ROOT / "deploy/helm/boss/Chart.yaml").read_text(encoding="utf-8")
+    assert f'appVersion: "{RELEASE_VERSION}"' in chart
 
 
 def test_wheel_discovers_the_complete_engine_package_tree() -> None:

@@ -2019,7 +2019,12 @@ async def lifespan(_: FastAPI):
 # runs it in shadow mode: it records what it WOULD deny and refuses nothing (identity_guard.py).
 from . import identity_guard  # noqa: E402
 
-app = FastAPI(title="BOSS Control Plane", version="0.2.1", lifespan=lifespan,
+# THE VERSION IS THE RELEASE (1.4.0): it was a hand-typed "0.2.1" that X-Boss-Version and the
+# terminal's capabilities showed long after 1.0. boss_engine.__version__ is the one stamp
+# (engine/tests/test_distribution_contract.py keeps it equal to the chart and package.json).
+from boss_engine import __version__ as _boss_release  # noqa: E402
+
+app = FastAPI(title="BOSS Control Plane", version=_boss_release, lifespan=lifespan,
               dependencies=[Depends(identity_guard.enforce_access)])
 identity_guard.install(app)
 identity_guard.configure(legacy_member=current_api_principal.get,

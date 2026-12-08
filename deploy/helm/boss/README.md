@@ -1,4 +1,4 @@
-# BOSS Official Kubernetes Helm Chart (`v1.3.1`)
+# BOSS Official Kubernetes Helm Chart (`v1.4.0`)
 
 **Ticket:** `BOSSAPP-1524` (High-Availability Control Plane & Kubernetes Chart)  
 **Related:** `BOSSAPP-1518` (Run Code-Version Pinning)
@@ -99,17 +99,17 @@ kubectl -n boss get pods,pdb,hpa,netpol
 
 BOSS follows **expand-then-contract** schema migrations so two BOSS versions can safely share one database during upgrades:
 
-1. **Keep the previous version pool draining while adding the new version pool (`1.3.1`)**:
+1. **Keep the previous version pool draining while adding the new version pool (`1.4.0`)**:
    ```yaml
    workerVersionPools:
-     - version: "1.3.1"
-       imageTag: "1.3.1"
+     - version: "1.4.0"
+       imageTag: "1.4.0"
        replicaCount: 2
        minReplicas: 1
        maxReplicas: 16
        draining: false
-     - version: "1.3.0"
-       imageTag: "1.3.0"
+     - version: "1.3.1"
+       imageTag: "1.3.1"
        replicaCount: 1
        minReplicas: 0
        maxReplicas: 4
@@ -120,8 +120,8 @@ BOSS follows **expand-then-contract** schema migrations so two BOSS versions can
    helm upgrade boss ./deploy/helm/boss -n boss -f ./deploy/helm/boss/values-ha.yaml -f upgrade-pools.yaml
    ```
    - API rolls out with `maxUnavailable: 0` and readiness probes on `/health` (zero HTTP downtime; SSE clients reconnect via `Last-Event-ID`).
-   - New runs start on `1.3.1` workers; in-flight `1.3.0` runs finish on the `boss-worker-v1-3-0` pool with zero code-version hold interruptions.
-3. **Retire the drained pool**: Once `GET /v1/workflow-code/receipt` reports zero active runs pinned to `1.3.0` and KEDA scales `boss-worker-v1-3-0` to `0`, remove the `1.3.0` entry from `workerVersionPools` and re-run `helm upgrade`.
+   - New runs start on `1.4.0` workers; in-flight `1.3.1` runs finish on the `boss-worker-v1-3-1` pool with zero code-version hold interruptions.
+3. **Retire the drained pool**: Once `GET /v1/workflow-code/receipt` reports zero active runs pinned to `1.3.1` and KEDA scales `boss-worker-v1-3-1` to `0`, remove the `1.3.1` entry from `workerVersionPools` and re-run `helm upgrade`.
 
 ---
 

@@ -17,6 +17,7 @@ import { CircleNotch, GithubLogo } from "@phosphor-icons/react";
 
 import { GatedButton, useGate } from "../../components/gated";
 import { useGuardedCall } from "../../components/identity/identity-provider";
+import { DOCS } from "../../lib/docs-links";
 import { idGet, idPost } from "../../lib/identity/api";
 import { setupWrite } from "../../lib/setup-client";
 import type { SetupRefusal, SetupView, TokenFound } from "../../lib/setup-types";
@@ -25,7 +26,7 @@ import { toast, useBoard } from "./parts";
 import { Out, Refusal } from "./pill";
 import { RepoPicker } from "./repo-picker";
 
-export const HELP_URL = "https://github.com/seanventures/boss/blob/main/docs/community/CONNECT_GITHUB.md";
+export const HELP_URL = DOCS.connectGithub;
 type Where = "me" | "org";
 
 /** What happens next, in the words a first-timer needs (shown before GitHub opens). */

@@ -22,10 +22,10 @@ Docker Desktop's memory setting must allow the build. The defaults on a 16 GB ma
 
 ## Install
 
-From PowerShell, in a checkout of this repository:
+From PowerShell, in a checkout of the release (BOSS Community 1.4.0, tag `v1.4.0`):
 
 ```powershell
-git clone https://github.com/seanventures/boss.git boss-src
+git clone --branch v1.4.0 https://github.com/seanventures/boss.git boss-src
 cd boss-src
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```

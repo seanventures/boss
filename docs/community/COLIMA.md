@@ -70,9 +70,11 @@ Install under `$HOME`, or add the directory to the profile's `mounts:` (`colima 
 
 ## Install BOSS
 
-From a clean checkout of the release you chose (the `--ref` is that checkout's commit):
+From a clean checkout of the release you chose (the `--ref` is that checkout's commit). For the
+latest release, BOSS Community 1.4.0:
 
 ```bash
+git clone --branch v1.4.0 https://github.com/seanventures/boss.git boss-release && cd boss-release
 export DOCKER_CONTEXT=colima-boss
 ./install.sh --dir "$PWD" --ref "$(git rev-parse HEAD)" \
   --no-install-deps --no-discover --no-local-model --skip-model-key --yes

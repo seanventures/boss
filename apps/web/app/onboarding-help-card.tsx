@@ -1,5 +1,7 @@
 import React from "react";
 
+import { DOCS } from "../lib/docs-links";
+
 /**
  * What this console can actually do, for someone seeing it for the first time.
  *
@@ -9,6 +11,11 @@ import React from "react";
  * that is called Infra, said BOSS-initiated deploys were paused while the Approvals deploy gate
  * says approving ships it, said merge state was not tracked while a PR approval merges, and
  * cited docs/operations/DESIGN_PARTNER_ONBOARDING.md, which does not exist.
+ *
+ * It went stale a second time by 1.4.0: it sent builds to "Workflow" (the rail says Workflows)
+ * and never mentioned the project page (Runs, Repo, the start card's agents), Get started's
+ * sample gallery, the Library or the acceptance verdicts. Its guide links read `blob/main`;
+ * they read this release's tag now (lib/docs-links.ts).
  *
  * Every area named below is one the rail shows; tests/onboarding-help-card checks that.
  * Activity log is area activity. Govern is area budget ("Spend caps, pace and limits").
@@ -28,12 +35,19 @@ export function OnboardingHelpCard() {
           <ul className="help-list">
             <li>
               <b>Build</b>, describe what you want. BOSS starts a workflow run: a panel writes the
-              plan, an agent builds and tests it and opens a pull request. Watch every step in
-              {" "}<b>Workflow</b>; the finished project is in <b>Code Tasks</b>.
+              plan, an agent builds and tests it and opens a pull request. Each project in
+              {" "}<b>Projects</b> has its own page: its start card shows the agent picked for
+              every step, <b>Runs</b> follows every step, and <b>Repo</b> has the files, commits
+              and diffs. Every run is also in <b>Workflows</b>, and builds in <b>Code Tasks</b>.
             </li>
             <li>
               <b>Talk to BOSS</b>, ask about your work. BOSS answers from live state and can act
               on the answer when you press the button it offers.
+            </li>
+            <li>
+              New here? <a href="/?area=welcome">Get started</a> sets up a sample project (Hello World, or another from
+              the gallery) so you can watch one run end to end. <b>Workflows</b> › Library adds a
+              shipped workflow or pack to a project in one click.
             </li>
           </ul>
           <h3 className="help-h">What needs you</h3>
@@ -44,8 +58,9 @@ export function OnboardingHelpCard() {
               the card says what to fix and where.
             </li>
             <li>
-              A step that fails stops its run. The Command Center lists it with the reason and a
-              {" "}<b>Retry</b> once you have fixed the cause.
+              A step that fails stops its run. The project page and the Command Center say why;
+              fix the cause, then press <b>Retry</b>. A project&apos;s Overview shows its acceptance
+              criteria with the latest acceptance check&apos;s verdict on each.
             </li>
           </ul>
         </div>
@@ -54,7 +69,9 @@ export function OnboardingHelpCard() {
           <h3 className="help-h">Before you start, and the limits</h3>
           <ul className="help-list">
             <li>
-              A build needs a connected repository and model, <b>Setup</b>.
+              A build needs a model, in <b>Setup</b>: a subscription, an API key (OpenRouter
+              included) or a local model. Code can stay on this machine; connect GitHub there
+              for pull requests on GitHub.
             </li>
             <li>
               Deploying needs a <b>host and a target</b>: register the host in <b>Infra</b>,
@@ -77,11 +94,10 @@ export function OnboardingHelpCard() {
 
       <p className="detail help-foot">
         Anything BOSS starts is inspectable: every run, its cost, and the evidence behind it.
-        <a href="https://github.com/seanventures/boss/blob/main/docs/community/GETTING_STARTED.md"
-           target="_blank" rel="noopener noreferrer">Read the getting started guide</a>
         {" "}
-        <a href="https://github.com/seanventures/boss/blob/main/docs/community/FEEDBACK_LOOP.md"
-           target="_blank" rel="noopener noreferrer">Get help or report a problem</a>.
+        <a href={DOCS.gettingStarted} target="_blank" rel="noopener noreferrer">Read the getting started guide</a>
+        {" "}
+        <a href={DOCS.feedback} target="_blank" rel="noopener noreferrer">Get help or report a problem</a>.
       </p>
     </article>
   );

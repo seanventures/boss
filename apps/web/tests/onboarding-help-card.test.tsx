@@ -6,6 +6,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { OnboardingHelpCard, OnboardingHelpRows } from "../app/onboarding-help-card";
+import { HELP_URL } from "../app/setup/connect-github";
+import { CONNECTORS_DOC } from "../app/setup/ticket-systems-row";
+import { DOCS, DOCS_BASE, DOCS_REF } from "../lib/docs-links";
+
+const REPO = resolve(__dirname, "../../..");
+const SHELL = readFileSync(resolve(__dirname, "../app/ConsoleShell.tsx"), "utf8");
+const PKG = JSON.parse(readFileSync(resolve(__dirname, "../package.json"), "utf8")) as { version: string };
 
 describe("console capabilities help card", () => {
   const html = renderToStaticMarkup(<OnboardingHelpCard />);
@@ -27,10 +34,34 @@ describe("console capabilities help card", () => {
     expect(html).toContain('data-testid="console-capabilities-card"');
     expect(html).toMatch(/<b>Build<\/b>/);
     expect(html).toMatch(/<b>Talk to BOSS<\/b>/);
-    // Where the work appears — areas the rail actually shows.
-    expect(html).toMatch(/<b>Workflow<\/b>/);
+    // Where the work appears — areas the rail actually shows, and the project page's tabs.
+    expect(html).toMatch(/<b>Projects<\/b>/);
+    expect(html).toMatch(/<b>Runs<\/b>/);
+    expect(html).toMatch(/<b>Repo<\/b>/);
+    expect(html).toMatch(/<b>Workflows<\/b>/);
     expect(html).toMatch(/<b>Code Tasks<\/b>/);
     expect(html).toMatch(/<b>Approvals<\/b>/);
+    // Get started (its rail button hides once setup is done) is a link, so it is always reachable.
+    expect(html).toContain('<a href="/?area=welcome">Get started</a>');
+  });
+
+  // 1.4.0: the card sent builds to "Workflow" — the rail says Workflows — and never named the
+  // project page, the sample gallery, the Library or the model kinds Setup offers.
+  it("names every area exactly as the rail labels it, and no retired one", () => {
+    const named = [...html.matchAll(/<b>([^<]+)<\/b>/g)].map((m) => m[1]);
+    const areaish = ["Projects", "Workflows", "Code Tasks", "Approvals", "Setup", "Infra"];
+    for (const area of areaish) {
+      expect(named).toContain(area);
+      expect(SHELL).toContain(`label: "${area}"`);
+    }
+    expect(SHELL).toContain('label: "Get started"');
+    expect(html).not.toMatch(/<b>Workflow<\/b>/);
+    for (const retired of [/Factory/, /Task Board/, /System Configuration/, /Mission Control/]) {
+      expect(html).not.toMatch(retired);
+    }
+    expect(html).toMatch(/OpenRouter/);
+    expect(html).toMatch(/local model/);
+    expect(html).toMatch(/Library/);
   });
 
   it("links the Activity log and Govern spend, one in-app door each", () => {
@@ -61,11 +92,12 @@ describe("console capabilities help card", () => {
     expect(html).not.toMatch(/paused in Community/);
   });
 
-  it("links to the published source guides and keeps new-tab navigation safe", () => {
+  it("links to the guides at this release's tag and keeps new-tab navigation safe", () => {
     for (const guide of ["GETTING_STARTED.md", "FEEDBACK_LOOP.md"]) {
-      expect(html).toContain(`href="https://github.com/seanventures/boss/blob/main/docs/community/${guide}"`);
+      expect(html).toContain(`href="https://github.com/seanventures/boss/blob/v${PKG.version}/docs/community/${guide}"`);
       expect(() => readFileSync(resolve(__dirname, "../../../docs/community", guide), "utf8")).not.toThrow();
     }
+    expect(html).not.toContain("blob/main/");
     expect((html.match(/rel="noopener noreferrer"/g) ?? []).length).toBe(2);
     expect(html).not.toContain("<code>docs/community/");
   });
@@ -116,6 +148,21 @@ describe("the inline form, before the first run (command-center spec §9 row 47)
   it("names only areas an operator can find in the rail", () => {
     for (const offNav of [/Discovery/, /Meetings/, /CI\/CD/, /Budget area/, /Agents page/]) {
       expect(rows).not.toMatch(offNav);
+    }
+  });
+});
+
+describe("the console's doc links read this release, not main (1.4.0)", () => {
+  it("DOCS_REF is the release tag package.json carries", () => {
+    expect(DOCS_REF).toBe(`v${PKG.version}`);
+    expect(DOCS_BASE).toBe(`https://github.com/seanventures/boss/blob/v${PKG.version}/`);
+  });
+
+  it("every doc link, Setup's included, is built from DOCS_BASE and names a file in the tree", () => {
+    for (const url of [...Object.values(DOCS), HELP_URL, CONNECTORS_DOC]) {
+      expect(url.startsWith(DOCS_BASE)).toBe(true);
+      const path = url.slice(DOCS_BASE.length).split("#")[0];
+      expect(() => readFileSync(resolve(REPO, path), "utf8"), path).not.toThrow();
     }
   });
 });

@@ -34,9 +34,10 @@ import {
 import { AddTicketSystem } from "./add-ticket-system";
 import { RowMenu } from "./parts";
 import { newWorkSearch } from "../../lib/compose-links";
+import { DOCS } from "../../lib/docs-links";
 import { replaceUrl } from "../../lib/url-write";
 
-export const CONNECTORS_DOC = "https://github.com/seanventures/boss/blob/main/docs/infra/TICKET_CONNECTORS.md";
+export const CONNECTORS_DOC = DOCS.ticketConnectors;
 
 const host = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
 const STATUS: Record<Connection["status"], { word: string; tone: string }> = {

@@ -1,5 +1,5 @@
 # ==============================================================================
-# BOSS Official Kubernetes Helm Chart — Default Stock Cluster Values (v1.3.1)
+# BOSS Official Kubernetes Helm Chart — Default Stock Cluster Values (v1.4.0)
 # Ticket: BOSSAPP-1524 (HA Control Plane & Helm Chart) + BOSSAPP-1518 (Code Pinning)
 #
 # Use this file for stock cluster / single-to-small deployments.
@@ -78,12 +78,12 @@ imagePullSecrets: []
 image:
   api:
     repository: ghcr.io/boss-ai/boss-api
-    # Defaults to Chart appVersion ("1.3.1") when empty
+    # Defaults to Chart appVersion ("1.4.0") when empty
     tag: ""
     pullPolicy: IfNotPresent
   worker:
     repository: ghcr.io/boss-ai/boss-worker
-    # Defaults to Chart appVersion ("1.3.1") when empty
+    # Defaults to Chart appVersion ("1.4.0") when empty
     tag: ""
     pullPolicy: IfNotPresent
 
@@ -166,7 +166,7 @@ api:
 worker:
   replicaCount: 2
   terminationGracePeriodSeconds: 120
-  # Empty defaults to Chart appVersion ("1.3.1")
+  # Empty defaults to Chart appVersion ("1.4.0")
   codeVersion: ""
   leaseTtlSeconds: 60
   heartbeatIntervalSeconds: 15
@@ -231,9 +231,9 @@ worker:
 # reach terminal state, then scale to 0 and remove the entry.
 # ==============================================================================
 workerVersionPools: []
-  # Example during zero-downtime upgrade from 1.3.0 to 1.3.1:
-  # - version: "1.3.1"
-  #   imageTag: "1.3.1"
+  # Example during zero-downtime upgrade from 1.3.1 to 1.4.0:
+  # - version: "1.4.0"
+  #   imageTag: "1.4.0"
   #   replicaCount: 2
   #   minReplicas: 1
   #   maxReplicas: 12

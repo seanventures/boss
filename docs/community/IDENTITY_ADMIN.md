@@ -98,8 +98,21 @@ Legacy credentials are also listed on their own, with their cutoffs (`GET /v1/id
 | `delegation_default_days` / `delegation_max_days` | 30 / 90 | How long an agent may act for someone. |
 | `legacy_cutoff_days` | 30 | Days after the claim at which the shared credentials stop working (0–30). It can only shorten the window; an Owner extends it once, by at most 30 days, per credential. |
 | `network_bridge_enabled` | on | Off ends the network bridge at the claim. |
+| `single_operator_waiver` | automatic | One-person approvals: on, one approver decides a tier-3 (production) card; off, it needs two different people. Automatic is on exactly while the org has one active person. See [one-person approvals](#one-person-approvals-for-pilots). |
 
 A value outside its range, or a key that does not exist, is refused with `422`. A save applies only the fields that changed, so an automatic setting stays automatic. Two fields are not switches: `smtp` reports whether email is configured, and `network_mode` can only be turned **off** (Require sign-in); network trust is never turned back on (`409`). `github_require_user_repo_access` is automatic until an Owner sets it (on exactly when more than one person is active); setting it to `null` makes it automatic again.
+
+### One-person approvals, for pilots
+
+A tier-3 decision (production: a deploy, a merge or anything else BOSS marks tier 3) normally needs **two different people** to approve it. The first approval is recorded and the card stays pending until a second person approves. A pilot run by one or two people cannot always find a second person, and approving the same card twice from two accounts proves nothing.
+
+**Identity › Seats** has the switch: **One person approves every tier** turns it on, **Require two people** turns it off again. It sets the policy key `single_operator_waiver` (`PUT /v1/identity/policy {"single_operator_waiver": true}` does the same). Changing it needs the `security_policy:manage` permission (an Owner), and every change is recorded in the security audit log as `policy.changed` with the old and new value.
+
+- **On:** one approver decides every tier, tier 3 included. Production still asks: the card waits for that one person.
+- **Off:** tier 3 needs two different people again.
+- **Not set (automatic):** on exactly while the org has one active person, off as soon as a second person is active. Setting it to `null` makes it automatic again.
+
+Use it for a pilot or a design-partner trial with few people. Turn it off (or leave it automatic) before more people join, so production changes go back to two people.
 
 ## From shadow mode to enforcement
 
