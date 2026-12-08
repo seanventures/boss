@@ -60,6 +60,11 @@
 .rp-clist > .rp-crow:first-child { border-top: 0; }
 .rp-crow-t { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
 .rp-crow-m { text-align: left; font-weight: 600; }
+/* A ROW'S SUBJECT ELLIPSIZES IN ITS OWN COLUMN (re-walk 2, M-3). `.lr-link` is `all: unset` and
+   inline-flex, which undid `.cs-ell` (a flex box never shows text-overflow), so a long subject ran
+   under the +/− numbers and chips and past the card. Block, clipped, the full text in its title. */
+.rp-crow-t { overflow: hidden; }
+.rp-crow-t > .lr-link.cs-ell { display: block; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rp-more { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
 /* compare */
@@ -190,8 +195,10 @@
   .rp .gr-split td.cs-code { min-width: 16rem; }
 }
 @media (max-width: 760px) {
-  .rp-pr { flex-wrap: wrap; }
-  .rp-pr .rp-crow-t { flex: 1 1 calc(100% - 30px); }
+  .rp-pr, .rp-commit { flex-wrap: wrap; }
+  .rp-pr .rp-crow-t, .rp-commit .rp-crow-t { flex: 1 1 calc(100% - 30px); }
+  /* The subject keeps the row's width; size, chips and actions wrap under it (768 / 400). */
+  .rp-commit > .rp-size { margin-left: 30px; }
 }
 @media (max-width: 420px) {
   .rp-crow .rp-size { font-size: var(--fs-tag); }

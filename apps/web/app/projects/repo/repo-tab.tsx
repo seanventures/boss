@@ -24,7 +24,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowClockwise, ArrowsLeftRight, CaretDown, ClockCounterClockwise, Code, Copy, FileCode, FolderOpen, GearSix, GitBranch, Key, GitCommit, Hammer, Info, TestTube,
-  GitPullRequest, MagnifyingGlass, PencilSimple, Tag, UserList, X, CheckCircle, XCircle, CircleNotch, MinusCircle,
+  GitPullRequest, MagnifyingGlass, PencilSimple, Tag, User, UserList, X, CheckCircle, XCircle, CircleNotch, MinusCircle,
 } from "@phosphor-icons/react";
 import type {
   RepoBlameResponse, RepoCommit, RepoCommitsResponse, RepoCompareResponse, RepoFileResponse, RepoRefsResponse, RepoSearchResponse, RepoTreeResponse,
@@ -32,6 +32,7 @@ import type {
 
 import { useAreaKeydown } from "../../../lib/area-keys";
 import { idGet } from "../../../lib/identity/api";
+import { formatDateTime } from "../../../lib/datetime";
 import { colourise, type Tok } from "../../../lib/local-review";
 import { changedFiles, totals } from "../../../lib/change-review";
 import { parseUnifiedDiff } from "../../../lib/diff-view";
@@ -51,7 +52,7 @@ import {
   type RepoView, changeLabel, headerComment, mergeCommits, prFromMessage, provenanceApi, relatedTests,
   type RepoAbout, type RepoChange, type RepoLink, type RepoLinks,
   commitSize, factsFor, pullsApi, shownLayout, NARROW_DIFF, type PullChecks, type RepoPulls, type SizedCommit,
-  branchWords, mergePrs, shared,
+  branchWords, mergePrs, shared, liveCue, livePrPath, withinDeadline, repoWords,
 } from "./repo-state";
 
 const VIEWS: { key: RepoView; label: string; icon: typeof Code; tip: string }[] = [
@@ -181,13 +182,9 @@ function RepoInner({ ctx, fallback }: { ctx: PxCtx; fallback: React.ReactNode })
     <section className="rp" aria-label="Repository" data-testid="rp" data-view={st.view}>
       <div className="rp-bar" role="toolbar" aria-label="Repository">
         {distinctRepos(r.repositories).length > 1 ? (
-          <label className="rp-repo" title="Which repository of this project">
-            <FolderOpen size={14} aria-hidden />
-            <select className="gr-select" aria-label="Repository" data-testid="rp-repo" value={st.repo ?? r.repository.id ?? r.repository.full_name}
-                    onChange={(e) => go({ view: st.view === "blame" ? "code" : st.view, repo: e.target.value, ref: null })}>
-              {distinctRepos(r.repositories).map((x) => <option key={x.id ?? x.full_name} value={x.id ?? x.full_name}>{x.full_name}{x.role ? ` · ${x.role}` : ""}</option>)}
-            </select>
-          </label>) : <span className="rp-name cs-mono" data-testid="rp-name" title={r.repository.full_name}>{r.repository.full_name.split("/").pop()}</span>}
+          <RepoPicker repos={distinctRepos(r.repositories)} current={st.repo ?? r.repository.id ?? r.repository.full_name}
+                      onPick={(v) => go({ view: st.view === "blame" ? "code" : st.view, repo: v, ref: null })} />)
+          : <span className="rp-name" data-testid="rp-name" title={repoWords(r.repository.full_name).tip}>{repoWords(r.repository.full_name).name}</span>}
         {st.view !== "pulls" ? (
           // THE PICKER STAYS ON COMPARE (walk R-6): picking a branch there compares it with the
           // default branch; on one commit's diff it browses that branch's code.
@@ -379,6 +376,73 @@ function SearchView({ pid, st, go, refName }: { pid: string; st: RepoState; go: 
 }
 
 // ── the branch and tag picker (W3a ①) ───────────────────────────────────────────────────────
+
+/** ONE STYLED PICKER FOR EVERY CHOICE ON THE REPO TAB (re-walk 2 M-13, re-walk 3 Q-12): the
+ *  branch picker's pop-over, never a native select — the repository, the commits' author. Each
+ *  option is in words with its raw value in the tooltip. A guard test keeps native selects off the tab. */
+type PickOption = { key: string; name: string; where?: string; tag?: string | null; tagTone?: string; tip?: string };
+function PickPop({ options, current, onPick, testid, icon: Icon, label, tip, listLabel }: {
+  options: PickOption[]; current: string; onPick: (key: string) => void;
+  /** Test ids: the button `testid`, its words `${testid}-name`, the pop-over `${testid}pop`, each option `${testid}-item`. */
+  testid: string; icon: React.ComponentType<{ size?: number; "aria-hidden"?: boolean }>;
+  /** The button's accessible name, before the current option's words ("Repository", "Author"). */
+  label: string; tip: string; listLabel: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const off = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", off);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  const now = options.find((x) => x.key === current) ?? options[0];
+  return (
+    <div className="rp-ref rp-repo" ref={box}>
+      <button type="button" className="lr-btn" data-kind="ghost" aria-expanded={open} aria-haspopup="dialog" data-testid={testid} data-value={now?.key ?? ""}
+              aria-label={`${label}: ${now?.name ?? ""}`} title={now?.tip ? `${tip} · ${now.tip}` : tip} onClick={() => setOpen((v) => !v)}>
+        <Icon size={13} aria-hidden /><span className="rp-ref-n" data-testid={`${testid}-name`}>{now?.name ?? ""}</span><CaretDown size={11} aria-hidden /></button>
+      {open ? (
+        <div className="gr-pop rp-refpop" role="dialog" aria-label={listLabel} data-testid={`${testid}pop`}>
+          <ul className="rp-reflist" role="listbox" aria-label={listLabel}>
+            {options.map((x) => (
+              <li key={x.key} role="option" aria-selected={x === now}>
+                <button type="button" onClick={() => { setOpen(false); onPick(x.key); }} data-testid={`${testid}-item`} data-value={x.key} data-repo={x.key} title={x.tip ?? x.name}>
+                  <span className="cs-ell">{x.name}</span>
+                  {x.where ? <span className="cs-faint cs-small cs-ell">{x.where}</span> : null}
+                  <span className="cs-spacer" />
+                  {x.tag ? <span className="lr-tag" data-tone={x.tagTone ?? "grey"}>{x.tag}</span> : null}
+                </button>
+              </li>))}
+          </ul>
+        </div>) : null}
+    </div>
+  );
+}
+
+/** THE REPOSITORY PICKER (re-walk 2, M-13): each repository in words (repoWords), its slug in the tooltip. */
+function RepoPicker({ repos, current, onPick }: {
+  repos: { id?: string | null; full_name: string; role?: string | null }[]; current: string; onPick: (v: string) => void;
+}) {
+  const key = (x: { id?: string | null; full_name: string }) => x.id ?? x.full_name;
+  const now = repos.find((x) => key(x) === current || x.full_name === current) ?? repos[0];
+  const options = repos.map((x): PickOption => {
+    const w = repoWords(x.full_name, x.role);
+    return { key: key(x), name: w.name, where: w.where, tag: x.role ?? null, tagTone: x.role === "primary" ? "green" : "grey", tip: w.tip };
+  });
+  return <PickPop options={options} current={now ? key(now) : current} onPick={onPick} testid="rp-repo" icon={FolderOpen}
+                  label="Repository" tip="Which repository of this project" listLabel="Switch repository" />;
+}
+
+/** THE COMMITS' AUTHOR (re-walk 3, Q-12): Anyone, or one author — the same styled picker. */
+function AuthorPicker({ authors, current, onPick }: { authors: string[]; current: string; onPick: (v: string) => void }) {
+  const options: PickOption[] = [{ key: "", name: "Anyone", tip: "Every author's commits" },
+                                 ...authors.map((a) => ({ key: a, name: a, tip: `Only ${a}'s commits` }))];
+  return <PickPop options={options} current={current} onPick={onPick} testid="rp-author" icon={User}
+                  label="Author" tip="Only one author's commits" listLabel="Commits by" />;
+}
 
 function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = null, tip }: {
   refs: RepoRefsResponse; current: string | null; onPick: (name: string) => void; links: Record<string, RepoLink>;
@@ -660,10 +724,7 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
         <label className="lr-goto rp-msg-find" title="Show the commits whose message holds these words (of the ones loaded)">
           <MagnifyingGlass size={13} aria-hidden />
           <input value={words} onChange={(e) => setWords(e.target.value)} placeholder="Search messages" aria-label="Search messages" data-testid="rp-msg-find" /></label>
-        <select className="gr-select" aria-label="Author" value={who} onChange={(e) => setWho(e.target.value)} data-testid="rp-author" title="Only one author's commits">
-          <option value="">Anyone</option>
-          {authors.map((a) => <option key={a} value={a}>{a}</option>)}
-        </select>
+        <AuthorPicker authors={authors} current={who} onPick={setWho} />
         {st.path ? <span className="cs-faint cs-small">follows renames</span> : null}
         {!st.path && roots.length ? (
           <span className="lr-seg" role="radiogroup" aria-label="Which commits" title={`This app: ${about?.scope.label ?? ""}`}>
@@ -680,10 +741,10 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
           <h3 className="rp-day-h"><GitCommit size={13} aria-hidden />Commits on {g.day}</h3>
           <ul className="rp-clist">
             {g.items.map((c) => (
-              <li key={c.sha} className="rp-crow" data-testid="rp-commit">
+              <li key={c.sha} className="rp-crow rp-commit" data-testid="rp-commit">
                 <span className="cs-initials rp-av" title={c.author} aria-hidden>{initials(c.author)}</span>
                 <span className="rp-crow-t">
-                  <button type="button" className="lr-link cs-ell rp-crow-m" onClick={() => onCommit(c.sha)} title="Open this commit's diff"
+                  <button type="button" className="lr-link cs-ell rp-crow-m" onClick={() => onCommit(c.sha)} title={`${c.message}\n\nOpen this commit's diff`}
                           data-testid="rp-commit-open">{c.message}</button>
                   <span className="cs-faint cs-small">{c.author} committed {age(c.date)} ago{(c.parents?.length ?? 0) > 1 ? " · merge" : ""}</span>
                 </span>
@@ -747,7 +808,7 @@ function BranchesView({ refs, st, go, links }: {
 
 // ── Pull requests and local changes, from the project (provider-neutral) ────────────────────
 
-type PrList = { prs: RepoPr[]; facts: RepoPulls | null; known: boolean; enriching: boolean };
+type PrList = { prs: RepoPr[]; facts: RepoPulls | null; known: boolean; enriching: boolean; slow: number };
 
 /** THE PULL REQUESTS LIST (walk N-1): ONE fast source of truth, enrichment optional.
  *  /repo/pulls answers the rows (change sets and the PRs BOSS builds opened) and their facts in
@@ -762,6 +823,7 @@ function usePrs(ctx: PxCtx, repo: string | null, opts: { live?: boolean } = {}):
   const [extra, setExtra] = useState<Record<string, RepoPr[]>>({});
   const [localDone, setLocalDone] = useState(false);
   const [live, setLive] = useState(0);
+  const [slow, setSlow] = useState(0);
   const linked = useMemo(() => {
     const seen = new Map<string, number>();
     for (const w of ctx.work?.items ?? []) {
@@ -811,25 +873,34 @@ function usePrs(ctx: PxCtx, repo: string | null, opts: { live?: boolean } = {}):
     }
     const asks = [...want.entries()].slice(0, 12);
     setLive(asks.length);
+    setSlow(0);
     for (const [key, n] of asks) {
       const [owner, name] = key.split("/");
-      const path = `/v1/projects/${encodeURIComponent(pid)}/github-changes/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${n}`;
-      shared(path, () => idGet<unknown>(path))
-        .then((raw) => {
-          if (!alive) return;
-          const cs = parseChangeSet(raw);
-          const row = prFromRow({ ...cs, number: cs.number || n }, changeHref(`https://github.com/${owner}/${name}/pull/${n}`), "github");
-          if (row) setExtra((was) => ({ ...was, [key]: [row] }));
-        })
-        .catch(() => undefined)
-        .finally(() => { if (alive) setLive((x) => Math.max(0, x - 1)); });
+      const path = livePrPath(pid, owner, name, n);
+      // BOUNDED (M-10): past LIVE_CHECK_MS the row keeps its last known state; a late answer
+      // still refines it.
+      const read = shared(path, () => idGet<unknown>(path));
+      const land = (raw: unknown) => {
+        if (!alive) return;
+        const cs = parseChangeSet(raw);
+        const row = prFromRow({ ...cs, number: cs.number || n }, changeHref(`https://github.com/${owner}/${name}/pull/${n}`), "github");
+        if (row) setExtra((was) => ({ ...was, [key]: [row] }));
+      };
+      void withinDeadline(read).then((got) => {
+        if (!alive) return;
+        if (got === "slow") {
+          setSlow((x) => x + 1);
+          read.then((raw) => { land(raw); if (alive) setSlow((x) => Math.max(0, x - 1)); }, () => undefined);
+        } else if (got !== "failed") land(got.value);
+        setLive((x) => Math.max(0, x - 1));
+      });
     }
-    return () => { alive = false; setLive(0); };
+    return () => { alive = false; setLive(0); setSlow(0); };
   }, [liveKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const prs = useMemo(() => mergePrs(facts?.items ?? [], ...Object.values(extra)), [facts, extra]);
   // Counts are known once the fast read answered (or, refused, once the change sets' list did):
   // never a 0 drawn while nothing is known.
-  return { prs, facts, known: !!facts || (failed && localDone), enriching: live > 0 };
+  return { prs, facts, known: !!facts || (failed && localDone), enriching: live > 0, slow };
 }
 
 const CHECK_ICON: Record<PullChecks["state"], typeof CheckCircle> = { passing: CheckCircle, failing: XCircle, running: CircleNotch, none: MinusCircle };
@@ -848,7 +919,8 @@ function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
   const age = useAge();
   // The rows, their counts and their facts (checks, agents, age: walk R-14) from one fast read;
   // the hosts' live views refine rows as they land (walk N-1).
-  const { prs, facts, known, enriching } = usePrs(ctx, repo, { live: true });
+  const { prs, facts, known, enriching, slow } = usePrs(ctx, repo, { live: true });
+  const cue = liveCue(enriching ? 1 : 0, slow);
   const [state, setState] = useState<"open" | "merged" | "closed">("open");
   const n = prCounts(prs);
   const shown = prs.filter((p) => (state === "closed" ? p.state !== "open" && p.state !== "merged" : p.state === state));
@@ -860,9 +932,10 @@ function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
             <button key={s} type="button" role="radio" aria-checked={state === s} onClick={() => setState(s)} data-testid={`rp-pulls-${s}`}>
               {s[0].toUpperCase() + s.slice(1)} {known ? n[s] : <span className="cs-faint" aria-label="counting" title="Counting…">…</span>}</button>))}
         </span>
-        {known && enriching ? (
-          <span className="cs-faint cs-small rp-pulls-live" data-testid="rp-pulls-live" title="Reading each pull request's live state from its host; rows update as they land">
-            <CircleNotch size={12} aria-hidden className="rp-spin" />checking live state</span>) : null}
+        {known && cue.kind ? (
+          <span className="cs-faint cs-small rp-pulls-live" data-testid="rp-pulls-live" data-cue={cue.kind} title={cue.tip}>
+            {cue.kind === "checking" ? <CircleNotch size={12} aria-hidden className="rp-spin" /> : <ClockCounterClockwise size={12} aria-hidden />}
+            {cue.words}</span>) : null}
       </div>
       {!known ? <div className="cs-loading" role="status" aria-label="Reading the pull requests"><i /><i /></div> : null}
       <ul className="rp-clist">
@@ -878,8 +951,8 @@ function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
               <span className="cs-faint cs-small cs-ell">
                 {p.branch ? (
                   <span data-testid="rp-pr-branch" title={`${head.tip} → ${p.base_branch ?? "the default branch"}`}>
-                    <span className={head.machine ? undefined : "cs-mono"}>{head.words}</span> → <span className="cs-mono">{p.base_branch ?? "default"}</span></span>) : null}
-                {opened && age(opened) ? <span data-testid="rp-pr-age" title={`Opened ${opened}`}>{p.branch ? " · " : ""}opened {age(opened)} ago</span> : null}
+                    <span className={head.machine ? undefined : "cs-mono"}>{head.words}</span> → {p.base_branch ? <span className="cs-mono">{p.base_branch}</span> : "the default branch"}</span>) : null}
+                {opened && age(opened) ? <span data-testid="rp-pr-age" title={`Opened ${formatDateTime(opened)}`}>{p.branch ? " · " : ""}opened {age(opened)} ago</span> : null}
               </span>
             </span>
             {f ? <ChecksChip checks={f.checks} testid="rp-pr-checks" /> : null}
@@ -974,7 +1047,7 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
           <ul className="rp-clist">{d.commits.map((c) => (
             <li key={c.sha} className="rp-crow" data-testid="rp-cmp-commit">
               <button type="button" className="lr-link cs-mono" onClick={() => onCommit(c.sha)} title="This commit alone">{c.short}</button>
-              <span className="cs-ell">{c.message}</span><span className="cs-faint cs-small">{c.author} · {age(c.date)}</span>
+              <span className="cs-ell" title={c.message}>{c.message}</span><span className="cs-faint cs-small">{c.author} · {age(c.date)}</span>
             </li>))}</ul>
         </details>) : null}
       {d && (d.diff_truncated || d.files_truncated) ? <p className="cs-faint cs-small" data-testid="rp-cmp-cut">The diff is long; BOSS shows its first part.</p> : null}

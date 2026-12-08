@@ -33,6 +33,7 @@ import { Paperclip } from "@phosphor-icons/react";
 import { ChatFullscreenButton, useChatFullscreen } from "../components/chat-fullscreen";
 import { splitDetails } from "../lib/answer-details";
 import { NO_REASON } from "../lib/action-result";
+import { replaceUrl } from "../lib/url-write";
 /** An action as RECORDED, which is not one shape. The router writes `{kind, args, result}`;
  *  `AgentService` writes `{id, tool, ok}`. Typing it as only the first is what let a `.kind`
  *  that is sometimes absent reach the render. */
@@ -427,7 +428,7 @@ export function AgentChat({ projectId, actor, initialTaskId, initialMessage, rol
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete("dock_act");
-      window.history.replaceState(window.history.state, "", url.toString());
+      replaceUrl(url.toString());
     } catch { /* non-browser */ }
   }, []);
   //: MESSAGES TYPED WHILE A TURN IS RUNNING.

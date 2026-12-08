@@ -55,6 +55,9 @@ export function pathCards(mode: ComposeMode, installed: readonly string[]): Path
 /** A step as the installed list carries it (delivery-workflows-ui `Installed.steps`). */
 export type InstalledStep = { id: string; label?: string; kind?: string; approval?: string;
                               captain?: string; agent_work?: boolean; capability?: string | null;
+                              /** The name a person reads (the capability's label), from the
+                               *  server's step outline: `label` can be a raw capability key. */
+                              title?: string;
                               /** A Deploy step's words, from the server's one answer
                                *  (deploy_policy.step_answer) — never written here. */
                               says?: string; policy?: string };
@@ -157,6 +160,25 @@ export function stepWords(id: string): string {
   return words ? words[0].toUpperCase() + words.slice(1) : id;
 }
 
+/** A name that is a key, not words: lowercase, no spaces (`investigate_incident`, `report`). */
+export function isRawKey(name: string | null | undefined): boolean {
+  return /^[a-z0-9]+(?:[_.-][a-z0-9]+)*$/.test(String(name ?? "").trim());
+}
+
+/**
+ * THE NAME A RAIL ROW SHOWS, for every row on every path (re-walk 3 M-2). The step outline's
+ * `label` falls back to the capability key (`investigate_incident`, `wait_for_ci`), and only an
+ * unlabelled step was said in words, so Incident Response drew five raw keys. A name a person
+ * gave wins; then the server's readable title; then the key, said in words.
+ */
+export function railName(name: string | null | undefined, step?: Pick<InstalledStep, "id" | "title">): string {
+  for (const candidate of [name, step?.title]) {
+    const text = String(candidate ?? "").trim();
+    if (text && !isRawKey(text)) return text;
+  }
+  return stepWords(String(name ?? "").trim() || step?.id || "");
+}
+
 /** A workflow's steps as the timeline draws them. In add mode the change is said as a change,
  *  and "Keep what works" follows the build: the app's existing tests gate the PR. */
 export function timelineOf(o: { steps: readonly InstalledStep[]; gates?: readonly string[] | null;
@@ -184,7 +206,7 @@ export function timelineOf(o: { steps: readonly InstalledStep[]; gates?: readonl
     const specAfter = ask?.kind === "spec" && s.id !== "spec_review" ? ask : undefined;
     const gate = o.asks ? (ask?.who === "you" && !specAfter) : stopsForYou(s, o.gates, o.automatic);
     // A PRD approval the panel answers is not yours: said as what it is, not "Approve the spec".
-    const [name, wordsLine] = (!gate && words[`${s.id}@auto`]) || words[s.id] || [s.label || stepWords(s.id), ""];
+    const [name, wordsLine] = (!gate && words[`${s.id}@auto`]) || words[s.id] || [railName(s.label, s), ""];
     // A DEPLOY SAYS WHAT THE SERVER SAYS IT WILL DO (deploy_policy.step_answer). "Ships only
     // when you say yes" beside a step the staging policy shipped unasked was the D2 promise
     // nobody kept (2026-10-18).
@@ -194,7 +216,7 @@ export function timelineOf(o: { steps: readonly InstalledStep[]; gates?: readonl
     const line = !isDeploy ? wordsLine
       : gate ? WORDS.deploy[1]
       : (ask?.who === "boss" && ask.says) || (s.policy && s.says) || WORDS["deploy@auto"][1];
-    out.push({ id: s.id, name: s.label && !words[s.id] ? s.label : name, line,
+    out.push({ id: s.id, name: s.label && !words[s.id] ? railName(s.label, s) : name, line,
                who: gate ? { kind: "you" } : whoDoes(s), ...(isDeploy ? { deploy: true } : {}) });
     if (specAfter?.who === "you") {
       out.push({ id: `spec-${s.id}`, name: "Approve the spec", line: "You read the spec before any code",
@@ -206,7 +228,8 @@ export function timelineOf(o: { steps: readonly InstalledStep[]; gates?: readonl
       : BUILDS.has(s.id) ? { who: "you" as const } : undefined;
     if (merge) out.push(mergeStep(merge.who, s.id, "says" in merge ? merge.says : undefined));
   }
-  return out;
+  // EVERY ROW, whichever branch above drew it, shows words, never a key.
+  return out.map((row) => (isRawKey(row.name) ? { ...row, name: railName(row.name) } : row));
 }
 
 /** The two change routes that are not workflows, drawn the same way. */
@@ -237,10 +260,20 @@ export function routeTimeline(key: string, app: string, asks?: readonly Ask[] | 
 }
 
 /** "N steps · you approve K times", counted from what the timeline draws (Keep what works is
- *  part of the build, not a step of its own). */
-export function counts(steps: readonly TimelineStep[]): { steps: number; approvals: number } {
+ *  part of the build, not a step of its own). `prs` counts the merge rows the rail draws as "PR",
+ *  so a header never says "9 steps" over ten rows (re-walk 3 Q-10). */
+export function counts(steps: readonly TimelineStep[]): { steps: number; approvals: number; prs: number } {
   return { steps: steps.filter((s) => !s.keep && !s.merge && !s.ask).length,
-           approvals: steps.filter((s) => s.who.kind === "you").length };
+           approvals: steps.filter((s) => s.who.kind === "you").length,
+           prs: steps.filter((s) => s.merge).length };
+}
+
+/** THE ONE WAY A PLAN'S SIZE IS SAID: the card, the plan header and the footer all read it, from
+ *  the rail's own rows: "9 steps + PR", "4 steps", "12 steps + 2 PRs". */
+export function stepsWord(c: { steps: number; prs?: number }): string {
+  const steps = c.steps === 1 ? "1 step" : `${c.steps} steps`;
+  const prs = c.prs ?? 0;
+  return prs === 0 ? steps : prs === 1 ? `${steps} + PR` : `${steps} + ${prs} PRs`;
 }
 
 export function approvalsWord(n: number): string {

@@ -24,11 +24,13 @@
  */
 import { useEffect, type RefObject } from "react";
 
+import { replaceUrl } from "./url-write";
+
 /** Knowledge Graph's place parameter. */
 export const KG_FOCUS = "kg_focus";
 /** The attribute a page marks a place with; the URL parameter's value names it. */
 export const FOCUS_KEY_ATTR = "data-focus-key";
-/** Set on the place once arrived at, for the page to show it; cleared after `markMs`. */
+/** Set on the place once it has settled in view, for the page to show it; cleared after `markMs`. */
 export const ARRIVED_ATTR = "data-arrived";
 
 const KEY = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -48,7 +50,9 @@ function dropParam(param: string): void {
     const url = new URL(window.location.href);
     if (!url.searchParams.has(param)) return;
     url.searchParams.delete(param);
-    window.history.replaceState(window.history.state, "", url.toString());
+    // Through lib/url-write: Next's own history state here would leave the router holding the
+    // old URL, and it wrote `kg_focus` back on the next navigation (re-walk 3 Q-6).
+    replaceUrl(url.toString());
   } catch { /* not a browser */ }
 }
 
@@ -63,22 +67,93 @@ export function isShown(el: HTMLElement): boolean {
   return true;
 }
 
-/** Scroll the place into view, mark it, and give its first enabled control the keyboard. */
-export function arriveAt(el: HTMLElement, markMs = 4000): void {
-  try { el.scrollIntoView?.({ block: "center", behavior: "smooth" }); } catch { /* old engines */ }
-  el.setAttribute(ARRIVED_ATTR, "true");
+export type ArriveOptions = {
+  /** How long the mark stays once set. */
+  markMs?: number;
+  /** The layout counts as settled after this long without a size change. */
+  settleMs?: number;
+  /** Re-aligning never goes on longer than this, settled or not. */
+  maxMs?: number;
+};
+
+/** The place's ancestors up to the document: one of them grows when anything above it does. */
+function sizeWatched(el: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  for (let at: HTMLElement | null = el; at; at = at.parentElement) out.push(at);
+  return out;
+}
+
+/**
+ * Scroll the place into view, give its first enabled control the keyboard, and mark it once it
+ * has STAYED in view.
+ *
+ * THE SCROLL LANDS WHERE THE PLACE ENDS UP, NOT WHERE IT WAS (re-walk 3 N-2). The panels above
+ * the place (the pack row, the upload form, pending previews) fill in after their data loads, so
+ * one scroll made on arrival was pushed down by them: the card sat at 848–927 in an 890 px window
+ * and the mark was never seen. While the place or anything above it changes size (a
+ * ResizeObserver on its ancestors), it is aligned again; once nothing has moved for `settleMs`
+ * (or after `maxMs` at most) it is marked `data-arrived`. A wheel, touch or key from the person
+ * stops the re-aligning at once: their scroll wins. Returns a function that stops it early.
+ */
+export function arriveAt(el: HTMLElement, { markMs = 4000, settleMs = 400, maxMs = 6000 }: ArriveOptions = {}): () => void {
+  const align = (behavior: ScrollBehavior) => {
+    try { el.scrollIntoView?.({ block: "center", behavior }); } catch { /* old engines */ }
+  };
+  align("smooth");
   const control = el.querySelector<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]");
   try { control?.focus({ preventScroll: true }); } catch { /* focus is a courtesy */ }
-  window.setTimeout(() => el.removeAttribute(ARRIVED_ATTR), markMs);
+
+  let done = false;
+  let settle = 0;
+  let cap = 0;
+  let frame = 0;
+  let observer: ResizeObserver | null = null;
+  const userMoved = () => finish();
+  const events = ["wheel", "touchstart", "keydown"] as const;
+  function finish() {
+    if (done) return;
+    done = true;
+    observer?.disconnect();
+    window.clearTimeout(settle);
+    window.clearTimeout(cap);
+    if (frame) window.cancelAnimationFrame?.(frame);
+    for (const name of events) window.removeEventListener(name, userMoved, true);
+    if (!el.isConnected) return;
+    el.setAttribute(ARRIVED_ATTR, "true");
+    window.setTimeout(() => el.removeAttribute(ARRIVED_ATTR), markMs);
+  }
+  const quiet = () => { window.clearTimeout(settle); settle = window.setTimeout(finish, settleMs); };
+
+  if (typeof ResizeObserver === "undefined") { finish(); return finish; }
+  let first = true;
+  observer = new ResizeObserver(() => {
+    // The first callback reports the sizes as they are now: nothing has moved yet.
+    if (first) { first = false; quiet(); return; }
+    if (done) return;
+    if (!el.isConnected) { finish(); return; }
+    if (typeof window.requestAnimationFrame === "function") {
+      if (!frame) frame = window.requestAnimationFrame(() => { frame = 0; if (!done) align("auto"); });
+    } else {
+      align("auto");
+    }
+    quiet();
+  });
+  for (const node of sizeWatched(el)) observer.observe(node);
+  for (const name of events) window.addEventListener(name, userMoved, { capture: true, passive: true });
+  quiet();
+  cap = window.setTimeout(finish, maxMs);
+  return finish;
 }
 
 export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null>,
-                                { timeoutMs = 15000 }: { timeoutMs?: number } = {}): void {
+                                { timeoutMs = 15000, ...arrive }: { timeoutMs?: number } & ArriveOptions = {}): void {
+  const { markMs, settleMs, maxMs } = arrive;
   useEffect(() => {
     // NOT A POLL: the page is watched for the place to appear (a MutationObserver), for a few
     // seconds after the URL asks for it, and no longer.
     let watcher: MutationObserver | null = null;
     let deadline = 0;
+    let arriving: (() => void) | null = null;
     const stop = () => { watcher?.disconnect(); watcher = null; window.clearTimeout(deadline); };
     const seek = () => {
       stop();
@@ -90,7 +165,8 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
         if (!el || !isShown(el)) return false;
         stop();
         dropParam(param);
-        arriveAt(el);
+        arriving?.();
+        arriving = arriveAt(el, { markMs, settleMs, maxMs });
         return true;
       };
       if (look() || typeof MutationObserver === "undefined") return;
@@ -108,6 +184,6 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
     const onPop = () => { window.clearTimeout(later); later = window.setTimeout(seek, 60); };
     seek();
     window.addEventListener("popstate", onPop);
-    return () => { stop(); window.clearTimeout(later); window.removeEventListener("popstate", onPop); };
-  }, [param, box, timeoutMs]);
+    return () => { stop(); arriving?.(); window.clearTimeout(later); window.removeEventListener("popstate", onPop); };
+  }, [param, box, timeoutMs, markMs, settleMs, maxMs]);
 }

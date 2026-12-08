@@ -90,22 +90,59 @@ export type ChatMsg = { from: "you" | "helm" | "sys"; text: string; ask?: boolea
 export type UnderstandBody = { kind: WorkKind; text: string; chat: ChatMsg[]; brief: Brief | null; hint?: string; draft: string; workflow_key?: string };
 
 /**
- * HELM'S READ IS A REAL MODEL TURN (recipe-box walk 2026-11-18): the brief is ~1,000 written
- * tokens, so on a subscription model it takes 15-40 s, bounded by the engine's turn deadline
- * (understanding.TURN_SECONDS, 45 s) and `understand`'s own 55 s. "Reading your words and the
- * code graph…" with nothing moving read as hung. The card says how long it has been reading,
- * and past READ_PATIENCE_S that Start does not need it.
+ * HELM'S READ HAS A VISIBLE DEADLINE (re-walk 3, Q-2). The brief is ~1,000 written tokens: a
+ * read that answers takes 9-15 s. The engine bounds the whole read at
+ * understanding.READ_SECONDS (READ_DEADLINE_S here; a test keeps the two equal) and then answers
+ * `no_model`; the console gives up a few seconds after that. Before, a read waited the turn's
+ * 45 s and the card only counted up, so 43-45 s of "Still writing" read as hung. The card counts
+ * against the deadline ("· 7s of 15s"), and past READ_PATIENCE_S says Start does not need it.
  */
-export const READ_PATIENCE_S = 12;
+export const READ_DEADLINE_S = 15;
+/** The console's own bound on one read: the engine's deadline plus the trip there and back. */
+export const READ_GIVE_UP_MS = (READ_DEADLINE_S + 5) * 1000;
+export const READ_PATIENCE_S = 8;
 export function readingWords(seconds: number, opts: { starting?: boolean } = {}): string {
   if (opts.starting) return "Starting with your words as written; the brief is not needed to start.";
   if (seconds < 4) return "Reading your words and the code graph…";
-  if (seconds < READ_PATIENCE_S) return `Writing the brief from your words and the code graph · ${seconds}s`;
-  return `Still writing the brief · ${seconds}s. Start works now: your words go as written.`;
+  if (seconds < READ_PATIENCE_S) return `Writing the brief · ${seconds}s of ${READ_DEADLINE_S}s`;
+  if (seconds < READ_DEADLINE_S) return `Still writing the brief · ${seconds}s of ${READ_DEADLINE_S}s. Start works now: your words go as written.`;
+  return "Helm is out of time: Start uses your words as written.";
+}
+/** How far through its deadline a read is, 0-100 (the card's progress bar). */
+export const readingPercent = (seconds: number) => Math.max(0, Math.min(100, Math.round((seconds / READ_DEADLINE_S) * 100)));
+
+/**
+ * WHAT THE TASK CARD SHOWS AND START SENDS IS ALWAYS FOR THE WORDS IN THE BOX (re-walk 3, Q-1).
+ * The person typed scope, Helm wrote it into the brief, the person deleted it; the next read
+ * answered no_model and the card kept the deleted scope — and Start sent it as the run's title.
+ * A brief is kept WITH the words it was written from (`briefSource`); it is shown and sent only
+ * while those are still the words in the box. Otherwise — the read failed, is still running, or
+ * answered for older words — the card falls back to the person's own words.
+ */
+export const briefSource = (kind: WorkKind | string, text: string) => `${kind}|${text.replace(/\s+/g, " ").trim()}`;
+export function currentBrief(x: { brief: Brief | null; source: string; kind: WorkKind | string; text: string }): Brief | null {
+  return x.brief && x.source && x.source === briefSource(x.kind, x.text) ? x.brief : null;
+}
+export type BriefStatus = "idle" | "reading" | "ready" | "fallback";
+/** The card's state for the words in the box: a brief for other words is never "ready"; it is
+ *  "reading" while a read of these words is coming, else the person's words ("fallback"). */
+export function cardStatus(status: BriefStatus, fresh: boolean, willRead: boolean): BriefStatus {
+  if (status !== "ready" || fresh) return status;
+  return willRead ? "reading" : "fallback";
+}
+
+/** START SAYS WHAT IT IS DOING (re-walk 2, M-5: the button sat on "Starting…" 12.65 s with no
+ *  feedback). The first seconds are plain; then the press says what the start waits on (who runs
+ *  each step, consent and readiness are checked first) and counts. `title` is the tooltip. */
+export function startingWords(seconds: number): { label: string; title: string } {
+  const title = "BOSS checks your consent and what the run needs first, then who runs each step (up to 12 s)";
+  if (seconds < 2) return { label: "Starting…", title };
+  if (seconds < 8) return { label: `Checking agents · ${seconds}s`, title };
+  return { label: `Still picking agents · ${seconds}s`, title };
 }
 
 /** One turn of Helm's understanding. A slow or missing model is an answer (`no_model`), never a throw. */
-export async function understand(projectId: string, body: UnderstandBody, ms = 55_000): Promise<Understanding> {
+export async function understand(projectId: string, body: UnderstandBody, ms = READ_GIVE_UP_MS): Promise<Understanding> {
   const chat = body.chat.filter((m) => m.from !== "sys").map((m) => ({ from: m.from, text: m.text, ...(m.ask ? { ask: true } : {}) }));
   const payload = { kind: body.kind, text: body.text, chat, brief: body.brief, hint: body.hint ?? "", draft: body.draft,
                    ...(body.workflow_key ? { workflow_key: body.workflow_key } : {}) } as R;
@@ -334,6 +371,8 @@ export const addToNext = (projectId: string, kind: WorkKind, text: string, f: St
 // ── the draft, kept on Esc ───────────────────────────────────────────────────────────────────
 export type Draft = {
   id: string; kind: WorkKind; text: string; chat: ChatMsg[]; brief: Brief | null; confirmed: boolean;
+  /** The words the brief was written from (briefSource): a brief for other words is never shown. */
+  briefFor?: string;
   priority: Priority | null; notify: string; issue: IssueChoice; workflow: string; at: number;
   /** The start card's swaps, kept with the draft (BOSSAPP-1568). */
   agents?: Record<string, string>;
@@ -351,7 +390,7 @@ export function readDraft(projectId: string): Draft | null {
       id: s(x.id) || newDraftId(), kind: toWorkKind(x.kind), text: s(x.text),
       chat: a(x.chat).map((m) => ({ from: (["you", "helm", "sys"].includes(s(o(m).from)) ? s(o(m).from) : "sys") as ChatMsg["from"], text: s(o(m).text),
                                      ...(o(m).ask ? { ask: true } : {}), ...(a(o(m).replies).length ? { replies: strs(o(m).replies) } : {}) })),
-      brief: parseBrief(x.brief), confirmed: x.confirmed === true,
+      brief: parseBrief(x.brief), briefFor: s(x.briefFor), confirmed: x.confirmed === true,
       priority: (PRIORITIES as string[]).includes(s(x.priority)) ? (s(x.priority) as Priority) : null,
       notify: s(x.notify), issue: parseIssueChoice(x.issue), workflow: s(x.workflow), at: n(x.at),
       agents: Object.fromEntries(Object.entries(o(x.agents)).map(([k, v]) => [k, s(v)]).filter(([, v]) => v)),

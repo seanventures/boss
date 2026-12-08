@@ -264,13 +264,22 @@ def project_work_understand(project_id: str, payload: UnderstandBody,
         raise HTTPException(status_code=422, detail={
             "error": "bad_kind", "message": "kind is feature, bug or ticket."})
     draft = _re.sub(r"[^A-Za-z0-9_-]", "", payload.draft or "")[:40]
-    with begin(_engine) as connection:
+    from boss_engine.services import chat_turns
+
+    # NEVER A TRANSACTION ACROSS THE MODEL'S 15-40 s (re-walk 2, N-4): what the turn wrote before
+    # the model is asked (an agent's acting events hold the org's audit lock) is committed first,
+    # so a start card's read, a sign-in or any audited write in the org never waits on Helm.
+    with _engine.connect() as connection:
         _require_project(connection, project_id)
         workflows = new_work.options(connection, project_id, kind)
-        return understanding.understand(
-            connection, _settings, project_id, actor=_actor(request), kind=kind,
-            words=payload.text or "", chat=[m for m in payload.chat if isinstance(m, dict)][-24:],
-            brief=payload.brief, hint=payload.hint or "", draft=draft, workflows=workflows)
+        with chat_turns.committing_before_model_calls(connection):
+            out = understanding.understand(
+                connection, _settings, project_id, actor=_actor(request), kind=kind,
+                words=payload.text or "",
+                chat=[m for m in payload.chat if isinstance(m, dict)][-24:],
+                brief=payload.brief, hint=payload.hint or "", draft=draft, workflows=workflows)
+        connection.commit()
+        return out
 
 
 #: THE BRIEF'S LIMIT (AR-21) is the directive's (add_project.MAX_DIRECTIVE): longer words are
@@ -460,7 +469,8 @@ def _may_show(request: Request, permission: str, project_id: str, *,
         return mode != "enforce"
     try:
         scope = ResolvedScope.in_project(ctx.principal.org_id, project_id)
-        decided = authz.check(ctx, permission, scope)
+        # A QUESTION (nothing audited): it must never wait on the org's audit lock (N-4).
+        decided = authz.check(ctx, permission, scope, question=True)
         if decided.allowed:
             return True
         can_step_up = (ctx.session is not None and ctx.credential is None

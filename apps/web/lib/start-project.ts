@@ -13,6 +13,7 @@ import { IDEAS } from "../app/ask-boss-hero";
 import { buildBrief } from "../app/template-details";
 import { enc, idGet, idPost, IdentityError } from "./identity/api";
 import type { Registry, RegistryRepo } from "./multirepo";
+import { replaceUrl } from "./url-write";
 
 // ── The URL: /?new_project=sample|import|idea (or 1) opens the flow at that choice ─────────────
 
@@ -47,7 +48,7 @@ export function clearStepParam(): void {
     url.searchParams.delete("brief"); url.searchParams.delete("title");
     // So is a sample deep link's `sample` (lib/samples sampleHref).
     url.searchParams.delete("sample");
-    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    replaceUrl(`${url.pathname}${url.search}${url.hash}`);
   } catch { /* non-browser */ }
 }
 

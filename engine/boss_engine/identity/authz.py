@@ -538,6 +538,10 @@ AUDIT_REPEAT_SECONDS = 60.0
 #: The connection `check(db=…)` was given, while that check runs (its decision's audit falls back
 #: onto it; see _record_beside).
 _CALLER_DB: "contextvars.ContextVar[Any]" = contextvars.ContextVar("authz_caller_db", default=None)
+#: A QUESTION, NOT A GATE (`check(question=True)`): nothing is audited. A display-only question
+#: ("show this control?") that audited its deny took the org's audit lock, and so waited on any
+#: transaction holding it — a start card's read waited 7-14 s on a Helm turn (re-walk 2, N-4).
+_QUESTION: "contextvars.ContextVar[bool]" = contextvars.ContextVar("authz_question", default=False)
 #: How long a decision's audit waits for the org's audit lock on its own connection.
 AUDIT_LOCK_WAIT = "2s"
 
@@ -601,6 +605,8 @@ def _audit(ctx: AuthContext, decision: Decision, event_type: str) -> None:
 # ---- the decision --------------------------------------------------------------------------------
 
 def _finish(ctx: AuthContext, decision: Decision) -> Decision:
+    if _QUESTION.get():
+        return decision     # a question: the caller only shows or greys a control
     if not decision.allowed:
         _audit(ctx, decision, "authz.denied")
     elif PERMISSION_META[decision.permission].critical:
@@ -616,14 +622,21 @@ def _invisible(permission: str, scope: ResolvedScope, held: frozenset[str]) -> b
     return read_key not in held
 
 
-def check(ctx: AuthContext, permission: str, scope: ResolvedScope, *, db: Any = None) -> Decision:
+def check(ctx: AuthContext, permission: str, scope: ResolvedScope, *, db: Any = None,
+          question: bool = False) -> Decision:
     """THE decision. Deny by default; never raises for a deny (only for a broken database).
     Denials are audited as `authz.denied` (S5's `audit.record`), critical allows as
-    `authz.allowed_critical`."""
+    `authz.allowed_critical`.
+
+    `question=True`: the same decision, audited NOT AT ALL — only for a caller that decides
+    nothing with it (a read's `can_*` field, a control shown or greyed). It never waits on the
+    org's audit lock. Never pass it from a gate: the action's own route decides and audits."""
     token = _CALLER_DB.set(db)
+    asked = _QUESTION.set(bool(question))
     try:
         return _check(ctx, permission, scope, db=db)
     finally:
+        _QUESTION.reset(asked)
         _CALLER_DB.reset(token)
 
 

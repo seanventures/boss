@@ -3656,6 +3656,56 @@ def _quality_bar_inputs(connection: Connection, project_id: str, spec: Mapping[s
     return out
 
 
+def consent_before_judgment(engine: Any, settings: Any, project_id: str, *,
+                            run_input: dict[str, Any], workflow_key: str = "",
+                            work_class: str = "", card_agents: Optional[dict[str, str]] = None,
+                            proposal: Any = None) -> bool:
+    """CONSENT IS ASKED BEFORE THE START WAITS ON A MODEL (re-walk 2, M-5: Start sat on
+    "Starting…" 12.65 s, then answered 409 consent_required). The start door waits up to
+    step_staffing.JUDGE_SECONDS for who runs each step; a person whose grants do not cover the
+    agents this run would use is told so first — on the proposal already in hand (`proposal`: a
+    kept judgment, else the rule's) — while the judgment goes on in the background.
+
+    The same steps `start_run` takes to its consent check (the published spec, the card's swaps,
+    `staff_run`, `require_for_workflow`), on a transaction that is always rolled back. True when
+    the person's grants do not cover the run: the door then starts at once on the proposal in
+    hand, so `start_run` refuses in its own order (a quality bar's 403, readiness, then consent)
+    without waiting on the model. It never refuses anything itself; False when it cannot tell."""
+    from boss_engine.identity import consent as _consent
+
+    from .step_staffing import _start_version, staff_run  # noqa: PLC2701
+
+    with engine.connect() as connection:
+        try:
+            version_id = _start_version(connection, project_id, workflow_key=workflow_key,
+                                        work_class=work_class)
+            if not version_id:
+                return False
+            version = _version_row(connection, project_id, version_id)
+            spec = _published_spec(version["spec"], project_roster(connection, project_id))
+            input_data = {k: v for k, v in (run_input or {}).items()
+                          if not str(k).startswith("_identity")}
+            if card_agents:
+                input_data[CARD_AGENTS_INPUT] = {str(k): str(v) for k, v in card_agents.items()
+                                                 if v}
+            input_data = staff_run(connection, settings, project_id, spec, input_data,
+                                   given=proposal, version_id=str(version_id))
+            _consent.require_for_workflow(
+                connection, project_id=project_id, spec=spec, input_data=input_data,
+                run_id=make_id("wfr"),
+                title=consent_task_title(connection, project_id,
+                                         version["workflow_definition_id"], input_data))
+        except _consent.ConsentRequired:
+            return True
+        except Exception:  # noqa: BLE001 — cannot tell early: start_run decides, as before
+            logger.info("consent before judgment: not decided early for %s", project_id,
+                        exc_info=True)
+        finally:
+            if connection.in_transaction():
+                connection.rollback()
+    return False
+
+
 def start_run(
     connection: Connection,
     *,

@@ -27,6 +27,7 @@ import { ago, copyText, dur, ErrorLine, localTime, Menu, useNow } from "./infra-
 import { confirmed, Drawer, DrawerSection, Empty, Skeleton, Sheet, StateWord, TypedConfirm } from "./kit";
 import { Approver, StepDots, triggerWord } from "./deploy-row";
 import { useSecrets } from "./secrets-sheet";
+import { replaceUrl } from "../../lib/url-write";
 
 const CELL_S = 45 * 60;
 
@@ -452,6 +453,6 @@ function dropSheetParam(): void {
     const u = new URL(window.location.href);
     if (!u.searchParams.has("sheet")) return;
     u.searchParams.delete("sheet");
-    window.history.replaceState(window.history.state, "", u.toString());
+    replaceUrl(u.toString());
   } catch { /* non-browser */ }
 }

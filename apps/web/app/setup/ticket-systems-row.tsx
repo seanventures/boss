@@ -34,6 +34,7 @@ import {
 import { AddTicketSystem } from "./add-ticket-system";
 import { RowMenu } from "./parts";
 import { newWorkSearch } from "../../lib/compose-links";
+import { replaceUrl } from "../../lib/url-write";
 
 export const CONNECTORS_DOC = "https://github.com/seanventures/boss/blob/main/docs/infra/TICKET_CONNECTORS.md";
 
@@ -163,7 +164,7 @@ export function TicketSystemsRow({ projectId, focused = false, onSummary }: {
       const url = new URL(window.location.href);
       if (next === "all") url.searchParams.set("tk", "all"); else url.searchParams.delete("tk");
       if (share) url.searchParams.set("share", share); else url.searchParams.delete("share");
-      window.history.replaceState(window.history.state, "", url.toString());
+      replaceUrl(url.toString());
     } catch { /* the view still switches */ }
   };
 

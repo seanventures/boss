@@ -1276,15 +1276,24 @@ def current_fingerprint(connection: Connection, settings: Any, project_id: str) 
 
 
 def stored_proposal(connection: Connection, project_id: str, version_id: str, key: str,
-                    print_: str) -> Optional[dict[str, Any]]:
-    """The judged proposal kept for exactly this version, prompt (or schedule) and fingerprint."""
+                    print_: str, *, touch: bool = False) -> Optional[dict[str, Any]]:
+    """The judged proposal kept for exactly this version, prompt (or schedule) and fingerprint.
+
+    A READ WRITES NOTHING AND TAKES NO LOCK (re-walk 3, N-4/M-6: one start card read took 8.48 s;
+    the #497 review). The read path used to TOUCH the kept row (`UPDATE … SET used_at`), so the
+    start card's POST /work/staffing wrote on every read and queued behind any transaction holding
+    the row — a start's own holds it from `staff_run` to its commit. A read is now a plain SELECT
+    (it sees the last committed row and never waits on a row lock). `touch=True` is for a run
+    that actually starts on the kept judgment (`staff_run`, a schedule's firing): only then is
+    `used_at` (what telemetry_retention keeps a judgment by) moved."""
+    args = {"p": project_id, "v": version_id, "k": key, "f": print_}
+    match = ("project_id = :p AND workflow_version_id = :v AND brief_hash = :k "
+             "AND fingerprint = :f")
+    sql = (f"UPDATE {TABLE} SET used_at = now() WHERE {match} RETURNING proposal" if touch
+           else f"SELECT proposal FROM {TABLE} WHERE {match} LIMIT 1")
     try:
         with connection.begin_nested():
-            row = connection.execute(text(
-                f"UPDATE {TABLE} SET used_at = now() WHERE project_id = :p "
-                "AND workflow_version_id = :v AND brief_hash = :k AND fingerprint = :f "
-                "RETURNING proposal"),
-                {"p": project_id, "v": version_id, "k": key, "f": print_}).scalar()
+            row = connection.execute(text(sql), args).scalar()
     except Exception:  # noqa: BLE001 — no table yet: nothing kept
         return None
     return dict(row) if isinstance(row, dict) else None
@@ -1347,7 +1356,8 @@ def staff_run(connection: Connection, settings: Any, project_id: str, spec: dict
         with connection.begin_nested():
             if version_id:
                 kept = stored_proposal(connection, project_id, version_id, brief_hash,
-                                       current_fingerprint(connection, settings, project_id))
+                                       current_fingerprint(connection, settings, project_id),
+                                       touch=True)
                 if kept is not None:
                     return {**run_input, RUN_STAFFING: {**kept, "settled": "stored"}}
             inherited = _inherited(connection, project_id, parent_run_id, version_id, spec)
@@ -1722,7 +1732,8 @@ def for_schedule(connection: Connection, settings: Any, project_id: str, schedul
     try:
         with connection.begin_nested():
             kept = stored_proposal(connection, project_id, version_id, schedule_key(schedule_id),
-                                   current_fingerprint(connection, settings, project_id))
+                                   current_fingerprint(connection, settings, project_id),
+                                   touch=True)
     except Exception:  # noqa: BLE001
         return None
     if kept is None:
@@ -1735,6 +1746,8 @@ def for_schedule(connection: Connection, settings: Any, project_id: str, schedul
 #: How long a person's start waits for the judgment. Past it the run starts plain, and the
 #: judgment, still running, is kept and applied by the after-commit re-staff.
 JUDGE_SECONDS = 12.0
+#: The longest a read by rule (the start card's, the proposal in hand) waits on any lock.
+READ_LOCK_TIMEOUT_MS = 1500
 _INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
 _INFLIGHT_LOCK = threading.Lock()
 #: How long a re-staff waits for a judgment of the same start still in flight.
@@ -1791,22 +1804,12 @@ def _start_version(connection: Connection, project_id: str, *, workflow_key: str
     return None
 
 
-@contextmanager
-def _committing_before_model_calls(connection: Connection) -> Iterator[None]:
+def _committing_before_model_calls(connection: Connection):
     """While the one decision runs, every governed model call commits this connection first
-    (chat_turns.checkpoint, the hook a durable chat turn uses), so a budget reservation or a
-    routing read is never held open while the model thinks."""
+    (chat_turns.committing_before_model_calls: the one seam)."""
     from . import chat_turns
 
-    def hook() -> None:
-        if connection.in_transaction() and not connection.in_nested_transaction():
-            connection.commit()
-
-    armed = chat_turns._CHECKPOINT.set(hook)  # noqa: SLF001 — the one checkpoint seam
-    try:
-        yield
-    finally:
-        chat_turns._CHECKPOINT.reset(armed)  # noqa: SLF001
+    return chat_turns.committing_before_model_calls(connection)
 
 
 def _outside(decide: Decide) -> Decide:
@@ -1893,10 +1896,38 @@ def settle_for_start(engine: Any, settings: Any, project_id: str, *, run_input: 
     return box.get("proposal")
 
 
+#: How long a person's start waits for the judgment before it checks consent on the proposal
+#: in hand (workflows.consent_before_judgment) and only then waits out the rest.
+CONSENT_GRACE_SECONDS = 1.0
+
+
+def judging(project_id: str, *, run_input: dict[str, Any], workflow_key: str = "",
+            work_class: str = "") -> bool:
+    """Is this start's judgment (project, workflow, prompt) still being made in this process?"""
+    key = (project_id, workflow_key, work_class, _brief_hash(brief_of(run_input)))
+    with _STARTING_LOCK:
+        return key in _STARTING
+
+
+def proposal_in_hand(engine: Any, settings: Any, project_id: str, *, run_input: dict[str, Any],
+                     workflow_key: str = "", work_class: str = "") -> Optional[dict[str, Any]]:
+    """The proposal available NOW, with no model asked: the judgment kept for this version and
+    prompt, else the rule's. None when off or with no prompt. Never raises."""
+    brief = brief_of(run_input)
+    if not enabled(settings) or not brief:
+        return None
+    return _settle(engine, settings, project_id, brief, workflow_key=workflow_key,
+                   work_class=work_class, decide=None)
+
+
 def _settle(engine: Any, settings: Any, project_id: str, brief: str, *, workflow_key: str,
             work_class: str, decide: Optional[Decide]) -> Optional[dict[str, Any]]:
     try:
         with engine.connect() as connection:
+            if decide is None:
+                # A READ BY RULE IS BOUNDED (N-4): no lock it could meet holds the card past its
+                # cap; one that would is "not kept" (the rule's proposal), never a wait.
+                connection.execute(text(f"SET LOCAL lock_timeout = '{READ_LOCK_TIMEOUT_MS}ms'"))
             version_id = _start_version(connection, project_id, workflow_key=workflow_key,
                                         work_class=work_class)
             if not version_id:

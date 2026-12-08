@@ -62,7 +62,7 @@ describe("R-9: the repository picker is for several repositories only", () => {
   it("one repository: its name, no select; two: the picker", async () => {
     await open("", { single: true });
     expect(tid("rp-repo")).toBeNull();
-    expect(tid("rp-name")?.textContent).toBe("gateway");
+    expect(tid("rp-name")?.textContent).toBe("Gateway"); // in words (M-13): a local repository's name
     unmount();
     await open("");
     expect(tid("rp-repo")).not.toBeNull();

@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 
 import { projectIdFromSearch, searchWithProject } from "./console-owner";
+import { replaceUrl } from "../lib/url-write";
 
 /** Human label for the object kind a deep link opened, for the switch banner's copy. */
 const OBJECT_LABEL: Record<string, string> = {
@@ -38,7 +39,7 @@ export function OwnerSwitchBanner({
     if (typeof window === "undefined") return;
     if (projectIdFromSearch(window.location.search) === projectId) return;
     const next = searchWithProject(window.location.search, projectId);
-    window.history.replaceState(window.history.state, "", `${window.location.pathname}${next}`);
+    replaceUrl(`${window.location.pathname}${next}`);
   }, [projectId]);
 
   if (dismissed) return null;

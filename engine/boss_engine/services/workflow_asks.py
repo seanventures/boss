@@ -142,9 +142,20 @@ def asks_for_spec(spec: dict[str, Any], *, prd_auto_approve: bool,
 #: What the start form says about a merge BOSS answers: the condition it answers under is part
 #: of the promise (video 2, round 3: "Merged automatically when checks pass" while the run sat at
 #: a merge card — its checks were red, and dev autonomy never merges over red checks).
-MERGE_BOSS_SAYS = ("BOSS merges it when its checks pass; a failing check waits for you "
-                   "({why})")
-MERGE_YOU_SAYS = "You approve the PR before it lands ({why})"
+MERGE_BOSS_SAYS = "BOSS merges it when its checks pass; a failing check waits for you. {why}."
+MERGE_YOU_SAYS = "You approve the PR before it lands. {why}."
+
+
+def merge_reason(why: str) -> str:
+    """The route's reason as its own short sentence after the promise, never a bracket inside it
+    (re-walk 3 Q-10: "You approve the PR before it lands (BOSS could not tell whether this is
+    production (where … is not set), so it is)"). A reason that starts with a name
+    (`paramg/app`, `release_x`) keeps its case."""
+    text = " ".join(str(why or "").split()).strip().rstrip(".") or "this project's policy"
+    head = text.split(" ", 1)[0]
+    if text[0].islower() and not any(c in head for c in "/_.-"):
+        text = text[0].upper() + text[1:]
+    return text
 
 
 def merge_answer_for(connection: Connection, project_id: str) -> dict[str, Any]:
@@ -173,7 +184,7 @@ def merge_answer_for(connection: Connection, project_id: str) -> dict[str, Any]:
     point.commit()
     if found is None:
         return {"who": "you"}
-    why = str(found.why or "").strip().rstrip(".") or "this project's policy"
+    why = merge_reason(found.why)
     if found.answer == "act":
         return {"who": "boss", "says": MERGE_BOSS_SAYS.format(why=why)}
     return {"who": "you", "says": MERGE_YOU_SAYS.format(why=why)}

@@ -27,8 +27,9 @@ import { GatedButton, useGate } from "../../components/gated";
 import { TemplateAgentForm } from "../agents/template-agent-form";
 import type { Agent } from "../../lib/project-experience";
 import {
-  chipWords, decidedWords, judgeStartCardAgents, keptPicks, loadStartCardAgents, noMatchWords, oneReadAtATime, roleNameOf, wantsJudgment, type AgentsCard, type Candidate, type CardStep, type StepTag,
+  chipWords, countsWords, decidedWords, judgeStartCardAgents, keptPicks, loadStartCardAgents, noMatchWords, oneReadAtATime, roleNameOf, wantsJudgment, type AgentsCard, type Candidate, type CardStep, type StepTag,
 } from "../../lib/start-card-agents";
+import { useOpenInView } from "../../lib/open-in-view";
 import { Face } from "./kit";
 import "./start-card-agents.css";
 
@@ -81,6 +82,9 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
+  // Q-3: the panel may be drawn in the modal's other column; it opens in view, focused.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useOpenInView(open, panelRef);
   const [why, setWhy] = useState<string | null>(null);
   const [swap, setSwap] = useState<string | null>(null);
   const [make, setMake] = useState<{ stepId: string; templateId: string } | null>(null);
@@ -187,13 +191,13 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
 
   const rows: (CardStep | null)[] = card ? steps : planSteps.map(() => null);
   const panel = open ? (
-    <div className="sca-panel" id="sca-panel" role="region" aria-label="Agents" data-testid="sca-panel">
+    <div className="sca-panel" id="sca-panel" role="region" aria-label="Agents" data-testid="sca-panel" ref={panelRef} tabIndex={-1}>
       <div className="sca-h">
         <span className="sca-hico" aria-hidden><Users size={15} /></span>
         <b className="sca-title">Agents</b>
         {card ? (
           <>
-            <span className="px-faint sca-meta">{card.counts.steps} steps · {card.counts.agents} agent{card.counts.agents === 1 ? "" : "s"}{card.counts.you ? ` · ${card.counts.you} you approve` : ""}</span>
+            <span className="px-faint sca-meta" data-testid="sca-counts">{countsWords(card)}</span>
             {card.counts.moved ? <span className="px-tag" data-tone={weak.length ? "amber" : "blue"}><Sparkle size={11} aria-hidden /> {card.counts.moved} picked for this prompt{weak.length ? ` · ${weak.length} weak` : ""}</span> : null}
           </>
         ) : <span className="px-faint sca-meta">Picking agents for this prompt…</span>}
@@ -218,7 +222,7 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
         ) : (
           <li key={planSteps[i].id} className="sca-row" data-loading="">
             <span className="sca-n" data-you={planSteps[i].you ? "" : undefined}>{i + 1}</span>
-            <span className="sca-step">{planSteps[i].label}</span>
+            <span className="sca-step" title={planSteps[i].label}>{planSteps[i].label}</span>
             <span className="sca-who">{planSteps[i].agent ? <><Face agent={planSteps[i].agent!} size={18} /><span className="px-faint px-ell">{planSteps[i].agent!.name}</span></> : planSteps[i].you ? <span className="px-faint">you approve</span> : null}</span>
             <span className="sca-sk" aria-hidden />
           </li>
@@ -263,7 +267,7 @@ function Row({ n, s, ro, open, onWhy, picked, onSwap, onBack, kept, onKeep, onMa
   return (
     <li className="sca-row" data-testid={`sca-row-${s.id}`} data-open={open ? "" : undefined} data-weak={s.weak && !kept ? "" : undefined} data-tag={s.tag}>
       <span className="sca-n" data-you={s.you ? "" : undefined}>{n}</span>
-      <span className="sca-step">{s.label}</span>
+      <span className="sca-step" title={s.label}>{s.label}</span>
       <span className="sca-who" data-testid={`sca-who-${s.id}`}>
         {s.you ? <><span className="sca-youface" aria-hidden><HandPalm size={12} /></span><span className="sca-amber px-ell">{s.approve ? `You approve ${s.approve}` : "You"}</span></>
           : s.agent ? <><Face agent={s.agent} size={18} /><span className="px-ell"><b>{s.agent.name}</b>{role ? <span className="px-faint px-hide-phone"> · {role}</span> : null}</span></>
@@ -406,11 +410,11 @@ function MakeSheet({ step, templateId, projectId, actor, onTemplate, onMade, onC
             </button>
           ))}
         </div>
+        <p className="sca-ro sca-make-note" data-testid="sca-make-preset"><Info size={14} aria-hidden /><span>It gets its template&apos;s permissions. If those do not cover <b>{step.label}</b>, BOSS says why and keeps its own pick. Created on this project and picked for {step.label} in this run; other runs rank it like any agent.</span></p>
         {templateId ? (
           <TemplateAgentForm key={templateId} projectId={projectId} actor={actor} templateId={templateId} onCancel={onClose}
                              onMade={(m) => onMade(m.role_key)} />
         ) : null}
-        <p className="sca-ro" data-testid="sca-make-preset"><Info size={14} aria-hidden /><span>It gets its template&apos;s permissions. If those do not cover <b>{step.label}</b>, BOSS says why and keeps its own pick. Created on this project and picked for {step.label} in this run; other runs rank it like any agent.</span></p>
       </div>
     </>
   );

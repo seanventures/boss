@@ -53,6 +53,7 @@ import { useValidation, useValidationPins } from "../../../validation/line-notes
 import { CheckRows } from "../../../validation/checks-rows";
 import { PinsContext } from "./pins";
 import "./change-set.css";
+import { replaceUrl } from "../../../../lib/url-write";
 
 export { InlineNote, Review };
 
@@ -169,7 +170,7 @@ function ChangeSetPage({ projectId, number, repo, startTab, startCommit, startLo
     if (startTab !== "checks") return;
     try {
       const q = new URLSearchParams(window.location.search);
-      if (q.get("tab") === "validation") { q.set("tab", "checks"); window.history.replaceState(window.history.state, "", `${window.location.pathname}?${q}`); }
+      if (q.get("tab") === "validation") { q.set("tab", "checks"); replaceUrl(`${window.location.pathname}?${q}`); }
     } catch { /* the view is right either way */ }
   }, [startTab]);
   const [shownCommit, setShownCommit] = useState<string | null>(startCommit);
