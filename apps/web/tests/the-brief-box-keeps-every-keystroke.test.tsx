@@ -61,7 +61,8 @@ describe("A-5: the brief box keeps every keystroke", () => {
       // A pause every ~50 keys: Helm reads (1.1 s) and the staffing card is asked (0.5 s).
       await wait(i % 53 === 51 ? 1300 : 5);
     }
-    await wait(1400);
+    // The card is read once Helm has read the final words (Q-1: never on a brief for older words).
+    await wait(2400);
     expect(lost).toEqual([]);
     expect((document.getElementById("px-compose-text") as HTMLTextAreaElement).value).toBe(want);
     const staffing = calls.filter((c) => c.path.endsWith("/work/staffing"));

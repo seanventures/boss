@@ -27,8 +27,9 @@ import { GatedButton, useGate } from "../../components/gated";
 import { TemplateAgentForm } from "../agents/template-agent-form";
 import type { Agent } from "../../lib/project-experience";
 import {
-  chipWords, decidedWords, keptPicks, loadStartCardAgents, noMatchWords, oneReadAtATime, roleNameOf, type AgentsCard, type Candidate, type CardStep, type StepTag,
+  chipWords, countsWords, decidedWords, keptPicks, loadStartCardAgents, noMatchWords, oneReadAtATime, roleNameOf, type AgentsCard, type Candidate, type CardStep, type StepTag,
 } from "../../lib/start-card-agents";
+import { useOpenInView } from "../../lib/open-in-view";
 import { Face } from "./kit";
 import "./start-card-agents.css";
 
@@ -81,6 +82,9 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
+  // Q-3: the panel may be drawn in the modal's other column; it opens in view, focused.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useOpenInView(open, panelRef);
   const [why, setWhy] = useState<string | null>(null);
   const [swap, setSwap] = useState<string | null>(null);
   const [make, setMake] = useState<{ stepId: string; templateId: string } | null>(null);
@@ -177,13 +181,13 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
 
   const rows: (CardStep | null)[] = card ? steps : planSteps.map(() => null);
   const panel = open ? (
-    <div className="sca-panel" id="sca-panel" role="region" aria-label="Agents" data-testid="sca-panel">
+    <div className="sca-panel" id="sca-panel" role="region" aria-label="Agents" data-testid="sca-panel" ref={panelRef} tabIndex={-1}>
       <div className="sca-h">
         <span className="sca-hico" aria-hidden><Users size={15} /></span>
         <b className="sca-title">Agents</b>
         {card ? (
           <>
-            <span className="px-faint sca-meta">{card.counts.steps} steps · {card.counts.agents} agent{card.counts.agents === 1 ? "" : "s"}{card.counts.you ? ` · ${card.counts.you} you approve` : ""}</span>
+            <span className="px-faint sca-meta" data-testid="sca-counts">{countsWords(card)}</span>
             {card.counts.moved ? <span className="px-tag" data-tone={weak.length ? "amber" : "blue"}><Sparkle size={11} aria-hidden /> {card.counts.moved} picked for this prompt{weak.length ? ` · ${weak.length} weak` : ""}</span> : null}
           </>
         ) : <span className="px-faint sca-meta">Picking agents for this prompt…</span>}

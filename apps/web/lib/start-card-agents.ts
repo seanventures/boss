@@ -151,11 +151,23 @@ export function oneReadAtATime<A extends unknown[], T>(read: (...args: A) => Pro
   };
 }
 
-/** The collapsed line's words (G1): "Agents picked for 7 steps". */
+/** THE CARD'S STEP COUNT, ONE SOURCE (re-walk 3, Q-3): the chip said "6 steps" (the steps an
+ *  agent runs) while the panel it opens said "10 steps" (every step). Both read this. */
+export function stepsWords(card: AgentsCard): string {
+  const k = card.counts.steps;
+  return `${k} step${k === 1 ? "" : "s"}`;
+}
+
+/** The panel's count line: the steps (stepsWords), the agents, and the approvals that are yours. */
+export function countsWords(card: AgentsCard): string {
+  const c = card.counts;
+  return `${stepsWords(card)} · ${c.agents} agent${c.agents === 1 ? "" : "s"}${c.you ? ` · ${c.you} you approve` : ""}`;
+}
+
+/** The collapsed line's words (G1): "Agents picked for 7 steps" — the panel's own count. */
 export function chipWords(card: AgentsCard | null, loading: boolean): string {
   if (!card) return loading ? "Picking agents for this prompt…" : "Agents for each step";
-  const k = card.counts.staffed;
-  return `Agents picked for ${k} step${k === 1 ? "" : "s"}`;
+  return `Agents picked for ${stepsWords(card)}`;
 }
 
 /** The panel's summary line (A2 note 4): was a model asked, and that nothing is granted. */

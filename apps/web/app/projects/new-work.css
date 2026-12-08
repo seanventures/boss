@@ -195,3 +195,4 @@
   .px-nw-anchor { max-width: 100%; }
 }
 .px-nw-defs-box:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
+.px-nw-readbar { display: flex; width: 100%; max-width: 16rem; height: 4px; margin-top: 4px; }

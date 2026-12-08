@@ -24,7 +24,7 @@ import {
   relatedTests, repoCommitHref, repoHref, repoPatch, repoTabKey,
 } from "../app/projects/repo/repo-state";
 import { act } from "react";
-import { $, $$, choose, click, mountAs, settle, stubFetch, tid, type, unmount, type Call } from "./_helpers/multirepo-fixtures";
+import { $, $$, click, mountAs, settle, stubFetch, tid, type, unmount, type Call } from "./_helpers/multirepo-fixtures";
 import { FEAT, MAIN, P, SHA, answer, ctx, refs } from "./_helpers/repo-fixtures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -132,7 +132,8 @@ describe("Commits and a file's history (W3c)", () => {
     expect($$(".rp-day").length).toBe(2);
     await click(tid("rp-older"));
     expect($$("[data-testid='rp-commit']").length).toBe(3);
-    await choose(tid("rp-author"), "builder");
+    await click(tid("rp-author"));
+    await click(document.querySelector<HTMLElement>("[data-testid='rp-author-item'][data-value='builder']"));
     expect($$("[data-testid='rp-commit']").length).toBe(1);
     await click(tid("rp-path-clear"));
     expect(url().get("path")).toBeNull();

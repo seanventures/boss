@@ -43,7 +43,7 @@ import {
 import { FX_WORK_PLAN } from "../../lib/project-experience-fixtures";
 import {
   MAX_BRIEF_CHARS, PRIORITIES, PRIORITY_WORDS, addToNext, anchorWords, composerApp, composerOnto, pickedWords, briefLength, issueIsBug, issueLinkIn, newDraftId, parsePlanDetail, planDetailPath, readDraft, startNewWork,
-  QUALITY_RANK, readingWords, startingWords, understand, workBody, writeDraft, type Brief, type QualityPresetKey, type ChatMsg, type IssueChoice, type IssueRead, type PlanDetail, type Priority, type Understanding,
+  QUALITY_RANK, briefSource, cardStatus, currentBrief, readingPercent, readingWords, startingWords, understand, workBody, writeDraft, type Brief, type BriefStatus, type QualityPresetKey, type ChatMsg, type IssueChoice, type IssueRead, type PlanDetail, type Priority, type Understanding,
 } from "../../lib/new-work";
 import { BriefCard, Marked, type BriefRow } from "./brief-card";
 import { Face, Flow, Said } from "./kit";
@@ -100,7 +100,7 @@ const lines = (t: string) => (t ? t.split("\n").length : 0);
 const fileIcon = (path: string) => (/\.py$/.test(path) ? FilePy : /\.tsx$/.test(path) ? FileTsx : /\.ts$/.test(path) ? FileTs
   : /migration|\.sql$/i.test(path) ? Database : /\.(js|jsx|go|rb|java|rs|kt)$/.test(path) ? FileCode : FileIcon);
 
-type Status = "idle" | "reading" | "ready" | "fallback";
+type Status = BriefStatus;
 type By = "default" | "helm" | "you" | "ticket";
 
 /** THE WORK TAB's bar (the composer's place): click, press N, or start typing — the modal opens
@@ -154,6 +154,8 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const [pickedOpen, setPickedOpen] = useState(false);
   const [chat, setChat] = useState<ChatMsg[]>(restored?.chat ?? []);
   const [brief, setBrief] = useState<Brief | null>(restored?.brief ?? null);
+  // THE WORDS THAT BRIEF WAS WRITTEN FROM (Q-1): it is shown and sent only while they are the box's.
+  const [briefFor, setBriefFor] = useState(restored?.briefFor ?? "");
   const [status, setStatus] = useState<Status>(restored?.brief ? "ready" : "idle");
   const [confirmed, setConfirmed] = useState(Boolean(restored?.confirmed));
   const [editing, setEditing] = useState(false);
@@ -192,7 +194,12 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const chatEnd = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const turn = useRef(0);
-  const lastRead = useRef(restored?.brief ? `${restored.kind}|${restored.text}` : "");
+  // The words last sent to Helm. A restored brief counts as read only for the words it was written
+  // from: a draft whose words changed since (or an older draft, with no source) is read again.
+  const lastRead = useRef(restored?.brief ? restored.briefFor ?? "" : "");
+  const source = briefSource(kind, text);
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
   const titleId = useId();
   // T3 (BOSSAPP-1047): a ticket key or link in the words is read from the connected ticket
   // system; Start then imports it and starts it from the ticket, on the workflow its type picks.
@@ -233,10 +240,10 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
 
   // ── keep the draft (Esc, ✕, a reload) ─────────────────────────────────────────────────────
   useEffect(() => {
-    writeDraft(pid, { id: draftId, kind, text, chat, brief, confirmed, priority: priority.by === "you" ? priority.v : null,
+    writeDraft(pid, { id: draftId, kind, text, chat, brief, briefFor, confirmed, priority: priority.by === "you" ? priority.v : null,
                       notify: notify.by === "you" ? notify.v : "", issue: issueChoice, workflow: picked.by === "you" ? picked.v : "", at: Date.now(),
                       agents: agentPicks });
-  }, [pid, draftId, kind, text, chat, brief, confirmed, priority, notify, issueChoice, picked, agentPicks]);
+  }, [pid, draftId, kind, text, chat, brief, briefFor, confirmed, priority, notify, issueChoice, picked, agentPicks]);
 
   // ── focus, Esc, ⌘↵ ─────────────────────────────────────────────────────────────────────────
   const startRef = useRef<() => void>(() => {});
@@ -272,17 +279,21 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   }, [chat.length, talking]);
 
   // ── Helm's understanding: one turn of the one agent pipeline ─────────────────────────────
-  const apply = useCallback((u: Understanding, how: "words" | "chat" | "rewrite", prev: Brief | null) => {
+  const apply = useCallback((u: Understanding, how: "words" | "chat" | "rewrite", prev: Brief | null, src: string) => {
     if (u.agent) setHelm(u.agent);
     setIssue(u.issue);
     setGraph(u.graph);
+    // AN ANSWER FOR OLDER WORDS (Q-1): the person changed the box while Helm read it. Its brief is
+    // never shown; the read of the current words (already sent, or sent after the pause) answers.
+    const stale = src !== sourceRef.current;
     if (u.status !== "understood" || !u.brief) {
-      if (!prev) setStatus(u.status === "empty" ? "idle" : "fallback");
+      if (!prev && !stale) setStatus(u.status === "empty" ? "idle" : "fallback");
       if (how !== "words" && u.status !== "empty") {
         setChat((c) => [...c, { from: "helm", text: prev ? "I couldn't answer just now, so the brief stays as it was. Start works as it is." : u.reply || "I couldn't read it just now. Start uses your words as written." }]);
       }
       return;
     }
+    if (stale) return;
     const b = u.brief;
     if (how === "chat" && prev) {
       const before = new Set(prev.done_when);
@@ -290,6 +301,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
       if (fresh.length) setFromChat((f) => [...f, ...fresh.filter((d) => !f.includes(d))]);
     }
     setBrief(b);
+    setBriefFor(src);
     setStatus("ready");
     if (how === "rewrite") setConfirmed(false);
     const firstRead = !chat.some((m) => m.from === "helm");
@@ -311,8 +323,11 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     const words = text.trim();
     if (!words && !talk.length) return;
     const mine = ++turn.current;
-    const prev = brief;
-    if (how === "words") { lastRead.current = `${kind}|${text}`; if (!prev) setStatus("reading"); }
+    const src = briefSource(kind, text);
+    // Helm is shown the card only when it was written from these words: a brief for older words
+    // (scope the person has since deleted) is never handed back to be kept.
+    const prev = briefFor === src ? brief : null;
+    if (how === "words") { lastRead.current = src; setStatus("reading"); }
     else setTalking(true);
     try {
       let u: Understanding;
@@ -324,26 +339,33 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
               graph: { indexed: false, files: 0 }, agent: null, why: e instanceof Error ? e.message : "no answer" };
       }
       if (mine !== turn.current && how === "words") return; // a newer read of the words won
-      apply(u, how, prev);
+      apply(u, how, prev, src);
     } finally {
       if (how !== "words") setTalking(false);
     }
-  }, [apply, brief, chat, draftId, kind, picked.v, pid, text]);
+  }, [apply, brief, briefFor, chat, draftId, kind, picked.v, pid, text]);
+
+  // THE CARD IS FOR THE WORDS IN THE BOX (Q-1): `fresh` is the brief only while it was written from
+  // them; `shown` is the card's state for them (a read coming → reading; none → your words).
+  const fresh = currentBrief({ brief, source: briefFor, kind, text });
+  const willRead = chatGate.allowed && text.trim().length >= 12 && !talking;
+  const shown = cardStatus(status, Boolean(fresh), willRead);
+  const confirmedNow = confirmed && Boolean(fresh);
 
   // HOW LONG HELM HAS BEEN READING (lib/new-work.ts readingWords): a model turn takes 15-40 s,
   // so the card counts it and, past the patience bound, says Start does not need it.
-  const readSecs = useSecondsWhile(status === "reading");
+  const readSecs = useSecondsWhile(shown === "reading");
 
   // HOW LONG START HAS BEEN PRESSED (lib/new-work.ts startingWords; M-5): the press counts.
   const startSecs = useSecondsWhile(busy === "start");
 
   // Helm reads as you type (a pause, enough words), and again when the kind changes.
   useEffect(() => {
-    if (confirmed || editing || talking) return;
-    if (text.trim().length < 12 || lastRead.current === `${kind}|${text}`) return;
+    if (confirmedNow || editing || talking) return;
+    if (text.trim().length < 12 || lastRead.current === source) return;
     const t = setTimeout(() => { void read("words"); }, 1100);
     return () => clearTimeout(t);
-  }, [text, kind, confirmed, editing, talking, read]);
+  }, [text, kind, source, confirmedNow, editing, talking, read]);
 
   const send = (said0: string) => {
     const t = said0.trim();
@@ -355,7 +377,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   };
 
   // ── the brief's rows (the shared card) ─────────────────────────────────────────────────────
-  const b = brief;
+  const b = fresh;
   const setB = (patch: Partial<Brief>) => setBrief((x) => (x ? { ...x, ...patch } : x));
   const doneMain = (b?.done_when ?? []).filter((d) => !fromChat.includes(d));
   const doneChat = (b?.done_when ?? []).filter((d) => fromChat.includes(d));
@@ -402,7 +424,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
       <span className="px-tag" data-tone={b.risk.level === "high" ? "red" : b.risk.level === "low" ? "green" : "amber"}>Risk: {b.risk.level}</span>
     </>
   ) : null;
-  const briefState = status === "reading" ? "reading" : status === "fallback" ? "fallback" : status === "ready" && b ? (confirmed && !editing ? "confirmed" : "ready") : null;
+  const briefState = shown === "reading" ? "reading" : shown === "fallback" ? "fallback" : shown === "ready" && b ? (confirmedNow && !editing ? "confirmed" : "ready") : null;
   const updated = chat.some((m) => m.from === "sys");
 
   // ── what Start sends ───────────────────────────────────────────────────────────────────────
@@ -412,7 +434,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     return `${text.trim()}${extra}`;
   };
   const fields = (anyway: string[]) => ({
-    brief: status === "ready" ? brief : null, priority: priority.v, notify: notify.v, issue: issueChoice,
+    brief: shown === "ready" ? fresh : null, priority: priority.v, notify: notify.v, issue: issueChoice,
     ...(wfKey ? { workflow_key: wfKey } : {}), ...(anyway.length ? { start_anyway: anyway } : {}),
     ...(newApp ? { new_app: true } : anchorApp || p?.anchor?.runId ? { app: anchorApp || p?.anchor?.runId } : { infer_app: true }),
     ...(runProfile ? { profile: runProfile } : {}),
@@ -420,7 +442,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   });
   const locked = Boolean(refusal) && unaccepted(refusal, startAnyway).length > 0;
   // The card is read once Helm has read the words (one judgment per read, never per keystroke).
-  const agentsReady = status === "ready" || status === "fallback" || (status === "idle" && (!chatGate.allowed || text.trim().length < 12));
+  const agentsReady = shown === "ready" || shown === "fallback" || (shown === "idle" && (!chatGate.allowed || text.trim().length < 12));
   // THE BRIEF'S LENGTH (AR-21): never cut; a counter near the limit, Start held past it.
   const len = briefLength(words());
   // AN APP THAT IS NOT THIS PROJECT'S holds Start: it never quietly builds on main instead.
@@ -547,7 +569,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     </div>
   );
 
-  const showWords = !(confirmed && !editing && !wordsOpen) || !b;
+  const showWords = !(confirmedNow && !editing && !wordsOpen) || !b;
   const box_ = (
     <div className="px-nw-in" data-full={editor ? "" : undefined} data-testid="px-nw-in">
       <span className="px-nw-kind" aria-hidden><k.icon size={18} weight="fill" /></span>
@@ -573,7 +595,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
         <span className="px-spacer" />
         {len.count ? <span className="px-nw-count" data-testid="px-nw-count" data-over={len.over || undefined}>{len.count}</span> : null}
         {linked ? <span className="px-nw-chip" data-tone="blue" data-testid="px-nw-link"><GithubLogo size={11} aria-hidden /> {issue?.read ? `${issue.label} · ${issue.title.slice(0, 40)}` : "issue link · Helm reads it"}</span>
-          : len.count ? null : <span className="px-hide-phone">{status === "idle" ? "Helm reads as you type" : `${text.length.toLocaleString("en-US")} / ${MAX.toLocaleString("en-US")}`}</span>}
+          : len.count ? null : <span className="px-hide-phone">{shown === "idle" ? "Helm reads as you type" : `${text.length.toLocaleString("en-US")} / ${MAX.toLocaleString("en-US")}`}</span>}
       </div>
       {fileNote ? <p className="px-nw-note" role="alert">{fileNote}</p> : null}
     </div>
@@ -630,7 +652,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
       <form className="px-nw-composer" onSubmit={(e) => { e.preventDefault(); send(reply); }}>
         <ChatCircleDots size={14} aria-hidden />
         <input value={reply} onChange={(e) => setReply(e.target.value)} maxLength={1000} aria-label={`Reply to ${helm?.name ?? "Helm"}`}
-               placeholder={confirmed ? `Ask ${helm?.name ?? "Helm"}…` : `Reply to ${helm?.name ?? "Helm"}, or ask anything…`} data-testid="px-nw-reply"
+               placeholder={confirmedNow ? `Ask ${helm?.name ?? "Helm"}…` : `Reply to ${helm?.name ?? "Helm"}, or ask anything…`} data-testid="px-nw-reply"
                disabled={!text.trim() && !hasHelm} />
         <button type="submit" className="px-icon-btn" aria-label="Send" disabled={!reply.trim() || talking} data-testid="px-nw-send"><PaperPlaneTilt size={14} /></button>
       </form>
@@ -880,7 +902,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
               <GitBranch size={11} aria-hidden /> <span className="px-ell">{anchor ? anchorWords(anchor) : view.choose ? "Pick the app" : anchorBad ? p?.anchorError : "finding the app…"}</span></span>
           ) : null}
           {back ? <span className="px-faint px-hide-phone" style={{ fontSize: ".56rem" }} data-testid="px-nw-back">Your draft is back ·{" "}
-            <button type="button" className="px-linkbtn" onClick={() => { setText(""); setChat([]); setBrief(null); setStatus("idle"); setConfirmed(false); setFromChat([]); setBack(false); lastRead.current = ""; writeDraft(pid, null); }}>Clear</button></span> : null}
+            <button type="button" className="px-linkbtn" onClick={() => { setText(""); setChat([]); setBrief(null); setBriefFor(""); setStatus("idle"); setConfirmed(false); setFromChat([]); setBack(false); lastRead.current = ""; writeDraft(pid, null); }}>Clear</button></span> : null}
           <span className="px-spacer" />
           <button type="button" className="px-icon-btn px-hide-phone" onClick={() => setFull((v) => !v)} aria-pressed={full} title={full ? "Back to the modal" : "Full screen"} aria-label="Full screen" data-testid="px-nw-full">
             {full ? <ArrowsIn size={14} /> : <ArrowsOut size={14} />}</button>
@@ -909,18 +931,23 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
               <RecognisesLine projectId={ctx.demo ? undefined : pid} onBrowse={() => { onClose(); ctx.tab("work", { tickets: "import" }); }} />
             ) : null}
             {briefState ? (
-              <BriefCard state={briefState} agent={helm} heading="Task" rows={rows} editing={editing} confirmed={confirmed}
+              <BriefCard state={briefState} agent={helm} heading="Task" rows={rows} editing={editing} confirmed={confirmedNow}
                          title={b?.title ?? ""} chips={foldChips}
-                         reading={<span data-testid="px-brief-reading-words" data-secs={readSecs}>{readingWords(readSecs, { starting: busy === "start" })}</span>}
+                         reading={<>
+                           <span data-testid="px-brief-reading-words" data-secs={readSecs}>{readingWords(readSecs, { starting: busy === "start" })}</span>
+                           {/* THE DEADLINE, SEEN (Q-2): how far through its bounded read Helm is. */}
+                           <span className="px-bar px-nw-readbar" role="progressbar" aria-label="Helm's read, against its deadline" aria-valuemin={0} aria-valuemax={100}
+                                 aria-valuenow={readingPercent(readSecs)} title="Helm answers within its deadline, or Start uses your words as written" data-testid="px-brief-reading-bar">
+                             <span style={{ width: `${readingPercent(readSecs)}%`, background: "var(--accent)" }} /></span></>}
                          sub={briefState === "fallback" ? `${helm?.name ?? "Helm"} couldn't read it just now — no model answered in time.`
-                           : confirmed ? (updated ? "Brief confirmed · updated from your chat with Helm" : "Brief confirmed")
+                           : confirmedNow ? (updated ? "Brief confirmed · updated from your chat with Helm" : "Brief confirmed")
                            : `Your ${n} line${n === 1 ? "" : "s"} as a change · ${graph?.indexed === false ? "no code graph yet" : "checked against the code graph"} · click any line to edit`}
                          onConfirm={() => { setConfirmed(true); setEditing(false); setWordsOpen(false); }}
                          onFix={() => setEditing((v) => !v)}
                          onRewrite={(hint) => { void read("rewrite", chat, hint || "Rewrite it more clearly"); }}
                          onOpen={() => setEditing(false)}
                          onRetry={() => { lastRead.current = ""; void read("words"); }}
-                         foot={confirmed ? "This becomes the work item’s spec and the PR’s checklist." : undefined} />
+                         foot={confirmedNow ? "This becomes the work item’s spec and the PR’s checklist." : undefined} />
             ) : null}
           </div>
           {side}
@@ -943,7 +970,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
               <StartCardAgents projectId={pid} actor={ctx.actor} picks={agentPicks} onPicks={setAgentPicks} escRef={agentsEsc}
                                wide={agentsSlot}
                                body={agentsReady ? { kind, text: words(), ...workBody(kind, words(), fields([])),
-                                                     judge: status === "ready" || status === "fallback" || (Boolean(text.trim()) && settledText === text) } : null}
+                                                     judge: shown === "ready" || shown === "fallback" || (Boolean(text.trim()) && settledText === text) } : null}
                                planSteps={steps.map((x) => ({ id: x.id, label: x.label, you: x.you, agent: x.agent }))} />
             )}
             {planBox}
@@ -956,7 +983,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
         </div>
         <div className="px-nw-foot">
           {estWords ? <span className="px-tag" data-tone="cost" data-testid="px-nw-foot-est">{estWords}</span> : est ? <span className="px-faint" style={{ fontSize: ".56rem" }}>cost after its first run</span> : null}
-          {status === "idle" || status === "reading" ? <span className="px-faint px-hide-phone" style={{ fontSize: ".56rem" }}>Start uses the defaults and never waits for {helm?.name ?? "Helm"}&apos;s read</span> : null}
+          {shown === "idle" || shown === "reading" ? <span className="px-faint px-hide-phone" style={{ fontSize: ".56rem" }}>Start uses the defaults and never waits for {helm?.name ?? "Helm"}&apos;s read</span> : null}
           <Said text={said.text} tone={said.tone} />
           <span className="px-spacer" />
           {len.over || anchorBad ? (

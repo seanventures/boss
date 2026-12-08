@@ -24,7 +24,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowClockwise, ArrowsLeftRight, CaretDown, ClockCounterClockwise, Code, Copy, FileCode, FolderOpen, GearSix, GitBranch, Key, GitCommit, Hammer, Info, TestTube,
-  GitPullRequest, MagnifyingGlass, PencilSimple, Tag, UserList, X, CheckCircle, XCircle, CircleNotch, MinusCircle,
+  GitPullRequest, MagnifyingGlass, PencilSimple, Tag, User, UserList, X, CheckCircle, XCircle, CircleNotch, MinusCircle,
 } from "@phosphor-icons/react";
 import type {
   RepoBlameResponse, RepoCommit, RepoCommitsResponse, RepoCompareResponse, RepoFileResponse, RepoRefsResponse, RepoSearchResponse, RepoTreeResponse,
@@ -377,10 +377,16 @@ function SearchView({ pid, st, go, refName }: { pid: string; st: RepoState; go: 
 
 // ── the branch and tag picker (W3a ①) ───────────────────────────────────────────────────────
 
-/** THE REPOSITORY PICKER (re-walk 2, M-13): the same styled pop-over as the branch picker, never
- *  a native select, and each repository in words (repoWords), its slug in the tooltip. */
-function RepoPicker({ repos, current, onPick }: {
-  repos: { id?: string | null; full_name: string; role?: string | null }[]; current: string; onPick: (v: string) => void;
+/** ONE STYLED PICKER FOR EVERY CHOICE ON THE REPO TAB (re-walk 2 M-13, re-walk 3 Q-12): the
+ *  branch picker's pop-over, never a native select — the repository, the commits' author. Each
+ *  option is in words with its raw value in the tooltip. A guard test keeps native selects off the tab. */
+type PickOption = { key: string; name: string; where?: string; tag?: string | null; tagTone?: string; tip?: string };
+function PickPop({ options, current, onPick, testid, icon: Icon, label, tip, listLabel }: {
+  options: PickOption[]; current: string; onPick: (key: string) => void;
+  /** Test ids: the button `testid`, its words `${testid}-name`, the pop-over `${testid}pop`, each option `${testid}-item`. */
+  testid: string; icon: React.ComponentType<{ size?: number; "aria-hidden"?: boolean }>;
+  /** The button's accessible name, before the current option's words ("Repository", "Author"). */
+  label: string; tip: string; listLabel: string;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -392,33 +398,50 @@ function RepoPicker({ repos, current, onPick }: {
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
   }, [open]);
-  const key = (x: { id?: string | null; full_name: string }) => x.id ?? x.full_name;
-  const now = repos.find((x) => key(x) === current || x.full_name === current) ?? repos[0];
-  const w = repoWords(now?.full_name ?? current, now?.role);
+  const now = options.find((x) => x.key === current) ?? options[0];
   return (
     <div className="rp-ref rp-repo" ref={box}>
-      <button type="button" className="lr-btn" data-kind="ghost" aria-expanded={open} aria-haspopup="dialog" data-testid="rp-repo"
-              aria-label={`Repository: ${w.name}`} title={`Which repository of this project · ${w.tip}`} onClick={() => setOpen((v) => !v)}>
-        <FolderOpen size={13} aria-hidden /><span className="rp-ref-n" data-testid="rp-repo-name">{w.name}</span><CaretDown size={11} aria-hidden /></button>
+      <button type="button" className="lr-btn" data-kind="ghost" aria-expanded={open} aria-haspopup="dialog" data-testid={testid} data-value={now?.key ?? ""}
+              aria-label={`${label}: ${now?.name ?? ""}`} title={now?.tip ? `${tip} · ${now.tip}` : tip} onClick={() => setOpen((v) => !v)}>
+        <Icon size={13} aria-hidden /><span className="rp-ref-n" data-testid={`${testid}-name`}>{now?.name ?? ""}</span><CaretDown size={11} aria-hidden /></button>
       {open ? (
-        <div className="gr-pop rp-refpop" role="dialog" aria-label="Switch repository" data-testid="rp-repopop">
-          <ul className="rp-reflist" role="listbox" aria-label="Repositories">
-            {repos.map((x) => {
-              const xw = repoWords(x.full_name, x.role);
-              return (
-                <li key={key(x)} role="option" aria-selected={x === now}>
-                  <button type="button" onClick={() => { setOpen(false); onPick(key(x)); }} data-testid="rp-repo-item" data-repo={key(x)} title={xw.tip}>
-                    <span className="cs-ell">{xw.name}</span>
-                    {xw.where ? <span className="cs-faint cs-small cs-ell">{xw.where}</span> : null}
-                    <span className="cs-spacer" />
-                    {x.role ? <span className="lr-tag" data-tone={x.role === "primary" ? "green" : "grey"}>{x.role}</span> : null}
-                  </button>
-                </li>);
-            })}
+        <div className="gr-pop rp-refpop" role="dialog" aria-label={listLabel} data-testid={`${testid}pop`}>
+          <ul className="rp-reflist" role="listbox" aria-label={listLabel}>
+            {options.map((x) => (
+              <li key={x.key} role="option" aria-selected={x === now}>
+                <button type="button" onClick={() => { setOpen(false); onPick(x.key); }} data-testid={`${testid}-item`} data-value={x.key} data-repo={x.key} title={x.tip ?? x.name}>
+                  <span className="cs-ell">{x.name}</span>
+                  {x.where ? <span className="cs-faint cs-small cs-ell">{x.where}</span> : null}
+                  <span className="cs-spacer" />
+                  {x.tag ? <span className="lr-tag" data-tone={x.tagTone ?? "grey"}>{x.tag}</span> : null}
+                </button>
+              </li>))}
           </ul>
         </div>) : null}
     </div>
   );
+}
+
+/** THE REPOSITORY PICKER (re-walk 2, M-13): each repository in words (repoWords), its slug in the tooltip. */
+function RepoPicker({ repos, current, onPick }: {
+  repos: { id?: string | null; full_name: string; role?: string | null }[]; current: string; onPick: (v: string) => void;
+}) {
+  const key = (x: { id?: string | null; full_name: string }) => x.id ?? x.full_name;
+  const now = repos.find((x) => key(x) === current || x.full_name === current) ?? repos[0];
+  const options = repos.map((x): PickOption => {
+    const w = repoWords(x.full_name, x.role);
+    return { key: key(x), name: w.name, where: w.where, tag: x.role ?? null, tagTone: x.role === "primary" ? "green" : "grey", tip: w.tip };
+  });
+  return <PickPop options={options} current={now ? key(now) : current} onPick={onPick} testid="rp-repo" icon={FolderOpen}
+                  label="Repository" tip="Which repository of this project" listLabel="Switch repository" />;
+}
+
+/** THE COMMITS' AUTHOR (re-walk 3, Q-12): Anyone, or one author — the same styled picker. */
+function AuthorPicker({ authors, current, onPick }: { authors: string[]; current: string; onPick: (v: string) => void }) {
+  const options: PickOption[] = [{ key: "", name: "Anyone", tip: "Every author's commits" },
+                                 ...authors.map((a) => ({ key: a, name: a, tip: `Only ${a}'s commits` }))];
+  return <PickPop options={options} current={current} onPick={onPick} testid="rp-author" icon={User}
+                  label="Author" tip="Only one author's commits" listLabel="Commits by" />;
 }
 
 function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = null, tip }: {
@@ -701,10 +724,7 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
         <label className="lr-goto rp-msg-find" title="Show the commits whose message holds these words (of the ones loaded)">
           <MagnifyingGlass size={13} aria-hidden />
           <input value={words} onChange={(e) => setWords(e.target.value)} placeholder="Search messages" aria-label="Search messages" data-testid="rp-msg-find" /></label>
-        <select className="gr-select" aria-label="Author" value={who} onChange={(e) => setWho(e.target.value)} data-testid="rp-author" title="Only one author's commits">
-          <option value="">Anyone</option>
-          {authors.map((a) => <option key={a} value={a}>{a}</option>)}
-        </select>
+        <AuthorPicker authors={authors} current={who} onPick={setWho} />
         {st.path ? <span className="cs-faint cs-small">follows renames</span> : null}
         {!st.path && roots.length ? (
           <span className="lr-seg" role="radiogroup" aria-label="Which commits" title={`This app: ${about?.scope.label ?? ""}`}>
