@@ -140,7 +140,10 @@ export type Preconditions = {
 };
 export type ThisComputer = { hostname: string | null; arch: string | null; os: string | null;
   agentState: string | null; hostId: string | null; placeId: string | null };
-export type FleetCounts = { ready: number; settingUp: number; unreachable: number; apps: number; previewsLive: number; needsYou: number };
+/** `apps`: what the machines drawn hold (the racks' own count, other projects' apps included);
+ *  `appsHere`: this project's share of it. */
+export type FleetCounts = { ready: number; settingUp: number; unreachable: number; apps: number; appsHere: number;
+                            previewsLive: number; needsYou: number };
 export type Fleet = {
   counts: FleetCounts;
   preconditions: Preconditions;
@@ -159,6 +162,7 @@ export function parseFleet(w: unknown): Fleet {
   const t = o.this_computer ? obj(o.this_computer) : null;
   return {
     counts: { ready: num(c.ready), settingUp: num(c.setting_up), unreachable: num(c.unreachable), apps: num(c.apps),
+              appsHere: c.apps_here === undefined ? num(c.apps) : num(c.apps_here),
               previewsLive: num(c.previews_live), needsYou: num(c.needs_you) },
     preconditions: { outwardSshAllowed: p.outward_ssh_allowed === true, hostWritesAllowed: p.host_writes_allowed === true,
                      blocker: optStr(p.blocker), sandboxDeploysEnabled: p.sandbox_deploys_enabled !== false,

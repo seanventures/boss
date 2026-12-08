@@ -150,6 +150,13 @@ function whoDoes(step: InstalledStep): Who {
   return step.captain ? { kind: "agent", role: step.captain } : { kind: "boss" };
 }
 
+/** A step with no label, said in words: `investigate_incident` → "Investigate incident" (the
+ *  start form's rail drew the raw key, cut under the agent's face; UI re-walk 2 M-2). */
+export function stepWords(id: string): string {
+  const words = String(id || "").replace(/[_.-]+/g, " ").replace(/\s+/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : id;
+}
+
 /** A workflow's steps as the timeline draws them. In add mode the change is said as a change,
  *  and "Keep what works" follows the build: the app's existing tests gate the PR. */
 export function timelineOf(o: { steps: readonly InstalledStep[]; gates?: readonly string[] | null;
@@ -177,7 +184,7 @@ export function timelineOf(o: { steps: readonly InstalledStep[]; gates?: readonl
     const specAfter = ask?.kind === "spec" && s.id !== "spec_review" ? ask : undefined;
     const gate = o.asks ? (ask?.who === "you" && !specAfter) : stopsForYou(s, o.gates, o.automatic);
     // A PRD approval the panel answers is not yours: said as what it is, not "Approve the spec".
-    const [name, wordsLine] = (!gate && words[`${s.id}@auto`]) || words[s.id] || [s.label || s.id, ""];
+    const [name, wordsLine] = (!gate && words[`${s.id}@auto`]) || words[s.id] || [s.label || stepWords(s.id), ""];
     // A DEPLOY SAYS WHAT THE SERVER SAYS IT WILL DO (deploy_policy.step_answer). "Ships only
     // when you say yes" beside a step the staging policy shipped unasked was the D2 promise
     // nobody kept (2026-10-18).

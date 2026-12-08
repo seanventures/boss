@@ -749,10 +749,10 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
           <BoxPop className="npx-pop npx-ways" role="menu" data-testid="ap-ways" onEscape={() => setWays(null)}>
             {ways === "menu" ? (
               <>
-                <button type="button" role="menuitem" className="npx-opt" data-testid="ap-way-blank" onClick={onForm}><Plus size={13} aria-hidden /><b>Blank project</b><small>no build yet</small></button>
-                <button type="button" role="menuitem" className="npx-opt" data-testid="ap-way-kg" onClick={onForm}><GitBranch size={13} aria-hidden /><b>Knowledge-graph project</b><small>type, description</small></button>
-                <button type="button" role="menuitem" className="npx-opt" data-testid="ap-way-presets" onClick={() => setWays("presets")}><Sparkle size={13} aria-hidden /><b>Presets</b><small>samples · banking KG</small></button>
-                <button type="button" role="menuitem" className="npx-opt npx-show-s" data-testid="ap-way-plan" onClick={() => { onClose(); openPlan("pm", { from: "composer" }); }}><ChatsCircle size={13} aria-hidden /><b>Plan with an agent first</b></button>
+                <button type="button" role="menuitem" className="npx-opt" data-testid="ap-way-blank" title="Blank project · no build yet" onClick={onForm}><Plus size={13} aria-hidden /><b>Blank project</b><small>no build yet</small></button>
+                <button type="button" role="menuitem" className="npx-opt" data-testid="ap-way-kg" title="Knowledge-graph project · type, description" onClick={onForm}><GitBranch size={13} aria-hidden /><b>Knowledge-graph project</b><small>type, description</small></button>
+                <button type="button" role="menuitem" className="npx-opt" data-testid="ap-way-presets" title="Presets · samples · banking KG" onClick={() => setWays("presets")}><Sparkle size={13} aria-hidden /><b>Presets</b><small>samples · banking KG</small></button>
+                <button type="button" role="menuitem" className="npx-opt npx-show-s" data-testid="ap-way-plan" title="Plan with an agent first" onClick={() => { onClose(); openPlan("pm", { from: "composer" }); }}><ChatsCircle size={13} aria-hidden /><b>Plan with an agent first</b></button>
               </>
             ) : (
               <div className="npx-presets" data-testid="ap-presets">

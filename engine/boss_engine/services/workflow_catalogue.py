@@ -2116,6 +2116,9 @@ BRIEFS: dict[str, dict[str, Any]] = {
                     "target_path": "config/tenants/lumen-pay.yaml",
                     "directive": ONBOARD_FILE_BRIEF,
                     "acceptance_criteria": ONBOARDING_CHECKLIST},
+        # THE EXAMPLE'S FILE: the shipped partner config (with findings), attached as if the
+        # partner had sent it, so Try example fills "Original file" and can start as is.
+        "example_file": ("northgate-gateway", "partner/lumen-pay.bad.yaml"),
     },
     "fast_fix": {
         "directive": ("What is broken?",
@@ -2134,6 +2137,9 @@ BRIEFS: dict[str, dict[str, Any]] = {
                     "directive": "Respond to the incident: Order API (staging): 18% of "
                                  "requests failing."},
         "required": ("incident_id",),
+        # An incident is a record of the project, never a made-up id: Try example picks the
+        # project's newest open one (EXAMPLE_PICKS).
+        "example_picks": ("incident_id",),
     },
     "research_led_discovery": {
         "directive": ("What do you want to find out?",
@@ -2242,7 +2248,8 @@ BRIEFS: dict[str, dict[str, Any]] = {
                       "sent first and the removal waits a week."),
         "example": {"title": "Retire the legacy swap form",
                     "directive": "Remove the old paper-style swap request form now that the "
-                                 "board replaces it; redirect its URL to the board."},
+                                 "board replaces it; redirect its URL to the board.",
+                    "notify_channel": "email:team@example.com"},
         # THE ANNOUNCEMENT IS THE POINT. A sunset nobody was told about is the outcome this
         # workflow exists to prevent, so it cannot start without somewhere to announce.
         "required": ("notify_channel",),
@@ -2360,10 +2367,34 @@ def entry_spec(entry: dict[str, Any]) -> dict[str, Any]:
     return spec
 
 
+#: Start-form fields an example cannot carry a value for because the value is one of the
+#: project's own records: field → the kind of record Try example picks (the newest open one).
+#: The console resolves each kind (lib/workflow-inputs EXAMPLE_PICK_KINDS); an example names a
+#: field here through its brief's `example_picks`.
+EXAMPLE_PICKS: dict[str, str] = {"incident_id": "incident"}
+
+
 def example_for(workflow_key: str) -> Optional[dict[str, Any]]:
-    """The template's own example brief, for an explicit "try an example"."""
+    """The template's own example brief, for an explicit "try an example": a value for EVERY
+    field its start form requires (UI re-walk L-6), keyed by the form's own field names, so the
+    form fills from it field by field. A file workflow's example carries its file's text
+    (`example_file`); a field that names a project record is listed under `picks`."""
     brief = BRIEFS.get(str(workflow_key or ""))
-    return dict(brief["example"]) if brief else None
+    if not brief:
+        return None
+    out = dict(brief["example"])
+    if brief.get("example_file") and not out.get("start_from_content"):
+        sample, rel = brief["example_file"]
+        from .sample_projects import sample_dir
+
+        try:
+            out["start_from_content"] = (sample_dir(sample) / rel).read_text(encoding="utf-8")
+        except OSError:
+            pass     # not in this install: the form asks for the file
+    picks = {f: EXAMPLE_PICKS[f] for f in brief.get("example_picks") or () if f in EXAMPLE_PICKS}
+    if picks:
+        out["picks"] = picks
+    return out
 
 
 def brief_key_of(entry: Optional[dict[str, Any]]) -> Optional[str]:

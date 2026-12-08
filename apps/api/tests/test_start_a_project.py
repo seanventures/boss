@@ -262,6 +262,33 @@ def test_one_hello_world_sample_per_organization(world, client, engine):
     assert [row[0] for row in live] == [remade.json()["id"]]
 
 
+
+def test_a_keyed_sample_is_returned_only_to_a_caller_who_may_read_it(world, client, engine):
+    """BOSSAPP-1617 (review of #493): POST /v1/projects {sample_key} returned the org's keyed
+    sample (its id, name and description) to a caller who held project:create but could not read
+    that project; GET /v1/samples already hid it from them. Such a caller now gets a sample of
+    their own, as the legacy-adopt case does. (A role with project:create alone cannot read even
+    what it made, so its next press makes another rather than returning one it cannot read.)"""
+    with world.acting_as(world.ctx(world.owner)):
+        owners = client.post("/v1/projects", json={"name": "Hello World", "sample_key": "hello-world"})
+    assert owners.status_code == 201, owners.text
+    with engine.begin() as db:
+        db.execute(text("UPDATE projects SET description = 'the owner''s private notes' WHERE id = :p"),
+                   {"p": owners.json()["id"]})
+    maker = world.person(f"start-reader-less-{uuid.uuid4().hex[:6]}")
+    world.bind(maker, world.custom_role(f"project-maker-{uuid.uuid4().hex[:6]}", ("project:create",)))
+    with world.acting_as(world.ctx(maker)):
+        theirs = client.post("/v1/projects", json={"name": "Hello World", "sample_key": "hello-world"})
+        assert theirs.status_code == 201, theirs.text
+        assert theirs.json()["id"] != owners.json()["id"]
+        assert "private notes" not in theirs.text
+        again = client.post("/v1/projects", json={"name": "Hello World", "sample_key": "hello-world"})
+        assert again.status_code == 201 and again.json()["id"] != owners.json()["id"], again.text
+        assert "private notes" not in again.text
+    with world.acting_as(world.ctx(world.owner)):
+        mine = client.post("/v1/projects", json={"name": "Hello World", "sample_key": "hello-world"})
+    assert mine.status_code == 201 and mine.json()["id"] == owners.json()["id"], mine.text
+
 def test_the_sample_applies_hello_world_as_a_new_app(world, client, engine):
     slug = f"hello-world-{uuid.uuid4().hex[:6]}"
     with world.acting_as(world.ctx(world.owner)):

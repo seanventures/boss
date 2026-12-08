@@ -81,16 +81,25 @@ def loopback_host(url: Any) -> Optional[str]:
         return None
 
 
-def loopback_problem(url: Any, *, what: str = "The run's staging target") -> Optional[str]:
-    """Why a loopback target cannot be checked, and the fix; None for any other URL."""
+#: The fix a run's recovery says: the target already exists, and the step is retried.
+RUN_FIX = (f"in {WHERE}, set the health URL to an address BOSS can reach ({_REACHABLE}), then "
+           "retry the step.")
+#: The fix where a gateway is being GIVEN (sample setup's Connect yours): no target or step
+#: exists yet, so the advice is the form's own field (UI re-walk 2 M-7).
+GATEWAY_FIX = (f"give your gateway's Base URL as an address BOSS can reach ({_REACHABLE}), "
+               "and check it again.")
+
+
+def loopback_problem(url: Any, *, what: str = "The run's staging target",
+                     fix: str = RUN_FIX) -> Optional[str]:
+    """Why a loopback target cannot be checked, and the fix (the caller's: where the person
+    is, a run's recovery by default); None for any other URL."""
     host = loopback_host(url)
     if not host:
         return None
     return (f"{what} is {safe_url(url)}, a loopback address ({host}). The Acceptance Agent's sealed "
             f"sandbox may reach the run's target but never loopback, and on an install {host} "
-            f"is BOSS's own container, not the machine your gateway runs on. Fix: in {WHERE}, "
-            f"set the health URL to an address BOSS can reach ({_REACHABLE}), then retry the "
-            "step.")
+            f"is BOSS's own container, not the machine your gateway runs on. Fix: {fix}")
 
 
 _KINDS = (

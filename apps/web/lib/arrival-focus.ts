@@ -14,6 +14,13 @@
  * The place may render late (its data loads after the page), and the area may already be on
  * screen when the link is followed (the console reveals areas in place, then fires popstate), so
  * it is looked for on mount and on every popstate, and watched for a few seconds after.
+ *
+ * ARRIVED ONLY ONCE IT IS SHOWN (UI re-walk 2 N-2). The console renders EVERY area into the page
+ * and reveals one with CSS (lib/area-visibility). Clicked through from Library, Documents was
+ * already mounted inside the hidden Knowledge area, so the place was "found" before it could be
+ * seen: scrolling a hidden element does nothing, and the page stayed at its top. A fresh load
+ * worked because the area was shown from the start. The place now counts as found only when it
+ * is shown, and the watch also sees the area being revealed (an attribute change above the page).
  */
 import { useEffect, type RefObject } from "react";
 
@@ -45,6 +52,17 @@ function dropParam(param: string): void {
   } catch { /* not a browser */ }
 }
 
+/** Whether the place is on screen: connected, and neither it nor any ancestor is `hidden` or
+ *  `display: none` (the console's hidden areas). */
+export function isShown(el: HTMLElement): boolean {
+  if (!el.isConnected) return false;
+  for (let at: HTMLElement | null = el; at; at = at.parentElement) {
+    if (at.hidden) return false;
+    try { if (window.getComputedStyle(at).display === "none") return false; } catch { /* no styles */ }
+  }
+  return true;
+}
+
 /** Scroll the place into view, mark it, and give its first enabled control the keyboard. */
 export function arriveAt(el: HTMLElement, markMs = 4000): void {
   try { el.scrollIntoView?.({ block: "center", behavior: "smooth" }); } catch { /* old engines */ }
@@ -55,7 +73,7 @@ export function arriveAt(el: HTMLElement, markMs = 4000): void {
 }
 
 export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null>,
-                                { timeoutMs = 8000 }: { timeoutMs?: number } = {}): void {
+                                { timeoutMs = 15000 }: { timeoutMs?: number } = {}): void {
   useEffect(() => {
     // NOT A POLL: the page is watched for the place to appear (a MutationObserver), for a few
     // seconds after the URL asks for it, and no longer.
@@ -69,7 +87,7 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
       if (!key || !root) return;
       const look = () => {
         const el = root.querySelector<HTMLElement>(`[${FOCUS_KEY_ATTR}="${key}"]`);
-        if (!el) return false;
+        if (!el || !isShown(el)) return false;
         stop();
         dropParam(param);
         arriveAt(el);
@@ -77,7 +95,12 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
       };
       if (look() || typeof MutationObserver === "undefined") return;
       watcher = new MutationObserver(() => { look(); });
-      watcher.observe(root, { childList: true, subtree: true });
+      // The whole document, not only the page: the area that reveals it is above the page
+      // (`main.bx-content[data-active]`), and the place itself may render late inside it.
+      watcher.observe(document.body ?? root, {
+        childList: true, subtree: true, attributes: true,
+        attributeFilter: ["data-active", "class", "style", "hidden"],
+      });
       deadline = window.setTimeout(stop, timeoutMs);
     };
     // A followed link reveals its area and tab on the same popstate: look once they are drawn.

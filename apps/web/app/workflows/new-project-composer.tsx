@@ -50,7 +50,9 @@ import { AppContext } from "./app-context";
 import { createLinkAction } from "../factory/links-actions";
 import { TalksTo, linkRequests, talksToProblem, type TalksToRow } from "./talks-to";
 import { defaultInputs, invalidInputs, missingRequired, startsFromABrief, suppliedInputs,
-         typedInputs, workflowInputFields, startsFromAFile, fileFormFields, fileStartExtras, suggestedTarget } from "../../lib/workflow-inputs";
+         typedInputs, workflowInputFields, startsFromAFile, fileFormFields, fileStartExtras, suggestedTarget,
+         exampleInputs, type WorkflowExample } from "../../lib/workflow-inputs";
+import { newestOpenIncident } from "../../lib/reliability";
 import { ReadinessPanel, WIZARD_COLLECTS, unaccepted, useWorkflowReadiness, type Readiness }
   from "../workflow-readiness-ui";
 import { get, post } from "./delivery-api";
@@ -76,7 +78,7 @@ import { couldNot } from "../../lib/action-result";
 import { MULTIREPO_PLACES, listWords, multirepo, refusalMessage, roleLabel, shortName,
          type ProjectRepo } from "../../lib/multirepo";
 import { ComponentRows, rowKey, rowsToInput, type MapRow } from "../multirepo/parts";
-import { GitPullRequest, LockKey, Plus } from "@phosphor-icons/react";
+import { GitPullRequest, LockKey, Plus, UploadSimple } from "@phosphor-icons/react";
 
 /** A repository this project can build in, from its registry. */
 type Repo = { id: string; full_name: string; role?: string | null; default_branch?: string };
@@ -255,13 +257,18 @@ export function startInput(o: {
 export function FileUpload({ id, name, onFile }: { id: string; name: string; onFile: (name: string, text: string) => void }) {
   return (
     <span className="np-upload" data-testid={`${id}-upload`}>
-      <input id={id} data-testid={id} type="file" aria-required
+      {/* The native control stays (keyboard, screen readers, the tests' change); the console's
+          button is its label, never the browser's bare "Choose File" (UI re-walk 2 M-2). */}
+      <input id={id} data-testid={id} type="file" aria-required className="sr-only"
              onChange={(e) => {
                const f = e.target.files?.[0];
                if (!f) return;
                void f.text().then((text) => onFile(f.name, text));
              }} />
-      {name ? <span className="np-dim" data-testid={`${id}-name`}>{name}</span> : null}
+      <label htmlFor={id} className="np-btn np-upload-btn" title={name ? `Replace ${name}` : "Choose the file to start from"}>
+        <UploadSimple size={14} aria-hidden /> {name ? "Replace" : "Choose file"}
+      </label>
+      {name ? <span className="np-dim np-upload-name" data-testid={`${id}-name`} title={name}>{name}</span> : null}
     </span>
   );
 }
@@ -511,7 +518,7 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
   startWith?: string;
   /** "Try an example": the template's own example brief, filled in for the operator to read
    *  and change, never started unseen. */
-  example?: { title?: string; directive?: string } | null;
+  example?: WorkflowExample | null;
   /** The mode a link asked for (`?compose=`); otherwise the last one used. */
   mode?: ComposeMode | null;
   /** The app a link chose (`?compose=add&app=`): a factory app key or any of its builds. */
@@ -524,8 +531,10 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
   const schemaOf = (key: string) =>
     workflows.find((w) => w.workflow_key === key)?.input_schema
       ?? catalogue.find((c) => c.key === key)?.input_schema;
-  /** Each field's declared default, for a workflow just chosen. */
-  const defaultsFor = (key: string) => defaultInputs(workflowInputFields(schemaOf(key)));
+  /** Each field's declared default, for a workflow just chosen; then its example's value for
+   *  every field it names, when Try example opened it (re-walk 2 L-6). */
+  const defaultsFor = (key: string, ex?: WorkflowExample | null) =>
+    ({ ...defaultInputs(workflowInputFields(schemaOf(key))), ...exampleInputs(schemaOf(key), ex) });
   const installedKeys = useMemo(() => workflows.map((w) => w.workflow_key), [workflows]);
 
   // WHICH JOB. A link's mode wins; a Start on one workflow is "new"; otherwise the last used,
@@ -537,8 +546,23 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
 
   const firstPath = startWith ?? defaultPath("new", installedKeys);
   const [draft, setDraft] = useState<NewProjectDraft>(
-    { ...EMPTY_DRAFT, workflowKey: firstPath, inputs: firstPath ? defaultsFor(firstPath) : {},
+    // THE EXAMPLE FILLS THE FORM, field by field, over the declared defaults (re-walk 2 L-6).
+    { ...EMPTY_DRAFT, workflowKey: firstPath, inputs: firstPath ? defaultsFor(firstPath, example) : {},
       title: example?.title ?? "", directive: example?.directive ?? "" });
+  // AN EXAMPLE'S PICKS: a field whose value is one of the project's records (the incident to
+  // respond to) gets the newest open one; none leaves it blank and required, never invented.
+  useEffect(() => {
+    const picks = Object.entries(example?.picks ?? {});
+    if (!picks.length) return undefined;
+    let alive = true;
+    for (const [field, kind] of picks) {
+      if (kind !== "incident") continue;
+      void newestOpenIncident(projectId).then((id) => {
+        if (alive && id) setDraft((d) => (d.inputs[field] ? d : { ...d, inputs: { ...d.inputs, [field]: id } }));
+      });
+    }
+    return () => { alive = false; };
+  }, [example, projectId]);
   /** The path chosen in add mode: a workflow key, or QUICK / SPEC. */
   const [addPath, setAddPath] = useState<string>(() => defaultPath("add", installedKeys));
   const setMode = (m: ComposeMode) => {

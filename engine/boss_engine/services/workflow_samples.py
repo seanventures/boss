@@ -323,6 +323,7 @@ def sample_for(connection: Connection, project_id: str, work_class: str,
 
         example = example_for(workflow_key)
         if example:
+            example.pop("picks", None)     # a console-side pick, never a run input
             return example
 
     if cls.startswith("project") or cls in ("", "product.new"):

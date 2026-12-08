@@ -36,6 +36,14 @@ export type InfraTabProps = {
   query: string;
 };
 
+
+/** The header's apps, said as the machines count them (UI re-walk 2 M-9): this project's share
+ *  and the rest, so "18 apps" above "+18 from other projects" reads as one number. */
+export function appsTitle(apps: number, here: number): string {
+  const others = Math.max(0, apps - here);
+  return others ? `On the machines shown: ${here} in this project, ${others} in your other projects`
+    : "Apps on the machines shown";
+}
 export function InfraHome({ projectId, actor, orgId }: { projectId: string; actor: string; orgId?: string | null }) {
   const live = useConsoleLive();
   const [url, reread] = useUrlState(readInfraUrl);
@@ -80,7 +88,8 @@ export function InfraHome({ projectId, actor, orgId }: { projectId: string; acto
                 counts={c ? (
                   <>
                     <span>{c.ready} ready</span><span aria-hidden>, </span>
-                    <span>{c.apps} {c.apps === 1 ? "app" : "apps"}</span>
+                    <span data-testid="infra-count-apps"
+                          title={appsTitle(c.apps, c.appsHere)}>{c.apps} {c.apps === 1 ? "app" : "apps"}</span>
                     {needs ? <><span aria-hidden>, </span><span className="inf-needs-count">{needs === 1 ? "1 needs you" : `${needs} need you`}</span></> : null}
                   </>
                 ) : null}>

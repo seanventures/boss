@@ -15,6 +15,8 @@
  */
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const gate = { allowed: true, reason: "", needsStepUp: false };
@@ -147,6 +149,7 @@ beforeEach(() => {
   gate.allowed = true;
   gate.reason = "";
   window.localStorage.clear();
+  window.sessionStorage.clear();   // See all / the filter are kept per tab (lib/kept-view-state)
   vi.stubGlobal("fetch", vi.fn(fakeFetch));
   p = props();
 });
@@ -227,6 +230,31 @@ describe("B · a project with its own: one strip", () => {
     expect($('[data-testid="wf-boss-show"]')).not.toBeNull();
     await click($('[data-testid="wf-boss-show"]'));
     expect($('[data-testid="wf-boss-strip"]')).not.toBeNull();
+  });
+});
+
+describe("UI re-walk 2 M-8 · See all survives the start form", () => {
+  it("Start opens the form in place of the Library; closing it brings See all back open, on the same filter", async () => {
+    await mount({ hasOwn: true });
+    await click($('[data-testid="wf-boss-see-all"]'));
+    expect($('[data-testid="wf-boss-packs"]')?.dataset.mode).toBe("grid");
+    const tag = $$('[data-testid^="wf-boss-tag-"]').find((b) => b.dataset.testid !== "wf-boss-tag-all");
+    if (tag) await click(tag);
+    // The start form unmounts the Library; closing it mounts it again.
+    await remount();
+    expect($('[data-testid="wf-boss-packs"]')?.dataset.mode).toBe("grid");
+    if (tag) expect($(`[data-testid="${tag.dataset.testid}"]`)?.getAttribute("aria-pressed")).toBe("true");
+    // Less is kept too, and per project.
+    await click($('[data-testid="wf-boss-less"]'));
+    await remount();
+    expect($('[data-testid="wf-boss-packs"]')?.dataset.mode).toBe("strip");
+  });
+
+  it("the card actions have their own row, never over the card's name", () => {
+    const css = readFileSync(join(__dirname, "..", "app/workflows/library.css"), "utf8");
+    const rule = css.match(/\.wf-card-actions\s*\{([^}]*)\}/)![1];
+    expect(rule).not.toMatch(/position:\s*absolute/);
+    expect(rule).not.toMatch(/\btop:/);
   });
 });
 

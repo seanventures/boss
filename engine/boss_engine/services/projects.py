@@ -47,13 +47,20 @@ _SAMPLE_COLUMNS = ("p.id, p.workspace_id, w.org_id, p.name, p.slug, p.descriptio
                    "p.created_at, p.sample_key")
 
 
-def find_sample(connection, org_id: str, key: str) -> dict | None:
+def find_sample(connection, org_id: str, key: str,
+                may_read: Optional[Callable[[str], bool]] = None) -> dict | None:
     """The org's live project for this sample (the oldest), keyed or a legacy one at its
-    `LEGACY_SAMPLE_SLUGS` slug; None. Reads only: `_live_sample` adopts a legacy one."""
-    row = connection.execute(text(
+    `LEGACY_SAMPLE_SLUGS` slug; None. Reads only: `_live_sample` adopts a legacy one.
+
+    `may_read(project_id)`: only a keyed sample the caller may read counts (BOSSAPP-1617, review
+    of #493): POST /v1/projects {sample_key} returned another person's sample (its id, name and
+    description) to a caller who held project:create but could not read it. Such a caller gets
+    the oldest sample they CAN read, or none, and then their own is made."""
+    rows = connection.execute(text(
         f"SELECT {_SAMPLE_COLUMNS} FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
         "WHERE w.org_id = :o AND p.sample_key = :k AND p.archived_at IS NULL "
-        "ORDER BY p.created_at, p.id LIMIT 1"), {"o": org_id, "k": key}).mappings().first()
+        "ORDER BY p.created_at, p.id"), {"o": org_id, "k": key}).mappings()
+    row = next((r for r in rows if may_read is None or may_read(str(r["id"]))), None)
     legacy = LEGACY_SAMPLE_SLUGS.get(key)
     if row is None and legacy:
         row = connection.execute(text(
@@ -64,7 +71,8 @@ def find_sample(connection, org_id: str, key: str) -> dict | None:
 
 
 def _live_sample(connection, org_id: str, key: str,
-                 may_adopt: Optional[Callable[[str], bool]] = None) -> dict | None:
+                 may_adopt: Optional[Callable[[str], bool]] = None,
+                 may_read: Optional[Callable[[str], bool]] = None) -> dict | None:
     """The org's live project for this sample, or None. An archived row gives the key up so a
     deleted sample can be made again; a legacy one (LEGACY_SAMPLE_SLUGS) is stamped with the key
     here, so it is the sample from now on, BUT ONLY WHEN `may_adopt(project_id)` says the caller
@@ -73,7 +81,7 @@ def _live_sample(connection, org_id: str, key: str,
     No `may_adopt`, no adoption. Held under the org+key lock for the rest of the transaction."""
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                        {"k": f"project.sample:{org_id}:{key}"})
-    row = find_sample(connection, org_id, key)
+    row = find_sample(connection, org_id, key, may_read)
     if row is not None and row.get("sample_key") is None and (
             may_adopt is None or not may_adopt(str(row["id"]))):
         row = None
@@ -132,7 +140,8 @@ def create(connection, settings, *, auth: Any, name: Any, slug: Any = None,
            description: Any = None, actor: str, principal: Optional[str] = None,
            entitlements: Any = None, members: Any = None, specpack: Any = None,
            project_type: Any = None, sample_key: Any = None,
-           may_adopt: Optional[Callable[[str], bool]] = None) -> dict:
+           may_adopt: Optional[Callable[[str], bool]] = None,
+           may_read: Optional[Callable[[str], bool]] = None) -> dict:
     """Make the project in the caller's org (the default org when there is no verified identity),
     seed it like the default project, and record who made it: an `events` row in the new project
     and, for an identity principal, `project.created` in the org's security log.
@@ -154,7 +163,7 @@ def create(connection, settings, *, auth: Any, name: Any, slug: Any = None,
     key = _sample_key(sample_key)
     org_id = str(auth.principal.org_id) if auth is not None else str(settings.default_org_id)
     if key:
-        found = _live_sample(connection, org_id, key, may_adopt)
+        found = _live_sample(connection, org_id, key, may_adopt, may_read)
         if found is not None:
             return found
     explicit_slug = slug is not None and str(slug).strip() != ""

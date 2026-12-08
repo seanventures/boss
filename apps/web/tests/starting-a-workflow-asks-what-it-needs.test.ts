@@ -41,7 +41,9 @@ describe("a workflow that declares inputs opens the form", () => {
     // Its start form is the first step (rendered: tests/the-start-form-is-the-workflows-own).
     // One screen: the form is on it from the start, already on that workflow.
     expect(UI).toContain("const firstPath = startWith ?? defaultPath(\"new\", installedKeys);");
-    expect(UI).toContain("{ ...EMPTY_DRAFT, workflowKey: firstPath, inputs: firstPath ? defaultsFor(firstPath)");
+    // Its inputs are its defaults, then its example's values when Try example opened it
+    // (UI re-walk 2 L-6: tests/try-example-fills-the-start-form).
+    expect(UI).toContain("{ ...EMPTY_DRAFT, workflowKey: firstPath, inputs: firstPath ? defaultsFor(firstPath, example)");
   });
 
   it("no Start fires a sample: an example is shown before it runs", () => {

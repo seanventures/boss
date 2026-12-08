@@ -651,7 +651,8 @@ def url_problem(url: str) -> tuple[Optional[str], list[str]]:
     host = (parts.hostname or "").lower().rstrip(".")
     if parts.scheme not in ("http", "https") or not host:
         return "Give your gateway's base URL (http:// or https://).", []
-    loop = target_reach.loopback_problem(url, what="Your gateway's health URL")
+    loop = target_reach.loopback_problem(url, what="Your gateway's health URL",
+                                         fix=target_reach.GATEWAY_FIX)
     if loop:
         return loop, []
     try:
@@ -691,6 +692,22 @@ def reload_allow_line(url: str) -> str:
     return f"BOSS_CONFIG_RELOAD_URLS={url}"
 
 
+def gateway_health_url(conn: dict[str, Any]) -> str:
+    """The health URL BOSS checks a connected gateway at: base URL + health path (/readyz)."""
+    base = str(conn.get("base_url") or "").rstrip("/")
+    return (base + "/" + str(conn.get("health_path") or "/readyz").lstrip("/")) if base else ""
+
+
+def gateway_refusal(conn: Optional[dict[str, Any]]) -> Optional[str]:
+    """Why a connected gateway's address may not be used (url_problem on its health URL), or
+    None. Addresses only: the folder, host and reload URL are the setup's own rows."""
+    health = gateway_health_url(conn or {})
+    if not health:
+        return "Give your gateway's base URL (http:// or https://)."
+    why, _addresses = url_problem(health)
+    return why
+
+
 def connect_plan(connection: Any, settings: Any, project_id: Optional[str],
                  conn: dict[str, Any]) -> dict[str, Any]:
     """What "Connect your gateway" will make, checked before anything is saved: the folder the
@@ -701,14 +718,14 @@ def connect_plan(connection: Any, settings: Any, project_id: Optional[str],
     base = str(conn.get("base_url") or "").rstrip("/")
     reload_path = str(conn.get("reload_path") or "").strip()
     reload_url = (base + "/" + reload_path.lstrip("/")) if (base and reload_path) else ""
-    health = (base + "/" + str(conn.get("health_path") or "/readyz").lstrip("/")) if base else ""
+    health = gateway_health_url(conn)
     directory = str(conn.get("directory") or "").strip()
     host_id = str(conn.get("host_id") or "").strip() or None
     problems: list[str] = []
     # THE SAME CLASSIFIER THE SETUP'S PROBE USES (url_problem): a loopback, metadata or
     # unresolvable gateway is refused here, before step-up, not only once the setup runs.
     if base:
-        why, _addresses = url_problem(health)
+        why = gateway_refusal(conn)
         if why:
             problems.append(why)
     host_address = None
@@ -1112,11 +1129,17 @@ def start_setup(ctx: Context, key: str, *, job_id: Optional[str] = None,
                           "Hello world starts from Try a sample: it builds the app as it is set up.")
     from ..db import begin
 
+    opts = _clean_options(options or {})
+    # A GATEWAY THE PREFLIGHT REFUSES IS REFUSED HERE TOO, before a project or a job exists
+    # (UI re-walk 2 N-9): the same classifier (url_problem) on the same health URL connect_plan
+    # builds. The route's authz (and its step-up) has already run.
+    why = gateway_refusal(opts.get("connect")) if opts.get("gateway") == "connect" else None
+    if why:
+        raise SampleError(422, "gateway_refused", why)
     with begin(ctx.engine) as c:
         enabled = samples_enabled(c, ctx.org_id, ctx.project_id)
     if not enabled:
         raise SampleError(403, "samples_off", "BOSS samples are switched off for this organization.")
-    opts = _clean_options(options or {})
     with _JOBS_GUARD:
         live_id = _LATEST.get((ctx.org_id, key))
         live = _JOBS.get(live_id) if live_id else None

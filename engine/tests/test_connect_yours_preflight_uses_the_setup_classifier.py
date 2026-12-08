@@ -50,3 +50,28 @@ def test_there_is_one_classifier(tmp_path, monkeypatch):
     monkeypatch.setattr(sample_projects, "url_problem", lambda url: ("SAID BY THE ONE CLASSIFIER", []))
     assert _plan(tmp_path, "http://192.0.2.40")["problems"] == ["SAID BY THE ONE CLASSIFIER"]
     assert sample_projects.pinned_probe("http://192.0.2.40/readyz") == ("SAID BY THE ONE CLASSIFIER", None)
+
+
+def test_the_loopback_refusal_gives_gateway_advice_not_run_recovery(tmp_path):
+    """UI re-walk 2 M-7: the refusal ended "in Infra › Fleet › the target, set the health URL …
+    then retry the step": run-recovery words, where there is no target or step yet."""
+    said = _plan(tmp_path, "http://127.0.0.1:8080")["problems"][0]
+    assert "Base URL" in said and "retry the step" not in said and "Infra › Fleet › the target" not in said
+
+
+@pytest.mark.parametrize("base", ["http://127.0.0.1:8080", "http://169.254.169.254"])
+def test_setup_refuses_the_gateway_the_preflight_refuses_before_anything_exists(base):
+    """UI re-walk 2 N-9: Set up sample posted a loopback gateway the preflight had refused. The
+    setup now refuses it (422 gateway_refused, the same words) before a project or a job exists:
+    the refusal is raised before the context's database is touched."""
+    class NoDatabase:
+        @property
+        def engine(self):
+            raise AssertionError("refused before the database")
+
+    with pytest.raises(sample_projects.SampleError) as refused:
+        sample_projects.start_setup(NoDatabase(), sample_projects.GATEWAY,
+                                    options={"gateway": {"mode": "connect", "base_url": base,
+                                                         "directory": "/srv/t"}})
+    assert refused.value.status == 422 and refused.value.code == "gateway_refused"
+    assert refused.value.message == sample_projects.url_problem(base + "/readyz")[0]

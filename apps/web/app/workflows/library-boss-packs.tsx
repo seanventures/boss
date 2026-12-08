@@ -30,6 +30,7 @@ import {
 
 import { AreaLink } from "../area-link";
 import { KG_FOCUS } from "../../lib/arrival-focus";
+import { useKeptFlag, useKeptState } from "../../lib/kept-view-state";
 import { Popover } from "./editor/inspector/popover";
 import { notifyChanged, onChanged } from "../changed";
 import { useCan } from "../../components/identity/identity-provider";
@@ -175,8 +176,10 @@ export function BossPacks(props: BossPacksProps) {
   const [packs, setPacks] = useState<MarketPack[] | null>(null);
   const [enabled, setEnabled] = useState(true);
   const [failed, setFailed] = useState("");
-  const [tag, setTag] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  // KEPT ACROSS THE START FORM (lib/kept-view-state): Start opens the form in place of the
+  // Library; closing it brings See all back open, on the same filter (UI re-walk 2 M-8).
+  const [tag, setTag] = useKeptState(`library.packs.tag.${projectId}`, null);
+  const [expanded, setExpanded] = useKeptFlag(`library.packs.all.${projectId}`);
   const [hidden, setHidden] = useState(false);
   const [menu, setMenu] = useState(false);
   const stripMenuRef = useRef<HTMLButtonElement | null>(null);

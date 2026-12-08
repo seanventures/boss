@@ -71,13 +71,18 @@ def published(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def fixture() -> dict[str, Any]:
-    from boss_engine.services.workflow_catalogue import CATALOGUE, entry_spec
+    from boss_engine.services.workflow_catalogue import (
+        CATALOGUE, brief_key_of, entry_spec, example_for,
+    )
 
     return {
         "generated_by": "scripts/dump-catalogue-specs.py",
         "catalogue": [
             {"workflow_key": entry["key"], "name": entry["name"],
-             "description": entry["description"], "spec": published(entry_spec(entry))}
+             "description": entry["description"], "spec": published(entry_spec(entry)),
+             # Its Try example, as GET /v1/delivery-workflows/catalogue serves it: the start
+             # form's tests require it to fill every required field (UI re-walk 2 L-6).
+             "example": example_for(brief_key_of(entry) or "")}
             for entry in CATALOGUE
         ],
         "branched": {"workflow_key": "branched_review", "name": "Branched review",

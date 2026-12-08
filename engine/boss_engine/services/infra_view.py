@@ -1250,6 +1250,13 @@ def _fleet_parts(connection: Any, settings: Any, project_id: str, partial: list[
             "unplaced": unplaced, "retired": retired}
 
 
+def app_count(racks: list[dict[str, Any]], unplaced: list[Any]) -> int:
+    """The Fleet header's apps: the apps every drawn machine says it holds (retired machines
+    hold none), plus this project's apps placed on no machine. The rack's own number, summed,
+    so the header and the machines can never disagree."""
+    return sum(int(r.get("apps") or 0) for r in racks if not r.get("retired")) + len(unplaced)
+
+
 def fleet(connection: Any, settings: Any, project_id: str, *, viewer: Optional[str] = None,
           visible_project_ids: Optional[list[str]] = None) -> Fleet:
     partial: list[str] = []
@@ -1285,7 +1292,12 @@ def fleet(connection: Any, settings: Any, project_id: str, *, viewer: Optional[s
             "ready": sum(1 for w in words if w == "Ready"),
             "setting_up": sum(1 for w in words if w.startswith("Setting up")),
             "unreachable": sum(1 for w in words if w == "Unreachable"),
-            "apps": len(parts["targets"]),
+            # ONE COUNTING RULE WITH THE RACKS (UI re-walk 2 M-9): "1 ready, 0 apps" sat above
+            # a machine saying "18 apps · +18 from other projects". The header counts what the
+            # racks count (every app the viewer's projects hold on the machines drawn, and this
+            # project's unplaced ones); `apps_here` is this project's share, for its tooltip.
+            "apps": app_count(parts["racks"], parts["unplaced"]),
+            "apps_here": len(parts["targets"]),
             "previews_live": len(parts["previews"]),
             # THE ONE NEEDS-YOU RULE (command_center.attention_counts): decisions only. A
             # failed deploy or an unreachable host is listed, and is not counted as needing you.
