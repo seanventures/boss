@@ -27074,7 +27074,8 @@ def _library_projects(connection, project_id: str) -> list[dict]:
     return [{"id": str(r["id"]), "name": str(r["name"] or r["id"])} for r in rows
             if authz.check(
                 ctx, P.WORKFLOW_INSTALL,
-                ResolvedScope.in_project(ctx.principal.org_id, str(r["id"]))).allowed]
+                ResolvedScope.in_project(ctx.principal.org_id, str(r["id"])),
+                question=True).allowed]   # a picker's list: a question, never audited
 
 
 def _require_org_share() -> None:
@@ -29273,10 +29274,31 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
     # call HERE, before the transaction below takes the workflow_reach lock; start_run only
     # applies it. Cached, so a consent or readiness 409 pressed again pays nothing twice.
     if staffing is None and connection_in is None:
-        from boss_engine.services.step_staffing import settle_for_start
+        from boss_engine.services import step_staffing as _staffing
+        from boss_engine.services.workflows import consent_before_judgment
 
-        staffing = settle_for_start(engine, settings, project_id, run_input=run_input,
-                                    workflow_key=workflow_key, work_class=work_class)
+        # CONSENT BEFORE A SLOW JUDGMENT (re-walk 2, M-5: 12.65 s, then 409 consent_required).
+        # A judgment that lands within the grace is used as always; one still running then has
+        # the person's consent checked on the proposal in hand first (409 at once when their
+        # grants do not cover this run's agents), and only then is the rest waited out.
+        # start_run still makes the real check.
+        staffing = _staffing.settle_for_start(
+            engine, settings, project_id, run_input=run_input, workflow_key=workflow_key,
+            work_class=work_class, wait_s=_staffing.CONSENT_GRACE_SECONDS)
+        if staffing is None and _staffing.judging(project_id, run_input=run_input,
+                                                  workflow_key=workflow_key,
+                                                  work_class=work_class):
+            consent_before_judgment(
+                engine, settings, project_id, run_input=run_input, workflow_key=workflow_key,
+                work_class=work_class, card_agents=card_agents,
+                proposal=_staffing.proposal_in_hand(engine, settings, project_id,
+                                                    run_input=run_input,
+                                                    workflow_key=workflow_key,
+                                                    work_class=work_class))
+            staffing = _staffing.settle_for_start(
+                engine, settings, project_id, run_input=run_input, workflow_key=workflow_key,
+                work_class=work_class,
+                wait_s=_staffing.JUDGE_SECONDS - _staffing.CONSENT_GRACE_SECONDS)
     with _tx() as connection:
         require_project_actor(connection, project_id, actor, "workflow_execute")
         _authorize_delivery_target_input(connection, project_id, actor, run_input)

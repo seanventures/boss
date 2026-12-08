@@ -104,6 +104,16 @@ export function readingWords(seconds: number, opts: { starting?: boolean } = {})
   return `Still writing the brief · ${seconds}s. Start works now: your words go as written.`;
 }
 
+/** START SAYS WHAT IT IS DOING (re-walk 2, M-5: the button sat on "Starting…" 12.65 s with no
+ *  feedback). The first seconds are plain; then the press says what the start waits on (who runs
+ *  each step, consent and readiness are checked first) and counts. `title` is the tooltip. */
+export function startingWords(seconds: number): { label: string; title: string } {
+  const title = "BOSS checks your consent and what the run needs first, then who runs each step (up to 12 s)";
+  if (seconds < 2) return { label: "Starting…", title };
+  if (seconds < 8) return { label: `Checking agents · ${seconds}s`, title };
+  return { label: `Still picking agents · ${seconds}s`, title };
+}
+
 /** One turn of Helm's understanding. A slow or missing model is an answer (`no_model`), never a throw. */
 export async function understand(projectId: string, body: UnderstandBody, ms = 55_000): Promise<Understanding> {
   const chat = body.chat.filter((m) => m.from !== "sys").map((m) => ({ from: m.from, text: m.text, ...(m.ask ? { ask: true } : {}) }));

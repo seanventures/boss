@@ -29,7 +29,7 @@ import { createPortal } from "react-dom";
 import {
   ArrowSquareOut, ArrowsIn, ArrowsOut, ArrowsVertical, Bug, CaretDoubleUp, CaretDown, ChatCircleDots, Check, Database, Equals, File as FileIcon,
   FileCode, FilePy, FileTs, FileTsx, GitBranch, GitMerge, GithubLogo, Globe, Graph, Hammer, Link as LinkIcon, ListPlus, MagnifyingGlass,
-  CaretUp, PaperPlaneTilt, Paperclip, PencilSimpleLine, Play, Plus, PlusCircle, RocketLaunch, SlidersHorizontal, Sparkle, Ticket, Trash, UserCircle, X,
+  CaretUp, CircleNotch, PaperPlaneTilt, Paperclip, PencilSimpleLine, Play, Plus, PlusCircle, RocketLaunch, SlidersHorizontal, Sparkle, Ticket, Trash, UserCircle, X,
 } from "@phosphor-icons/react";
 
 import { GatedButton, useGate } from "../../components/gated";
@@ -43,7 +43,7 @@ import {
 import { FX_WORK_PLAN } from "../../lib/project-experience-fixtures";
 import {
   MAX_BRIEF_CHARS, PRIORITIES, PRIORITY_WORDS, addToNext, anchorWords, composerApp, composerOnto, pickedWords, briefLength, issueIsBug, issueLinkIn, newDraftId, parsePlanDetail, planDetailPath, readDraft, startNewWork,
-  QUALITY_RANK, readingWords, understand, workBody, writeDraft, type Brief, type QualityPresetKey, type ChatMsg, type IssueChoice, type IssueRead, type PlanDetail, type Priority, type Understanding,
+  QUALITY_RANK, readingWords, startingWords, understand, workBody, writeDraft, type Brief, type QualityPresetKey, type ChatMsg, type IssueChoice, type IssueRead, type PlanDetail, type Priority, type Understanding,
 } from "../../lib/new-work";
 import { BriefCard, Marked, type BriefRow } from "./brief-card";
 import { Face, Flow, Said } from "./kit";
@@ -105,6 +105,20 @@ type By = "default" | "helm" | "you" | "ticket";
 
 /** THE WORK TAB's bar (the composer's place): click, press N, or start typing — the modal opens
  *  with your words. */
+/** Whole seconds since `on` became true (0 while off): one clock for every count on the card —
+ *  Helm's reading and Start's press. */
+function useSecondsWhile(on: boolean): number {
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    setSecs(0);
+    if (!on) return undefined;
+    const t0 = Date.now();
+    const id = setInterval(() => setSecs(Math.floor((Date.now() - t0) / 1000)), 1000);
+    return () => clearInterval(id);
+  }, [on]);
+  return secs;
+}
+
 export function NewWorkBar({ ctx, said }: { ctx: PxCtx; said?: { text: string; tone?: "red" | "green" } }) {
   const gate = useGate("workflow_run:start", ctx.projectId);
   return (
@@ -318,14 +332,10 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
 
   // HOW LONG HELM HAS BEEN READING (lib/new-work.ts readingWords): a model turn takes 15-40 s,
   // so the card counts it and, past the patience bound, says Start does not need it.
-  const [readSecs, setReadSecs] = useState(0);
-  useEffect(() => {
-    setReadSecs(0);
-    if (status !== "reading") return;
-    const t0 = Date.now();
-    const id = setInterval(() => setReadSecs(Math.floor((Date.now() - t0) / 1000)), 1000);
-    return () => clearInterval(id);
-  }, [status]);
+  const readSecs = useSecondsWhile(status === "reading");
+
+  // HOW LONG START HAS BEEN PRESSED (lib/new-work.ts startingWords; M-5): the press counts.
+  const startSecs = useSecondsWhile(busy === "start");
 
   // Helm reads as you type (a pause, enough words), and again when the kind changes.
   useEffect(() => {
@@ -961,7 +971,9 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
           <GatedButton permission="workflow_run:start" projectId={pid} className="px-btn px-nw-start" data-kind="primary" data-testid="px-compose-start"
                        title={refusal ? (locked ? "Tick Start anyway above to accept what is missing" : "Starts it, accepting what is missing") : "Starts it with the brief and defaults shown (also confirms the brief)"}
                        disabled={!text.trim() || Boolean(busy) || locked || len.over || anchorBad} onClick={() => void start()}>
-            <Play size={12} weight="fill" aria-hidden /> {busy === "start" ? "Starting…" : refusal ? "Start anyway" : "Start"}{gate.allowed ? <span className="px-nw-kbd" aria-hidden>⌘↵</span> : null}</GatedButton>
+            {busy === "start" ? <CircleNotch size={12} aria-hidden className="px-spin" /> : <Play size={12} weight="fill" aria-hidden />}{" "}
+            {busy === "start" ? <span data-testid="px-compose-starting" title={startingWords(startSecs).title} aria-live="polite">{startingWords(startSecs).label}</span>
+              : refusal ? "Start anyway" : "Start"}{gate.allowed ? <span className="px-nw-kbd" aria-hidden>⌘↵</span> : null}</GatedButton>
         </div>
       </div>
     </div>

@@ -189,7 +189,9 @@ describe("Branches and Pull requests", () => {
 describe("multi-repo and the switch", () => {
   it("the repository picker names the repo in every read and in the link", async () => {
     await open("");
-    await choose(tid("rp-repo"), "rb_2");
+    // The styled picker (re-walk 2, M-13), never a native select.
+    await click(tid("rp-repo"));
+    await click(document.querySelector<HTMLElement>("[data-testid='rp-repo-item'][data-repo='rb_2']"));
     expect(url().get("repo")).toBe("rb_2");
     expect(reads("refs").at(-1)!.search).toContain("repo=rb_2");
     expect(reads("tree").at(-1)!.search).toContain("repo=rb_2");

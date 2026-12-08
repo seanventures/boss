@@ -713,6 +713,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["projects/{}/repo/compare", "repository:read"],
   ["projects/{}/repo/file", "repository:read"],
   ["projects/{}/repo/links", "repository:read"],
+  ["projects/{}/repo/pulls", "repository:read"],
   ["projects/{}/repo/refs", "repository:read"],
   ["projects/{}/repo/search", "repository:read"],
   ["projects/{}/repo/tree", "repository:read"],

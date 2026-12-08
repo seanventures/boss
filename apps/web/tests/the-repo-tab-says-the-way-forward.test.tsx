@@ -23,7 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RepoTab } from "../app/projects/repo/repo-tab";
 import { EMPTY_TREE, distinctRepos, filterMessages, markHits, readRepoState, repoPatch } from "../app/projects/repo/repo-state";
-import { $, $$, choose, click, mountAs, stubFetch, tid, type, unmount, type Call } from "./_helpers/multirepo-fixtures";
+import { $, $$, click, mountAs, stubFetch, tid, type, unmount, type Call } from "./_helpers/multirepo-fixtures";
 import { P, SHA, answer, ctx } from "./_helpers/repo-fixtures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -187,7 +187,9 @@ describe("review of #476", () => {
   it("switching repository starts on its default branch: the old repo's ref is dropped", async () => {
     await open("&ref=feat/rate-limit-429&path=go.mod", answer);
     expect(url().get("ref")).toBe("feat/rate-limit-429");
-    await choose(tid("rp-repo"), "rb_2");
+    // The styled picker (re-walk 2, M-13), never a native select.
+    await click(tid("rp-repo"));
+    await click(document.querySelector<HTMLElement>("[data-testid='rp-repo-item'][data-repo='rb_2']"));
     expect(url().get("repo")).toBe("rb_2");
     expect(url().get("ref")).toBeNull();
     expect(url().get("path")).toBeNull();

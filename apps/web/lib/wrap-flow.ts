@@ -12,6 +12,7 @@
  * down with its arrow showing. Measured after layout, after fonts and on resize.
  */
 import { useLayoutEffect, useRef } from "react";
+import { watchScrollCue } from "./scroll-cue";
 
 const useIsoLayoutEffect = typeof window === "undefined" ? () => undefined : useLayoutEffect;
 
@@ -32,17 +33,20 @@ export function useWrapMarks<T extends HTMLElement>(deps: unknown[] = []) {
       }
     };
     mark();
+    // A flow that is one line and scrolls sideways (the Runs row's lane) says which end hides
+    // steps (lib/scroll-cue; R-15).
+    const unCue = watchScrollCue(box);
     // Lines also move when fonts land or a drawer finishes sliding in, without the box resizing:
     // mark again then too.
     const later = window.setTimeout(mark, 320);
     const frame = window.requestAnimationFrame?.(mark);
     try { void (document as unknown as { fonts?: { ready: Promise<unknown> } }).fonts?.ready.then(mark); } catch { /* no font API */ }
     const RO = (window as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
-    if (!RO) return () => window.clearTimeout(later);
+    if (!RO) return () => { window.clearTimeout(later); unCue(); };
     const ro = new RO(() => mark());
     ro.observe(box);
     if (box.parentElement) ro.observe(box.parentElement);
-    return () => { ro.disconnect(); window.clearTimeout(later); if (frame) window.cancelAnimationFrame?.(frame); };
+    return () => { ro.disconnect(); window.clearTimeout(later); unCue(); if (frame) window.cancelAnimationFrame?.(frame); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   return ref;
