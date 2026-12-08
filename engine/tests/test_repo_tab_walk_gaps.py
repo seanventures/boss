@@ -109,7 +109,8 @@ def test_pull_facts_by_change_number_and_pr_number():
     faces = {"crun_a": [{"name": "Forge", "role_key": "software_engineer"}]}
     got = rp.pulls_from("p1", "acme/web",
                         [{"number": 2, "created_at": at, "run_id": "crun_a"}, {"number": 4, "created_at": at, "run_id": None}],
-                        [{"id": "crun_g", "number": 9, "created_at": at}, {"id": "crun_old", "number": 9, "created_at": at}],
+                        [{"id": "crun_g", "number": 9, "created_at": at, "pull_request_url": "https://github.com/acme/web/pull/9"},
+                         {"id": "crun_old", "number": 9, "created_at": at, "pull_request_url": "https://github.com/acme/web/pull/9"}],
                         builds, faces)
     assert got["changes"]["2"]["checks"]["state"] == "passing"
     assert got["changes"]["2"]["agents"] == [{"name": "Forge", "role_key": "software_engineer"}]
@@ -118,3 +119,31 @@ def test_pull_facts_by_change_number_and_pr_number():
     assert got["changes"]["4"]["checks"] == {"state": "none", "words": "No build recorded"}
     # A PR's facts are its NEWEST build's (the list is newest first).
     assert got["prs"]["9"]["checks"]["state"] == "running" and got["prs"]["9"]["run"]["id"] == "crun_g"
+
+
+def test_pr_facts_are_keyed_by_repository_and_number():
+    """Review of #489: #9 in acme/web-old never lends its facts to #9 in acme/web."""
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 5, 10, tzinfo=timezone.utc)
+    builds = {"crun_other": {"id": "crun_other", "title": "Old", "status": "failed", "tests": "failed"},
+              "crun_mine": {"id": "crun_mine", "title": "Web", "status": "completed", "tests": "passed"}}
+    got = rp.pulls_from("p1", "acme/web", [], [
+        {"id": "crun_other", "number": 9, "created_at": at, "pull_request_url": "https://github.com/acme/web-old/pull/9"},
+        {"id": "crun_mine", "number": 9, "created_at": at, "pull_request_url": "https://github.com/ACME/web/pull/9"}],
+        builds, {})
+    assert got["prs"]["9"]["run"]["id"] == "crun_mine"
+    assert rp.pr_repository("https://ghes.example.com/acme/web/pull/12?x=1") == "acme/web"
+    assert rp.pr_repository("https://github.com/acme/web/issues/12") is None
+
+
+def test_a_repository_name_is_literal_in_the_pull_url_pattern():
+    assert rp.like_escape("acme/my_app%") == "acme/my\\_app\\%"
+    assert rp.like_escape("a\\b") == "a\\\\b"
+
+
+def test_the_same_name_on_two_hosts_is_two_repositories():
+    rows = [{"id": "rb_1", "full_name": "acme/web", "owner": "acme", "host": "github"},
+            {"id": "rb_2", "full_name": "acme/web", "owner": "acme", "host": "ghes.example.com"},
+            {"id": "rb_3", "full_name": "ACME/web", "owner": "acme", "host": "github"}]
+    assert [r["id"] for r in repo_browse.browsable(rows, "p1")] == ["rb_1", "rb_2"]

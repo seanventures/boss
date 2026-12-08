@@ -47,14 +47,14 @@ const rows: Row[] = FX.runs.map(({ raw, shown }) => ({ id: String(raw.id),
 
 afterEach(() => { unmount(); vi.unstubAllGlobals(); });
 
-function engine(extra: Record<string, unknown> = {}) {
+function engine(extra: Record<string, unknown> = {}, recent: Row[] = rows.slice(0, 5)) {
   return stubFetch((c) => {
     if (c.path === `/v1/projects/${P}/runs`) {
       return { body: { ...FX_RUNS, items: rows.map((r) => ({ ...r, bucket: r.shown.key, actions: [] })), last_good: null, ...extra } };
     }
     const m = c.path.match(/^\/v1\/projects\/([^/]+)\/(overview|work|knowledge|deployments|onboarding|settings|health)$/);
     if (m) {
-      return { body: ({ overview: { ...FX_OVERVIEW, recent_work: rows.slice(0, 5) }, work: { ...FX_WORK, items: rows }, knowledge: FX_KNOWLEDGE,
+      return { body: ({ overview: { ...FX_OVERVIEW, recent_work: recent }, work: { ...FX_WORK, items: rows }, knowledge: FX_KNOWLEDGE,
                         deployments: FX_DEPLOYMENTS, onboarding: { ...FX_ONBOARDING, state: "ready" }, settings: FX_SETTINGS, health: FX_HEALTH } as Record<string, unknown>)[m[2]] };
     }
     return undefined;
@@ -76,34 +76,42 @@ describe("P-6: the Overview and Runs say one status for one run", () => {
   });
 
   it("the same fixture on both surfaces: every run's status agrees, and none of the quiet runs reads Running", async () => {
-    engine();
-    window.history.replaceState(null, "", `/?org=org_1&project_id=${P}&area=project`);
-    await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
-    await settle(14);
+    // Latest activity shows five at a time: every fixture row passes through it, five by five.
     const overview: Record<string, string> = {};
-    for (const r of rows.slice(0, 5)) {
-      const el = tid(`px-ov-activity-word-${r.id}`);
-      expect(el, r.id as string).not.toBeNull();
-      overview[r.id as string] = el!.getAttribute("data-status") ?? "";
+    for (let i = 0; i < rows.length; i += 5) {
+      engine({}, rows.slice(i, i + 5));
+      window.history.replaceState(null, "", `/?org=org_1&project_id=${P}&area=project`);
+      await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
+      await settle(14);
+      for (const r of rows.slice(i, i + 5)) {
+        const el = tid(`px-ov-activity-word-${r.id}`);
+        expect(el, r.id).not.toBeNull();
+        overview[r.id] = el!.getAttribute("data-status") ?? "";
+        if (r.shown.key === "running") expect(el!.textContent, r.id).toBe(r.shown.word);
+      }
+      unmount();
     }
-    unmount();
     engine();
     window.history.replaceState(null, "", `/?org=org_1&project_id=${P}&area=project&tab=runs`);
     await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
     await settle(14);
-    for (const r of rows.slice(0, 5)) {
+    for (const r of rows) {
       const tag = tid(`px-runs-status-${r.id}`);
       expect(tag, r.id as string).not.toBeNull();
       expect(tag!.getAttribute("data-status")).toBe(overview[r.id as string]);
       expect(tag!.getAttribute("data-status")).toBe(r.shown.key);
       expect(tag!.textContent).toBe(r.shown.word);
     }
-    for (const id of ["wfr_quiet_a", "wfr_quiet_b", "wfr_stalled"]) expect(tid(`px-runs-status-${id}`)!.textContent).toBe("Stalled");
+    for (const id of ["wfr_quiet_a", "wfr_quiet_b", "wfr_stalled", "wfr_lost_lease"]) expect(tid(`px-runs-status-${id}`)!.textContent).toBe("Stalled");
     expect(tid("px-runs-status-wfr_wait")!.textContent).toBe("Waiting on you");
+    // Legitimate waits keep their own words past the stall horizon (review of #489).
+    expect(tid("px-runs-status-wfr_queued")!.textContent).toBe("Queued");
+    expect(tid("px-runs-status-wfr_timer")!.textContent).toBe("Timer");
+    expect(tid("px-runs-status-wfr_retry")!.textContent).toBe("Retrying");
     // The counts the filters show are the same statuses.
     const counts = parseRuns({ ...FX_RUNS, items: rows.map((r) => ({ ...r, bucket: r.shown.key })) }).items
       .reduce<Record<string, number>>((m, r) => ({ ...m, [r.bucket]: (m[r.bucket] ?? 0) + 1 }), {});
-    expect(counts).toMatchObject({ stalled: 3, waiting: 1, running: 2, done: 1 });
+    expect(counts).toMatchObject({ stalled: 4, waiting: 1, running: 5, done: 1 });
   });
 });
 
@@ -128,7 +136,7 @@ describe("R-15: a run row fits at 768", () => {
 
 describe("P-5: the last good run's cost and code", () => {
   it("says its cost even when none is on record; Code at opens Repo at that commit", async () => {
-    const good = { ...rows[6], bucket: "done", actions: [], cost_usd: 0, code_sha: "011527a9f00d", code_at: "built", tests: null,
+    const good = { ...rows.find((r) => r.id === "wfr_done")!, bucket: "done", actions: [], cost_usd: 0, code_sha: "011527a9f00d", code_at: "built", tests: null,
                    steps: [{ id: "plan", name: "Plan", state: "done", agent: { name: "Helm", role_key: "engineering_captain", avatar: {} } }] };
     engine({ last_good: good });
     window.history.replaceState(null, "", `/?org=org_1&project_id=${P}&area=project`);

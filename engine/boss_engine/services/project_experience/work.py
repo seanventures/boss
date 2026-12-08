@@ -364,6 +364,7 @@ def _steps(connection: Connection, run_ids: list[str]) -> dict[str, dict[str, di
     rows = connection.execute(text(
         "SELECT DISTINCT ON (s.workflow_run_id, s.step_id) s.workflow_run_id, s.step_id, "
         "s.step_kind, s.status, s.decision_id, s.output, s.started_at, s.completed_at, "
+        "s.lease_expires_at, "
         "dd.status AS decision_status FROM workflow_step_runs s "
         "LEFT JOIN decisions dd ON dd.id = s.decision_id WHERE s.workflow_run_id = ANY(:ids) "
         "ORDER BY s.workflow_run_id, s.step_id, s.iteration DESC, s.created_at DESC"),
@@ -378,7 +379,8 @@ def _steps(connection: Connection, run_ids: list[str]) -> dict[str, dict[str, di
                               and r["decision_status"] in OPEN_STATUSES),
             "waiting_on_person": bool(r["status"] == "waiting"
                                       and output.get("waiting_on_person")),
-            "started_at": r["started_at"], "completed_at": r["completed_at"]}
+            "started_at": r["started_at"], "completed_at": r["completed_at"],
+            "lease_expires_at": r["lease_expires_at"]}
     return out
 
 
@@ -930,6 +932,15 @@ def _input_file(run_input: Mapping[str, Any]) -> Optional[str]:
     return name.strip().rsplit("/", 1)[-1][:120] or None
 
 
+def step_is_live(step: Mapping[str, Any], now: datetime) -> bool:
+    """A step a worker holds NOW: running or leased with its lease still current. An expired
+    lease is a worker that stopped answering (stuck_work's "lost"), never live work."""
+    if str(step.get("status") or "") not in ("running", "leased"):
+        return False
+    lease = aware(step.get("lease_expires_at"))
+    return lease is None or lease > now
+
+
 def _moved_at(run: Mapping[str, Any], run_steps: Mapping[str, Mapping[str, Any]],
               latest: Optional[Mapping[str, Any]]) -> Optional[datetime]:
     """The newest sign of life of a workflow run: its own row, a step starting or ending, or
@@ -1107,8 +1118,7 @@ def _run_items(connection: Connection, project_id: str, limit: int,
             # activity (agent turns included) — the clock `settle` reads, so a run that claims to
             # be live but has not moved past the stall horizon is Stalled on every surface.
             "moved_at": iso(_moved_at(r, run_steps, latest)),
-            "live_step": any(str(st.get("status") or "") in ("running", "leased")
-                             for st in run_steps.values()),
+            "live_step": any(step_is_live(st, now) for st in run_steps.values()),
             "stages": _checks_failing_review(_with_station_facts(_merge_held_ship(_built(
                 _reviewed_in_build(_with_merge(_decided(stages(
                     spec, run_steps, has_pr=bool(pr_url) and merge is None, finished=finished),
@@ -1567,7 +1577,11 @@ def status_of(item: Mapping[str, Any]) -> dict[str, Any]:
     key = status_key(item)
     state = str(item.get("state") or "")
     why = item.get("why") if isinstance(item.get("why"), dict) else {}
-    word = {"running": "Queued" if state == "planned" else "Running", "stalled": "Stalled",
+    # A live wait says what it is (never a bare "Running" over a build in a queue or a timer).
+    live = ("Queued" if state == "planned" or why.get("who") == "queue"
+            else "Timer" if why.get("code") == "timer"
+            else "Retrying" if why.get("code") == "retrying" else "Running")
+    word = {"running": live, "stalled": "Stalled",
             "waiting": "Waiting on you", "done": "Done", "failed": "Failed",
             "stopped": "Stopped"}[key]
     since = None
@@ -1585,18 +1599,23 @@ def status_of(item: Mapping[str, Any]) -> dict[str, Any]:
 def _quiet_is_stalled(found: list[dict[str, Any]], now: datetime, horizon: float) -> None:
     """RUNNING MEANS IT MOVED (P-6: four runs quiet for 8 days read "Running 2"): a workflow run
     that claims to be live, has no step working and has not moved past the stall horizon is
-    Stalled, since it last moved. A wait BOSS resumes by itself (GitHub, the environment) keeps
-    its own word."""
-    from ..environment_blockers import WAIT_CODE_PREFIX
+    Stalled, since it last moved.
 
+    It flips ONLY when nothing explains the silence: no wait reason at all, or one that says it
+    is stuck or its worker was lost. A wait with its own words keeps them — a queue (a slot,
+    next in line, a quota, a person's build first, a host), a manager hand-off, a retry backing
+    off, a timer step (a 7-day grace period), GitHub, the environment, or a person. A lost
+    worker is Stalled even while its step still claims the lease."""
     for w in found:
         if w.get("source") != "workflow_run" or w.get("state") not in ("running", "planned"):
             continue
-        if w.get("live_step"):
+        why = w.get("why") if isinstance(w.get("why"), dict) else None
+        lost = bool(why) and (why.get("code") == "lost" or why.get("who") == "stuck")
+        if why and not lost:
             continue
-        why = w.get("why") if isinstance(w.get("why"), dict) else {}
-        code = str(why.get("code") or "")
-        if code == "github" or code.startswith(f"{WAIT_CODE_PREFIX}:") or w.get("github_wait"):
+        if w.get("github_wait"):
+            continue
+        if w.get("live_step") and not lost:
             continue
         moved = _parse_iso(w.get("moved_at"))
         if moved is not None and (now - moved).total_seconds() >= horizon:

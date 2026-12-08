@@ -28,7 +28,8 @@
     },
     {
       "raw": {"id": "wfr_live", "source": "workflow_run", "state": "running", "status": "running", "label": "Dark mode",
-              "title": "Add dark mode", "moved_at": "2026-12-07T10:00:00+00:00", "live_step": true, "stalled_since": null, "why": null},
+              "title": "Add dark mode", "moved_at": "2026-12-07T10:00:00+00:00", "stalled_since": null, "why": null,
+              "run_steps": [{"step_id": "build", "status": "leased", "lease_expires_at": "2026-12-07T20:10:00+00:00"}]},
       "shown": {"key": "running", "word": "Running", "since": null, "title": "Moving now"}
     },
     {
@@ -36,6 +37,32 @@
               "title": "Merge duplicate tickets", "moved_at": "2026-12-01T10:00:00+00:00", "live_step": false, "stalled_since": null,
               "why": {"code": "github", "who": "boss", "words": "Waiting for GitHub: BOSS pushes it again at 20:30", "since": null}},
       "shown": {"key": "running", "word": "Running", "since": null, "title": "Waiting for GitHub: BOSS pushes it again at 20:30"}
+    },
+    {
+      "raw": {"id": "wfr_lost_lease", "source": "workflow_run", "state": "running", "status": "running", "label": "Lost worker",
+              "title": "Rename the ticket queues", "moved_at": "2026-11-29T09:00:00+00:00", "stalled_since": null,
+              "run_steps": [{"step_id": "build", "status": "leased", "lease_expires_at": "2026-11-29T09:30:00+00:00"}],
+              "why": {"code": "lost", "who": "boss", "words": "Step build: its worker stopped answering 8 days ago", "since": "2026-11-29T09:30:00+00:00"}},
+      "shown": {"key": "stalled", "word": "Stalled", "since": "2026-11-29T09:00:00+00:00", "title": "Step build: its worker stopped answering 8 days ago"}
+    },
+    {
+      "raw": {"id": "wfr_queued", "source": "workflow_run", "state": "running", "status": "running", "label": "Queued build",
+              "title": "Add ticket tags", "moved_at": "2026-12-07T18:00:00+00:00", "live_step": false, "stalled_since": null,
+              "why": {"code": "slot", "who": "queue", "words": "Waiting for a free build slot · 2 ahead", "since": "2026-12-07T18:00:00+00:00"}},
+      "shown": {"key": "running", "word": "Queued", "since": null, "title": "Waiting for a free build slot · 2 ahead"}
+    },
+    {
+      "raw": {"id": "wfr_timer", "source": "workflow_run", "state": "running", "status": "waiting", "label": "Retire the old API",
+              "title": "Retire the v1 tickets API", "moved_at": "2026-12-02T10:00:00+00:00", "stalled_since": null,
+              "run_steps": [{"step_id": "grace", "status": "waiting", "step_kind": "timer", "lease_expires_at": null}],
+              "why": {"code": "timer", "who": "boss", "words": "Waiting on its timer: grace ends in 2 days", "since": "2026-12-02T10:00:00+00:00"}},
+      "shown": {"key": "running", "word": "Timer", "since": null, "title": "Waiting on its timer: grace ends in 2 days"}
+    },
+    {
+      "raw": {"id": "wfr_retry", "source": "workflow_run", "state": "running", "status": "running", "label": "Retry backoff",
+              "title": "Fix the SLA clock", "moved_at": "2026-12-07T18:30:00+00:00", "live_step": false, "stalled_since": null,
+              "why": {"code": "retrying", "who": "boss", "words": "Retrying in 12 min after the model provider refused", "since": "2026-12-07T18:30:00+00:00"}},
+      "shown": {"key": "running", "word": "Retrying", "since": null, "title": "Retrying in 12 min after the model provider refused"}
     },
     {
       "raw": {"id": "wfr_done", "source": "workflow_run", "state": "done", "status": "completed", "label": "Queue routing",

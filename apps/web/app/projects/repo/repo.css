@@ -188,6 +188,6 @@
   .rp-pr .rp-crow-t { flex: 1 1 calc(100% - 30px); }
 }
 @media (max-width: 420px) {
-  .rp-crow .rp-size { font-size: .62rem; }
+  .rp-crow .rp-size { font-size: var(--fs-tag); }
   .rp-pr .lr-btn[data-testid="rp-pr-review"] { padding-inline: 8px; }
 }

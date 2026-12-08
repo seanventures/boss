@@ -185,12 +185,31 @@ def pulls_from(project_id: str, repository: str, changes: Iterable[Mapping[str, 
                 "agents": list(faces.get(str(rid), [])) if rid else [],
                 "run": _run(project_id, b) if b else None}
     out_c = {str(int(ch["number"])): facts(ch.get("created_at"), ch.get("run_id")) for ch in changes}
-    out_p: dict[str, Any] = {}
+    # KEYED BY (repository, number): a PR number is only unique inside its repository, so a
+    # build whose PR is in another repository never lends its facts to this one's #3.
+    by_key: dict[tuple[str, int], dict[str, Any]] = {}
     for p in prs:   # newest first: a PR's facts are its newest build's
-        n = p.get("number")
-        if n and str(int(n)) not in out_p:
-            out_p[str(int(n))] = facts(p.get("created_at"), p.get("id"))
+        n, repo = p.get("number"), pr_repository(p.get("pull_request_url"))
+        if not n or repo is None or repo != repository.lower():
+            continue
+        by_key.setdefault((repo, int(n)), facts(p.get("created_at"), p.get("id")))
+    out_p = {str(n): f for (_repo, n), f in by_key.items()}
     return {"repository": repository, "changes": out_c, "prs": out_p}
+
+
+_PR_URL = re.compile(r"/([^/\s]+/[^/\s]+)/pull/(\d+)/?(?:[?#].*)?$")
+
+
+def pr_repository(url: Any) -> Optional[str]:
+    """The `owner/name` a pull request URL is in, lowercased, or None."""
+    m = _PR_URL.search(str(url or ""))
+    return m.group(1).lower() if m else None
+
+
+def like_escape(value: str) -> str:
+    """`value` as a literal inside a LIKE/ILIKE pattern (ESCAPE '\\'): `_` and `%` match only
+    themselves."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def pulls(c: Any, project_id: str, repository: str) -> dict[str, Any]:
@@ -207,8 +226,9 @@ def pulls(c: Any, project_id: str, repository: str) -> dict[str, Any]:
         {"p": project_id, "r": repository}).mappings()]
     prs = [dict(r) for r in c.execute(text(
         "SELECT id, created_at, pull_request_url, pull_request_number FROM code_task_runs "
-        "WHERE project_id = :p AND pull_request_url ILIKE :u ORDER BY created_at DESC LIMIT 200"),
-        {"p": project_id, "u": f"%/{repository}/pull/%"}).mappings()]
+        "WHERE project_id = :p AND pull_request_url ILIKE :u ESCAPE '\\' "
+        "ORDER BY created_at DESC LIMIT 200"),
+        {"p": project_id, "u": f"%/{like_escape(repository)}/pull/%"}).mappings()]
     for p in prs:
         p["number"] = p.get("pull_request_number") or pr_number(p.get("pull_request_url"))
     ids = sorted({str(x["run_id"]) for x in changes if x.get("run_id")} | {str(p["id"]) for p in prs})

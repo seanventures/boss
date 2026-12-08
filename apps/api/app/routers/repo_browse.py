@@ -363,10 +363,15 @@ def repo_links(project_id: str, repo: Optional[str] = _REPO,
             body = {"repository": binding["full_name"],
                     **rp.links_from(project_id, changes, runs, shas, branches)}
             rest = [s for s in shas if s not in body["commits"]]
-            if rest and any(c.get("base_sha") and c.get("head_sha") for c in changes):
-                opener = repo_browse.locate(connection, _settings, project_id, repo)
         except repo_browse.RepoBrowseError as error:
             return JSONResponse(error.body(), status_code=error.status)
+        # Its own try: a repository BOSS cannot locate keeps the chips the database named,
+        # never turns the whole answer into a refusal.
+        if rest and any(c.get("base_sha") and c.get("head_sha") for c in changes):
+            try:
+                opener = repo_browse.locate(connection, _settings, project_id, repo)
+            except repo_browse.RepoBrowseError:
+                opener = None
     # Phase 2, git (outside the transaction): a commit inside a change's base..head range
     # carries that change's chip too (walk R-8). A repository it cannot open leaves the chips
     # the database named.

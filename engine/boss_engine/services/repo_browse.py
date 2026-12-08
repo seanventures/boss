@@ -852,12 +852,13 @@ def browsable(rows: list[dict[str, Any]], project_id: str) -> list[dict[str, Any
     project's local repository (the local provider refuses it), never the same repository
     twice. Only a project with two or more of these shows a repository picker."""
     out: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for r in rows:
         owner = str(r.get("owner") or "")
         if local_repo.is_local_owner(owner) and owner != local_repo.OWNER_PREFIX + project_id:
             continue
-        key = str(r.get("full_name") or "").lower()
+        # One per (host, repository): the same owner/name on GitHub and on a GHES host are two.
+        key = (str(r.get("host") or "github").lower(), str(r.get("full_name") or "").lower())
         if key in seen:
             continue
         seen.add(key)

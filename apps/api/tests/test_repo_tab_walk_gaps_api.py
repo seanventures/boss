@@ -56,6 +56,30 @@ def test_commits_carry_their_size_and_a_commit_inside_a_change_its_chip(client, 
     assert [r["full_name"] for r in refs.json()["repositories"]] == [p["bound"]["full_name"]]
 
 
+def test_a_repository_boss_cannot_locate_keeps_the_database_chips(client, world, project, engine, monkeypatch):  # noqa: F811
+    """Review of #489: /links locates the repository in its own try; a failure there keeps the
+    chips the database named (here the change's head) instead of refusing the whole answer."""
+    from boss_engine.services import repo_browse
+
+    p = project
+    with engine.begin() as db:
+        db.execute(text(
+            "INSERT INTO local_change_sets (id, project_id, repository, number, branch, base_branch, "
+            "title, state, base_sha, head_sha) VALUES (:id, :p, :r, 6, 'feature/y', 'main', "
+            "'Add e', 'open', :b, :h)"),
+            {"id": f"lcs-{uuid.uuid4().hex[:8]}", "p": p["pid"], "r": p["bound"]["full_name"],
+             "b": p["one"], "h": p["three"]})
+
+    def refuse(*_a, **_k):
+        raise repo_browse.RepoBrowseError("Cannot open it here.", 403, "repo_unreadable")
+
+    monkeypatch.setattr(repo_browse, "locate", refuse)
+    with _as(world, "viewer"):
+        links = client.get(f"{p['base']}/links", params={"sha": [p["three"], p["two"]]})
+    assert links.status_code == 200, links.text
+    assert links.json()["commits"][p["three"]]["change"]["number"] == 6
+
+
 def test_pulls_need_repository_read(client, world, project):  # noqa: F811
     with _as(world, "no_repo"):
         assert client.get(f"{project['base']}/pulls").status_code == 403
