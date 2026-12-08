@@ -3659,7 +3659,7 @@ def _quality_bar_inputs(connection: Connection, project_id: str, spec: Mapping[s
 def consent_before_judgment(engine: Any, settings: Any, project_id: str, *,
                             run_input: dict[str, Any], workflow_key: str = "",
                             work_class: str = "", card_agents: Optional[dict[str, str]] = None,
-                            proposal: Any = None) -> None:
+                            proposal: Any = None) -> bool:
     """CONSENT IS ASKED BEFORE THE START WAITS ON A MODEL (re-walk 2, M-5: Start sat on
     "Starting…" 12.65 s, then answered 409 consent_required). The start door waits up to
     step_staffing.JUDGE_SECONDS for who runs each step; a person whose grants do not cover the
@@ -3667,9 +3667,10 @@ def consent_before_judgment(engine: Any, settings: Any, project_id: str, *,
     kept judgment, else the rule's) — while the judgment goes on in the background.
 
     The same steps `start_run` takes to its consent check (the published spec, the card's swaps,
-    `staff_run`, `require_for_workflow`), on a transaction that is always rolled back. It only
-    ever ADDS an early refusal: `start_run` still makes the real check. Raises ConsentRequired;
-    anything else it cannot tell is left to the start."""
+    `staff_run`, `require_for_workflow`), on a transaction that is always rolled back. True when
+    the person's grants do not cover the run: the door then starts at once on the proposal in
+    hand, so `start_run` refuses in its own order (a quality bar's 403, readiness, then consent)
+    without waiting on the model. It never refuses anything itself; False when it cannot tell."""
     from boss_engine.identity import consent as _consent
 
     from .step_staffing import _start_version, staff_run  # noqa: PLC2701
@@ -3695,13 +3696,14 @@ def consent_before_judgment(engine: Any, settings: Any, project_id: str, *,
                 title=consent_task_title(connection, project_id,
                                          version["workflow_definition_id"], input_data))
         except _consent.ConsentRequired:
-            raise
+            return True
         except Exception:  # noqa: BLE001 — cannot tell early: start_run decides, as before
             logger.info("consent before judgment: not decided early for %s", project_id,
                         exc_info=True)
         finally:
             if connection.in_transaction():
                 connection.rollback()
+    return False
 
 
 def start_run(

@@ -109,13 +109,24 @@ def test_a_card_read_answers_within_its_cap_while_the_model_is_slow(world, clien
 
 def test_start_asks_for_consent_before_it_waits_on_the_judgment(world, client, project,
                                                                 slow_model):
+    """Every refusal comes in start_run's own order (readiness first here), each at once, and
+    consent is answered without the judgment's wait."""
     path = f"/v1/projects/{project}/work"
+    body: dict = {"kind": "feature", "text": UI}
+    detail: dict = {}
     with world.acting_as(world.ctx(world.owner)):
-        refused, took = _timed(lambda: client.post(path, json={"kind": "feature", "text": UI}))
-    body = refused.json()
-    detail = body.get("detail") if isinstance(body.get("detail"), dict) else body
-    assert refused.status_code == 409 and detail.get("error") == "consent_required", refused.text
-    assert took < MARGIN_S + 1.0, f"Start took {took:.1f}s to ask for consent"
+        for _ in range(3):
+            refused, took = _timed(lambda: client.post(path, json=body))
+            assert refused.status_code == 409, refused.text
+            assert took < MARGIN_S + 1.0, f"Start took {took:.1f}s to refuse"
+            raw = refused.json()
+            detail = raw.get("detail") if isinstance(raw.get("detail"), dict) else raw
+            ready = detail.get("readiness") if isinstance(detail.get("readiness"), dict) else {}
+            missing = [m["key"] for m in ready.get("missing") or []]
+            if not missing:
+                break
+            body = {**body, "start_anyway": missing}
+    assert detail.get("error") == "consent_required", detail
     assert detail.get("agents"), "the sheet names the agents the run would use"
 
 

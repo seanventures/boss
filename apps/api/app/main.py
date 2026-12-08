@@ -29278,27 +29278,29 @@ def start_delivery_workflow(payload: WorkflowStartBody, connection_in: Any = Non
         from boss_engine.services.workflows import consent_before_judgment
 
         # CONSENT BEFORE A SLOW JUDGMENT (re-walk 2, M-5: 12.65 s, then 409 consent_required).
-        # A judgment that lands within the grace is used as always; one still running then has
-        # the person's consent checked on the proposal in hand first (409 at once when their
-        # grants do not cover this run's agents), and only then is the rest waited out.
-        # start_run still makes the real check.
+        # A judgment that lands within the grace is used as always. One still running: when the
+        # person's grants do not cover this run's agents, the start goes on at once with the
+        # proposal in hand, so start_run answers its refusals in their own order (a quality
+        # bar's 403, readiness, consent) without the model's wait; covered, the rest is waited.
         staffing = _staffing.settle_for_start(
             engine, settings, project_id, run_input=run_input, workflow_key=workflow_key,
             work_class=work_class, wait_s=_staffing.CONSENT_GRACE_SECONDS)
         if staffing is None and _staffing.judging(project_id, run_input=run_input,
                                                   workflow_key=workflow_key,
                                                   work_class=work_class):
-            consent_before_judgment(
-                engine, settings, project_id, run_input=run_input, workflow_key=workflow_key,
-                work_class=work_class, card_agents=card_agents,
-                proposal=_staffing.proposal_in_hand(engine, settings, project_id,
-                                                    run_input=run_input,
-                                                    workflow_key=workflow_key,
-                                                    work_class=work_class))
-            staffing = _staffing.settle_for_start(
-                engine, settings, project_id, run_input=run_input, workflow_key=workflow_key,
-                work_class=work_class,
-                wait_s=_staffing.JUDGE_SECONDS - _staffing.CONSENT_GRACE_SECONDS)
+            in_hand = _staffing.proposal_in_hand(engine, settings, project_id,
+                                                 run_input=run_input, workflow_key=workflow_key,
+                                                 work_class=work_class)
+            if consent_before_judgment(
+                    engine, settings, project_id, run_input=run_input,
+                    workflow_key=workflow_key, work_class=work_class, card_agents=card_agents,
+                    proposal=in_hand):
+                staffing = in_hand
+            else:
+                staffing = _staffing.settle_for_start(
+                    engine, settings, project_id, run_input=run_input,
+                    workflow_key=workflow_key, work_class=work_class,
+                    wait_s=_staffing.JUDGE_SECONDS - _staffing.CONSENT_GRACE_SECONDS)
     with _tx() as connection:
         require_project_actor(connection, project_id, actor, "workflow_execute")
         _authorize_delivery_target_input(connection, project_id, actor, run_input)
