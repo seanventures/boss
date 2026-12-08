@@ -372,6 +372,21 @@ def test_a_github_pr_reads_like_a_local_change(client, world, github):
     assert v["comment_summary"]["human_open"] == 1
 
 
+def test_a_list_row_reads_one_pull_request_not_the_whole_review(client, world, github):
+    """Repo › Pull requests refines each row from its host (re-walk 2, M-10: 7-16 s a row, as
+    the row asked for the change page's whole view). `view=row` reads the pull request once."""
+    g = github
+    with _viewer(world):
+        r = client.get(g["base"], params={"view": "row"})
+    assert r.status_code == 200, r.text
+    v = r.json()
+    assert (v["number"], v["state"], v["title"], v["branch"], v["base_branch"]) == (
+        41, "open", "Add an SLA timer", "boss/code/crun_x", "main")
+    assert v["run_id"] == g["run_id"] and v["stale"] is False
+    assert "files" not in v and "comments" not in v and "checks" not in v
+    assert len(g["fake"].calls) == 1, g["fake"].calls
+
+
 def test_github_tree_file_compare_commit_and_checks(client, world, github):
     g = github
     with _viewer(world):

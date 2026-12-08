@@ -23,6 +23,7 @@ import { useAreaKeydown } from "../../lib/area-keys";
 import { isLocalRepo } from "../../lib/repo-links";
 import { localName } from "../../lib/identity/consent";
 import { tidyIds } from "../../lib/work-links";
+import { useScrollCueRef } from "../../lib/scroll-cue";
 import { notifyChanged } from "../changed";
 import { LocalPublishChip } from "./publish-sheet";
 import { openDockAbout } from "../../lib/dock-subject";
@@ -38,7 +39,8 @@ import { OverviewTab } from "./tab-overview";
 import { WorkTab } from "./tab-work";
 import { RoadmapTab } from "./tab-roadmap";
 import { KnowledgeTab } from "./tab-knowledge";
-import { RunsTab, leaveRunsUrl } from "./tab-runs";
+import { RunsTab } from "./tab-runs";
+import { leaveTabsUrl } from "./tab-url";
 import { RepoTab } from "./repo/repo-tab";
 import { RepoHistory } from "./repo-history";
 import { BuildChip, ChangeButton } from "./run-cards";
@@ -163,12 +165,13 @@ export function ProjectPage({ projectId, actor, orgId, homeId }: { projectId: st
   const workFallback = useMemo<WorkList | null>(() => (work.state === "missing" && start.data
     ? { items: a(o(start.data).work).map((r) => workFromStartRow(r, projectId)) } : null), [work.state, start.data, projectId]);
 
-  // A TAB'S OWN PLACE STAYS ON ITS TAB (P-11): Runs' filters and search never ride along to
-  // Repo or Work, where they mean nothing and a reload would bring them back.
+  // A TAB'S OWN PLACE STAYS ON ITS TAB (P-11, M-12): Runs' filters and Repo's view, ref and path
+  // never ride along to another tab, where they mean nothing and a reload would bring them back.
   const tab = useCallback((t: Tab, extra: Record<string, string | null> = {}) => writePxUrl({
-    tab: t === "overview" ? null : t, drawer: null, ...(t === "runs" ? {} : leaveRunsUrl()), ...extra }), []);
+    tab: t === "overview" ? null : t, drawer: null, ...leaveTabsUrl(t), ...extra }), []);
   const ctxBase = { projectId, actor, orgId: orgId ?? null, homeId };
   const stickyRef = useStickyHead();
+  const tabsCue = useScrollCueRef<HTMLDivElement>();
   // NEW WORK: one modal for the whole page. `compose=1` (the header's old door, ⌘K, an Ask-Helm
   // answer's "New work · Edit" with `compose_text`/`compose_kind`) opens it prefilled — never sent —
   // and the flag is dropped so a reload does not reopen it.
@@ -261,7 +264,7 @@ export function ProjectPage({ projectId, actor, orgId, homeId }: { projectId: st
         {/* NEEDS YOU ONCE PER SCREEN (operator 2026-11-21: "Needs you in lots of places … all
             showing yellow"): no bar above the tabs — the Work tab carries the one amber count
             and its Needs-you group holds the list. Screen 10 draws no tabs. */}
-        {!obView ? <div className="px-tabs" role="tablist" aria-label="Project" data-testid="px-tabs"
+        {!obView ? <div className="px-tabs" role="tablist" aria-label="Project" data-testid="px-tabs" ref={tabsCue}
              onKeyDown={(e) => {
                if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
                const order = tabs;

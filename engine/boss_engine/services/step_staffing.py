@@ -1791,22 +1791,12 @@ def _start_version(connection: Connection, project_id: str, *, workflow_key: str
     return None
 
 
-@contextmanager
-def _committing_before_model_calls(connection: Connection) -> Iterator[None]:
+def _committing_before_model_calls(connection: Connection):
     """While the one decision runs, every governed model call commits this connection first
-    (chat_turns.checkpoint, the hook a durable chat turn uses), so a budget reservation or a
-    routing read is never held open while the model thinks."""
+    (chat_turns.committing_before_model_calls: the one seam)."""
     from . import chat_turns
 
-    def hook() -> None:
-        if connection.in_transaction() and not connection.in_nested_transaction():
-            connection.commit()
-
-    armed = chat_turns._CHECKPOINT.set(hook)  # noqa: SLF001 — the one checkpoint seam
-    try:
-        yield
-    finally:
-        chat_turns._CHECKPOINT.reset(armed)  # noqa: SLF001
+    return chat_turns.committing_before_model_calls(connection)
 
 
 def _outside(decide: Decide) -> Decide:
@@ -1891,6 +1881,30 @@ def settle_for_start(engine: Any, settings: Any, project_id: str, *, run_input: 
                   "and is re-staffed when it lands", project_id, wait_s)
         return None
     return box.get("proposal")
+
+
+#: How long a person's start waits for the judgment before it checks consent on the proposal
+#: in hand (workflows.consent_before_judgment) and only then waits out the rest.
+CONSENT_GRACE_SECONDS = 1.0
+
+
+def judging(project_id: str, *, run_input: dict[str, Any], workflow_key: str = "",
+            work_class: str = "") -> bool:
+    """Is this start's judgment (project, workflow, prompt) still being made in this process?"""
+    key = (project_id, workflow_key, work_class, _brief_hash(brief_of(run_input)))
+    with _STARTING_LOCK:
+        return key in _STARTING
+
+
+def proposal_in_hand(engine: Any, settings: Any, project_id: str, *, run_input: dict[str, Any],
+                     workflow_key: str = "", work_class: str = "") -> Optional[dict[str, Any]]:
+    """The proposal available NOW, with no model asked: the judgment kept for this version and
+    prompt, else the rule's. None when off or with no prompt. Never raises."""
+    brief = brief_of(run_input)
+    if not enabled(settings) or not brief:
+        return None
+    return _settle(engine, settings, project_id, brief, workflow_key=workflow_key,
+                   work_class=work_class, decide=None)
 
 
 def _settle(engine: Any, settings: Any, project_id: str, brief: str, *, workflow_key: str,

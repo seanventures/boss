@@ -133,7 +133,7 @@ describe("N-1: the list draws from one fast read; live views only refine it", ()
     const row = tid("rp-pr")!;
     expect(row.querySelector("[data-testid='rp-pr-checks']")?.getAttribute("data-state")).toBe("passing");
     expect(row.querySelector("[data-testid='rp-pr-agents']")?.getAttribute("title")).toBe("Built by Forge");
-    expect(row.querySelector("[data-testid='rp-pr-age']")?.getAttribute("title")).toContain("2026-12-05");
+    expect(row.querySelector("[data-testid='rp-pr-age']")?.getAttribute("title")).toBe("Opened Dec 5, 2026, 10:00 AM UTC"); // words, never ISO (M-10)
   });
 
   it("the rows merge by where they open; a later read refines but never blanks", () => {

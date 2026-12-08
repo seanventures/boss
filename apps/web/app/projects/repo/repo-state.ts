@@ -21,6 +21,8 @@ import { formatDate } from "../../../lib/datetime";
 import { IdentityError, idGet } from "../../../lib/identity/api";
 import { TABS } from "../../../lib/project-experience";
 import { BOSS_BRANCH } from "../../../lib/new-work";
+import { isLocalRepo } from "../../../lib/repo-links";
+import { localName } from "../../../lib/identity/consent";
 
 export type RepoView = "code" | "blame" | "commits" | "branches" | "compare" | "pulls" | "search";
 export const REPO_VIEWS: RepoView[] = ["code", "blame", "commits", "branches", "compare", "pulls", "search"];
@@ -106,6 +108,37 @@ function qs(o: Record<string, string | number | boolean | null | undefined>): st
   return t ? `?${t}` : "";
 }
 
+/** THE LIVE CHECK IS BOUNDED (re-walk 2, M-10): each pull request's live view from its host gets
+ *  this long; past it the row keeps its last known state and the list says "live check slow"
+ *  quietly, never a spinner that runs on. */
+export const LIVE_CHECK_MS = 6000;
+
+/** `p`, or "slow" once `ms` passed first; "failed" when it rejected. Never rejects. */
+export function withinDeadline<T>(p: Promise<T>, ms: number = LIVE_CHECK_MS): Promise<{ value: T } | "slow" | "failed"> {
+  return new Promise((done) => {
+    const t = setTimeout(() => done("slow"), ms);
+    p.then((value) => { clearTimeout(t); done({ value }); }, () => { clearTimeout(t); done("failed"); });
+  });
+}
+
+/** One pull request's live row from its host: the row view (one host read), never the change
+ *  page's whole view (files, diff, commit stats, threads, reviews, checks: 7-16 s a row). */
+export function livePrPath(projectId: string, owner: string, repo: string, n: number): string {
+  return `/v1/projects/${encodeURIComponent(projectId)}/github-changes/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${n}?view=row`;
+}
+
+/** The list's live-state cue: checking (a spinner, while any check runs), slow (quiet, once
+ *  every check settled and some ran past the deadline), or nothing. */
+export function liveCue(checking: number, slow: number): { kind: "checking" | "slow" | null; words: string; tip: string } {
+  if (checking > 0) return { kind: "checking", words: "checking live state", tip: "Reading each pull request's live state from its host; rows update as they land" };
+  if (slow > 0) {
+    const secs = Math.round(LIVE_CHECK_MS / 1000);
+    return { kind: "slow", words: "live check slow",
+             tip: `The host took over ${secs} s for ${slow} pull request${slow === 1 ? "" : "s"}; showing the last known state` };
+  }
+  return { kind: null, words: "", tip: "" };
+}
+
 const inFlight = new Map<string, Promise<unknown>>();
 /** One request for the same read asked twice at once; forgotten once it settles. */
 export function shared<T>(key: string, load: () => Promise<T>): Promise<T> {
@@ -171,6 +204,18 @@ export function defaultCompare(refs: Pick<RepoRefsResponse, "branches" | "defaul
 
 /** Filter branches or tags as the person types (find-as-you-type, like GitHub's picker). */
 /** The repositories a project reads, one per name (two bindings of one repository are one choice). */
+/** A REPOSITORY IN WORDS (re-walk 2, M-13): the picker shows a name a person reads — a local
+ *  repository's name and "on this machine", a GitHub one's name and owner — never the raw slug
+ *  ("local_helpdesk-laptop/helpdesk-laptop · primary"); the full slug stays in the tooltip. */
+export function repoWords(fullName: string, role?: string | null): { name: string; where: string; tip: string } {
+  const full = String(fullName || "");
+  const local = isLocalRepo(full);
+  const [owner, ...rest] = full.split("/");
+  const name = local ? localName(full) : (rest.join("/") || full);
+  const where = local ? "on this machine" : rest.length ? owner : "";
+  return { name, where, tip: `${full}${role ? ` · ${role}` : ""}` };
+}
+
 export function distinctRepos<T extends { full_name: string }>(repos: T[]): T[] {
   const seen = new Set<string>();
   return repos.filter((r) => (seen.has(r.full_name.toLowerCase()) ? false : (seen.add(r.full_name.toLowerCase()), true)));

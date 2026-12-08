@@ -208,7 +208,7 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
         ) : (
           <li key={planSteps[i].id} className="sca-row" data-loading="">
             <span className="sca-n" data-you={planSteps[i].you ? "" : undefined}>{i + 1}</span>
-            <span className="sca-step">{planSteps[i].label}</span>
+            <span className="sca-step" title={planSteps[i].label}>{planSteps[i].label}</span>
             <span className="sca-who">{planSteps[i].agent ? <><Face agent={planSteps[i].agent!} size={18} /><span className="px-faint px-ell">{planSteps[i].agent!.name}</span></> : planSteps[i].you ? <span className="px-faint">you approve</span> : null}</span>
             <span className="sca-sk" aria-hidden />
           </li>
@@ -253,7 +253,7 @@ function Row({ n, s, ro, open, onWhy, picked, onSwap, onBack, kept, onKeep, onMa
   return (
     <li className="sca-row" data-testid={`sca-row-${s.id}`} data-open={open ? "" : undefined} data-weak={s.weak && !kept ? "" : undefined} data-tag={s.tag}>
       <span className="sca-n" data-you={s.you ? "" : undefined}>{n}</span>
-      <span className="sca-step">{s.label}</span>
+      <span className="sca-step" title={s.label}>{s.label}</span>
       <span className="sca-who" data-testid={`sca-who-${s.id}`}>
         {s.you ? <><span className="sca-youface" aria-hidden><HandPalm size={12} /></span><span className="sca-amber px-ell">{s.approve ? `You approve ${s.approve}` : "You"}</span></>
           : s.agent ? <><Face agent={s.agent} size={18} /><span className="px-ell"><b>{s.agent.name}</b>{role ? <span className="px-faint px-hide-phone"> · {role}</span> : null}</span></>
@@ -396,11 +396,11 @@ function MakeSheet({ step, templateId, projectId, actor, onTemplate, onMade, onC
             </button>
           ))}
         </div>
+        <p className="sca-ro sca-make-note" data-testid="sca-make-preset"><Info size={14} aria-hidden /><span>It gets its template&apos;s permissions. If those do not cover <b>{step.label}</b>, BOSS says why and keeps its own pick. Created on this project and picked for {step.label} in this run; other runs rank it like any agent.</span></p>
         {templateId ? (
           <TemplateAgentForm key={templateId} projectId={projectId} actor={actor} templateId={templateId} onCancel={onClose}
                              onMade={(m) => onMade(m.role_key)} />
         ) : null}
-        <p className="sca-ro" data-testid="sca-make-preset"><Info size={14} aria-hidden /><span>It gets its template&apos;s permissions. If those do not cover <b>{step.label}</b>, BOSS says why and keeps its own pick. Created on this project and picked for {step.label} in this run; other runs rank it like any agent.</span></p>
       </div>
     </>
   );

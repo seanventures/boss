@@ -222,7 +222,11 @@ def github_change_resolve(owner: str, repo: str, request: Request) -> dict[str, 
 
 @router.get(GITHUB)
 @permit(P.CODE_TASK_READ, scope=Scope.project(path="project_id"))
-def github_change(project_id: str, owner: str, repo: str, number: int) -> Any:
+def github_change(project_id: str, owner: str, repo: str, number: int,
+                  view: Optional[str] = None) -> Any:
+    """The change page's whole view; `view=row`: only what a list row draws (one GitHub read)."""
+    if view == "row":
+        return _run(project_id, number, owner, repo, lambda c, s: s.row())
     return _run(project_id, number, owner, repo, lambda c, s: s.summary())
 
 

@@ -85,6 +85,24 @@ def checkpoint() -> None:
 
 
 @contextlib.contextmanager
+def committing_before_model_calls(connection: Any) -> Iterator[None]:
+    """While a request's own work asks a model, every governed model call commits `connection`
+    first (`checkpoint`, the hook a durable turn uses), so nothing it wrote — an audit event's
+    hold on the org's audit lock, a budget reservation, a row — stays locked while the model
+    thinks. For a connection from `engine.connect()` (never inside `engine.begin()`, which
+    refuses a commit in its block); the caller commits what is left at the end."""
+    def hook() -> None:
+        if connection.in_transaction() and not connection.in_nested_transaction():
+            connection.commit()
+
+    armed = _CHECKPOINT.set(hook)
+    try:
+        yield
+    finally:
+        _CHECKPOINT.reset(armed)
+
+
+@contextlib.contextmanager
 def committing_between_calls(engine: Any, turn_id: str) -> Iterator[Any]:
     """A connection for the answer of one turn that never holds a transaction across a model call.
 

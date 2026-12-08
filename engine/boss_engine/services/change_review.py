@@ -829,6 +829,20 @@ class GitHubSource:
         return fix or self.run_id()
 
     # reads
+    def row(self) -> dict[str, Any]:
+        """A LIST ROW'S LIVE STATE (re-walk 2, M-10): what Repo › Pull requests draws — title,
+        state, branches, head, opened — from the ONE pull-request read (cached CACHE_TTL
+        "summary"). The full `summary` also reads files, the diff, every commit's stats,
+        threads, reviews and checks: 7-16 s a row on the walk, for a list that shows none."""
+        meta = self.meta()
+        return {"source": "github", "number": self.number, "url": self.url,
+                "repository": self.full_name, "title": meta.get("title") or "",
+                "state": "merged" if meta.get("merged") else str(meta.get("state") or "open"),
+                "draft": bool(meta.get("draft")), "branch": meta.get("head_ref") or "",
+                "base_branch": meta.get("base_ref") or None, "head_sha": meta.get("head_sha"),
+                "created_at": meta.get("created_at"), "updated_at": meta.get("updated_at"),
+                "run_id": self.run_id(), "stale": self.stale, "fetched_at": self.fetched_at}
+
     def summary(self) -> dict[str, Any]:
         meta = self.meta()
         state = "merged" if meta.get("merged") else str(meta.get("state") or "open")
