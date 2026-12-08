@@ -19,7 +19,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowArcLeft, ArrowClockwise, ArrowCounterClockwise, ArrowLeft, ArrowRight, ArrowSquareOut, ArrowUpRight, CaretRight, Check, CheckCircle, CheckSquare, Circle, CircleNotch, Code, Database, Detective, DotsThree, FileText, Flask, Folder, FolderOpen, GitBranch, Globe, Graph, Info, Laptop, LinkSimple, ListChecks, Play, Plug, PlugsConnected, Robot, RocketLaunch, TreeStructure, User, UserPlus, Users, Warning, X, XCircle,
+  ArrowArcLeft, ArrowClockwise, ArrowCounterClockwise, ArrowLeft, ArrowRight, ArrowSquareOut, ArrowUpRight, CaretRight, Check, CheckCircle, CheckSquare, Circle, CircleNotch, Code, Database, Detective, DotsThree, FileText, Fingerprint, Flask, Folder, FolderOpen, GitBranch, Globe, Graph, Info, Laptop, LinkSimple, ListChecks, LockSimple, Play, Plug, PlugsConnected, Robot, RocketLaunch, TreeStructure, User, UserPlus, Users, Warning, X, XCircle,
 } from "@phosphor-icons/react";
 
 import { consoleHref } from "../console-href";
@@ -84,12 +84,18 @@ function runIdOf(data: unknown): string | null {
   return d.run?.id ?? d.workflow_run_id ?? d.run_id ?? d.id ?? null;
 }
 
-function placeholder(item: SampleItem): Job {
-  return {
-    id: null, sample_key: item.key, project_id: null, project_name: item.project_name, state: "running",
-    done: 0, total: item.rows.length, failed: 0, live: true,
-    rows: item.rows.map((r) => ({ ...r, state: "waiting", line: "", error: "", fixes: [] })),
-  };
+/** Connect yours' inputs are complete enough to check: a base URL and an absolute folder. */
+export function connectReady(g: GatewayChoice): boolean {
+  return /^https?:\/\//.test(g.base_url ?? "") && (g.directory ?? "").startsWith("/");
+}
+
+/** Why Connect yours cannot be checked yet, in words (its disabled button's tooltip). */
+export function connectMissing(g: GatewayChoice): string | null {
+  const missing = [
+    /^https?:\/\//.test(g.base_url ?? "") ? null : "a Base URL (http:// or https://)",
+    (g.directory ?? "").startsWith("/") ? null : "a Tenant folder (starting with /)",
+  ].filter(Boolean);
+  return missing.length ? `Fill in ${missing.join(" and ")}` : null;
 }
 
 function Flow({ steps, testid }: { steps: string[]; testid?: string }) {
@@ -132,17 +138,30 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
   const [connectOpen, setConnectOpen] = useState(false);
   const [connectChoices, setConnectChoices] = useState<ConnectOptions | null>(null);
   const [connectPlan, setConnectPlan] = useState<ConnectPlan | null>(null);
+  /** Connect yours refused for this person (403): who can, in words; the form stays disabled. */
+  const [connectDenied, setConnectDenied] = useState<string | null>(null);
+  /** Connect yours could not be read or checked (not a refusal): said in the form, in place. */
+  const [connectError, setConnectError] = useState<string | null>(null);
+  /** The org's vacant approval seats: name the person ("me") or leave them ("keep"). */
+  const [seats, setSeats] = useState<"me" | "keep">("me");
   const [resetAsk, setResetAsk] = useState(false);
   const [more, setMore] = useState(false);
   const [refusal, setRefusal] = useState<PendingRefusal | null>(null);
-  const posting = useRef(false);
   const item = byKey(selected);
   // The sample project being set up (once it exists): Connect yours reads its hosts there.
   const sampleProjectId = job?.project_id ?? item?.existing?.project_id ?? null;
   // Connect your gateway's folders and Fleet hosts, read once the form opens.
   useEffect(() => {
     if (!connectOpen || !item || connectChoices) return;
-    samplesApi.connectOptions(item.key, sampleProjectId).then(setConnectChoices).catch(() => setConnectChoices({ folders: [], hosts: [] }));
+    let alive = true;
+    samplesApi.connectOptions(item.key, sampleProjectId).then((o) => { if (alive) { setConnectChoices(o); setConnectDenied(null); setConnectError(null); } })
+      .catch((e) => {
+        if (!alive) return;
+        setConnectChoices({ folders: [], hosts: [] });
+        if (e instanceof IdentityError && e.status === 403) setConnectDenied(sampleWords(e));
+        else setConnectError(`Could not read where your gateway's files may go: ${sampleWords(e)}`);
+      });
+    return () => { alive = false; };
   }, [connectOpen, item, sampleProjectId, connectChoices]);
 
   // ── reading the server's state (persistence: the server is the record) ────────────────────
@@ -201,20 +220,32 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
   }, [initialKey, byKey, openSample]);
 
   // ── polling while the setup runs on the server ─────────────────────────────────────────────
-  const running = view === "progress" && (isRunning(job) || posting.current);
+  // Only a setup the server ACCEPTED is polled (the POST answered with its job): never while
+  // the step-up is still open, and never again once the server says it has no such setup.
+  const running = view === "progress" && isRunning(job);
   useEffect(() => {
     if (!running || !item) return undefined;
     let alive = true;
+    let h = 0;
+    const stop = () => { alive = false; window.clearInterval(h); };
     const tick = async () => {
       try {
         const j = await samplesApi.status(item.key);
+        if (alive && j) setJob(j);
+      } catch (e) {
         if (!alive) return;
-        // Before the POST lands the server may not know the setup yet (404): keep the placeholder.
-        if (j && (j.live || !posting.current)) setJob(j);
-      } catch { /* the next tick asks again */ }
+        if (e instanceof IdentityError && e.status === 404) {
+          // The server no longer has it (a restart before anything was made): stop asking.
+          stop();
+          setJob(null);
+          setError("This setup is not on the server any more. Set it up again.");
+          setView(item.existing ? "exists" : "confirm");
+        }
+        /* anything else: the next tick asks again */
+      }
     };
-    const h = window.setInterval(() => void tick(), pollMs);
-    return () => { alive = false; window.clearInterval(h); };
+    h = window.setInterval(() => void tick(), pollMs);
+    return stop;
   }, [running, item, pollMs]);
 
   // A setup that finished cleanly WHILE WATCHED goes to Done by itself; rows opened to fix one
@@ -222,7 +253,7 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
   const watched = useRef(false);
   useEffect(() => {
     if (view !== "progress") { watched.current = false; return; }
-    if (isRunning(job) || posting.current) { watched.current = true; return; }
+    if (isRunning(job)) { watched.current = true; return; }
     if (watched.current && job && job.state === "done" && item) { watched.current = false; void showDone(item.key); }
   }, [view, job, item, showDone]);
 
@@ -231,20 +262,18 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
     if (!item || busy) return;
     if (item.kind === "app") { helloWorld.run(); return; }
     setBusy("setup"); setError(null);
-    const jobId = newJobId();
-    setJob(placeholder(item));
-    setView("progress");
-    posting.current = true;
+    // The confirm stays up (its button spinning) while the person confirms it's them; progress
+    // shows only once the server accepted the setup. A cancelled check leaves nothing to poll.
     try {
-      const body = { setup_id: jobId, ...(item.kind === "gateway" ? { gateway } : {}) };
+      const body = { setup_id: newJobId(), ...(item.kind === "gateway" ? { gateway, approvers: seats } : {}) };
       const j = await guarded(`Set up the ${item.title} sample.`, () => samplesApi.setup(item.key, body));
       setJob(j);
+      // Accepted and already done (a quick sample, or `wait`): straight to Done; else the rows.
+      if (j.state === "done") void showDone(item.key);
+      else setView("progress");
     } catch (e) {
       setError(sampleWords(e));
-      setJob(null);
-      setView("confirm");
     } finally {
-      posting.current = false;
       setBusy(null);
     }
   };
@@ -400,7 +429,8 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
             <span className="smp-k">{r.label}</span>
             <span className="smp-v" title={r.detail}>{r.key === "gateway" && gateway.mode === "connect"
               ? `Your gateway${gateway.base_url ? ` at ${gateway.base_url}` : ""} · BOSS checks it answers`
-              : r.key === "gateway" && gateway.mode === "none" ? "None for now · Try it waits until a gateway exists" : r.detail}</span>
+              : r.key === "gateway" && gateway.mode === "none" ? "None for now · Try it waits until a gateway exists"
+              : r.key === "approvers" && seats === "keep" ? "Seats left as they are · name approvers in Identity › Approval seats" : r.detail}</span>
             <span className="npx-tag" data-tone={approvers ? "amber" : "blue"}>{approvers ? "Production needs a 2nd" : "New"}</span>
           </div>
         );
@@ -415,34 +445,44 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
     const g: GatewayChoice = { mode: "connect", base_url: gateway.base_url, reload_path: gateway.reload_path || undefined,
                                health_path: gateway.health_path || undefined, directory: gateway.directory || undefined,
                                host_id: gateway.host_id || undefined };
-    setError(null);
+    setError(null); setConnectError(null);
     try {
       const got = await samplesApi.connectOptions(item.key, sampleProjectId, g);
       setConnectPlan(got.plan ?? null);
       if (got.plan && !got.plan.ok) return;
       onSubmit(g);
     } catch (e) {
-      setError(sampleWords(e));
+      // Said IN the form, next to the button pressed: never only at the foot of the sheet.
+      if (e instanceof IdentityError && e.status === 403) setConnectDenied(sampleWords(e));
+      else setConnectError(sampleWords(e));
     }
   };
 
-  const connectForm = (onSubmit: (g: GatewayChoice) => void, testid: string, submitLabel: string) => (
-    <div className="smp-connect" data-testid={testid}>
+  const connectForm = (onSubmit: (g: GatewayChoice) => void, testid: string, submitLabel: string) => {
+    const off = !!connectDenied;
+    const missing = connectMissing(gateway);
+    const goTitle = connectDenied ?? missing ?? "BOSS checks the folder, the host and the reload URL first; at setup it checks the health path answers";
+    return (
+    <div className="smp-connect" data-testid={testid} data-denied={off || undefined}>
+      {connectDenied ? (
+        <p className="smp-connect-note smp-amber-t" role="status" data-testid={`${testid}-denied`}>
+          <LockSimple size={13} aria-hidden /> {connectDenied}</p>
+      ) : null}
       <label title="Your gateway's address, as BOSS's machine reaches it"><span>Base URL</span>
-        <input className="input" data-testid={`${testid}-base`} placeholder="https://192.0.2.40" value={gateway.base_url ?? ""}
+        <input className="input" data-testid={`${testid}-base`} disabled={off} placeholder="https://192.0.2.40" value={gateway.base_url ?? ""}
                onChange={(e) => { setConnectPlan(null); setGateway((g) => ({ ...g, base_url: e.target.value })); }} /></label>
       <label title="Called after each deploy; leave empty if your gateway reloads by itself"><span>Reload path</span>
-        <input className="input" data-testid={`${testid}-reload`} placeholder="/-/reload" value={gateway.reload_path ?? ""}
+        <input className="input" data-testid={`${testid}-reload`} disabled={off} placeholder="/-/reload" value={gateway.reload_path ?? ""}
                onChange={(e) => { setConnectPlan(null); setGateway((g) => ({ ...g, reload_path: e.target.value })); }} /></label>
       <label title="Checked after each deploy; must answer 200"><span>Health path</span>
-        <input className="input" data-testid={`${testid}-health`} placeholder="/readyz" value={gateway.health_path ?? ""}
+        <input className="input" data-testid={`${testid}-health`} disabled={off} placeholder="/readyz" value={gateway.health_path ?? ""}
                onChange={(e) => { setConnectPlan(null); setGateway((g) => ({ ...g, health_path: e.target.value })); }} /></label>
       <label title="Where your gateway reads its tenant files; BOSS writes them here. On this machine, a folder the install mounted for config targets (BOSS_CONFIG_TARGET_DIRS)"><span>Tenant folder</span>
-        <input className="input" data-testid={`${testid}-dir`} list={`${testid}-dirs`} placeholder="/srv/gateway/tenants" value={gateway.directory ?? ""}
+        <input className="input" data-testid={`${testid}-dir`} disabled={off} list={`${testid}-dirs`} placeholder="/srv/gateway/tenants" value={gateway.directory ?? ""}
                onChange={(e) => { setConnectPlan(null); setGateway((g) => ({ ...g, directory: e.target.value })); }} />
         <datalist id={`${testid}-dirs`}>{(connectChoices?.folders ?? []).map((f) => <option key={f} value={`${f}/`} />)}</datalist></label>
       <label title="The machine that folder is on: this one, or a verified host in Infra › Fleet"><span>On</span>
-        <select className="input" data-testid={`${testid}-host`} value={gateway.host_id ?? ""}
+        <select className="input" data-testid={`${testid}-host`} disabled={off} value={gateway.host_id ?? ""}
                 onChange={(e) => { setConnectPlan(null); setGateway((g) => ({ ...g, host_id: e.target.value || undefined })); }}>
           <option value="">This machine</option>
           {(connectChoices?.hosts ?? []).map((h) => <option key={h.id} value={h.id}>{h.name} · {h.address}</option>)}
@@ -455,13 +495,19 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
           ) : null}
         </div>
       ) : null}
-      <button type="button" className="npx-btn" data-size="s" data-testid={`${testid}-go`}
-              disabled={!/^https?:\/\//.test(gateway.base_url ?? "") || !(gateway.directory ?? "").startsWith("/") || !!busy}
-              title="BOSS checks the folder, the host and the reload URL first; at setup it checks the health path answers"
-              onClick={() => void checkConnect(onSubmit)}>
-        <LinkSimple size={13} aria-hidden /> {submitLabel}</button>
+      {connectError ? (
+        <p className="smp-connect-note smp-amber-t" role="alert" data-testid={`${testid}-error`}><Warning size={12} aria-hidden /> {connectError}</p>
+      ) : null}
+      {!off && missing ? <p className="smp-connect-note smp-meta" data-testid={`${testid}-missing`}><Info size={12} aria-hidden /> {missing}</p> : null}
+      {/* The wrapper carries the tooltip too: a disabled button shows none in some browsers. */}
+      <span className="smp-connect-go" title={goTitle}>
+        <button type="button" className="npx-btn" data-kind="primary" data-size="s" data-testid={`${testid}-go`}
+                disabled={off || !!missing || !!busy} title={goTitle} onClick={() => void checkConnect(onSubmit)}>
+          <LinkSimple size={13} aria-hidden /> {submitLabel}</button>
+      </span>
     </div>
-  );
+    );
+  };
 
   const confirm = item ? (
     <div className="smp-two" data-testid="smp-confirm" data-kind={item.kind}>
@@ -480,7 +526,8 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
                         title="A stand-in Northgate gateway on this host, on ports BOSS picks"
                         onClick={() => { setGateway({ mode: "standin" }); setConnectOpen(false); }}><Globe size={12} aria-hidden /> Stand-in (bundled)</button>
                 <button type="button" className="npx-chip" aria-pressed={gateway.mode === "connect"} data-testid="smp-gw-connect"
-                        title="Your gateway: a base URL, reload and health paths; BOSS checks it answers"
+                        data-denied={connectDenied ? true : undefined}
+                        title={connectDenied ?? "Your gateway: a base URL, reload and health paths; BOSS checks it answers"}
                         onClick={() => { setGateway((g) => ({ ...g, mode: "connect" })); setConnectOpen(true); }}><LinkSimple size={12} aria-hidden /> Connect yours</button>
               </span>
               {gateway.mode === "connect" && connectOpen ? connectForm((g) => { setGateway(g); setConnectOpen(false); }, "smp-gw-form", "Use this gateway") : null}
@@ -488,7 +535,13 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
                 <span className="smp-ck">Code</span><b><Laptop size={12} aria-hidden /> This machine</b></span>
               <span className="smp-cchip" data-testid="smp-chip-approver"
                     title="Org-wide: you become the organization's CEO and CAO approver where a seat is vacant. Seats someone holds are kept.">
-                <span className="smp-ck">Approver (org-wide)</span><b><User size={12} aria-hidden /> You</b></span>
+                <span className="smp-ck">Approver (org-wide)</span>
+                <button type="button" className="npx-chip" aria-pressed={seats === "me"} data-testid="smp-approver-me"
+                        title="You take the organization's CEO and CAO seats where one is vacant"
+                        onClick={() => setSeats("me")}><User size={12} aria-hidden /> You</button>
+                <button type="button" className="npx-chip" aria-pressed={seats === "keep"} data-testid="smp-approver-keep"
+                        title="Leave every approval seat as it is; name approvers later in Identity › Approval seats"
+                        onClick={() => setSeats("keep")}><LockSimple size={12} aria-hidden /> Leave as is</button></span>
               <a className="smp-cchip smp-amber" href={nameOneHref(null)} data-testid="smp-name-one-confirm"
                  title="Optional now · production waits for a person who did not start the run">
                 <span className="smp-ck">2nd approver</span><b>Not named</b><UserPlus size={12} aria-hidden /></a>
@@ -501,6 +554,8 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
         <div className="smp-ro"><Info size={14} aria-hidden />
           <span>{item.kind === "gateway" ? "Partner files ship with the sample. You try them on the next screen."
             : "One button: the project, the Knowledge Graph sample, its connectors and workflows."}</span></div>
+        <div className="smp-ro" data-testid="smp-confirm-stepup"><Fingerprint size={14} aria-hidden />
+          <span>Creating a project asks you to confirm it's you first (passkey or second factor).</span></div>
       </div>
     </div>
   ) : null;
@@ -700,9 +755,11 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
           <span className="npx-spacer" />
           <button type="button" className="npx-btn" data-kind="ghost" data-testid="smp-back" title="Back to the samples" onClick={() => setView("gallery")}>
             <ArrowLeft size={13} aria-hidden /> Back</button>
-          <GatedButton permission="project:create" className="npx-primary" data-testid="smp-setup-go" disabled={!!busy || (gateway.mode === "connect" && (!/^https?:\/\//.test(gateway.base_url ?? "") || !(gateway.directory ?? "").startsWith("/")))}
-                       title="Creates everything listed (⌘↵)" onClick={() => void setUp()}>
-            {busy === "setup" ? <CircleNotch size={15} className="npx-spin" aria-hidden /> : <Play size={14} weight="fill" aria-hidden />} Set up sample<span className="npx-kbd2" aria-hidden>⌘↵</span>
+          <GatedButton permission="project:create" className="npx-primary" data-testid="smp-setup-go" disabled={!!busy || (gateway.mode === "connect" && !connectReady(gateway))}
+                       title={gateway.mode === "connect" && !connectReady(gateway)
+                         ? (connectDenied ? "Connect yours is not open to you: choose Stand-in to set it up" : `${connectMissing(gateway)} to set it up`)
+                         : "Creates everything listed · asks you to confirm it's you first (⌘↵)"} onClick={() => void setUp()}>
+            {busy === "setup" ? <CircleNotch size={15} className="npx-spin" aria-hidden /> : <Play size={14} weight="fill" aria-hidden />} {busy === "setup" ? "Starting…" : "Set up sample"}<span className="npx-kbd2" aria-hidden>⌘↵</span>
           </GatedButton>
         </>
       ) : view === "progress" ? (
