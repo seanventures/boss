@@ -12,7 +12,7 @@ import { ability, clone, installKitApi, KITS } from "./_helpers/kit-api";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }) }));
 const { KitHome } = await import("../app/skills/kit-home");
-const { PILL, BUTTON } = await import("../app/skills/kit-copy");
+const { PILL, BUTTON, kitSummary } = await import("../app/skills/kit-copy");
 const { ACTION_OF } = await import("../app/skills/ability-card");
 
 const said: string[] = [];
@@ -36,10 +36,34 @@ describe("Not tested", () => {
     await render(<KitHome projectId="p1" actor="ceo" />);
     const card = $('[data-testid="kit-card-watch_health"]')!;
     expect(card.querySelector('[data-testid="kit-pill"]')!.textContent).toBe("Not tested");
-    expect($('[data-testid="kit-progress"]')!.textContent).toBe(`${kit.ready} of 12 ready`);
+    expect($('[data-testid="kit-progress"]')!.textContent).toContain("1 not tested yet");
+    expect($('[data-testid="kit-progress"]')!.textContent).toContain(`${kit.ready} ready`);
     await click('[data-testid="kit-action-watch_health"]');
     expect(calls.some((c) => c.body?.action === "test" && c.body?.ability === "watch_health")).toBe(true);
     expect(said).toContain("Test passed, ok");
+  });
+
+  it("the summary never counts never-tested as not ready (re-walk 5: '0 of 12 ready', none failing)", () => {
+    const all = (st: string, k = 12) => Array.from({ length: k }, () => ({ status: st as never }));
+    expect(kitSummary(all("untested"))).toMatchObject({ text: "12 not tested yet" });
+    expect(kitSummary(all("untested")).text).not.toMatch(/0 .*ready|not ready/);
+    expect(kitSummary(all("ready"))).toMatchObject({ text: "All 12 ready", tone: "green" });
+    expect(kitSummary([...all("ready", 3), ...all("untested", 8), ...all("failing", 1)]))
+      .toMatchObject({ text: "1 failing · 3 ready · 8 not tested yet", tone: "red" });
+    expect(kitSummary([...all("setup", 2), ...all("unheld", 1)]).text).toBe("2 to set up · 1 not given to agents");
+  });
+
+  it("an all-untested kit reads '12 not tested yet · Test all', and Test all tests them", async () => {
+    const kit = clone(KITS.fresh);
+    for (const a of kit.abilities) { a.status = "untested"; a.last_test = null; }
+    kit.ready = 0;
+    const calls = installKitApi(kit);
+    window.history.replaceState(null, "", "/?area=skills");
+    await render(<KitHome projectId="p1" actor="ceo" />);
+    expect($('[data-testid="kit-progress"]')!.textContent).toBe(`${kit.abilities.length} not tested yet`);
+    expect($('[data-testid="kit-test-all"]')!.textContent).toContain("Test all");
+    await click('[data-testid="kit-test-all"]');
+    expect(calls.some((c) => c.body?.action === "test_all" || c.path?.includes("test"))).toBe(true);
   });
 
   it("Turn on says so", async () => {
