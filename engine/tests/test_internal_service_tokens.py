@@ -36,18 +36,35 @@ COMPOSE = INSTALL / "community-compose.yml"
 RECONCILE = INSTALL / "reconcile_api_credentials.py"
 RESTORE = INSTALL / "restore_preserved_env.sh"
 
-#: BOSS_* secrets a server compares that are NOT internal tokens the installer mints, and why.
-#: Adding a new fail-closed internal token means adding it to internal_tokens.INTERNAL_TOKENS
-#: (and the install paths this file checks), not here.
-NOT_INSTALLER_MINTED = {
-    "BOSS_API_KEY": "owner key; install.sh + reconcile bind it (BOSSAPP-1536 lifecycle)",
-    "BOSS_WORKER_API_KEY": "legacy worker key; reconcile binds it, ephemeral creds replace it",
+#: BOSS_* secrets a server checks that are NOT entries of internal_tokens.INTERNAL_TOKENS, and why.
+#: "minted:" means the installer already writes it (checked below: install.sh or reconcile names
+#: it). Adding a new fail-closed internal service-to-service token means adding it to
+#: internal_tokens.INTERNAL_TOKENS (and the install paths this file checks), not here.
+CLASSIFIED = {
+    "BOSS_API_KEY": "minted: owner key; install.sh + reconcile bind it (BOSSAPP-1536)",
+    "BOSS_API_KEYS": "minted: the owner/worker key list reconcile writes",
+    "BOSS_API_KEY_PRINCIPALS": "minted: the key-to-principal map reconcile writes",
+    "BOSS_WORKER_API_KEY": "minted: legacy worker key; ephemeral credentials replace it",
+    "BOSS_KMS_MASTER_KEY": "minted: secret store key (BOSSAPP-897)",
+    "BOSS_DB_PASSWORD": "minted: the database owner's password",
+    "BOSS_APP_DB_PASSWORD": "minted: the boss_app role's password (BOSSAPP-1535)",
+    "BOSS_CONSOLE_PASSWORD": "legacy shared console password; fresh installs use claim/passkey",
     "BOSS_MASTER_KEY": "identity master key; a file on the identity volume the API creates",
-    "BOSS_KMS_MASTER_KEY": "secret store key; install.sh + reconcile mint it (BOSSAPP-897)",
+    "BOSS_MASTER_KEY_FILE": "path of that file, set in compose",
+    "BOSS_MASTER_KEY_AUTOCREATE": "a switch, not a secret",
     "BOSS_IDENTITY_SERVER_KEY": "identity signing key; optional override of the volume key",
     "BOSS_EGRESS_SERVICE_KEY": "optional override; the API writes the shared key file at boot",
+    "BOSS_EGRESS_SERVICE_KEY_FILE": "path of that file, set in compose",
+    "BOSS_LEGACY_WORKER_KEY_GRACE_DAYS": "a setting, not a secret",
+    "BOSS_SANDBOX_TOKEN": "optional; the external sandbox host's token, operator-supplied",
     "BOSS_GITHUB_TOKEN": "operator's GitHub credential",
     "BOSS_GITHUB_APP_CLIENT_SECRET": "operator's GitHub App credential",
+    "BOSS_GITHUB_WEBHOOK_SECRET": "operator-supplied webhook secret (optional)",
+    "BOSS_GITLAB_WEBHOOK_SECRET": "operator-supplied webhook secret (optional)",
+    "BOSS_BITBUCKET_WEBHOOK_SECRET": "operator-supplied webhook secret (optional)",
+    "BOSS_AZURE_DEVOPS_WEBHOOK_SECRET": "operator-supplied webhook secret (optional)",
+    "BOSS_WEBHOOK_INBOUND_SECRET": "operator-supplied webhook secret (optional)",
+    "BOSS_WEBHOOK_INBOUND_SECRETS_JSON": "operator-supplied webhook secrets (optional)",
     "BOSS_SIGNALS_TOKEN": "per deployment target, kept in the secret store",
     "BOSS_MCP_STATE_KEY": "optional; a per-process key is used when unset",
 }
@@ -152,32 +169,74 @@ def test_compose_passes_each_token_to_every_service_that_needs_it():
 
 # ---- the guard ---------------------------------------------------------------------------------
 
-def _compared_secrets() -> dict[str, set[str]]:
-    """BOSS_* token/secret/key names referenced by any server module that compares a secret."""
-    found: dict[str, set[str]] = {}
+_SECRET_NAME = re.compile(r"^BOSS_\w*(?:TOKEN|SECRET|KEY|PASSWORD)\w*$")
+
+
+def _server_sources() -> dict[pathlib.Path, str]:
+    out = {}
     for base in ("engine/boss_engine", "apps", "tools"):
         for path in (ROOT / base).rglob("*.py"):
-            if "node_modules" in path.parts or "tests" in path.parts:
+            if {"node_modules", "node_modules.off", "tests"} & set(path.parts):
                 continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if "compare_digest" not in text:
-                continue
-            for name in re.findall(r'"(BOSS_[A-Z0-9_]*(?:TOKEN|SECRET|KEY))"', text):
-                found.setdefault(name, set()).add(str(path.relative_to(ROOT)))
+            out[path] = path.read_text(encoding="utf-8", errors="replace")
+    return out
+
+
+def _required_secrets() -> dict[str, set[str]]:
+    """BOSS_* token/secret/key/password names a service checks or requires:
+      * in any module that compares a secret (compare_digest): every such name it uses, as a
+        literal (either quote), through a module constant defined anywhere (X_ENV = "BOSS_..."),
+        or through a settings field (config.py ``Field(alias="BOSS_...")``);
+      * anywhere: a name the code says it requires ("requires BOSS_X", "refuses to start
+        without BOSS_X") — a server that reads the token in one module and checks it in another."""
+    sources = _server_sources()
+    constants: dict[str, str] = {}
+    for text in sources.values():
+        for name, value in re.findall(
+                r"^\s*([A-Z_][A-Z0-9_]*)\s*(?::[^=\n]*)?=\s*['\"](BOSS_[A-Z0-9_]+)['\"]", text, re.M):
+            constants.setdefault(name, value)
+    config = (ROOT / "engine" / "boss_engine" / "config.py").read_text(encoding="utf-8")
+    aliases = dict(re.findall(
+        r"(\w+)\s*:[^\n=]*=\s*Field\((?:[^()]|\([^()]*\))*?alias\s*=\s*['\"](BOSS_[A-Z0-9_]+)['\"]",
+        config, re.S))
+    found: dict[str, set[str]] = {}
+
+    def note(name: str, path: pathlib.Path) -> None:
+        if _SECRET_NAME.match(name):
+            found.setdefault(name, set()).add(str(path.relative_to(ROOT)))
+
+    for path, text in sources.items():
+        for name in re.findall(r"(?:requires?|required|refuses? to start without|without)\s+"
+                               r"(?:a |an |the )?`?(BOSS_[A-Z0-9_]+)", text):
+            note(name, path)
+        if "compare_digest" not in text:
+            continue
+        names = set(re.findall(r"['\"](BOSS_[A-Z0-9_]+)['\"]", text))
+        names |= {constants[i] for i in re.findall(r"\b([A-Z_][A-Z0-9_]*)\b", text) if i in constants}
+        names |= {aliases[a] for a in re.findall(r"\bsettings\.(\w+)", text) if a in aliases}
+        for name in names:
+            note(name, path)
     return found
 
 
 def test_every_secret_a_service_requires_is_provisioned_or_classified():
     provisioned = set(_registry_envs())
     provisioned |= {var for t in internal_tokens.INTERNAL_TOKENS for _s, var in t.services}
-    unknown = {name: sorted(files) for name, files in _compared_secrets().items()
-               if name not in provisioned and name not in NOT_INSTALLER_MINTED}
+    found = _required_secrets()
+    unknown = {name: sorted(files) for name, files in found.items()
+               if name not in provisioned and name not in CLASSIFIED}
     assert not unknown, (
-        "A service compares a secret no install path provisions. If it is an internal "
+        "A service checks a secret no install path provisions. If it is an internal "
         "service-to-service token, add it to internal_tokens.INTERNAL_TOKENS, mint it in "
         "reconcile_api_credentials.py, keep it in restore_preserved_env.sh and pass it in "
-        f"community-compose.yml; else classify it in NOT_INSTALLER_MINTED. {unknown}")
-    assert "BOSS_MCP_TOOLS_TOKEN" in _compared_secrets(), "the guard no longer sees mcp_auth"
+        f"community-compose.yml; else classify it in CLASSIFIED. {unknown}")
+    # The guard still sees what it exists for: the mcp-tools token (literal in mcp_auth) and the
+    # kg-mcp token (read in __main__, checked in mcp/server.py).
+    assert {"BOSS_MCP_TOOLS_TOKEN", "BOSS_MCP_HTTP_TOKEN"} <= set(found)
+    installer = (ROOT / "install.sh").read_text(encoding="utf-8") + RECONCILE.read_text(encoding="utf-8")
+    for name, why in CLASSIFIED.items():
+        if why.startswith("minted:"):
+            assert name in installer, f"{name} is classified as minted, but no installer writes it"
 
 
 # ---- a missing token is named, never "Token rejected" ------------------------------------------
@@ -242,3 +301,38 @@ def test_with_the_token_bosss_calls_reach_mcp_tools(monkeypatch):
     monkeypatch.setenv("BOSS_MCP_TOOLS_HOST", "tools.internal")
     assert "Authorization" in mcp_tools_client_headers("http://tools.internal:8770/mcp")
     assert "Authorization" not in mcp_tools_client_headers("https://mcp.example.com/mcp")
+
+
+# ---- the token goes only to BOSS's own tool servers ------------------------------------------
+
+def test_the_token_goes_only_to_mcp_tools_ports(monkeypatch):
+    from boss_engine.services.mcp_auth import mcp_tools_client_headers
+
+    monkeypatch.setenv("BOSS_MCP_TOOLS_TOKEN", "fixture-token")
+    for env in ("BOSS_MCP_TOOLS_PORTS", "BOSS_MCP_AML_PORT", "BOSS_MCP_DQ_PORT", "BOSS_MCP_TOOLS_HOST"):
+        monkeypatch.delenv(env, raising=False)
+    for url in ("http://mcp-tools:8765/mcp", "http://mcp-tools:8773/kyc/mcp",
+                "http://127.0.0.1:8771/mcp"):
+        assert "Authorization" in mcp_tools_client_headers(url), url
+    for url in ("http://127.0.0.1:9999/mcp", "http://localhost:3000/mcp", "http://mcp-tools/mcp",
+                "http://mcp-tools:9999/mcp"):
+        assert "Authorization" not in mcp_tools_client_headers(url), url
+
+
+@pytest.mark.parametrize("url", ["http://mcp-tools:9999/mcp", "http://mcp-tools:8770/mcp",
+                                 "http://kg-mcp:8790/mcp", "http://127.0.0.1:8765/mcp"])
+def test_a_person_cannot_register_a_server_at_bosss_own_tool_hosts(url):
+    from boss_engine.services.mcp_registry import McpServerError, register_mcp_server
+
+    with pytest.raises(McpServerError, match="BOSS's own built-in tool servers"):
+        register_mcp_server(None, "p", "mine", url, actor="ceo")
+
+
+def test_the_check_lets_other_addresses_and_the_seed_through():
+    from boss_engine.bootstrap import builtin_provenance
+    from boss_engine.services.mcp_auth import internal_mcp_host_problem
+
+    assert internal_mcp_host_problem("http://127.0.0.1:9999/mcp") is None
+    assert internal_mcp_host_problem("https://mcp.example.com/mcp") is None
+    assert internal_mcp_host_problem("http://host.docker.internal:7000/mcp") is None
+    assert builtin_provenance()["source"] == "builtin"    # the seed is exempt by provenance

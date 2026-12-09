@@ -31,12 +31,13 @@ import json
 import os
 import re
 from contextvars import ContextVar
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 
 from fastapi import FastAPI, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from boss_engine.services.mcp_auth import install_mcp_tools_auth
+from boss_engine.identity.http import OutboundRefused, public_destination
 
 app = FastAPI(title="boss-web-intel-mcp")
 install_mcp_tools_auth(app)
@@ -67,6 +68,92 @@ def _is_http_url(url: str) -> bool:
         return p.scheme in ("http", "https") and bool(p.netloc)
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------- outbound guard
+# mcp-tools has direct egress and an agent (possibly prompt-injected) picks the URL, so every fetch
+# is held to the identity outbound client's address rules (identity/http.public_destination): no
+# loopback, private, link-local / cloud metadata (169.254.169.254), CGNAT, ULA, mapped forms, and
+# no single-label compose names (api, kg-mcp, model-gateway, egress) or host.docker.internal.
+MAX_REDIRECTS = 5
+#: Tests inject an httpx.MockTransport here; None is the real network.
+_HTTP_TRANSPORT = None
+
+
+def _get_pinned(url: str, addrs: list[str]):
+    """One GET, no redirects, connected to an address public_destination checked (so DNS
+    rebinding cannot swap it): the URL names the IP, Host and TLS SNI/verification the name."""
+    import httpx
+
+    parts = urlsplit(url)
+    with httpx.Client(timeout=20.0, follow_redirects=False, transport=_HTTP_TRANSPORT) as client:
+        if not addrs:            # a public address literal, or a name only the proxy resolves
+            return client.get(url)
+        failure: Exception | None = None
+        for ip in addrs:
+            netloc = f"[{ip}]" if ":" in ip else ip
+            if parts.port:
+                netloc += f":{parts.port}"
+            pinned = urlunsplit((parts.scheme, netloc, parts.path or "/", parts.query, ""))
+            extensions = {"sni_hostname": parts.hostname} if parts.scheme == "https" else {}
+            try:
+                return client.get(pinned, headers={"Host": parts.netloc}, extensions=extensions)
+            except httpx.ConnectError as exc:
+                failure = exc
+        raise failure or OutboundRefused("connection failed")
+
+
+def _safe_get(url: str):
+    """GET with every redirect hop checked and pinned. Returns (final_url, response)."""
+    current = url
+    for _hop in range(MAX_REDIRECTS + 1):
+        response = _get_pinned(current, public_destination(current))
+        location = response.headers.get("location")
+        if response.status_code in (301, 302, 303, 307, 308) and location:
+            current = urljoin(current, location)
+            continue
+        return current, response
+    raise OutboundRefused("too many redirects")
+
+
+def _route_guard():
+    """A Playwright route handler: every request the page makes (navigation, redirect target,
+    subresource, fetch/XHR, websocket upgrade) to a refused address is aborted. Hosts are judged
+    once per browser session."""
+    judged: dict[tuple[str, str], bool] = {}
+
+    def handle(route) -> None:
+        url = route.request.url
+        parts = urlsplit(url)
+        scheme = (parts.scheme or "").lower()
+        if scheme in ("data", "blob", "about"):
+            route.continue_()
+            return
+        checked = {"ws": "http", "wss": "https"}.get(scheme, scheme)
+        if checked not in ("http", "https"):
+            route.abort("blockedbyclient")
+            return
+        key = (checked, parts.netloc.lower())
+        if key not in judged:
+            try:
+                public_destination(urlunsplit((checked, parts.netloc, "/", "", "")))
+                judged[key] = True
+            except OutboundRefused:
+                judged[key] = False
+        if judged[key]:
+            route.continue_()
+        else:
+            route.abort("blockedbyclient")
+
+    return handle
+
+
+def _refused(url: str) -> dict | None:
+    try:
+        public_destination(url)
+    except OutboundRefused as exc:
+        return {"error": f"refused: {exc}", "url": url}
+    return None
 
 
 def _render_one(page, url: str, text_cap: int) -> dict:
@@ -111,7 +198,9 @@ def _with_browser(fn):
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         try:
-            context = browser.new_context()
+            # Service workers would fetch outside the route hook; every request goes through it.
+            context = browser.new_context(service_workers="block")
+            context.route("**", _route_guard())
             page = context.new_page()
             return fn(page)
         finally:
@@ -123,15 +212,18 @@ def _fetch_page(args: dict) -> dict:
     url = str(args.get("url") or "").strip()
     if not _is_http_url(url):
         return {"error": "a valid http(s) url is required", "got": url}
+    refused = _refused(url)
+    if refused:
+        return refused
     render = args.get("render", True)
     if render is False:
-        import httpx
-
         try:
-            r = httpx.get(url, follow_redirects=True, timeout=20.0)
+            final, r = _safe_get(url)
             txt = _norm_text(re.sub(r"(?s)<[^>]+>", " ", r.text))
-            return {"url": url, "status": r.status_code, "rendered": False,
+            return {"url": url, "final_url": final, "status": r.status_code, "rendered": False,
                     "text": txt[:SINGLE_PAGE_TEXT_CAP], "title": None, "links": []}
+        except OutboundRefused as exc:
+            return {"error": f"refused: {exc}", "url": url}
         except Exception as exc:
             return {"error": f"{type(exc).__name__}: {exc}", "url": url}
     try:
@@ -146,6 +238,9 @@ def _study_site(args: dict) -> dict:
     url = str(args.get("url") or "").strip()
     if not _is_http_url(url):
         return {"error": "a valid http(s) url is required", "got": url}
+    refused = _refused(url)
+    if refused:
+        return refused
     try:
         max_pages = max(1, min(int(args.get("max_pages") or 6), 12))
     except Exception:
