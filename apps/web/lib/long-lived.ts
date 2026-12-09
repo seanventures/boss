@@ -11,14 +11,17 @@
  *   * The console's event stream is ONE per browser (lib/live-stream.ts): one tab leads and fans
  *     the rows out to the others. It opens its EventSource with `openEventStream` below.
  *   * A side stream (a preview's startup log) is opened with `openSideStream`: at most one per
- *     tab, closed while the tab is hidden, reopened (from the start) when it is shown again.
+ *     tab (an older panel is paused, says so, and resumes), closed while the tab is hidden,
+ *     reopened (from the start) when it is shown again.
  *   * A streamed reply (a chat turn, an agent test, a protocol run) asks with `STREAM_ACCEPT`
  *     and holds `holdStream()` until its body ends, so this tab knows what it has open.
  *   * `new EventSource` and the `text/event-stream` literal appear nowhere else in client code.
  *
  * THE STARVED-NAVIGATION SAFETY NET (app/ConsoleShell.tsx): a navigation that has not landed after
  * SOFT_SLOW_MS while this tab has requests queued and streams open closes this tab's streams and
- * asks once more. It never reloads the page.
+ * asks once more. It never reloads the page. Only the leader tab holds the event stream, so in a
+ * follower tab the net acts only on that tab's side streams; in the leader, letting the event
+ * stream go hands it to another visible tab (one per browser either way).
  */
 import type { EventSourceLike } from "./console-refresh";
 
@@ -96,40 +99,72 @@ export type SideStreamHandlers = {
   /** The stream was reopened from the start (the tab was hidden, or the safety net let it go):
    *  forget what it sent before. */
   onRestart?: () => void;
+  /** Another panel's log took this tab's one side stream (`true`): say "Paused" with Resume. It
+   *  came back (`false`): `onRestart` follows, and the log streams again from the start. */
+  onPause?: (paused: boolean) => void;
+  /** Whether the panel is on screen now (`elementShown`): a paused stream resumes by itself
+   *  when the newer one closes only if its panel is still shown. */
+  shown?: () => boolean;
 };
 
-export type SideStream = { close(): void };
+export type SideStream = {
+  close(): void;
+  /** The panel's Resume: take the tab's side stream back (the other panel pauses). */
+  resume(): void;
+};
 
 /** Whether side streams can be opened in this browser. */
 export function canStream(): boolean {
   return typeof window !== "undefined" && typeof window.EventSource === "function";
 }
 
-let side: { holder: StreamHolder; close(): void } | null = null;
+/** Whether an element is on screen: in the document and laid out (a kept, hidden area is not). */
+export function elementShown(el: Element | null | undefined): boolean {
+  return !!el && el.isConnected && el.getClientRects().length > 0;
+}
+
+type Side = {
+  closed: boolean;
+  paused: boolean;
+  pause(): void;
+  wake(): void;
+  shown(): boolean;
+  hide(): void;
+  show(): void;
+};
+
+/** Every open side stream of this tab, oldest first; at most one is not paused. */
+const sides: Side[] = [];
 let watching = false;
-const sideHolders = new Set<{ hide(): void; show(): void }>();
 
 function watchVisibility(): void {
   if (watching || typeof document === "undefined") return;
   watching = true;
   document.addEventListener("visibilitychange", () => {
     const hidden = document.visibilityState === "hidden";
-    for (const s of [...sideHolders]) (hidden ? s.hide : s.show)();
+    for (const s of [...sides]) (hidden ? s.hide : s.show)();
   });
 }
 
+/** Pause every side stream but `keep`. */
+function pauseOthers(keep: Side): void {
+  for (const s of sides) if (s !== keep && !s.closed && !s.paused) s.pause();
+}
+
 /**
- * A side stream (a preview's log): one per tab — opening another closes the one before — and none
- * while the tab is hidden.
+ * A side stream (a preview's log): ONE per tab, none while the tab is hidden.
+ *
+ * Areas stay mounted while hidden, so two log panels can be open at once (a build's startup log in
+ * the Factory, a preview's log in Infra). The newer one takes the connection; the older one is
+ * told it is PAUSED (onPause), says so with Resume, and resumes by itself when the newer one
+ * closes if its panel is still shown — never a frozen log that still says "streaming".
  */
 export function openSideStream(url: string, handlers: SideStreamHandlers): SideStream {
-  side?.close();
   let es: EventSource | null = null;
-  let closed = false;
   let parked = false;   // the safety net let it go
-  let hiddenNow = false;
+  let hiddenNow = typeof document !== "undefined" && document.visibilityState === "hidden";
   const open = (restart: boolean) => {
-    if (closed || es || parked || hiddenNow || !canStream()) return;
+    if (me.closed || me.paused || es || parked || hiddenNow || !canStream()) return;
     if (restart) handlers.onRestart?.();
     const source = new window.EventSource(url);
     es = source;
@@ -143,40 +178,60 @@ export function openSideStream(url: string, handlers: SideStreamHandlers): SideS
     };
   };
   const shut = () => { if (es) { es.onerror = null; es.close(); es = null; } };
+  const me: Side = {
+    closed: false,
+    paused: false,
+    pause() {
+      if (me.closed || me.paused) return;
+      me.paused = true;
+      shut();
+      handlers.onPause?.(true);
+    },
+    wake() {
+      if (me.closed || !me.paused) return;
+      pauseOthers(me);
+      me.paused = false;
+      handlers.onPause?.(false);
+      open(true);
+    },
+    shown: () => (handlers.shown ? handlers.shown() : true),
+    hide() { hiddenNow = true; shut(); },
+    show() { if (!hiddenNow) return; hiddenNow = false; open(true); },
+  };
   const holder: StreamHolder = {
     held: () => (es ? 1 : 0),
     release: () => { if (!es) return; parked = true; shut(); },
     resume: () => { if (!parked) return; parked = false; open(true); },
   };
-  const vis = {
-    hide: () => { hiddenNow = true; shut(); },
-    show: () => { if (!hiddenNow) return; hiddenNow = false; open(true); },
-  };
+  pauseOthers(me);
+  sides.push(me);
   const off = registerStreamHolder(holder);
   watchVisibility();
-  sideHolders.add(vis);
-  const handle = {
-    holder,
+  open(false);
+  return {
     close() {
-      if (closed) return;
-      closed = true;
+      if (me.closed) return;
+      const wasActive = !me.paused;
+      me.closed = true;
       shut();
       off();
-      sideHolders.delete(vis);
-      if (side === handle) side = null;
+      const at = sides.indexOf(me);
+      if (at >= 0) sides.splice(at, 1);
+      // The newest paused panel still on screen gets the stream back.
+      if (wasActive) {
+        for (let k = sides.length - 1; k >= 0; k -= 1) {
+          const s = sides[k];
+          if (!s.closed && s.paused && s.shown()) { s.wake(); break; }
+        }
+      }
     },
+    resume: () => me.wake(),
   };
-  side = handle;
-  hiddenNow = typeof document !== "undefined" && document.visibilityState === "hidden";
-  open(false);
-  return { close: () => handle.close() };
 }
 
 /** Tests: forget every holder and count. */
 export function resetLongLivedForTests(): void {
-  side?.close();
-  side = null;
+  sides.length = 0;
   holders.clear();
-  sideHolders.clear();
   fetchesHeld = 0;
 }

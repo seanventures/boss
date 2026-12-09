@@ -99,7 +99,8 @@ export function failingGatesOf(ctx: Record<string, unknown> | null | undefined):
 
 import { callAction, callRead } from "../../lib/call-action";
 import { useOnScreen } from "../../lib/area-shown";
-import { openSideStream } from "../../lib/long-lived";
+import { elementShown, openSideStream, type SideStream } from "../../lib/long-lived";
+import { SideStreamPaused } from "../../components/side-stream-paused";
 export function RetryControls(
   { runId, failingGates = [], compact = false }:
   { runId: string; failingGates?: string[]; compact?: boolean },
@@ -191,7 +192,11 @@ export function PreviewLogs({ previewId }: { previewId: string }) {
   // stream that failed on connect looked identical to one that was about to deliver, and it
   // said "waiting" forever. `onerror` closed the connection without a word, which is how a
   // control that could never work looked like one still trying.
-  const [state, setState] = useState<"connecting" | "streaming" | "ended" | "failed">("connecting");
+  // PAUSED: another log panel took this tab's one side stream (lib/long-lived.ts); it says so,
+  // with Resume, rather than freezing on "streaming".
+  const [state, setState] = useState<"connecting" | "streaming" | "ended" | "failed" | "paused">("connecting");
+  const handle = useRef<SideStream | null>(null);
+  const panel = useRef<HTMLPreElement | null>(null);
   useEffect(() => {
     if (!open) return;
     setState("connecting");
@@ -204,6 +209,8 @@ export function PreviewLogs({ previewId }: { previewId: string }) {
     const source = openSideStream(`/api/preview-logs?preview_id=${encodeURIComponent(previewId)}`, {
       onOpen: () => setState("streaming"),
       onRestart: () => { setLog(""); setState("connecting"); },
+      onPause: (paused) => setState(paused ? "paused" : "connecting"),
+      shown: () => elementShown(panel.current),
       events: {
         log: (data) => {
           setState("streaming");
@@ -220,7 +227,8 @@ export function PreviewLogs({ previewId }: { previewId: string }) {
         else setState((s) => (s === "streaming" ? "streaming" : "connecting"));
       },
     });
-    return () => source.close();
+    handle.current = source;
+    return () => { source.close(); if (handle.current === source) handle.current = null; };
   }, [open, previewId]);
 
   const placeholder =
@@ -236,8 +244,9 @@ export function PreviewLogs({ previewId }: { previewId: string }) {
         <TerminalWindow size={15} weight="bold" aria-hidden />
         {open ? "Hide startup logs" : "Startup logs"}
       </button>
+      {open && state === "paused" ? <SideStreamPaused onResume={() => handle.current?.resume()} testId="preview-log-paused" /> : null}
       {open ? (
-        <pre data-testid="preview-log" data-state={state}
+        <pre ref={panel} data-testid="preview-log" data-state={state}
              style={{ width: "min(720px, 86vw)", maxHeight: 220, overflow: "auto", whiteSpace: "pre-wrap", marginTop: 8 }}>
           {log || placeholder}
         </pre>

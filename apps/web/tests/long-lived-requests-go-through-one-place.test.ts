@@ -9,7 +9,8 @@
  *     (lib/live-stream.ts, through openEventStream) and side streams (openSideStream);
  *   * the `text/event-stream` literal is in lib/long-lived.ts only (client code; the route
  *     handlers under app/api answer with it), and every streamed reply holds holdStream();
- *   * a side stream is one per tab, none while the tab is hidden, and restarts when shown;
+ *   * a side stream is one per tab (an older panel is paused, told so, and resumes), none while
+ *     the tab is hidden, and restarts when shown;
  *   * the starved-navigation safety net (app/ConsoleShell.tsx) lets this tab's streams go and
  *     asks once more — never a reload — and requests in flight are counted.
  */
@@ -50,6 +51,30 @@ describe("long-lived requests go through one place", () => {
   it("opens an EventSource only in lib/long-lived.ts", () => {
     const raw = files.filter((f) => /new\s+(window\.|globalThis\.)?EventSource\s*\(/.test(code(f.text)));
     expect(raw.map((f) => f.path)).toEqual(["lib/long-lived.ts"]);
+  });
+
+  it("never reaches the EventSource constructor any other way (an alias, a lookup)", () => {
+    // `const ES = window.EventSource; new ES(url)` or `globalThis["EventSource"]` would slip past
+    // the `new EventSource(` check. Outside lib/long-lived.ts the name may appear only as
+    // `typeof window.EventSource` (does this browser have it?).
+    const reached: string[] = [];
+    for (const f of files) {
+      if (f.path === "lib/long-lived.ts") continue;
+      const body = code(f.text);
+      const re = /\bEventSource\b/g;
+      for (let m = re.exec(body); m; m = re.exec(body)) {
+        const before = body.slice(Math.max(0, m.index - 40), m.index);
+        if (!/typeof\s+(?:(?:window|globalThis|self)\.)?$/.test(before)) reached.push(`${f.path}: ${body.slice(m.index - 20, m.index + 20).trim()}`);
+      }
+    }
+    expect(reached).toEqual([]);
+  });
+
+  it("the alias check catches an alias", () => {
+    const body = code('const ES = window.EventSource;\nconst s = new ES(url);\nif (typeof window.EventSource === "function") {}');
+    const hits = [...body.matchAll(/\bEventSource\b/g)].filter((m) =>
+      !/typeof\s+(?:(?:window|globalThis|self)\.)?$/.test(body.slice(Math.max(0, m.index! - 40), m.index)));
+    expect(hits).toHaveLength(1);
   });
 
   it("opens the event stream only from the browser's one hub", () => {
@@ -117,7 +142,7 @@ describe("side streams and the safety net", () => {
     const tab = fakeTab();
     const got: string[] = [];
     let restarts = 0;
-    openSideStream("/api/preview-logs?preview_id=a", { events: { log: (d) => got.push(d) } });
+    const a = openSideStream("/api/preview-logs?preview_id=a", { events: { log: (d) => got.push(d) } });
     const b = openSideStream("/api/preview-logs?preview_id=b", {
       events: { log: (d) => got.push(d) }, onRestart: () => { restarts += 1; },
     });
@@ -131,7 +156,61 @@ describe("side streams and the safety net", () => {
     expect(tab.open()).toHaveLength(1);
     expect(restarts).toBe(1);
     b.close();
+    // The paused one takes the stream back (its panel is on screen).
+    expect(tab.open().map((s) => s.url)).toEqual(["/api/preview-logs?preview_id=a"]);
+    a.close();
     expect(tab.open()).toHaveLength(0);
+  });
+
+  it("a newer side stream PAUSES the older one and says so; the older resumes when it closes", () => {
+    const tab = fakeTab();
+    const states: string[] = [];
+    let restarts = 0;
+    const first = openSideStream("/api/preview-logs?preview_id=build", {
+      events: {}, onPause: (p) => states.push(p ? "paused" : "resumed"), onRestart: () => { restarts += 1; },
+      shown: () => true,
+    });
+    const second = openSideStream("/api/preview-logs?preview_id=infra", { events: {} });
+    expect(states).toEqual(["paused"]);          // told, never left saying "streaming"
+    expect(tab.open().map((s) => s.url)).toEqual(["/api/preview-logs?preview_id=infra"]);
+    second.close();
+    expect(states).toEqual(["paused", "resumed"]);
+    expect(restarts).toBe(1);                     // the log streams again from the start
+    expect(tab.open().map((s) => s.url)).toEqual(["/api/preview-logs?preview_id=build"]);
+    first.close();
+    expect(tab.open()).toHaveLength(0);
+  });
+
+  it("a paused panel no longer on screen waits for Resume; Resume takes the stream back", () => {
+    const tab = fakeTab();
+    let shown = false;
+    const firstStates: string[] = [];
+    const secondStates: string[] = [];
+    const first = openSideStream("/api/preview-logs?preview_id=build", {
+      events: {}, onPause: (p) => firstStates.push(p ? "paused" : "resumed"), shown: () => shown,
+    });
+    const second = openSideStream("/api/preview-logs?preview_id=infra", {
+      events: {}, onPause: (p) => secondStates.push(p ? "paused" : "resumed"),
+    });
+    const third = openSideStream("/api/preview-logs?preview_id=drawer", { events: {} });
+    expect(firstStates).toEqual(["paused"]);
+    expect(secondStates).toEqual(["paused"]);
+    third.close();
+    // The newest paused one on screen resumes (second has no `shown`: on screen).
+    expect(secondStates).toEqual(["paused", "resumed"]);
+    second.close();
+    // First is in a hidden area: it stays paused, connection-free.
+    expect(firstStates).toEqual(["paused"]);
+    expect(tab.open()).toHaveLength(0);
+    shown = true;
+    first.resume();
+    expect(firstStates).toEqual(["paused", "resumed"]);
+    expect(tab.open().map((s) => s.url)).toEqual(["/api/preview-logs?preview_id=build"]);
+    // Resume on a panel whose log was taken pauses the other one, so still one per tab.
+    const again = openSideStream("/api/preview-logs?preview_id=again", { events: {} });
+    first.resume();
+    expect(tab.open().map((s) => s.url)).toEqual(["/api/preview-logs?preview_id=build"]);
+    again.close(); first.close();
   });
 
   it("looks starved only with requests queued AND a stream open; the net releases and resumes", () => {

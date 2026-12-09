@@ -55,7 +55,7 @@ describe("the stream goes through the server", () => {
 
 describe("failure is visible", () => {
   it("distinguishes connecting, streaming, ended and failed", () => {
-    expect(SRC).toContain('useState<"connecting" | "streaming" | "ended" | "failed">');
+    expect(SRC).toContain('useState<"connecting" | "streaming" | "ended" | "failed" | "paused">');
   });
 
   it("only says failed when EventSource has actually given up", () => {
