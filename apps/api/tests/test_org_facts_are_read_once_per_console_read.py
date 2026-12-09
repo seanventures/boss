@@ -37,6 +37,8 @@ from boss_engine.services import org_models, project_settings
 ORG_OF = re.compile(r"SELECT w\.org_id FROM projects p JOIN workspaces w ON w\.id = p\.workspace_id "
                     r"WHERE p\.id = %\(p\)s")
 ORG_SETTINGS = re.compile(r"\bFROM org_settings\b", re.I)
+#: org_models.org_values's own statement (its LIKE pattern is escaped in the compiled SQL).
+ORG_VALUES = re.compile(r"SELECT key, value FROM org_settings WHERE org_id = %\(o\)s AND key LIKE")
 
 
 class Statements:
@@ -133,6 +135,44 @@ def test_a_write_to_what_it_read_ends_it_and_other_writes_do_not(world, client, 
         assert org_models.home_project(db, org) == p
         org_models.org_of(db, p)
         assert seen.count(ORG_OF) == 2
+
+
+def test_a_failed_read_is_answered_but_never_kept(world, client, engine, monkeypatch):
+    """org_of / org_values / org_row answer None / {} when their read fails, as before; a
+    transient error is not kept for the rest of the request, and neither is an answer that was
+    built on one."""
+    [p] = _projects(world, client, engine, 1)
+    failing = [True]
+    real_nested = org_models._nested
+
+    def flaky(connection):
+        if failing[0]:
+            raise RuntimeError("the database blinked")
+        return real_nested(connection)
+    monkeypatch.setattr(org_models, "_nested", flaky)
+    with a_get_request(), engine.connect() as db:
+        assert org_models.org_of(db, p) is None
+        assert org_models.org_values(db, p) == {}
+        assert org_models.org_row(db, "org_x", "home") is None
+        failing[0] = False
+        with Statements() as seen:
+            assert org_models.org_of(db, p), "read again, and answered"
+            org_models.org_values(db, p)
+        assert seen.count(ORG_OF) == 1
+        assert seen.count(ORG_VALUES) == 1
+        with Statements() as seen:
+            org_models.org_of(db, p)
+            org_models.org_values(db, p)
+        assert seen.seen == [], "the real answers are kept"
+
+
+def test_outside_a_request_a_failed_read_still_answers_its_fallback(monkeypatch):
+    def broken(connection):
+        raise RuntimeError("no database")
+    monkeypatch.setattr(org_models, "_nested", broken)
+    assert org_models.org_of(object(), "p") is None
+    assert org_models.org_values(object(), "p", org_id="org_x") == {}
+    assert org_models.org_row(object(), "org_x", "home") is None
 
 
 @pytest.mark.parametrize("statement, write", [
@@ -234,4 +274,4 @@ def test_setup_reads_the_orgs_settings_once(world, client, engine):
     # org_models.org_of once; setup_view._builds_reach, setup_accounts and embedding_slot run the
     # same statement themselves, once each.
     assert seen.count(ORG_OF) <= 4, seen.count(ORG_OF)
-    assert sum(1 for s in seen.seen if "key LIKE 'models.%'" in s) <= 2
+    assert 1 <= seen.count(ORG_VALUES) <= 2, seen.count(ORG_VALUES)

@@ -502,8 +502,10 @@ def _may_judge_now(actor: str, project_id: str) -> bool:
 
     try:
         with begin(_engine) as connection:
+            # Only a judgment that runs counts: someone who keeps typing gets one every window.
             return ratelimit.hit(JUDGE_BUCKET, f"{actor}|{project_id}", limit=1,
-                                 window_seconds=JUDGE_EVERY_S, db=connection).allowed
+                                 window_seconds=JUDGE_EVERY_S, db=connection,
+                                 count_denied=False).allowed
     except Exception:  # noqa: BLE001 — an unreadable window: the rule's pick shows, no model call
         return False
 

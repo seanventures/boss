@@ -44,7 +44,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import text
 
-from ..read_memo import per_read
+from ..read_memo import NotAnswered, per_read
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +115,8 @@ def org_of(connection: Any, project_id: Optional[str]) -> Optional[str]:
                 "SELECT w.org_id FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
                 "WHERE p.id = :p"), {"p": project_id}).scalar()
     except Exception:  # noqa: BLE001 — no org is an answer: the project's own rows stand alone
-        return None
+        # A failed read answers None, as it always did, but is never kept for the request.
+        raise NotAnswered(None) from None
     return str(value) if value else None
 
 
@@ -154,8 +155,8 @@ def org_values(connection: Any, project_id: Optional[str], *, org_id: Optional[s
             rows = connection.execute(text(
                 "SELECT key, value FROM org_settings WHERE org_id = :o AND key LIKE 'models.%'"),
                 {"o": org_id}).mappings().all()
-    except Exception:  # noqa: BLE001
-        return {}
+    except Exception:  # noqa: BLE001 — answers {} as before; never kept (read_memo.NotAnswered)
+        raise NotAnswered({}) from None
     out: dict[str, Any] = {}
     for row in rows:
         knob = str(row["key"])[len(PREFIX):]
@@ -172,8 +173,8 @@ def org_row(connection: Any, org_id: str, knob: str) -> Optional[dict[str, Any]]
                 "SELECT value, updated_at, updated_by FROM org_settings "
                 "WHERE org_id = :o AND key = :k"), {"o": org_id, "k": PREFIX + knob}
             ).mappings().first()
-    except Exception:  # noqa: BLE001
-        return None
+    except Exception:  # noqa: BLE001 — answers None as before; never kept (read_memo.NotAnswered)
+        raise NotAnswered(None) from None
     return dict(row) if row else None
 
 

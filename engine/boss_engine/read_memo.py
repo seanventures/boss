@@ -151,10 +151,31 @@ def prime(name: str, answers: dict[tuple, Any]) -> None:
         _put(_key(name, tuple(args), {}), copy.deepcopy(value))
 
 
+class NotAnswered(Exception):
+    """Raised by a kept read whose database read FAILED, carrying the fallback its callers get
+    (None, {}). The fallback is returned, never kept: one transient error must not stand in for
+    the answer for the rest of the request. A kept read that called one which was not answered
+    is not kept either."""
+
+    def __init__(self, fallback: Any) -> None:
+        super().__init__("not answered")
+        self.fallback = fallback
+
+
+#: The memo's count of reads that were not answered this request (a str key, like _OFF).
+_UNANSWERED = "unanswered"
+
+
+def _unanswered() -> int:
+    memo = MEMO.get()
+    return int(memo.get(_UNANSWERED, 0)) if memo is not None else 0
+
+
 def per_read(name: str, *, tables: tuple[str, ...]) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Keep `fn(connection, *args, **kwargs)`'s answer for the rest of this GET request, keyed by
     `name` and the arguments after the connection. A pure read of `tables` only: name every table
-    it reads, since a write to one of them is what ends the memo."""
+    it reads, since a write to one of them is what ends the memo. `fn` raises NotAnswered(fallback)
+    when its read fails: the fallback is returned and not kept."""
     if not tables:
         raise ValueError("per_read needs the tables the read reads")
     _watch(tables)
@@ -163,13 +184,24 @@ def per_read(name: str, *, tables: tuple[str, ...]) -> Callable[[Callable[..., A
         @functools.wraps(fn)
         def kept(connection: Any, *args: Any, **kwargs: Any) -> Any:
             if not active():
-                return fn(connection, *args, **kwargs)
+                try:
+                    return fn(connection, *args, **kwargs)
+                except NotAnswered as missed:
+                    return missed.fallback
             key = _key(name, args, kwargs)
             hit = _get(key)
             if hit is not _MISSING:
                 return copy.deepcopy(hit)
-            value = fn(connection, *args, **kwargs)
-            _put(key, copy.deepcopy(value))
+            before = _unanswered()
+            try:
+                value = fn(connection, *args, **kwargs)
+            except NotAnswered as missed:
+                memo = MEMO.get()
+                if memo is not None:
+                    memo[_UNANSWERED] = before + 1
+                return missed.fallback
+            if _unanswered() == before:   # nothing it relied on failed: a real answer
+                _put(key, copy.deepcopy(value))
             return value
         kept.__wrapped_read__ = fn  # type: ignore[attr-defined]
         return kept

@@ -1112,8 +1112,11 @@ class DbRateLimiter:
 
         try:
             with begin(engine) as connection:
+                # Only allowed calls count, as the in-memory limiter did: a caller steadily
+                # over the limit still gets `rpm` through every minute.
                 return _ratelimit.hit(self.BUCKET, key, limit=self.rpm,
-                                      window_seconds=self.window_seconds, db=connection).allowed
+                                      window_seconds=self.window_seconds, db=connection,
+                                      count_denied=False).allowed
         except Exception as error:  # noqa: BLE001 — see the class note: never a 500 from the limiter
             LOGGER.warning("high-cost rate limit not checked (%s); request allowed",
                            type(error).__name__)

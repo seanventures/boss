@@ -186,7 +186,19 @@ def with_workers(argv: list[str], configured: str | None) -> list[str]:
         out.append(arg)
     _requested, served, why = resolve_workers(given if given is not None else configured)
     print(f"[serve] {why}", flush=True)
-    return [*out, "--workers", str(served)] if served > 1 else out
+    # ALWAYS explicit, 1 included: with no --workers uvicorn falls back to WEB_CONCURRENCY (a base
+    # image's or a platform's), and would start that many while this line says one.
+    return [*out, "--workers", str(served)]
+
+
+#: Environment uvicorn would read a worker count from instead of the command line.
+WORKER_COUNT_ENV = ("WEB_CONCURRENCY",)
+
+
+def drop_foreign_worker_counts(environ: dict) -> list[str]:
+    """Remove every variable uvicorn could take a worker count from (the count is BOSS_API_WORKERS,
+    on the command line); the names removed."""
+    return [name for name in WORKER_COUNT_ENV if environ.pop(name, None) is not None]
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -195,6 +207,8 @@ def main(argv: list[str] | None = None) -> None:
     from boss_engine.config import get_settings
     import uvicorn.main
 
+    for name in drop_foreign_worker_counts(os.environ):
+        print(f"[serve] {name} ignored: the worker count is BOSS_API_WORKERS", flush=True)
     given = with_workers(list(sys.argv[1:] if argv is None else argv),
                          os.environ.get("BOSS_API_WORKERS"))
     for key, value in preview_listen_env(given).items():
