@@ -136,8 +136,17 @@ def test_a_url_change_voids_the_review_and_a_review_records_who(client, fake_ser
                            json={"project_id": PROJECT, "actor": "ceo"})
     assert reviewed.status_code == 200 and reviewed.json()["trusted"] is True
     assert reviewed.json()["provenance"]["reviewed_by"] == "ceo"
+    # The stored token stays on its stored server: moving to another host without retyping it
+    # is refused, and nothing changes.
+    refused = client.patch(f"/v1/mcp/servers/{made['id']}", params={"project_id": PROJECT},
+                           json={"url": "https://elsewhere.example/mcp"})
+    assert refused.status_code == 422, refused.text
     moved = client.patch(f"/v1/mcp/servers/{made['id']}", params={"project_id": PROJECT},
-                         json={"url": "https://elsewhere.example/mcp"})
+                         json={"url": "https://elsewhere.example/mcp",
+                               "auth": {"type": "bearer", "secret": SECRET + "-new"}})
     assert moved.status_code == 200 and moved.json()["trusted"] is False
-    # The token survived the edit (not retyped) and is still never shown.
-    assert moved.json()["auth"]["set"] is True and SECRET not in moved.text
+    # A new path on the same server keeps the token (not retyped), still never shown.
+    same = client.patch(f"/v1/mcp/servers/{made['id']}", params={"project_id": PROJECT},
+                        json={"url": "https://elsewhere.example/v2/mcp"})
+    assert same.status_code == 200 and same.json()["auth"]["set"] is True
+    assert SECRET not in same.text and SECRET + "-new" not in same.text

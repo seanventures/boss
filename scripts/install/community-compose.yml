@@ -756,6 +756,8 @@ services:
       BOSS_CONFIG_RELOAD_URLS: ${BOSS_CONFIG_RELOAD_URLS:-}
       # Private GitHub Enterprise Servers a pasted token may be sent to (CONNECT_GITHUB.md).
       BOSS_GITHUB_PRIVATE_SERVERS: ${BOSS_GITHUB_PRIVATE_SERVERS:-}
+      # Private https model servers ("Other" provider) a model key may be sent to (MODEL_CONNECTIONS.md).
+      BOSS_MODEL_PRIVATE_SERVERS: ${BOSS_MODEL_PRIVATE_SERVERS:-}
       # The sandbox's executable allowlist (SANDBOX.md). The default is config.py's, word for
       # word (engine/tests/test_a_partner_gateway_folder_is_mounted_only_when_named.py pins it).
       BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS: ${BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS:-pnpm,npm,npx,yarn,node,python,python3,pip,pip3,uv,pytest,tox,make,cmake,ctest,mvn,mvnw,gradle,gradlew,java,javac,kotlin,go,cargo,rustc,dotnet,ruby,bundle,rake,php,composer,bazel}

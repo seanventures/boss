@@ -30738,6 +30738,9 @@ def connect_work_tracker(payload: open_bodies.WorkTrackerConnectBody) -> dict[st
     with begin(engine) as connection:
         require_project_actor(connection, project_id, actor, "command_submit")
         try:
+            work_orchestration.hold_request_configuration(
+                connection, project_id=project_id, provider_key=provider_key,
+                configuration=configuration or {})
             return work_orchestration.connect_tracker_provider(
                 connection,
                 project_id=project_id,

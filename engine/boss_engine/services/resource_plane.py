@@ -1126,6 +1126,18 @@ class ResourcePlaneService:
             if connection_metadata is not None
             else existing["connection_metadata"]
         )
+        if connection_metadata is not None:
+            # THE STORED CREDENTIAL STAYS ON ITS STORED DESTINATION: an edit may not move any
+            # address in the metadata (base_url, …) to another server, since the account's
+            # stored key would go there on its next test or call. Another server is another
+            # account, connected with its own key.
+            from .env_refs import moved_destinations
+
+            moved = moved_destinations(existing.get("connection_metadata") or {}, next_metadata)
+            if moved:
+                raise ValueError(
+                    f"{', '.join(moved)} would send this account's stored credential to another "
+                    "server; connect a new provider account with its key instead.")
         next_owner = (
             self._require_text(owner_actor, "owner_actor")
             if owner_actor is not None

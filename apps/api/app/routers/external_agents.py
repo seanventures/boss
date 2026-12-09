@@ -103,7 +103,7 @@ def register_external_agent(body: RegisterExternalAgentRequest) -> dict[str, Any
                 connection, body.project_id,
                 display_name=body.display_name, endpoint_url=body.endpoint_url,
                 secret_ref=body.secret_ref_id, sponsor_principal_id=body.sponsor_principal_id,
-                created_by=actor,
+                created_by=actor, secret_written_as=body.actor,
             )
         except external_agents.ExternalAgentError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error

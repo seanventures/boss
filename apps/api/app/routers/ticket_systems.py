@@ -251,6 +251,11 @@ def connect_ticket_system(payload: TicketConnectBody) -> dict:
                         if r["provider_key"] == adapter.provider_key
                         and r["configuration"].get("secret_ref_id")]
             if existing:
+                if not intake.keep_stored_token_for(adapter, existing[0]["configuration"],
+                                                    config):
+                    raise _refuse(intake.TicketApiError(
+                        "invalid_request", "A stored token is only sent to the site it was "
+                        f"saved for. Paste the {adapter.manifest.label} token for the new site."))
                 token = intake.stored_token(connection, settings, existing[0])
     if not token:
         raise _refuse(intake.TicketApiError("invalid_request", f"{adapter.manifest.label} needs "

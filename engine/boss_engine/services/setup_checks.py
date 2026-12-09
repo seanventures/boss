@@ -77,9 +77,108 @@ class RequestNotSent(RuntimeError):
         self.kind = kind
 
 
+def _github_addresses(host: str, port: int) -> list[str]:
+    """GitHub's address rule: a GitHub Enterprise Server NAME, resolved and checked; [] for
+    github.com's own hosts, the install's configured GitHub and address literals."""
+    from ..identity import github_urls
+
+    if not github_urls.needs_address_check(host):
+        return []
+    return github_urls.checked_addresses(host, port)
+
+
+#: Private model servers (an "Other" OpenAI-compatible provider on your own network) a model
+#: key may be sent to over https (`.env`, comma-separated host names or addresses, exact) — the
+#: same shape as BOSS_GITHUB_PRIVATE_SERVERS. Empty: a custom host must resolve to public
+#: addresses only. Loopback, link-local and cloud-metadata addresses are refused even when listed.
+MODEL_PRIVATE_SERVERS_ENV = "BOSS_MODEL_PRIVATE_SERVERS"
+
+#: Cloud instance-metadata / host-agent addresses a model key is never sent to, beyond the
+#: link-local range (which every cloud's IPv4 metadata service sits in, and which is refused
+#: whole): AWS's IPv6 one, and two that are not link-local (Alibaba's, Azure's host agent).
+_METADATA_ADDRESSES = frozenset({"fd00:ec2::254", "100.100.100.200", "168.63.129.16"})
+
+
+class UnsafeModelAddress(ValueError):
+    """A custom model server's name resolved to an address a model key is never sent to."""
+
+
+class ModelHostUnresolved(OSError):
+    """A custom model server's name did not resolve: nothing is sent (the client must not
+    resolve it again on its own, to a different answer)."""
+
+
+def model_private_servers() -> frozenset[str]:
+    import os
+
+    return frozenset(h.strip().lower().rstrip(".") for h in
+                     os.environ.get(MODEL_PRIVATE_SERVERS_ENV, "").split(",") if h.strip())
+
+
+def model_address_problem(host: str, address: str) -> Optional[str]:
+    """Why a model key may not go to ``address`` (what custom ``host`` resolved to), or None."""
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return f"{host} resolved to {address!r}, which is not an address"
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if (str(ip) in _METADATA_ADDRESSES or ip.is_loopback or ip.is_link_local
+            or ip.is_multicast or ip.is_unspecified or ip.is_reserved):
+        return (f"{host} resolves to {ip}, a loopback, link-local or cloud-metadata address; "
+                "a model key is never sent there")
+    listed = model_private_servers()
+    if not ip.is_global and host.lower().rstrip(".") not in listed and str(ip) not in listed:
+        return (f"{host} resolves to {ip}, a private address; the operator lists it in "
+                f"{MODEL_PRIVATE_SERVERS_ENV} if it is your own model server")
+    return None
+
+
+def custom_model_addresses(host: str, port: int = 443) -> list[str]:
+    """The addresses a custom model server's ``host`` resolves to NOW, each held to
+    `model_address_problem` (raises UnsafeModelAddress). An address literal is checked and not
+    pinned (nothing to rebind); a name that does not resolve raises ModelHostUnresolved."""
+    import ipaddress
+    import socket
+
+    h = (host or "").lower().rstrip(".").strip("[]")
+    try:
+        ipaddress.ip_address(h.split("%", 1)[0])
+        literal = True
+    except ValueError:
+        literal = False
+    if literal:
+        why = model_address_problem(h, h)
+        if why:
+            raise UnsafeModelAddress(why)
+        return []
+    try:
+        infos = socket.getaddrinfo(h, port, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError) as exc:
+        raise ModelHostUnresolved(f"{h} does not resolve") from exc
+    out: list[str] = []
+    for info in infos:
+        address = str(info[4][0])
+        why = model_address_problem(h, address)
+        if why:
+            import logging
+
+            logging.getLogger("boss.models.credentials").warning(
+                "model.unsafe_address_refused host=%s address=%s", h, address)
+            raise UnsafeModelAddress(why)
+        if address not in out:
+            out.append(address)
+    if not out:
+        raise ModelHostUnresolved(f"{h} does not resolve")
+    return out
+
+
 def default_http(method: str, url: str, *, headers: dict[str, str],
                  json_body: Any = None, timeout: float = 15.0,
-                 pin_address: bool = True) -> HttpAnswer:
+                 pin_address: bool = True,
+                 address_rule: Optional[Callable[[str, int], list[str]]] = None) -> HttpAnswer:
     """One request, never raising, never following a redirect to another host.
 
     PINNED TO A CHECKED ADDRESS (DNS rebinding, review of #484): a GitHub Enterprise Server NAME
@@ -87,7 +186,8 @@ def default_http(method: str, url: str, *, headers: dict[str, str],
     that address with the name kept for TLS (SNI and certificate) and the Host header — so the
     name cannot point somewhere else between the check and the connect. That rule is GitHub's
     (a GitHub credential, GitHub's private-server list): model calls go through `model_http`,
-    which does not apply it.
+    which does not apply it, and a custom model server's through `custom_model_http`, which pins
+    with the model address rule (`custom_model_addresses`) instead.
 
     ONE CALL SHAPE: an httpx.Client builds the request (with its extensions — the module-level
     httpx.request() takes none) and sends it. A failure while building is BOSS's own bug and is
@@ -97,21 +197,24 @@ def default_http(method: str, url: str, *, headers: dict[str, str],
 
     from ..identity import github_urls
 
+    rule = address_rule or (_github_addresses if pin_address else None)
     extensions: dict[str, Any] = {}
     send_url = url
     try:
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
-        if pin_address and parts.scheme == "https" and github_urls.needs_address_check(host):
-            addresses = github_urls.checked_addresses(host, parts.port or 443)
+        if rule is not None and parts.scheme == "https":
+            addresses = rule(host, parts.port or 443)
             if addresses:
                 pinned = f"[{addresses[0]}]" if ":" in addresses[0] else addresses[0]
                 netloc = f"{pinned}:{parts.port}" if parts.port else pinned
                 send_url = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
                 headers = {**headers, "Host": parts.netloc.rsplit("@", 1)[-1]}
                 extensions = {"sni_hostname": host}
-    except github_urls.UnsafeServerAddress as exc:
-        return HttpAnswer(0, {}, None, f"UnsafeServerAddress: {exc}", not_sent="blocked")
+    except (github_urls.UnsafeServerAddress, UnsafeModelAddress) as exc:
+        return HttpAnswer(0, {}, None, f"{type(exc).__name__}: {exc}", not_sent="blocked")
+    except ModelHostUnresolved as exc:
+        return HttpAnswer(0, {}, None, f"ModelHostUnresolved: {exc}", not_sent="unreachable")
     client = None
     try:
         client = httpx.Client(timeout=timeout, follow_redirects=False, transport=TRANSPORT)
@@ -147,6 +250,24 @@ def model_http(method: str, url: str, *, headers: dict[str, str],
     key's own destination rule (env_refs.destination_allowed) is applied before the call."""
     return default_http(method, url, headers=headers, json_body=json_body, timeout=timeout,
                         pin_address=False)
+
+
+def custom_model_http(method: str, url: str, *, headers: dict[str, str],
+                      json_body: Any = None, timeout: float = 15.0) -> HttpAnswer:
+    """model_http for a CUSTOM ("Other") model server over https: its name is resolved, every
+    address held to `model_address_problem`, and the request sent to that address with the name
+    kept for TLS (SNI, certificate) and Host — so the name cannot be re-pointed at loopback,
+    link-local or a metadata address between the check and the connect. Redirects are never
+    followed (default_http)."""
+    return default_http(method, url, headers=headers, json_body=json_body, timeout=timeout,
+                        pin_address=False, address_rule=custom_model_addresses)
+
+
+def model_http_for(provider: str) -> Http:
+    """The transport a model key for ``provider`` goes through: pinned for a custom server;
+    the known providers' (openrouter, openai, anthropic, gemini, xai, …) official hosts are
+    not pinned."""
+    return custom_model_http if (provider or "").strip().lower() == "custom" else model_http
 
 
 def now_utc() -> datetime:

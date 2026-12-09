@@ -724,9 +724,18 @@ class EntitlementBrokerService:
         base_url: str,
         actor: str,
         secret_ref_id: Optional[str] = None,
+        pasted: bool = False,
     ) -> dict[str, Any]:
-        """Persist a local OpenAI-compatible base_url on an entitlement source."""
+        """Persist a local OpenAI-compatible base_url on an entitlement source.
+
+        A STORED KEY STAYS ON ITS STORED DESTINATION: the source's kept credential follows a
+        new base_url only on the same server, and a `secret_ref_id` from the request must be
+        this source's own (another connection's stored secret is never moved here). A
+        credential pasted in the same request (`pasted`, stored by the route) may go anywhere
+        the URL rule allows."""
         from urllib.parse import urlparse
+
+        from .env_refs import same_destination
 
         source = self.get_source(connection, project_id, source_id)
         if (
@@ -742,6 +751,22 @@ class EntitlementBrokerService:
         if parsed.username or parsed.password:
             raise ValueError("base_url must not contain credentials.")
         cleaned = str(base_url).strip().rstrip("/")
+        kept_row = connection.execute(
+            text("SELECT credential_secret_ref_id, connection_metadata FROM entitlement_sources "
+                 "WHERE project_id = :p AND source_id = :s"),
+            {"p": project_id, "s": source_id}).mappings().first() or {}
+        current_ref = kept_row.get("credential_secret_ref_id")
+        kept_meta = kept_row.get("connection_metadata") or {}
+        if isinstance(kept_meta, str):
+            kept_meta = json.loads(kept_meta or "{}")
+        if secret_ref_id and not pasted and secret_ref_id != current_ref:
+            raise ValueError("Paste the credential for this endpoint; a stored secret of "
+                             "another connection is never moved to it.")
+        keeps_stored = bool(current_ref) and (not secret_ref_id or secret_ref_id == current_ref) \
+            and not pasted
+        if keeps_stored and not same_destination(str(kept_meta.get("base_url") or ""), cleaned):
+            raise ValueError("A stored credential is only sent to the address it was saved "
+                             "with; paste it again for the new base_url.")
         if secret_ref_id:
             secret = connection.execute(
                 text(
