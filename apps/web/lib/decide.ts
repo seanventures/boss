@@ -6,6 +6,7 @@
  * one effect; a `step_up_required` opens "Confirm it's you" — changing the list is ON the list, so
  * every save asks for the passkey).
  */
+import { localWith } from "./hydration-state";
 import { obsWrite, type WriteResult } from "../app/observability/obs-write";
 
 const s = (v: unknown, d = ""): string => (typeof v === "string" ? v : v == null ? d : String(v));
@@ -198,10 +199,15 @@ export function when(iso: string | null, now = new Date()): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
+  // Hydration-safe (lib/hydration-state localWith): UTC until the page has hydrated, the
+  // reader's zone after. The day test is in that same zone.
   const days = (now.getTime() - d.getTime()) / 86_400_000;
-  if (days < 1 && d.getDate() === now.getDate()) return d.toTimeString().slice(0, 5);
-  if (days < 7) return d.toLocaleDateString("en-GB", { weekday: "short" });
-  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  const dayOf = (v: Date) => localWith(v.getTime(), { year: "numeric", month: "2-digit", day: "2-digit" });
+  if (days < 1 && dayOf(d) === dayOf(now)) return localWith(d.getTime(), { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (days < 7) return localWith(d.getTime(), { weekday: "short" });
+  const parts = localWith(d.getTime(), { day: "numeric", month: "short" }).split(" ");
+  // "3 Nov" (day first), whichever order the locale gives.
+  return parts.length === 2 && /^\d+$/.test(parts[1]) ? `${parts[1]} ${parts[0]}` : parts.join(" ");
 }
 export function browserTz(): string {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }

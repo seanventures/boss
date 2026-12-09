@@ -191,6 +191,40 @@ describe("datetime helpers are hydration-safe", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("lib/ helpers a render calls format through the hydration-safe helpers too (re-walk 5, R4-14)", () => {
+    // lib/infra-storage clock() painted the server's zone ("19:03") and the browser's ("11:03") on
+    // Approvals' storage card: React #418 on every org-wide load. The app/ scan above never saw lib/.
+    const libRoot = resolve(__dirname, "../lib");
+    const allow = new Set([
+      // The helpers themselves: UTC before hydration, the viewer's own after.
+      "hydration-state.ts",
+    ]);
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) { walk(full); continue; }
+        if (/\.(ts|tsx)$/.test(entry.name)) files.push(full);
+      }
+    };
+    walk(libRoot);
+    const offenders: string[] = [];
+    for (const file of files) {
+      const rel = relative(libRoot, file).replaceAll("\\", "/");
+      if (allow.has(rel)) continue;
+      const src = readFileSync(file, "utf8");
+      const hits: string[] = [];
+      if (/toLocaleDateString\s*\(/.test(src)) hits.push("toLocaleDateString");
+      if (/toLocaleTimeString\s*\(/.test(src)) hits.push("toLocaleTimeString");
+      if (/toTimeString\s*\(/.test(src)) hits.push("toTimeString");
+      if (/new Intl\.DateTimeFormat\s*\(/.test(src)) hits.push("Intl.DateTimeFormat");
+      if (/\.toLocaleString\s*\(\s*\)/.test(src)) hits.push("toLocaleString()");
+      if (/\.toLocaleString\s*\(\s*(?!["']en-US)(?![a-z]+\s*\))/.test(src)) hits.push("toLocaleString(non-en-US)");
+      if (hits.length) offenders.push(`${rel}: ${hits.join(", ")}`);
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it("residual Safety / CI/CD / GitHub SSR markup emits UTC helper text", () => {
     const policyHtml = renderToStaticMarkup(
       React.createElement(PolicyEvalList, {
