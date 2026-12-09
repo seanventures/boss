@@ -145,7 +145,7 @@ Install v1.4.0 without the website. This uses Git authentication if the reposito
 ```bash
 (
   set -e
-  BOSS_RELEASE_COMMIT=53d88e6298e3eeb2dbee27752a90b5ee278ca2a1
+  BOSS_RELEASE_COMMIT=08929a92423f115e5ab2fb40544620e4ce2cb0cf
   git clone --branch v1.4.0 https://github.com/seanventures/boss.git boss-release
   cd boss-release
   git checkout --detach "$BOSS_RELEASE_COMMIT"
