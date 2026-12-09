@@ -152,6 +152,17 @@ def _secret(value: Any) -> bool:
     return contains_secret_marker(raw)
 
 
+# A decision's title is "<question>: <chosen>"; the question part is cut on a whole word, never
+# mid-word (re-walk 4/5 R4-16: "…gets it going aga: steer", "…going again,: fix_app").
+QUESTION_IN_TITLE = 120
+
+
+def _question_part(question: Any) -> str:
+    """The question as a decision's title shows it: spaces collapsed, whole when it fits, else cut
+    at the last whole word with "…" (titles.word_cut), never ending on a comma or a colon."""
+    return word_cut(str(question or ""), QUESTION_IN_TITLE).rstrip(" ,;:")
+
+
 def _clean(value: Any, *, field: str, limit: int, required: bool = False) -> str:
     raw = _SPACES.sub(" ", str(value if value is not None else "")).strip()
     if required and not raw:
@@ -1365,7 +1376,7 @@ def _plan_step(connection: Connection, project_id: str, seen: dict) -> dict:
         if reason:
             items.append({
                 "learning_kind": "decision",
-                "title": f"{question[:120]}: {output['answer']}",
+                "title": f"{_question_part(question)}: {output['answer']}",
                 "statement": f"Decided {output['answer']} for “{question[:300]}”: {reason}",
                 "detail": {"question": question, "chosen": str(output["answer"]), "reasons": [reason],
                            "alternatives": [str(k) for k in options if str(k) != str(output["answer"])]},
@@ -1504,7 +1515,7 @@ def _plan_decide(connection: Connection, project_id: str, seen: dict) -> dict:
     ref = str(seen.get("external_ref") or "decision")
     return {"items": [{
         "learning_kind": "decision",
-        "title": f"{question[:120]}: {chosen}",
+        "title": f"{_question_part(question)}: {chosen}",
         "statement": f"Chose {chosen} for {ref}: {reason}",
         "detail": {"question": question, "chosen": chosen, "reasons": [reason],
                    "alternatives": [str(a) for a in seen.get("alternatives") or [] if str(a) != chosen]},

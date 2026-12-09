@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LearnedStrip } from "../app/knowledge/learned-strip";
 import { stoppedClause } from "../app/projects/run-cards";
-import { healCut, learnedTitle } from "../lib/plain-ids";
+import { cutQuestion, healCut, learnedTitle } from "../lib/plain-ids";
 import { runName, type RunRow } from "../lib/project-experience";
 import { FX, mockKgFetch } from "./_helpers/kg-fetch";
 import { $$, mount, unmount } from "./_helpers/live-render";
@@ -56,6 +56,43 @@ describe("R4-16: Learned so far reads in words", () => {
     expect(text).toContain("Retry gate: chose fix the app");
     const item = $$('[data-testid="kg-learned-item"]').find((e) => e.textContent?.includes("Retry gate"))!;
     expect(item.getAttribute("title")).toContain("Retry gate: fix_app");
+  });
+});
+
+describe("R4-16 (re-walk 5): a stored question cut at any length ends on a whole word", () => {
+  // The engine stored question[:120] and then collapsed its spaces, so the walk's titles were
+  // shorter than 120 and the length rule missed them.
+  const FULL = "The build has failed its gates three times and the agent keeps  retrying a change, so now what gets it going again, and who decides";
+  const cutAt = (n: number) => FULL.slice(0, n).replace(/\s+/g, " ");
+  it("with the decision's full question: a mid-word cut loses its partial word", () => {
+    const part = cutAt(FULL.indexOf("again") + 3);
+    expect(part.endsWith("aga")).toBe(true);
+    expect(part.length).not.toBe(120);
+    expect(learnedTitle(`${part}: steer`, "decision", FULL)).toMatch(/what gets it going…: chose steer the build$/);
+  });
+  it("a cut on a comma drops the comma: never 'again,:'", () => {
+    const part = cutAt(FULL.indexOf("again,") + "again,".length);
+    const t = learnedTitle(`${part}: fix_app`, "decision", FULL);
+    expect(t).toMatch(/going again…: chose fix the app$/);
+    expect(t).not.toContain(",:");
+    // Without the full question, a stray comma before the colon still goes.
+    expect(learnedTitle(`${part}: fix_app`, "decision")).not.toContain(",:");
+  });
+  it("a whole question, a person's own title and the engine's new word-cut titles are left as written", () => {
+    expect(learnedTitle("Which branch should ship?: steer", "decision", "Which branch should ship?")).toBe("Which branch should ship?: chose steer the build");
+    expect(learnedTitle("Default branch: main", "decision", "Default branch")).toBe("Default branch: main");
+    expect(cutQuestion("so now what gets it going…", FULL)).toBe("so now what gets it going…");
+    expect(learnedTitle("Make login faster (idempotent: steer", "decision", "Make login faster (idempotent")).toBe("Make login faster (idempotent: chose steer the build");
+  });
+  it("the strip uses each decision's own question", async () => {
+    const base = FX.live.learnings[0];
+    const part = cutAt(FULL.indexOf("again") + 3);
+    const note = { ...base, node: { ...base.node, id: "kgn_q" }, learning_kind: "decision", title: `${part}: steer`, detail: { question: FULL, chosen: "steer" } };
+    mockKgFetch({ "/view/live$": { body: { ...FX.live, learnings: [note], rules: [], edges: [], active_runs: 0 } } });
+    await mount(<LearnedStrip projectId="p" actor="ceo" runId="r1" live={false} />);
+    const text = $$('[data-testid="kg-learned-title"]').map((e) => e.textContent ?? "").join(" | ");
+    expect(text).toContain("gets it going…: chose steer the build");
+    expect(text).not.toMatch(/\baga\b/);
   });
 });
 
