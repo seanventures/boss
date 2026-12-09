@@ -206,6 +206,25 @@ describe("P1-4 Runs › Run a workflow", () => {
     expect(calls.some((c) => c.method === "GET" && /\/work\/plan$/.test(c.path) && c.search.includes("workflow_key=incident_response"))).toBe(true);
   });
 
+  it("a workflow added from the Library (a console write) shows in the menu without a reload", async () => {
+    let added = false;
+    const SRE = { id: "d3", workflow_key: "sre_incident", name: "SRE Incident", is_catalogue: true, forked_from_version_id: null, namespace: "boss" };
+    const calls = engine({ over: (c: Call) => (c.path === "/api/delivery-workflows" && new URLSearchParams(c.search).get("view") === "installed"
+      ? { body: { items: added ? [...INSTALLED.items, SRE] : INSTALLED.items } } : undefined) });
+    await openProject("&tab=runs");
+    const reads = () => calls.filter((c) => c.method === "GET" && c.path === "/api/delivery-workflows" && c.search.includes("view=installed")).length;
+    await press(tid("px-runs-run"));
+    expect(tid("px-runs-run-sre_incident")).toBeNull();
+    await press(tid("px-runs-run"));
+    // Library › Add to project lands: every successful console write ends the kept answers.
+    added = true;
+    const { pxChanged } = await import("../lib/px-cache");
+    await act(async () => { pxChanged(); });
+    await press(tid("px-runs-run"));
+    expect(reads()).toBe(2);
+    expect(tid("px-runs-run-sre_incident")).not.toBeNull();
+  });
+
   it("with a workflow picked in the filter it opens that one's form at once, in the project", async () => {
     const calls = engine({ over: installed });
     await openProject("&tab=runs&wf=minor_feature");

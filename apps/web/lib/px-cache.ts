@@ -52,9 +52,18 @@ let order = 0;
 let changedAt = 0;
 let listening = false;
 
+/** Readers that keep their own answers outside this cache (a module-level promise) and must forget
+ *  them on the same change: `onPxChanged(fn)` returns its unsubscribe. */
+const forgetters = new Set<() => void>();
+export function onPxChanged(fn: () => void): () => void {
+  forgetters.add(fn);
+  return () => { forgetters.delete(fn); };
+}
+
 /** A console change (app/changed.ts `boss:changed`, fired by every write that succeeded): nothing
  *  read before it may be drawn as the current answer again. */
 export function pxChanged(): void {
+  for (const fn of [...forgetters]) { try { fn(); } catch { /* never fail a change over a reader */ } }
   order += 1;
   changedAt = order;
   memory.clear();

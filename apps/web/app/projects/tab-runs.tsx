@@ -27,6 +27,7 @@ import { Cost, Empty, Face, Flow, Ico, Loading, Failed, Tag } from "./kit";
 import { DeliveryWorkflows, inputForRerun, type Installed } from "../delivery-workflows-ui";
 import { get as dwGet, post as dwPost } from "../workflows/delivery-api";
 import { GatedButton, useGate } from "../../components/gated";
+import { onPxChanged } from "../../lib/px-cache";
 import { AnchoredPop } from "../../components/anchored-pop";
 import { PickSelect } from "../../components/pick-select";
 import { startFormHref } from "../../lib/workflow-inputs";
@@ -233,6 +234,9 @@ export function installedWorkflows(projectId: string): Promise<RunChoice[] | { e
 }
 /** For tests: forget every project's read. */
 export function forgetInstalledWorkflows(): void { INSTALLED.clear(); }
+// A WORKFLOW ADDED (Library › Add to project) OR REMOVED IS A CONSOLE WRITE: every write that lands
+// ends px-cache's kept answers, and this list with them, so Run a workflow lists it at once.
+onPxChanged(forgetInstalledWorkflows);
 
 /** W2a: RUN A WORKFLOW — this project's own Start form (the New work card: its brief, its agents,
  *  its readiness), on one of this project's installed workflows, WITHOUT LEAVING THE PROJECT
@@ -258,9 +262,11 @@ export function RunWorkflowButton({ ctx, flow }: { ctx: PxCtx; flow: string }) {
   };
   const press = async () => {
     if (flow) { startForm(flow); return; }
-    setOpen((v) => !v);
-    if (list) return;
+    const opening = !open;
+    setOpen(opening);
+    if (!opening) return;
     setError("");
+    // The kept read (instant), or a fresh one after a workflow was added or removed.
     const got = await installedWorkflows(ctx.projectId);
     if ("error" in got) { setError(got.error); return; }
     setList(got);
