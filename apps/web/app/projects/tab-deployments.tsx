@@ -265,6 +265,10 @@ function EnvCard({ e, ctx }: { e: Environment; ctx: PxCtx }) {
     <section className="px-card px-env" aria-labelledby={`px-env-${e.key}`} data-testid={`px-env-${e.key}`}>
       <div className="px-card-h"><Ico icon={Flask} c="green" />
         <h2 id={`px-env-${e.key}`}><button type="button" className="px-linkish" onClick={() => ctx.open("env", e.target_id || e.key)} data-testid={`px-env-open-${e.key}`}>{e.label}</button></h2>
+        {/* G8: a sample's stand-in says so — it is not a real production. */}
+        {e.sample ? <span className="px-tag" data-tone="violet" data-testid={`px-env-sample-${e.key}`}
+                          title="A stand-in BOSS runs on this machine for the sample project, not a real environment">
+          <Flask size={11} aria-hidden /> sample</span> : null}
         {/* HEALTH ONLY FOR WHAT IS LIVE (BOSSAPP-930): before a deploy succeeded the card says
             where the deploy is ("Setting up · 3/7", "Last deploy failed", "Not deployed yet"),
             never "Unknown". */}

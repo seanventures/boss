@@ -492,3 +492,51 @@ describe("every answer sends what it sent before", () => {
     expect(parseSeparation({ rule: "x", category: "anything" })).toBeNull();
   });
 });
+
+describe("NAME ONE (sample wireframe L2 / G9, parity 2026-12-08)", () => {
+  const rule = "Approved by someone other than the person who asked for it (it changes production)";
+  const raw = (over: Record<string, unknown>) => ({ rule, category: "production", kind: "promote_config",
+    progress_words: "Needs 2 approvers (not the requester)", approvers_words: "Who can approve: an Owner (the CEO or CAO seat is vacant), not the requester",
+    approvers: { seats: ["ceo", "cao"], holders: [], vacant: ["cao"], href: "/identity/seats", seat_words: "the CEO or CAO seat" }, ...over });
+  const card = async (sep: Record<string, unknown>) => {
+    const { parseSeparation } = await import("../lib/decisions");
+    return { ...DEPLOY, id: "dec_prod", separation: parseSeparation(sep) } as unknown as DecisionFeedItem;
+  };
+
+  it("a production run waiting for a second approver nobody can be links to Approval seats on that seat", async () => {
+    const row = one(await card(raw({})));
+    const link = q(row, '[data-testid="decision-name-one"]')!;
+    expect(link.tagName).toBe("A");
+    expect(link.getAttribute("href")).toBe("/identity/seats?seat=cao");
+    expect(link.textContent).toContain("Name one");
+    expect(link.querySelector("svg")).not.toBeNull();
+    expect(link.title).toContain("Approval seats");
+    // The words under the rule still say who can approve now.
+    expect(text(row, '[data-testid="decision-separation-who"]')).toContain("an Owner");
+  });
+
+  it("names the vacant seat; none when someone other than the requester can approve", async () => {
+    const { nameOneSeat } = await import("../lib/decisions");
+    expect(nameOneSeat({ holders: ["Ana"], seatWords: "x", seats: ["ceo", "cao"], vacant: ["ceo"], href: "/identity/seats" })).toEqual({ seat: "ceo", href: "/identity/seats" });
+    expect(nameOneSeat({ holders: [], seatWords: "x", seats: ["ceo", "cao"], vacant: [], href: "" })).toEqual({ seat: "cao", href: "/identity/seats" });
+    expect(nameOneSeat({ holders: ["Ana"], seatWords: "x", seats: ["ceo", "cao"], vacant: [], href: "/identity/seats" })).toBeNull();
+    const row = one(await card(raw({ approvers: { seats: ["ceo", "cao"], holders: ["Ana Diaz"], vacant: [], href: "/identity/seats", seat_words: "the CEO or CAO seat" } })));
+    expect(q(row, '[data-testid="decision-name-one"]')).toBeNull();
+    expect(text(row, '[data-testid="decision-separation-who"]')).toContain("Ana Diaz");
+    const waived = one(await card(raw({ waived_words: "Approved by the requester under the one-person exception" })));
+    expect(q(waived, '[data-testid="decision-name-one"]')).toBeNull();
+  });
+
+  it("is held without approval_rule:manage, saying why", async () => {
+    const { IdentityProvider } = await import("../components/identity/identity-provider");
+    const { identityFor } = await import("./_helpers/multirepo-fixtures");
+    const item = await card(raw({}));
+    const { me, org } = identityFor("operator");
+    act(() => root.render(<IdentityProvider me={me} org={org}><DecisionCard decision={item} projectId={PID} actorId="ceo" orgId="org_1" /></IdentityProvider>));
+    const held = q(host, '[data-testid="decision-name-one"]')!;
+    expect(held.tagName).toBe("SPAN");
+    expect(held.getAttribute("aria-disabled")).toBe("true");
+    expect(held.title).toMatch(/\S/);
+    expect(held.getAttribute("href")).toBeNull();
+  });
+});

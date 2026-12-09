@@ -29,7 +29,7 @@ import { createPortal } from "react-dom";
 import {
   ArrowSquareOut, ArrowsIn, ArrowsOut, ArrowsVertical, Bug, CaretDoubleUp, CaretDown, ChatCircleDots, Check, Database, Equals, File as FileIcon,
   FileCode, FilePy, FileTs, FileTsx, GitBranch, GitMerge, GithubLogo, Globe, Graph, Hammer, Link as LinkIcon, ListPlus, MagnifyingGlass,
-  CaretUp, CircleNotch, PaperPlaneTilt, Paperclip, PencilSimpleLine, Play, Plus, PlusCircle, RocketLaunch, SlidersHorizontal, Sparkle, Ticket, Trash, UserCircle, X,
+  CaretUp, CircleNotch, Eye, PaperPlaneTilt, Paperclip, PencilSimpleLine, Play, Plus, PlusCircle, RocketLaunch, SlidersHorizontal, Sparkle, Ticket, Trash, UserCircle, X,
 } from "@phosphor-icons/react";
 
 import { GatedButton, useGate } from "../../components/gated";
@@ -42,7 +42,7 @@ import {
 } from "../../lib/project-experience";
 import { FX_WORK_PLAN } from "../../lib/project-experience-fixtures";
 import {
-  MAX_BRIEF_CHARS, PRIORITIES, PRIORITY_WORDS, addToNext, anchorWords, composerApp, composerOnto, pickedWords, briefLength, issueIsBug, issueLinkIn, newDraftId, parsePlanDetail, planDetailPath, readDraft, startNewWork,
+  MAX_BRIEF_CHARS, VIEW_ONLY_TIP, PRIORITIES, PRIORITY_WORDS, addToNext, anchorWords, composerApp, composerOnto, pickedWords, briefLength, issueIsBug, issueLinkIn, newDraftId, parsePlanDetail, planDetailPath, readDraft, startNewWork,
   QUALITY_RANK, briefSource, cardStatus, currentBrief, readingPercent, readingWords, startingWords, understand, workBody, writeDraft, type Brief, type BriefStatus, type QualityPresetKey, type ChatMsg, type IssueChoice, type IssueRead, type PlanDetail, type Priority, type Understanding,
 } from "../../lib/new-work";
 import { BriefCard, Marked, type BriefRow } from "./brief-card";
@@ -121,16 +121,20 @@ function useSecondsWhile(on: boolean): number {
 
 export function NewWorkBar({ ctx, said }: { ctx: PxCtx; said?: { text: string; tone?: "red" | "green" } }) {
   const gate = useGate("workflow_run:start", ctx.projectId);
+  // WITHOUT workflow_run:start the bar still opens New work, read-only (start card F / G9): who
+  // would do each step and why; nothing typed here starts anything.
   return (
     <div className="px-nw-barwrap">
-      <label className="px-nw-bar" data-testid="px-nw-bar" title="Opens New work. Typing here opens it with your words." data-can={gate.allowed ? "yes" : "no"}>
-        <PlusCircle size={16} aria-hidden style={{ color: "var(--accent-text)", flex: "none" }} />
+      <label className="px-nw-bar" data-testid="px-nw-bar" title={gate.allowed ? "Opens New work. Typing here opens it with your words." : VIEW_ONLY_TIP} data-can={gate.allowed ? "yes" : "no"}>
+        {gate.allowed ? <PlusCircle size={16} aria-hidden style={{ color: "var(--accent-text)", flex: "none" }} />
+          : <Eye size={16} aria-hidden style={{ color: "var(--text-faint, currentColor)", flex: "none" }} />}
         <span className="px-sr">New work</span>
-        <input value="" placeholder="New work: describe a feature, a bug, or paste a ticket link…" aria-label="New work: describe a feature, a bug, or paste a ticket link"
-               data-testid="px-nw-bar-input" readOnly={!gate.allowed} aria-disabled={gate.allowed ? undefined : true} title={gate.allowed ? undefined : gate.reason}
-               onClick={() => { if (gate.allowed) ctx.newWork?.(); }}
+        <input value="" placeholder={gate.allowed ? "New work: describe a feature, a bug, or paste a ticket link…" : "View only: see who would do each step…"}
+               aria-label={gate.allowed ? "New work: describe a feature, a bug, or paste a ticket link" : "New work, view only"}
+               data-testid="px-nw-bar-input" readOnly={!gate.allowed} data-mode={gate.allowed ? undefined : "view"} title={gate.allowed ? undefined : VIEW_ONLY_TIP}
+               onClick={() => ctx.newWork?.()}
                onChange={(e) => { if (gate.allowed && e.target.value) ctx.newWork?.({ text: e.target.value, fromBar: true }); }}
-               onKeyDown={(e) => { if (gate.allowed && e.key === "Enter") { e.preventDefault(); ctx.newWork?.(); } }} />
+               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); ctx.newWork?.(); } }} />
         <span className="px-nw-kbd px-hide-phone" aria-hidden>N</span>
       </label>
       {said?.text ? <Said text={said.text} tone={said.tone} /> : null}
@@ -204,6 +208,8 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   // T3 (BOSSAPP-1047): a ticket key or link in the words is read from the connected ticket
   // system; Start then imports it and starts it from the ticket, on the workflow its type picks.
   const resolved = useResolvedTicket(pid, text, !ctx.demo);
+  // READ-ONLY WITHOUT workflow_run:start (F / G9): nothing here starts or plans anything.
+  const startGate = useGate("workflow_run:start", pid);
   const tkGate = useGate("work_tracker:write", pid);
   const chatGate = useGate("assistant:chat", pid);
   // THE PROFILE IT RUNS ON (BOSSAPP-1334): opens on the project's default; the person may pick.
@@ -452,6 +458,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const view = composerApp({ appChoices: p?.appChoices ?? [], appPick, anchorError: p?.anchorError ?? "", anchor });
   const start = async () => {
     const t = words();
+    if (!startGate.allowed) { setSaid({ text: startGate.reason, tone: "red" }); return; }
     if (!text.trim() || busy || locked || len.over || anchorBad) return;
     setBusy("start"); setSaid({ text: "" });
     if (tk) {
@@ -491,7 +498,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   };
   startRef.current = () => { void start(); };
   const planNext = async () => {
-    if (!text.trim() || busy || len.over || anchorApp) return;
+    if (!startGate.allowed || !text.trim() || busy || len.over || anchorApp) return;
     setBusy("next"); setSaid({ text: "" });
     try {
       const r = await addToNext(pid, kind, words(), fields([]));
@@ -985,6 +992,11 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
           {estWords ? <span className="px-tag" data-tone="cost" data-testid="px-nw-foot-est">{estWords}</span> : est ? <span className="px-faint" style={{ fontSize: ".56rem" }}>cost after its first run</span> : null}
           {shown === "idle" || shown === "reading" ? <span className="px-faint px-hide-phone" style={{ fontSize: ".56rem" }}>Start uses the defaults and never waits for {helm?.name ?? "Helm"}&apos;s read</span> : null}
           <Said text={said.text} tone={said.tone} />
+          {!gate.allowed ? (
+            // F / G9: why Start is off, in words beside it (the button's tooltip says it too).
+            <span className="px-nw-held" data-tone="amber" data-testid="px-nw-viewonly" title={gate.reason}>
+              <Eye size={12} aria-hidden /> View only · starting work needs <span className="px-mono">workflow_run:start</span></span>
+          ) : null}
           <span className="px-spacer" />
           {len.over || anchorBad ? (
             // WHY START IS HELD, right above it (AR-21 / AR-20): never a silent cut or a silent main.

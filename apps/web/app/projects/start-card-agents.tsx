@@ -23,7 +23,7 @@ import {
   MagnifyingGlass, Plus, Sparkle, Users, Warning, X,
 } from "@phosphor-icons/react";
 
-import { GatedButton, useGate } from "../../components/gated";
+import { useGate } from "../../components/gated";
 import { TemplateAgentForm } from "../agents/template-agent-form";
 import type { Agent } from "../../lib/project-experience";
 import {
@@ -165,7 +165,8 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
   }, [off]);
   // Off (BOSS_START_CARD_AGENTS), or no workflow runs for this work: no line at all.
   if (off) return null;
-  const ro = card ? !card.canStart : false;
+  // READ-ONLY (F / G9): the server's can_start, and this person's own workflow_run:start.
+  const ro = card ? !card.canStart || !starter.allowed : !starter.allowed;
   const steps = card?.steps ?? [];
   const weak = steps.filter((s) => s.weak && !kept.includes(s.id));
   const pick = (stepId: string, role: string | null) => {
@@ -208,7 +209,7 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
           <CaretUp size={12} aria-hidden /><span className="px-hide-phone">Collapse</span><span className="sca-only-phone">Done</span></button>
       </div>
       {ro ? (
-        <p className="sca-ro" data-testid="sca-readonly"><Eye size={14} aria-hidden /><span><b>View only.</b> You can see who would do each step. Starting work and swapping agents needs <span className="px-mono">workflow:run:start</span>; {card?.ask.length ? <>ask <b data-testid="sca-ask">{card.ask.join(", ")}</b>.</> : "ask a project owner."}</span></p>
+        <p className="sca-ro" data-testid="sca-readonly"><Eye size={14} aria-hidden /><span><b>View only.</b> You can see who would do each step. Starting work and swapping agents needs <span className="px-mono">workflow_run:start</span>; {card?.ask.length ? <>ask <b data-testid="sca-ask">{card.ask.join(", ")}</b>.</> : "ask a project owner."}</span></p>
       ) : null}
       {note ? <p className="sca-note" role="alert" data-testid="sca-refused"><Warning size={13} aria-hidden /> Not kept: {note}</p> : null}
       {error && !card ? <p className="sca-note" role="alert" data-testid="sca-error"><Warning size={13} aria-hidden /> The picks could not be read ({error}). Start staffs the run as usual.</p> : null}
@@ -258,7 +259,7 @@ export function StartCardAgents({ projectId, actor, body, picks, onPicks, planSt
   );
 }
 
-function Row({ n, s, ro, open, onWhy, picked, onSwap, onBack, kept, onKeep, onMake, projectId, canMake, labels }: {
+function Row({ n, s, ro, open, onWhy, picked, onSwap, onBack, kept, onKeep, onMake, projectId, labels }: {
   n: number; s: CardStep; ro: boolean; open: boolean; onWhy: () => void; picked?: string; onSwap: () => void; onBack: () => void;
   kept: boolean; onKeep: () => void; onMake: (templateId: string) => void; projectId: string; canMake: boolean; labels: Record<string, string>;
 }) {
@@ -310,10 +311,8 @@ function Row({ n, s, ro, open, onWhy, picked, onSwap, onBack, kept, onKeep, onMa
           <span><b>No good match here.</b> Best fit is {s.agent?.name ?? "the default"}{s.bestFit !== null ? <> at <span className="px-mono">{s.bestFit.toFixed(2)}</span></> : null}. BOSS keeps it. Suggested template: <b>{s.suggest.name}</b>{s.suggest.why ? ` (${s.suggest.why})` : ""}.</span>
           {!ro ? (
             <span className="px-row" style={{ gap: 6 }}>
-              <GatedButton permission="agent:publish" projectId={projectId} className="px-btn" data-size="s"
-                           title="New agent from this Agency template, picked for this step"
-                           data-testid={`sca-weak-make-${s.id}`} onClick={() => onMake(s.suggest!.templateId)}>
-                {canMake ? <Plus size={12} aria-hidden /> : <Lock size={12} aria-hidden />} Create from template</GatedButton>
+              <MakeButton projectId={projectId} title="New agent from this Agency template, picked for this step"
+                          testid={`sca-weak-make-${s.id}`} onClick={() => onMake(s.suggest!.templateId)} />
               <button type="button" className="px-btn" data-size="s" onClick={onKeep} data-testid={`sca-weak-keep-${s.id}`} title="Keep BOSS's pick and hide this warning">
                 <Check size={12} aria-hidden /> Keep {s.agent?.name ?? "it"}</button>
             </span>
@@ -324,7 +323,26 @@ function Row({ n, s, ro, open, onWhy, picked, onSwap, onBack, kept, onKeep, onMa
   );
 }
 
-function Picker({ step, picked, projectId, canMake, onPick, onBack, onMake, onClose }: {
+/** G8: who may add an agent, in the card's own words. */
+export const MAKE_REFUSED = "Owners and admins can add agents";
+
+/** CREATE FROM TEMPLATE (B / G8), gated on agent:publish: refused, it stays visible with a lock,
+ *  does nothing, and says who may — "Owners and admins can add agents" — not a generic line. */
+function MakeButton({ projectId, title, testid, disabled, onClick }: {
+  projectId: string; title: string; testid: string; disabled?: boolean; onClick: () => void;
+}) {
+  const gate = useGate("agent:publish", projectId);
+  return (
+    <button type="button" className="px-btn" data-size="s" data-testid={testid} disabled={disabled}
+            data-permission="agent:publish" data-can={gate.allowed ? "yes" : "no"} aria-disabled={gate.allowed ? undefined : true}
+            title={gate.allowed ? title : MAKE_REFUSED} onClick={() => { if (gate.allowed) onClick(); }}>
+      {gate.allowed ? <Plus size={12} aria-hidden /> : <Lock size={12} aria-hidden />} Create from template
+      {gate.allowed ? null : <span className="sr-only">{MAKE_REFUSED}</span>}
+    </button>
+  );
+}
+
+function Picker({ step, picked, projectId, onPick, onBack, onMake, onClose }: {
   step: CardStep; picked?: string; projectId: string; canMake: boolean;
   onPick: (role: string) => void; onBack: () => void; onMake: (templateId: string) => void; onClose: () => void;
 }) {
@@ -375,10 +393,9 @@ function Picker({ step, picked, projectId, canMake, onPick, onBack, onMake, onCl
           </>
         ) : null}
         <div className="sca-pick-f">
-          <GatedButton permission="agent:publish" projectId={projectId} className="px-btn" data-size="s" disabled={!step.templates.length}
-                       title={step.templates.length ? "New agent from an Agency template, picked for this step" : "No Agency template for this kind of work"}
-                       data-testid="sca-picker-make" onClick={() => onMake(step.templates[0]?.templateId ?? "")}>
-            {canMake ? <Plus size={12} aria-hidden /> : <Lock size={12} aria-hidden />} Create from template</GatedButton>
+          <MakeButton projectId={projectId} disabled={!step.templates.length}
+                      title={step.templates.length ? "New agent from an Agency template, picked for this step" : "No Agency template for this kind of work"}
+                      testid="sca-picker-make" onClick={() => onMake(step.templates[0]?.templateId ?? "")} />
           <span className="px-spacer" />
           {picked ? <button type="button" className="px-btn" data-size="s" onClick={onBack} data-testid="sca-picker-back" title="Undo your swap for this step">
             <ArrowCounterClockwise size={12} aria-hidden /> Back to BOSS&apos;s pick</button> : null}

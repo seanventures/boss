@@ -155,6 +155,15 @@ def test_the_preview_writes_nothing_and_says_what_it_adds(eng, project):
     assert {a["key"] for a in aml["adds"]["agents"]}
     assert [p["pack_id"] for p in aml["adds"]["ontology_packs"]] == ["banking-aml"]
     assert len(everyday["adds"]["workflows"]) == 15 and everyday["adds"]["skills"]
+    # C4: the confirm names the project it adds to, by name (never only its id).
+    assert seen["project"]["id"] == project and seen["project"]["name"]
+    # A5/C5: each card knows the sample project it sets up (Sample.pack), and only those do.
+    with eng.begin() as c:
+        listed = _listed(c, project)
+    assert listed["api-gateway-onboarding"]["sample_project"] == "api-partner-onboarding"
+    assert listed["banking-aml"]["sample_project"] == "aml"
+    assert listed["banking-dq"]["sample_project"] == "data-quality"
+    assert listed["sre-helpdesk"]["sample_project"] is None
 
 
 def test_use_my_connectors_adds_a_locked_pack_as_waiting_and_undo_takes_it_back(eng, project):

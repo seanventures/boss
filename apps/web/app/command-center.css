@@ -67,3 +67,9 @@
 /* ActionForm's inline result line. */
 .action-form-done { color: var(--green); font-size: var(--fs-body); margin: 6px 0 0; }
 .action-form-done a { color: var(--accent-text); }
+/* NAME ONE (sample wireframe L2): the seat screen, when nobody but the requester can approve. */
+.dq-sod-name { display: inline-flex; align-items: center; gap: 4px; margin-left: 20px; padding: 2px 8px; border-radius: 999px; font-weight: 600;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent); background: color-mix(in srgb, var(--amber) 10%, transparent);
+  color: var(--ink); text-decoration: none; font-size: var(--fs-meta); }
+.dq-sod-name:hover { border-color: var(--amber); }
+.dq-sod-name[aria-disabled="true"] { opacity: .6; cursor: not-allowed; }

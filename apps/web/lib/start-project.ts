@@ -65,15 +65,26 @@ export const CHOICES = [
 
 export type Preset =
   | { key: string; kind: "app"; title: string; label: string; brief: string }
-  | { key: string; kind: "knowledge_graph"; title: string; label: string; tab: "documents" };
+  | { key: string; kind: "knowledge_graph"; title: string; label: string; tab: "documents";
+      /** The gallery sample that replaces this preset when samples are on (G12). None: the
+       *  preset stays the way in (Regulatory has no one-click sample yet). */
+      sample?: string };
 
 /** The banking knowledge-graph presets: a knowledge-graph project, opened on its Documents tab,
  *  where each one's sample loads (AML alerts, the regulation trace, the DQ rulebook). */
 export const KG_PRESETS: Preset[] = [
-  { key: "aml", kind: "knowledge_graph", title: "AML alert investigation", label: "Banking, knowledge graph", tab: "documents" },
+  { key: "aml", kind: "knowledge_graph", title: "AML alert investigation", label: "Banking, knowledge graph", tab: "documents", sample: "aml" },
   { key: "regulatory", kind: "knowledge_graph", title: "Regulatory change", label: "Banking, knowledge graph", tab: "documents" },
-  { key: "dq", kind: "knowledge_graph", title: "Data quality RCA", label: "Banking, knowledge graph", tab: "documents" },
+  { key: "dq", kind: "knowledge_graph", title: "Data quality RCA", label: "Banking, knowledge graph", tab: "documents", sample: "data-quality" },
 ];
+
+/** THE PRESETS SHOWN BESIDE THE GALLERY'S CARDS (G12, parity 2026-12-08): with samples on, a
+ *  knowledge-graph preset a gallery sample covers is that card; one no sample covers (Regulatory)
+ *  stays, so nothing the presets could do is lost. */
+export function presetsBesideGallery(presets: Preset[], galleryKeys: ReadonlySet<string> | null): Preset[] {
+  if (!galleryKeys) return presets;
+  return presets.filter((p) => p.kind !== "knowledge_graph" || !p.sample || !galleryKeys.has(p.sample));
+}
 
 export function slugOf(title: string): string {
   return title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");

@@ -411,14 +411,14 @@ describe("controls call their real routes and say what happened", () => {
     expect(tid("px-runs-list")).not.toBeNull();
   });
 
-  it("Build chip: opens this build's cockpit in a drawer on the page (drawer=cockpit:<build>)", async () => {
+  it("Build chip: opens this build's cockpit in a drawer on the page (drawer=build:<build>)", async () => {
     engine(() => ({}));
     window.history.replaceState(null, "", `/?org=org_1&project_id=${P}&area=project`);
     await mountAs(<ProjectPage projectId={P} actor="ceo" orgId="org_1" />, "owner");
     await settle(12);
     const chip = tid("px-head-build") ?? tid("px-ov-build");
     await press(chip);
-    expect(new URLSearchParams(window.location.search).get("drawer")).toMatch(/^cockpit:crun_/);
+    expect(new URLSearchParams(window.location.search).get("drawer")).toMatch(/^build:crun_/);
   });
 });
 

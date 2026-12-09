@@ -18,7 +18,7 @@ import type {
 } from "@boss/api-client";
 
 import { formatDate } from "../../../lib/datetime";
-import { IdentityError, idGet } from "../../../lib/identity/api";
+import { IdentityError, idGet, idPost } from "../../../lib/identity/api";
 import { TABS } from "../../../lib/project-experience";
 import { BOSS_BRANCH } from "../../../lib/new-work";
 import { isLocalRepo } from "../../../lib/repo-links";
@@ -166,7 +166,15 @@ export const repoApi = {
     idGet<RepoCompareResponse>(`${base(p)}/compare${qs({ repo, base: b, head: h })}`),
   search: (p: string, repo: string | null, ref: string | null, q: string) =>
     idGet<RepoSearchResponse>(`${base(p)}/search${qs({ repo, ref, q, limit: 100 })}`),
+  /** Open a PR from `head` into `base` (W3d-1): a change set on a local repository. */
+  openPull: (p: string, repo: string | null, b: string, h: string) =>
+    idPost<OpenedPull>(`${base(p)}/pulls`, { ...(repo ? { repo } : {}), base: b, head: h }),
 };
+
+/** What POST …/repo/pulls answers: the PR (or change set) now open for that head. */
+export type OpenedPull = { source: "local" | "github"; number: number; url: string; href: string; base: string; head: string;
+  /** It was already open for this head and base: returned unchanged, never refreshed. */
+  existing?: boolean };
 
 /** Search hits grouped by file, in the order the API found them. */
 export function byFile<T extends { file: string }>(hits: T[]): { file: string; items: T[] }[] {

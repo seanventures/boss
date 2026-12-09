@@ -85,8 +85,22 @@ export type DecisionSeparation = {
   approversWords?: string | null;
   /** The people behind approversWords (engine approvals.eligible_people: seat holders, one per
    *  person, never the requester) and the seat in words, so the card can show three and "+N more". */
-  approvers?: { holders: string[]; seatWords: string } | null;
+  approvers?: DecisionApprovers | null;
 };
+
+/** WHO MAY APPROVE, AS DATA (engine approvals.who_may_approve): the people (never the requester),
+ *  the seat in words, the seats the tier needs, the ones nobody holds, and the seat screen. */
+export type DecisionApprovers = { holders: string[]; seatWords: string; seats: string[]; vacant: string[]; href: string };
+
+/** NAME ONE (sample wireframe L2 / G9): the card needs a second approver nobody can be yet —
+ *  no eligible person besides the requester, or a seat the tier needs is vacant. Then the card
+ *  links to Identity › Approval seats on that seat. Null when someone can approve already. */
+export function nameOneSeat(a: DecisionApprovers | null | undefined): { seat: string; href: string } | null {
+  if (!a || !a.seats.length) return null;
+  if (a.holders.length && !a.vacant.length) return null;
+  const seat = a.vacant[0] ?? (a.seats.includes("cao") ? "cao" : a.seats[a.seats.length - 1]);
+  return { seat, href: a.href || "/identity/seats" };
+}
 
 /** WHO CAN APPROVE, SHORT (video 2: a long list with the requester's other account and
  *  duplicates): eligible people once each (deduped by name, case-insensitively), at most `max`
@@ -124,9 +138,12 @@ export function parseSeparation(raw: unknown): DecisionSeparation | null {
 function parseApprovers(raw: unknown): DecisionSeparation["approvers"] {
   if (!raw || typeof raw !== "object") return null;
   const v = raw as Record<string, unknown>;
-  const holders = Array.isArray(v.holders) ? v.holders.filter((h): h is string => typeof h === "string" && !!h.trim()) : [];
+  const strings = (x: unknown) => (Array.isArray(x) ? x.filter((h): h is string => typeof h === "string" && !!h.trim()) : []);
+  const holders = strings(v.holders);
   const seatWords = typeof v.seat_words === "string" ? v.seat_words : "";
-  return holders.length && seatWords ? { holders, seatWords } : null;
+  // Kept with no holders too: that is exactly when the card needs "Name one".
+  return seatWords ? { holders, seatWords, seats: strings(v.seats), vacant: strings(v.vacant),
+                       href: typeof v.href === "string" ? v.href : "" } : null;
 }
 
 export type DecisionAttention = "needs_action" | "expired" | "resolved";

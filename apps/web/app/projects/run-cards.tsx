@@ -9,19 +9,20 @@
  *   BuildChip         the app's latest build as a dot and words (running · waiting for you ·
  *                     failed · passing); one press opens the build cockpit as a drawer here.
  *   CockpitDrawer     the Code Tasks cockpit (factory/cockpit.tsx), unchanged, inside the
- *                     project: `drawer=cockpit:<build id>`. The full cockpit is one link away.
+ *                     project: `drawer=build:<build id>` (`cockpit:` from older links). The full cockpit is one link away.
  *   ChangeButton      the one primary action: the New work composer on this page (N).
  */
 import React from "react";
-import { ArrowSquareOut, CheckCircle, GitCommit, GitPullRequest, Hammer, Hourglass, Info, PencilSimple, TestTube } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowSquareOut, CheckCircle, Eye, GitCommit, GitPullRequest, Hammer, Hourglass, Info, PencilSimple, TestTube } from "@phosphor-icons/react";
 
-import { GatedButton } from "../../components/gated";
-import { PX_PATHS, parseRuns, pxHref, runName, tookWords, usePxRead, workWhen, writePxUrl, type Runs, type WorkItem, type WorkState } from "../../lib/project-experience";
+import { GatedButton, useGate } from "../../components/gated";
+import { PX_PATHS, parseRuns, pxHref, runName, tookWords, usePxRead, workWhen, writePxUrl, type RunRow, type RunRowAction, type Runs, type WorkItem, type WorkState } from "../../lib/project-experience";
 import { rootBuildOf } from "../../lib/work-links";
+import { VIEW_ONLY_TIP } from "../../lib/new-work";
 import { FX_RUNS } from "../../lib/project-experience-fixtures";
 import { Cockpit } from "../factory/cockpit";
 import { CardFailed, Cost, Drawer, Ico, Tag } from "./kit";
-import { RunLane, openRun, stoppedWords } from "./tab-runs";
+import { RunLane, openRun, stoppedWords, useRunAction } from "./tab-runs";
 import type { PxCtx } from "./project-page";
 
 // ── the build ────────────────────────────────────────────────────────────────────────────────
@@ -81,7 +82,7 @@ export function BuildChip({ ctx, testid = "px-build-chip", size }: { ctx: PxCtx;
   return (
     <button type="button" className="px-btn" data-size={size} data-testid={testid} data-state={b.state}
             title={`${b.label} · ${buildWord(b)}${b.when ? ` · ${b.when}` : ""} — opens the build cockpit here`}
-            onClick={() => ctx.open("cockpit", b.id)}>
+            onClick={() => ctx.open("build", b.id)}>
       <Hammer size={14} aria-hidden />
       <span className="px-dot" data-round data-s={b.status === "blocked" ? "bad" : BUILD_DOT[b.state]} aria-hidden />
       {buildChipWords(b)}
@@ -89,13 +90,18 @@ export function BuildChip({ ctx, testid = "px-build-chip", size }: { ctx: PxCtx;
   );
 }
 
-/** The one primary action (G1): Change — the New work composer, here; N anywhere on the page. */
+/** The one primary action (G1): Change — the New work composer, here; N anywhere on the page.
+ *  WITHOUT workflow_run:start it still opens, read-only (start card F / G9): a viewer or an
+ *  auditor sees who would do each step and why, with Start disabled and the reason given. */
 export function ChangeButton({ ctx, testid, size = "l" }: { ctx: PxCtx; testid: string; size?: "s" | "l" }) {
+  const gate = useGate("workflow_run:start", ctx.projectId);
   return (
-    <GatedButton permission="workflow_run:start" projectId={ctx.projectId} className="px-btn" data-kind="primary" data-size={size} data-testid={testid}
-                 title="Change: describe a feature, a bug or paste a ticket — BOSS builds it (N)" onClick={() => ctx.newWork?.()}>
-      <PencilSimple size={14} weight="bold" aria-hidden /> Change
-    </GatedButton>
+    <button type="button" className="px-btn" data-kind={gate.allowed ? "primary" : undefined} data-size={size} data-testid={testid}
+            data-permission="workflow_run:start" data-can={gate.allowed ? "yes" : "no"} data-mode={gate.allowed ? undefined : "view"}
+            title={gate.allowed ? "Change: describe a feature, a bug or paste a ticket — BOSS builds it (N)" : VIEW_ONLY_TIP}
+            onClick={() => ctx.newWork?.()}>
+      {gate.allowed ? <PencilSimple size={14} weight="bold" aria-hidden /> : <Eye size={14} aria-hidden />} {gate.allowed ? "Change" : "View"}
+    </button>
   );
 }
 
@@ -108,7 +114,7 @@ export function CockpitDrawer({ ctx, buildId, onClose }: { ctx: PxCtx; buildId: 
       {/* W4b: "Change it" opens the composer HERE, onto this build's app (it replaces "Add a
           feature", which left for Code Tasks); the drawer's own ✕ closes it, so no "← Builds". */}
       <Cockpit projectId={ctx.projectId} runId={buildId} actor={ctx.actor} orgId={ctx.orgId} onClose={onClose}
-               onOpenBuild={(id) => writePxUrl({ drawer: `cockpit:${id}` }, "replace")}
+               onOpenBuild={(id) => writePxUrl({ drawer: `build:${id}` }, "replace")}
                inDrawer onChangeIt={(app) => { onClose(); ctx.newWork?.({ app }); }} />
     </Drawer>
   );
@@ -169,6 +175,8 @@ export function LastGoodRunCard({ ctx }: { ctx: PxCtx }) {
   }
   const latest = runs.latest;
   const going = latest && (latest.bucket === "running" || latest.bucket === "waiting");
+  // RETRY STEP, ONE PRESS (W1b-2): the run's own retry_step, as Runs and Workflows offer it.
+  const retry = latest && !going ? latest.actions.find((a) => a.key === "retry_step") ?? null : null;
   return (
     <section className="px-card" aria-labelledby="px-ov-lg" data-testid="px-ov-lastgood" data-state={latest ? (going ? "first" : "none") : "empty"}>
       <div className="px-card-h"><Ico icon={Hourglass} c="amber" />
@@ -183,11 +191,25 @@ export function LastGoodRunCard({ ctx }: { ctx: PxCtx }) {
           <div className="px-row px-wrap">
             <button type="button" className="px-btn" data-size="s" data-testid="px-ov-lastgood-open-latest" title="Open the latest run in Runs" onClick={() => openRun(ctx, latest.id)}>
               <ArrowSquareOut size={12} aria-hidden /> Open the run</button>
-            {!going ? <button type="button" className="px-btn" data-size="s" data-testid="px-ov-lastgood-why" title="Why it failed, and Retry from the failed step"
+            {retry ? <RetryStep ctx={ctx} run={latest} action={retry} /> : null}
+            {!going ? <button type="button" className="px-btn" data-size="s" data-testid="px-ov-lastgood-why" title="Why it failed: the step, its error and its log"
                               onClick={() => ctx.open("work", latest.id)}><Info size={12} aria-hidden /> Why it failed</button> : null}
           </div>
         </>
       ) : <p className="px-faint" style={{ margin: 0 }}>Nothing has run yet. Change describes what to build, and its run shows here.</p>}
     </section>
+  );
+}
+
+/** Retry the step the latest run stopped at (POST retry_step, the Workflows area's own), gated on
+ *  workflow_run:control and only as the run offers it: disabled with the run's own reason. */
+function RetryStep({ ctx, run, action }: { ctx: PxCtx; run: RunRow; action: RunRowAction }) {
+  const { busy, act } = useRunAction(run, ctx);
+  return (
+    <GatedButton permission="workflow_run:control" projectId={ctx.projectId} className="px-btn" data-size="s" data-testid="px-ov-lastgood-retry"
+                 data-enabled={action.enabled ? "true" : "false"} disabled={!action.enabled || busy !== null}
+                 title={action.enabled ? (action.title || `Retry ${run.stopped_at?.name ?? "the step it stopped at"}`) : `Not available: ${action.reason || "the run does not offer it now"}`}
+                 onClick={() => void act(action)}>
+      <ArrowClockwise size={12} aria-hidden className={busy ? "px-spin" : undefined} /> {busy ? "Retrying…" : "Retry step"}</GatedButton>
   );
 }

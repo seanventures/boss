@@ -129,7 +129,7 @@ function Flow({ steps, testid }: { steps: string[]; testid?: string }) {
   );
 }
 
-export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack, go, helloWorld, pollMs = 1000 }: {
+export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack, go, helloWorld, pollMs = 1000, soon }: {
   list: SampleList;
   homeId: string;
   /** A deep link's sample (`?sample=`): its confirm (or, if set up, its state) opens directly. */
@@ -140,6 +140,9 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
   go: (href: string) => void;
   helloWorld: HelloWorldStart;
   pollMs?: number;
+  /** A "Coming soon" sample that a knowledge-graph preset already covers (Regulatory): its card
+   *  offers that preset, so the old capability stays one press away (parity 2026-12-08). */
+  soon?: { keys: string[]; open: (key: string) => void };
 }) {
   const titleId = useId();
   const guarded = useGuardedCall();
@@ -448,6 +451,14 @@ export function SampleGallery({ list, homeId, initialKey = null, onClose, onBack
             </div>
             <b className="smp-nm">{it.title}</b>
             <p className="smp-ln">{it.line}</p>
+            {soon?.keys.includes(it.key) ? (
+              <div className="smp-acts">
+                <GatedButton permission="project:create" className="npx-btn" data-size="s" data-testid={`smp-soon-preset-${it.key}`}
+                             disabled={!!busy} title="Until its one-click sample ships: a knowledge-graph project, opened on its Documents, where its sample loads"
+                             onClick={(e) => { e.stopPropagation(); soon.open(it.key); }}>
+                  <Graph size={12} aria-hidden /> Start from the preset</GatedButton>
+              </div>
+            ) : null}
           </div>
         );
       })}

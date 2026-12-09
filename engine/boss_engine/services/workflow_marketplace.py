@@ -761,6 +761,9 @@ def list_packs(connection: Connection, project_id: str, *,
             "samples": [{"key": k, "label": SAMPLES[k][0], "detail": SAMPLES[k][1]}
                         for k in (shipped.samples if shipped else ()) if k in SAMPLES],
             "rules": pack_rules(contents["id"]),
+            # THE SAMPLE PROJECT THIS PACK HAS (wireframe A5/C5): the card's "Set up the sample
+            # project" and the confirm's "…instead" open it. Kept on the sample (Sample.pack).
+            "sample_project": _sample_project(contents["id"]) if shipped else None,
             "icon": shipped.icon if shipped else "users-three",
             "kind": "standards" if shipped and shipped.standard_keys else "pack",
         })
@@ -770,6 +773,12 @@ def list_packs(connection: Connection, project_id: str, *,
             out[-1]["installed_version"] = contents["version"] if state == "added" else None
     return out
 
+
+
+def _sample_project(pack_id: str) -> Optional[str]:
+    from .sample_projects import sample_for_pack
+
+    return sample_for_pack(pack_id)
 
 
 def workflow_row(w: dict[str, Any]) -> dict[str, Any]:
@@ -1490,7 +1499,14 @@ def preview(connection: Connection, project_id: str, pack_id: str, *,
         "samples": [{"key": k, "label": SAMPLES[k][0], "detail": SAMPLES[k][1]}
                     for k in (shipped.samples if shipped else ()) if k in SAMPLES],
         "clash": clashes(connection, project_id, contents),
+        # THE PROJECT IT ADDS TO, BY NAME (C4): the confirm's Project chip, never a raw id.
+        "project": {"id": project_id, "name": _project_name(connection, project_id)},
     }
+
+
+def _project_name(connection: Connection, project_id: str) -> str:
+    row = connection.execute(text("SELECT name FROM projects WHERE id = :p"), {"p": project_id}).first()
+    return str(row[0]) if row and row[0] else project_id
 
 
 def add_pack(connection: Connection, project_id: str, pack_id: str, actor: str, *,
