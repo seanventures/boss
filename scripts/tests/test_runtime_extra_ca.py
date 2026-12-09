@@ -171,8 +171,10 @@ def test_every_role_starts_through_it():
     guard_src = (ROOT / "scripts/install/recovery_guard.py").read_text()
     assert 'NETWORK_WRAPPER = "/usr/local/libexec/boss/with-extra-ca"' in guard_src
     entry = (ROOT / "scripts/sandbox/entrypoint.sh").read_text()
-    assert 'exec $NETWORK_WRAPPER "$@"' in entry
-    assert entry.rstrip().endswith('-- $NETWORK_WRAPPER "$@"')
+    # Both exec paths (started as boss, and root dropping to boss) run the role through the
+    # wrapper, after the owner's database credentials are scrubbed from its env (BOSSAPP-1535).
+    assert 'exec $(without_owner_env) $NETWORK_WRAPPER "$@"' in entry
+    assert entry.rstrip().endswith('-- $(without_owner_env) $NETWORK_WRAPPER "$@"')
     dockerfile = (ROOT / "Dockerfile.community").read_text()
     assert "COPY scripts/install/with-extra-ca.sh /usr/local/libexec/boss/with-extra-ca" in dockerfile
 

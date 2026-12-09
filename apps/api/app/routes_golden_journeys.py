@@ -32,6 +32,7 @@ from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse
 
 from boss_engine.identity import P, Scope, permit
+from .request_bodies import GoldenJourneyResultsBody, GoldenJourneyScheduleBody
 
 
 def _refuse(status: int, error: str, message: str) -> JSONResponse:
@@ -89,7 +90,8 @@ def build_golden_journeys_router(engine_getter: Optional[Callable[[], Any]] = No
 
     @router.post("/v1/golden-journeys/results", status_code=201)
     @permit(P.ASSURANCE_RUN, scope=Scope.org())
-    def record_results(request: Request, payload: dict = Body(...)) -> Any:
+    def record_results(request: Request, payload: GoldenJourneyResultsBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         from sqlalchemy.exc import DataError
 
         rows = (payload or {}).get("results")
@@ -133,7 +135,8 @@ def build_golden_journeys_router(engine_getter: Optional[Callable[[], Any]] = No
 
     @router.post("/v1/golden-journeys/schedule", status_code=201)
     @permit(P.AUTOPILOT_OPERATE, scope=Scope.org())
-    def schedule(request: Request, payload: dict = Body(...)) -> Any:
+    def schedule(request: Request, payload: GoldenJourneyScheduleBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         from boss_engine.services.agent_wakeups import WakeupError
 
         body = payload or {}

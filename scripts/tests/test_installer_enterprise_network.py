@@ -238,13 +238,26 @@ def test_remote_update_finalize_step_on_a_fake_host(tmp_path):
     shutil.copy2(ROOT / "engine/boss_engine/services/enterprise_network.py", host / "engine/boss_engine/services/")
     (host / ".env").write_text("BOSS_EGRESS_CONNECT_ALLOW=api.anthropic.com\n")
     (host / ".env.next").write_text("BOSS_EGRESS_CONNECT_ALLOW=api.anthropic.com\n")
-    script = ('set -euo pipefail\nDIR="$1"; next_env=.env.next\n'
+    # The same step derives the worker's memory cap on the host (BOSSAPP-1540): the shipped
+    # helper, against the host's Docker (a fake one reporting 8 GiB), and remote.sh's own
+    # ensure_worker_mem_limit, never a stub.
+    (host / "scripts/install").mkdir(parents=True)
+    shutil.copy2(ROOT / "scripts/install/worker_mem_limit.sh", host / "scripts/install/")
+    docker = tmp_path / "fake-docker"
+    docker.write_text("#!/bin/sh\n[ \"$1\" = info ] && echo 8589934592\n")
+    docker.chmod(0o755)
+    mem = re.search(r"^ensure_worker_mem_limit\(\) \{\n.*?^\}\n", remote, re.M | re.S)
+    assert mem, "remote.sh defines ensure_worker_mem_limit"
+    script = ('set -euo pipefail\nDIR="$1"; next_env=.env.next; HOST=fake; REMOTE_DOCKER="$2"\n'
               'rsh() { sh -c "$*"; }; rshq() { sh -c "$*" 2>/dev/null; }; die() { echo "DIE $*"; exit 1; }\n'
-              'warn() { echo "WARN $*"; }; say() { :; }\n'
+              'warn() { echo "WARN $*"; }; say() { :; }\n' + mem.group(0) +
               'step() {\n#' + step + '\necho "recreate=$CA_RECREATE"\n}\nstep')
-    result = subprocess.run(["bash", "-c", script, "-", str(host)], capture_output=True, text=True, timeout=30)
+    result = subprocess.run(["bash", "-c", script, "-", str(host), str(docker)], capture_output=True,
+                            text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "WARN" not in result.stdout, result.stdout
     assert "BOSS_EGRESS_CONNECT_DEFAULTS=off" in (host / ".env.next").read_text()
+    assert re.search(r"^BOSS_WORKER_MEM_LIMIT=\d+[mg]$", (host / ".env.next").read_text(), re.M)
     assert (host / ".boss/extra-ca.pem").is_file()
     assert "recreate=0" in result.stdout
 
