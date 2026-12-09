@@ -33,6 +33,7 @@ from fastapi.responses import JSONResponse
 
 from boss_engine.db import begin, get_engine
 from boss_engine.identity import P, Scope, audit, permit
+from .request_bodies import AppComponentsBody, ChangeSetStartBody, GithubAllowedReposBody, GithubRepoPatchBody, OptionalProjectBody, ProjectRepoModeBody, ProjectRepoPutBody, SuggestComponentsBody, WorkerLeaseRunBody
 
 SPEC = "docs/product/MULTIREPO.md"
 
@@ -102,7 +103,8 @@ def build_multirepo_router() -> APIRouter:
 
     @router.post("/v1/github/repos/refresh")
     @permit(P.REPOSITORY_REGISTER, scope=Scope.project(body="project_id"))
-    def refresh_repos(request: Request, payload: dict = Body(...)) -> Any:
+    def refresh_repos(request: Request, payload: OptionalProjectBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "")
         try:
             result = registry.refresh(None, _settings(), project_id, actor=_actor(request),
@@ -114,7 +116,8 @@ def build_multirepo_router() -> APIRouter:
 
     @router.patch("/v1/github/repos/{repo_id}")
     @permit(P.REPOSITORY_REGISTER, scope=Scope.project(body="project_id"))
-    def patch_repo(repo_id: str, request: Request, payload: dict = Body(...)) -> Any:
+    def patch_repo(repo_id: str, request: Request, payload: GithubRepoPatchBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "")
         if not isinstance(payload.get("allowed"), bool):
             return JSONResponse({"error": "bad_request", "message": "Say allowed: true or false."}, status_code=422)
@@ -127,7 +130,8 @@ def build_multirepo_router() -> APIRouter:
 
     @router.put("/v1/github/repos/allowed")
     @permit(P.REPOSITORY_REGISTER, scope=Scope.project(body="project_id"))
-    def save_allowed(request: Request, payload: dict = Body(...)) -> Any:
+    def save_allowed(request: Request, payload: GithubAllowedReposBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "")
         ids = payload.get("allowed_ids")
         if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
@@ -150,7 +154,8 @@ def build_multirepo_router() -> APIRouter:
 
     @router.post("/v1/github/repos/recheck")
     @permit(P.REPOSITORY_REGISTER, scope=Scope.project(body="project_id"))
-    def recheck_all(request: Request, payload: dict = Body(...)) -> Any:
+    def recheck_all(request: Request, payload: OptionalProjectBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "")
         try:
             with begin() as db:
@@ -163,7 +168,8 @@ def build_multirepo_router() -> APIRouter:
 
     @router.post("/v1/github/repos/{repo_id}/check")
     @permit(P.REPOSITORY_REGISTER, scope=Scope.project(body="project_id"))
-    def check_repo(repo_id: str, request: Request, payload: dict = Body(...)) -> Any:
+    def check_repo(repo_id: str, request: Request, payload: OptionalProjectBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "")
         try:
             with begin() as db:
@@ -184,7 +190,8 @@ def build_multirepo_router() -> APIRouter:
 
     @router.put("/v1/projects/{project_id}/repos/{repo_id}")
     @permit(P.REPOSITORY_MANAGE, scope=Scope.project(path="project_id"))
-    def project_repo_put(project_id: str, repo_id: str, request: Request, payload: dict = Body(default={})) -> Any:
+    def project_repo_put(project_id: str, repo_id: str, request: Request, payload: ProjectRepoPutBody = Body(default=None)) -> Any:
+        payload = payload.payload() if payload is not None else {}  # the dict it always read
         try:
             with begin() as db:
                 added = project_repos.binding_for(db, project_id, repo_id) is None
@@ -208,7 +215,8 @@ def build_multirepo_router() -> APIRouter:
 
     @router.put("/v1/projects/{project_id}/repo-mode")
     @permit(P.REPOSITORY_MANAGE, scope=Scope.project(path="project_id"))
-    def project_repo_mode(project_id: str, request: Request, payload: dict = Body(...)) -> Any:
+    def project_repo_mode(project_id: str, request: Request, payload: ProjectRepoModeBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         try:
             with begin() as db:
                 project_repos.set_mode(db, project_id, str(payload.get("repo_mode") or ""), actor=_actor(request))
@@ -255,7 +263,8 @@ def build_multirepo_router() -> APIRouter:
 
     @router.put("/v1/apps/{app_key}/components")
     @permit(P.REPOSITORY_MANAGE, scope=Scope.project(body="project_id"))
-    def put_components(app_key: str, request: Request, payload: dict = Body(...)) -> Any:
+    def put_components(app_key: str, request: Request, payload: AppComponentsBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "")
         try:
             with begin() as db:
@@ -273,7 +282,8 @@ def build_multirepo_router() -> APIRouter:
 
     @router.post("/v1/projects/{project_id}/suggest-components")
     @permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"), readonly_post=True)
-    def suggest_components(project_id: str, payload: dict = Body(...)) -> Any:
+    def suggest_components(project_id: str, payload: SuggestComponentsBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         ids = payload.get("binding_ids") or payload.get("repo_ids") or []
         if not isinstance(ids, list):
             return JSONResponse({"error": "bad_request", "message": "binding_ids is a list."}, status_code=422)
@@ -362,9 +372,10 @@ def build_multirepo_router() -> APIRouter:
 
     @router.post("/v1/apps/{app_key}/change-sets")
     @permit(P.CODE_TASK_CREATE, scope=Scope.project(body="project_id"))
-    def start_change_set(app_key: str, request: Request, payload: dict = Body(...)) -> Any:
+    def start_change_set(app_key: str, request: Request, payload: ChangeSetStartBody = Body(...)) -> Any:
         """"New change" on a multi-repo app. A person without a grant covering exactly the app's
         repositories gets 409 consent_required with the `multirepo` details (the consent sheet)."""
+        payload = payload.payload()  # the dict it always read (documented fields)
         from boss_engine.context import EngineContext
 
         project_id = str(payload.get("project_id") or "")
@@ -394,7 +405,8 @@ def build_multirepo_router() -> APIRouter:
 
     @router.post("/v1/change-sets/{cs_id}/cross-check")
     @permit(P.CODE_TASK_STEER, scope=Scope.project(body="project_id"))
-    def rerun_cross_check(cs_id: str, request: Request, payload: dict = Body(...)) -> Any:
+    def rerun_cross_check(cs_id: str, request: Request, payload: OptionalProjectBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         from boss_engine.multirepo import cross_check
 
         project_id = str(payload.get("project_id") or "")
@@ -414,7 +426,8 @@ def build_multirepo_router() -> APIRouter:
 
     @router.post("/v1/change-sets/{cs_id}/stop")
     @permit(P.CODE_TASK_STEER, scope=Scope.project(body="project_id"))
-    def stop_change_set(cs_id: str, request: Request, payload: dict = Body(...)) -> Any:
+    def stop_change_set(cs_id: str, request: Request, payload: OptionalProjectBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "")
         try:
             with begin() as db:
@@ -438,9 +451,10 @@ def build_multirepo_router() -> APIRouter:
 
     @router.post("/v1/change-sets/{cs_id}/merge")
     @permit(P.GITHUB_MERGE, scope=Scope.project(body="project_id"))
-    def merge_change_set(cs_id: str, request: Request, payload: dict = Body(...)) -> Any:
+    def merge_change_set(cs_id: str, request: Request, payload: OptionalProjectBody = Body(...)) -> Any:
         """A person merges an approved set by hand. A non-human caller is held for a person's
         confirmation (`merge`); the worker uses /merge/execute under its job's lease instead."""
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "")
         try:
             with begin() as db:
@@ -453,10 +467,11 @@ def build_multirepo_router() -> APIRouter:
 
     @router.post("/v1/change-sets/{cs_id}/merge/execute")
     @permit(P.WORKER_LEASE)
-    def execute_change_set_merge(cs_id: str, request: Request, payload: dict = Body(...)) -> Any:
+    def execute_change_set_merge(cs_id: str, request: Request, payload: WorkerLeaseRunBody = Body(...)) -> Any:
         """The `change_set.merge` job (the worker hands it here after the one approval). A worker
         lease protocol: only the worker principal, only under the job's live lease, only for the
         set and decision the job was queued for (multirepo/merge.py execute_job)."""
+        payload = payload.payload()  # the dict it always read (documented fields)
         from apps.api.app.main import require_worker_principal
 
         require_worker_principal()
@@ -486,8 +501,9 @@ def build_multirepo_router() -> APIRouter:
 
     @router.post("/v1/change-sets/{cs_id}/deploy")
     @permit(P.DEPLOYMENT_CREATE, scope=Scope.project(body="project_id"))
-    def deploy_change_set(cs_id: str, request: Request, payload: dict = Body(...)) -> Any:
+    def deploy_change_set(cs_id: str, request: Request, payload: OptionalProjectBody = Body(...)) -> Any:
         """"Deploy all": a merged set whose plan was waiting for somewhere to ship."""
+        payload = payload.payload()  # the dict it always read (documented fields)
         from .routers.identity_access import require_production
 
         project_id = str(payload.get("project_id") or "")
@@ -504,8 +520,9 @@ def build_multirepo_router() -> APIRouter:
 
     @router.post("/v1/change-sets/{cs_id}/rollback")
     @permit(P.DEPLOYMENT_ROLLBACK, scope=Scope.project(body="project_id"))
-    def rollback_change_set(cs_id: str, request: Request, payload: dict = Body(...)) -> Any:
+    def rollback_change_set(cs_id: str, request: Request, payload: OptionalProjectBody = Body(...)) -> Any:
         """"Roll back all": every component of the release back to its previous release."""
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "")
         try:
             with begin() as db:

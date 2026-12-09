@@ -46,6 +46,7 @@ from boss_engine.identity.authn import SESSION_COOKIE, AuthnError, authenticate
 from boss_engine.identity.authn_support import default_org_id, public_origin
 
 from .identity_auth import credentials, current_context, refusal
+from ..request_bodies import GithubAccountAllowBody
 
 
 class _Body(BaseModel):
@@ -467,7 +468,8 @@ def build_identity_github_router() -> APIRouter:
 
     @router.post("/v1/identity/github/accounts/allow")
     @permit(P.REPOSITORY_REGISTER, scope=Scope.project(body="project_id"))
-    def account_allow(request: Request, payload: dict = Body(...)):
+    def account_allow(request: Request, payload: GithubAccountAllowBody = Body(...)):
+        payload = payload.payload()  # the dict it always read (documented fields)
         try:
             body = AccountAllowBody.model_validate(payload)
         except ValidationError:

@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -999,16 +1000,39 @@ def test_community_snapshot_maps_every_operator_operation():
     contract = community_path if community_path.exists() else ROOT / "api" / "openapi.yaml"
     document = yaml.safe_load(contract.read_text(encoding="utf-8"))
     records = tui.operation_records(document)
-    assert len(records) == 983
     operator_records = [record for record in records if record["path"].startswith("/v1/")]
-    assert len(operator_records) == 970
-    assert all(record["addressable"] for record in operator_records)
+    assert len(operator_records) > 2000, "the contract is the mounted Community API, not a sample"
+    assert all(record["addressable"] for record in operator_records), [
+        (r["method"], r["path"], r["limitation"]) for r in operator_records if not r["addressable"]][:5]
     assert len({record["operation_id"] for record in records}) == len(records)
     assert all(record["operation_id"] == record["runtime_operation_id"] for record in records)
+    keys = {(record["method"], record["path"]) for record in records}
+    assert ("POST", "/v1/projects/{project_id}/work/staffing/judge") in keys
+    # The pages say the contract's own numbers (not a release's old ones).
+    total, operator = len(records), len(operator_records)
+    said = lambda n: (f"{n:,}", str(n))  # noqa: E731
     features = (ROOT / "docs/community/FEATURES.md").read_text(encoding="utf-8")
     terminal = (ROOT / "docs/community/TERMINAL_CAPABILITY_MATRIX.md").read_text(encoding="utf-8")
-    assert "983" in features and "986" not in features
-    assert "983" in terminal and "970" in terminal and "986" not in terminal
+    assert any(f"All {n} mounted Community operations" in features for n in said(total))
+    assert any(f"**{n}**" in terminal for n in said(total))
+    assert any(f"**{n}**" in terminal for n in said(operator))
+    assert any(f"checks all {n} Community snapshot operations" in terminal for n in said(total))
+
+
+def test_the_community_contract_is_the_mounted_api():
+    """api/openapi.yaml is written from the routes the Community API mounts, never by hand: a
+    route added without it fails here, with the command that writes it."""
+    if (ROOT / "api" / "openapi.community.yaml").exists():
+        pytest.skip("the Enterprise source keeps the Community contract at openapi.community.yaml")
+    if importlib.util.find_spec("fastapi") is None:
+        pytest.skip("API dependencies are not installed")
+    env = os.environ.copy()
+    env.pop("DATABASE_URL", None)
+    env["PYTHONPATH"] = os.pathsep.join((str(ROOT), str(ROOT / "engine")))
+    result = subprocess.run([sys.executable, "scripts/export_community_openapi.py", "--check"],
+                            cwd=ROOT, env=env, capture_output=True, text=True, timeout=120,
+                            check=False)
+    assert result.returncode == 0, result.stderr[-600:]
 
 
 def test_private_snapshot_maps_every_operator_operation_except_inbound_callbacks():
@@ -1056,8 +1080,15 @@ print(json.dumps({'openapi': len(records), 'operator': len(operator)}))
         capture_output=True, text=True, timeout=30, check=False,
     )
     assert result.returncode == 0, result.stderr
-    counts = json.loads(result.stdout)
-    assert counts == {"openapi": 983, "operator": 970}
+    # The last line is the script's (the API's import logs its route coverage before it).
+    counts = json.loads(result.stdout.strip().splitlines()[-1])
+    yaml = pytest.importorskip("yaml")
+    contract = tui.operation_records(yaml.safe_load(
+        (ROOT / "api" / "openapi.yaml").read_text(encoding="utf-8")))
+    if not (ROOT / "api" / "openapi.community.yaml").exists():
+        # The live Community API and its written contract are the same operations.
+        assert counts["openapi"] == len(contract)
+    assert counts["operator"] > 2000
 
 
 def test_schedule_edit_uses_typed_op_input_and_returns_the_api_result():
@@ -1691,3 +1722,180 @@ def test_without_a_public_address_the_link_is_the_console_path():
         "Give consent in the BOSS console at /account/agents?consent=pcn_x"
     assert tui.consent_refusal("not json") is None
     assert tui.consent_refusal(json.dumps({"detail": CONSENT_409})).startswith("Nothing ran")
+
+
+# ---- multipart forms: a file only where the contract says a field takes one ------------------------
+
+_UPLOAD_DOC = {"paths": {"/v1/factory/attachments": {"post": {
+    "requestBody": {"content": {"multipart/form-data": {"schema": {
+        "$ref": "#/components/schemas/Upload"}}}}}}},
+    "components": {"schemas": {"Upload": {"type": "object", "properties": {
+        # both spellings of a binary field: FastAPI's newer contentMediaType and the older format
+        "file": {"anyOf": [{"type": "array", "items": {
+            "type": "string", "contentMediaType": "application/octet-stream"}}, {"type": "null"}]},
+        "spec": {"type": "array", "items": {"type": "string", "format": "binary"}},
+        "drive_source_id": {"type": "string"}}}}}}
+
+
+def _parts(body: bytes) -> dict[str, list[bytes]]:
+    out: dict[str, list[bytes]] = {}
+    for chunk in body.split(b"--boss-")[1:]:
+        head, _, value = chunk.partition(b"\r\n\r\n")
+        found = re.search(rb'name="([^"]+)"', head)
+        if found:
+            out.setdefault(found.group(1).decode(), []).append(value.rsplit(b"\r\n", 1)[0])
+    return out
+
+
+def test_the_contract_names_the_file_fields_in_either_spelling():
+    fields = tui.multipart_file_fields(_UPLOAD_DOC, _UPLOAD_DOC["paths"]["/v1/factory/attachments"]
+                                       ["post"]["requestBody"])
+    assert fields == {"file", "spec"}
+    yaml = pytest.importorskip("yaml")
+    contract = yaml.safe_load((ROOT / "api" / "openapi.yaml").read_text(encoding="utf-8"))
+    op = contract["paths"]["/v1/factory/attachments"]["post"]
+    assert tui.multipart_file_fields(contract, op["requestBody"]) == {"spec", "file", "image"}
+
+
+def test_an_at_value_in_a_plain_field_is_sent_as_written_and_opens_no_file(monkeypatch):
+    def no_reads(*_a, **_k):
+        raise AssertionError("a plain field never opens a file")
+
+    monkeypatch.setattr(Path, "read_bytes", no_reads)
+    monkeypatch.setattr(Path, "is_file", no_reads)
+    for value in ("@team-drive", "@/etc/hosts"):
+        body, kind = tui._multipart_body({"drive_source_id": value}, frozenset({"file", "spec"}))
+        assert kind.startswith("multipart/form-data; boundary=")
+        assert _parts(body)["drive_source_id"] == [value.encode()]
+
+
+def test_a_file_field_attaches_the_file_and_refuses_a_bare_value(tmp_path):
+    spec = tmp_path / "brief.md"
+    spec.write_bytes(b"# The brief\n")
+    body, _ = tui._multipart_body({"spec": [f"@{spec}"], "drive_source_id": "@team-drive"},
+                                  frozenset({"spec"}))
+    parts = _parts(body)
+    assert parts["spec"] == [b"# The brief\n"] and b'filename="brief.md"' in body
+    assert parts["drive_source_id"] == [b"@team-drive"]
+    with pytest.raises(ValueError, match="takes a file"):
+        tui._multipart_body({"spec": "plain words"}, frozenset({"spec"}))
+    with pytest.raises(ValueError, match="no such file"):
+        tui._multipart_body({"spec": f"@{tmp_path / 'missing.md'}"}, frozenset({"spec"}))
+
+
+def test_a_file_over_the_cap_is_refused_before_it_is_read(tmp_path, monkeypatch):
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * 2048)
+    monkeypatch.setattr(tui, "MULTIPART_FILE_LIMIT_BYTES", 1024)
+    monkeypatch.setattr(Path, "read_bytes", lambda *_a: (_ for _ in ()).throw(
+        AssertionError("a file over the cap is never read")))
+    with pytest.raises(ValueError, match="larger than"):
+        tui._multipart_body({"file": f"@{big}"}, frozenset({"file"}))
+    assert tui.MULTIPART_FILE_LIMIT_BYTES == 1024
+
+
+def test_op_sends_a_multipart_form_with_files_only_in_file_fields(tmp_path):
+    spec = tmp_path / "brief.md"
+    spec.write_bytes(b"brief")
+    sent: list[Any] = []
+
+    def opener(request, timeout=None):
+        if request.full_url.endswith("/openapi.json"):
+            return FakeResponse(200, _UPLOAD_DOC)
+        sent.append((dict(request.header_items()), request.data))
+        return FakeResponse(201, {"stored": 1})
+
+    client = tui.MetatronClient(_config(), urlopen=opener)
+    op_id = tui.stable_operation_id("post", "/v1/factory/attachments")
+    out = client.invoke(op_id, {"body": {"spec": [f"@{spec}"], "drive_source_id": "@team-drive"}})
+    assert out == {"stored": 1}
+    headers, data = sent[0]
+    assert {k.lower(): v for k, v in headers.items()}["content-type"].startswith("multipart/form-data")
+    parts = _parts(data)
+    assert parts["spec"] == [b"brief"] and parts["drive_source_id"] == [b"@team-drive"]
+
+
+def _exporter():
+    spec = importlib.util.spec_from_file_location(
+        "export_community_openapi", ROOT / "scripts" / "export_community_openapi.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_contract_check_reads_what_the_terminal_reads_not_the_bytes():
+    """Another FastAPI renders a file field and a schema's titles differently: not a stale
+    contract. A route, a parameter, a body field or a field's binary-ness that moved: stale."""
+    import copy
+
+    exporter = _exporter()
+    newer = copy.deepcopy(_UPLOAD_DOC)
+    newer["paths"]["/v1/factory/attachments"]["post"]["operationId"] = "x"
+    pinned = copy.deepcopy(newer)
+    exporter.canonical_binary(pinned)
+    file_field = pinned["components"]["schemas"]["Upload"]["properties"]["file"]["anyOf"][0]["items"]
+    assert file_field == {"type": "string", "format": "binary"}, "one canonical form"
+    pinned["components"]["schemas"]["Upload"]["title"] = "Body_upload"   # a rendering detail
+    assert exporter.differences(pinned, newer) == []
+    gone = copy.deepcopy(pinned)
+    del gone["paths"]["/v1/factory/attachments"]
+    assert exporter.differences(gone, newer) == ["missing from the contract: POST /v1/factory/attachments"]
+    as_text = copy.deepcopy(pinned)
+    as_text["components"]["schemas"]["Upload"]["properties"]["spec"] = {"type": "string"}
+    assert exporter.differences(as_text, newer) == ["changed: POST /v1/factory/attachments"]
+    renamed = copy.deepcopy(pinned)
+    props = renamed["components"]["schemas"]["Upload"]["properties"]
+    props["drive_id"] = props.pop("drive_source_id")
+    assert exporter.differences(renamed, newer) == ["changed: POST /v1/factory/attachments"]
+
+
+def test_the_written_contract_has_one_binary_form_and_no_host_names():
+    text = (ROOT / "api" / "openapi.yaml").read_text(encoding="utf-8")
+    assert "contentMediaType: application/octet-stream" not in text
+    assert "format: binary" in text
+    assert "boss-1" not in text, "an internal host name copied from a docstring"
+
+
+_CLEAN_DOC = {"paths": {"/v1/infra/storage/clean": {"post": {
+    "operationId": "x",
+    "parameters": [{"in": "query", "name": "limit", "required": False, "schema": {"type": "integer"}}],
+    # an optional body: FastAPI writes it as anyOf [$ref, null]
+    "requestBody": {"content": {"application/json": {"schema": {
+        "anyOf": [{"$ref": "#/components/schemas/CleanBody"}, {"type": "null"}]}}}}}}},
+    "components": {"schemas": {"CleanBody": {"type": "object", "required": ["project_id"],
+                                              "properties": {"project_id": {"type": "string"},
+                                                             "host_id": {"type": "string"}}}}}}
+
+
+def test_the_contract_check_sees_drift_in_an_optional_body_required_flags_and_parameter_types():
+    import copy
+
+    exporter = _exporter()
+    assert exporter.differences(copy.deepcopy(_CLEAN_DOC), _CLEAN_DOC) == []
+    renamed = copy.deepcopy(_CLEAN_DOC)
+    props = renamed["components"]["schemas"]["CleanBody"]["properties"]
+    props["host"] = props.pop("host_id")
+    assert exporter.differences(renamed, _CLEAN_DOC) == ["changed: POST /v1/infra/storage/clean"]
+    unrequired = copy.deepcopy(_CLEAN_DOC)
+    unrequired["components"]["schemas"]["CleanBody"]["required"] = []
+    assert exporter.differences(unrequired, _CLEAN_DOC) == ["changed: POST /v1/infra/storage/clean"]
+    retyped = copy.deepcopy(_CLEAN_DOC)
+    retyped["paths"]["/v1/infra/storage/clean"]["post"]["parameters"][0]["schema"] = {"type": "string"}
+    assert exporter.differences(retyped, _CLEAN_DOC) == ["changed: POST /v1/infra/storage/clean"]
+
+
+def test_the_contract_check_sees_the_reviewers_two_drifts_in_the_written_contract():
+    import copy
+
+    yaml = pytest.importorskip("yaml")
+    exporter = _exporter()
+    contract = yaml.safe_load((ROOT / "api" / "openapi.yaml").read_text(encoding="utf-8"))
+    schemas = contract["components"]["schemas"]
+    assert exporter.differences(copy.deepcopy(contract), contract) == []
+    for name, change in (("CleanBody", lambda s: s["properties"].update(
+                              {"host": s["properties"].pop("host_id")})),
+                         ("A2AAcknowledgeRequest", lambda s: s.update({"required": []}))):
+        assert name in schemas, name
+        drifted = copy.deepcopy(contract)
+        change(drifted["components"]["schemas"][name])
+        assert exporter.differences(drifted, contract), f"{name} drift not seen"

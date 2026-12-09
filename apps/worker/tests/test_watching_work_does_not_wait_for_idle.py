@@ -13,6 +13,7 @@ finished the step in 6 seconds. Nothing was wrong with the tick — it was never
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 from pathlib import Path
 
@@ -54,7 +55,9 @@ def test_the_sweeper_uses_its_own_client():
     """The main loop is using the other one on another thread, and an HTTP session shared
     across threads is a race nobody wants to debug at 2am."""
     body = inspect.getsource(worker._run_background_sweeps)
-    assert "ControlPlaneClient(settings.control_plane_url" in body
+    # Its own client, built here (with the worker's rotating credential provider, BOSSAPP-1536),
+    # never the main loop's: whitespace is the formatter's, not the guard's.
+    assert re.search(r"client\s*=\s*ControlPlaneClient\(\s*settings\.control_plane_url\b", body)
     assert "client.close()" in body
 
 

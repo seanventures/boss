@@ -41,10 +41,6 @@ class SettingsBody(Body):
     why: Optional[str] = None
 
 
-class TakeBody(BaseModel):
-    pass
-
-
 class PreviewEditBody(Body):
     send_id: str
     body: Optional[str] = None
@@ -152,7 +148,8 @@ def build_self_fix_router(
 
     @router.post("/v1/self-fixes/tickets/{ticket_id}/take")
     @permit(P.SELF_FIX_TICKET_READ, scope=Scope.org())
-    def take_ticket(ticket_id: str, payload: TakeBody) -> dict:
+    def take_ticket(ticket_id: str) -> dict:
+        """Take the ticket: it takes no input (a body sent is ignored)."""
         require_self_installer()
         with begin(engine) as c:
             try:

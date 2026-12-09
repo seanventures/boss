@@ -16,6 +16,7 @@ from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse
 
 from boss_engine.identity import P, Scope, permit
+from .request_bodies import InvoiceImportBody, SubscriptionPriceBody
 
 
 def _refuse(status: int, error: str, detail: str = "") -> JSONResponse:
@@ -81,7 +82,8 @@ def build_subscription_fees_router(engine_getter: Optional[Callable[[], Any]] = 
 
     @router.post("/v1/subscription-prices", status_code=201)
     @permit(P.BUDGET_MANAGE, scope=Scope.project(body="project_id"))
-    def set_subscription_price(request: Request, payload: dict = Body(...)) -> Any:
+    def set_subscription_price(request: Request, payload: SubscriptionPriceBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         body = payload or {}
         try:
             with _engine().begin() as c:
@@ -98,7 +100,8 @@ def build_subscription_fees_router(engine_getter: Optional[Callable[[], Any]] = 
 
     @router.post("/v1/invoices/import", status_code=201)
     @permit(P.BUDGET_MANAGE, scope=Scope.project(body="project_id"))
-    def import_invoice(request: Request, payload: dict = Body(...)) -> Any:
+    def import_invoice(request: Request, payload: InvoiceImportBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         body = payload or {}
         try:
             with _engine().begin() as c:

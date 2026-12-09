@@ -29,6 +29,7 @@ from boss_engine.identity.authn_support import emit, public_origin, send_mail
 from boss_engine.identity.principal import AuthContext
 
 from .identity_auth import current_context, error, refusal
+from ..request_bodies import IdentityUserUpdateBody, ServiceAccountUpdateBody
 
 
 class _Body(BaseModel):
@@ -275,7 +276,8 @@ def build_identity_people_router() -> APIRouter:
 
     @router.patch("/v1/identity/users/{user_id}")
     @permit(P.USER_UPDATE)
-    def update_user(user_id: str, request: Request, raw: dict[str, Any]):
+    def update_user(user_id: str, request: Request, raw: IdentityUserUpdateBody):
+        raw = raw.payload()  # the dict it always read (documented fields)
         extra = users.strip_unknown(raw.keys(), users.UPDATABLE_FIELDS)
         if extra:
             # Mass assignment (A36): role, org_id, status, kind... are refused, never ignored.
@@ -620,7 +622,8 @@ def build_identity_people_router() -> APIRouter:
 
     @router.patch("/v1/identity/service-accounts/{sa_id}")
     @permit(P.SERVICE_ACCOUNT_MANAGE)
-    def update_service_account(sa_id: str, request: Request, raw: dict[str, Any]):
+    def update_service_account(sa_id: str, request: Request, raw: ServiceAccountUpdateBody):
+        raw = raw.payload()  # the dict it always read (documented fields)
         if "name" in raw and "display_name" not in raw:      # the console's name for it
             raw = {**{k: v for k, v in raw.items() if k != "name"}, "display_name": raw["name"]}
         if users.strip_unknown(raw.keys(), service_accounts.UPDATABLE_FIELDS):
