@@ -198,7 +198,8 @@ export function repoRefusal(e: unknown): { code: string; sentence: string } {
 
 /** Compare opens on something to compare: the default branch against the newest other branch
  *  (one click from the tab to a diff). Null when the repository has one branch. */
-export function defaultCompare(refs: Pick<RepoRefsResponse, "branches" | "default_branch"> | null, picked: string | null = null): { base: string; head: string } | null {
+export function defaultCompare(refs: Pick<RepoRefsResponse, "branches" | "default_branch"> | null, picked: string | null = null,
+                               prs: readonly RepoPr[] | null = null): { base: string; head: string } | null {
   if (!refs) return null;
   const main = refs.default_branch ?? refs.branches.find((b) => b.default)?.name ?? refs.branches[0]?.name ?? null;
   if (!main) return null;
@@ -206,7 +207,14 @@ export function defaultCompare(refs: Pick<RepoRefsResponse, "branches" | "defaul
   if (picked && picked !== main) return { base: main, head: picked };
   const others = refs.branches.filter((b) => b.name !== main);
   if (!others.length) return null;
-  const newest = [...others].sort((x, y) => (y.date ?? "").localeCompare(x.date ?? ""))[0];
+  // WORK STILL OPEN, NOT WORK ALREADY MERGED (re-walk 5, R5-6): Compare opened on a merged PR's
+  // branch and offered "Open a PR" — a duplicate for work that landed. A branch whose PRs all
+  // merged or closed is passed over while another branch is still open; with none, the newest.
+  const done = new Set((prs ?? []).filter((p) => p.state !== "open" && p.branch
+    && !(prs ?? []).some((q) => q.state === "open" && q.branch === p.branch)).map((p) => p.branch as string));
+  const live = others.filter((b) => !done.has(b.name));
+  const pool = live.length ? live : others;
+  const newest = [...pool].sort((x, y) => (y.date ?? "").localeCompare(x.date ?? ""))[0];
   return { base: main, head: newest.name };
 }
 
@@ -436,6 +444,13 @@ export function shownLayout(picked: "unified" | "split", narrow: boolean): "unif
 /** The open PR that covers this compare: same head branch (or head sha) and the same base. */
 export function prForCompare(prs: RepoPr[], b: string, h: string, headSha?: string | null): RepoPr | null {
   return prs.find((p) => p.state === "open" && (p.branch === h || (!!headSha && p.head_sha === headSha))
+                         && (!p.base_branch || p.base_branch === b)) ?? null;
+}
+
+/** The MERGED PR that carried this compare's head into its base (R5-6): "Merged in PR #n", never
+ *  "Open a PR" for work that already landed. */
+export function mergedPrFor(prs: RepoPr[], b: string, h: string, headSha?: string | null): RepoPr | null {
+  return prs.find((p) => p.state === "merged" && (p.branch === h || (!!headSha && p.head_sha === headSha))
                          && (!p.base_branch || p.base_branch === b)) ?? null;
 }
 
