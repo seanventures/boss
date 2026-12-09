@@ -8606,6 +8606,9 @@ a.agent-chip-name:hover { text-decoration: underline; }
 .split-action-main:hover:not(:disabled), .split-action-caret:hover:not(:disabled) {
   filter: brightness(1.07);
 }
+/* A pop-over portalled onto the body and placed fixed from its anchor (components/anchored-pop.tsx):
+   above every sheet and dialog it can open from, under toasts and tooltips. */
+.ap-pop { z-index: calc(var(--z-toast) - 1); box-sizing: border-box; overscroll-behavior: contain; }
 .split-action-menu {
   /* FIXED, AND ON THE BODY. Positioned from the button's rect by split-action.tsx: the composer
      box has a backdrop-filter, so anything inside it is trapped in that stacking context and
