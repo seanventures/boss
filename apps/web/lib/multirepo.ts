@@ -195,9 +195,10 @@ const asComponents = (v: Record<string, unknown>): AppComponents | null =>
 
 export const multirepo = {
   registry: (projectId: string) => shaped(idGet(`/v1/github/repos?${q(projectId)}`), asRegistry),
-  /** A background re-read of the repos' push dates (an effect, never a press): it never opens
-   *  "Confirm it's you" — a lapsed second factor keeps the rows as they were. */
-  refresh: (projectId: string) => shaped(idFetch("POST", "/v1/github/repos/refresh", { project_id: projectId }, { background: true }), asRegistry),
+  /** Re-read the repos from GitHub (their push dates). `repository:register` is a step-up
+   *  permission, so this is only ever a PRESS (re-walk 4, R4-7: opening a sheet sent it and drew a
+   *  silent 401 step_up_required): a lapsed second factor opens "Confirm it's you". */
+  refresh: (projectId: string) => shaped(idFetch("POST", "/v1/github/repos/refresh", { project_id: projectId }), asRegistry),
   setAllowed: (projectId: string, id: string, allowed: boolean) =>
     idPatch<RegistryRepo>(`/v1/github/repos/${enc(id)}`, { project_id: projectId, allowed }),
   saveAllowed: (projectId: string, allowedIds: string[]) =>

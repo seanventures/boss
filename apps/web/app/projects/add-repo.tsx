@@ -23,7 +23,7 @@ import { Drawer, Ico } from "./kit";
 import "../start-project/start-project.css";
 
 export function AddRepoDrawer({ projectId, onClose, onAdded }: { projectId: string; onClose: () => void; onAdded?: () => void }) {
-  const { registry, loadError, account, setAccount } = useRegistry(projectId);
+  const { registry, loadError, account, setAccount, readDates, readingDates, datesError } = useRegistry(projectId);
   const guarded = useGuardedCall();
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState("");
@@ -76,7 +76,7 @@ export function AddRepoDrawer({ projectId, onClose, onAdded }: { projectId: stri
               </div>
             )}>
       <div className="px-add-repo" data-testid="px-add-repo-picker">
-        <RepoPicker registry={registry} loadError={loadError} account={account} onAccount={(a) => { setAccount(a); setPicked(""); }}
+        <RepoPicker registry={registry} loadError={loadError} account={account} dates={{ read: readDates, reading: readingDates, error: datesError }} onAccount={(a) => { setAccount(a); setPicked(""); }}
                     query={query} onQuery={setQuery} picked={picked} onPick={(id) => { setPicked(id); setSaid(null); }}
                     addAccount={addAccount} here={here} testid="px-add-repo" />
         {said ? (
