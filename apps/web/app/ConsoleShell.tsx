@@ -511,7 +511,7 @@ function ConsoleShellInner({
   title,
   children,
 }: ConsoleShellProps) {
-  const { check, me } = useIdentity();
+  const { check, me, org: orgPermissions } = useIdentity();
   /** Can the viewer open this area? S2's declaration, else the draft (lib/identity/area-access). */
   const areaCan = useCallback((id: AreaId) => {
     const access = accessForArea(id);
@@ -898,10 +898,14 @@ function ConsoleShellInner({
     if (href === here) router.replace(href, { scroll: false });
     else router.push(href, { scroll: false });
     window.setTimeout(() => {
+      // Landed already (the landing effect clears it), or another navigation took over.
       if (softAsked.current?.key !== key || softAsked.current.at !== now) return;
-      const arrived = `${window.location.pathname}${window.location.search}${window.location.hash}` === href
+      // ARRIVED IS AREA AND PROJECT, NOT THE WHOLE URL: an area writes its own params as soon as
+      // it mounts (Workflows' `&tab=`, a run opened, a filter, the dock's one-shot keys), and an
+      // exact-URL test took that for a navigation that never came and reloaded the page.
+      const arrived = softNavigationLanded(href, window.location.pathname, window.location.search)
         && (!loadedRef.current || loadedRef.current.includes(new URLSearchParams(href.split("?")[1] ?? "").get("area") ?? ""));
-      if (arrived) return;
+      if (arrived) { softAsked.current = null; return; }
       // Next left it uncommitted: the page load this replaced, bounded rather than a dead click.
       window.location.assign(href);
     }, softFallbackMs());
@@ -978,6 +982,10 @@ function ConsoleShellInner({
   useEffect(() => {
     if (softPending && softNavigationLanded(softPending, window.location.pathname, queryString)) {
       setSoftPending(null);
+      // Landed: the fallback stands down, and a draft typed in the area left behind went with it
+      // (the dock, outside every area, keeps its own), so the next move is soft again.
+      softAsked.current = null;
+      typedSinceLoad.current = false;
     }
   }, [softPending, queryString, renderToken]);
   const activeLoading = (!!loadedAreas && !loadedAreas.includes(active)) || softPending !== null;
@@ -1181,6 +1189,9 @@ function ConsoleShellInner({
       // would; the areas on screen are keyed by project, so nothing of the old one survives.
       if (!isInConsoleLink(`?${url.searchParams}`, linkOpts)) {
         if (!isSoftLoadLink(`?${url.searchParams}`, linkOpts)) return;
+        // SOMETHING TYPED ON SCREEN: the link is left to the browser, as before soft loads — the
+        // console never quietly carries a draft into another project.
+        if (typedSinceLoad.current) return;
         for (const key of IDENTITY_PARAMS) {
           if (url.searchParams.get(key)) continue;
           const mine = new URLSearchParams(window.location.search).get(key);
@@ -1356,6 +1367,39 @@ function ConsoleShellInner({
     window.history.pushState({}, "", url.toString());
     window.dispatchEvent(new PopStateEvent("popstate"));
   }, []);
+
+  // A NEW PERSON OR A NEW ROLE IN THIS DOCUMENT RE-RENDERS FROM THE SERVER. Rail moves are soft
+  // now and Next keeps each visited area's render for 60 s (next.config staleTimes), so an area
+  // rendered for the old role could be served from that cache with the old gating. A refresh
+  // (router.refresh, through the coordinator) re-renders this area and empties that cache.
+  const identityKey = `${me?.principal_id ?? ""}|${orgPermissions?.epoch ?? ""}`;
+  const seenIdentity = useRef(identityKey);
+  useEffect(() => {
+    if (seenIdentity.current === identityKey) return;
+    seenIdentity.current = identityKey;
+    refreshCoordinator.request("now");
+  }, [identityKey, refreshCoordinator]);
+
+  // ANOTHER PROJECT CLOSES THE DOCK (a project switch is a soft navigation now, so the shell and
+  // its dock outlive it). Its run, role, question and thread were about the project left behind;
+  // kept open, a reply would go out with the new project's id and the old thread's.
+  const dockProject = useRef(scope.projectId ?? scope.project);
+  useEffect(() => {
+    const now = scope.projectId ?? scope.project;
+    if (dockProject.current === now) return;
+    dockProject.current = now;
+    setDockedRun(null); setDockAsk(""); setDockRole(""); setDockRoleKey(""); setDockAct("");
+    setDockDiscussing(false);
+    setMountedSlice(null);
+    try {
+      const url = new URL(window.location.href);
+      let changed = false;
+      for (const k of ["agent", "dock_mode", "dock_role", "dock_role_key", "dock_act", "dock_ask", "dock_fresh"]) {
+        if (url.searchParams.has(k)) { url.searchParams.delete(k); changed = true; }
+      }
+      if (changed) window.history.replaceState(null, "", url.toString());
+    } catch { /* non-browser */ }
+  }, [scope.projectId, scope.project]);
 
   // ANNOUNCE THE URL ONCE IT IS TRUE, NOT WHEN IT WAS ASKED FOR.
   //
@@ -1959,7 +2003,8 @@ function ConsoleShellInner({
           })() : children}
           </React.Fragment>
           {mountedSlice ? (
-            <MountedSlice id={mountedSlice} projectId={scope.projectId ?? ""} actor={scope.actor} />
+            <MountedSlice key={`${scope.projectId ?? scope.project}:${mountedSlice}`}
+                          id={mountedSlice} projectId={scope.projectId ?? ""} actor={scope.actor} />
           ) : null}
         </main>
         </ActiveAreaContext.Provider>
@@ -2024,9 +2069,10 @@ function ConsoleShellInner({
                          fresh={startFresh}
                          roleKey={dockDiscussing ? undefined : dockRoleKey || undefined}
                          actId={dockAct || undefined}
+                         // AND THE PROJECT: a conversation never outlives the project it was in.
                          key={dockChatKey({ agent: dockedRun, ask: dockAsk, role: dockRole,
-                                            discussing: dockDiscussing,
-                                            roleKey: dockRoleKey, actId: dockAct, fresh: dockFresh })} />
+                                            discussing: dockDiscussing, roleKey: dockRoleKey, actId: dockAct,
+                                            fresh: dockFresh, projectId: scope.projectId ?? scope.project })} />
             </div>
           </aside>
         ) : null}

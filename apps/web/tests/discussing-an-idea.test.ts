@@ -83,7 +83,7 @@ describe("a discussion is a new conversation with nobody in particular", () => {
     expect(HERO).toContain("fresh: true");
     expect(SHELL).toContain("setDockFresh((n) => n + 1)");
     // The bump is part of the chat's mount key (see dockChatKey), so a fresh press remounts.
-    expect(SHELL).toContain("fresh: dockFresh })");
+    expect(SHELL).toMatch(/fresh: dockFresh[,\s}]/);
   });
 
   it("and the fresh flag is consumed once, not left in the URL", () => {

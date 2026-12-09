@@ -42,7 +42,7 @@ export function MetatronCaptain({
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    callAction(loadMetatronCaptainSessionAction, undefined, "assistant:chat")(projectId, actor).then(async (result) => {
+    callAction(loadMetatronCaptainSessionAction, undefined, "assistant:chat", { read: true })(projectId, actor).then(async (result) => {
       if (!alive) return;
       if (result.ok && result.data) {
         const next = mapMetatronCaptainSession(result.data);
@@ -108,7 +108,7 @@ export function MetatronCaptain({
         startTransition(async () => {
           const result = await callAction(createMetatronCaptainGoalAction, undefined, "autopilot:configure")(formData);
           if (result.ok) {
-            const session = await callAction(loadMetatronCaptainSessionAction, undefined, "assistant:chat")(
+            const session = await callAction(loadMetatronCaptainSessionAction, undefined, "assistant:chat", { read: true })(
               projectId,
               actor,
             );

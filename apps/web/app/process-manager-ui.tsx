@@ -4,12 +4,12 @@ import React, { useEffect, useState, useTransition } from "react";
 
 import { formatDateTime } from "../lib/datetime";
 import {
-  loadProcessManagerAction,
   tickProcessManagerAction,
 } from "./process-manager-actions";
 import { SubmitButton } from "./submit-button";
 
 import { callAction } from "../lib/call-action";
+import { readProcessManager } from "../lib/autopilot-reads";
 type ProcessManagerView = {
   apiReachable: boolean;
   blockedReason: string;
@@ -80,7 +80,7 @@ export function ProcessManager({
   };
 
   const reload = () =>
-    callAction(loadProcessManagerAction, undefined, "autopilot:read")(projectId).then((result) => {
+    readProcessManager(projectId).then((result) => {
       if (result.ok && result.data) {
         applyResult(result.data);
         return;
@@ -97,7 +97,7 @@ export function ProcessManager({
 
   useEffect(() => {
     let alive = true;
-    callAction(loadProcessManagerAction, undefined, "autopilot:read")(projectId).then((result) => {
+    readProcessManager(projectId).then((result) => {
       if (!alive) return;
       if (result.ok && result.data) {
         applyResult(result.data);

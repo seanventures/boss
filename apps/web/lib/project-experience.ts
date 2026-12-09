@@ -1485,7 +1485,7 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
   const shown = useAreaShown();
   const shownRef = useRef(shown);
   shownRef.current = shown;
-  const kick = useRef<(fresh?: boolean) => void>(() => {});
+  const kick = useRef<(ask?: "fresh" | "own" | null) => void>(() => {});
   const every = opts.everyMs ?? 20_000;
 
   // A URL with a kept answer draws it before the browser paints (a page load: the rail's
@@ -1508,14 +1508,15 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
     let timer: ReturnType<typeof setTimeout> | null = null;
     let gen = 0;
     setState((cur) => (cur === "ready" ? cur : "loading"));
-    const tick = async (mine: number, fresh: boolean) => {
+    // "fresh" after a change (shares the one request sent after it); "own" a person's Retry.
+    const tick = async (mine: number, ask: "fresh" | "own" | null) => {
       if (stopped || mine !== gen) return;
       const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
       let wait = every;
       if (!hidden && isConsoleLive() && shownRef.current) {
         try {
           // ONE request for every reader of this URL asking now (lib/px-cache.ts).
-          const r = await pxGet(url, { fresh });
+          const r = await pxGet(url, { fresh: ask === "fresh", own: ask === "own" });
           if (stopped || mine !== gen) return;
           if (r.ok) {
             if (!r.parsed) throw new Error("BOSS answered with something that is not JSON.");
@@ -1535,18 +1536,18 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
           setState((cur) => (cur === "ready" ? cur : "error"));
         }
       }
-      if (!stopped && mine === gen) timer = setTimeout(() => void tick(mine, false), wait);
+      if (!stopped && mine === gen) timer = setTimeout(() => void tick(mine, null), wait);
     };
-    const restart = (fresh = false) => {
+    const restart = (ask: "fresh" | "own" | null = null) => {
       if (stopped) return;
       if (timer) clearTimeout(timer);
       gen += 1;
-      void tick(gen, fresh);
+      void tick(gen, ask);
     };
     kick.current = restart;
     restart();
     // Something changed: never an answer from before the change.
-    const offChanged = onChanged(() => restart(true));
+    const offChanged = onChanged(() => restart("fresh"));
     const offLive = subscribeConsoleLive((on) => { if (on) restart(); });
     const onVis = () => { if (document.visibilityState === "visible") restart(); };
     document.addEventListener("visibilitychange", onVis);
@@ -1564,8 +1565,8 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
     if (shown && !wasShown.current) kick.current();
     wasShown.current = shown;
   }, [shown]);
-  // Retry: a fresh answer, never one shared from before the press.
-  const refresh = useCallback(() => kick.current(true), []);
+  // Retry: its own request, sent at the press — never one already in flight before it.
+  const refresh = useCallback(() => kick.current("own"), []);
   return { data, state, error, demo: demoMode && Boolean(opts.demo), refresh };
 }
 

@@ -95,15 +95,66 @@ export function endsKeptAnswers(input: RequestInfo | URL, init: RequestInit | un
   }
 }
 
+// ── READ SERVER ACTIONS (review of #506) ─────────────────────────────────────────────────────
+//
+// A server action is a POST whatever it does, so the watcher above must count it as a write —
+// and the console still loads several panels through read actions (the Task Shepherd's 20 s
+// overview, a deployment's 4 s status, a build's activity), each of which emptied every kept
+// answer. Which actions only read is declared in ONE place: the permission each declares
+// (lib/identity/action-permissions.ts, `x:read`), which `callAction` passes. A read action's
+// call opens a claim; the next server-action POST to START takes it and ends nothing. A write
+// action called meanwhile holds every claim off (its POST must end the kept answers), so the
+// worst a race can do is end them once more than needed — never keep one past a write.
+
+let readClaims = 0;
+let writesCalling = 0;
+
+/** Is this permission a read (`deployment:read`, `autopilot:read`)? The one classification. */
+export function isReadPermission(permission: string | undefined | null): boolean {
+  return typeof permission === "string" && /:read$/.test(permission);
+}
+
+/** Run `call` (one server action invocation) as a read or a write, by its declared permission. */
+export async function asServerActionCall<R>(permission: string | undefined | null,
+                                            call: () => Promise<R>): Promise<R> {
+  const read = isReadPermission(permission);
+  if (read) readClaims += 1; else writesCalling += 1;
+  try {
+    return await call();
+  } finally {
+    if (read) readClaims = Math.max(0, readClaims - 1);
+    else writesCalling = Math.max(0, writesCalling - 1);
+  }
+}
+
+function claimRead(): boolean {
+  if (readClaims <= 0 || writesCalling > 0) return false;
+  readClaims -= 1;
+  return true;
+}
+
+function isServerAction(input: RequestInfo | URL, init: RequestInit | undefined): boolean {
+  const method = String(init?.method ?? (typeof Request !== "undefined" && input instanceof Request
+    ? input.method : "GET")).toUpperCase();
+  if (method !== "POST") return false;
+  const headers = init?.headers ?? (typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined);
+  if (!headers) return false;
+  if (typeof Headers !== "undefined" && headers instanceof Headers) return headers.has("next-action");
+  if (Array.isArray(headers)) return headers.some(([k]) => k.toLowerCase() === "next-action");
+  return Object.keys(headers).some((k) => k.toLowerCase() === "next-action");
+}
+
 /** Wrap the current fetch (once per fetch function) so its writes end the kept answers. */
 export function watchWrites(): void {
   if (typeof window === "undefined" || typeof globalThis.fetch !== "function") return;
   const current = globalThis.fetch as Fetch;
   if (current.__bossPxWrites) return;
   const watched: Fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+    // A READ SERVER ACTION is a POST too: claimed at its start (see `asReadAction`), it ends nothing.
+    const read = isServerAction(input, init) && claimRead();
     const response = await current.call(globalThis, input, init);
     try {
-      if (endsKeptAnswers(input, init, response)) pxChanged();
+      if (!read && endsKeptAnswers(input, init, response)) pxChanged();
     } catch { /* never fail a request over the cache */ }
     return response;
   }, { __bossPxWrites: true as const, __bossInner: current });
@@ -234,16 +285,17 @@ function remember(url: string, body: unknown, seq: number): void {
 }
 
 /**
- * GET `url` once for every reader asking now. `fresh` (a console change, a Retry) never joins a
- * request sent before it.
+ * GET `url` once for every reader asking now. `fresh` (after a console change) joins only a
+ * request sent after the last change; `own` (a person's Retry) always sends its own.
  */
-export function pxGet(url: string, opts: { fresh?: boolean } = {}): Promise<PxAnswer> {
+export function pxGet(url: string, opts: { fresh?: boolean; own?: boolean } = {}): Promise<PxAnswer> {
   sameTransport();
   listen();
   const now = Date.now();
   const flying = inflight.get(url);
   // A change makes every reader re-ask at once: they share ONE request sent after the change.
-  if (flying && (!opts.fresh || flying.seq > changedAt)) return flying.p;
+  // `own` (a person's Retry) never joins anything: it is its own request, sent now.
+  if (flying && !opts.own && (!opts.fresh || flying.seq > changedAt)) return flying.p;
   sent += 1;
   order += 1;
   const seq = order;
@@ -270,6 +322,8 @@ export function resetPxCache(): void {
   sent = 0;
   scope = null;
   transport = null;
+  readClaims = 0;
+  writesCalling = 0;
   order = 0;
   changedAt = 0;
 }

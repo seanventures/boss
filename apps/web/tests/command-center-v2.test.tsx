@@ -249,6 +249,21 @@ describe("needs you", () => {
     expect(text('[data-testid="cc2-needs-you-empty"]')).toContain("Nothing needs you");
   });
 
+  it("a first paint that was time-boxed out reads as loading, never as 'Can't reach BOSS'", async () => {
+    // The view's read is still on its way (the server stopped waiting at VIEW_FIRST_PAINT_MS).
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    await mount(page(null, { projectId: "p-first-load", initialError: null }));
+    expect(tid("cc2-loading")).not.toBeNull();
+    expect(tid("cc2-load-error")).toBeNull();
+    expect($('[data-testid="command-center"]')?.getAttribute("data-loading")).toBe("true");
+    expect($('[data-testid="command-center"]')?.hasAttribute("data-stale")).toBe(false);
+    unmount();
+    // A read that failed is still said.
+    await mount(page(null, { projectId: "p-first-load", initialError: "Postgres is not reachable." }));
+    expect(tid("cc2-load-error")).not.toBeNull();
+    expect(tid("cc2-loading")).toBeNull();
+  });
+
   it("coming back to it draws the view it last read at once, never an empty page (soft navigation)", async () => {
     await mount(page(null, { initialWire: view({ attention: [gate()] }), initialError: null }));
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });

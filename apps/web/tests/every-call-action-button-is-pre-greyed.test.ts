@@ -20,20 +20,20 @@ import { isPermission } from "../lib/identity/permissions.gen";
 const ROOT = process.cwd();
 const SCAN = ["app", "components", "lib"];
 
-/** `file action` pairs that are loads (an effect, a poll), not a press. */
+/** `file action` pairs that are loads (an effect, a poll), not a press. A load through a server
+ *  action is a POST, which lib/px-cache.ts must count as a write (it ends every kept answer): a
+ *  new load is a GET through the /v1 proxy instead (lib/autopilot-reads.ts), never a new entry. */
 const LOADS = new Set([
   "app/shepherd-ui.tsx getShepherdOverviewAction",           // the overview's load and refresh after a sweep
   "app/deploy-ui.tsx getDeploymentAction",                   // polls a running deployment's status
   "app/deploy-ui.tsx getDeliveryDefaultsAction",             // reads the default owner on mount
   "app/deploy-ui.tsx listRefsAction",                        // fills the branch list when a repo is chosen
-  "app/focused-agents-ui.tsx loadFocusedAgentsAction",       // the panel's load and refresh
   "app/meeting-room-ui.tsx loadMeetingEvidenceAction",       // loads a meeting's evidence on open
   "app/agent-process-ui.tsx loadAgentProcessTemplatesAction", // the panel's load
   "app/agent-process-ui.tsx loadAgentProcessRunsAction",     // the panel's load
   "app/agent-process-ui.tsx loadAgentProcessRunAction",      // opens a run's detail (a read)
   "app/metatron-captain-ui.tsx loadMetatronCaptainSessionAction", // the session's load
   "app/metatron-captain-ui.tsx loadMetatronTheaterAction",   // the theater's load
-  "app/process-manager-ui.tsx loadProcessManagerAction",     // the panel's load and refresh
   "app/factory/legacy-build-parts.tsx getQaBenchmarkReportAction", // loads a benchmark report
   "app/factory/legacy-build-parts.tsx getCodeTaskActivityAction",  // polls a build's activity
   "app/agents/conversation-sheet.tsx loadConversationMessagesAction", // reads the opened conversation on mount
@@ -63,7 +63,8 @@ function sites(): Site[] {
   for (const file of SCAN.flatMap(files)) {
     if (file === "lib/call-action.ts") continue;
     const src = readFileSync(join(ROOT, file), "utf8");
-    const re = /callAction\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([^,()]+|\([^)]*\)[^,]*))?(?:,\s*"([^"]+)")?\s*\)/g;
+    // A trailing `{ read: true }` (lib/call-action.ts: a read under a non-read permission) is allowed.
+    const re = /callAction\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*([^,()]+|\([^)]*\)[^,]*))?(?:,\s*"([^"]+)")?(?:,\s*\{[^}]*\})?\s*\)/g;
     let m: RegExpExecArray | null;
     while ((m = re.exec(src))) {
       out.push({ file, action: m[1], permission: m[3] ?? null, line: src.slice(0, m.index).split("\n").length });

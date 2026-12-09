@@ -28,7 +28,14 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("../lib/use-agent-identities", () => ({ useLoadIdentities: () => undefined }));
 vi.mock("../lib/agents-live", () => ({ useAttention: () => null }));
-vi.mock("../app/agent-ui", () => ({ AgentChat: () => null }));
+vi.mock("../app/agent-ui", () => ({
+  // The dock's conversation, as far as these tests need it: whose project and thread it is about.
+  AgentChat: ({ projectId, initialTaskId }: { projectId: string; initialTaskId?: string }) => (
+    <div data-testid="dock-chat" data-project={projectId} data-task={initialTaskId ?? ""}>
+      <textarea aria-label="Dock draft" />
+    </div>
+  ),
+}));
 vi.mock("../app/project-strip", () => ({ ProjectStrip: () => null }));
 vi.mock("../app/agents/presence-pill", () => ({ PresencePill: () => null }));
 vi.mock("../app/agents/converse-host", () => ({ ConverseHost: () => null }));
@@ -36,12 +43,12 @@ vi.mock("../components/identity/consent-sheet", () => ({ ConsentHost: () => null
 vi.mock("../components/identity/account-menu", () => ({
   AccountMenu: () => null, IdentityBanners: () => null, signOut: vi.fn(),
 }));
+const who = vi.hoisted(() => ({ me: null as null | { principal_id: string }, org: null as null | { epoch: number } }));
 vi.mock("../components/identity/identity-provider", () => {
   const allowed = { allowed: true, reason: "", needsStepUp: false };
-  const identity = { me: null, check: () => allowed };
   return {
     IdentityProvider: ({ children }: { children: ReactNode }) => children,
-    useIdentity: () => identity,
+    useIdentity: () => ({ me: who.me, org: who.org, check: () => allowed }),
     useCan: () => allowed,
   };
 });
@@ -95,6 +102,7 @@ const go = (area: string) => act(async () => {
 });
 
 beforeEach(() => {
+  who.me = null; who.org = null;
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   router.refresh.mockReset(); router.replace.mockReset(); router.push.mockReset();
@@ -208,4 +216,69 @@ it("which links go soft, and when a navigation has landed", () => {
   expect(isSoftLoadLink("https://github.com/acme/x/pull/1", opts)).toBe(false);
   expect(softNavigationLanded("/?org=o&area=decisions", "/", "area=decisions&org=o")).toBe(true);
   expect(softNavigationLanded("/?project_id=p2&area=project", "/", "project_id=p1&area=project")).toBe(false);
+});
+
+it("a soft move that landed is never reloaded when the area then writes its own params", async () => {
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  expect(loading()).toBeNull();
+  // The area, on mount, writes its own state into the URL (a tab, an open run, a filter).
+  await act(async () => {
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}&tab=pending&run=wfr_9`);
+  });
+  await act(async () => vi.advanceTimersByTime(SOFT_FALLBACK_MS * 2));
+  expect(assigned).toEqual([]);
+  expect(window.location.search).toContain("run=wfr_9");
+});
+
+it("a project switch closes the dock: nothing of A's conversation is on screen or sent for B", async () => {
+  window.history.replaceState(null, "", "/?org=o1&project_id=p1&area=overview&agent=wfr_a1");
+  await act(async () => root.render(<ServerBoundary />));
+  const chat = () => host.querySelector<HTMLElement>("[data-testid='dock-chat']");
+  expect(chat()?.dataset.project).toBe("p1");
+  expect(chat()?.dataset.task).toBe("wfr_a1");
+  const link = document.createElement("a");
+  // A link that keeps the rest of the query (consoleHref does), the dock's run among it.
+  link.setAttribute("href", "/?project_id=p2&area=project&agent=wfr_a1");
+  link.setAttribute("data-console-load", "");
+  host.append(link);
+  await act(async () => { link.click(); });
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  expect(host.querySelector("[data-area='project']")?.textContent).toBe("project of p2");
+  // Closed, not carried: no conversation about A's run is left to send with B's id.
+  expect(chat()).toBeNull();
+  expect(new URLSearchParams(window.location.search).get("agent")).toBeNull();
+});
+
+it("a draft typed in the dock is never carried into another project by a soft switch", async () => {
+  window.history.replaceState(null, "", "/?org=o1&project_id=p1&area=overview&agent=wfr_a1");
+  await act(async () => root.render(<ServerBoundary />));
+  const draft = host.querySelector<HTMLTextAreaElement>("[aria-label='Dock draft']")!;
+  await act(async () => {
+    draft.value = "Half a question about A";
+    draft.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const link = document.createElement("a");
+  link.setAttribute("href", "/?project_id=p2&area=project");
+  link.setAttribute("data-console-load", "");
+  host.append(link);
+  let leftToBrowser = false;
+  const after = (e: Event) => { leftToBrowser = !e.defaultPrevented; e.preventDefault(); };
+  document.addEventListener("click", after);
+  await act(async () => { link.click(); });
+  document.removeEventListener("click", after);
+  // Left to the browser, as before soft loads: never a soft switch that keeps A's thread open.
+  expect(leftToBrowser).toBe(true);
+  expect(router.push).not.toHaveBeenCalled();
+  expect(host.querySelector<HTMLElement>("[data-testid='dock-chat']")?.dataset.project).toBe("p1");
+});
+
+it("a new role in the same document re-renders from the server, so no cached area keeps the old gating", async () => {
+  who.me = { principal_id: "prn_a", display_name: "Ann Operator", avatar_seed: "a", email: "ann@example.test" } as never; who.org = { epoch: 3 };
+  await act(async () => root.render(<ServerBoundary />));
+  expect(router.refresh).not.toHaveBeenCalled();
+  who.org = { epoch: 4 };                                   // a role taken away (the epoch moves)
+  await act(async () => root.render(<ServerBoundary />));
+  expect(router.refresh).toHaveBeenCalledTimes(1);
 });
