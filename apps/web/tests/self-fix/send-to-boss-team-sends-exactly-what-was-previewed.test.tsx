@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /**
- * "Send to BOSS team" (docs/product/BOSS_FIXES_ITSELF.md §7.1–7.4, §10.4): opening it asks BOSS
- * to build and store the exact preview; the sheet shows the title, labels, the diff (not
+ * "Send to BOSS team" (docs/product/BOSS_FIXES_ITSELF.md §7.1–7.4, §10.4): opening it shows the
+ * stored preview, or "Build the preview" asks BOSS to build and store it (a press: step-up); the sheet shows the title, labels, the diff (not
  * editable), the editable body and evidence with their scrubbed counts, the trailers, the dedupe
  * line and where it goes. Send needs the "I checked" tick; editing resets the tick and must be
  * saved first; a private name, address or secret in the diff blocks it; telemetry off leaves only
@@ -18,15 +18,26 @@ const { SendSheet, channelSentence } = await import("../../app/self-fix/send-she
 
 afterEach(unmount);
 
-async function open(state = newState()) {
+/** Opens the sheet and, with no stored preview, presses "Build the preview" (a step-up write is a press). */
+async function open(state = newState(), { build = true } = {}) {
   const calls = fakeSelfFixApi(state);
   await mountAs(<SendSheet projectId="p1" actor="ceo" selfFixId={SFX} onClose={() => {}} />, "owner");
+  if (build && tid("sfx-send-build-go")) await click(tid("sfx-send-build-go"));
   return calls;
 }
 const disabled = (id: string) => (tid(id) as HTMLButtonElement | null)?.disabled;
 
 describe("Send to BOSS team", () => {
-  it("builds the preview when none is stored, and shows exactly what will be sent", async () => {
+  it("with none stored, opening sends no write; Build the preview builds it once (re-walk 4, R4-7 class)", async () => {
+    const calls = await open(newState(), { build: false });
+    expect(opsOf(calls, "preview")).toHaveLength(0);
+    expect(tid("sfx-send-build")).toBeTruthy();
+    await click(tid("sfx-send-build-go"));
+    expect(opsOf(calls, "preview")).toHaveLength(1);
+    expect(tid("sfx-send-build")).toBeNull();
+  });
+
+  it("builds the preview on the press, and shows exactly what will be sent", async () => {
     const calls = await open();
     expect(opsOf(calls, "preview")).toHaveLength(1);
     expect(tid("sfx-send-channel")?.textContent).toBe(

@@ -100,7 +100,7 @@ describe("GitHub access", () => {
     expect(document.querySelector('[data-testid="su-row-github-access"]')!.textContent).toContain("Not reported");
   });
 
-  it("with the App installed, Repository lists what it can reach at once — no token, nothing to press", async () => {
+  it("with the App installed, Repository lists what it can reach on one press — no token, no write on open (R4-7 class)", async () => {
     const view = firstRun();
     const api = fakeApi(view);
     const installed = { ...NONE, mode: "app",
@@ -119,7 +119,12 @@ describe("GitHub access", () => {
     };
     mounted = await mountBoard(view);
     await flush();
-    expect(api.calls.some((c) => c.op === "repo_app")).toBe(true);
+    // repo_app is github:connect, a step-up write: opening never sends it.
+    expect(api.calls.some((c) => c.op === "repo_app")).toBe(false);
+    expect(document.querySelector('[data-testid="gh-connect-ask"]')!.textContent).toContain("GitHub connected, @acme");
+    await click(document.querySelector('[data-testid="gh-connect-list"]') as HTMLElement);
+    await flush();
+    expect(api.calls.filter((c) => c.op === "repo_app")).toHaveLength(1);
     expect(document.querySelector('[data-testid="gh-connect-pick"]')!.textContent).toContain("GitHub connected, @acme");
     expect(document.querySelector('[data-testid="su-repo-option-acme/web"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="su-token-input"]')).toBeNull();

@@ -1,0 +1,38 @@
+/* THE ONE-CHOICE PICKER (components/pick-select.tsx; re-walk 4, R4-9). Tokens only. */
+.ps { display: inline-flex; min-width: 0; max-width: 100%; }
+.ps[data-wide] { display: flex; width: 100%; }
+.ps-btn {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 32px; min-width: 0; max-width: 100%; padding: 4px 10px;
+  border: 1px solid var(--border-strong); border-radius: var(--r); background: var(--surface-2); color: var(--ink);
+  font: inherit; font-size: var(--fs-ui); text-align: left; cursor: pointer;
+}
+.ps[data-wide] .ps-btn { width: 100%; }
+.ps-btn:hover:not(:disabled) { border-color: var(--accent-line); }
+.ps-btn:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 0; border-color: var(--accent); }
+.ps-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.ps-btn > svg:first-child:not(.ps-caret) { flex: none; color: var(--muted); }
+.ps-v { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-note { flex: none; color: var(--faint); font-size: var(--fs-tag); font-variant-numeric: tabular-nums; }
+.ps-caret { flex: none; margin-left: auto; color: var(--muted); }
+
+/* The list: readable width (never narrower than its button, never past the window). */
+.ps-pop {
+  min-width: 12rem; width: max-content; max-width: min(26rem, calc(100vw - 32px)); padding: 4px;
+  border: 1px solid var(--border-strong); border-radius: var(--r-xl); background: var(--surface); box-shadow: var(--shadow);
+}
+.ps-list { display: flex; flex-direction: column; }
+.ps-opt {
+  display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 10px; border: 0; border-radius: var(--r);
+  background: none; color: var(--ink); font: inherit; font-size: var(--fs-ui); text-align: left; cursor: pointer;
+}
+.ps-opt > svg, .ps-tick { flex: none; width: 11px; color: var(--accent-text); }
+.ps-opt:hover:not(:disabled), .ps-opt:focus-visible { background: var(--surface-3); outline: none; }
+.ps-opt[aria-selected="true"] { background: var(--accent-soft); }
+.ps-opt:disabled { color: var(--faint); cursor: not-allowed; }
+.ps-opt .ps-v { white-space: normal; overflow-wrap: anywhere; }
+.ps-opt .ps-note { margin-left: auto; padding-left: 12px; }
+
+/* A thumb reaches every option (the 768 and 400 rules). */
+@media (max-width: 767px) {
+  .ps-btn, .ps-opt { min-height: 44px; }
+}

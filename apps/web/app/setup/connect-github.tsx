@@ -74,17 +74,16 @@ export function ConnectGitHub({ onDone, makeDefault = true, onOtherWays, tokenFo
   // ONLY A FRESH SETUP GETS A NEW APP: once an App exists, builds use it for every repo
   // (github_app.mint_for_run), so an install already on a token or "as me" stays on it.
   const installed = Boolean(status?.app.installed);
-  // INSTALLED: its repos straight away, nothing to press.
-  useEffect(() => {
-    if (!installed || found) return;
-    let live = true;
+  // INSTALLED: its repos on ONE press (re-walk 4, the R4-7 class). repo_app is `github:connect`,
+  // a step-up write; sent from an effect it went out in the background on open, where a lapsed
+  // second factor is a silent refusal. Pressed, it asks "Confirm it's you" when it must.
+  const listRepos = async () => {
     setBusy(true);
-    setupWrite<TokenFound>(projectId, "repo_app", {}, { label: "List repos", background: true })
-      .then((f) => { if (live) setFound(f); })
-      .catch((error) => { if (live) setRefusal(refusalOf(error)); })
-      .finally(() => { if (live) setBusy(false); });
-    return () => { live = false; };
-  }, [installed, found, projectId]);
+    setRefusal(null);
+    try {
+      setFound(await setupWrite<TokenFound>(projectId, "repo_app", {}, { label: "List repos" }));
+    } catch (error) { setRefusal(refusalOf(error)); } finally { setBusy(false); }
+  };
 
   const create = async () => {
     if (where === "org" && !org.trim()) {
@@ -149,7 +148,18 @@ export function ConnectGitHub({ onDone, makeDefault = true, onOtherWays, tokenFo
                tip="Add or remove repos on GitHub, then come back.">Add repos on GitHub</Out>
         ) : null}
       </div>
-    ) : <span className="su-faint su-line"><CircleNotch className="su-spin" size={12} aria-hidden />Asking GitHub for your repos…</span>;
+    ) : busy ? <span className="su-faint su-line"><CircleNotch className="su-spin" size={12} aria-hidden />Asking GitHub for your repos…</span> : (
+      <div className="su-form" data-testid="gh-connect-ask">
+        <div className="su-line">
+          <span className="su-dot su-tone-green" aria-hidden="true" />
+          <span>GitHub connected{status.app.account ? <>, <span className="su-mono" data-user-text>@{status.app.account}</span></> : null}</span>
+        </div>
+        <div className="su-line">
+          <GatedButton permission="github:connect" projectId={projectId} className="su-btn su-btn-primary" onClick={() => void listRepos()}
+                       data-testid="gh-connect-list" title="List the repos the BOSS GitHub App can reach">
+            <GithubLogo size={14} aria-hidden />Show the repos</GatedButton>
+        </div>
+      </div>);
   } else if (status.app.configured) {
     body = (
       <div className="su-form" data-testid="gh-connect-install">

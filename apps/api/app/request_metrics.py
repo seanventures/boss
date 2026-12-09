@@ -55,6 +55,23 @@ def current() -> Optional[RequestMetrics]:
     return CURRENT.get()
 
 
+def request_age_s() -> float:
+    """Seconds since this request reached the API's outermost middleware: the queue for a worker
+    thread, the identity guard and every read before the caller are in it (0.0 outside a request).
+
+    A BOUND IS COUNTED FROM HERE, NOT FROM THE HANDLER'S FIRST LINE (re-walk 4, Q-2 / N-4): Helm's
+    read (15 s) and the start card's judgment wait (3 s) started their clocks inside the handler,
+    so a request that queued behind a busy pool, or spent seconds in its own reads, answered at
+    23.7 s against a 15 s bound on a loaded host."""
+    m = CURRENT.get()
+    return max(0.0, time.perf_counter() - m.started) if m is not None else 0.0
+
+
+def left_of(budget_s: float) -> float:
+    """What is left of a `budget_s`-second bound counted from this request's arrival (≥ 0)."""
+    return max(0.0, float(budget_s) - request_age_s())
+
+
 def last_metrics() -> Optional[RequestMetrics]:
     """The most recently finished request's metrics (tests)."""
     with _LAST_LOCK:

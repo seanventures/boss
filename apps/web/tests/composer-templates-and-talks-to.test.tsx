@@ -156,6 +156,13 @@ async function type(el: HTMLElement | null, value: string) {
   await settle();
 }
 async function choose(el: HTMLElement | null, value: string) {
+  // The Stack field is the console's styled picker (re-walk 4, R4-9): open it, press the option.
+  if (el?.tagName === "BUTTON" && el.getAttribute("aria-haspopup") === "listbox") {
+    await click(el);
+    const opt = [...document.querySelectorAll<HTMLElement>(`[data-testid="${el.getAttribute("data-testid")}-opt"]`)].find((o) => o.dataset.value === value);
+    await click(opt ?? null);
+    return;
+  }
   await act(async () => { (el as HTMLSelectElement).value = value; el!.dispatchEvent(new Event("change", { bubbles: true })); });
   await settle();
 }
@@ -259,10 +266,12 @@ describe("Connectors and ideas (operator, 2026-10-13: there is no Template tab)"
 
   it("the stack chosen travels: in the brief the builder reads, and into the connector sheet", async () => {
     await mount();
-    const stack = $('[data-testid="np-stack"]') as HTMLSelectElement;
-    expect(stack.value).toBe("");
-    expect([...stack.options].map((o) => o.textContent)).toContain("Node, React + Vite, Express, PostgreSQL");
+    const stack = $('[data-testid="np-stack"]')!;
+    expect(stack.getAttribute("data-value")).toBe("");
     expect(stack.getAttribute("title")).toContain("React + Vite, FastAPI, PostgreSQL: experimental");
+    await click(stack);
+    expect([...document.querySelectorAll('[data-testid="np-stack-opt"] .ps-v')].map((o) => o.textContent)).toContain("Node, React + Vite, Express, PostgreSQL");
+    await click(stack);
     await choose(stack, "react-vite+fastapi+postgres");
     await type($('[data-testid="dw-new-title"]'), "HelpDesk AI");
     await type($('[data-testid="dw-new-directive"]'), "A support desk for customers and agents, with tickets.");

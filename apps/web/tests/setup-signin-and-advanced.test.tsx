@@ -173,6 +173,11 @@ describe("sign in, then pick repos", () => {
     } : null);
     mounted = await mountBoard(firstRun());
     await flush();
+    // repo_signin is github:connect, a step-up write: opening never sends it; a press does.
+    expect(api.calls.some((c) => c.op === "repo_signin")).toBe(false);
+    await click(q(document.body, "su-signin-list"));
+    await flush();
+    expect(api.calls.filter((c) => c.op === "repo_signin")).toHaveLength(1);
     expect(q(document.body, "su-signin-picker")).not.toBeNull();
     expect(q(document.body, "su-repo-option-acme/web")).not.toBeNull();
     expect(document.querySelectorAll("[data-testid^=su-repo-option-]").length).toBe(1);

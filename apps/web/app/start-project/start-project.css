@@ -245,3 +245,8 @@
 .spj-warn { display: flex; gap: 6px; align-items: flex-start; margin: 0; padding: 7px 10px; border-radius: 8px; font-size: var(--fs-meta);
   color: var(--amber); background: color-mix(in srgb, var(--amber) 12%, transparent); border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent); }
 .spj-warn a { color: inherit; font-weight: 600; }
+/* "Read push dates" (re-walk 4, R4-7): a press, styled as the account row's link. */
+button.spj-link { all: unset; display: inline-flex; align-items: center; gap: 4px; color: var(--accent-text); font-size: var(--fs-meta); cursor: pointer; }
+button.spj-link:hover { text-decoration: underline; }
+button.spj-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+button.spj-link:disabled { color: var(--muted); cursor: default; text-decoration: none; }

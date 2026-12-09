@@ -97,11 +97,7 @@
 .np-lbl-row .np-link { letter-spacing: 0; text-transform: none; }
 .np-idea-chosen { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; font-size: 0.68421rem; }
 .np-idea-chosen b { color: var(--ink-soft); }
-.np .np-stack {
-  width: 100%; cursor: pointer; appearance: none; padding-right: 36px;
-  background-image: linear-gradient(45deg, transparent 50%, var(--np-faint) 50%), linear-gradient(135deg, var(--np-faint) 50%, transparent 50%);
-  background-position: calc(100% - 20px) 50%, calc(100% - 14px) 50%; background-size: 6px 6px; background-repeat: no-repeat;
-}
+/* The Stack field is the console's picker (components/pick-select.tsx, re-walk 4 R4-9). */
 
 /* Connectors as cards (catalogue.tsx ConnectorCards). */
 .np-conn { display: flex; flex-direction: column; gap: 10px; }

@@ -272,12 +272,18 @@ def project_work_understand(project_id: str, payload: UnderstandBody,
     with _engine.connect() as connection:
         _require_project(connection, project_id)
         workflows = new_work.options(connection, project_id, kind)
+        # THE 15 S BOUND RUNS FROM THE REQUEST'S ARRIVAL (re-walk 4, Q-2): the queue for a worker,
+        # the identity check and the reads above spend it too, so the read answers `no_model`
+        # within READ_SECONDS of the person's press however busy the host is.
+        from apps.api.app.request_metrics import left_of
+
         with chat_turns.committing_before_model_calls(connection):
             out = understanding.understand(
                 connection, _settings, project_id, actor=_actor(request), kind=kind,
                 words=payload.text or "",
                 chat=[m for m in payload.chat if isinstance(m, dict)][-24:],
-                brief=payload.brief, hint=payload.hint or "", draft=draft, workflows=workflows)
+                brief=payload.brief, hint=payload.hint or "", draft=draft, workflows=workflows,
+                seconds=left_of(understanding.READ_SECONDS))
         connection.commit()
         return out
 
@@ -566,10 +572,15 @@ def _staffing_card(project_id: str, payload: StaffingBody, request: Request, *,
     may_start = True if judge else _may_show(request, P.WORKFLOW_RUN_START, project_id)
     judged = judge and bool(said) and payload.judge \
         and _may_judge_now(_actor(request), project_id)
+    # THE CARD'S WAIT FOR THE JUDGMENT IS COUNTED FROM THE REQUEST'S ARRIVAL (re-walk 4, N-4):
+    # what the queue and the reads above already spent comes off READ_WAIT_SECONDS.
+    from apps.api.app.request_metrics import left_of
+
     out = start_card_staffing.card(
         _engine, _settings, project_id, run_input=run_input,
         picks={str(k): str(v) for k, v in (payload.step_agents or {}).items()},
-        may_judge=judged, **_start_keys(chosen))
+        may_judge=judged, wait_s=left_of(start_card_staffing.READ_WAIT_SECONDS),
+        **_start_keys(chosen))
     if judge and said and payload.judge and not judged \
             and (out.get("model") or {}).get("status") != "decided":
         # Asked again inside the window: the console reads it again shortly (it never waits).

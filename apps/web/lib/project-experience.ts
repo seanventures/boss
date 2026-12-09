@@ -30,6 +30,7 @@ import { isConsoleLive, subscribeConsoleLive } from "./console-live";
 import { isHydrated, localWith, markHydrated } from "./hydration-state";
 import { changeRef, isLocalRepo, repoHref } from "./repo-links";
 import { parseMachine, type MachineChecks } from "./machine-checks";
+import { healCut } from "./plain-ids";
 
 // ── shared enums (§ Shared enums) ────────────────────────────────────────────────────────────
 
@@ -1054,7 +1055,9 @@ export type RunRow = WorkItem & {
 /** ONE NAME FOR ONE RUN (P-5): the run's own title, as its run view says it; the short label only
  *  when it has none. The Overview card, the Runs row and Latest activity all say this. */
 export function runName(r: { title?: string; label: string }): string {
-  return (r.title ?? "").trim() || r.label;
+  // A title the engine stored cut mid-word ("… (urgent 1h, hi") reads in whole words (R4-17).
+  const title = (r.title ?? "").trim();
+  return title ? healCut(title) : r.label;
 }
 export type Runs = {
   enabled: boolean; items: RunRow[]; counts: Record<RunBucket | "all", number>;

@@ -6,7 +6,7 @@
  */
 import { GatedButton, useGate } from "../../components/gated";
 import React, { forwardRef, useCallback, useEffect, useRef, useState } from "react";
-import { CircleNotch, Plus } from "@phosphor-icons/react";
+import { CircleNotch, GithubLogo, Plus } from "@phosphor-icons/react";
 
 import { idGet } from "../../lib/identity/api";
 import { isLocalRepo } from "../../lib/repo-links";
@@ -77,15 +77,17 @@ function SigninPicker({ onDone, makeDefault }: { onDone?: () => void; makeDefaul
   const [found, setFound] = useState<SigninFound | null>(null);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<SetupRefusal | null>(null);
+  // A PRESS, NEVER AN EFFECT (re-walk 4, the R4-7 class): repo_signin is `github:connect`, a
+  // step-up write (it keeps a project connection on the person's sign-in). Opening the row sent it
+  // in the background, where a lapsed second factor is a silent refusal; pressed, it asks
+  // "Confirm it's you".
   const load = async () => {
     setBusy(true);
     setRefusal(null);
     try {
-      setFound(await setupWrite<SigninFound>(projectId, "repo_signin", {},
-                                             { label: "Pick repos", background: true }));
+      setFound(await setupWrite<SigninFound>(projectId, "repo_signin", {}, { label: "Show my repos" }));
     } catch (error) { setRefusal(refusalOf(error)); } finally { setBusy(false); }
   };
-  useEffect(() => { void load(); }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
   const connect = async (fullName: string) => {
     if (!found || !selectGate.allowed) return;
     setBusy(true);
@@ -100,8 +102,14 @@ function SigninPicker({ onDone, makeDefault }: { onDone?: () => void; makeDefaul
     } catch (error) { setRefusal(refusalOf(error)); } finally { setBusy(false); }
   };
   if (!found) {
-    return refusal ? <Refusal headline={refusal.headline} fix={refusal.fix} />
-      : <span className="su-faint su-line"><CircleNotch className="su-spin" size={12} />Asking GitHub…</span>;
+    return (
+      <div className="su-form" data-testid="su-signin-ask">
+        {refusal ? <Refusal headline={refusal.headline} fix={refusal.fix} /> : null}
+        {busy ? <span className="su-faint su-line"><CircleNotch className="su-spin" size={12} />Asking GitHub…</span> : (
+          <GatedButton permission="github:connect" projectId={projectId} className="su-btn" onClick={() => void load()} data-testid="su-signin-list"
+                       title="List the repositories you can push to where BOSS is installed">
+            <GithubLogo size={12} aria-hidden /> Show my repos</GatedButton>)}
+      </div>);
   }
   const readOnly = found.read_only ?? 0;
   return (

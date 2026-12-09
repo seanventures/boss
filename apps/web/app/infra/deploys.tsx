@@ -10,6 +10,9 @@
  * the home's NEEDS YOU (one card, every screen), so it is not drawn twice here.
  */
 import React, { useEffect, useState } from "react";
+import { AppWindow, Stack } from "@phosphor-icons/react";
+
+import { PickSelect } from "../../components/pick-select";
 
 import { deploysUrl, parseDeployList, useDeploys, type DeployRow } from "../../lib/infra-view";
 import { CiSheet } from "./ci-sheet";
@@ -97,18 +100,21 @@ export function DeploysTab({ projectId, actor, url, go, query }: InfraTabProps) 
             );
           })}
         </span>
-        <label className="inf-dep-filter"><span className="ag-sr">App</span>
-          <select value={url.app ?? ""} data-testid="inf-deploys-app" onChange={(e) => go({ app: e.target.value || null }, "replace")}>
-            <option value="">App</option>
-            {(data?.filters.apps ?? []).map((a) => <option key={a} value={a}>{a}</option>)}
-          </select>
-        </label>
-        <label className="inf-dep-filter"><span className="ag-sr">Env</span>
-          <select value={url.env ?? ""} data-testid="inf-deploys-env" onChange={(e) => go({ env: e.target.value || null }, "replace")}>
-            <option value="">Env</option>
-            {(data?.filters.envs ?? []).map((a) => <option key={a} value={a}>{a}</option>)}
-          </select>
-        </label>
+        {/* The console's styled picker, never a native select (re-walk 4, R4-9). */}
+        <span className="inf-dep-filter">
+          <PickSelect value={url.app ?? ""} label="App" testId="inf-deploys-app" tip="Only one app's deploys"
+                      icon={<AppWindow size={13} aria-hidden />}
+                      choices={[{ value: "", label: "Every app", tip: "Deploys of every app" },
+                                ...(data?.filters.apps ?? []).map((a) => ({ value: a, label: a, tip: `Only ${a}'s deploys` }))]}
+                      onChange={(v) => go({ app: v || null }, "replace")} />
+        </span>
+        <span className="inf-dep-filter">
+          <PickSelect value={url.env ?? ""} label="Env" testId="inf-deploys-env" tip="Only one environment's deploys"
+                      icon={<Stack size={13} aria-hidden />}
+                      choices={[{ value: "", label: "Every env", tip: "Deploys to every environment" },
+                                ...(data?.filters.envs ?? []).map((a) => ({ value: a, label: a, tip: `Only deploys to ${a}` }))]}
+                      onChange={(v) => go({ env: v || null }, "replace")} />
+        </span>
         <span className="ag-spacer" />
         <button type="button" className="ag-btn ag-btn-primary" data-testid="inf-deploy-new" onClick={() => setSheet("deploy")}>+ Deploy</button>
         <Menu label="⋯" testId="inf-deploys-more" tip="Rules, CI config, secrets" items={[

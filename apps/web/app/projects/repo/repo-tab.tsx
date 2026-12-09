@@ -28,6 +28,7 @@ import {
   GitPullRequest, MagnifyingGlass, PencilSimple, Tag, User, UserList, X, CheckCircle, XCircle, CircleNotch, MinusCircle,
   AppWindow, GitMerge,
 } from "@phosphor-icons/react";
+import { AnchoredPop } from "../../../components/anchored-pop";
 import { GatedButton } from "../../../components/gated";
 import type {
   RepoBlameResponse, RepoCommit, RepoCommitsResponse, RepoCompareResponse, RepoFileResponse, RepoRefsResponse, RepoSearchResponse, RepoTreeResponse,
@@ -270,26 +271,18 @@ function ProvChips({ link, fallback = null, plain = false }: { link?: RepoLink; 
 function ClonePop({ about }: { about: RepoAbout }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const off = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("mousedown", off);
-    document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
-  }, [open]);
   const c = about.clone;
   return (
     <div className="rp-ref" ref={box}>
       <button type="button" className="lr-btn" data-kind="ghost" aria-expanded={open} aria-haspopup="dialog" data-testid="rp-clone"
               title="Clone: the URL and the command" onClick={() => setOpen((v) => !v)}><Copy size={13} aria-hidden /><span className="rp-vl">Clone</span></button>
       {open ? (
-        <div className="gr-pop rp-refpop rp-clonepop" role="dialog" aria-label="Clone" data-testid="rp-clonepop">
+        <AnchoredPop anchor={box} align="end" onClose={() => setOpen(false)} className="gr-pop rp-refpop rp-clonepop" role="dialog" aria-label="Clone" data-testid="rp-clonepop">
           <b className="cs-small">Clone {about.repository}</b>
           <div className="rp-cl-row"><code className="cs-ell" data-testid="rp-clone-url" title={c.url}>{c.url}</code><CopyButton value={c.url} label="Copy the URL" testid="rp-clone-copy" /></div>
           <div className="rp-cl-row"><code className="cs-ell" data-testid="rp-clone-cmd" title={c.command}>{c.command}</code><CopyButton value={c.command} label="Copy the command" /></div>
           {c.web_url ? <a className="cs-small" href={c.web_url} target="_blank" rel="noreferrer" data-testid="rp-clone-web">Open on the host ↗</a> : null}
-        </div>) : null}
+        </AnchoredPop>) : null}
     </div>
   );
 }
@@ -374,7 +367,7 @@ function SearchView({ pid, st, go, refName }: { pid: string; st: RepoState; go: 
               <button type="button" className="rp-hit" title={`Open ${g.file} at line ${m.line}`} data-testid="rp-search-open"
                       onClick={() => go({ repo: st.repo, ref: st.ref, view: "code", path: g.file, line: m.line })}>
                 <span className="cs-faint rp-hit-n">{m.line}</span>
-                <span className="cs-ell">{markHits(m.text, q).map((part, i) => (part.hit ? <mark key={i} className="rp-mark">{part.t}</mark> : <React.Fragment key={i}>{part.t}</React.Fragment>))}</span>
+                <span className="cs-ell">{markHits(m.text, q).map((part, i) => (part.hit ? <mark key={i} className="rp-hitmark">{part.t}</mark> : <React.Fragment key={i}>{part.t}</React.Fragment>))}</span>
               </button></li>))}</ul>
         </section>))}
       {hits.data && !groups.length ? <p className="cs-empty">Nothing matches at {refName ?? "this ref"}.</p> : null}
@@ -397,14 +390,6 @@ function PickPop({ options, current, onPick, testid, icon: Icon, label, tip, lis
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const off = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("mousedown", off);
-    document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
-  }, [open]);
   const now = options.find((x) => x.key === current) ?? options[0];
   return (
     <div className="rp-ref rp-repo" ref={box}>
@@ -412,11 +397,11 @@ function PickPop({ options, current, onPick, testid, icon: Icon, label, tip, lis
               aria-label={`${label}: ${now?.name ?? ""}`} title={now?.tip ? `${tip} · ${now.tip}` : tip} onClick={() => setOpen((v) => !v)}>
         <Icon size={13} aria-hidden /><span className="rp-ref-n" data-testid={`${testid}-name`}>{now?.name ?? ""}</span><CaretDown size={11} aria-hidden /></button>
       {open ? (
-        <div className="gr-pop rp-refpop" role="dialog" aria-label={listLabel} data-testid={`${testid}pop`}>
+        <AnchoredPop anchor={box} onClose={() => setOpen(false)} className="gr-pop rp-refpop" role="dialog" aria-label={listLabel} data-testid={`${testid}pop`}>
           <ul className="rp-reflist" role="listbox" aria-label={listLabel}>
             {options.map((x) => (
               <li key={x.key} role="option" aria-selected={x === now}>
-                <button type="button" onClick={() => { setOpen(false); onPick(x.key); }} data-testid={`${testid}-item`} data-value={x.key} data-repo={x.key} title={x.tip ?? x.name}>
+                <button type="button" data-pop-item="" onClick={() => { setOpen(false); onPick(x.key); }} data-testid={`${testid}-item`} data-value={x.key} data-repo={x.key} title={x.tip ?? x.name}>
                   <span className="cs-ell">{x.name}</span>
                   {x.where ? <span className="cs-faint cs-small cs-ell">{x.where}</span> : null}
                   <span className="cs-spacer" />
@@ -424,7 +409,7 @@ function PickPop({ options, current, onPick, testid, icon: Icon, label, tip, lis
                 </button>
               </li>))}
           </ul>
-        </div>) : null}
+        </AnchoredPop>) : null}
     </div>
   );
 }
@@ -461,14 +446,6 @@ function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = nu
   const [kind, setKind] = useState<"branches" | "tags">("branches");
   const [q, setQ] = useState("");
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const off = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("mousedown", off);
-    document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
-  }, [open]);
   const list = filterRefs(kind === "branches" ? refs.branches : refs.tags, q);
   const isTag = refs.tags.some((t) => t.name === current);
   const isSha = !!current && !refs.branches.some((b) => b.name === current) && !isTag;
@@ -482,7 +459,7 @@ function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = nu
         {label ? <span className="cs-faint cs-small">{label}</span> : null}
         <span className="cs-mono rp-ref-n" data-testid={`${testid}-name`}>{name}</span><CaretDown size={11} aria-hidden /></button>
       {open ? (
-        <div className="gr-pop rp-refpop" role="dialog" aria-label="Switch branch or tag" data-testid="rp-refpop">
+        <AnchoredPop anchor={box} onClose={() => { setOpen(false); setQ(""); }} className="gr-pop rp-refpop" role="dialog" aria-label="Switch branch or tag" data-testid="rp-refpop">
           <label className="lr-goto"><MagnifyingGlass size={13} aria-hidden />
             <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a branch or tag" aria-label="Find a branch or tag" data-testid="rp-ref-find" /></label>
           <div className="lr-seg" role="tablist" aria-label="Branches or tags">
@@ -494,7 +471,7 @@ function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = nu
           <ul className="rp-reflist" role="listbox" aria-label={kind}>
             {list.map((x) => (
               <li key={x.name} role="option" aria-selected={x.name === current}>
-                <button type="button" onClick={() => { setOpen(false); setQ(""); onPick(x.name); }} data-testid="rp-ref-item"
+                <button type="button" data-pop-item="" onClick={() => { setOpen(false); setQ(""); onPick(x.name); }} data-testid="rp-ref-item"
                         title={kind === "branches" && branchWords(x.name).machine ? `${branchWords(x.name).tip}${x.message ? ` · ${x.message}` : ""}` : x.message || x.name}>
                   {kind === "branches" && branchWords(x.name).machine
                     ? <span className="cs-ell">{branchWords(x.name, links[x.name]?.run?.title).words}</span>
@@ -506,7 +483,7 @@ function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = nu
               </li>))}
             {!list.length ? <li className="cs-empty" data-testid="rp-ref-none">{q.trim() ? "Nothing matches." : kind === "tags" ? "No tags yet." : "No branches yet."}</li> : null}
           </ul>
-        </div>) : null}
+        </AnchoredPop>) : null}
     </div>
   );
 }
@@ -1073,7 +1050,7 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
                label={which === "base" ? "base" : "compare"}
                tip={which === "base" ? "Base: what it is compared against" : "Compare: what it brings"} />);
   const toolbar = (
-    <div className="gr-cmp rp-cmp" role="toolbar" aria-label="What the diff shows" data-testid="rp-cmp-bar">
+    <div className="gr-cmp rp-cmpbar" role="toolbar" aria-label="What the diff shows" data-testid="rp-cmp-bar">
       {st.sha ? (
         <span className="rp-onecommit" data-testid="rp-onecommit"><GitCommit size={14} aria-hidden />
           <b className="cs-ell">{d?.commits[0]?.message ?? "Commit"}</b><code className="cs-chip">{st.sha.slice(0, 7)}</code>
