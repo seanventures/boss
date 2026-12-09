@@ -11,8 +11,8 @@
  * which runs the three checks; step 3 shows what they said. The org's own GitHub App (manifest)
  * stays in Advanced settings, one link away.
  */
-import React, { useEffect, useState } from "react";
-import { CircleNotch } from "@phosphor-icons/react";
+import React, { useState } from "react";
+import { CircleNotch, GithubLogo } from "@phosphor-icons/react";
 
 import { GatedButton } from "../../components/gated";
 import { setupWrite } from "../../lib/setup-client";
@@ -180,17 +180,15 @@ function ClassicSteps({ onClose, onAdvanced, initial, onBack, account = null }: 
     setBusy(true);
     setRefusal(null);
     try {
-      const answer = await setupWrite<SigninFound>(projectId, "repo_signin", {},
-                                                   { label: "Pick repos", background: true });
+      const answer = await setupWrite<SigninFound>(projectId, "repo_signin", {}, { label: "Pick repos" });
       setFound(answer);
       setStep(2);
     } catch (error) { setRefusal(refusalOf(error)); } finally { setBusy(false); }
   };
 
-  // Signed in just now (DeviceSignin): straight on to Pick repos.
-  useEffect(() => {
-    if (signing && signedIn) { setSigning(false); void listSignin(); }
-  }, [signing, signedIn]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Signed in just now: straight on to Pick repos, from the sign-in the person pressed (its onDone),
+  // never from an effect — repo_signin is `github:connect`, a step-up write (re-walk 4, R4-7 class).
+  const signedInNow = () => { setSigning(false); void listSignin(); };
 
   const foundRepos = (f: TokenFound) => {
     setFound(f);
@@ -298,7 +296,11 @@ function ClassicSteps({ onClose, onAdvanced, initial, onBack, account = null }: 
             );
           })}
         </div>
-        {how !== "token" && signing && !signedIn ? <DeviceSignin onDone={() => undefined} /> : null}
+        {how !== "token" && signing && !signedIn ? <DeviceSignin onDone={signedInNow} /> : null}
+        {how !== "token" && signing && signedIn && !found && !busy ? (
+          <GatedButton permission="github:connect" projectId={projectId} className="su-btn" onClick={signedInNow}
+                       data-testid="su-add-signin-list" title="List the repositories you can push to where BOSS is installed">
+            <GithubLogo size={12} aria-hidden /> Show my repos</GatedButton>) : null}
         {how === "own" && signedIn ? (
           <Tip tip="One GitHub sign-in per person. For another personal account, paste its token."
                className="su-faint" testid="su-how-signed-in">Signed in as @{signin?.me?.login ?? "you"}</Tip>

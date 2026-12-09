@@ -2,8 +2,9 @@
 
 /**
  * SEND TO THE BOSS TEAM (docs/product/BOSS_FIXES_ITSELF.md §7.1, 7.4, §10.4). Nothing has been
- * sent; this is exactly what will be. Opening it asks BOSS to build the preview and store its
- * exact bytes; Send sends those bytes.
+ * sent; this is exactly what will be. Opening it shows the stored preview; with none, "Build the
+ * preview" (a press: improvement:manage needs step-up) asks BOSS to build it and store its exact
+ * bytes; Send sends those bytes.
  *
  *   TITLE, LABELS, DIFF (not editable, View), BODY and EVIDENCE (editable, scrubbed: n masked)
  *   TRAILERS, Similar: (dedupe), where it goes (a PR from your fork / evidence on #n / the
@@ -75,7 +76,15 @@ export function SendSheet({ projectId, actor, selfFixId, onClose, onSent }: {
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState("");
   const [showDiff, setShowDiff] = useState(false);
+  const [needsPreview, setNeedsPreview] = useState(false);
   const who = { project_id: projectId, actor, id: selfFixId };
+  const buildPreview = async () => {
+    setBusy("preview"); setError("");
+    const built = await selfFixWrite("preview", who);
+    setBusy("");
+    if (built.ok) { setNeedsPreview(false); take(built.data); }
+    else setError(built.error);
+  };
 
   /** A stored preview is what the sheet shows; an answer that is not one leaves the sheet as it was. */
   const isSend = (s: unknown): s is Send => !!s && typeof (s as Send).send_id === "string";
@@ -92,11 +101,9 @@ export function SendSheet({ projectId, actor, selfFixId, onClose, onSent }: {
         setOff(got.data.telemetry_off ?? null);
         if (got.data.send && got.data.send.status === "previewed") { take(got.data.send); return; }
       }
-      // No stored preview yet (or the last one was sent): build it. BOSS stores the exact bytes.
-      const built = await selfFixWrite("preview", who);
-      if (!live) return;
-      if (built.ok) take(built.data);
-      else setError(built.error);
+      // No stored preview yet (or the last one was sent): the person builds it with a press.
+      // `preview` is improvement:manage, a step-up write — never sent on open (re-walk 4, R4-7 class).
+      setNeedsPreview(true);
     })();
     return () => { live = false; };
   }, [projectId, selfFixId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -146,7 +153,13 @@ export function SendSheet({ projectId, actor, selfFixId, onClose, onSent }: {
         </span>
       </header>
       {error ? <div role="alert" data-testid="sfx-send-error">{error}</div> : null}
-      {!send && !error ? <div className="sfx-sub">Building the preview…</div> : null}
+      {!send && needsPreview ? (
+        <div className="sfx-sub" data-testid="sfx-send-build">
+          <span>BOSS stores the exact bytes it will send; you read them before anything leaves.</span>{" "}
+          <GatedButton permission="improvement:manage" projectId={projectId} className="ag-btn" onClick={() => void buildPreview()}
+                       disabled={!!busy} data-testid="sfx-send-build-go" title="Build and store exactly what will be sent">
+            {busy === "preview" ? "Building the preview…" : "Build the preview"}</GatedButton>
+        </div>) : !send && !error ? <div className="sfx-sub">Reading the stored preview…</div> : null}
       {send ? (
         <>
           <SendChannel send={send} />
