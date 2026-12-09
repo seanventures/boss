@@ -10,8 +10,8 @@
  *   1. below the anchor when it fits, above when there is more room there; never past the
  *      window (a 16 px gutter), its height capped to the room it has and its content scrolling;
  *   2. it follows the anchor on scroll and resize;
- *   3. a mousedown outside both the anchor and the pop-over closes it; Esc closes it and puts
- *      focus back on the anchor's button;
+ *   3. a mousedown outside both the anchor and the pop-over closes it; Esc closes it (and only
+ *      it, never the sheet under it) and puts focus back on the anchor's button;
  *   4. THE KEYBOARD PICKS: ↓/↑ move between the rows marked `data-pop-item` (from a search box,
  *      ↓ goes to the first row; ↑ on the first row goes back to the box), Home/End jump, and
  *      Enter picks the focused row — or, typing in the box, the first row that matches.
@@ -102,14 +102,17 @@ export function AnchoredPop({ anchor, onClose, align = "start", className, child
       if (anchor.current?.contains(t) || pop.current?.contains(t)) return;
       close.current();
     };
+    // Esc closes ONLY the pop-over: caught on the window's capture phase and stopped there, so the
+    // sheet or dialog it opened from (whose own Esc listens later) stays open.
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      e.stopPropagation();
       close.current();
       anchor.current?.querySelector<HTMLElement>("button")?.focus();
     };
     document.addEventListener("mousedown", off);
-    document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
+    window.addEventListener("keydown", esc, true);
+    return () => { document.removeEventListener("mousedown", off); window.removeEventListener("keydown", esc, true); };
   }, [anchor]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {

@@ -149,3 +149,21 @@ describe("guard: the Repo tab never wears a class another global sheet clips wit
     expect([...used].filter((c) => clipping.has(c))).toEqual([]);
   });
 });
+
+describe("Esc closes only the pop-over, never the sheet it opened from", () => {
+  it("a sheet's own Esc listener does not hear the Esc that closed the list", async () => {
+    let sheetClosed = 0;
+    const onDocEsc = (e: KeyboardEvent) => { if (e.key === "Escape") sheetClosed += 1; };
+    document.addEventListener("keydown", onDocEsc);
+    try {
+      await openCompare();
+      await click(tid("rp-cmp-base"));
+      await key(tid("rp-ref-find"), "Escape");
+      expect(tid("rp-refpop")).toBeNull();
+      expect(sheetClosed).toBe(0);
+      // With the list closed, Esc reaches the sheet again.
+      await key(tid("rp-cmp-base"), "Escape");
+      expect(sheetClosed).toBe(1);
+    } finally { document.removeEventListener("keydown", onDocEsc); }
+  });
+});
