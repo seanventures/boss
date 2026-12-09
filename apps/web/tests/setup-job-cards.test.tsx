@@ -82,7 +82,7 @@ describe("OpenRouter in Add a model", () => {
     const view = board();
     vi.stubGlobal("fetch", vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-      if (body.op === "model_catalogue") {
+      if (body.op === "model_catalogue" || String(_url).includes("catalogue=")) {
         return new Response(JSON.stringify({
           models: ["openai/gpt-5", "deepseek/deepseek-chat"],
           prices: {
@@ -111,7 +111,7 @@ describe("OpenRouter in Add a model", () => {
     const view = board();
     vi.stubGlobal("fetch", vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-      if (body.op === "model_catalogue") {
+      if (body.op === "model_catalogue" || String(_url).includes("catalogue=")) {
         const res = new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
         res.json = async () => ({
           models: ["null/prompt", "null/completion", "nan/model", "inf/model", "neg/model", "free/model", "paid/model"],
@@ -161,7 +161,7 @@ describe("OpenRouter in Add a model", () => {
     });
     vi.stubGlobal("fetch", vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-      if (body.op === "model_catalogue" && body.provider === "openrouter") {
+      if ((body.op === "model_catalogue" && body.provider === "openrouter") || String(_url).includes("catalogue=openrouter")) {
         return openRouterPending;
       }
       return new Response(JSON.stringify(view),

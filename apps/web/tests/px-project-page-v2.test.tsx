@@ -199,6 +199,19 @@ describe("W1 Overview: the app first", () => {
     expect(params().get("run")).toBe("wfr_38");
   });
 
+  it("R4-17: a stopped run says where once, and a title cut mid-word reads in whole words", async () => {
+    const cut = "Add a priority dashboard for the helpdesk queue with SLA badges per ticket (urgent 1h, hi";
+    engine({ runs: [{ ...FAILED, bucket: "stopped", status: "cancelled", title: cut,
+      stopped_at: { step_id: "deploy", name: "Deploy", state: "stopped", sub: "Stopped at Deploy", index: 2, of: 2 } }], lastGood: null });
+    await openProject();
+    const where = tid("px-ov-lastgood-where")!.textContent!;
+    expect(where).toContain("stopped at Deploy.");
+    expect(where).not.toMatch(/stopped: Stopped/i);
+    expect(where.match(/stopped at deploy/gi)).toHaveLength(1);
+    expect(where).toContain("SLA badges per ticket…");
+    expect(where).not.toContain("(urgent 1h, hi");
+  });
+
   it("a first run still going reads 'First run in progress', never 'none succeeded'", async () => {
     engine({ runs: [{ ...WAITING, bucket: "running", stopped_at: { ...(WAITING.stopped_at as unknown as object), state: "now" } }], lastGood: null });
     await openProject();

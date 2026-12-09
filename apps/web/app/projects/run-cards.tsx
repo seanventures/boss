@@ -22,7 +22,7 @@ import { VIEW_ONLY_TIP } from "../../lib/new-work";
 import { FX_RUNS } from "../../lib/project-experience-fixtures";
 import { Cockpit } from "../factory/cockpit";
 import { CardFailed, Cost, Drawer, Ico, Tag } from "./kit";
-import { RunLane, openRun, stoppedWords, useRunAction } from "./tab-runs";
+import { RunLane, openRun, useRunAction } from "./tab-runs";
 import type { PxCtx } from "./project-page";
 
 // ── the build ────────────────────────────────────────────────────────────────────────────────
@@ -185,7 +185,7 @@ export function LastGoodRunCard({ ctx }: { ctx: PxCtx }) {
         <>
           <p style={{ margin: "0 0 8px" }} data-testid="px-ov-lastgood-where">
             {going ? <>{runName(latest)}{latest.stopped_at ? ` · step ${latest.stopped_at.index} of ${latest.stopped_at.of}` : ""}</>
-              : <>The latest run, <b>{runName(latest)}</b>, {stoppedWords(latest) ? <>stopped: {stoppedWords(latest)}</> : "did not finish"}.</>}
+              : <>The latest run, <b>{runName(latest)}</b>, {stoppedClause(latest)}.</>}
           </p>
           <div style={{ margin: "0 0 10px" }}><RunLane r={latest} /></div>
           <div className="px-row px-wrap">
@@ -199,6 +199,15 @@ export function LastGoodRunCard({ ctx }: { ctx: PxCtx }) {
       ) : <p className="px-faint" style={{ margin: 0 }}>Nothing has run yet. Change describes what to build, and its run shows here.</p>}
     </section>
   );
+}
+
+/** WHERE A FINISHED RUN STOPPED, AS A CLAUSE after "The latest run, X," (re-walk 4 R4-17: it read
+ *  "stopped: Stopped at Deploy."): "stopped at Deploy", or "stopped at Deploy: <why>"; "did not
+ *  finish" when the run names no step. No trailing period: the sentence adds its own. */
+export function stoppedClause(r: RunRow): string {
+  if (!r.stopped_at) return "did not finish";
+  const sub = (r.bucket === "stopped" ? "" : r.stopped_at.sub).trim().replace(/[.\s]+$/, "");
+  return sub ? `stopped at ${r.stopped_at.name}: ${sub}` : `stopped at ${r.stopped_at.name}`;
 }
 
 /** Retry the step the latest run stopped at (POST retry_step, the Workflows area's own), gated on
