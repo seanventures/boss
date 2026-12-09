@@ -397,15 +397,20 @@ describe("a refresh that never lands is unstuck, not waited out (2026-10-10)", (
 });
 
 
-describe("an area not yet in the document is opened with a page load (2026-10-10)", () => {
-  // A router.refresh() that fetched the area into the open page was left uncommitted by Next
-  // 15.5 for most first clicks (Command Center to Activity: 4 in 4); a document load of the area
-  // took 0.38-0.41 s every time. The refresh is kept only where a page load would lose a draft.
-  it("loads the document unless something was typed since it loaded", () => {
+describe("an area not yet in the document is opened with a SOFT navigation (2026-12-08)", () => {
+  // 2026-10-10: a router.refresh() that fetched the area into the open page was left uncommitted
+  // by Next 15.5 for most first clicks, so the area was opened with a document load. That cost a
+  // page load per rail click (p50 2.4 s / p95 5.8 s on the laptop install, 2026-12-08). A
+  // NAVIGATION is not a refresh (Next drops a stuck refresh for a navigate; `unstick` relies on
+  // it), so the area is opened with router.push, and the page load stays only as the bounded
+  // fallback for a navigation that never commits. The refresh is kept where a draft would be lost.
+  it("navigates softly unless something was typed since it loaded", () => {
     const shell = codeOnly("app/ConsoleShell.tsx");
     const ensure = shell.slice(shell.indexOf("const ensureLoaded = useCallback"),
                                shell.indexOf("const activeLoading"));
-    expect(ensure).toMatch(/if \(!typedSinceLoad\.current\) \{[\s\S]*window\.location\.assign\(url\.toString\(\)\);/);
+    expect(ensure).toMatch(/if \(!typedSinceLoad\.current\) \{[\s\S]*softLoad\(/);
+    expect(ensure).not.toContain("window.location.assign");
+    expect(ensure).not.toContain("window.location.replace");
     expect(ensure).toContain('refreshCoordinator.request("now")');
     expect(shell).toMatch(/document\.addEventListener\("input", onInput, true\)/);
   });

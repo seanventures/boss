@@ -249,6 +249,16 @@ describe("needs you", () => {
     expect(text('[data-testid="cc2-needs-you-empty"]')).toContain("Nothing needs you");
   });
 
+  it("coming back to it draws the view it last read at once, never an empty page (soft navigation)", async () => {
+    await mount(page(null, { initialWire: view({ attention: [gate()] }), initialError: null }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    unmount();
+    // The server's first paint was time-boxed out (no wire, no error): the kept view, at once.
+    await mount(page(null, { initialError: null }));
+    expect($(".cc-needs fieldset")).not.toBeNull();
+    expect(tid("cc2-load-error")).toBeNull();
+  });
+
   it("the server's wire paints first, pressable; unreachable says so in the eyebrow", async () => {
     await mount(page(null, { initialWire: view({ attention: [gate()] }), initialError: null }));
     expect($(".cc-needs fieldset")?.hasAttribute("disabled")).toBe(false);

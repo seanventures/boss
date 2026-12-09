@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../app/workflows/studio-parts", () => import("./_helpers/studio-parts-stub"));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+let fetchMock: unknown = null;
 const { DeliveryWorkflows } = await import("../app/delivery-workflows-ui");
 const stub = await import("./_helpers/studio-parts-stub");
 
@@ -61,7 +62,9 @@ beforeEach(() => {
       steps: [{ id: "fetch", title: "Fetch" }, { id: "edit", title: "Edit" },
               { id: "publish", title: "Publish" }] },
   ]);
-  vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+  // Kept by name: the console's fetch is wrapped to watch writes (lib/px-cache.ts), so the global
+  // is no longer the mock itself once a read has gone through it.
+  vi.stubGlobal("fetch", fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
     const url = new URL(String(input), "http://console.test");
     if ((init?.method ?? "GET").toUpperCase() === "GET") {
       return Response.json(VIEWS[url.searchParams.get("view") ?? ""] ?? {});
@@ -147,7 +150,7 @@ describe("the editor is full width, not a tab", () => {
   it("Duplicate opens an unsaved copy and writes nothing", async () => {
     window.history.replaceState(null, "", "/?area=delivery_workflows&tab=library");
     await mount();
-    const writes = () => (fetch as unknown as { mock: { calls: [unknown, RequestInit?][] } })
+    const writes = () => (fetchMock as unknown as { mock: { calls: [unknown, RequestInit?][] } })
       .mock.calls.filter(([, init]) => (init?.method ?? "GET") !== "GET").length;
     const before = writes();
     await click($('[data-testid="wf-card-more-family_video"]'));

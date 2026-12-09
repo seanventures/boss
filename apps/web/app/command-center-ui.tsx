@@ -1,5 +1,6 @@
 "use client";
 
+import { isHydrated } from "../lib/hydration-state";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import {
@@ -146,10 +147,22 @@ export type CommandCenterProps = {
   initialApps?: { wire: unknown; etag: string | null } | null;
 };
 
+/** The last view this tab read, per project (memory only, this document): a soft navigation back
+ *  to the Command Center draws it at once while the poll refreshes it. Bounded. */
+const KEPT_VIEWS = new Map<string, CommandCenterView>();
+function keepView(projectId: string, view: CommandCenterView): void {
+  KEPT_VIEWS.delete(projectId);
+  KEPT_VIEWS.set(projectId, view);
+  while (KEPT_VIEWS.size > 8) KEPT_VIEWS.delete(KEPT_VIEWS.keys().next().value as string);
+}
+
 export function CommandCenter({ projectId, orgId, actor, initial: given, initialWire, initialError = null,
                                 tz = "UTC", viewer, composer, help, initialApps, startCard = false }: CommandCenterProps) {
+  // THE LAST VIEW FIRST: a Command Center mounting after hydration (a soft navigation back to it)
+  // draws the view this tab last read and refreshes it; never before hydration (the server's).
   const [initial] = useState<CommandCenterView | null>(
-    () => given ?? (initialWire ? parseCommandCenterView(initialWire) : null));
+    () => given ?? (initialWire ? parseCommandCenterView(initialWire) : null)
+      ?? (isHydrated() && !initialError ? KEPT_VIEWS.get(projectId) ?? null : null));
   // THE VIEWER'S ZONE: the browser knows it; remembered for the next server paint.
   const [zone, setZone] = useState(tz);
   useEffect(() => {
@@ -165,8 +178,8 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
   const [view, setView] = useState<CommandCenterView | null>(initial);
   const [readAt, setReadAt] = useState<number | null>(null);
   useEffect(() => {
-    if (polled.data) { setView(polled.data); setReadAt(Date.now()); }
-  }, [polled.data]);
+    if (polled.data) { setView(polled.data); setReadAt(Date.now()); keepView(projectId, polled.data); }
+  }, [polled.data, projectId]);
   const error = polled.error ?? (view ? null : initialError);
   const reachable = !error && !!view;
   const apps = useCcApps(projectId, initialApps);

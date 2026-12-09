@@ -3,7 +3,7 @@
 import { GatedButton } from "../components/gated";
 import { IDENTITY_PARAMS, moveToArea } from "./url-intent";
 import { rememberOrg, withOrgRestored } from "../lib/console-org";
-import { isInConsoleLink } from "./console-href";
+import { isInConsoleLink, isSoftLoadLink } from "./console-href";
 import { consoleParams, resolveLegacyArea } from "./legacy-areas";
 import { GET_STARTED_EVENT, SETUP_BADGE_EVENT } from "../lib/setup-stepper";
 import { onChanged } from "./changed";
@@ -480,6 +480,23 @@ function documentServerMs(): number {
   }
 }
 
+/** How long a soft navigation may take before the console falls back to a page load: Next
+ *  leaving it uncommitted is the only reason to, never a server that is merely slow. */
+export const SOFT_FALLBACK_MS = 8_000;
+function softFallbackMs(): number {
+  return Math.max(SOFT_FALLBACK_MS, documentServerMs() * 4);
+}
+
+/** Has the router committed the soft navigation to `pending`? Its pathname, area and project are
+ *  on the URL now (the shell may still tidy the rest, e.g. put `org=` back). */
+export function softNavigationLanded(pending: string, pathname: string, query: string): boolean {
+  const [path, rest = ""] = pending.split("#")[0].split("?");
+  if ((path || "/") !== pathname) return false;
+  const want = new URLSearchParams(rest);
+  const now = new URLSearchParams(query);
+  return ["area", "project_id"].every((k) => (want.get(k) ?? "") === (now.get(k) ?? ""));
+}
+
 function ConsoleShellInner({
   status,
   scope,
@@ -866,6 +883,34 @@ function ConsoleShellInner({
   // the page refreshes; the areas already on screen keep their tree positions, so they update
   // rather than remount. Every later click on it is the pure reveal below.
   const deferredUrl = useRef<{ id: string; href: string } | null>(null);
+  // ONE SOFT NAVIGATION AT A TIME, AND A WAY OUT IF NEXT NEVER COMMITS IT. `softPending` is the
+  // URL asked for until the router has committed it: the area's loading bar shows meanwhile
+  // (also for a project switch, whose area is already in the document but not for that project).
+  const [softPending, setSoftPending] = useState<string | null>(null);
+  const softAsked = useRef<{ key: string; at: number } | null>(null);
+  const softLoad = useCallback((href: string, key: string) => {
+    const now = Date.now();
+    const prev = softAsked.current;
+    if (prev && prev.key === key && now - prev.at < softFallbackMs()) return;  // already on its way
+    softAsked.current = { key, at: now };
+    const here = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    setSoftPending(href);
+    if (href === here) router.replace(href, { scroll: false });
+    else router.push(href, { scroll: false });
+    window.setTimeout(() => {
+      if (softAsked.current?.key !== key || softAsked.current.at !== now) return;
+      const arrived = `${window.location.pathname}${window.location.search}${window.location.hash}` === href
+        && (!loadedRef.current || loadedRef.current.includes(new URLSearchParams(href.split("?")[1] ?? "").get("area") ?? ""));
+      if (arrived) return;
+      // Next left it uncommitted: the page load this replaced, bounded rather than a dead click.
+      window.location.assign(href);
+    }, softFallbackMs());
+  }, [router]);
+  const softLoadRef = useRef(softLoad);
+  softLoadRef.current = softLoad;
+  const openRoute = useCallback((target: string) => {
+    router.push(target);
+  }, [router]);
   // A DRAFT ON SCREEN: something typed into the console since this document loaded. Opening an
   // area is a page load unless a draft would be lost by one (ensureLoaded below).
   const typedSinceLoad = useRef(false);
@@ -893,14 +938,21 @@ function ConsoleShellInner({
     // The refresh stays for one case only: something typed on screen that a page load would
     // throw away. That path keeps every mounted area (the cookie below) and is unstuck by the
     // coordinator's watchdog if Next drops it.
+    // AND NOW IT IS A SOFT NAVIGATION (console navigation perf, 2026-12-08). The page load
+    // above was measured at p50 2.4 s / p95 5.8 s per rail click on the laptop install: every
+    // click re-evaluated ~7.7 MB of JS, rebuilt the shell and started every client read from
+    // nothing, and the area it rendered was the only one in the new document, so the NEXT click
+    // was a page load too. A `router.push` keeps the document, the shell and every kept read
+    // (lib/px-cache.ts); the server renders the asked-for area alone (the session cookie is not
+    // grown on this path), and Next's client cache (next.config staleTimes) serves an area seen
+    // in the last minute without a round trip. If Next ever leaves the navigation uncommitted
+    // (the 2026-10-10 failure), `softLoad` falls back to the page load after SOFT_FALLBACK_MS.
     if (!typedSinceLoad.current) {
       try {
         const url = new URL(window.location.href);
-        if (url.searchParams.get("area") === id) window.location.replace(url.toString());
-        else {
-          moveToArea(url.searchParams, id);
-          window.location.assign(url.toString());
-        }
+        moveToArea(url.searchParams, id);
+        deferredUrl.current = null;
+        softLoad(`${url.pathname}${url.search}${url.hash}`, id);
         setAreaLoadAsked({ id, at: Date.now() });
         return;
       } catch {
@@ -921,8 +973,14 @@ function ConsoleShellInner({
     // Through the coordinator: if a refresh is in flight (fetched before the cookie named this
     // area), this one is owed and starts the moment it lands, never alongside it.
     refreshCoordinator.request("now");
-  }, [refreshCoordinator]);
-  const activeLoading = !!loadedAreas && !loadedAreas.includes(active);
+  }, [refreshCoordinator, softLoad]);
+  // The soft navigation has landed once Next's search params say so (they change on commit).
+  useEffect(() => {
+    if (softPending && softNavigationLanded(softPending, window.location.pathname, queryString)) {
+      setSoftPending(null);
+    }
+  }, [softPending, queryString, renderToken]);
+  const activeLoading = (!!loadedAreas && !loadedAreas.includes(active)) || softPending !== null;
   useEffect(() => {
     // Opened by a deep link, Back/Forward or anything else that set `active` without going
     // through go(): the same fetch, once. First wait for Next's URL restore to commit:
@@ -993,7 +1051,8 @@ function ConsoleShellInner({
       setPaletteOpen(false);
       const org = new URLSearchParams(window.location.search).get("org");
       const target = routed ?? `/?area=${id}${org ? `&org=${encodeURIComponent(org)}` : ""}`;
-      window.location.assign(target);
+      // Another route (Identity), or back from one: a soft navigation too, never a page load.
+      openRoute(target);
       return;
     }
     // A RAIL CLICK TOUCHES THE SERVER ZERO TIMES.
@@ -1039,7 +1098,7 @@ function ConsoleShellInner({
       /* non-browser / unsupported, the area is already set above, so the console still moves */
     }
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }, [routeMode]);
+  }, [routeMode, openRoute]);
   // The deferred URL, once the area it names is on screen (and is still the one being shown).
   useEffect(() => {
     const due = deferredUrl.current;
@@ -1108,14 +1167,33 @@ function ConsoleShellInner({
       // An old link (Agent Studio, Team structure, a retired Workflow tab) opens what it meant.
       const legacy = resolveLegacyArea(url.searchParams);
       if (legacy) url.search = `?${legacy}`;
-      if (!isInConsoleLink(`?${url.searchParams}`, {
+      const linkOpts = {
         pathname: url.pathname,
         currentPathname: window.location.pathname,
         target: link.target,
         knownAreas: AREAS.map((a) => a.id),
         currentSearch: window.location.search,
         load: link.hasAttribute("data-console-load"),
-      })) return;
+      };
+      // ANOTHER PROJECT, OR A LINK THAT ASKS FOR A REAL LOAD, IS A SOFT NAVIGATION NOW, not a page
+      // load (console navigation perf, 2026-12-08): switching projects in the rail reloaded ~7.7 MB
+      // of JS and every read. The server renders the new project's area alone, as a page load
+      // would; the areas on screen are keyed by project, so nothing of the old one survives.
+      if (!isInConsoleLink(`?${url.searchParams}`, linkOpts)) {
+        if (!isSoftLoadLink(`?${url.searchParams}`, linkOpts)) return;
+        for (const key of IDENTITY_PARAMS) {
+          if (url.searchParams.get(key)) continue;
+          const mine = new URLSearchParams(window.location.search).get(key);
+          if (mine) url.searchParams.set(key, mine);
+        }
+        event.preventDefault();
+        const next = url.searchParams.get("area") as AreaId;
+        setActive(next);
+        setNavTarget(next);
+        softLoadRef.current(`${url.pathname}${url.search}${url.hash}`,
+                            `${next}:${url.searchParams.get("project_id") ?? ""}`);
+        return;
+      }
       const area = url.searchParams.get("area") as AreaId;
 
       // KEEP WHO YOU ARE, WHATEVER THE LINK SAYS.
@@ -1870,12 +1948,16 @@ function ConsoleShellInner({
           <IdentityBanners />
           {/* A DIRECT URL TO AN AREA THE VIEWER CANNOT OPEN names what is missing (§9.10).
               Route pages (Identity, My account) guard themselves in their layouts. */}
+          {/* KEYED BY PROJECT: a project switch is a soft navigation now, and no area's state
+              (a selected run, an open drawer) may carry over into another project's page. */}
+          <React.Fragment key={scope.projectId ?? scope.project}>
           {!routeMode && !areaCan(active).allowed ? (() => {
             const access = accessForArea(active);
             return "permission" in access
               ? <AccessDenied permission={access.permission} page={activeDef.label} />
               : children;
           })() : children}
+          </React.Fragment>
           {mountedSlice ? (
             <MountedSlice id={mountedSlice} projectId={scope.projectId ?? ""} actor={scope.actor} />
           ) : null}

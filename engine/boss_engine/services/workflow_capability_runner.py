@@ -25,7 +25,7 @@ import json
 import logging
 import re
 from datetime import timedelta
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Connection
@@ -427,7 +427,29 @@ def _resolve_inputs(
     return resolved
 
 
-def _run_context(connection: Connection, run_id: str) -> dict[str, Any]:
+def run_context_from(connection: Connection, run_id: str, steps: Iterable[Mapping[str, Any]],
+                     run: Mapping[str, Any]) -> dict[str, Any]:
+    """`_run_context` from step rows and the run row a caller has ALREADY read (the Workflows
+    runs list: every step of every run on the page, with its output). The same rows the query
+    below selects — the same filter, the same order — so the answer is the same; only the
+    per-run round trip for every step's output goes (console navigation perf, 2026-12-08).
+    `run` carries `input`, `spec` and `workflow_name`."""
+    def nulls_last(v: Any) -> tuple[bool, Any]:
+        return (v is None, v if v is not None else 0)
+
+    rows = sorted(
+        (s for s in steps if s["workflow_run_id"] == run_id and (
+            s["status"] in ("succeeded", "skipped")
+            or (s["status"] == "failed" and isinstance(s["output"], dict)
+                and workflows.ERROR_PATH_TAKEN in s["output"]))),
+        key=lambda s: (nulls_last(s["created_at"]), nulls_last(s.get("iteration")),
+                       nulls_last(s.get("completed_at"))))
+    return _run_context(connection, run_id, rows=rows, run_row=run)
+
+
+def _run_context(connection: Connection, run_id: str, *,
+                 rows: Optional[list[Mapping[str, Any]]] = None,
+                 run_row: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """What earlier steps in this run produced, keyed by step id."""
     # WHAT WAS PRODUCED, AND WHAT AN OPERATOR SKIPPED — one pass, the LATEST row per step.
     #
@@ -449,18 +471,19 @@ def _run_context(connection: Connection, run_id: str) -> dict[str, Any]:
     # `step_status: failed`, so a reader can tell it from a result. Only a TERMINAL failure that
     # went on along its error path (`workflows.ERROR_PATH_TAKEN`): an attempt still being
     # retried is not an answer yet, and a dead-lettered step has no path that reads it.
-    rows = connection.execute(
-        text(
-            """
-            SELECT step_id, status, output FROM workflow_step_runs
-            WHERE workflow_run_id = :run_id
-              AND (status IN ('succeeded', 'skipped')
-                   OR (status = 'failed' AND output ? :taken))
-            ORDER BY created_at, iteration, completed_at
-            """
-        ),
-        {"run_id": run_id, "taken": workflows.ERROR_PATH_TAKEN},
-    ).mappings().all()
+    if rows is None:
+        rows = connection.execute(
+            text(
+                """
+                SELECT step_id, status, output FROM workflow_step_runs
+                WHERE workflow_run_id = :run_id
+                  AND (status IN ('succeeded', 'skipped')
+                       OR (status = 'failed' AND output ? :taken))
+                ORDER BY created_at, iteration, completed_at
+                """
+            ),
+            {"run_id": run_id, "taken": workflows.ERROR_PATH_TAKEN},
+        ).mappings().all()
     steps: dict[str, Any] = {}
     skipped: dict[str, Any] = {}
     for row in rows:
@@ -488,7 +511,7 @@ def _run_context(connection: Connection, run_id: str) -> dict[str, Any]:
     # Discovery — whose own description is "ends in a decision and a document, not in code" —
     # asked its panel for an implementation plan, exactly as Standard Product Delivery did.
     # The objective is written on the workflow and travels with its spec; it costs one join.
-    row = connection.execute(
+    row = run_row if run_row is not None else connection.execute(
         text("SELECT r.input, v.spec, d.name AS workflow_name "
              "FROM workflow_runs r "
              "JOIN workflow_versions v ON v.id = r.workflow_version_id "
@@ -1029,8 +1052,10 @@ def stack_deploy_for_step(
     status: str,
     output: Any,
     default_owner: str = "",
+    run_context: Optional[Callable[[], dict[str, Any]]] = None,
 ) -> Optional[dict[str, Any]]:
     """What the console shows on a deploy step that ships to a stack target, or None.
+    `run_context`: the run's context from rows the caller already read (`run_context_from`).
 
     `deployment` is the stack deployment the step planned — the same record, with the same
     engine-decided `actions`, that Infra renders — so the step's Approve/Reject are that
@@ -1066,7 +1091,8 @@ def stack_deploy_for_step(
         if status in ("succeeded", "failed", "skipped", "cancelled") or not spec_step:
             return None
         target = stack_target_for_step(connection, project_id, spec_step,
-                                       _run_context(connection, run_id),
+                                       run_context() if run_context is not None
+                                       else _run_context(connection, run_id),
                                        default_owner=default_owner)
         if not target:
             return None
