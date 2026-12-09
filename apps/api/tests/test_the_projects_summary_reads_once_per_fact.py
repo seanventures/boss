@@ -32,6 +32,12 @@ from apps.api.tests.project_experience_seed import seed
 #: everything else is one read for all cards. Per-project reads creeping back in fail here.
 PER_PROJECT_STATEMENTS = 36
 
+#: Which of the 8 projects carry a full HelpDesk story (onboarding with "only you" items, a staging
+#: deploy, decisions waiting). The two-project baseline is two FRESH projects, so the six added
+#: on top — three of them full stories — are what the per-project budget measures, onboarding's
+#: `only_you` path included.
+SEEDED = (2, 4, 6)
+
 
 @pytest.fixture(scope="module")
 def world(engine) -> IdentityWorld:
@@ -54,7 +60,7 @@ def projects(world, client, engine) -> list[str]:
         with world.acting_as(world.ctx(world.owner)):
             made = client.post("/v1/projects", json={"name": f"Summary {i}", "slug": slug})
         assert made.status_code == 201, made.text
-        if i < 2:  # two full HelpDesk stories: a staging deploy, onboarding, decisions
+        if i in SEEDED:  # full HelpDesk stories: a staging deploy, onboarding, decisions
             with engine.begin() as db:
                 seed(db, slug)
                 # and a question asked just now, so something is certainly waiting on a person
@@ -83,8 +89,16 @@ def _statements(engine, fn) -> int:
     return count
 
 
-def test_one_more_project_costs_a_bounded_number_of_statements(engine, projects):
-    from boss_engine.services.project_experience import overview
+def test_one_more_project_costs_a_bounded_number_of_statements(engine, projects, monkeypatch):
+    from boss_engine.services.project_experience import onboarding, overview
+
+    asked: list[str] = []
+    real_only_you = onboarding.only_you
+
+    def only_you(connection, project_id, *a, **k):
+        asked.append(project_id)
+        return real_only_you(connection, project_id, *a, **k)
+    monkeypatch.setattr(onboarding, "only_you", only_you)
 
     def summary_of(ids):
         def run():
@@ -96,6 +110,11 @@ def test_one_more_project_costs_a_bounded_number_of_statements(engine, projects)
     summary_of(projects)()
     small = _statements(engine, summary_of(projects[:2]))
     large = _statements(engine, summary_of(projects))
+    # The onboarding path is in the measured difference: every seeded project read its items.
+    assert {projects[i] for i in SEEDED} <= set(asked)
+    with engine.begin() as db:
+        assert all(onboarding.only_you(db, projects[i]) for i in SEEDED), \
+            "the seeded projects have items only a person can do"
     per_project = (large - small) / (len(projects) - 2)
     assert per_project <= PER_PROJECT_STATEMENTS, (
         f"the summary costs {per_project:.1f} statements per extra project "
@@ -138,7 +157,7 @@ def test_the_card_counts_what_the_project_page_counts(world, client, engine, pro
     assert r.status_code == 200, r.text
     cards = {c["id"]: c for c in r.json()["items"]}
     with engine.begin() as db:
-        for p in projects[:2]:
+        for p in [projects[i] for i in SEEDED]:
             expected = count_waiting_on_operator(db, p) + len(setup_cards(db, p))
             card = cards[p]
             failed = card.get("build_failed")

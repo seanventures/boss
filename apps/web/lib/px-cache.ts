@@ -20,24 +20,54 @@
  *     the first fetch is in flight. Bounded in size and age; a different person, or none, never
  *     reads another's entries.
  *
- * A console change (app/changed.ts) asks with `fresh`, which never joins a request sent before it.
+ * A console change (app/changed.ts) asks with `fresh`, which never joins a request sent before it,
+ * and it ENDS every kept answer: memory and this tab's storage are emptied, and an answer whose
+ * request started before the change (a poll still in flight when Approve was pressed) is never
+ * kept. An answer is also never kept over one whose request started later. Signing out, or
+ * another person signing in, empties this tab's storage.
  */
 
 /** A kept answer older than this is not drawn after a page load (it would mislead, not help). */
+import { onChanged } from "../app/changed";
+
 export const KEEP_MAX_AGE_MS = 30 * 60_000;
 /** One entry larger than this is kept in memory only. */
 export const KEEP_MAX_CHARS = 256_000;
 const PREFIX = "boss.px1:";
 
+
 export type PxAnswer = { ok: boolean; status: number; body: unknown; parsed: boolean };
-/** `kept`: read back from this tab's storage after a page load. */
-type Entry = { body: unknown; at: number; kept?: boolean };
+/** `kept`: read back from this tab's storage after a page load. `seq`: when its request started
+ *  (this document's order of requests and changes; a kept entry from storage has none). */
+type Entry = { body: unknown; at: number; kept?: boolean; seq?: number };
 
 const memory = new Map<string, Entry>();
 const inflight = new Map<string, { at: number; p: Promise<PxAnswer> }>();
 let scope: string | null = null;
 let sent = 0;
 let transport: unknown = null;
+/** One counter orders every request start and every console change in this document. */
+let order = 0;
+let changedAt = 0;
+let listening = false;
+
+/** A console change (app/changed.ts `boss:changed`, fired by every write that succeeded): nothing
+ *  read before it may be drawn as the current answer again. */
+export function pxChanged(): void {
+  order += 1;
+  changedAt = order;
+  memory.clear();
+  dropKept();
+}
+
+function listen(): void {
+  if (listening || typeof window === "undefined") return;
+  listening = true;
+  onChanged(() => pxChanged());
+}
+// At load, so this listener runs before any reader's own (each reader re-asks `fresh` on the same
+// event, and that request must be ordered after the change).
+listen();
 
 /** AN ANSWER BELONGS TO THE TRANSPORT THAT FETCHED IT. When `fetch` itself is replaced (a test's
  *  stub, an instrumentation wrapper installed late), nothing fetched before is reused. */
@@ -67,8 +97,18 @@ function dropKept(): void {
  *  that person; a change of person drops what memory holds. */
 export function setPxCacheScope(next: string | null): void {
   if (next === scope) return;
-  if (scope !== null) memory.clear();
+  // Signed out, or someone else signed in: what the last person read leaves this tab, at rest too.
+  if (scope !== null) {
+    memory.clear();
+    dropKept();
+  }
   scope = next;
+}
+
+/** Sign-out: empty this tab's kept reads before leaving (components/identity/account-menu). */
+export function dropPxKept(): void {
+  memory.clear();
+  dropKept();
 }
 
 function storage(): Storage | null {
@@ -98,6 +138,7 @@ function persist(url: string, entry: Entry): void {
 /** The last answer for `url`, from memory or (after a page load) this tab's storage. */
 export function cachedPx(url: string, now = Date.now()): Entry | null {
   sameTransport();
+  listen();
   const hit = memory.get(url);
   if (hit) return hit;
   const key = keyOf(url);
@@ -116,10 +157,15 @@ export function cachedPx(url: string, now = Date.now()): Entry | null {
   }
 }
 
-function remember(url: string, body: unknown): void {
-  const entry = { body, at: Date.now() };
+function remember(url: string, body: unknown, seq: number): void {
+  // Asked before the last change: what it says may be what the change just undid.
+  if (seq < changedAt) return;
+  // A later request already answered: an older one landing after it never replaces it.
+  const held = memory.get(url);
+  if (held && held.seq !== undefined && held.seq > seq) return;
+  const entry = { body, at: Date.now(), seq };
   memory.set(url, entry);
-  persist(url, entry);
+  persist(url, { body, at: entry.at });
 }
 
 /**
@@ -128,18 +174,21 @@ function remember(url: string, body: unknown): void {
  */
 export function pxGet(url: string, opts: { fresh?: boolean } = {}): Promise<PxAnswer> {
   sameTransport();
+  listen();
   const now = Date.now();
   if (!opts.fresh) {
     const flying = inflight.get(url);
     if (flying) return flying.p;
   }
   sent += 1;
+  order += 1;
+  const seq = order;
   const p = (async (): Promise<PxAnswer> => {
     const r = await fetch(url, { cache: "no-store" });
     let body: unknown = null;
     let parsed = false;
     try { body = await r.json(); parsed = true; } catch { /* not JSON */ }
-    if (r.ok && parsed) remember(url, body);
+    if (r.ok && parsed) remember(url, body, seq);
     return { ok: r.ok, status: r.status, body, parsed };
   })();
   const mine = { at: now, p };
@@ -157,4 +206,6 @@ export function resetPxCache(): void {
   sent = 0;
   scope = null;
   transport = null;
+  order = 0;
+  changedAt = 0;
 }

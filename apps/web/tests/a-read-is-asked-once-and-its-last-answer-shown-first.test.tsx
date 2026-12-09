@@ -173,3 +173,104 @@ describe("the rail across a navigation", () => {
     expect(cache.cachedPx(SUMMARY_URL, later)).toBeNull();
   });
 });
+
+// ── review of #505: a change ends every kept answer; sign-out leaves nothing at rest ─────────
+
+/** A transport whose answers are released one by one, in any order, each with its own body. */
+function heldTransport() {
+  const pending: { url: string; release: (body: unknown) => void }[] = [];
+  vi.stubGlobal("fetch", vi.fn((url: string) => new Promise<Response>((resolve) => {
+    pending.push({ url: String(url), release: (body) => resolve(new Response(JSON.stringify(body), {
+      status: 200, headers: { "content-type": "application/json" } })) });
+  })));
+  return pending;
+}
+const keptKeys = () => Object.keys(window.sessionStorage).filter((k) => k.startsWith("boss.px1:"));
+
+describe("a change ends every kept answer", () => {
+  it("an older answer landing after a newer one never replaces it", async () => {
+    const pending = heldTransport();
+    const older = cache.pxGet(SUMMARY_URL);
+    const newer = cache.pxGet(SUMMARY_URL, { fresh: true });
+    pending[1].release({ items: [], first_run: false, v: "newer" });
+    await newer;
+    pending[0].release({ items: [], first_run: false, v: "older" });
+    await older;
+    expect((cache.cachedPx(SUMMARY_URL)?.body as { v: string }).v).toBe("newer");
+  });
+
+  it("a poll in flight when Approve is pressed is never kept, even if it lands last", async () => {
+    const pending = heldTransport();
+    const poll = cache.pxGet(SUMMARY_URL);                       // the 30 s poll, in flight
+    await act(async () => { notifyChanged("approve"); });        // Approve succeeded
+    const after = cache.pxGet(SUMMARY_URL, { fresh: true });     // the readers re-ask
+    pending[1].release({ items: [], first_run: false, v: "after approve" });
+    await after;
+    pending[0].release({ items: [], first_run: false, v: "before approve" });
+    await poll;
+    expect((cache.cachedPx(SUMMARY_URL)?.body as { v: string }).v).toBe("after approve");
+    // and a page load in this tab seeds the post-change answer, never the old one
+    const kept = keptKeys().map((k) => JSON.parse(window.sessionStorage.getItem(k)!).body.v);
+    expect(kept).toEqual(["after approve"]);
+  });
+
+  it("after a change, no URL seeds an answer from before it, in memory or in this tab's storage", async () => {
+    stub();
+    const RUNS = PX_PATHS.runs("helpdesk", { limit: 20 });
+    await cache.pxGet(SUMMARY_URL);
+    await cache.pxGet(RUNS);
+    expect(keptKeys()).toHaveLength(2);
+    await act(async () => { notifyChanged("start"); });
+    expect(cache.cachedPx(SUMMARY_URL)).toBeNull();
+    expect(cache.cachedPx(RUNS)).toBeNull();
+    expect(keptKeys()).toEqual([]);
+  });
+
+  it("Start on Work, then Runs: the old list is never drawn as ready", async () => {
+    const RUNS = PX_PATHS.runs("helpdesk", { limit: 20 });
+    function Runs() {
+      const r = usePxRead(RUNS, (raw) => raw as { v: string }, { everyMs: 60_000 });
+      return <span data-testid="runs" data-state={r.state}>{r.data ? r.data.v : "-"}</span>;
+    }
+    const pending = heldTransport();
+    await mount(<Runs />);
+    pending[0].release({ v: "two runs" });
+    await settle();
+    expect($("[data-testid=runs]")?.dataset.state).toBe("ready");
+    unmount();
+    await act(async () => { notifyChanged("start"); });          // Start on Work
+    await mount(<Runs />);                                        // Runs opened
+    expect($("[data-testid=runs]")?.dataset.state).toBe("loading");
+    expect($("[data-testid=runs]")?.textContent).toBe("-");
+    pending[1].release({ v: "three runs" });
+    await settle();
+    expect($("[data-testid=runs]")?.textContent).toBe("three runs");
+  });
+});
+
+describe("sign-out leaves nothing at rest", () => {
+  it("signing out, or someone else signing in, empties this tab's kept reads", async () => {
+    stub();
+    await cache.pxGet(SUMMARY_URL);
+    expect(keptKeys()).toHaveLength(1);
+    cache.setPxCacheScope(null);
+    expect(keptKeys()).toEqual([]);
+
+    cache.setPxCacheScope("prn_operator");
+    await cache.pxGet(SUMMARY_URL);
+    cache.setPxCacheScope("prn_someone_else");
+    expect(keptKeys()).toEqual([]);
+  });
+
+  it("Sign out drops them before it leaves", async () => {
+    stub();
+    await cache.pxGet(SUMMARY_URL);
+    expect(keptKeys()).toHaveLength(1);
+    const { signOut } = await import("../components/identity/account-menu");
+    const assign = vi.spyOn(window.location, "assign").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
+    await signOut();
+    expect(keptKeys()).toEqual([]);
+    expect(assign).toHaveBeenCalled();
+  });
+});
