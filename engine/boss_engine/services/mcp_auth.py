@@ -199,11 +199,31 @@ def mcp_tools_client_headers(
     token = (os.environ.get(MCP_TOOLS_TOKEN_ENV) or "").strip()
     if not token:
         return headers
-    parsed = urlparse(str(url or ""))
-    host = (parsed.hostname or "").lower()
-    if host in ("mcp-tools", "127.0.0.1", "localhost", "::1"):
+    if is_bundled_mcp_tools_url(url):
         headers["Authorization"] = f"Bearer {token}"
     return headers
+
+
+def _bundled_hosts() -> frozenset[str]:
+    # BOSS_MCP_TOOLS_HOST names the host for a BOSS run outside compose (bootstrap.MCP_TOOLS_HOST);
+    # the built-in servers are registered at that host, so it is first-party too.
+    configured = (os.environ.get("BOSS_MCP_TOOLS_HOST") or "").strip().lower()
+    hosts = {"mcp-tools", "127.0.0.1", "localhost", "::1"}
+    if configured:
+        hosts.add(configured)
+    return frozenset(hosts)
+
+
+def is_bundled_mcp_tools_url(url: str) -> bool:
+    """Is this URL one of BOSS's own bundled mcp-tools servers (which take BOSS_MCP_TOOLS_TOKEN)?"""
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    return bool(host) and host in _bundled_hosts()
+
+
+def missing_mcp_tools_token() -> bool:
+    """mcp-tools requires a caller credential and this process has no BOSS_MCP_TOOLS_TOKEN to
+    present: every call BOSS itself makes to a built-in server is refused (HTTP 401)."""
+    return mcp_tools_auth_required() and not (os.environ.get(MCP_TOOLS_TOKEN_ENV) or "").strip()
 
 
 class McpToolsAuthMiddleware:

@@ -85,13 +85,16 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 /**
  * At most six words, for a red line, a field's error or a toast; the whole message goes in its
  * tooltip. THE SAME RULES AS kit_connections.short_error on the server, in the same order, so a
- * card's line and the drawer's never disagree: token, reach, TLS, not found, an already-short
+ * card's line and the drawer's never disagree: an unset install token, token, reach, TLS, not found, an already-short
  * curated sentence, a missing setting, else "Test failed". A raw provider body
  * (`HTTP 502: {"message": …`, `SMTPNotSupportedError…`) never reaches the screen.
  */
 export function shortError(message: string | null | undefined): string {
   const said = String(message ?? "").trim();
   if (!said) return "Test failed";
+  // An install missing one of its own internal tokens names it (internal_tokens.py), never "Token rejected".
+  const unset = /\b(BOSS_[A-Z0-9_]+) is not set on this install\b/.exec(said);
+  if (unset) return `${unset[1]} not set`;
   if (/\b40[13]\b|bad credentials|unauthori[sz]ed|forbidden|invalid api key|invalid_auth|token rejected|authentication|\b535\b/i.test(said)) return "Token rejected";
   if (/connecterror|connection refused|unreachable|timed out|timeout|can't reach|no answer|name or service|nodename|gaierror|urlopen error|\b5\d\d\b|bad gateway|service unavailable/i.test(said)) return "Can't reach server";
   if (/starttls|smtpnotsupported|ssl|wrong version number|tls/i.test(said)) return "TLS setting mismatch";

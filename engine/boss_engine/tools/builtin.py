@@ -4071,6 +4071,14 @@ def _register_operations_tools(reg: ToolRegistry) -> None:
             next_steps.append({"row": "models", "state": "Not connected",
                                "fix": "Connect a subscription, an API key or a local model.",
                                "href": "/?area=setup&focus=models"})
+        from ..services import internal_tokens
+
+        # FIRST: an internal token the installer never wrote (BOSSAPP-1532's mcp-tools sign-in)
+        # breaks every built-in tool; say which variable and how to add it, never "Token rejected".
+        next_steps[:0] = [{"row": "install", "what": t.env, "state": "Not set",
+                           "fix": internal_tokens.missing_message(t.env),
+                           "href": "/?area=skills"}
+                          for t in internal_tokens.missing()]
         from ..services.self_fix_source import describe_install
 
         return {"project_id": pid, "view": view,

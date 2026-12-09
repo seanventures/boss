@@ -148,6 +148,19 @@ def describe_failure(error: BaseException, url: str = "") -> str:
         code = error.response.status_code
         status = f"{code} {error.response.reason_phrase}".strip()
         if code == 401:
+            from .mcp_auth import MCP_TOOLS_TOKEN_ENV, is_bundled_mcp_tools_url, missing_mcp_tools_token
+
+            try:
+                sent_auth = "authorization" in {k.lower() for k in error.request.headers}
+            except Exception:  # noqa: BLE001
+                sent_auth = False
+            if (not sent_auth and is_bundled_mcp_tools_url(request_url)
+                    and missing_mcp_tools_token()):
+                # NOT "Token rejected": the install never gave BOSS the token its own built-in
+                # servers require (BOSSAPP-1532). Name the variable and the fix.
+                from .internal_tokens import missing_message
+
+                return f"{status}: {host} refused BOSS's sign-in. {missing_message(MCP_TOOLS_TOKEN_ENV)}"
             return (f"{status}: {host} refused BOSS's sign-in. Next: check the server's token in "
                     "Skills & MCP (or sign in again if it uses OAuth).")
         if code == 403:

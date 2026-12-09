@@ -131,6 +131,9 @@ class Signals:
     #: admission.note_worker_room's last report: the worker container's cap ({worker, limit_mb,
     #: used_mb, at}) — compose's bare 512m on a big machine is a finding (BOSSAPP-1540).
     worker_memory: dict[str, Any] = field(default_factory=dict)
+    #: internal_tokens.missing(): the env names of internal service-to-service tokens this process
+    #: must present and does not hold (an install whose installer never provisioned them).
+    missing_internal_tokens: list[str] = field(default_factory=list)
 
 
 _VM_LAST: dict[str, Any] = {}
@@ -311,6 +314,12 @@ def collect(engine: Any) -> Signals:
         sig.codex_login = {}
     if sig.docker and cap.disk_used_pct > 80:
         sig.reclaimable_disk_gb = _docker_reclaimable_gb()
+    try:
+        from . import internal_tokens
+
+        sig.missing_internal_tokens = [t.env for t in internal_tokens.missing()]
+    except Exception:  # noqa: BLE001 — one look failing never stops the tick
+        sig.missing_internal_tokens = []
     return sig
 
 
@@ -710,6 +719,7 @@ def diagnose(sig: Signals) -> list[dict[str, Any]]:
                     "options": [], "needs_choice": False, "target": bot["trigger_id"],
                     "auto": ["pause_failing_bot"] if bot.get("auto_pause") else []})
     out.extend(run_data_findings(sig.run_data_unsealed))
+    out.extend(internal_token_findings(sig.missing_internal_tokens))
     if sig.intake_health:
         from . import intake_doctor
 
@@ -727,6 +737,27 @@ def run_data_findings(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         f"retried (boss identity run-data-keys rewrap --retry-errors). First reason: "
                         f"{rows[0].get('reason')}."),
              "evidence": {"builds": rows[:20]}, "options": [], "needs_choice": False, "auto": []}]
+
+
+def internal_token_findings(names: list[str]) -> list[dict[str, Any]]:
+    """An internal service-to-service token the install never provisioned (internal_tokens.py):
+    named, with the fix. BOSSAPP-1532 made mcp-tools refuse callers without one, and no installer
+    wrote BOSS_MCP_TOOLS_TOKEN, so every built-in tool showed only "Token rejected"."""
+    from .internal_tokens import BY_ENV, missing_message
+
+    out = []
+    for name in names:
+        token = BY_ENV.get(name)
+        out.append({
+            "kind": f"internal_token_missing:{name}", "severity": "critical",
+            "title": f"{name} is missing from this install",
+            "detail": missing_message(name),
+            "evidence": {"setting": name, "purpose": token.purpose if token else "",
+                         "services": [s for s, _ in token.services] if token else []},
+            "options": [_opt("dismiss_today", "OK", "Hide this notice for today.")],
+            "needs_choice": True, "auto": [],
+        })
+    return out
 
 
 def target_level(sig: Signals, previous: dict[str, Any], now: float) -> dict[str, Any]:

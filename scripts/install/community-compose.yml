@@ -506,6 +506,10 @@ services:
       # KG P6b: the external_agent step refuses to run without this — the Knowledge-Graph MCP
       # endpoint handed to a bank's connected agent, served by this install's own kg-mcp service.
       BOSS_KG_MCP_URL: http://kg-mcp:8790/mcp
+      # BOSS's sign-in to its built-in MCP servers (mcp-tools refuses callers without one,
+      # BOSSAPP-1532). install.sh / boss upgrade / remote.sh update mint it in .env when missing
+      # (reconcile_api_credentials.py); the same value goes to mcp-tools below.
+      BOSS_MCP_TOOLS_TOKEN: ${BOSS_MCP_TOOLS_TOKEN:-}
       # ALWAYS-ON AGENTS (docs/product/AUTONOMOUS_AGENTS_SPEC.md §0; config.py "AUTONOMOUS AGENTS'
       # TICK"). Off unless .env says otherwise; every default equals config.py's, so an install
       # that sets nothing behaves like a stock one. Console › Govern › Always-on agents sets the
@@ -966,6 +970,10 @@ services:
       # KG P6b: same reasoning as the api service above — the external_agent step refuses to
       # run without a configured Knowledge-Graph MCP endpoint.
       BOSS_KG_MCP_URL: http://kg-mcp:8790/mcp
+      # BOSS's sign-in to its built-in MCP servers (mcp-tools refuses callers without one,
+      # BOSSAPP-1532). install.sh / boss upgrade / remote.sh update mint it in .env when missing
+      # (reconcile_api_credentials.py); the same value goes to mcp-tools below.
+      BOSS_MCP_TOOLS_TOKEN: ${BOSS_MCP_TOOLS_TOKEN:-}
       # ALWAYS-ON AGENTS (docs/product/AUTONOMOUS_AGENTS_SPEC.md §0; config.py "AUTONOMOUS AGENTS'
       # TICK"). Off unless .env says otherwise; every default equals config.py's, so an install
       # that sets nothing behaves like a stock one. Console › Govern › Always-on agents sets the
@@ -1268,6 +1276,9 @@ services:
       BOSS_EDITION: community
       BOSS_DOC_RENDER_DIR: /var/lib/boss/artifacts/rendered
       BOSS_ARTIFACTS_DIR: /var/lib/boss/artifacts
+      # The secret the api and worker present (BOSSAPP-1532 refuses callers without one). Unset,
+      # BOSS's own checks and runs are refused and Skills & MCP names this variable.
+      BOSS_MCP_TOOLS_TOKEN: ${BOSS_MCP_TOOLS_TOKEN:-}
     volumes:
       # The company CA (installer's copy of BOSS_EXTRA_CA_FILE; empty when none). Never created
       # by Docker: a missing file fails `up` loudly instead of becoming a directory that breaks
