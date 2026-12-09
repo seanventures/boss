@@ -18,6 +18,7 @@
  *
  * Save connects (with the settings) when nothing is stored yet, else PATCHes only the settings.
  */
+import { PickSelect } from "../../components/pick-select";
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowSquareOut, Check, CopySimple, Key, Plus, PuzzlePiece, Trash, UserCircle, WarningCircle } from "@phosphor-icons/react";
 
@@ -295,22 +296,22 @@ export function AddTicketSystem({ projectId, connection: given, onClose, onSaved
               {draft.mappings.map((m, i) => (
                 <div key={i} className="tk-map" data-testid={`tk-map-${i}`}>
                   {projectOptions.length ? (
-                    <select aria-label={`Their project ${i + 1}`} value={m.external_project} data-testid={`tk-map-from-${i}`}
-                            onChange={(e) => patch({ mappings: draft.mappings.map((x, j) => (j === i ? { ...x, external_project: e.target.value } : x)) })}>
-                      {!projectOptions.some((p) => p.key === m.external_project) ? <option value={m.external_project}>{m.external_project || "Pick a project"}</option> : null}
-                      {projectOptions.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
-                    </select>
+                    <PickSelect label={`Their project ${i + 1}`} value={m.external_project} testId={`tk-map-from-${i}`}
+                                onChange={(v) => patch({ mappings: draft.mappings.map((x, j) => (j === i ? { ...x, external_project: v } : x)) })}
+                                choices={[...(!projectOptions.some((p) => p.key === m.external_project)
+                                  ? [{ value: m.external_project, label: m.external_project || "Pick a project", disabled: !m.external_project }] : []),
+                                  ...projectOptions.map((p) => ({ value: p.key, label: p.label, tip: p.key }))]} />
                   ) : (
                     <input aria-label={`Their project ${i + 1}`} value={m.external_project} placeholder="Project key, e.g. LEND" data-testid={`tk-map-from-${i}`}
                            onChange={(e) => patch({ mappings: draft.mappings.map((x, j) => (j === i ? { ...x, external_project: e.target.value } : x)) })} />
                   )}
                   <span aria-hidden>→</span>
-                  <select aria-label={`BOSS project for mapping ${i + 1}`} value={m.boss_project_id} data-testid={`tk-map-to-${i}`} className="tk-map-to"
-                          title="The BOSS project its tickets go to. Another project needs your Manage integrations there."
-                          onChange={(e) => patch({ mappings: draft.mappings.map((x, j) => (j === i ? { ...x, boss_project_id: e.target.value } : x)) })}>
-                    {!projects.some((p) => p.id === m.boss_project_id) ? <option value={m.boss_project_id}>{m.boss_project_id === projectId ? "This project" : m.boss_project_id}</option> : null}
-                    {projects.map((p) => <option key={p.id} value={p.id}>{p.id === projectId ? `${p.name} (this project)` : p.name}</option>)}
-                  </select>
+                  <span className="tk-map-to"><PickSelect label={`BOSS project for mapping ${i + 1}`} value={m.boss_project_id} testId={`tk-map-to-${i}`}
+                              tip="The BOSS project its tickets go to. Another project needs your Manage integrations there."
+                              onChange={(v) => patch({ mappings: draft.mappings.map((x, j) => (j === i ? { ...x, boss_project_id: v } : x)) })}
+                              choices={[...(!projects.some((p) => p.id === m.boss_project_id)
+                                ? [{ value: m.boss_project_id, label: m.boss_project_id === projectId ? "This project" : m.boss_project_id }] : []),
+                                ...projects.map((p) => ({ value: p.id, label: p.id === projectId ? `${p.name} (this project)` : p.name }))]} /></span>
                   <button type="button" className="su-icon-btn" aria-label={`Remove mapping ${i + 1}`} data-testid={`tk-map-remove-${i}`}
                           onClick={() => patch({ mappings: draft.mappings.filter((_, j) => j !== i) })}><Trash size={13} /></button>
                 </div>
@@ -344,10 +345,10 @@ export function AddTicketSystem({ projectId, connection: given, onClose, onSaved
                 <input aria-label="Pick-up label" value={draft.pickup.label} placeholder="boss" data-testid="tk-pickup-label"
                        onChange={(e) => patch({ pickup: { ...draft.pickup, label: e.target.value } })} /></label>
               <span aria-hidden>→</span>
-              <select aria-label="When a ticket gets the label" value={draft.pickup.mode} data-testid="tk-pickup-mode"
-                      title="Ask me first: a card in Decisions and the Work tab. Start automatically: BOSS imports and starts it."
-                      onChange={(e) => patch({ pickup: { ...draft.pickup, mode: e.target.value as PickupMode } })}>
-                <option value="ask">Ask me first</option><option value="auto_start">Start automatically</option></select>
+              <PickSelect label="When a ticket gets the label" value={draft.pickup.mode} testId="tk-pickup-mode"
+                          tip="Ask me first: a card in Decisions and the Work tab. Start automatically: BOSS imports and starts it."
+                          onChange={(v) => patch({ pickup: { ...draft.pickup, mode: v as PickupMode } })}
+                          choices={[{ value: "ask", label: "Ask me first" }, { value: "auto_start", label: "Start automatically" }]} />
             </div>
 
             <details className="tk-adv" open={adv} onToggle={(e) => setAdv((e.currentTarget as HTMLDetailsElement).open)} data-testid="tk-adv">
@@ -360,10 +361,10 @@ export function AddTicketSystem({ projectId, connection: given, onClose, onSaved
                   </Field>
                 ))}
                 <Field label="New tickets arrive by">
-                  <select aria-label="New tickets arrive by" value={draft.inbound.mode} data-testid="tk-inbound-mode"
-                          onChange={(e) => patch({ inbound: { ...draft.inbound, mode: e.target.value as InboundMode } })}>
-                    {item?.webhook !== false ? <option value="webhook">Webhook (instant)</option> : null}
-                    <option value="poll">Check every few minutes</option><option value="off">Off</option></select>
+                  <PickSelect label="New tickets arrive by" value={draft.inbound.mode} testId="tk-inbound-mode" wide
+                              onChange={(v) => patch({ inbound: { ...draft.inbound, mode: v as InboundMode } })}
+                              choices={[...(item?.webhook !== false ? [{ value: "webhook", label: "Webhook (instant)" }] : []),
+                                        { value: "poll", label: "Check every few minutes" }, { value: "off", label: "Off" }]} />
                 </Field>
                 {draft.inbound.mode === "poll" ? (
                   <Field label="Every (minutes)">

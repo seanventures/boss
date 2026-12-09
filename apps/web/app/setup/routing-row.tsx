@@ -9,6 +9,7 @@
  * Every write is one PUT of a partial policy; the server answers with the whole view.
  */
 import { GatedButton } from "../../components/gated";
+import { PickSelect } from "../../components/pick-select";
 import React, { forwardRef, useEffect, useMemo, useState } from "react";
 import { CaretRight, Plus, X } from "@phosphor-icons/react";
 
@@ -117,27 +118,24 @@ function TierCard({ routing, tier }: { routing: Routing; tier: (Routing["tiers"]
   return (
     <div className="mr-tier" data-testid={`mr-tier-${tier.tier}`}>
       <Tip tip={tier.criteria} className="mr-tier-name"><TierDot tier={tier.tier} />{tier.label}</Tip>
-      <select {...gate.props} aria-label={`${tier.label} model`} value={primary ? enc(primary) : ""} aria-busy={busy || undefined}
-              data-testid={`mr-tier-select-${tier.tier}`}
-              onChange={(e) => {
-                const next = dec(e.target.value) as RouteTarget;
-                // Choosing the fallback as the first swaps them, rather than losing one.
-                void write([next, fallback && enc(fallback) === enc(next) ? primary : fallback]);
-              }}>
-        {!primary ? <option value="">Choose…</option> : null}
-        {withCurrent(primary).map((o) => <option key={enc(o)} value={enc(o)} title={o.label}>{shortLabel(o.label)}</option>)}
-      </select>
-      <label className="mr-fallback" title="Used when the first is out of headroom or failing.">
+      <PickSelect label={`${tier.label} model`} value={primary ? enc(primary) : ""} busy={busy} testId={`mr-tier-select-${tier.tier}`}
+                  refused={gate.reason || null} permission="setup:manage" tip={`The ${tier.label} tier's model`}
+                  choices={[...(!primary ? [{ value: "", label: "Choose…", disabled: true }] : []),
+                            ...withCurrent(primary).map((o) => ({ value: enc(o), label: shortLabel(o.label), tip: o.label }))]}
+                  onChange={(v) => {
+                    const next = dec(v) as RouteTarget;
+                    // Choosing the fallback as the first swaps them, rather than losing one.
+                    void write([next, fallback && enc(fallback) === enc(next) ? primary : fallback]);
+                  }} />
+      <span className="mr-fallback" title="Used when the first is out of headroom or failing.">
         <span className="su-faint">then</span>
-        <select {...gate.props} aria-label={`${tier.label} fallback`} value={fallback ? enc(fallback) : ""}
-                aria-busy={busy || undefined} data-testid={`mr-tier-fallback-${tier.tier}`}
-                onChange={(e) => void write([primary,
-                  e.target.value ? dec(e.target.value) as RouteTarget : undefined])}>
-          <option value="">None</option>
-          {withCurrent(fallback).filter((o) => !primary || enc(o) !== enc(primary))
-            .map((o) => <option key={enc(o)} value={enc(o)} title={o.label}>{shortLabel(o.label)}</option>)}
-        </select>
-      </label>
+        <PickSelect label={`${tier.label} fallback`} value={fallback ? enc(fallback) : ""} busy={busy} testId={`mr-tier-fallback-${tier.tier}`}
+                    refused={gate.reason || null} permission="setup:manage" tip="Used when the first is out of headroom or failing"
+                    choices={[{ value: "", label: "None" },
+                              ...withCurrent(fallback).filter((o) => !primary || enc(o) !== enc(primary))
+                                .map((o) => ({ value: enc(o), label: shortLabel(o.label), tip: o.label }))]}
+                    onChange={(v) => void write([primary, v ? dec(v) as RouteTarget : undefined])} />
+      </span>
     </div>
   );
 }
@@ -153,13 +151,12 @@ function Floors({ routing, smart }: { routing: Routing; smart: boolean }) {
     <div className="mr-section" data-testid="mr-floors">
       <div className="mr-line">
         <span className="mr-sub" title="Minimum tiers. Profiles are presets.">Floors</span>
-        <select aria-label="Floor preset" value={routing.floor_preset} aria-busy={busy || undefined}
-                data-testid="mr-preset" title="The pipeline profile, as floors." {...gate.props}
-                onChange={(e) => void save({ floor_preset: e.target.value }, "Floors")}>
-          {routing.presets.map((p) => <option key={p.name} value={p.name}>{p.label}</option>)}
-          {!routing.presets.some((p) => p.name === routing.floor_preset)
-            ? <option value={routing.floor_preset}>Custom</option> : null}
-        </select>
+        <PickSelect label="Floor preset" value={routing.floor_preset} busy={busy} testId="mr-preset"
+                    tip="The pipeline profile, as floors" refused={gate.reason || null} permission="setup:manage"
+                    choices={[...routing.presets.map((p) => ({ value: p.name, label: p.label })),
+                              ...(!routing.presets.some((p) => p.name === routing.floor_preset)
+                                ? [{ value: routing.floor_preset, label: "Custom" }] : [])]}
+                    onChange={(v) => void save({ floor_preset: v }, "Floors")} />
       </div>
       {smart ? (
         <div className="mr-line mr-chips">
@@ -185,14 +182,10 @@ function Floors({ routing, smart }: { routing: Routing; smart: boolean }) {
                   onKeyDown={(e) => {
                     if (e.key === "Escape") { e.stopPropagation(); setAdding(false); refocus("mr-floor-add"); }
                   }}>
-              <select aria-label="Step" value={step} onChange={(e) => setStep(e.target.value)}
-                      data-testid="mr-floor-step" autoFocus>
-                {routing.floor_steps.map((s) => <option key={s.step} value={s.step}>{s.label}</option>)}
-              </select>
-              <select aria-label="Minimum tier" value={tier}
-                      onChange={(e) => setTier(e.target.value as Tier)} data-testid="mr-floor-tier">
-                {TIERS.map((t) => <option key={t} value={t}>≥ {TIER_LABEL[t]}</option>)}
-              </select>
+              <PickSelect label="Step" value={step} onChange={setStep} testId="mr-floor-step" autoFocus
+                          tip="The step this floor holds" choices={routing.floor_steps.map((s) => ({ value: s.step, label: s.label }))} />
+              <PickSelect label="Minimum tier" value={tier} onChange={(v) => setTier(v as Tier)} testId="mr-floor-tier"
+                          tip="The lowest tier that step may use" choices={TIERS.map((t) => ({ value: t, label: `≥ ${TIER_LABEL[t]}` }))} />
               <GatedButton permission="setup:manage" type="button" className="su-btn su-btn-sm su-btn-primary" aria-busy={busy || undefined}
                       data-testid="mr-floor-save"
                       onClick={async () => {
@@ -270,11 +263,11 @@ function Headroom({ routing, metersOnly = false }: { routing: Routing; metersOnl
       {rule ? (
         <div className="mr-line mr-rule" data-testid="mr-rule">
           <span>When</span>
-          <select {...gate.props} aria-label="When" value={rule.when} aria-busy={busy || undefined} data-testid="mr-rule-when"
-                  onChange={(e) => void write({ ...rule, when: e.target.value })}>
-            {routing.headroom_states.filter((s) => s.state !== "exhausted")
-              .map((s) => <option key={s.state} value={s.state}>{s.label.toLowerCase()}</option>)}
-          </select>
+          <PickSelect label="When" value={rule.when} busy={busy} testId="mr-rule-when" refused={gate.reason || null} permission="setup:manage"
+                      tip="When the subscription's headroom reaches this"
+                      choices={routing.headroom_states.filter((s) => s.state !== "exhausted")
+                        .map((s) => ({ value: s.state, label: s.label.toLowerCase() }))}
+                      onChange={(v) => void write({ ...rule, when: v })} />
           <span>move</span>
           {(["fast", "balanced"] as Tier[]).map((t) => {
             const on = rule.tiers.includes(t);
@@ -288,12 +281,11 @@ function Headroom({ routing, metersOnly = false }: { routing: Routing; metersOnl
             );
           })}
           <span>to</span>
-          <select aria-label="Move to" value={rule.to} aria-busy={busy || undefined} data-testid="mr-rule-to"
-                  onChange={(e) => void write({ ...rule, to: e.target.value })}>
-            {targets.map((s) => <option key={s.engine} value={s.engine}>{s.label}</option>)}
-            {!targets.some((s) => s.engine === rule.to)
-              ? <option value={rule.to}>{rule.to}</option> : null}
-          </select>
+          <PickSelect label="Move to" value={rule.to} busy={busy} testId="mr-rule-to" refused={gate.reason || null} permission="setup:manage"
+                      tip="Where those tiers' work moves"
+                      choices={[...targets.map((t) => ({ value: t.engine, label: t.label })),
+                                ...(!targets.some((t) => t.engine === rule.to) ? [{ value: rule.to, label: rule.to }] : [])]}
+                      onChange={(v) => void write({ ...rule, to: v })} />
           <Tip tip="Frontier work and floors keep the subscription until it is exhausted."
                className="mr-chip mr-chip-frontier mr-keep">Frontier stays</Tip>
           <GatedButton permission="setup:manage" type="button" className="mr-x" aria-label="Remove headroom rule" aria-busy={busy || undefined}
@@ -326,10 +318,10 @@ function Classifier({ routing }: { routing: Routing }) {
     <div className="mr-section" data-testid="mr-classifier">
       <div className="mr-line">
         <span className="mr-sub" title="Reads the task and picks a tier.">Classifier</span>
-        <select aria-label="Classifier" value={c.backend} aria-busy={busy || undefined} data-testid="mr-classifier-backend"
-                onChange={(e) => void save({ classifier: { backend: e.target.value } }, "Classifier")}>
-          {c.backends.map((b) => <option key={b.value} value={b.value}>{b.label}</option>)}
-        </select>
+        <PickSelect label="Classifier" value={c.backend} busy={busy} testId="mr-classifier-backend" tip="What reads the task and picks a tier"
+                    refused={gate.reason || null} permission="setup:manage"
+                    choices={c.backends.map((b) => ({ value: b.value, label: b.label }))}
+                    onChange={(v) => void save({ classifier: { backend: v } }, "Classifier")} />
         <Tip tip={jev.tip} className="mr-chip" testid="mr-jev">{jev.label}</Tip>
         <label className="su-consent" title="When the rules are unsure, ask a Fast model. A small paid call.">
           <input type="checkbox" checked={c.model_fallback} aria-busy={busy || undefined}

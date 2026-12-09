@@ -55,7 +55,7 @@ import {
   readRepoState, repoApi, EMPTY_TREE, distinctRepos, filterMessages, markHits, repoCommitHref, repoHref, repoPatch, repoRefusal, sizeWords, type RepoPr, type RepoState,
   type RepoView, changeLabel, headerComment, mergeCommits, prFromMessage, provenanceApi, relatedTests,
   type RepoAbout, type RepoChange, type RepoLink, type RepoLinks,
-  commitSize, factsFor, pullsApi, shownLayout, NARROW_DIFF, type PullChecks, type RepoPulls, type SizedCommit,
+  commitSize, factsFor, pullsApi, mergedPrFor, shownLayout, NARROW_DIFF, type PullChecks, type RepoPulls, type SizedCommit,
   branchWords, mergePrs, shared, liveCue, livePrPath, withinDeadline, repoWords, type OpenedPull,
 } from "./repo-state";
 
@@ -473,9 +473,11 @@ function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = nu
               <li key={x.name} role="option" aria-selected={x.name === current}>
                 <button type="button" data-pop-item="" onClick={() => { setOpen(false); setQ(""); onPick(x.name); }} data-testid="rp-ref-item"
                         title={kind === "branches" && branchWords(x.name).machine ? `${branchWords(x.name).tip}${x.message ? ` · ${x.message}` : ""}` : x.message || x.name}>
+                  {/* THE BRANCH'S NAME IS THE ROW (re-walk 5, R5-5: five rows read "BOSS build branch"
+                      alike, the name only in the tooltip); a BOSS branch's words follow it, quieter. */}
+                  <span className="cs-mono cs-ell rp-ref-bn" data-testid="rp-ref-item-name">{x.name}</span>
                   {kind === "branches" && branchWords(x.name).machine
-                    ? <span className="cs-ell">{branchWords(x.name, links[x.name]?.run?.title).words}</span>
-                    : <span className="cs-mono cs-ell">{x.name}</span>}
+                    ? <span className="cs-faint cs-small cs-ell rp-ref-bw" data-testid="rp-ref-item-words">{branchWords(x.name, links[x.name]?.run?.title).words}</span> : null}
                   {x.default ? <span className="lr-tag" data-tone="green">default</span> : null}
                   {kind === "branches" ? <ProvChips link={links[x.name]} plain /> : null}
                   <span className="cs-spacer" /><span className="cs-faint cs-small">{age(x.date)}</span>
@@ -1022,14 +1024,16 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
   const pid = ctx.projectId;
   // One commit (G4): base = its parent.
   const parent = useRead<string | null>(st.sha ? `parent:${pid}:${st.repo ?? ""}:${st.sha}` : null, () => parentOf(pid, st.repo, st.sha!));
-  const dflt = defaultCompare(refs);
+  const { prs, facts: prFacts, known: prsKnown } = usePrs(ctx, st.repo);
+  // The default head waits for the PR list (R5-6: never a merged PR's branch while one is open).
+  const dflt = defaultCompare(refs, null, prsKnown ? prs : null);
+  const pickingDefault = !st.sha && !st.head && !prsKnown && !!dflt;
   // The first commit has no parent: it is compared with the empty tree, so its diff is every
   // file it added (GitHub's view of a root commit), never "nothing to compare with".
   const root = !!st.sha && parent.data === null && !parent.loading && !parent.error;
   const b = st.sha ? (root ? EMPTY_TREE : parent.data ?? null) : st.base ?? dflt?.base ?? refs.default_branch ?? null;
-  const h = st.sha ? st.sha : st.head ?? dflt?.head ?? null;
+  const h = st.sha ? st.sha : st.head ?? (pickingDefault ? null : dflt?.head ?? null);
   const cmp = useRead<RepoCompareResponse>(b && h ? `cmp:${pid}:${st.repo ?? ""}:${b}:${h}` : null, () => repoApi.compare(pid, st.repo, b!, h!));
-  const { prs, facts: prFacts } = usePrs(ctx, st.repo);
   const [picked, setLayout] = useLayoutPref();
   const narrow = useNarrow();
   const layout = shownLayout(picked, narrow);
@@ -1040,6 +1044,7 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
     parseUnifiedDiff(d.diff)) : []), [d]);
   const sum = totals(files);
   const pr = b && h ? prForCompare(prs, b, h, d?.head_sha) : null;
+  const merged = !pr && b && h ? mergedPrFor(prs, b, h, d?.head_sha) : null;
   const cs = useMemo(() => parseChangeSet({ repository: refs.repository.full_name }), [refs.repository.full_name]);
   const at = useMemo(() => ({ projectId: pid, number: 0 }), [pid]);
   const pick = (which: "base" | "head", v: string) => go({ repo: st.repo, view: "compare", base: which === "base" ? v : b, head: which === "head" ? v : h });
@@ -1071,6 +1076,10 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
       <span className="cs-spacer" />
       {!st.sha && d ? (pr ? <a className="lr-btn" data-kind="primary" href={pr.href} data-testid="rp-review-pr" title="Its review: conversation, checks, comments">
         <GitPullRequest size={13} aria-hidden />Review PR #{pr.number}</a>
+        // MERGED ALREADY (R5-6): the PR that carried it, never "Open a PR" for a duplicate.
+        : merged ? <a className="lr-tag" data-tone="violet" href={merged.href} data-testid="rp-merged-pr"
+                      title={`This branch's work already merged in PR #${merged.number}: ${merged.title}`}>
+            <GitMerge size={12} aria-hidden /> Merged in PR #{merged.number}</a>
         // OPEN A PR ONLY ONCE THE PR LIST HAS ANSWERED (#503 review): while it loads, or when it
         // failed, "no PR found" is not known, so nothing is offered.
         : !prFacts ? <span className="cs-faint cs-small" data-testid="rp-pr-checking" title="Reading this repository's pull requests">Checking for an open PR…</span>
@@ -1094,10 +1103,10 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
             </li>))}</ul>
         </details>) : null}
       {d && (d.diff_truncated || d.files_truncated) ? <p className="cs-faint cs-small" data-testid="rp-cmp-cut">The diff is long; BOSS shows its first part.</p> : null}
-      {cmp.loading ? <>{toolbar}<div className="cs-loading" role="status" aria-label="Comparing"><i /><i /></div></> : null}
+      {cmp.loading || pickingDefault ? <>{toolbar}<div className="cs-loading" role="status" aria-label={pickingDefault ? "Picking the branch to compare" : "Comparing"} data-testid={pickingDefault ? "rp-cmp-picking" : undefined}><i /><i /></div></> : null}
       {d ? <DiffBrowser cs={cs} at={at} files={files} diff={d.diff} inline={new Map()} layout={layout} toolbar={toolbar} allowAll={false} focus={focus}
                         emptyWords={b === h ? "Base and compare are the same." : "No file changes."}
-                        onViewFile={(p) => go({ repo: st.repo, view: "code", ref: h, path: p })} /> : !cmp.loading ? toolbar : null}
+                        onViewFile={(p) => go({ repo: st.repo, view: "code", ref: h, path: p })} /> : !cmp.loading && !pickingDefault ? toolbar : null}
     </div>
   );
 }

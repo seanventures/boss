@@ -112,3 +112,28 @@ export function agentName(roleKey: string): string {
   const id = agentIdentity(roleKey);
   return id.callsign || id.name;
 }
+
+/** THE KIT'S SUMMARY, HONEST (re-walk 5: "0 of 12 ready" while every skill read Not tested and
+ *  none was failing — untested read as broken). Each state is counted by its own words, failing
+ *  first; never-tested is "not tested yet", never folded into "not ready". All passing: "All N
+ *  ready". `tip` says each count's meaning. */
+export function kitSummary(abilities: readonly { status: AbilityStatus }[]): { text: string; tip: string; tone: "green" | "red" | "muted" | "amber" } {
+  const n = (...st: AbilityStatus[]) => abilities.filter((a) => st.includes(a.status)).length;
+  const total = abilities.length;
+  const ready = n("ready"), failing = n("failing"), untested = n("untested", "testing"),
+    setup = n("setup", "needs_repo"), unheld = n("unheld"), review = n("review"), off = n("off");
+  if (total && ready === total) return { text: `All ${total} ready`, tip: "Every ability passed its test", tone: "green" };
+  const parts: string[] = [];
+  if (failing) parts.push(`${failing} failing`);
+  if (ready) parts.push(`${ready} ready`);
+  if (untested) parts.push(`${untested} not tested yet`);
+  if (setup) parts.push(`${setup} to set up`);
+  if (unheld) parts.push(`${unheld} not given to agents`);
+  if (review) parts.push(`${review} to review`);
+  if (off) parts.push(`${off} off`);
+  return {
+    text: parts.join(" · ") || "No abilities yet",
+    tip: "Ready: passed its test. Not tested yet: set up, never tested — Test all runs them. Failing: its last test failed.",
+    tone: failing ? "red" : untested && !ready ? "muted" : review || setup ? "amber" : "muted",
+  };
+}

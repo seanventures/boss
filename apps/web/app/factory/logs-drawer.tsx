@@ -12,6 +12,8 @@ import { LiveDeployment } from "../deploy-ui";
 import { fetchBuildLog, type LogLine } from "./cockpit-actions";
 import { areaHref, clockOf, whoName } from "./cockpit-util";
 import { useIdentityVersion } from "../../lib/use-agent-identities";
+import { canStream, elementShown, openSideStream, type SideStream } from "../../lib/long-lived";
+import { SideStreamPaused } from "../../components/side-stream-paused";
 
 export type LogTab = "build" | "preview" | "deploy";
 
@@ -31,24 +33,34 @@ function useBuildLog(projectId: string, runId: string, on: boolean): { lines: Lo
 }
 
 /** The preview's startup output, streamed through the console's own origin. */
-function usePreviewLog(previewId: string | null, on: boolean): { text: string; state: string } {
+function usePreviewLog(previewId: string | null, on: boolean, panel: { current: Element | null }):
+    { text: string; state: string; resume: () => void } {
   const [text, setText] = useState("");
   const [state, setState] = useState("connecting");
+  const handle = useRef<SideStream | null>(null);
   useEffect(() => {
-    if (!on || !previewId || typeof EventSource === "undefined") return undefined;
+    if (!on || !previewId || !canStream()) return undefined;
     setState("connecting");
-    const source = new EventSource(`/api/preview-logs?preview_id=${encodeURIComponent(previewId)}`);
-    source.addEventListener("open", () => setState("streaming"));
-    source.addEventListener("log", (event) => {
-      setState("streaming");
-      const data = (event as MessageEvent).data;
-      try { setText((t) => (t + JSON.parse(data)).slice(-12000)); } catch { setText((t) => (t + data).slice(-12000)); }
+    // A side stream (lib/long-lived.ts): one per tab, none while the tab is hidden.
+    const source = openSideStream(`/api/preview-logs?preview_id=${encodeURIComponent(previewId)}`, {
+      onOpen: () => setState("streaming"),
+      onRestart: () => { setText(""); setState("connecting"); },
+      onError: (closed) => { if (closed) setState("failed"); },
+      // Another log panel took the tab's one side stream: say so, with Resume.
+      onPause: (paused) => setState(paused ? "paused" : "connecting"),
+      shown: () => elementShown(panel.current),
+      events: {
+        log: (data) => {
+          setState("streaming");
+          try { setText((t) => (t + JSON.parse(data)).slice(-12000)); } catch { setText((t) => (t + data).slice(-12000)); }
+        },
+        end: () => { setState("ended"); source.close(); },
+      },
     });
-    source.addEventListener("end", () => { setState("ended"); source.close(); });
-    source.onerror = () => { if (source.readyState === EventSource.CLOSED) setState("failed"); };
-    return () => source.close();
-  }, [previewId, on]);
-  return { text, state };
+    handle.current = source;
+    return () => { source.close(); if (handle.current === source) handle.current = null; };
+  }, [previewId, on, panel]);
+  return { text, state, resume: () => handle.current?.resume() };
 }
 
 export function LogsDrawer({ projectId, runId, previewId, previewStatus, deployId, tab, onTab, onClose }: {
@@ -62,7 +74,8 @@ export function LogsDrawer({ projectId, runId, previewId, previewStatus, deployI
   const box = useRef<HTMLElement>(null);
   const [agent, setAgent] = useState("");
   const build = useBuildLog(projectId, runId, tab === "build");
-  const preview = usePreviewLog(previewId, tab === "preview");
+  const previewPanel = useRef<HTMLPreElement | null>(null);
+  const preview = usePreviewLog(previewId, tab === "preview", previewPanel);
   useEffect(() => { box.current?.focus(); }, []);
 
   const buildLines = (build.lines ?? []).filter((l) => !agent || l.agent === agent);
@@ -107,7 +120,8 @@ export function LogsDrawer({ projectId, runId, previewId, previewStatus, deployI
           previewId
             ? <>
                 <p className="fx-muted" data-testid="fx-preview-log-kind">The text is the preview process log, not its requests or jobs.</p>
-                <pre className="fx-log" data-user-text data-state={preview.state} data-testid="preview-log">
+                {preview.state === "paused" ? <SideStreamPaused onResume={preview.resume} testId="fx-preview-log-paused" /> : null}
+                <pre ref={previewPanel} className="fx-log" data-user-text data-state={preview.state} data-testid="preview-log">
                   {preview.text || (preview.state === "failed" ? "Lost the stream" : preview.state === "ended" ? "No output"
                     : previewStatus === "running" ? "Live, no output yet" : "Waiting")}
                 </pre>

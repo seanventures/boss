@@ -294,7 +294,7 @@ describe("Screen 2 — Setup on one page", () => {
     expect(q(container, "su-who-review")!.textContent).toBe("OpenRouter · openai/gpt-5");
     // Change edits right beneath the summary; it does not send anyone to Advanced.
     await click(q(container, "su-who-change-review"));
-    expect(q(container, "su-who-edit-review")!.querySelector("select")).not.toBeNull();
+    expect(q(container, "su-who-edit-review")!.querySelector("button.ps-btn")).not.toBeNull();
     expect((q(container, "su-advanced-all") as HTMLDetailsElement).open).toBe(false);
   });
 

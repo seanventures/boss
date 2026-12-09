@@ -23,6 +23,7 @@ import type {
   ConverseApi, ConverseEvent, ModelFailure, RoomNextAction, RoomPreset, RoomSummary, StartProposal,
 } from "./agent-world-types";
 import { ROOM_PRESETS } from "./agent-world-types";
+import { holdStream, STREAM_ACCEPT } from "./long-lived";
 
 // ── Extended web shapes ────────────────────────────────────────────────────────────────────
 
@@ -252,11 +253,17 @@ async function postJson(path: string, body: Wire, label: string): Promise<Wire> 
 
 async function* postStream(path: string, body: Wire, signal?: AbortSignal): AsyncGenerator<ConverseEvent> {
   const r = await apiWrite(`${BASE}${path}`, {
-    method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    method: "POST", headers: { "Content-Type": "application/json", Accept: STREAM_ACCEPT },
     body: JSON.stringify(body), signal,
   });
   if (!r.ok || !r.body) throw await refusal(r);
-  yield* readEvents(r.body);
+  // A streamed reply holds a connection until it ends (lib/long-lived.ts).
+  const release = holdStream();
+  try {
+    yield* readEvents(r.body);
+  } finally {
+    release();
+  }
 }
 
 /** The client every surface uses. `actor` is the signed-in operator — never a literal. */

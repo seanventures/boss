@@ -8,6 +8,7 @@
  * capacity is assembled, never typed as JSON. Unused catalogue sources are offered in the drawer
  * under "More sources". Broker skills are a link into Skills.
  */
+import { pickOptions, pickSet, pickValue } from "./_helpers/pick";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 
@@ -131,10 +132,9 @@ describe("Capacity on Setup", () => {
     await click(row.querySelector('[data-testid="setup-cap-start-open"]'));
     const form = q(row, "setup-cap-start-form")!;
     expect(form.closest("details")).toBeNull();
-    const mode = form.querySelector("select")!;
-    expect([...mode.options].map(x => x.value)).toEqual(["browser_oidc", "device_oauth"]);
-    mode.value = "device_oauth";
-    await act(async () => { mode.dispatchEvent(new Event("change", { bubbles: true })); });
+    const mode = form.querySelector("button.ps-btn")!;
+    expect((await pickOptions(mode)).map(x => x.value)).toEqual(["browser_oidc", "device_oauth"]);
+    await pickSet(mode, "device_oauth");
     await click(q(row, "setup-cap-start"));
     expect(calls.filter(c => c.method === "POST")).toEqual([{
       url: "/v1/entitlements/sources/xai_grok_build/connection-sessions", method: "POST",
@@ -160,9 +160,7 @@ describe("Capacity on Setup", () => {
     mounted = await mountBoard(board());
     await click(src("openai_gateway").querySelector('[data-testid="setup-cap-key-open"]'));
     await type(q(document.body, "setup-cap-key"), "sk-test");
-    const backend = q(document.body, "setup-cap-backend") as HTMLSelectElement;
-    backend.value = "vault";
-    await act(async () => { backend.dispatchEvent(new Event("change", { bubbles: true })); });
+    await pickSet(q(document.body, "setup-cap-backend"), "vault");
     await click(q(document.body, "setup-cap-key-save"));
     const w = calls.filter((c) => c.method === "POST");
     expect(w).toHaveLength(1);
@@ -299,9 +297,7 @@ async function openAdd() {
 }
 async function choose(id: string) {
   await openAdd();
-  const select = q(document.body, "setup-cap-chooser") as HTMLSelectElement;
-  select.value = id;
-  await act(async () => { select.dispatchEvent(new Event("change", { bubbles: true })); });
+  await pickSet(q(document.body, "setup-cap-chooser"), id);
 }
 
 describe("unused model sources", () => {
@@ -319,10 +315,11 @@ describe("unused model sources", () => {
     // Offered in the Add a model drawer, under More sources — not among the rows.
     expect(q(document.body, "setup-cap-add")).toBeNull();
     await openAdd();
-    const chooser = q(document.body, "setup-cap-chooser") as HTMLSelectElement;
-    expect(chooser.value).toBe("");
-    expect([...chooser.options].map(x => x.value)).toEqual(["", ...ids]);
-    expect(chooser.options[1].textContent).toBe("Codex (ChatGPT)");
+    const chooser = q(document.body, "setup-cap-chooser")!;
+    expect(pickValue(chooser)).toBe("");
+    const options = await pickOptions(chooser);
+    expect(options.map(x => x.value)).toEqual(["", ...ids]);
+    expect(options[1].label).toBe("Codex (ChatGPT)");
     await choose("openai_api");
     expect([...document.querySelectorAll('[data-testid="setup-cap-source"]')].map(x => x.getAttribute("data-source"))).toEqual(["openai_api"]);
     expect(q(src("openai_api"), "setup-cap-key-open")?.textContent).toBe("Add key");
@@ -340,8 +337,7 @@ describe("unused model sources", () => {
     api(firstRunView(), freshCatalogSources(), { items: [] });
     mounted = await mountBoard(firstRunView());
     await openAdd();
-    const chooser = q(document.body, "setup-cap-chooser") as HTMLSelectElement;
-    const offered = [...chooser.options].map(x => x.value);
+    const offered = (await pickOptions(q(document.body, "setup-cap-chooser"))).map(x => x.value);
     for (const id of ["cursor_cli", "cursor_api", "google_gemini_cli"]) expect(offered, id).not.toContain(id);
   });
 
@@ -358,14 +354,13 @@ describe("unused model sources", () => {
       expect(writes(calls)).toEqual([]);
       await click(q(row, "setup-cap-start-open"));
       const form = q(row, "setup-cap-start-form")!;
-      const modes = form.querySelector('[aria-label="Login"]') as HTMLSelectElement;
+      const modes = form.querySelector('[data-testid="setup-cap-mode"]')!;
       const scopes = form.querySelector('[aria-label="Scopes"]') as HTMLInputElement;
-      expect([...modes.options].map(x => x.value)).toEqual(expected.connection_metadata.supported_connection_modes);
+      expect((await pickOptions(modes)).map(x => x.value)).toEqual(expected.connection_metadata.supported_connection_modes);
       expect(scopes.value).toBe(expected.oauth_scopes.join(", "));
       expect(writes(calls)).toEqual([]);
       if (id === "xai_grok_build") {
-        modes.value = "device_oauth";
-        await act(async () => { modes.dispatchEvent(new Event("change", { bubbles: true })); });
+        await pickSet(modes, "device_oauth");
       }
       expect(writes(calls)).toEqual([]);
       await click(q(row, "setup-cap-start"));
@@ -381,11 +376,11 @@ describe("unused model sources", () => {
     api(firstRunView(), freshCatalogSources(false), { items: [] });
     mounted = await mountBoard(firstRunView());
     await openAdd();
-    const chooser = q(document.body, "setup-cap-chooser") as HTMLSelectElement;
+    const chooser = (await pickOptions(q(document.body, "setup-cap-chooser"))).map(x => x.value);
     // Empty choice plus the key/OAuth actions this image can connect.
-    expect(chooser.options).toHaveLength(1 + freshCatalogSources(false).items.slice(0, 11)
+    expect(chooser).toHaveLength(1 + freshCatalogSources(false).items.slice(0, 11)
       .filter((x) => offeredInPicker(x.source_id)).length);
-    expect([...chooser.options].map(x => x.value)).not.toContain("managed_cloud_model_gateway");
+    expect(chooser).not.toContain("managed_cloud_model_gateway");
     expect([...document.querySelectorAll('[data-testid="setup-cap-source"]')].map(x => x.getAttribute("data-source")))
       .toEqual([]);
   });

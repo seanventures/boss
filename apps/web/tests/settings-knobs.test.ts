@@ -268,7 +268,9 @@ describe("choosing a model per job", () => {
   const JOBS = codeOnly("app/setup/jobs-row.tsx");
 
   it("renders a picker per job, its options from the API rather than a list", () => {
-    expect(JOBS).toContain("<select");
+    // The console's styled picker (re-walk 5, R4-9), never a native select.
+    expect(JOBS).toContain("<PickSelect");
+    expect(JOBS).not.toContain("<select");
     expect(JOBS).toContain("foldOptions(job.options)");
     expect(JOBS).toContain("menu.map(");
     for (const hardcoded of ['value="codex"', 'value="claude_code"', 'value="openrouter"']) {
@@ -277,11 +279,11 @@ describe("choosing a model per job", () => {
   });
 
   it("offers Auto first, because Auto is a real answer here", () => {
-    expect(JOBS).toContain('<option value="auto">');
+    expect(JOBS).toMatch(/choices=\{\[\s*\{ value: "auto", label: autoLabel \}/);
   });
 
   it("saves when the operator picks, engine and model in one request", () => {
-    expect(JOBS).toContain("onChange={(e) => void save(e.target.value)}");
+    expect(JOBS).toContain("onChange={(v) => void save(v)}");
     expect(JOBS).toContain('setupWrite<SetupView>(projectId, "job"');
   });
 

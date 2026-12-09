@@ -59,11 +59,33 @@ const isKey = (key: string): boolean => Object.prototype.hasOwnProperty.call(KEY
  *  when the chosen option is one of the engine's own keys (KEY_WORDS), and only those keys turned
  *  into words. Any other title — and any other word, snake_case or not — is left as written
  *  ("Default branch: main" stays). Run ids read as tidyRunIds reads them. Display only. */
-export function learnedTitle(title: string, kind?: string | null): string {
+export function learnedTitle(title: string, kind?: string | null, question?: string | null): string {
   if (kind !== "decision") return tidyRunIds(title);
   const t = title.trim();
   const body = (s: string) => tidyRunIds(s).replace(/(?<![\w/=.-])([a-z]+(?:_[a-z]+)*)(?![\w/=.-])/g, (x, k: string) => (isKey(k) && k.includes("_") ? KEY_WORDS[k] : x));
   const m = /^([\s\S]+?):\s*([a-z][a-z0-9]*(?:_[a-z0-9]+)*)$/.exec(t);
-  if (m) return `${body(healCut(m[1], new Set([120])))}: ${isKey(m[2]) ? `chose ${KEY_WORDS[m[2]]}` : m[2]}`;
+  if (m) {
+    const asked = cutQuestion(m[1], question);
+    return `${body(asked)}: ${isKey(m[2]) ? `chose ${KEY_WORDS[m[2]]}` : m[2]}`;
+  }
   return body(t);
+}
+
+/** THE QUESTION PART OF A DECISION'S TITLE, ENDED ON A WHOLE WORD (re-walk 5, R4-16). The engine
+ *  stored `question[:120]`, then collapsed its spaces, so the cut is rarely exactly 120 long and
+ *  a length rule misses it ("…gets it going aga", "…going again,"). The decision's own full
+ *  question (detail.question) says for certain: a title part that is a strict prefix of it was
+ *  cut, and loses its partial word and any trailing comma; one that equals it is left whole.
+ *  Without the question, only the exact-120 rule applies, and a comma or semicolon left before
+ *  the colon goes (no question ends on one). */
+export function cutQuestion(part: string, question?: string | null): string {
+  const p = part.replace(/\s+$/, "");
+  const full = String(question ?? "").replace(/\s+/g, " ").trim();
+  if (full && p.length < full.length && full.startsWith(p)) {
+    const midWord = /[\p{L}\p{N}]$/u.test(p) && /^[\p{L}\p{N}]/u.test(full.slice(p.length));
+    let head = midWord ? p.replace(/\s*\S+$/, "") : p;
+    if (!head.trim()) head = p;
+    return `${head.replace(/[\s,;:—–-]+$/, "")}…`;
+  }
+  return healCut(p, new Set([120])).replace(/[,;]+$/, "");
 }

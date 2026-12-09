@@ -46,7 +46,7 @@ describe("job cards", () => {
     expect(q(document.body, "su-who-edit-build")).toBeNull();
     await click(q(document.body, "su-who-change-build"));
     const edit = q(document.body, "su-who-edit-build")!;
-    expect(edit.querySelector("select")).not.toBeNull();
+    expect(edit.querySelector("button.ps-btn")).not.toBeNull();
     expect((q(document.body, "su-advanced-all") as HTMLDetailsElement).open).toBe(false);
     await click(q(document.body, "su-who-change-build"));
     expect(q(document.body, "su-who-edit-build")).toBeNull();

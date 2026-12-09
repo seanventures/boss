@@ -5,12 +5,14 @@
  * Factory's startup log does (EventSource on /api/preview-logs, which proxies the API's SSE with
  * the key added server-side); once it has ended it is read once (GET /v1/previews/{id}/logs).
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 import { buildHref, type PreviewRow } from "../../lib/infra-view";
 import { goConsole } from "./deploy-actions";
 import { CopyButton, ErrorLine } from "./infra-util";
 import { Drawer, DrawerSection, StateWord } from "./kit";
+import { canStream, elementShown, openSideStream, type SideStream } from "../../lib/long-lived";
+import { SideStreamPaused } from "../../components/side-stream-paused";
 
 const MAX_CHARS = 64_000;
 
@@ -46,26 +48,35 @@ export function logText(body: unknown): string {
   return "";
 }
 
-function useStream(previewId: string, on: boolean) {
+function useStream(previewId: string, on: boolean, panel: { current: Element | null }) {
   const [text, setText] = useState("");
-  const [state, setState] = useState<"connecting" | "streaming" | "ended" | "failed">("connecting");
+  const [state, setState] = useState<"connecting" | "streaming" | "ended" | "failed" | "paused">("connecting");
+  const handle = useRef<SideStream | null>(null);
   useEffect(() => {
-    if (!on || typeof EventSource === "undefined") return undefined;
+    if (!on || !canStream()) return undefined;
     setState("connecting");
-    const source = new EventSource(`/api/preview-logs?preview_id=${encodeURIComponent(previewId)}`);
-    source.addEventListener("open", () => setState("streaming"));
-    source.addEventListener("log", (event) => {
-      setState("streaming");
-      const data = (event as MessageEvent).data as string;
-      let line = data;
-      try { line = String(JSON.parse(data)); } catch { /* raw */ }
-      setText((t) => (t + (t && !t.endsWith("\n") && !line.startsWith("\n") ? "\n" : "") + line).slice(-MAX_CHARS));
+    // A side stream (lib/long-lived.ts): one per tab, none while the tab is hidden.
+    const source = openSideStream(`/api/preview-logs?preview_id=${encodeURIComponent(previewId)}`, {
+      onOpen: () => setState("streaming"),
+      onRestart: () => { setText(""); setState("connecting"); },
+      onError: (closed) => { if (closed) setState("failed"); },
+      // Another log panel took the tab's one side stream: say so, with Resume.
+      onPause: (paused) => setState(paused ? "paused" : "connecting"),
+      shown: () => elementShown(panel.current),
+      events: {
+        log: (data) => {
+          setState("streaming");
+          let line = data;
+          try { line = String(JSON.parse(data)); } catch { /* raw */ }
+          setText((t) => (t + (t && !t.endsWith("\n") && !line.startsWith("\n") ? "\n" : "") + line).slice(-MAX_CHARS));
+        },
+        end: () => { setState("ended"); source.close(); },
+      },
     });
-    source.addEventListener("end", () => { setState("ended"); source.close(); });
-    source.onerror = () => { if (source.readyState === EventSource.CLOSED) setState("failed"); };
-    return () => source.close();
-  }, [previewId, on]);
-  return { text, state };
+    handle.current = source;
+    return () => { source.close(); if (handle.current === source) handle.current = null; };
+  }, [previewId, on, panel]);
+  return { text, state, resume: () => handle.current?.resume() };
 }
 
 function useOnce(previewId: string, on: boolean) {
@@ -95,7 +106,8 @@ function useOnce(previewId: string, on: boolean) {
 
 export function PreviewLogDrawer({ previewId, row, onClose }: { previewId: string; row: PreviewRow | null; onClose: () => void }) {
   const live = !!row && (row.state === "running" || row.state === "starting");
-  const stream = useStream(previewId, live);
+  const panel = useRef<HTMLDivElement | null>(null);
+  const stream = useStream(previewId, live, panel);
   const once = useOnce(previewId, !live);
   const text = live ? stream.text : once.text ?? "";
   const head = (
@@ -117,11 +129,14 @@ export function PreviewLogDrawer({ previewId, row, onClose }: { previewId: strin
           ) : null}
         </span>
       )}>
-        {live && stream.state === "connecting" && !text ? <span className="inf-muted">Connecting…</span> : null}
-        {live && stream.state === "failed" && !text ? <span className="inf-muted">Stream closed</span> : null}
-        {!live ? <ErrorLine error={once.error} /> : null}
-        {text ? <pre className="inf-dlog" data-copy="data" tabIndex={0} data-testid="inf-preview-log-text">{text}</pre>
-          : (!live && once.text !== null) || (live && stream.state === "ended") ? <span className="inf-muted">No log yet</span> : null}
+        <div ref={panel}>
+          {live && stream.state === "paused" ? <SideStreamPaused onResume={stream.resume} testId="inf-preview-log-paused" /> : null}
+          {live && stream.state === "connecting" && !text ? <span className="inf-muted">Connecting…</span> : null}
+          {live && stream.state === "failed" && !text ? <span className="inf-muted">Stream closed</span> : null}
+          {!live ? <ErrorLine error={once.error} /> : null}
+          {text ? <pre className="inf-dlog" data-copy="data" tabIndex={0} data-testid="inf-preview-log-text">{text}</pre>
+            : (!live && once.text !== null) || (live && stream.state === "ended") ? <span className="inf-muted">No log yet</span> : null}
+        </div>
       </DrawerSection>
     </Drawer>
   );

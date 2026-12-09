@@ -5,6 +5,7 @@
  * project reads "This project" with "Use org's", which removes only the pin (scope=project); an
  * org connection reads "All projects" too.
  */
+import { pickSet } from "./_helpers/pick";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { click, fakeApi, mountBoard, q, type Mounted } from "./_helpers/setup-board";
@@ -35,10 +36,7 @@ describe("Setup › Models are the org's", () => {
     const view = board();
     const api = fakeApi(view);
     mounted = await mountBoard(view, open);
-    const select = q(document.body, "su-job-select-chat") as HTMLSelectElement;
-    select.value = "claude_code::sonnet";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await pickSet(q(document.body, "su-job-select-chat"), "claude_code::sonnet");
     const sent = api.calls.filter((c) => c.op === "job").at(-1)?.body;
     expect(sent).toMatchObject({ job: "chat", choice: { engine: "claude_code", model: "sonnet" } });
     expect(sent && "scope" in sent).toBe(false);

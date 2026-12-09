@@ -5,6 +5,7 @@
  * The server offers each model on each credential as its own option ("sub:sonnet" / "key:sonnet",
  * claude_credential.split_pick); lib/job-picks folds them.
  */
+import { pickOptions } from "./_helpers/pick";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { board } from "./_helpers/setup-fixtures";
@@ -69,9 +70,9 @@ describe("the job row", () => {
   it("shows one Claude Code entry per model and a toggle; API key saves key:sonnet", async () => {
     const writes = api(withReviewOnSubscription());
     mounted = await mountBoard(withReviewOnSubscription(), "?area=setup&focus=routing");
-    const select = q(document.body, "su-job-select-review") as HTMLSelectElement | null;
+    const select = q(document.body, "su-job-select-review");
     if (!select) throw new Error("the Review row is not on the board");
-    const labels = [...select.options].map((o) => o.textContent);
+    const labels = (await pickOptions(select)).map((o) => o.label);
     expect(labels).toContain("Claude Code · sonnet");
     expect(labels.filter((l) => l?.includes("sonnet")).length).toBe(1);
     const toggle = q(document.body, "su-job-pick-review") as HTMLElement;

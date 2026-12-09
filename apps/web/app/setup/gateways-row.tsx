@@ -10,6 +10,7 @@
  * The row keeps Setup's anatomy (label column, body column) and the Add form is the one form
  * kit (components/form-kit.tsx, BOSSAPP-1039) — never a hand-rolled stack of bare inputs.
  */
+import { PickSelect } from "../../components/pick-select";
 import React, { useCallback, useEffect, useState } from "react";
 
 import { Field, FormError, FormGrid } from "../../components/form-kit";
@@ -124,14 +125,14 @@ function AddGateway({ projectId, onAdded }: { projectId: string; onAdded: () => 
     <FormGrid label="Add gateway" testId="gateways-form">
       <Field label="Name"><input aria-label="Gateway name" value={name} onChange={(e) => setName(e.target.value)} /></Field>
       <Field label="Speaks">
-        <select aria-label="Gateway protocol" value={protocol} onChange={(e) => setProtocol(e.target.value as "openai" | "anthropic")}>
-          <option value="anthropic">Anthropic (Claude Code)</option><option value="openai">OpenAI-compatible (Codex)</option></select>
+        <PickSelect label="Gateway protocol" value={protocol} testId="gateways-protocol" wide onChange={(v) => setProtocol(v as "openai" | "anthropic")}
+                    choices={[{ value: "anthropic", label: "Anthropic (Claude Code)" }, { value: "openai", label: "OpenAI-compatible (Codex)" }]} />
       </Field>
       <Field label="URL" wide><input aria-label="Gateway URL" value={url} placeholder="https://llm-gateway.example.com" onChange={(e) => setUrl(e.target.value)} /></Field>
       <Field label="Key"><input aria-label="Gateway key" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} /></Field>
       <Field label="For">
-        <select aria-label="Gateway scope" value={scope} onChange={(e) => setScope(e.target.value as "project" | "org")}>
-          <option value="project">This project</option><option value="org">The whole org</option></select>
+        <PickSelect label="Gateway scope" value={scope} testId="gateways-scope" wide onChange={(v) => setScope(v as "project" | "org")}
+                    choices={[{ value: "project", label: "This project" }, { value: "org", label: "The whole org" }]} />
       </Field>
       <FormError>{err}</FormError>
       <GatedButton permission="model_provider:manage" projectId={projectId} className="su-link" data-testid="gateways-save"

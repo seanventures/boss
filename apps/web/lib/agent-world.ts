@@ -23,6 +23,7 @@ import {
   type AvatarState, type AvatarVariant, type ConversationContext, type LineageGraph,
   type Passport, type Persona, type Presence, type Voice,
 } from "./agent-world-types";
+import { holdStream, STREAM_ACCEPT } from "./long-lived";
 
 export type {
   Act, ActHow, ActKind, AgentIdentity, AvatarSpec, AvatarState, LineageGraph, Passport, Persona,
@@ -537,7 +538,7 @@ export async function* runPersonaTest(projectId: string, actor: string, roleKey:
   try {
     res = await apiWrite(`/v1/agents/${enc(roleKey)}/test`, {
       method: "POST", signal, cache: "no-store",
-      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      headers: { "Content-Type": "application/json", Accept: STREAM_ACCEPT },
       body: JSON.stringify({ project_id: projectId, actor, probe, ...(persona ? { persona } : {}) }),
     }, { press: { scope: `agent-${roleKey}-test`, label: "Test" } });
   } catch (e) {
@@ -549,18 +550,24 @@ export async function* runPersonaTest(projectId: string, actor: string, roleKey:
     yield { type: "error", message: sentence(body, res.status), code: opt(obj(obj(body).detail).code ?? obj(body).code) };
     return;
   }
-  for await (const { event, data } of readSse(res)) {
-    const d = obj(data);
-    const kind = event !== "message" ? event : str(d.type);
-    if (kind === "token") yield { type: "token", text: typeof data === "string" ? data : str(d.text ?? d.token) };
-    else if (kind === "result") {
-      const r = obj(d.result ?? d);
-      yield { type: "result", result: { voice: num(r.voice), inRemit: r.in_remit === true,
-                                        saysAi: r.says_ai === true, fingerprint: str(r.fingerprint) } };
-    } else if (kind === "error") {
-      const err = obj(d.error ?? d);
-      yield { type: "error", message: str(err.headline ?? err.message ?? "The model call failed"), code: opt(err.code ?? err.kind) };
+  // A streamed reply holds a connection until it ends (lib/long-lived.ts).
+  const release = holdStream();
+  try {
+    for await (const { event, data } of readSse(res)) {
+      const d = obj(data);
+      const kind = event !== "message" ? event : str(d.type);
+      if (kind === "token") yield { type: "token", text: typeof data === "string" ? data : str(d.text ?? d.token) };
+      else if (kind === "result") {
+        const r = obj(d.result ?? d);
+        yield { type: "result", result: { voice: num(r.voice), inRemit: r.in_remit === true,
+                                          saysAi: r.says_ai === true, fingerprint: str(r.fingerprint) } };
+      } else if (kind === "error") {
+        const err = obj(d.error ?? d);
+        yield { type: "error", message: str(err.headline ?? err.message ?? "The model call failed"), code: opt(err.code ?? err.kind) };
+      }
     }
+  } finally {
+    release();
   }
 }
 

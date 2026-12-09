@@ -124,6 +124,8 @@ import { ConsentHost } from "../components/identity/consent-sheet";
 import { Face } from "../components/identity/kit";
 import { avatarTone } from "../lib/identity/avatar";
 import { shellHeading, shownArea } from "../lib/shell-heading";
+import { looksStarved, releaseStreamsHere, resumeStreamsHere } from "../lib/long-lived";
+import { requestsInFlight } from "../lib/px-cache";
 
 export type { AreaId };
 
@@ -914,9 +916,34 @@ function ConsoleShellInner({
   }, [router]);
   // How long the move in flight has taken: "slow" says so with Try again; "stuck" says it could not.
   const [softSlow, setSoftSlow] = useState<"slow" | "stuck" | null>(null);
+  // THE STARVED-NAVIGATION SAFETY NET (connection starvation, 2026-12-09). A browser gives the
+  // console six connections; a move that has not landed after SOFT_SLOW_MS while this tab has
+  // requests queued and a stream open is waiting behind long-lived connections. This tab lets
+  // its streams go (lib/long-lived.ts) and asks once more; they open again when the move lands.
+  // Never a reload.
+  //
+  // WHICH TAB IT ACTS IN. The event stream is one per browser (lib/live-stream.ts): only the
+  // LEADER tab holds it. With two visible tabs, the follower holds no event stream, so in the
+  // follower the net fires only if it holds a side stream (a preview log) or a streamed reply;
+  // otherwise `looksStarved` is false and it waits like any slow move. In the leader the net lets
+  // the event stream go: the lock passes to the other visible tab, which opens it there — the
+  // browser still holds one, so the net frees a connection only when the pool is held by more
+  // than the event stream (side streams, streamed replies, another app on the same host).
+  const rescuedStreams = useRef(false);
   useEffect(() => {
-    if (!softPending) { setSoftSlow(null); return undefined; }
-    const slow = window.setTimeout(() => setSoftSlow("slow"), SOFT_SLOW_MS);
+    if (!softPending) {
+      setSoftSlow(null);
+      if (rescuedStreams.current) { rescuedStreams.current = false; resumeStreamsHere(); }
+      return undefined;
+    }
+    const slow = window.setTimeout(() => {
+      setSoftSlow("slow");
+      if (rescuedStreams.current || !looksStarved(requestsInFlight())) return;
+      rescuedStreams.current = true;
+      releaseStreamsHere();
+      const asked = softAsked.current;
+      if (asked) softLoadRef.current(asked.href, asked.key, true);
+    }, SOFT_SLOW_MS);
     const stuck = window.setTimeout(() => setSoftSlow("stuck"), SOFT_STUCK_MS);
     return () => { window.clearTimeout(slow); window.clearTimeout(stuck); };
   }, [softPending]);

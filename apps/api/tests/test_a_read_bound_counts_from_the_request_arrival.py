@@ -93,7 +93,7 @@ def test_the_cards_judgment_wait_counts_from_the_requests_arrival(world, client,
 
     monkeypatch.setattr(start_project, "view", slow_view)
     monkeypatch.setattr(start_card_staffing, "card", card)
-    monkeypatch.setattr(px, "_JUDGED_AT", {})
+    px.forget_judged()
     with world.acting_as(world.ctx(world.owner)):
         r = client.post(f"/v1/projects/{project}/work/staffing/judge",
                         json={"kind": "feature", "text": UI, "judge": True})

@@ -156,10 +156,9 @@ describe("Compare (W3d) and links to PR review", () => {
   it("without an open PR it says so, and picking refs rewrites the link", async () => {
     await open("&rv=compare&base=main&head=feat/rate-limit-429", { prOpen: false });
     expect(tid("rp-review-pr")).toBeNull();
-    // This fixture never answers the PR list, so nothing is offered blind (#503 review); a
-    // branch with no open PR offers Open a PR once it has (wireframe-parity-repo.test).
+    // PR #3 on this branch MERGED: Compare says so and offers no duplicate (re-walk 5, R5-6).
     expect(tid("rp-open-pr")).toBeNull();
-    expect(tid("rp-pr-checking")).not.toBeNull();
+    expect(tid("rp-merged-pr")?.textContent).toContain("Merged in PR #3");
     await click(tid("rp-cmp-head"));
     await click($$("[data-testid='rp-ref-item']").find((e) => e.textContent?.includes("fix/old")) ?? null);
     expect(url().get("head")).toBe("fix/old");
