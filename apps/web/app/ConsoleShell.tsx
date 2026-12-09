@@ -124,6 +124,8 @@ import { ConsentHost } from "../components/identity/consent-sheet";
 import { Face } from "../components/identity/kit";
 import { avatarTone } from "../lib/identity/avatar";
 import { shellHeading, shownArea } from "../lib/shell-heading";
+import { looksStarved, releaseStreamsHere, resumeStreamsHere } from "../lib/long-lived";
+import { requestsInFlight } from "../lib/px-cache";
 
 export type { AreaId };
 
@@ -914,9 +916,26 @@ function ConsoleShellInner({
   }, [router]);
   // How long the move in flight has taken: "slow" says so with Try again; "stuck" says it could not.
   const [softSlow, setSoftSlow] = useState<"slow" | "stuck" | null>(null);
+  // THE STARVED-NAVIGATION SAFETY NET (connection starvation, 2026-12-09). A browser gives the
+  // console six connections; a move that has not landed after SOFT_SLOW_MS while this tab has
+  // requests queued and a stream open is waiting behind long-lived connections. This tab lets
+  // its streams go (lib/long-lived.ts) and asks once more; they open again when the move lands.
+  // Never a reload.
+  const rescuedStreams = useRef(false);
   useEffect(() => {
-    if (!softPending) { setSoftSlow(null); return undefined; }
-    const slow = window.setTimeout(() => setSoftSlow("slow"), SOFT_SLOW_MS);
+    if (!softPending) {
+      setSoftSlow(null);
+      if (rescuedStreams.current) { rescuedStreams.current = false; resumeStreamsHere(); }
+      return undefined;
+    }
+    const slow = window.setTimeout(() => {
+      setSoftSlow("slow");
+      if (rescuedStreams.current || !looksStarved(requestsInFlight())) return;
+      rescuedStreams.current = true;
+      releaseStreamsHere();
+      const asked = softAsked.current;
+      if (asked) softLoadRef.current(asked.href, asked.key, true);
+    }, SOFT_SLOW_MS);
     const stuck = window.setTimeout(() => setSoftSlow("stuck"), SOFT_STUCK_MS);
     return () => { window.clearTimeout(slow); window.clearTimeout(stuck); };
   }, [softPending]);

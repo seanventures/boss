@@ -9,6 +9,7 @@ import { couldNot, whatToDo } from "./action-result";
 import { errorSentence } from "./agents";
 import { apiWrite, type Press } from "./api-write";
 import { lockedReason, readFailureLabel } from "../components/locked-panel";
+import { holdStream, STREAM_ACCEPT } from "./long-lived";
 
 export type ReadResult<T> =
   | { ok: true; data: T }
@@ -354,7 +355,7 @@ export async function streamProtocolRun(
   try {
     const res = await apiWrite(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      headers: { "Content-Type": "application/json", Accept: STREAM_ACCEPT },
       body: JSON.stringify({ project_id: projectId, actor, ...body }),
       signal,
     }, { press: press(`stream:${path}`, "Stream run") });
@@ -382,13 +383,19 @@ export async function streamProtocolRun(
       frames += 1;
       onEvent({ event: evName, data: parsed });
     };
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split(/\r?\n\r?\n/);
-      buffer = parts.pop() ?? "";
-      for (const block of parts) if (block.trim()) emitBlock(block);
+    // A streamed reply holds a connection until it ends (lib/long-lived.ts).
+    const release = holdStream();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop() ?? "";
+        for (const block of parts) if (block.trim()) emitBlock(block);
+      }
+    } finally {
+      release();
     }
     if (buffer.trim()) emitBlock(buffer);
     return { ok: true, status: res.status, data: { frames } };

@@ -12,6 +12,7 @@ import { LiveDeployment } from "../deploy-ui";
 import { fetchBuildLog, type LogLine } from "./cockpit-actions";
 import { areaHref, clockOf, whoName } from "./cockpit-util";
 import { useIdentityVersion } from "../../lib/use-agent-identities";
+import { canStream, openSideStream } from "../../lib/long-lived";
 
 export type LogTab = "build" | "preview" | "deploy";
 
@@ -35,17 +36,21 @@ function usePreviewLog(previewId: string | null, on: boolean): { text: string; s
   const [text, setText] = useState("");
   const [state, setState] = useState("connecting");
   useEffect(() => {
-    if (!on || !previewId || typeof EventSource === "undefined") return undefined;
+    if (!on || !previewId || !canStream()) return undefined;
     setState("connecting");
-    const source = new EventSource(`/api/preview-logs?preview_id=${encodeURIComponent(previewId)}`);
-    source.addEventListener("open", () => setState("streaming"));
-    source.addEventListener("log", (event) => {
-      setState("streaming");
-      const data = (event as MessageEvent).data;
-      try { setText((t) => (t + JSON.parse(data)).slice(-12000)); } catch { setText((t) => (t + data).slice(-12000)); }
+    // A side stream (lib/long-lived.ts): one per tab, none while the tab is hidden.
+    const source = openSideStream(`/api/preview-logs?preview_id=${encodeURIComponent(previewId)}`, {
+      onOpen: () => setState("streaming"),
+      onRestart: () => { setText(""); setState("connecting"); },
+      onError: (closed) => { if (closed) setState("failed"); },
+      events: {
+        log: (data) => {
+          setState("streaming");
+          try { setText((t) => (t + JSON.parse(data)).slice(-12000)); } catch { setText((t) => (t + data).slice(-12000)); }
+        },
+        end: () => { setState("ended"); source.close(); },
+      },
     });
-    source.addEventListener("end", () => { setState("ended"); source.close(); });
-    source.onerror = () => { if (source.readyState === EventSource.CLOSED) setState("failed"); };
     return () => source.close();
   }, [previewId, on]);
   return { text, state };

@@ -99,6 +99,7 @@ export function failingGatesOf(ctx: Record<string, unknown> | null | undefined):
 
 import { callAction, callRead } from "../../lib/call-action";
 import { useOnScreen } from "../../lib/area-shown";
+import { openSideStream } from "../../lib/long-lived";
 export function RetryControls(
   { runId, failingGates = [], compact = false }:
   { runId: string; failingGates?: string[]; compact?: boolean },
@@ -200,23 +201,25 @@ export function PreviewLogs({ previewId }: { previewId: string }) {
     // in this deployment, every other call on the page is server-side, and the API requires a
     // Bearer key, which EventSource cannot send. Both problems disappear behind a same-origin
     // route handler that holds the key.
-    const source = new EventSource(
-      `/api/preview-logs?preview_id=${encodeURIComponent(previewId)}`,
-    );
-    source.addEventListener("open", () => setState("streaming"));
-    source.addEventListener("log", (event) => {
-      setState("streaming");
-      try { setLog((current) => (current + JSON.parse((event as MessageEvent).data)).slice(-12000)); }
-      catch { setLog((current) => (current + (event as MessageEvent).data).slice(-12000)); }
-    });
-    source.addEventListener("end", () => { setState("ended"); source.close(); });
-    source.onerror = () => {
+    const source = openSideStream(`/api/preview-logs?preview_id=${encodeURIComponent(previewId)}`, {
+      onOpen: () => setState("streaming"),
+      onRestart: () => { setLog(""); setState("connecting"); },
+      events: {
+        log: (data) => {
+          setState("streaming");
+          try { setLog((current) => (current + JSON.parse(data)).slice(-12000)); }
+          catch { setLog((current) => (current + data).slice(-12000)); }
+        },
+        end: () => { setState("ended"); source.close(); },
+      },
       // EventSource reconnects on a transient drop, and reports the same event for a permanent
       // failure. CLOSED means it has given up; anything else may still recover, and calling
       // that "failed" would flap the panel on every hiccup.
-      if (source.readyState === EventSource.CLOSED) setState("failed");
-      else setState((s) => (s === "streaming" ? "streaming" : "connecting"));
-    };
+      onError: (closed) => {
+        if (closed) setState("failed");
+        else setState((s) => (s === "streaming" ? "streaming" : "connecting"));
+      },
+    });
     return () => source.close();
   }, [open, previewId]);
 

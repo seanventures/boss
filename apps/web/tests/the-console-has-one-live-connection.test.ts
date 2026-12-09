@@ -2,7 +2,9 @@
  * ONE LIVE CONNECTION, WITH PAYLOADS (BOSSAPP-1510, lib/live-stream.ts).
  *
  *   * every subscriber shares one EventSource, opened for the union of what they asked; the URL
- *     changes (and the connection resumes with the last id it saw) only when that union does;
+ *     changes (and the connection resumes with the last id it saw) only when that union does,
+ *     closing the old connection first (tests/one-event-stream-per-browser.test.ts: one per
+ *     browser, across tabs);
  *   * events-only is exactly the shell's URL of before;
  *   * a transcript row reaches only the subscribers of its run; the shell's events view never
  *     sees one;
@@ -117,33 +119,40 @@ describe("the console's live connection", () => {
     expect(ready).toEqual(["ready", "ready", "resync"]);
   });
 
-  it("hands a connection over without a gap, and gives each row once", () => {
+  it("reopens by closing first (never two connections), resumes, and gives each row once", () => {
+    // Two connections at once starved the browser's pool (connection starvation, 2026-12-09):
+    // the old one stayed until the new said `ready`, and under a full pool it never did.
     const w = world();
     const rows: string[] = [];
-    w.hub.subscribe({ sources: ["step"], onRow: (r) => rows.push(r.id) });
+    const ready: string[] = [];
+    w.hub.subscribe({ sources: ["step"], onRow: (r) => rows.push(r.id), onReady: (why) => ready.push(why) });
     w.settle();
     const first = w.last();
     first.emit("ready");
     const step = (id: string) => ({ source: "step", id, event_type: "workflow.step_state", data: { run_id: "w1" } });
-    // The union changes: the new connection opens, the old one stays until the new is ready.
+    first.send(step("s1"), "evt_1");
+    // The union changes: the old connection closes BEFORE the new one opens.
     w.hub.subscribe({ sources: ["turn"], runIds: ["r1"] });
     w.settle();
     const second = w.last();
     expect(second).not.toBe(first);
-    expect(first.closed).toBe(false);
-    expect(w.hub.connected()).toBe(true);
-    first.send(step("s1"));          // still delivered while the new one connects
+    expect(first.closed).toBe(true);
+    expect(w.opened.filter((s) => !s.closed)).toHaveLength(1);
+    expect(second.url).toContain("last_event_id=evt_1");
+    // Down until the new one is caught up; then every subscriber reads its snapshot (state rows
+    // are not replayed, so the gap is covered by the read on `ready`).
+    expect(w.hub.connected()).toBe(false);
     second.send(step("s1"));         // the same row on the new connection: not again
     second.emit("ready");
-    expect(first.closed).toBe(true);
+    expect(w.hub.connected()).toBe(true);
     second.send(step("s2"));
     expect(rows).toEqual(["s1", "s2"]);
-    // The server says it is ending this stream: the next one opens now, overlapping.
+    expect(ready).toEqual(["ready", "ready"]);
+    // The server says it is ending this stream: it closes, and the next one opens at once.
     second.emit("bye");
-    expect(w.last()).not.toBe(second);
-    expect(second.closed).toBe(false);
-    w.last().emit("ready");
     expect(second.closed).toBe(true);
+    expect(w.last()).not.toBe(second);
+    expect(w.opened.filter((s) => !s.closed)).toHaveLength(1);
   });
 
   it("never connects without EventSource, so every subscriber keeps its fallback", () => {
