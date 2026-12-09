@@ -1223,6 +1223,25 @@ UPDATABLE_FIELDS = ("name", "url", "transport", "description", "risk_tier", "dat
                     "tool_risk_overrides", "enabled", "trusted", "auth")
 
 
+def _credentials_held_elsewhere(connection: Connection, project_id: str,
+                                server_id: str) -> str:
+    """What stored credentials, besides a static token (held by update_mcp_server itself), a
+    server would carry to its URL: '' for none."""
+    from . import mcp_headers_policy as hp
+
+    if (hp.read(connection, project_id, server_id).get("secret_headers") or {}):
+        return "secret header values"
+    try:
+        with connection.begin_nested():
+            signed_in = connection.execute(text(
+                "SELECT 1 FROM connection_credentials WHERE project_id = :p "
+                "AND server_id = :s AND status <> 'revoked' LIMIT 1"),
+                {"p": project_id, "s": server_id}).first()
+    except Exception:  # noqa: BLE001 — an install that predates the table holds none
+        signed_in = None
+    return "people's stored sign-ins" if signed_in else ""
+
+
 def update_mcp_server(
     connection: Connection,
     project_id: str,
@@ -1300,9 +1319,35 @@ def update_mcp_server(
     # keeps the one already stored. Changing the kind to `none` drops it.
     current_auth = _raw_auth(connection, project_id, server_id)
     auth = current_auth
+    retyped = False
     if "auth" in given:
+        validated = _validated_auth(given["auth"])
+        retyped = bool(str(validated.get("secret") or "").strip())
         auth = _stored_auth(connection, settings, project_id, name,
-                            _validated_auth(given["auth"]), actor=actor, keep=current_auth)
+                            validated, actor=actor, keep=current_auth)
+    kept_ref = str((current_auth or {}).get("secret_ref_id") or "")
+    if url_changed and kept_ref and not retyped \
+            and str((auth or {}).get("secret_ref_id") or "") == kept_ref:
+        # THE STORED TOKEN STAYS ON ITS STORED DESTINATION: it follows a new URL on the same
+        # server only. Re-pointed at another server, the next tool listing would send it there,
+        # so the token is pasted again with the new URL (or the auth set to none).
+        from .env_refs import same_destination
+
+        if not same_destination(str(current["url"] or ""), url):
+            raise McpServerError("Paste the token again: a saved token is only sent to the "
+                                 "server it was saved for.")
+    if url_changed and transport != "stdio":
+        from .env_refs import same_destination
+
+        if not same_destination(str(current["url"] or ""), url):
+            held = _credentials_held_elsewhere(connection, project_id, server_id)
+            if held:
+                # The other stored credentials of a server are sent with its next call too:
+                # secret headers (BOSSAPP-873), and each person's or the shared sign-in
+                # (connection_credentials: OAuth or token). None follows it to another server.
+                raise McpServerError(
+                    f"This server keeps {held}, which is only sent to the server it was saved "
+                    "for. Remove it first, or add the new address as a new MCP server.")
     row = _write_unique_name(connection, name, lambda: connection.execute(
         text(
             "UPDATE mcp_servers SET name = :name, url = :url, transport = :transport, "

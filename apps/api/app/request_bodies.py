@@ -437,6 +437,8 @@ class SecretPutBody(OpenProjectBody):
     scope_type: SkipValidation[str | None] = None
     scope_id: SkipValidation[str | None] = None
     http_auth: SkipValidation[bool | None] = None
+    #: The one server (http(s) URL) a secret used as an HTTP auth header is sent to.
+    http_auth_origin: SkipValidation[str | None] = None
 
 
 class SecretProposalStoreBody(OpenRequestBody):
@@ -1245,3 +1247,212 @@ class WorkflowWireBody(ProjectBody):
 
     spec: dict[str, Any] | None = None
     ids: list[str] | None = None
+
+
+# ---- The last Community JSON bodies without documented fields (BOSSAPP-1621 follow-up) ------------
+# Each handler still reads its own dict (`.payload()`): the fields are documented for OpenAPI, MCP
+# and the terminal, never validated here, so no handler's coercion or refusal moves.
+_S = SkipValidation[str | None]
+_B = SkipValidation[bool | None]
+_I = SkipValidation[int | None]
+_F = SkipValidation[float | None]
+_L = SkipValidation[list[Any] | None]
+_D = SkipValidation[dict[str, Any] | None]
+_A = SkipValidation[Any]
+
+
+class CommandCenterCleanUpBody(OpenRequestBody):
+    project_id: _S = None
+    actor: _S = None
+
+
+class TicketSystemUpdateBody(OpenRequestBody):
+    mappings: _L = None
+    write_back: _D = None
+    status_map: _D = None
+    pickup: _D = None
+    inbound: _D = None
+    oauth_app: _D = Field(default=None, json_schema_extra={"writeOnly": True})
+    actor: _S = None
+
+
+class WorkerLeaseRunBody(OpenRequestBody):
+    """A worker's call under its job lease."""
+    run_id: _S = None
+    job_id: _S = None
+    worker_id: _S = None
+    lease_token: _S = None
+
+
+class IdentityUserUpdateBody(OpenRequestBody):
+    display_name: _S = None
+    email: _S = None
+
+
+class ServiceAccountUpdateBody(OpenRequestBody):
+    name: _S = None
+
+
+class ShadowDenialExplainBody(OpenRequestBody):
+    router_key: _S = None
+    method: _S = None
+    path_template: _S = None
+    reason: _S = None
+    note: _S = None
+
+
+class LegacyExtendBody(OpenRequestBody):
+    until: _S = None
+
+
+class GithubAccountAllowBody(OpenRequestBody):
+    project_id: _S = None
+    installation_id: _S = None
+    repos: _L = None
+
+
+class AppLinkCreateBody(OpenRequestBody):
+    project_id: _S = None
+    provider_app_key: _S = None
+    alias: _S = None
+    env: _S = None
+    credentials: _A = Field(default=None, json_schema_extra={"writeOnly": True})
+
+
+class TestUsersRevealBody(OpenRequestBody):
+    project_id: _S = None
+    env: _S = None
+
+
+class OptionalProjectBody(OpenRequestBody):
+    project_id: _S = None
+
+
+class GithubRepoPatchBody(OpenRequestBody):
+    project_id: _S = None
+    allowed: _B = None
+
+
+class GithubAllowedReposBody(OpenRequestBody):
+    project_id: _S = None
+    allowed_ids: _L = None
+
+
+class ProjectRepoPutBody(OpenRequestBody):
+    base_branch: _S = None
+    role_hint: _S = None
+
+
+class ProjectRepoModeBody(OpenRequestBody):
+    repo_mode: _S = None
+
+
+class AppComponentsBody(OpenRequestBody):
+    project_id: _S = None
+    app_name: _S = None
+    components: _L = None
+
+
+class SuggestComponentsBody(OpenRequestBody):
+    repo_ids: _L = None
+    binding_ids: _L = None
+
+
+class ChangeSetStartBody(OpenRequestBody):
+    project_id: _S = None
+    title: _S = None
+    instructions: _S = None
+    acceptance_criteria: _L = None
+    remember: _B = None
+
+
+class AppMapScanBody(OpenRequestBody):
+    repository: _S = None
+    binding_id: _S = None
+    repo_path: _S = None
+    persist: _B = None
+
+
+class AppMapPutBody(OpenRequestBody):
+    project_id: _S = None
+    repository: _S = None
+    repo_path: _S = None
+    name: _S = None
+    app_name: _S = None
+    root_path: _S = None
+    workspace_root: _S = None
+    stack: _A = None
+    commands: _A = None
+    run: _A = None
+    shared_paths: _L = None
+
+
+class AppMapBaselineBody(OpenRequestBody):
+    project_id: _S = None
+    repo_path: _S = None
+    commit_sha: _S = None
+    timeout_seconds: _I = None
+
+
+class InfraOperationBody(OpenRequestBody):
+    project_id: _S = None
+    resource_id: _S = None
+    hook: _S = None
+
+
+class ExtensionPreviewBody(OpenRequestBody):
+    source: _S = None
+
+
+class ExtensionInstallBody(OpenRequestBody):
+    source: _S = None
+    checksum: _S = None
+    accept: _L = None
+
+
+class InstanceAdminAddBody(OpenRequestBody):
+    principal_id: _S = None
+
+
+class ScopedBudgetSetBody(OpenRequestBody):
+    project_id: _S = None
+    preset: _S = None
+    scope_type: _S = None
+    scope_id: _S = None
+    cap_usd_micros: _I = None
+    period: _S = None
+    warn_pct: _F = None
+    hard_stop: _B = None
+    role_project_id: _S = None
+
+
+class GoldenJourneyResultsBody(OpenRequestBody):
+    results: _L = None
+    host: _S = None
+
+
+class GoldenJourneyScheduleBody(OpenRequestBody):
+    at_time: _S = None
+    timezone: _S = None
+    days: _L = None
+
+
+class PilotBaselineBody(OpenRequestBody):
+    project_id: _S = None
+    values: _D = None
+    note: _S = None
+
+
+class SubscriptionPriceBody(OpenRequestBody):
+    project_id: _S = None
+    provider: _S = None
+    plan: _S = None
+    monthly_usd_micros: _I = None
+    seats: _I = None
+    effective_from: _S = None
+
+
+class InvoiceImportBody(OpenRequestBody):
+    project_id: _S = None
+    provider: _S = None
+    content: _S = None

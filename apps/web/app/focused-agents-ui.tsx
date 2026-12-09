@@ -13,13 +13,13 @@ import {
 import {
   activateFocusedAgentAction,
   createFocusedAgentAction,
-  loadFocusedAgentsAction,
   pauseFocusedAgentAction,
   wakeFocusedAgentAction,
 } from "./focused-agents-actions";
 import { SubmitButton } from "./submit-button";
 
-import { callAction } from "../lib/call-action";
+import { callAction, callRead } from "../lib/call-action";
+import { readFocusedAgents } from "../lib/console-reads";
 export function FocusedAgents({
   projectId,
   actor,
@@ -34,7 +34,7 @@ export function FocusedAgents({
   const [pending, startTransition] = useTransition();
 
   const reload = () =>
-    callAction(loadFocusedAgentsAction, undefined, "autopilot:read")(projectId).then((result) => {
+    callRead(readFocusedAgents, "autopilot:read")(projectId).then((result) => {
       if (result.ok && result.data) {
         setState(mapFocusedAgentList(result.data));
         setError(null);
@@ -46,7 +46,7 @@ export function FocusedAgents({
 
   useEffect(() => {
     let alive = true;
-    callAction(loadFocusedAgentsAction, undefined, "autopilot:read")(projectId).then((result) => {
+    callRead(readFocusedAgents, "autopilot:read")(projectId).then((result) => {
       if (!alive) return;
       if (result.ok && result.data) {
         setState(mapFocusedAgentList(result.data));

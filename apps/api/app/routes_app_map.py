@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from boss_engine.db import begin
 from boss_engine.identity import P, Scope, audit, permit
 from boss_engine.services import app_map, app_map_scanner
+from .request_bodies import AppMapBaselineBody, AppMapPutBody, AppMapScanBody
 
 
 def _refuse(error: app_map.AppMapError) -> JSONResponse:
@@ -170,7 +171,8 @@ def build_app_map_router() -> APIRouter:
 
     @router.post("/v1/projects/{project_id}/app-maps/scan")
     @permit(P.REPOSITORY_MANAGE, scope=Scope.project(path="project_id"))
-    def scan_project_app_maps(project_id: str, request: Request, payload: dict = Body(default={})) -> Any:
+    def scan_project_app_maps(project_id: str, request: Request, payload: AppMapScanBody = Body(default=None)) -> Any:
+        payload = payload.payload() if payload is not None else {}  # the dict it always read
         try:
             with begin() as db:
                 repository = str(payload.get("repository") or "").strip() or None
@@ -248,7 +250,8 @@ def build_app_map_router() -> APIRouter:
 
     @router.put("/v1/apps/{app_key}/app-map")
     @permit(P.REPOSITORY_MANAGE, scope=Scope.project(body="project_id"))
-    def put_app_map(app_key: str, request: Request, payload: dict = Body(...)) -> Any:
+    def put_app_map(app_key: str, request: Request, payload: AppMapPutBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "").strip()
         if not project_id:
             return JSONResponse({"error": "missing_project_id", "message": "project_id is required."}, status_code=422)
@@ -286,7 +289,8 @@ def build_app_map_router() -> APIRouter:
 
     @router.post("/v1/apps/{app_key}/app-map/baseline")
     @permit(P.REPOSITORY_MANAGE, scope=Scope.project(body="project_id"))
-    def run_app_map_baseline(app_key: str, request: Request, payload: dict = Body(...)) -> Any:
+    def run_app_map_baseline(app_key: str, request: Request, payload: AppMapBaselineBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "").strip()
         if not project_id:
             return JSONResponse({"error": "missing_project_id", "message": "project_id is required."}, status_code=422)

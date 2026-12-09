@@ -86,7 +86,9 @@ describe("switching areas does not reach the server at all", () => {
   it("and so do in-console links", () => {
     // Same reveal, same reason. A quick-action link that pushed would make the Command Center
     // the slowest route into every area it advertises.
-    const at = SHELL.indexOf("event.preventDefault();");
+    // The reveal branch (an area of THIS project): the soft-load branch above it is for another
+    // project or a link that asks for a load (a-rail-click-is-never-a-page-load.test.tsx).
+    const at = SHELL.indexOf("event.preventDefault();", SHELL.indexOf('const area = url.searchParams.get("area") as AreaId;'));
     const handler = SHELL.slice(at, at + 500);
     expect(handler).toContain("window.history.pushState(null");
     expect(handler).not.toContain("router.push");

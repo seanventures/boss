@@ -5297,6 +5297,7 @@ def reliability_graph_walk(payload: ReliabilityGraphWalkRequest) -> ReliabilityG
     """Run a topology walker: kubernetes (deterministic, read-only RBAC), infra (BOSS inventory),
     or cooccurrence (inferred correlates_with edges from overlapping incidents)."""
     from .services import graph_walkers
+    from .services.env_refs import NamedCredentialRefused
     walker = graph_walkers.WALKERS.get(payload.walker)
     if not walker:
         raise HTTPException(status_code=400, detail=f"unknown walker {payload.walker!r}")
@@ -5316,6 +5317,8 @@ def reliability_graph_walk(payload: ReliabilityGraphWalkRequest) -> ReliabilityG
                 counts = walker(connection, payload.project_id, reliability.kg)
         except KeyError as error:
             raise HTTPException(status_code=400, detail=f"missing walker config: {error}") from error
+        except NamedCredentialRefused as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
         except OSError as error:
             raise HTTPException(status_code=502, detail=f"walker target unreachable: {error}") from error
         return ReliabilityGraphWalkResponse(walker=payload.walker, counts=counts)
@@ -5327,10 +5330,15 @@ def reliability_register_source(payload: ReliabilitySourceRequest) -> Reliabilit
     """Register/enable a telemetry source (config only — creds stay indirect via env/SecretRef)."""
     with begin(engine) as connection:
         require_project_actor(connection, payload.project_id, payload.actor, "providerops_manage")
-        row = reliability.register_source(
-            connection, payload.project_id, payload.kind, payload.name,
-            config=payload.config, secret_ref=payload.secret_ref, enabled=payload.enabled,
-        )
+        from .services.telemetry_connectors import ConnectorCredentialRefused
+
+        try:
+            row = reliability.register_source(
+                connection, payload.project_id, payload.kind, payload.name,
+                config=payload.config, secret_ref=payload.secret_ref, enabled=payload.enabled,
+            )
+        except ConnectorCredentialRefused as error:
+            raise HTTPException(status_code=422, detail=error.message) from error
         return ReliabilitySourceSummary(**{k: row[k] for k in
                                            ("id", "kind", "name", "config", "enabled", "created_at")})
 
@@ -9631,6 +9639,13 @@ def register_deployment_target(payload: dict):
             except HostNotUsable as refused:
                 raise HTTPException(status_code=422, detail=refused.to_dict()) from None
             target_ref = target_ref_for(host)
+        # A target holds only this project's deploy secrets (deployment_fleet).
+        from boss_engine.services.deployment_fleet import target_bindings_problem
+
+        bad = target_bindings_problem(connection, payload["project_id"],
+                                      payload.get("secret_refs") or [])
+        if bad:
+            raise HTTPException(status_code=422, detail=bad)
 
         connection.execute(text("""
             INSERT INTO deployment_targets
@@ -9762,14 +9777,28 @@ def update_deployment_target_endpoint(target_id: str, payload: DeploymentTargetU
 
     with begin(engine) as connection:
         target = connection.execute(
-            text("SELECT project_id, required_resources FROM deployment_targets "
-                 "WHERE id=:i FOR UPDATE"), {"i": target_id}
+            text("SELECT project_id, required_resources, target_ref, secret_refs "
+                 "FROM deployment_targets WHERE id=:i FOR UPDATE"), {"i": target_id}
         ).mappings().first()
         if not target:
             raise HTTPException(status_code=404, detail="no such deployment target")
         require_project_actor(
             connection, target["project_id"], actor, "providerops_manage"
         )
+        # A target holds only this project's deploy secrets, and they stay on the machine they
+        # were bound for: a move to another host takes nothing but that host's own key
+        # (deployment_fleet — re-sending the same references is not a proof).
+        from .services.deployment_fleet import target_bindings_problem, target_move_problem
+
+        if payload.get("secret_refs") is not None:
+            bad = target_bindings_problem(connection, target["project_id"], payload["secret_refs"])
+            if bad:
+                raise HTTPException(status_code=422, detail=bad)
+        moved = target_move_problem(
+            connection, target["project_id"], str(target["target_ref"] or ""),
+            payload.get("target_ref"), target["secret_refs"], payload.get("secret_refs"))
+        if moved:
+            raise HTTPException(status_code=409, detail=moved)
         if updates_resources:
             base = explicit if explicit is not None else target["required_resources"]
             sets.append("required_resources = CAST(:rr AS JSONB)")
@@ -10094,9 +10123,13 @@ def put_secret_endpoint(payload: SecretPutBody):
                 # database-backed laptop install (2026-10-31).
                 backend=payload.get("backend") or durable_secret_backend(settings),
                 scope_type=scope_type, scope_id=scope_id, actor=actor,
-                http_auth=payload.get("http_auth"))
+                http_auth=payload.get("http_auth"),
+                http_auth_origin=payload.get("http_auth_origin"))
     except SecretUnavailable as exc:
         # A backend that cannot accept the write is a configuration problem, not a server bug.
+        raise HTTPException(status_code=422, detail=str(exc))
+    except ValueError as exc:
+        # The HTTP-auth option without the one server it is for (secrets_service.http_auth_metadata).
         raise HTTPException(status_code=422, detail=str(exc))
 
 
@@ -16407,11 +16440,12 @@ def console_command_center_endpoint(project_id: str, request: Request) -> dict:
 
 @app.post("/v1/command-center/clean-up")
 @permit(P.SYSTEM_OPERATE, scope=Scope.project(body="project_id"))
-def command_center_clean_up_endpoint(payload: dict):
+def command_center_clean_up_endpoint(payload: open_bodies.CommandCenterCleanUpBody):
     """The Command Center's Clean up (the In flight card's old-builds row): closes the project's
     Shepherd questions older than a week — answered when their build already ended, and the
     build stopped (the console's own Stop) when it is still marked live with no progress. The
     same rows command_center_view groups into `cleanup`. Body: {project_id, actor}."""
+    payload = payload.payload()  # the dict it always read (documented fields)
     from boss_engine.services import system_doctor
 
     project_id = str((payload or {}).get("project_id") or "").strip()
@@ -27650,9 +27684,10 @@ def list_delivery_runs(
         steps = connection.execute(
             text(
                 """
-                SELECT s.workflow_run_id, s.step_id, s.step_kind, s.status, s.output,
+                SELECT s.id, s.workflow_run_id, s.step_id, s.step_kind, s.status, s.output,
                        s.evidence, s.last_error, s.decision_id, s.binding_snapshot,
                        s.started_at, s.completed_at, s.attempt,
+                       s.iteration, s.created_at, s.updated_at,
                        -- WHETHER THE GATE HAS BEEN ANSWERED, which the step's own status does
                        -- not say. A step stays `waiting` until a worker picks the answer up —
                        -- 50 seconds on a good run — and the console read only the step, so an
@@ -27692,8 +27727,11 @@ def list_delivery_runs(
         _ids_by_project: dict[str, list[str]] = {}
         for _rid, _pid in run_project_by_id.items():
             _ids_by_project.setdefault(_pid, []).append(_rid)
+        # The runs and steps just read (spec, code_hold, every step with its output) are
+        # handed over, not read a second time (console navigation perf, 2026-12-08).
         for _pid, _pids in _ids_by_project.items():
-            _actions.update(_run_actions.actions_for(connection, _pid, _pids))
+            _actions.update(_run_actions.actions_for(connection, _pid, _pids,
+                                                     prefetched=(runs, steps)))
 
         # A DEPLOY STEP THAT SHIPS TO A STACK TARGET IS THAT DEPLOYMENT'S APPROVAL.
         #
@@ -27702,8 +27740,13 @@ def list_delivery_runs(
         # progress, Open app — instead of the per-app "Where it ships / Set target" flow.
         # Asked of the same function the runner uses, so the page and the run cannot disagree.
         from boss_engine.services.workflow_capability_runner import (
+            run_context_from as _run_context_from,
+        )
+        from boss_engine.services.workflow_capability_runner import (
             stack_deploy_for_step as _stack_deploy_for_step,
         )
+
+        _runs_by_id = {r["id"]: r for r in runs}
 
         _stack: dict[tuple[str, str], dict] = {}
         _specs_by_run = {
@@ -27720,10 +27763,14 @@ def list_delivery_runs(
                 continue
             _run_pid = run_project_by_id.get(_s["workflow_run_id"], project_id)
             try:
+                _rid = _s["workflow_run_id"]
                 _found = _stack_deploy_for_step(
-                    connection, _run_pid, run_id=_s["workflow_run_id"],
+                    connection, _run_pid, run_id=_rid,
                     spec_step=_spec_step, status=str(_s["status"] or ""),
-                    output=_s["output"], default_owner=_owner)
+                    output=_s["output"], default_owner=_owner,
+                    # From the steps read above, not one more read of every output per run.
+                    run_context=lambda _rid=_rid: _run_context_from(
+                        connection, _rid, steps, _runs_by_id[_rid]))
             except Exception:  # noqa: BLE001 — the page renders without it
                 _found = None
             if _found:
@@ -28638,7 +28685,7 @@ def skip_delivery_step(run_id: str, payload: WorkflowSkipStepBody) -> dict:
 
     A failed step stops its run; that is the rule for every kind of step since research that
     died was recorded as succeeded and the workflow walked on into a panel, an auto-approved
-    spec and a build (boss-1, 2026-10-02). Stopping is only half of it: the operator then needs
+    spec and a build (a dogfood run, 2026-10-02). Stopping is only half of it: the operator then needs
     to choose between trying the step again (retry-step) and going on without it (this). The
     reason is required and kept, with who skipped it, on the step and in the run's events.
 
@@ -28740,8 +28787,8 @@ def prepare_delivery_deploy_target(run_id: str, payload: WorkflowDeployTargetBod
                                 detail="this run has no title, so the app has no name")
 
         host = connection.execute(
-            text("SELECT id, name, address, ssh_user, ssh_port, port_min, port_max, status "
-                 f"FROM deployment_hosts WHERE id=:h AND {_usable_hosts()}"),
+            text("SELECT id, name, address, ssh_user, ssh_port, port_min, port_max, status, "
+                 f"key_secret_ref FROM deployment_hosts WHERE id=:h AND {_usable_hosts()}"),
             {"h": host_id, "p": project_id},
         ).mappings().first()
         if not host:
@@ -28828,12 +28875,13 @@ def prepare_delivery_deploy_target(run_id: str, payload: WorkflowDeployTargetBod
         #
         # `target_ref` and `domains` are re-derived from the host too, so a rebound target
         # cannot keep pointing its address at the machine it used to live on.
-        rebind = {"i": target_id, "h": host_id,
-                  "ref": f"{host['ssh_user'] or 'root'}@{host['address']}:"
-                         f"{host['ssh_port'] or 22}"}
-        connection.execute(text(
-            "UPDATE deployment_targets SET host_id=:h, target_ref=:ref, updated_at=now() "
-            "WHERE id=:i"), rebind)
+        # One write moves a target (deployment_fleet.move_target_to_host): secrets bound for
+        # the machine it used to live on are dropped, never carried to this one.
+        from .services.deployment_fleet import move_target_to_host
+
+        move_target_to_host(connection, target_id, dict(host),
+                            target_ref=f"{host['ssh_user'] or 'root'}@{host['address']}:"
+                                       f"{host['ssh_port'] or 22}")
         # A port on THIS host. Kept if it already names this address, re-issued if the target
         # is moving, so two apps on one host cannot be handed the same port.
         current = connection.execute(
@@ -30743,6 +30791,9 @@ def connect_work_tracker(payload: open_bodies.WorkTrackerConnectBody) -> dict[st
     with begin(engine) as connection:
         require_project_actor(connection, project_id, actor, "command_submit")
         try:
+            work_orchestration.hold_request_configuration(
+                connection, project_id=project_id, provider_key=provider_key,
+                configuration=configuration or {})
             return work_orchestration.connect_tracker_provider(
                 connection,
                 project_id=project_id,
@@ -33468,9 +33519,10 @@ def code_task_recheck_endpoint(run_id: str, payload: RecheckBody) -> dict:
 
 @app.post("/v1/code-tasks/{run_id}/review-pr-again/run")
 @permit(P.WORKER_LEASE)
-def code_task_review_pr_again_run_endpoint(run_id: str, payload: dict) -> dict:
+def code_task_review_pr_again_run_endpoint(run_id: str, payload: open_bodies.WorkerLeaseRunBody) -> dict:
     """Worker-invoked: run one queued `pull_request.review_again` job here, where the reviewer
     CLI and the project's GitHub connection are."""
+    payload = payload.payload()  # the dict it always read (documented fields)
     from boss_engine.services import pr_review_again
 
     require_worker_principal()

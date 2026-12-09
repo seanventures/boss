@@ -5,6 +5,7 @@
  * agents acting for you, your keys, and Sign out. Plus the console-wide identity banners the API
  * owns (network bridge, legacy password countdown, owner recovered, MFA enrolment required).
  */
+import { dropPxKept } from "../../lib/px-cache";
 import { primaryRoleLabel } from "../../lib/identity/role-label";
 import React from "react";
 import { Key, Robot, ShieldCheck, ShieldWarning, SignOut, Devices, Terminal, UserCircle, X } from "@phosphor-icons/react";
@@ -28,6 +29,8 @@ export function idpSignOutUrl(body: unknown): string | null {
 }
 
 export async function signOut(): Promise<void> {
+  // What this person read leaves the tab with them (lib/px-cache.ts keeps reads across page loads).
+  dropPxKept();
   let idp: string | null = null;
   try { idp = idpSignOutUrl(await idPost("/v1/auth/logout")); } catch { /* signed out either way */ }
   if (idp) { window.location.assign(idp); return; }

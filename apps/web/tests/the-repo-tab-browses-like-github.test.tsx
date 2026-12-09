@@ -24,7 +24,7 @@ import {
   relatedTests, repoCommitHref, repoHref, repoPatch, repoTabKey,
 } from "../app/projects/repo/repo-state";
 import { act } from "react";
-import { $, $$, choose, click, mountAs, settle, stubFetch, tid, type, unmount, type Call } from "./_helpers/multirepo-fixtures";
+import { $, $$, click, mountAs, settle, stubFetch, tid, type, unmount, type Call } from "./_helpers/multirepo-fixtures";
 import { FEAT, MAIN, P, SHA, answer, ctx, refs } from "./_helpers/repo-fixtures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -132,7 +132,8 @@ describe("Commits and a file's history (W3c)", () => {
     expect($$(".rp-day").length).toBe(2);
     await click(tid("rp-older"));
     expect($$("[data-testid='rp-commit']").length).toBe(3);
-    await choose(tid("rp-author"), "builder");
+    await click(tid("rp-author"));
+    await click(document.querySelector<HTMLElement>("[data-testid='rp-author-item'][data-value='builder']"));
     expect($$("[data-testid='rp-commit']").length).toBe(1);
     await click(tid("rp-path-clear"));
     expect(url().get("path")).toBeNull();
@@ -155,7 +156,10 @@ describe("Compare (W3d) and links to PR review", () => {
   it("without an open PR it says so, and picking refs rewrites the link", async () => {
     await open("&rv=compare&base=main&head=feat/rate-limit-429", { prOpen: false });
     expect(tid("rp-review-pr")).toBeNull();
-    expect(tid("rp-no-pr")).not.toBeNull();
+    // This fixture never answers the PR list, so nothing is offered blind (#503 review); a
+    // branch with no open PR offers Open a PR once it has (wireframe-parity-repo.test).
+    expect(tid("rp-open-pr")).toBeNull();
+    expect(tid("rp-pr-checking")).not.toBeNull();
     await click(tid("rp-cmp-head"));
     await click($$("[data-testid='rp-ref-item']").find((e) => e.textContent?.includes("fix/old")) ?? null);
     expect(url().get("head")).toBe("fix/old");

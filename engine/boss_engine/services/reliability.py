@@ -586,7 +586,14 @@ class ReliabilityService:
                         config: Optional[dict] = None, secret_ref: str = "",
                         enabled: bool = True) -> dict[str, Any]:
         """Register/enable a telemetry source. `config` is connector config (base_url, uids,
-        bearer_env…) — never credentials; auth stays indirect via env-var names / SecretRefs."""
+        bearer_env…) — never credentials; auth stays indirect via env-var names / SecretRefs.
+        A named env credential is held to its base_url here too (telemetry_connectors.
+        credential_destination_problem): a saved source never carries a credential elsewhere."""
+        from .telemetry_connectors import ConnectorCredentialRefused, credential_destination_problem
+
+        misdirected = credential_destination_problem({**dict(config or {}), "kind": kind})
+        if misdirected:
+            raise ConnectorCredentialRefused(misdirected)
         row = connection.execute(
             text(
                 """

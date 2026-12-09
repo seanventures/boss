@@ -2,14 +2,14 @@
 /**
  * THE START CARD'S AGENTS (BOSSAPP-1568), click by click, at the fetch boundary (the API's own
  * shapes; the engine side is apps/api/tests/test_the_start_card_picks_and_swaps_step_agents.py):
- *   - collapsed by default: one line, "Agents picked for N steps · Change", read from
+ *   - collapsed by default: one line, "Agents picked for N steps · Change" (the panel's own count), read from
  *     POST …/work/staffing with the same body Start sends;
  *   - Change opens the panel; a row's why opens the full reason; a fixed step shows its lock;
  *   - Swap opens the picker (ranked; Can't run folded, with reasons); a pick re-reads the card
  *     with `step_agents` and the row says PICKED, its follower FOLLOWS;
  *   - Back to BOSS's pick and Collapse; Start sends the swaps; a 422 refusal is said;
  *   - a swap the engine refuses is dropped with the reason; a reload keeps the swaps (the draft);
- *   - read-only (no workflow:run:start): View, no swap; Create from template is agent:publish.
+ *   - read-only (no workflow_run:start): View, no swap; Create from template is agent:publish.
  */
 import React, { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +25,7 @@ import { StartCardAgents } from "../app/projects/start-card-agents";
 import {
   FX_DEPLOYMENTS, FX_HEALTH, FX_KNOWLEDGE, FX_ONBOARDING, FX_OVERVIEW, FX_SETTINGS, FX_WORK, FX_WORK_PLAN,
 } from "../lib/project-experience-fixtures";
-import { readDraft, workBody } from "../lib/new-work";
+import { briefSource, readDraft, workBody } from "../lib/new-work";
 import { mountAs, stubFetch, tid, unmount, type Call } from "./_helpers/multirepo-fixtures";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -141,7 +141,8 @@ describe("in New work", () => {
     const calls = engine();
     await openModal();
     await typeAndRead();
-    expect(tid("sca-chip-words")?.textContent).toBe("Agents picked for 3 steps");
+    // One count for the chip and the panel (re-walk 3, Q-3): every step of the run.
+    expect(tid("sca-chip-words")?.textContent).toBe("Agents picked for 4 steps");
     expect(tid("sca-panel")).toBeNull();
     const sent = staffing(calls).at(-1)!.body as Record<string, unknown>;
     expect(sent.text).toBe(WORDS);
@@ -212,7 +213,7 @@ describe("in New work", () => {
 
   it("a swap the engine refuses is dropped, with its reason", async () => {
     window.localStorage.setItem(`boss.newWork.draft.${P}`, JSON.stringify({
-      id: "nwx", kind: "feature", text: WORDS, chat: [], brief: BRIEF, confirmed: true, priority: null, notify: "",
+      id: "nwx", kind: "feature", text: WORDS, chat: [], brief: BRIEF, briefFor: briefSource("feature", WORDS), confirmed: true, priority: null, notify: "",
       issue: { mode: "none" }, workflow: "", at: 1, agents: { build: "qa_engineer" } }));
     const calls = engine({ refuse: "qa_engineer" });
     await openModal();
@@ -241,13 +242,38 @@ describe("on its own", () => {
     expect(onPicks).toHaveBeenLastCalledWith({});
   });
 
+  it("the read writes nothing; only a person who may start work asks the judge route, once", async () => {
+    const JUDGE = `${STAFF}/judge`;
+    const stub = (canStart: boolean) => stubFetch((c) => {
+      if (c.method === "POST" && c.path === STAFF) {
+        const read = card({}, { canStart });
+        return { body: { ...read, model: { ...read.model, status: "rule", asked: false } } };
+      }
+      if (c.method === "POST" && c.path === JUDGE) return { body: card({}, { canStart }) };
+      return { body: { ok: true } };
+    });
+    let calls = stub(true);
+    await mountAs(<Harness />, "owner");
+    await wait(700);
+    expect(calls.filter((c: Call) => c.path === STAFF)).toHaveLength(1);
+    expect(calls.filter((c: Call) => c.path === JUDGE)).toHaveLength(1);
+    expect(tid("sca-chip")?.textContent).toContain("Change");
+    unmount();
+    calls = stub(false);
+    await mountAs(<Harness />, "viewer");
+    await wait(700);
+    expect(calls.filter((c: Call) => c.path === STAFF)).toHaveLength(1);
+    expect(calls.filter((c: Call) => c.path === JUDGE)).toHaveLength(0);
+  });
+
   it("read-only: View, every reason, no swap", async () => {
     engine({ canStart: false });
     await mountAs(<Harness />, "viewer");
     await wait(700);
     expect(tid("sca-chip")?.textContent).toContain("View");
     await press(tid("sca-chip"));
-    expect(tid("sca-readonly")?.textContent).toContain("workflow:run:start");
+    expect(tid("sca-readonly")?.textContent).toContain("workflow_run:start");
+    expect(tid("sca-readonly")?.textContent).not.toContain("workflow:run:start");
     expect(tid("sca-ask")?.textContent).toBe("Avery Owner"); // G9: whom to ask
     expect(tid("sca-swap-build")).toBeNull();
     await press(tid("sca-why-build"));
@@ -263,7 +289,9 @@ describe("on its own", () => {
     const make = tid("sca-weak-make-review") as HTMLButtonElement;
     expect(make.getAttribute("aria-disabled")).toBe("true");
     expect(make.getAttribute("data-permission")).toBe("agent:publish");
-    expect(make.getAttribute("title")).toMatch(/Publish agents/);
+    // G8: who may, in the card's words (never the generic "Needs Publish agents").
+    expect(make.getAttribute("title")).toBe("Owners and admins can add agents");
+    expect(make.querySelector("svg")).not.toBeNull();
     await press(make);
     expect(tid("sca-make")).toBeNull();
     expect(calls.some((c) => c.path.startsWith("/v1/agent-templates"))).toBe(false);

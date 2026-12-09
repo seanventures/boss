@@ -205,6 +205,13 @@ def update_gateway(connection: Connection, settings: Any, project_id: str, gatew
         sets["name"] = label
     if base_url is not None:
         sets["base_url"] = normalise_url(base_url)
+        from .env_refs import same_destination
+
+        if secret is None and not same_destination(gw.get("base_url") or "", sets["base_url"]):
+            # The stored key stays on its stored destination: another server gets the key
+            # pasted again in the same request, never the one kept for this gateway.
+            raise GatewayError("a gateway moved to another server needs its key again; "
+                               "paste it with the new base_url")
     if harnesses is not None:
         sets["harnesses"] = json.dumps(_clean_harnesses(harnesses, gw["protocol"]))
     if status is not None:

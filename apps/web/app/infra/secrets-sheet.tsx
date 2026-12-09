@@ -7,6 +7,7 @@
  * cleared the moment it is written through, and the only key material shown is a public half.
  */
 import { GatedButton } from "../../components/gated";
+import { Globe } from "@phosphor-icons/react";
 import React, { useCallback, useEffect, useState } from "react";
 
 import { showToast } from "../client-forms";
@@ -46,6 +47,9 @@ export function SecretsSheet({ projectId, actor, onClose, canWrite = true }: {
   const [backend, setBackend] = useState("platform_secret_store");
   const [value, setValue] = useState("");
   const [httpAuth, setHttpAuth] = useState(false);
+  // The one server an HTTP auth header secret is sent to, saved with its value (contract tests
+  // send it nowhere else — contract_tests.http_auth_problem).
+  const [httpAuthOrigin, setHttpAuthOrigin] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [publicKey, setPublicKey] = useState<string | null>(null);
@@ -63,8 +67,10 @@ export function SecretsSheet({ projectId, actor, onClose, canWrite = true }: {
 
   const upload = async () => {
     if (!name.trim() || !value) { setError("Name and value"); return; }
+    if (httpAuth && !/^https?:\/\/[^/\s]+/i.test(httpAuthOrigin.trim())) { setError("Server it is sent to (https://…)"); return; }
     setBusy("upload"); setError(null); setPublicKey(null);
-    const r = await putSecret(projectId, actor, { name: name.trim(), value, secret_kind: kind, backend, ...(httpAuth ? { http_auth: true } : {}) });
+    const r = await putSecret(projectId, actor, { name: name.trim(), value, secret_kind: kind, backend,
+      ...(httpAuth ? { http_auth: true, http_auth_origin: httpAuthOrigin.trim() } : {}) });
     setValue("");   // written through: never kept in the browser
     setBusy(null);
     if (!r.ok) { setError(r.error); return; }
@@ -115,6 +121,13 @@ export function SecretsSheet({ projectId, actor, onClose, canWrite = true }: {
             <span><input type="checkbox" checked={httpAuth} onChange={(e) => setHttpAuth(e.target.checked)}
                          data-testid="inf-secret-http-auth" /> Use as an HTTP auth header</span>
           </label>
+          {httpAuth ? (
+            <label className="inf-field" title="Sent only to this server (scheme, host and port). Another server needs the value typed again.">
+              <span><Globe size={14} weight="bold" aria-hidden /> Only sent to</span>
+              <input type="url" value={httpAuthOrigin} onChange={(e) => setHttpAuthOrigin(e.target.value)} autoComplete="off"
+                     spellCheck={false} required placeholder="https://api.example.com" data-testid="inf-secret-http-auth-origin" />
+            </label>
+          ) : null}
           <div className="inf-actions">
             <GatedButton permission="secret:manage" type="submit" className="ag-btn ag-btn-primary" disabled={busy !== null} data-testid="inf-secret-upload">
               {busy === "upload" ? "Uploading…" : "Upload"}
@@ -150,7 +163,14 @@ export function SecretsSheet({ projectId, actor, onClose, canWrite = true }: {
                   {s.fingerprint ? `${s.fingerprint.slice(0, 18)}…` : s.last4 ? `…${s.last4}` : "—"}
                 </td>
                 <td className="inf-muted" data-copy="data">{s.bound_to.length ? s.bound_to.join(", ") : "—"}</td>
-                <td>{verdict[s.secret_ref_id] ?? s.status}</td>
+                <td>
+                  {verdict[s.secret_ref_id] ?? s.status}
+                  {s.http_auth ? (s.http_auth_origin
+                    ? <> <span className="inf-chip" title={`HTTP auth header, sent only to ${s.http_auth_origin}`}
+                               data-testid={`inf-secret-http-auth-${s.secret_ref_id}`}>HTTP auth</span></>
+                    : <> <span className="inf-notice" title="Marked for HTTP auth before servers were recorded: upload the value again with Only sent to"
+                               data-testid={`inf-secret-needs-server-${s.secret_ref_id}`}>Needs server</span></>) : null}
+                </td>
                 <td>
                   <button type="button" className="ag-btn" disabled={busy !== null} data-testid={`inf-secret-verify-${s.secret_ref_id}`}
                           onClick={() => void verify(s)}>Verify</button>

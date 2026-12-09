@@ -94,16 +94,44 @@ def _metadata(material: str, kind: str, extra: Optional[dict] = None) -> dict[st
     }
 
 
+def http_auth_metadata(http_auth: Optional[bool],
+                       origin: Optional[str]) -> Optional[dict[str, Any]]:
+    """The metadata a put writes for the HTTP-auth option: on, with the one server (origin) the
+    header may go to; off, with none; or nothing (None: leave as it was). Raises ValueError for
+    an origin that is not an http(s) URL, or one given without turning the option on."""
+    from .contract_tests import origin_of
+
+    raw = str(origin or "").strip()
+    if http_auth is None:
+        if raw:
+            raise ValueError("http_auth_origin is given with http_auth: true.")
+        return None
+    if not http_auth:
+        return {"http_auth": False, "http_auth_origin": None}
+    found = origin_of(raw)
+    if found is None:
+        raise ValueError("A secret used as an HTTP auth header is bound to one server: give "
+                         "http_auth_origin, the http(s) address it is sent to (for example "
+                         "https://api.example.com).")
+    scheme, host, port = found
+    return {"http_auth": True, "http_auth_origin": f"{scheme}://{host}:{port}"}
+
+
 def put_secret(connection, settings: Settings, *, project_id: str, name: str,
                value: str, secret_kind: str = "api_token",
                backend: str = "platform_secret_store",
                scope_type: str = "project", scope_id: Optional[str] = None,
-               actor: str = "operator", http_auth: Optional[bool] = None) -> dict[str, Any]:
+               actor: str = "operator", http_auth: Optional[bool] = None,
+               http_auth_origin: Optional[str] = None) -> dict[str, Any]:
     """Write a value THROUGH to a backend and record the reference. Returns metadata only.
 
     `http_auth` marks the reference as usable as an HTTP auth header (a contract test's
-    `{secret_ref}` header, contract_tests.http_auth_problem). None leaves the flag as it was:
-    a re-save of a rotated value never clears it."""
+    `{secret_ref}` header, contract_tests.http_auth_problem), and `http_auth_origin` names the
+    ONE server (scheme, host, port) the header may be sent to: a secret is bound to its server
+    in the same act that types its value, and only here — never by a metadata edit
+    (secret_refs reserves both keys). None leaves the flag and its server as they were: a
+    re-save of a rotated value never clears them; False clears both."""
+    meta_extra = http_auth_metadata(http_auth, http_auth_origin)
     scope_id = scope_id or project_id
     stored_kind = _KIND_MAP.get(secret_kind, "api_token")
     key = ref_key_for(scope_id, name)
@@ -112,8 +140,7 @@ def put_secret(connection, settings: Settings, *, project_id: str, name: str,
     owner_scope = f"{scope_type}:{scope_id}"
     put_owned(impl, key, value, owner_scope=owner_scope)  # the value leaves BOSS here and is not retained
 
-    meta = _metadata(value, secret_kind,
-                     {"http_auth": bool(http_auth)} if http_auth is not None else None)
+    meta = _metadata(value, secret_kind, meta_extra)
     ref_id = make_id("sref")
     row = connection.execute(
         sql("""INSERT INTO secret_refs
@@ -244,6 +271,11 @@ def list_secrets(connection, project_id: str) -> list[dict[str, Any]]:
             "secret_kind": meta.get("secret_kind_detail") or r["secret_kind"],
             "status": r["status"], "fingerprint": meta.get("fingerprint"),
             "last4": meta.get("last4"), "bound_to": bound,
+            # The HTTP-auth option and the one server it is bound to (None: marked before
+            # servers were recorded, so refused until the value is saved again).
+            "http_auth": meta.get("http_auth") is True,
+            "http_auth_origin": meta.get("http_auth_origin") if meta.get("http_auth") is True
+            else None,
             "rotation_due_at": r["rotation_due_at"].isoformat() if r["rotation_due_at"] else None,
             "last_verified_at": (r["last_verified_at"].isoformat()
                                  if r["last_verified_at"] else None),
@@ -305,6 +337,14 @@ def bind_secret_to_target(connection, *, target_id: str, name: str, secret_ref_i
     ).first()
     if not owned_ref:
         raise ValueError("Secret ref is not in this project.")
+    # Only a deploy secret may be bound (deployment_fleet.target_binding_problem): never a model
+    # key, a GitHub or tracker token, a header secret or a host credential.
+    from .deployment_fleet import target_binding_problem
+
+    problem = target_binding_problem(connection, project_id,
+                                     {"name": name, "secret_ref_id": secret_ref_id})
+    if problem:
+        raise ValueError(problem)
 
     bindings = [b for b in (row["secret_refs"] or [])
                 if isinstance(b, dict) and b.get("name") != name]

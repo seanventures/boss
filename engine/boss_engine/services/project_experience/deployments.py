@@ -259,6 +259,23 @@ def host_label(name: Any, address: Any, environment: Any = None) -> str:
     return f"{env_label(environment)} server" if environment else "Server"
 
 
+def stand_in(connection: Connection, project_id: str, target: dict[str, Any]) -> bool:
+    """A SAMPLE's stand-in target (wireframe G8: "Production on a stand-in is labelled
+    'sample'"): a config-directory target on this machine (no host) whose directory is the
+    sample project's own stand-in folder (standin_gateway.project_sample_dir). A gateway the
+    person connected (a host, or another folder) is not a sample."""
+    if str(target.get("target_kind") or "") != "config_dir" or target.get("host_id"):
+        return False
+    try:
+        from ...config import get_settings
+        from ..config_deploy import read_target
+        from ..standin_gateway import project_sample_dir
+
+        return bool(project_sample_dir(connection, get_settings(), project_id, read_target(target).directory))
+    except Exception:  # noqa: BLE001 — never a reason to fail the tab
+        return False
+
+
 def _who_name(connection: Connection, actor: Any) -> Optional[str]:
     from ..people_names import who
 
@@ -315,6 +332,7 @@ def view(connection: Connection, project_id: str) -> dict[str, Any]:
         is_prod = is_production_environment(t["environment"])
         envs.append({
             "key": t["environment"], "label": label, "app": t["app_name"], "target_id": t["id"],
+            "sample": stand_in(connection, project_id, t),
             "url": url, "address": said["address"],
             # THE DEPLOY'S TRUTH (deploy_truth.truth): state + words, the failed reason, and
             # the running deploy's seven phases for the live card.

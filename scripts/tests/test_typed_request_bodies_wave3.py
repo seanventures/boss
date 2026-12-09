@@ -90,7 +90,10 @@ from scripts.tests.test_typed_request_bodies_wave3 import WAVE3_OPERATIONS
 
 schema = app.openapi()
 surface = ApiSurface(schema, edition='community')
-assert len(WAVE3_OPERATIONS) == 62
+# 62 at rc1, less the five shared-server routes taken out of the Community tree (9945ebf68) and
+# the coding-agent credential route one sign-in replaced (eb614903e). Each listed route must
+# still be mounted (the loop below reads it from the schema).
+assert len(WAVE3_OPERATIONS) == 56
 assert sum(surface.mounted_input_schema_quality(op) == 'loose_json_body'
            for op in surface.operations.values()) == 0
 for (method, path), required in WAVE3_OPERATIONS.items():

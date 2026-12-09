@@ -45,6 +45,7 @@ import { couldNot, reasonOf } from "../../lib/action-result";
 import { WorkflowWizard } from "./wizard/workflow-wizard";
 import { SharedLibrary } from "./marketplace";
 import { BossPacks } from "./library-boss-packs";
+import { openSampleSetup } from "../../lib/samples";
 import { PublishForm } from "./publish-form";
 import { UpdateReview } from "./update-review";
 
@@ -545,7 +546,7 @@ export function Library(props: LibraryProps) {
           {query.trim() ? null : (
             <BossPacks projectId={projectId} hasOwn={groups.yours.length > 0} examples={props.examples}
                        onStart={props.onStart} onOpen={props.onOpen} onLibraryChanged={() => void load()}
-                       onEnabled={setBossShown} />
+                       onEnabled={setBossShown} onSetupSample={openSampleSetup} />
           )}
 
           {groups.standards.length || props.uninstalledStandards ? (

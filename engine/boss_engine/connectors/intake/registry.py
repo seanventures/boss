@@ -162,10 +162,15 @@ def validate(raw: Any, *, where: str = "manifest") -> Manifest:
             problems.append(f"auth_fields[{index}] needs a name and a label")
             continue
         unknown = set(item) - {"name", "label", "secret", "placeholder", "required", "help",
-                               "modes"}
+                               "modes", "inbound"}
         if unknown:
             problems.append(f"auth_fields[{index}] unknown {sorted(unknown)}")
-        for flag in ("secret", "required"):
+        # `inbound: true`: a secret that only VERIFIES what the source sends BOSS (a webhook
+        # signing secret) and is never sent out — so moving the connection's server does not
+        # ask for it again (event_intake.update_connection). Every other secret is outbound.
+        if item.get("inbound") is not None and not item.get("secret"):
+            problems.append(f"auth_fields[{index}].inbound is for a secret field")
+        for flag in ("secret", "required", "inbound"):
             if flag in item and not isinstance(item[flag], bool):
                 problems.append(f"auth_fields[{index}].{flag} must be true/false")
         # `modes`: the field is required only in these modes (a webhook secret means nothing

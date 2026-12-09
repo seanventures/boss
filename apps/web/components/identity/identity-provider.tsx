@@ -27,6 +27,7 @@ import { StepUpSheet } from "./step-up-sheet";
 import { currentMirror, installMirror, liveMirror, registerLiveMirror, type Mirror } from "../../lib/identity/mirror";
 import { installReadGate } from "../../lib/identity/read-gates";
 import { installGestureTracking, isInteractive } from "../../lib/user-gesture";
+import { setPxCacheScope } from "../../lib/px-cache";
 
 export const EPOCH_EVENT = "boss:identity-epoch";
 
@@ -80,6 +81,9 @@ export function IdentityProvider({ me: initialMe, org: initialOrg, project: init
     csrfSet.current = me.csrf_token;
     setCsrfToken(me.csrf_token);
   }
+  // THE KEPT READS BELONG TO WHO IS SIGNED IN (lib/px-cache.ts), set during render for the same
+  // reason: the rail's first read happens in a child's effect, before this provider's own.
+  setPxCacheScope(me?.principal_id ?? null);
 
   const loadPermissions = useCallback(async () => {
     const [o, p] = await Promise.all([

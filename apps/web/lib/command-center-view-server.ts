@@ -15,14 +15,23 @@ export function viewUrl(projectId: string, tz: string, viewer?: string | null): 
 }
 
 /** Server-side first paint: the view as the API sent it (unparsed), or why it could not be read. */
+/**
+ * THE MOST THE PAGE WAITS FOR ITS FIRST PAINT OF THE VIEW (console navigation perf, 2026-12-08).
+ * GET /v1/command-center/view took 1.1-5.2 s on the laptop install, and the whole page's first
+ * byte waited for it on every Command Center load. Past this, the page renders without it and the
+ * client's poll (useCommandCenterView) fills it in moments later — never a slower page than now.
+ */
+export const VIEW_FIRST_PAINT_MS = 700;
+
 export async function fetchCommandCenterView(projectId: string, tz: string, viewer?: string | null,
-                                             enabled = true):
+                                             enabled = true, waitMs = VIEW_FIRST_PAINT_MS):
     Promise<{ wire: unknown; everRan: boolean | null; error: string | null }> {
   if (!enabled || !projectId) return { wire: null, everRan: null, error: null };
   const { API_URL, authHeaders } = await import("./client");
   try {
     const r = await fetch(`${API_URL}${viewUrl(projectId, tz, viewer)}`,
-                          { headers: authHeaders({}), cache: "no-store" });
+                          { headers: authHeaders({}), cache: "no-store",
+                            signal: AbortSignal.timeout(waitMs) });
     if (!r.ok) {
       let said = "";
       try { said = String(((await r.json()) as { detail?: unknown }).detail ?? ""); } catch { /* none */ }
@@ -31,6 +40,10 @@ export async function fetchCommandCenterView(projectId: string, tz: string, view
     const wire = (await r.json()) as { today?: { ever_ran?: unknown } } | null;
     return { wire, everRan: wire?.today?.ever_ran === true, error: null };
   } catch (e) {
+    // Time-boxed out: not an error, the client's first poll answers it.
+    if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
+      return { wire: null, everRan: null, error: null };
+    }
     return { wire: null, everRan: null, error: e instanceof Error ? e.message : "API unreachable" };
   }
 }

@@ -105,6 +105,13 @@ class RemoteProfile:
                     "accept the provider's retention terms before code is sent to it")
         if int(self.spend_ceiling_usd_micros or 0) <= 0:
             return f"remote agent {self.name!r} has no spend ceiling"
+        if self.token_env:
+            # A profile saved before the token rule (an upgrade) shows why it cannot run, and
+            # what the operator sets, before any work is handed to it.
+            try:
+                _hold_token(self.token_env, self.base_url)
+            except RemoteAgentError as exc:
+                return f"remote agent {self.name!r}: {exc}"
         return None
 
 
@@ -148,6 +155,30 @@ def view(row: Any) -> dict[str, Any]:
             "blocked_because": p.runnable, "description": p.description}
 
 
+def _hold_token(token_env: str, base_url: str) -> None:
+    """A HOST CREDENTIAL STAYS ON ITS OWN DESTINATION: `token_env` names a variable a secret
+    reference may name at all (never one of BOSS's own — BOSS_MASTER_KEY, DATABASE_URL, …; an
+    operator's own name is listed in BOSS_SECRET_REF_ENV_ALLOW) and the profile's base_url is
+    one of that credential's hosts (BOSS_CREDENTIAL_HOSTS for an operator's name). Checked when
+    the profile is saved and again before every request carries the token."""
+    from urllib.parse import urlsplit
+
+    from .env_refs import ALLOW_VAR, HOSTS_VAR, NEVER, NEVER_SHAPED, CredentialMisdirected, \
+        assert_may_send, env_name_allowed, refusal
+
+    own = token_env in NEVER or bool(NEVER_SHAPED.search(token_env))
+    fix = "" if own else (
+        f" To keep using it, the operator sets {ALLOW_VAR}={token_env} and "
+        f"{HOSTS_VAR}={token_env.lower()}="
+        f"{(urlsplit(base_url or '').hostname or '<host>')} on the host.")
+    if not env_name_allowed(token_env):
+        raise RemoteAgentError(refusal(token_env) + fix)
+    try:
+        assert_may_send(token_env, base_url)
+    except CredentialMisdirected as exc:
+        raise RemoteAgentError(str(exc) + fix) from None
+
+
 def _validate(name: str, provider: str, base_url: str, token_env: str, ceiling_usd: Any) -> int:
     if not _NAME.match(name or ""):
         raise RemoteAgentError("name must be 2-40 lower-case letters, digits, '_' or '-'")
@@ -160,6 +191,8 @@ def _validate(name: str, provider: str, base_url: str, token_env: str, ceiling_u
         raise RemoteAgentError("base_url must be an https URL (http only for localhost)")
     if token_env and not re.match(r"^[A-Z][A-Z0-9_]{0,63}$", token_env):
         raise RemoteAgentError("token_env must be an environment variable NAME")
+    if token_env:
+        _hold_token(token_env, base_url)
     if isinstance(ceiling_usd, bool) or not isinstance(ceiling_usd, (int, float)) \
             or ceiling_usd <= 0:
         raise RemoteAgentError("spend_ceiling_usd is required and must be positive")
@@ -316,6 +349,11 @@ class RemoteAgentCodeAgent(_CustomAgentBase):
         req.add_header("Accept", "application/json")
         if data is not None:
             req.add_header("Content-Type", "application/json")
+        if self.profile.token_env:
+            try:
+                _hold_token(self.profile.token_env, url)
+            except RemoteAgentError as exc:
+                raise CustomHarnessError(f"{self.engine}: {exc}") from None
         token = os.environ.get(self.profile.token_env, "") if self.profile.token_env else ""
         if token:
             req.add_header("Authorization", f"Bearer {token}")

@@ -35,15 +35,15 @@ export type Wrote<T> = { ok: true; data: T } | { ok: false; status: number; erro
 const q = encodeURIComponent;
 
 export function getWikiPages(w: Who, signal?: AbortSignal): Promise<Read<{ pages: WikiPageRow[] }>> {
-  return kgRead("/v1/wiki/pages", { project_id: w.projectId }, signal);
+  return kgRead("/v1/wiki/pages", { project_id: w.projectId }, signal, { authored: true });
 }
 
 export function getWikiPage(w: Who, slug: string, signal?: AbortSignal): Promise<Read<WikiPage>> {
-  return kgRead(`/v1/wiki/pages/${q(slug)}`, { project_id: w.projectId }, signal);
+  return kgRead(`/v1/wiki/pages/${q(slug)}`, { project_id: w.projectId }, signal, { authored: true });
 }
 
 export function getWikiRevisions(w: Who, slug: string, signal?: AbortSignal): Promise<Read<{ revisions: WikiRevision[] }>> {
-  return kgRead(`/v1/wiki/pages/${q(slug)}/revisions`, { project_id: w.projectId }, signal);
+  return kgRead(`/v1/wiki/pages/${q(slug)}/revisions`, { project_id: w.projectId }, signal, { authored: true });
 }
 
 async function write<T>(method: WriteMethod, path: string, body: Record<string, unknown>,

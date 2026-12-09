@@ -30,6 +30,9 @@ PATCH = """diff --git a/hello.txt b/hello.txt
 """
 
 
+#: The fake agent service listens on the loopback interface only.
+_FAKE_HOST = "127.0.0.1"
+
 class FakeAgent:
     """A hosted agent: each run is a scripted list of poll answers."""
 
@@ -65,9 +68,9 @@ class FakeAgent:
             def log_message(self, *a):
                 pass
 
-        self.server = http.server.HTTPServer(("127.0.0.1", 0), H)
+        self.server = http.server.HTTPServer((_FAKE_HOST, 0), H)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.url = f"http://{_FAKE_HOST}:{self.server.server_address[1]}"
 
     def close(self):
         self.server.shutdown()
@@ -105,6 +108,11 @@ def _profile(url, **kw):
 def _clean(monkeypatch):
     ra.clear_spend_for_tests()
     monkeypatch.setenv("W4R_REMOTE_TOKEN", "tok-123")
+    # An operator's own token name is listed, and bound to the agent service's hosts
+    # (remote_agents._hold_token): the fake below and the profile tests' host.
+    monkeypatch.setenv("BOSS_SECRET_REF_ENV_ALLOW", "W4R_REMOTE_TOKEN")
+    monkeypatch.setenv("BOSS_CREDENTIAL_HOSTS",
+                       f"w4r_remote_token={_FAKE_HOST}|agents.example.test")
     monkeypatch.setattr("boss_engine.services.code_agent._cap_to_deadline",
                         lambda t, read_only=False: t)
     yield

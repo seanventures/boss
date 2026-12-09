@@ -8,6 +8,7 @@
  * them from here and replaces them one at a time.
  */
 
+import { readCodeTaskActivity, readQaBenchmarkReport } from "../../lib/console-reads";
 import { changeHref, isLocalChangeUrl, linkTarget, reviewChangeWords } from "../../lib/repo-links";
 import { useSearchParams } from "next/navigation";
 import { PROJECT_ID } from "../../lib/client";
@@ -49,21 +50,7 @@ import { operatorPreviewOpenHref } from "../../lib/code-tasks";
 import { ApprovePreview } from "../previews-ui";
 import { structuredCodeTaskTests } from "../../lib/code-tasks";
 
-import {
-  listCodeTasksAction,
-  relaunchCodeTaskAction,
-  confirmCodeTaskFeedbackAction,
-  createCodeTaskAction,
-  getQaBenchmarkReportAction,
-  startQaBenchmarkAppAction,
-  getCodeTaskActivityAction,
-  startPreviewAction,
-  retryCodeTaskWithStateAction,
-  submitCodeTaskFeedbackAction,
-  overrideCodeTaskAction,
-  followUpCodeTaskAction,
-  conveneMeetingAction,
-} from "../actions";
+import { listCodeTasksAction, relaunchCodeTaskAction, confirmCodeTaskFeedbackAction, createCodeTaskAction, startQaBenchmarkAppAction, startPreviewAction, retryCodeTaskWithStateAction, submitCodeTaskFeedbackAction, overrideCodeTaskAction, followUpCodeTaskAction, conveneMeetingAction } from "../actions";
 import {
   ChangeSetNextStep, LiveDeployment, changeReviewHref, plannedDeploymentFrom, type PlannedDeployment,
 } from "../deploy-ui";
@@ -110,7 +97,7 @@ export function failingGatesOf(ctx: Record<string, unknown> | null | undefined):
   return [];
 }
 
-import { callAction } from "../../lib/call-action";
+import { callAction, callRead } from "../../lib/call-action";
 import { useOnScreen } from "../../lib/area-shown";
 export function RetryControls(
   { runId, failingGates = [], compact = false }:
@@ -1761,7 +1748,7 @@ export function QaBenchmarkEvidence({ runId, benchmarkName }: { runId: string; b
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    void callAction(getQaBenchmarkReportAction, undefined, "code_task:read")(runId).then((value) => {
+    void callRead(readQaBenchmarkReport, "code_task:read")(runId).then((value) => {
       if (!cancelled) {
         setReport(value);
         setLoaded(true);
@@ -1901,7 +1888,7 @@ export function CodeTaskSteps({ runId, live, phaseTimings, currentPhase, current
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      const data = await callAction(getCodeTaskActivityAction, undefined, "code_task:read")(runId);
+      const data = await callRead(readCodeTaskActivity, "code_task:read")(runId);
       if (!cancelled) { setCalls(data); setLoaded(true); }
     };
     void load();

@@ -4,7 +4,7 @@ import { changeHref, changeRef, isLocalChangeUrl, linkTarget, prWhere, reviewCha
 import { WhyAsked } from "./skills/why-asked";
 import { ReasonChips, rejectKind, sendReasons } from "./improve/rate-it";
 import React, { useEffect, useMemo, useState } from "react";
-import { CheckCircle, DotsThree, UsersThree } from "@phosphor-icons/react";
+import { CheckCircle, DotsThree, UserPlus, UsersThree } from "@phosphor-icons/react";
 
 import { BasedOn } from "./knowledge-console";
 import { createDecisionDigestAction } from "./actions";
@@ -51,7 +51,11 @@ import {
   type DecisionFeedItem,
   type DecisionActionOffer,
   type DecisionInboxFilter,
+  nameOneSeat,
+  type DecisionApprovers,
 } from "../lib/decisions";
+import { useGate } from "../components/gated";
+import { nameOneHref } from "../lib/samples";
 import type { RoleFeedItem } from "../lib/roles";
 import type { TaskFeedItem } from "../lib/tasks";
 import { ChangeSetApproval, isChangeSetDecision } from "./multirepo/change-set-approval";
@@ -1741,6 +1745,7 @@ function SeparationLine({ separation }: { separation: NonNullable<DecisionFeedIt
       {!waived && progress && separation.why
         ? <span className="dq-sod-why" data-testid="decision-separation-why">{separation.why}</span> : null}
       {who ? <ApproversWho words={who} approvers={separation.approvers ?? null} /> : null}
+      {!waived ? <NameOne approvers={separation.approvers ?? null} /> : null}
     </p>
   );
 }
@@ -1763,10 +1768,10 @@ export function plainActionLine(rec: Record<string, unknown>): string {
  *  requester": three names at most, the rest in the tooltip. The engine's words when it sent no
  *  list (an older engine). */
 function ApproversWho({ words, approvers }: {
-  words: string; approvers: { holders: string[]; seatWords: string } | null;
+  words: string; approvers: DecisionApprovers | null;
 }) {
   const seatsTip = "Approval seats are set in Identity › Approval seats";
-  if (!approvers) {
+  if (!approvers || !approvers.holders.length) {
     return <span className="dq-sod-who" data-testid="decision-separation-who" title={seatsTip}>{words}</span>;
   }
   const list = approverList(approvers.holders);
@@ -1780,6 +1785,24 @@ function ApproversWho({ words, approvers }: {
       {/; an Owner stands in[^,]*/.exec(words)?.[0] ?? ""}
       {", not the requester"}
     </span>
+  );
+}
+
+/** NAME ONE (sample wireframe L2 / G9): a run waiting for a second approver nobody can be yet
+ *  opens Identity › Approval seats on that seat (the CAO seat for production); the run goes on by
+ *  itself once someone approves. Naming a seat holder is approval_rule:manage. */
+function NameOne({ approvers }: { approvers: DecisionApprovers | null }) {
+  const gate = useGate("approval_rule:manage");
+  const one = nameOneSeat(approvers);
+  if (!one) return null;
+  const href = nameOneHref(one);
+  const tip = `No one but the requester can approve this yet: name a ${one.seat.toUpperCase()} approver in Identity › Approval seats`;
+  return gate.allowed ? (
+    <a className="dq-sod-name" href={href} data-testid="decision-name-one" title={tip}>
+      <UserPlus size={13} aria-hidden="true" /> Name one</a>
+  ) : (
+    <span className="dq-sod-name" data-testid="decision-name-one" aria-disabled="true" data-can="no" title={gate.reason}>
+      <UserPlus size={13} aria-hidden="true" /> Name one<span className="sr-only">{gate.reason}</span></span>
   );
 }
 

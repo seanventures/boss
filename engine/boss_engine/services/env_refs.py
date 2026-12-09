@@ -42,6 +42,8 @@ KNOWN: frozenset[str] = frozenset({
     "ASANA_ACCESS_TOKEN", "BOSS_TRACKER_TOKEN",
     "BOSS_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN",
     "DIGITALOCEAN_TOKEN", "DO_API_TOKEN", "CLOUDFLARE_API_TOKEN",
+    # The telemetry connectors' default key names (Reliability › sources, /v1/telemetry/query).
+    "DD_API_KEY", "DD_APP_KEY", "DATADOG_API_KEY", "DATADOG_APP_KEY", "PAGERDUTY_TOKEN",
 })
 
 #: Provider families: every variable under one of these is a provider credential or setting.
@@ -218,6 +220,10 @@ PROVIDER_HOSTS: dict[str, tuple[str, ...]] = {
     "hetzner": ("api.hetzner.cloud", "api.hetzner.com"),
     "linode": ("api.linode.com",),
     "vultr": ("api.vultr.com",),
+    # Every Datadog site (US1/3/5, EU, AP1, US1-FED) and PagerDuty's REST and Events APIs (US, EU).
+    "datadog": ("api.datadoghq.com", "*.datadoghq.com", "api.datadoghq.eu", "*.datadoghq.eu",
+                "*.ddog-gov.com"),
+    "pagerduty": ("api.pagerduty.com", "events.pagerduty.com", "*.pagerduty.com"),
     # A key FILE: used to sign an SSH handshake, never sent over HTTP.
     "ssh": (),
     # BOSS_TRACKER_TOKEN names no provider: it goes where the operator says (BOSS_CREDENTIAL_HOSTS).
@@ -256,6 +262,8 @@ _NAME_PROVIDER: dict[str, str] = {
     "BOSS_GITHUB_TOKEN": "github", "GITHUB_TOKEN": "github", "GH_TOKEN": "github",
     "DIGITALOCEAN_TOKEN": "digitalocean", "DO_API_TOKEN": "digitalocean",
     "CLOUDFLARE_API_TOKEN": "cloudflare",
+    "DD_API_KEY": "datadog", "DD_APP_KEY": "datadog", "DATADOG_API_KEY": "datadog",
+    "DATADOG_APP_KEY": "datadog", "PAGERDUTY_TOKEN": "pagerduty",
 }
 _PREFIX_PROVIDER: dict[str, str] = {
     "BOSS_AWS_": "aws", "BOSS_AZURE_": "azure", "BOSS_GCP_": "gcp",
@@ -400,6 +408,150 @@ def destination_allowed(binding: Binding, url: str) -> bool:
     if binding.allow_private_http and scheme == "http" and _is_private_or_local_host(host):
         return any(_host_matches(host, p) for p in binding.hosts)
     return False
+
+
+def _server_of(url: str) -> tuple[str, str, int]:
+    parts = urlsplit((url or "").strip())
+    scheme = (parts.scheme or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    default = {"https": 443, "wss": 443, "http": 80, "ws": 80, "smtp": 25, "smtps": 465}
+    return scheme, (parts.hostname or "").lower().rstrip("."), port or default.get(scheme, 0)
+
+
+def same_destination(stored_url: str, new_url: str) -> bool:
+    """A STORED CREDENTIAL STAYS ON ITS STORED DESTINATION: may a credential kept with
+    ``stored_url`` be sent to ``new_url``? Only on the same server (scheme, host, port; a new
+    path on the same server is fine). To any other server the credential is pasted again in the
+    same request — a caller who can change a URL must never thereby receive a stored key."""
+    old, new = _server_of(stored_url), _server_of(new_url)
+    return bool(old[1]) and old == new
+
+
+def same_host(stored_host: str, new_host: str) -> bool:
+    """`same_destination` for a bare host name (SMTP, a host:port pair): case and trailing dot
+    do not matter, anything else does."""
+    a = str(stored_host or "").strip().lower().rstrip(".")
+    b = str(new_host or "").strip().lower().rstrip(".")
+    return bool(a) and a == b
+
+
+def moved_destinations(stored: dict, new: dict) -> list[str]:
+    """The keys of a configuration whose URL moves to another server between the ``stored``
+    configuration a credential was saved with and a ``new`` one (any key whose value is an
+    http(s) URL on either side; a key the new one drops counts as moved). Empty: the stored
+    credential may be used with ``new``."""
+    def is_url(value) -> bool:
+        return str(value or "").strip().lower().startswith(("http://", "https://"))
+
+    stored, new = dict(stored or {}), dict(new or {})
+    keys = {k for k, v in stored.items() if is_url(v)} | {k for k, v in new.items() if is_url(v)}
+    out = []
+    for key in sorted(keys):
+        old, now = str(stored.get(key) or ""), str(new.get(key) or "")
+        if old != now and not same_destination(old, now):
+            out.append(key)
+    return out
+
+
+class NamedCredentialRefused(ValueError):
+    """A request named a host env variable as the credential for a URL it also chose, and the
+    variable may not go there. The message names the variable and the host, never the value."""
+
+
+def named_env_problem(name: str, url: str, *, connector: str) -> Optional[str]:
+    """A REQUEST THAT NAMES BOTH AN ENV CREDENTIAL AND ITS URL (a telemetry source's
+    `bearer_env` + `base_url`, a Kubernetes walk's `bearer_env` + `base_url`): why the value of
+    env variable ``name`` may not be sent to ``url`` for ``connector``, or None when it may.
+
+    The person who writes the request chooses both, so neither may decide alone:
+      * BOSS's own secrets (NEVER, NEVER_SHAPED: the database URL, the master key, BOSS's
+        bearer keys) are never sent anywhere;
+      * a provider credential (`binding_for`: a model key, a GitHub token, DD_API_KEY,
+        PAGERDUTY_TOKEN, …) goes only to its provider's official hosts, or a host the operator
+        set for that provider (`destination_allowed`);
+      * any other variable goes only to a host the OPERATOR listed in BOSS_CREDENTIAL_HOSTS,
+        under the connector's name (``grafana=grafana.example.com``) or the variable's own
+        (``GRAFANA_TOKEN=grafana.example.com``)."""
+    name = (name or "").strip()
+    host = (urlsplit(url or "").hostname or "").lower().rstrip(".") or "that address"
+    if not _NAME.fullmatch(name) or name in (ALLOW_VAR, HOSTS_VAR) or name in NEVER \
+            or NEVER_SHAPED.search(name):
+        return (f"{connector}: {name!r} is not a credential BOSS sends to a server you name "
+                f"(BOSS's own secrets and settings never leave it).")
+    binding = binding_for(name)
+    if binding is not None and binding.provider != name.lower():
+        if destination_allowed(binding, url):
+            return None
+        where = ", ".join(_official_and_operator_hosts(binding)) or "nowhere over HTTP"
+        return (f"{connector}: {name} belongs to {binding.provider} and is sent only to {where}; "
+                f"refusing to send it to {host}. The operator lists another host in {HOSTS_VAR} "
+                f"({binding.provider}=<host>).")
+    key = connector.strip().lower()
+    own_hosts = _operator_host_overrides().get(name.lower())
+    # A connector's entry (`grafana=host`) covers only that connector's own variables
+    # (GRAFANA_*), never another credential the process holds: a variable bound by its own
+    # entry, or a known foreign credential (a cloud key, a coding-agent token, BOSS's own,
+    # a GitHub App key, SMTP), goes only where its own name is listed.
+    by_connector = (not own_hosts and not foreign_credential(name)
+                    and name.startswith(CONNECTOR_ENV_PREFIXES.get(key, (key.upper() + "_",))))
+    allowed = destination_allowed(Binding(name.lower(), ()), url) or (
+        by_connector and destination_allowed(Binding(key, ()), url))
+    if not allowed:
+        return (f"{connector}: the host credential {name} is sent only to a host the operator "
+                f"lists in {HOSTS_VAR} on the BOSS host ({name}=<host>"
+                + (f", or {key}=<host> for a {key} variable" if by_connector or not own_hosts
+                   and not foreign_credential(name) else "")
+                + f"); {host} is not listed.")
+    parts = urlsplit(url or "")
+    if (parts.scheme or "").lower() != "https" and not _is_private_or_local_host(host):
+        return (f"{connector}: {name} is sent over https only to a public host; {host} is "
+                "reached over plain http. Use https, or a private address.")
+    return None
+
+
+#: Each connector's own variable names: only these follow a connector-keyed
+#: BOSS_CREDENTIAL_HOSTS entry (`prometheus=prom.corp`).
+CONNECTOR_ENV_PREFIXES: dict[str, tuple[str, ...]] = {
+    "prometheus": ("PROMETHEUS_", "PROM_", "THANOS_", "MIMIR_", "VICTORIAMETRICS_"),
+    "loki": ("LOKI_",), "grafana": ("GRAFANA_",), "splunk": ("SPLUNK_",),
+    "kubernetes": ("KUBERNETES_", "K8S_", "KUBE_"),
+    "datadog": ("DD_", "DATADOG_"), "pagerduty": ("PAGERDUTY_", "PD_"),
+}
+
+#: Credentials BOSS or its host hold for something else entirely. Never sent on a connector's
+#: entry, only where their own name is listed.
+_FOREIGN_NAMES = frozenset({
+    "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "CODEX_API_KEY", "TYPESAFE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_SIGNING_SECRET",
+    "OPSGENIE_API_KEY", "SENTRY_AUTH_TOKEN", "NPM_TOKEN", "PYPI_TOKEN", "DOCKER_PASSWORD",
+})
+_FOREIGN_SHAPED = re.compile(
+    r"^(BOSS_|AWS_|AZURE_|ARM_|GCP_|GOOGLE_|GCLOUD_|GITHUB_|GH_|DIGITALOCEAN_|DO_|CLOUDFLARE_|"
+    r"HCLOUD_|LINODE_|VULTR_|OVH_|SUPABASE_|VAULT_|INFISICAL_|SSH_)|SMTP|MAIL_PASSWORD|"
+    r"OAUTH|PRIVATE_KEY|APP_KEY_FILE|_PEM$")
+
+
+def foreign_credential(name: str) -> bool:
+    """Is ``name`` a credential known to belong to something else (a provider, a cloud, BOSS
+    itself, a GitHub App, mail, a coding agent)?"""
+    name = (name or "").strip()
+    if name in NEVER or NEVER_SHAPED.search(name) or name in _FOREIGN_NAMES:
+        return True
+    if binding_for(name) is not None and binding_for(name).provider != name.lower():
+        return True
+    return bool(_FOREIGN_SHAPED.search(name))
+
+
+def assert_named_env_may_go(name: str, url: str, *, connector: str) -> None:
+    """`named_env_problem`, raised as NamedCredentialRefused. An empty name sends nothing."""
+    if not (name or "").strip():
+        return
+    problem = named_env_problem(name, url, connector=connector)
+    if problem:
+        raise NamedCredentialRefused(problem)
 
 
 def assert_may_send(name: str, url: str) -> None:

@@ -725,6 +725,62 @@ describe("G · the entry points", () => {
     expect(tid("smp-gallery")).not.toBeNull();
   });
 
+  it("parity 2026-12-08: with samples on, the Regulatory knowledge-graph preset stays (no sample covers it); AML and DQ are cards", async () => {
+    const { presetsBesideGallery, KG_PRESETS, allPresets } = await import("../lib/start-project");
+    const keys = new Set(LIST().items.map((i) => i.key));
+    expect(presetsBesideGallery(KG_PRESETS, keys).map((p) => p.key)).toEqual(["regulatory"]);
+    expect(presetsBesideGallery(KG_PRESETS, null).map((p) => p.key)).toEqual(["aml", "regulatory", "dq"]);
+    expect(presetsBesideGallery(allPresets(), keys).filter((p) => p.kind === "app").length).toBe(allPresets().filter((p) => p.kind === "app").length);
+    window.history.replaceState(null, "", "/?org=org_1&new_project=idea");
+    const calls = stubFetch((c) => (c.path === "/v1/samples" ? { body: LIST() }
+      : c.method === "POST" ? { body: { id: "regulatory-change", name: "Regulatory change", slug: "regulatory-change" } } : undefined));
+    await mountAs(menu());
+    await click(tid("ap-more-ways"));
+    await click(tid("ap-way-presets"));
+    expect(tid("ap-preset-aml")).toBeNull();
+    expect(tid("ap-preset-dq")).toBeNull();
+    const reg = tid("ap-preset-regulatory")!;
+    expect(reg.getAttribute("data-permission")).toBe("project:create");
+    await click(reg);
+    const made = calls.filter((c) => c.method === "POST");
+    expect(JSON.stringify(made.map((c) => c.body))).toContain("Regulatory change");
+    expect(JSON.stringify(made.map((c) => c.body))).toContain("knowledge_graph");
+  });
+
+  it("parity 2026-12-08: the gallery's Regulatory card (coming soon) starts the preset, held without project:create", async () => {
+    window.history.replaceState(null, "", "/?org=org_1&new_project=sample");
+    const calls = stubFetch((c) => (c.path === "/v1/samples" ? { body: LIST() }
+      : c.method === "POST" ? { body: { id: "regulatory-change", name: "Regulatory change", slug: "regulatory-change" } } : undefined));
+    await mountAs(menu());
+    await settle();
+    const btn = tid("smp-soon-preset-regulatory")!;
+    expect(tid("smp-soon-regulatory")!.textContent).toContain("Coming soon");
+    expect(btn.querySelector("svg")).not.toBeNull();
+    expect(btn.title).toContain("knowledge-graph project");
+    await click(btn);
+    expect(JSON.stringify(calls.filter((c) => c.method === "POST").map((c) => c.body))).toContain("Regulatory change");
+    unmount();
+    window.history.replaceState(null, "", "/?org=org_1&new_project=sample");
+    const none = stubFetch((c) => (c.path === "/v1/samples" ? { body: LIST() } : undefined));
+    await mountAs(menu(), "viewer");
+    await settle();
+    expect(tid("smp-soon-preset-regulatory")!.getAttribute("aria-disabled")).toBe("true");
+    await click(tid("smp-soon-preset-regulatory"));
+    expect(none.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
+  it("parity 2026-12-08: a Library card's door (openSampleSetup) opens THAT sample's confirm wherever you are", async () => {
+    const { openSampleSetup } = await import("../lib/samples");
+    window.history.replaceState(null, "", "/?org=org_1&project_id=p1&area=delivery_workflows&tab=library");
+    stubFetch((c) => (c.path === "/v1/samples" ? { body: LIST() } : undefined));
+    await mountAs(menu());
+    expect(tid("smp-confirm")).toBeNull();
+    await act(async () => { openSampleSetup(GW); });
+    await settle();
+    expect(tid("smp-confirm")).not.toBeNull();
+    expect(tid("smp-confirm")!.getAttribute("data-kind")).toBe("gateway");
+  });
+
   it("/?new_project=sample opens the gallery with Hello world pre-selected", async () => {
     window.history.replaceState(null, "", "/?org=org_1&new_project=sample");
     stubFetch((c) => (c.path === "/v1/samples" ? { body: LIST() } : undefined));

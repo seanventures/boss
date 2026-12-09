@@ -39,6 +39,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional
+from urllib.parse import urlsplit
 
 from sqlalchemy import exc as sa_exc
 from sqlalchemy import text
@@ -448,9 +449,12 @@ def update_connection(connection: Connection, *, project_id: str, connection_id:
             else:
                 cfg[str(key)] = _keep_shown_secret(cfg.get(str(key)), value)
     refs = dict(_json(row.get("secret_refs"), {}) or {})
-    for fname, value in given_secrets.items():
+    for fname in given_secrets:
         if fname not in secret_fields:
             raise IntakeServiceError(f"{fname} is not a secret field of {row['kind']}.")
+    _secrets_follow_their_server(adapter.manifest, _json(row.get("config"), {}) or {}, cfg,
+                                 refs, given_secrets)
+    for fname, value in given_secrets.items():
         refs[fname] = _store_secret(connection, project_id, connection_id, fname, value, actor)
     connection.execute(text("""
         UPDATE intake_connections SET name = COALESCE(:n, name), config = CAST(:c AS JSONB),
@@ -463,6 +467,117 @@ def update_connection(connection: Connection, *, project_id: str, connection_id:
     emit_event(connection, project_id, "intake.connection_updated", actor, "intake_connection",
                connection_id, {"kind": row["kind"], "secret_fields_rotated": sorted(given_secrets)})
     return describe_connection(connection, get_connection(connection, connection_id) or {})
+
+
+#: Config keys that name a server whatever their value looks like.
+_ADDRESS_SUFFIXES = ("_url", "_uri", "_endpoint", "_host", "_server")
+_ADDRESS_KEYS = frozenset({"url", "uri", "endpoint", "host", "server", "target"})
+_GRPC_HOST_PORT = re.compile(r"^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(?::(\d{1,5}))?$")
+
+
+def _address_of(raw: str) -> Optional[str]:
+    """The server a configured address names, as ``scheme://host:port`` — or None when it cannot
+    be read as exactly one host (then it is never "the same server"). Understands http(s) and
+    other ``scheme://`` URLs, a bare ``host[:port]``, and the gRPC target forms
+    ``grpc.secure_channel`` accepts (``dns:host:port``, ``dns:///host:port``,
+    ``dns://authority/host:port``, ``ipv4:addr:port``, ``ipv6:[addr]:port``). ``unix:``,
+    ``unix-abstract:``, ``vsock:``, a list of addresses and anything else are unreadable."""
+    value = str(raw or "").strip()
+    if not value or any(ch.isspace() for ch in value):
+        return None
+    lower = value.lower()
+    if "://" in value and not lower.startswith("dns:"):
+        parts = urlsplit(value)
+        try:
+            port = parts.port
+        except ValueError:
+            return None
+        host = (parts.hostname or "").lower().rstrip(".")
+        if not host or not parts.scheme:
+            return None
+        host = f"[{host}]" if ":" in host else host
+        return f"{parts.scheme.lower()}://{host}" + (f":{port}" if port else "")
+    rest = value
+    if lower.startswith("dns:"):
+        rest = value[4:]
+        if rest.startswith("//"):
+            rest = rest[2:]
+            if "/" not in rest:
+                return None
+            rest = rest.split("/", 1)[1]          # dns://authority/host:port — the host after it
+    elif lower.startswith("ipv4:") or lower.startswith("ipv6:"):
+        rest = value[5:]
+    elif ":" in value and not _GRPC_HOST_PORT.match(value):
+        return None                              # unix:, unix-abstract:, vsock:, anything else
+    if "," in rest:
+        return None
+    match = _GRPC_HOST_PORT.match(rest)
+    if not match:
+        return None
+    host = match.group(1).strip("[]").lower().rstrip(".")
+    port = match.group(2)
+    host = f"[{host}]" if ":" in host else host
+    return f"grpc://{host}" + (f":{int(port)}" if port else "")
+
+
+def _servers(cfg: Mapping[str, Any]) -> dict[str, Optional[str]]:
+    """Every address in a connection's configuration a secret may be sent to, key -> the server
+    it names (None: unreadable). An address is any value with ``://``, any http(s) URL, and
+    every value under an address-like key (``*_url``, ``*_endpoint``, ``*_host`` …) — so a
+    Salesforce ``pubsub_endpoint`` of ``dns:///collector.example:443`` is a server too."""
+    out: dict[str, Optional[str]] = {}
+    for key, value in dict(cfg or {}).items():
+        if not isinstance(value, str) or not value.strip():
+            continue
+        name = str(key).lower()
+        if "://" in value or name in _ADDRESS_KEYS or name.endswith(_ADDRESS_SUFFIXES) \
+                or value.strip().lower().startswith(("dns:", "ipv4:", "ipv6:", "unix:",
+                                                     "unix-abstract:", "vsock:")):
+            out[str(key)] = _address_of(value)
+    return out
+
+
+def _moved_servers(stored_cfg: Mapping[str, Any], new_cfg: Mapping[str, Any]) -> list[str]:
+    """The address keys whose server changes (`env_refs.same_destination`), or that become (or
+    were) unreadable; an address dropped or added counts as moved."""
+    from .env_refs import same_destination
+
+    old, new = _servers(stored_cfg), _servers(new_cfg)
+    raw_old, raw_new = dict(stored_cfg or {}), dict(new_cfg or {})
+    moved = []
+    for key in sorted(set(old) | set(new)):
+        if str(raw_old.get(key) or "").strip() == str(raw_new.get(key) or "").strip():
+            continue
+        a, b = old.get(key), new.get(key)
+        if a is None or b is None or not same_destination(a, b):
+            moved.append(key)
+    return moved
+
+
+def _secrets_follow_their_server(manifest: Any, stored_cfg: Mapping[str, Any], new_cfg: dict,
+                                 refs: dict, given_secrets: Mapping[str, str]) -> None:
+    """A STORED SECRET GOES ONLY TO THE SERVER IT WAS SAVED FOR (#501's rule, for intake): an
+    edit that moves any of the connection's addresses to another server (scheme, host or port;
+    a new path on the same server is fine — env_refs.same_destination) must carry every stored
+    OUTBOUND secret again in the same save, or it is refused. A secret that only verifies what
+    the source sends BOSS (manifest `inbound: true`, a webhook signing secret) never leaves BOSS
+    and is kept. The retired values of retyped secrets (`<field>_previous`) are dropped."""
+    moved = _moved_servers(stored_cfg, new_cfg)
+    if not moved:
+        return
+    fields = {f["name"]: f for f in manifest.auth_fields if f.get("secret")}
+    outbound = {name for name, f in fields.items() if not f.get("inbound")}
+    kept = sorted(name for name in refs if name in outbound and name not in given_secrets)
+    if kept:
+        labels = ", ".join(str(fields[name].get("label") or name) for name in kept)
+        raise IntakeServiceError(
+            f"Changing {', '.join(moved)} moves this connection to another server. Its stored "
+            f"{labels} {'was' if len(kept) == 1 else 'were'} saved for the server it had, and "
+            "BOSS sends a stored secret nowhere else: type "
+            f"{'it' if len(kept) == 1 else 'them'} again in the same save, or keep the address "
+            "on the same server.", status=409, code="secret_must_be_retyped")
+    for name in outbound:
+        refs.pop(f"{name}_previous", None)
 
 
 #: The config key the SSO attestation lives under: written ONLY by `set_sso_attestation` (an

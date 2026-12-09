@@ -9,12 +9,12 @@
  * Read-only. Every word is the record's (lib/agent-conversation.ts): no model writes any of it, and
  * no id is ever text a person reads, a graph item is its title, a chip that opens it in the graph.
  */
+import { readConversationMessages } from "../../lib/console-reads";
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "@phosphor-icons/react";
 
-import { loadConversationMessagesAction } from "../actions";
-import { callAction } from "../../lib/call-action";
+import { callRead } from "../../lib/call-action";
 import { Markdown, type InlineText } from "../markdown";
 import { useIdentity } from "../../components/identity/identity-provider";
 import { identityOf, openAgent } from "../../lib/agent-world";
@@ -41,7 +41,7 @@ export function ConversationSheet({ projectId, actor, threadId, onClose }: {
   useEffect(() => {
     let live = true;
     setLoaded({ messages: null, error: null, knowledge: null });
-    void callAction(loadConversationMessagesAction, undefined, "assistant:chat")(threadId, projectId, actor).then((r) => {
+    void callRead(readConversationMessages, "assistant:chat")(threadId, projectId, actor).then((r) => {
       if (!live) return;
       setLoaded((l) => r.ok ? { ...l, messages: parseMessages(r.data) }
         : { ...l, messages: [], error: /not found|404/i.test(String(r.error ?? ""))

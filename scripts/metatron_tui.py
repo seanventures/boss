@@ -1183,6 +1183,80 @@ def format_decision(payload: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+#: The largest local file the terminal attaches to a multipart call (the API refuses its own
+#: limits; this only keeps a mistyped path from reading a disk image into memory).
+MULTIPART_FILE_LIMIT_BYTES = 64 * 1024 * 1024
+
+
+def is_binary_schema(schema: Any) -> bool:
+    """Is this a file field? A binary string however the contract spells it (`format: binary`,
+    or `contentMediaType: application/octet-stream`), alone, as an array's items, or in an
+    anyOf/oneOf with null."""
+    if not isinstance(schema, dict):
+        return False
+    if schema.get("type") == "string" and (
+            schema.get("format") == "binary"
+            or schema.get("contentMediaType") == "application/octet-stream"):
+        return True
+    if schema.get("type") == "array":
+        return is_binary_schema(schema.get("items"))
+    return any(is_binary_schema(option) for key in ("anyOf", "oneOf")
+               for option in schema.get(key) or [])
+
+
+def multipart_file_fields(document: Mapping[str, Any], request_body: Mapping[str, Any]) -> frozenset[str]:
+    """The form fields of a multipart operation that take a file (is_binary_schema)."""
+    media = ((request_body or {}).get("content") or {}).get("multipart/form-data") or {}
+    schema = _object_schema(document, media.get("schema") or {})
+    return frozenset(name for name, field in (schema.get("properties") or {}).items()
+                     if is_binary_schema(field))
+
+
+def _multipart_body(body: Any, file_fields: frozenset[str] = frozenset()) -> tuple[bytes, str]:
+    """A multipart/form-data body from `/op`'s JSON object. In a FILE field (`file_fields`, what
+    the operation's schema marks binary) a value "@PATH" (or a list of them) attaches that local
+    file, as curl's -F does; every other field is sent exactly as given, "@" and all, and never
+    opens a file. Returns (bytes, content type)."""
+    import mimetypes
+    import secrets as _secrets
+
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        raise ValueError("a multipart operation takes a JSON object of form fields")
+    boundary = f"boss-{_secrets.token_hex(12)}"
+    parts: list[bytes] = []
+    for name, value in body.items():
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, (dict, list)) or item is None:
+                raise ValueError(f"form field {name} must be a scalar, or \"@PATH\" for a file")
+            head = f'--{boundary}\r\nContent-Disposition: form-data; name="{quote(str(name), safe="")}"'
+            if name in file_fields:
+                if not (isinstance(item, str) and item.startswith("@")):
+                    raise ValueError(f'form field {name} takes a file: give "@PATH"')
+                path = Path(item[1:]).expanduser()
+                if not path.is_file():
+                    raise ValueError(f"form field {name}: no such file {path}")
+                if path.stat().st_size > MULTIPART_FILE_LIMIT_BYTES:
+                    raise ValueError(f"form field {name}: {path.name} is larger than "
+                                     f"{MULTIPART_FILE_LIMIT_BYTES // (1024 * 1024)} MB")
+                kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+                parts.append(f'{head}; filename="{quote(path.name, safe=" ._-")}"\r\n'
+                             f"Content-Type: {kind}\r\n\r\n".encode() + path.read_bytes() + b"\r\n")
+            else:
+                text = json.dumps(item) if isinstance(item, bool) else str(item)
+                parts.append(f"{head}\r\n\r\n{text}\r\n".encode())
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def stable_operation_id(method: str, path: str) -> str:
+    """The method+path operation ID the Community contract, the terminal and MCP share."""
+    slug = re.sub(r"[^a-z0-9]+", "_", f"{method}_{path}".lower()).strip("_")
+    digest = hashlib.sha256(f"{method.lower()} {path}".encode()).hexdigest()[:8]
+    return f"{slug[:68]}_{digest}"
+
+
 def operation_records(document: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Enumerate the running server's OpenAPI operations, including gaps."""
     paths = document.get("paths")
@@ -1197,9 +1271,7 @@ def operation_records(document: Mapping[str, Any]) -> list[dict[str, Any]]:
                 continue
             # FastAPI-generated IDs can collide for multi-method routes. Use
             # the same stable method+path ID as the shipped Community contract.
-            slug = re.sub(r"[^a-z0-9]+", "_", f"{method}_{path}".lower()).strip("_")
-            digest = hashlib.sha256(f"{method.lower()} {path}".encode()).hexdigest()[:8]
-            operation_id = f"{slug[:68]}_{digest}"
+            operation_id = stable_operation_id(method, path)
             runtime_operation_id = spec.get("operationId")
             parameters = [
                 p for p in (methods.get("parameters") or []) + (spec.get("parameters") or [])
@@ -1212,7 +1284,8 @@ def operation_records(document: Mapping[str, Any]) -> list[dict[str, Any]]:
                 unsupported.append("outside the authenticated /v1/ operator API")
             if any(p.get("required") and p.get("in") in {"header", "cookie"} for p in parameters):
                 unsupported.append("requires an explicit header or cookie")
-            if media_types and "application/json" not in media_types:
+            # A JSON body, or a multipart form (files as "@path", read locally; _multipart_body).
+            if media_types and not {"application/json", "multipart/form-data"} & set(media_types):
                 unsupported.append("requires a non-JSON request body")
             records.append({
                 "operation_id": operation_id,
@@ -1225,6 +1298,7 @@ def operation_records(document: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "request_body": request_body,
                 "addressable": not unsupported,
                 "limitation": "; ".join(unsupported) if unsupported else None,
+                "multipart": bool(media_types) and "application/json" not in media_types,
             })
     return sorted(records, key=lambda item: (item["path"], item["method"]))
 
@@ -1451,15 +1525,22 @@ class MetatronClient:
         return self._injected_urlopen if self._injected_urlopen is not None else urlopen
 
     def request(self, method: str, path: str, body: Any = None, *,
-                timeout: Optional[float] = None, turn: bool = False) -> Any:
+                timeout: Optional[float] = None, turn: bool = False,
+                multipart: bool = False, file_fields: frozenset[str] = frozenset()) -> Any:
         url = join_url(self.config.api_url, path)
-        encoded = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {
             "Accept": "application/json",
             "X-Boss-Api-Key": self.config.api_key,
         }
-        if encoded is not None:
-            headers["Content-Type"] = "application/json"
+        if multipart:
+            try:
+                encoded, headers["Content-Type"] = _multipart_body(body, file_fields)
+            except (OSError, ValueError) as exc:
+                return _command_error(str(exc))
+        else:
+            encoded = json.dumps(body).encode("utf-8") if body is not None else None
+            if encoded is not None:
+                headers["Content-Type"] = "application/json"
         try:
             request = Request(url, data=encoded, headers=headers, method=method)
             wait = timeout or (TURN_TIMEOUT_SECONDS if turn else DEFAULT_TIMEOUT_SECONDS)
@@ -2388,7 +2469,15 @@ class MetatronClient:
                 if not self.project_id:
                     return _command_error(NO_PROJECT_MESSAGE)
                 body = {"project_id": self.project_id, **body}
-        return self.request(operation["method"], path, body)
+        multipart = bool(operation.get("multipart"))
+        file_fields: frozenset[str] = frozenset()
+        if multipart:
+            document = self._openapi()
+            if document.get("__http_error__") or document.get("__command_error__"):
+                return document
+            file_fields = multipart_file_fields(document, operation["request_body"])
+        return self.request(operation["method"], path, body, multipart=multipart,
+                            file_fields=file_fields)
 
     def coverage(self) -> dict[str, Any]:
         catalog = self._catalog()

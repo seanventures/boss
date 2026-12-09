@@ -599,10 +599,16 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   // The same read feeds the rail badge, so the two cannot disagree.
   // Who may open what at this project is read alongside the setup summary, not after it.
   const identityP = loadIdentityCached(activeProjectId);
-  const setupSummary = await fetchSetupSummary(activeProjectId);
+  // SETUP'S SUMMARY IS OFF THE CRITICAL PATH (console navigation perf, 2026-12-08). It was awaited
+  // here, before a single feed started, on every render: GET /v1/setup answered in 0.2-3.7 s on
+  // the laptop install (time-boxed at 1.5 s), so every rail click's first byte waited up to 1.5 s
+  // for a rail badge. Only a URL that names no area needs it first (where to land); otherwise it
+  // runs beside the feeds and is awaited with them, for the badge.
+  const setupSummaryP = fetchSetupSummary(activeProjectId);
+  const needsLanding = !(requestedArea && requestedArea.trim());
   // RENDERED, NOT REDIRECTED (same class as the aliases above): the landing area is the one
   // this render shows and the shell opens; no redirect() after the shell has streamed.
-  const landing = landingArea(requestedArea, setupSummary);
+  const landing = needsLanding ? landingArea(requestedArea, await setupSummaryP) : null;
   const initialArea = landing ?? requestedArea;
   const loadedAreas = areasToRender({
     requested: landing ?? shownArea,
@@ -904,6 +910,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     qaScorecard,
   ] = await platformOpsWaveP;
   const shepherdOverview = await shepherdOverviewP;
+  const setupSummary = await setupSummaryP;
 
   const deadletterCount = deadletters.items.length;
   const disableCommandEntry = !status.apiReachable || !status.databaseConnected;

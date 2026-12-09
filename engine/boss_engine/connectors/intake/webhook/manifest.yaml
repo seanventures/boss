@@ -24,7 +24,7 @@ ack:
   retry_signal_headers: []
 dedupe: [delivery_id, body_sha256]
 auth_fields:
-  - {name: signing_secret, label: Signing secret (whsec_…), secret: true, help: Minted by BOSS and shown once; paste it into the sender.}
+  - {name: signing_secret, label: Signing secret (whsec_…), secret: true, inbound: true, help: Minted by BOSS and shown once; paste it into the sender.}
   - {name: allowed_origins, label: Allowed origins, required: false, help: CloudEvents abuse-protection handshake answers only these origins (comma-separated); empty means any.}
 default_hosts: []
 event_types: [com.boss.webhook.received]

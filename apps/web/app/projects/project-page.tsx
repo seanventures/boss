@@ -18,7 +18,7 @@ import {
   Plus, RocketLaunch, ShieldCheck, TreeStructure, GitCommit, GithubLogo, HardDrives, type Icon,
 } from "@phosphor-icons/react";
 
-import { GatedButton, useGate } from "../../components/gated";
+import { GatedButton } from "../../components/gated";
 import { useAreaKeydown } from "../../lib/area-keys";
 import { isLocalRepo } from "../../lib/repo-links";
 import { localName } from "../../lib/identity/consent";
@@ -178,14 +178,12 @@ export function ProjectPage({ projectId, actor, orgId, homeId }: { projectId: st
   const [nw, setNw] = useState<{ open: boolean; prefill: Prefill }>({ open: false, prefill: null });
   const [fresh, setFresh] = useState("");
   const [workSaid, setWorkSaid] = useState<{ text: string; tone?: "red" | "green" }>({ text: "" });
-  const startGate = useGate("workflow_run:start", projectId);
-  const canStart = useRef(startGate.allowed);
-  canStart.current = startGate.allowed;
-  const newWork = useCallback((prefill?: Prefill) => { if (canStart.current) setNw({ open: true, prefill: prefill ?? null }); }, []);
+  // OPEN TO EVERYONE WHO CAN READ THE PROJECT (start card F / G9): without workflow_run:start
+  // the composer is read-only — who would do each step and why, Start disabled with the reason.
+  const newWork = useCallback((prefill?: Prefill) => { setNw({ open: true, prefill: prefill ?? null }); }, []);
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);
-    // Only once the person may start work (the gate reads the identity after mount).
-    if (p.get("compose") !== "1" || !startGate.allowed) return;
+    if (p.get("compose") !== "1") return;
     const k = p.get("compose_kind");
     const words = p.get("compose_text") ?? "";
     // AN APP'S DOOR (AR-20): `app` names the app New work builds onto — its branch, its change.
@@ -196,7 +194,7 @@ export function ProjectPage({ projectId, actor, orgId, homeId }: { projectId: st
     newWork(cardChars ? { fromCard: cardChars, ...(app ? { app } : {}) }
       : words || k || app ? { text: words || undefined, kind: k === "feature" || k === "bug" || k === "ticket" ? k : undefined, ...(app ? { app } : {}) } : null);
     writePxUrl({ compose: null, compose_text: null, compose_kind: null, compose_from: null, compose_chars: null, app: null }, "replace");
-  }, [url, newWork, startGate.allowed]);
+  }, [url, newWork]);
   // N opens it, anywhere on the page but in a box or behind another dialog.
   // Only while this project is the area on screen, so a hidden project does not steal N.
   useAreaKeydown((e) => {
@@ -443,9 +441,9 @@ export function Header({ ctx, onboarding, v2 = false }: { ctx: PxCtx; onboarding
           {/* GIT HISTORY, ONE PRESS AWAY (BOSSAPP-993): the default branch's log lives on
               Repo & knowledge; this chip names it so nobody reaches for the CLI to see it. */}
           {repo ? (
-            <a className="px-hchip" href={pxHref(`?project_id=${encodeURIComponent(ctx.projectId)}&area=project&tab=${repoTab}`)} data-testid="px-head-history"
-               title={`Commit history — opens ${v2 ? "Repo" : "Repo & knowledge"}`}
-               onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); ctx.tab(repoTab); }}>
+            <a className="px-hchip" href={pxHref(`?project_id=${encodeURIComponent(ctx.projectId)}&area=project&tab=${repoTab}${v2 ? "&rv=commits" : ""}`)} data-testid="px-head-history"
+               title={`Commit history — opens ${v2 ? "Repo › Commits" : "Repo & knowledge"}`}
+               onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); ctx.tab(repoTab, v2 ? { rv: "commits" } : {}); }}>
               <GitCommit size={11} aria-hidden />History</a>
           ) : null}
           {/* LOCAL FIRST (BOSSAPP-921): a project whose code is on this machine says so, quietly,

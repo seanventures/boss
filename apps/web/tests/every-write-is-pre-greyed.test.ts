@@ -30,6 +30,7 @@ const SCAN = ["app", "components", "lib"];
 /** Files that call apiWrite/runPress but are not a person's press in the browser. */
 const NOT_BROWSER_PRESSES: Record<string, string> = {
   "lib/api-write.ts": "the write helper itself",
+  "lib/console-reads.ts": "a writing GET's POST twin (it seeds or opens as it answers): a panel's load, never a press",
   "lib/call-action.ts": "server actions: tests/every-call-action-button-is-pre-greyed.test.ts",
   "lib/server-action.ts": "used by server actions (\"use server\" files) only",
   "lib/identity/api.ts": "identity writes: every identity control is a CanButton (identity-mirroring tests)",

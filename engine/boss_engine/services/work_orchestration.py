@@ -380,6 +380,38 @@ class WorkOrchestrationService:
         ).mappings().all()
         return [self._serialize_tracker_provider(row) for row in rows]
 
+    def hold_request_configuration(self, connection: Connection, *, project_id: str,
+                                   provider_key: str, configuration: dict[str, Any]) -> None:
+        """A STORED TOKEN STAYS ON ITS STORED DESTINATION (the API's configuration, before
+        connect_tracker_provider): a request may not name a stored secret (`secret_ref_id`) other
+        than the one this tracker already keeps, may keep that one only while every address in
+        the configuration stays on its stored server, and may never name the internal
+        `_credential_project_id` (whose secrets are resolved). A token pasted in the request
+        (`api_token`) is not stored yet and is not held here. Raises ValueError."""
+        config = dict(configuration or {})
+        internal = sorted(k for k in config if str(k).startswith("_"))
+        if internal:
+            raise ValueError(f"configuration may not set {', '.join(internal)}.")
+        ref = str(config.get("secret_ref_id") or "").strip()
+        if not ref:
+            return
+        row = connection.execute(
+            text("SELECT configuration FROM work_tracker_providers "
+                 "WHERE project_id = :p AND provider_key = :k"),
+            {"p": project_id, "k": provider_key}).mappings().first()
+        stored = (row or {}).get("configuration") or {}
+        if isinstance(stored, str):
+            stored = json.loads(stored or "{}")
+        if str(stored.get("secret_ref_id") or "") != ref:
+            raise ValueError("secret_ref_id names a stored secret this tracker does not keep; "
+                             "paste the token as api_token instead.")
+        from .env_refs import moved_destinations
+
+        for key in moved_destinations(stored, config):
+            raise ValueError(f"{key} moves this tracker to another server; its stored "
+                             "token is only sent to the server it was saved for. Paste "
+                             "the token as api_token for the new server.")
+
     def connect_tracker_provider(
         self,
         connection: Connection,

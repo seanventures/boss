@@ -22,7 +22,7 @@ _REPAIR_ROUND = re.compile(r"^\s*Auto review-repair round (\d+)", re.I)
 #: A RAW RUN ID IN A SENTENCE (UI walk 2026-12-08, P-9): "build crun_ad50ce9f01e1…" reads
 #: "build ad50ce9f", a workflow run "run 1a2b3c4d" — THE SAME RULE as apps/web/lib/work-links.ts
 #: tidyIds. Never inside a link or a path (`?build=crun_…`, `boss/code/crun_…`).
-_BUILD_ID = re.compile(r"(?<![=/\w])(?:build\s+)?crun_([0-9a-f]{8})[0-9a-f]*\b", re.I)
+_BUILD_ID = re.compile(r"(?<![=/\w])(?:(?:build|run)\s+)?crun_([0-9a-f]{8})[0-9a-f]*\b", re.I)
 _RUN_ID = re.compile(r"(?<![=/\w])(?:run\s+)?wfr_([0-9a-z]{8})[0-9a-z]*\b", re.I)
 #: An error code said before its colon ("Pilot: no_authority: …") reads as words.
 _CODE_COLON = re.compile(r"(?<![\w/=.-])([a-z]+(?:_[a-z]+)+)(?=:\s)")

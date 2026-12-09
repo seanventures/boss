@@ -49,6 +49,10 @@ x-boss-enterprise-env: &boss-enterprise-env
   BOSS_EGRESS_CONNECT_ALLOW: ${BOSS_EGRESS_CONNECT_ALLOW:-}
   BOSS_EGRESS_CONNECT_DEFAULTS: ${BOSS_EGRESS_CONNECT_DEFAULTS:-on}
   BOSS_EGRESS_PRIVATE_ALLOW: ${BOSS_EGRESS_PRIVATE_ALLOW:-}
+  # Where a host credential may be sent, beyond its provider's own hosts (IDENTITY_ADMIN.md):
+  # `provider=host|host;NAME=host` — also a telemetry source's or Kubernetes walk's token host.
+  BOSS_CREDENTIAL_HOSTS: ${BOSS_CREDENTIAL_HOSTS:-}
+  BOSS_SECRET_REF_ENV_ALLOW: ${BOSS_SECRET_REF_ENV_ALLOW:-}
 
 # What an image build gets (Dockerfile.community, scripts/install/build-network.sh). The extra
 # CA and registry configs go as BuildKit secrets (bottom of this file), never as arguments.
@@ -756,6 +760,8 @@ services:
       BOSS_CONFIG_RELOAD_URLS: ${BOSS_CONFIG_RELOAD_URLS:-}
       # Private GitHub Enterprise Servers a pasted token may be sent to (CONNECT_GITHUB.md).
       BOSS_GITHUB_PRIVATE_SERVERS: ${BOSS_GITHUB_PRIVATE_SERVERS:-}
+      # Private https model servers ("Other" provider) a model key may be sent to (MODEL_CONNECTIONS.md).
+      BOSS_MODEL_PRIVATE_SERVERS: ${BOSS_MODEL_PRIVATE_SERVERS:-}
       # The sandbox's executable allowlist (SANDBOX.md). The default is config.py's, word for
       # word (engine/tests/test_a_partner_gateway_folder_is_mounted_only_when_named.py pins it).
       BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS: ${BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS:-pnpm,npm,npx,yarn,node,python,python3,pip,pip3,uv,pytest,tox,make,cmake,ctest,mvn,mvnw,gradle,gradlew,java,javac,kotlin,go,cargo,rustc,dotnet,ruby,bundle,rake,php,composer,bazel}

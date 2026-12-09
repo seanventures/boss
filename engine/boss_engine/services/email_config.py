@@ -225,6 +225,17 @@ def save(
             "security")
 
     secret_ref = _existing_secret_ref(connection, project_id)
+    if secret_ref and not password:
+        # THE STORED PASSWORD STAYS ON ITS STORED SERVER (env_refs.same_host): kept for the same
+        # login on the same host only. Another host or login gets the password retyped, so a
+        # caller who can edit the host never thereby sends the stored password elsewhere.
+        from .env_refs import same_host
+
+        kept = _row(connection, project_id) or {}
+        if not (same_host(str(kept.get("host") or ""), host)
+                and str(kept.get("username") or "") == str(username or "").strip()):
+            raise EmailConfigError("retype the password: a saved password is only sent to the "
+                                   "server and login it was saved for.", "password")
     if password:
         from .secret_backends import default_secret_backend
         from .secrets_service import put_secret

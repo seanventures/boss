@@ -63,6 +63,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   assign.mockReset();
   replace.mockReset();
+  router.push.mockReset();
   window.localStorage.clear();
   host = document.createElement("div");
   document.body.append(host);
@@ -84,7 +85,9 @@ it("fetches the remembered area when the URL names none", async () => {
   await act(async () => root.render(<Shell />));
   await act(async () => { vi.advanceTimersByTime(500); });
   expect(host.querySelector("[data-testid='console-area']")?.getAttribute("data-active")).toBe("welcome");
-  expect(assign).toHaveBeenCalledWith("https://boss.test/?org=org_boss&area=welcome");
+  // Asked for with a soft navigation (a-rail-click-is-never-a-page-load), never a document load.
+  expect(router.push).toHaveBeenCalledWith("/?org=org_boss&area=welcome", { scroll: false });
+  expect(assign).not.toHaveBeenCalled();
 });
 
 it("asks nothing when the remembered area is already on screen", async () => {
@@ -94,4 +97,5 @@ it("asks nothing when the remembered area is already on screen", async () => {
   await act(async () => { vi.advanceTimersByTime(500); });
   expect(host.querySelector("[data-testid='area-loading']")).toBeNull();
   expect(assign).not.toHaveBeenCalled();
+  expect(router.push).not.toHaveBeenCalled();
 });

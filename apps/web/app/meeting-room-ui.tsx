@@ -21,6 +21,7 @@
  * humanBrief (lib/research-panels), the scaffolding BOSS wraps around a panel's prompt is
  * shown only as the readable "Context BOSS added".
  */
+import { readMeetingEvidence } from "../lib/console-reads";
 import { changeHref, linkTarget } from "../lib/repo-links";
 import React, { useActionState, useCallback, useEffect, useMemo, useState } from "react";
 import { RateIt } from "./improve/rate-it";
@@ -36,7 +37,6 @@ import {
   setMeetingRoleEnabledAction,
   deleteMeetingRoleAction,
   runSimulatedMeetingAction,
-  loadMeetingEvidenceAction,
   tallyVotesAction,
   sweepStalledMeetingsAction,
 } from "./actions";
@@ -46,7 +46,7 @@ import { ActionForm } from "./client-forms";
 import { consoleHref } from "./url-intent";
 import { Ago, BossMark, CopyId, How, Stepper, Verdict, clip, pushParams, useSearch } from "./research/bits";
 
-import { callAction } from "../lib/call-action";
+import { callAction, callRead } from "../lib/call-action";
 import type { AvatarState } from "../lib/agent-world-types";
 import { agentIdentity, seatAvatar } from "../lib/agent-identity";
 import { useIdentityVersion } from "../lib/use-agent-identities";
@@ -407,7 +407,7 @@ function MeetingEvidence({ meetingId, projectId }: { meetingId: string; projectI
   } | null>(null);
   useEffect(() => {
     let cancelled = false;
-    callAction(loadMeetingEvidenceAction, undefined, "meeting:read")(meetingId, projectId).then((result) => {
+    callRead(readMeetingEvidence, "meeting:read")(meetingId, projectId).then((result) => {
       if (!cancelled && result.ok) setEvidence(result);
     });
     return () => { cancelled = true; };

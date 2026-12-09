@@ -77,6 +77,10 @@ class Sample:
     creates: tuple[tuple[str, str, str], ...] = ()    # (kind, label, detail)
     rows: tuple[tuple[str, str, str], ...] = ()       # (key, label, detail) — the confirm's list
     open_tab: str = ""
+    #: The BOSS pack (workflow_marketplace.SHIPPED_PACKS) this sample project sets up: its
+    #: Library card's "Set up the sample project" opens THIS sample (wireframe A5/G3). The one
+    #: place the pack → sample link is kept; the pack listing reads it (sample_for_pack).
+    pack: str = ""
 
 
 SAMPLES: dict[str, Sample] = {
@@ -88,7 +92,7 @@ SAMPLES: dict[str, Sample] = {
                  ("workflow", "Workflow", "Feature delivery"))),
     GATEWAY: Sample(
         key=GATEWAY, title="API partner onboarding", minutes=2, icon="plugs-connected",
-        kind="gateway",
+        kind="gateway", pack="api-gateway-onboarding",
         line="A partner sends a gateway config; BOSS checks, fixes and ships it.",
         project_name=GATEWAY_APP,
         description=("Sample: API partner onboarding on the Northgate sample gateway. A partner's "
@@ -111,6 +115,7 @@ SAMPLES: dict[str, Sample] = {
                                          "people who did not start the run"))),
     "data-quality": Sample(
         key="data-quality", title="Data quality RCA", minutes=3, icon="database", kind="data",
+        pack="banking-dq",
         line="Root-cause a failed DQ check and escalate what stays open.",
         project_name="Data quality", project_type="knowledge_graph", open_tab="documents",
         description="Sample: a bank's data platform, its DQ monitor and the DQ RCA workflows.",
@@ -124,6 +129,7 @@ SAMPLES: dict[str, Sample] = {
               ("agents", "Agents", "The workflows' agents · with Passports"))),
     "aml": Sample(
         key="aml", title="AML investigation", minutes=3, icon="detective", kind="data",
+        pack="banking-aml",
         line="Investigate an alert across KYC, transactions and cases.",
         project_name="AML investigation", project_type="knowledge_graph", open_tab="documents",
         description="Sample: synthetic AML alerts, customers and transactions, and the AML "
@@ -137,6 +143,11 @@ SAMPLES: dict[str, Sample] = {
                                          "AML alert investigation"),
               ("agents", "Agents", "The workflow's agents · with Passports"))),
 }
+
+def sample_for_pack(pack_id: Any) -> Optional[str]:
+    """The sample project a BOSS pack's Library card sets up (Sample.pack), or None."""
+    return next((s.key for s in SAMPLES.values() if s.pack and s.pack == str(pack_id or "")), None)
+
 
 #: SAMPLES ON THE WAY (wireframe H's fifth card): shown in the gallery, greyed, "Coming soon";
 #: never set up (they are not SAMPLES, so every setup route says unknown_sample). Kept apart from
@@ -294,9 +305,9 @@ def repoint_target(connection: Any, target_id: str, *, reload_url: Optional[str]
     if directory:
         ref = (f"{host.get('ssh_user') or 'root'}@{host['address']}:{int(host.get('ssh_port') or 22)}:"
                f"{directory}" if host else f"local:{directory}")
-        connection.execute(text("UPDATE deployment_targets SET target_ref = :r, host_id = :h "
-                                "WHERE id = :i"),
-                           {"r": ref, "h": (host or {}).get("id"), "i": target_id})
+        from .deployment_fleet import move_target_to_host
+
+        move_target_to_host(connection, target_id, host, target_ref=ref)
     emit_event(connection, str(row["project_id"]), "deployment_target.repointed", actor,
                "deployment_target", target_id, {"health_url": health_url, "reload_url": reload_url})
 
@@ -1348,7 +1359,7 @@ def catalogue(connection: Any, settings: Any, org_id: str,
             "key": sample.key, "title": sample.title, "line": sample.line, "minutes": sample.minutes,
             "icon": sample.icon, "kind": sample.kind, "order": order,
             "project_name": sample.project_name, "project_type": sample.project_type,
-            "open_tab": sample.open_tab or None,
+            "open_tab": sample.open_tab or None, "pack": sample.pack or None,
             "creates": [{"kind": k, "label": label, "detail": d} for k, label, d in sample.creates],
             "rows": [{"key": k, "label": label, "detail": d} for k, label, d in sample.rows],
             "existing": have, "setup": setup})

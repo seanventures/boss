@@ -125,6 +125,9 @@ export type MarketPack = { id: string; source: "boss" | "org"; name: string; sum
   fit_score?: number;
   /** Knowledge Graph samples that give a locked pack what it needs. */
   samples?: PackSample[];
+  /** The sample project this pack sets up (engine Sample.pack, the one map): its card's "Set up
+   *  the sample project" and the Add confirm's "…instead" open that sample's confirm. */
+  sample_project?: string | null;
   /** Rules a pack carries from its specpack directory (API partner onboarding). */
   rules?: PackRules | null;
   /** A Phosphor icon name for the card. */
@@ -154,7 +157,9 @@ export type PackPreview = { pack_id: string; name: string; version: string; stat
           ontology_packs: { pack_id: string; new: boolean }[] };
   needs: PackNeed[]; samples: PackSample[];
   /** `replaceable` false: a standard or BOSS workflow — Keep both only. */
-  clash: { key: string; name: string; definition_id: string; replaceable?: boolean }[] };
+  clash: { key: string; name: string; definition_id: string; replaceable?: boolean }[];
+  /** The project it adds to, by name (C4: the Project chip never shows a raw id). */
+  project?: { id: string; name: string } };
 /** What one Add made (install's `created`): exactly what Undo removes. */
 export type PackCreated = { definitions: string[]; ontology_packs: string[]; roles: string[];
   replaced?: { definition_id: string; key: string }[] };

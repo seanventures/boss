@@ -27,12 +27,34 @@ from .telemetry_source import Alert, LogEvent, MetricPoint, MetricSeries, Span, 
 
 _TIMEOUT = 20
 
+#: NEVER FOLLOW A REDIRECT: the request carries a bearer token from the environment, and a 3xx
+#: would hand it to wherever the server points (identity.key_providers._NoRedirect).
+from ..identity.key_providers import _NoRedirect  # noqa: E402
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
 
 def _http_json(url: str, *, headers: Optional[dict[str, str]] = None) -> dict[str, Any]:
     """One tiny wire function (tests monkeypatch this)."""
     req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:  # noqa: S310 — operator-configured URL
+    with _OPENER.open(req, timeout=_TIMEOUT) as r:  # noqa: S310 — operator-configured URL
         return json.loads(r.read().decode())
+
+
+def _require_destination(connector: str, env_name: str, url: str) -> None:
+    """A STORED CREDENTIAL FOLLOWS ONLY ITS OWN SERVER: the request that names `bearer_env`
+    (or `token_env`, `api_key_env`, `app_key_env`) also names the `base_url` it is sent to, so
+    the pair is judged at construction, before any request is built
+    (env_refs.named_env_problem): BOSS's own secrets never; DD_API_KEY / DD_APP_KEY /
+    PAGERDUTY_TOKEN only to Datadog's / PagerDuty's own hosts; any other variable only to a host
+    the operator lists in BOSS_CREDENTIAL_HOSTS (``grafana=grafana.example.com``)."""
+    from .env_refs import named_env_problem
+
+    if not (env_name or "").strip():
+        return
+    problem = named_env_problem(env_name, url, connector=connector)
+    if problem:
+        raise ConnectorCredentialRefused(problem)
 
 
 def _auth_headers(bearer_env: str = "") -> dict[str, str]:
@@ -53,8 +75,9 @@ class PrometheusSource:
     kind = "prometheus"
 
     def __init__(self, base_url: str, *, bearer_env: str = "", step_seconds: int = 60,
-                 proxy_prefix: str = ""):
+                 proxy_prefix: str = "", connector: str = "prometheus"):
         self.base = base_url.rstrip("/") + proxy_prefix
+        _require_destination(connector, bearer_env, self.base)
         self.bearer_env = bearer_env
         self.step = step_seconds
 
@@ -97,8 +120,10 @@ class LokiSource:
     """LogQL log lines from Loki's query_range API, normalized to LogEvents."""
     kind = "loki"
 
-    def __init__(self, base_url: str, *, bearer_env: str = "", proxy_prefix: str = ""):
+    def __init__(self, base_url: str, *, bearer_env: str = "", proxy_prefix: str = "",
+                 connector: str = "loki"):
         self.base = base_url.rstrip("/") + proxy_prefix
+        _require_destination(connector, bearer_env, self.base)
         self.bearer_env = bearer_env
 
     def query_logs(self, q: str, window: TimeWindow, *, limit: int = 5000) -> list[LogEvent]:
@@ -138,11 +163,12 @@ class GrafanaSource:
     def __init__(self, base_url: str, *, prometheus_uid: str = "", loki_uid: str = "",
                  bearer_env: str = "", step_seconds: int = 60):
         base = base_url.rstrip("/")
+        _require_destination("grafana", bearer_env, base)
         self._prom = PrometheusSource(
-            base, bearer_env=bearer_env, step_seconds=step_seconds,
+            base, bearer_env=bearer_env, step_seconds=step_seconds, connector="grafana",
             proxy_prefix=f"/api/datasources/proxy/uid/{prometheus_uid}") if prometheus_uid else None
         self._loki = LokiSource(
-            base, bearer_env=bearer_env,
+            base, bearer_env=bearer_env, connector="grafana",
             proxy_prefix=f"/api/datasources/proxy/uid/{loki_uid}") if loki_uid else None
 
     def query_metrics(self, q: str, window: TimeWindow) -> list[MetricSeries]:
@@ -165,7 +191,7 @@ def _http_json_post(url: str, body: dict[str, Any], *,
                     headers: Optional[dict[str, str]] = None) -> dict[str, Any]:
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", **(headers or {})})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:  # noqa: S310
+    with _OPENER.open(req, timeout=_TIMEOUT) as r:  # noqa: S310
         return json.loads(r.read().decode())
 
 
@@ -174,7 +200,7 @@ def _http_ndjson_post(url: str, form: dict[str, Any], *,
     data = urllib.parse.urlencode(form).encode()
     req = urllib.request.Request(url, data=data, method="POST", headers=headers or {})
     out: list[dict[str, Any]] = []
-    with urllib.request.urlopen(req, timeout=_TIMEOUT * 3) as r:  # noqa: S310
+    with _OPENER.open(req, timeout=_TIMEOUT * 3) as r:  # noqa: S310
         for line in r.read().decode().splitlines():
             line = line.strip()
             if line:
@@ -193,6 +219,7 @@ class SplunkSource:
 
     def __init__(self, base_url: str, *, bearer_env: str = "", index: str = ""):
         self.base = base_url.rstrip("/")
+        _require_destination("splunk", bearer_env, self.base)
         self.bearer_env = bearer_env
         self.index = index
 
@@ -238,6 +265,8 @@ class DatadogSource:
     def __init__(self, base_url: str = "https://api.datadoghq.com", *,
                  api_key_env: str = "DD_API_KEY", app_key_env: str = "DD_APP_KEY"):
         self.base = base_url.rstrip("/")
+        _require_destination("datadog", api_key_env, self.base)
+        _require_destination("datadog", app_key_env, self.base)
         self.api_key_env = api_key_env
         self.app_key_env = app_key_env
 
@@ -376,6 +405,28 @@ def aws_key_env_refused(name: str) -> str:
             "a CloudWatch secret-store key (CW_* or CLOUDWATCH_*)")
 
 
+def cloudwatch_endpoint_refused(endpoint_url: str) -> str:
+    """Why the AWS client may not be pointed at ``endpoint_url`` (it signs with the env keys or
+    the instance role there), or "" when it may: an https AWS endpoint (*.amazonaws.com,
+    *.amazonaws.com.cn), or a host the operator lists in BOSS_CREDENTIAL_HOSTS (aws= or
+    cloudwatch=). Empty: the SDK's own endpoint."""
+    from .env_refs import Binding, destination_allowed
+
+    url = str(endpoint_url or "").strip()
+    if not url:
+        return ""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if parts.scheme == "https" and (host.endswith(".amazonaws.com")
+                                    or host.endswith(".amazonaws.com.cn")):
+        return ""
+    if any(destination_allowed(Binding(p, ()), url) for p in ("aws", "cloudwatch")):
+        return ""
+    return (f"connector 'cloudwatch': endpoint {host or url!r} is not an AWS endpoint "
+            "(https://*.amazonaws.com); the operator lists another in BOSS_CREDENTIAL_HOSTS "
+            "(cloudwatch=<host>)")
+
+
 class CloudWatchSource:
     """AWS CloudWatch, READ-ONLY, on the same TelemetrySource contract as Prometheus/Loki:
 
@@ -397,6 +448,9 @@ class CloudWatchSource:
         self.log_groups = [g.strip() for g in (log_group or "").split(",") if g.strip()]
         self.region = region
         self.period = max(1, int(period_seconds or 60))
+        why = cloudwatch_endpoint_refused(endpoint_url)
+        if why:
+            raise ConnectorCredentialRefused(why)
         self.endpoint_url = endpoint_url
         for name in (access_key_env, secret_key_env, session_token_env):
             why = aws_key_env_refused(name)
@@ -549,6 +603,7 @@ class PagerDutySource:
     def __init__(self, base_url: str = "https://api.pagerduty.com", *,
                  token_env: str = "PAGERDUTY_TOKEN"):
         self.base = base_url.rstrip("/")
+        _require_destination("pagerduty", token_env, self.base)
         self.token_env = token_env
 
     def list_alerts(self, window: TimeWindow) -> list[Alert]:
@@ -676,6 +731,44 @@ class ConnectorNotReady(Exception):
         self.message = message
 
 
+class ConnectorCredentialRefused(ConnectorNotReady, ValueError):
+    """The env credential a source names may not be sent to the base_url it names (422). A
+    ValueError too, so every caller that maps a bad source spec to 4xx maps this one."""
+
+
+#: Where each connector sends its named credential when the spec gives no base_url.
+_DEFAULT_BASE = {"datadog": "https://api.datadoghq.com", "pagerduty": "https://api.pagerduty.com"}
+#: The env-name fields each connector sends to its base_url, with their defaults.
+_ENV_FIELDS = {
+    "prometheus": {"bearer_env": ""}, "loki": {"bearer_env": ""}, "grafana": {"bearer_env": ""},
+    "splunk": {"bearer_env": ""},
+    "datadog": {"api_key_env": "DD_API_KEY", "app_key_env": "DD_APP_KEY"},
+    "pagerduty": {"token_env": "PAGERDUTY_TOKEN"},
+}
+
+
+def credential_destination_problem(spec: dict[str, Any]) -> Optional[str]:
+    """Why a source spec's named env credential may not go to its base_url, or None. The same
+    rule the source constructors enforce, for a spec that is only being SAVED
+    (POST /v1/reliability/sources) — refused at the save, not at the first query."""
+    from .env_refs import named_env_problem
+
+    if not isinstance(spec, dict):
+        return None
+    kind = str(spec.get("kind") or "").strip()
+    fields = _ENV_FIELDS.get(kind)
+    if not fields:
+        return None
+    url = str(spec.get("base_url") or _DEFAULT_BASE.get(kind, "")).strip()
+    for field, default in fields.items():
+        name = str(spec.get(field) or default or "").strip()
+        if name:
+            problem = named_env_problem(name, url, connector=kind)
+            if problem:
+                return problem
+    return None
+
+
 def list_connector_catalog() -> list[dict[str, Any]]:
     """Return the static catalog of connector kinds BOSS can construct."""
     return [dict(item) for item in CONNECTOR_CATALOG]
@@ -707,6 +800,10 @@ def ensure_connector_ready(spec: dict[str, Any]) -> None:
                 f"connector {kind!r} requires config field {field!r}",
                 status_code=422,
             )
+
+    misdirected = credential_destination_problem(spec)
+    if misdirected:
+        raise ConnectorCredentialRefused(misdirected)
 
     # Optional named env-var auth: if the operator declared the name, the value must resolve.
     for env_key in ("bearer_env", "token_env"):

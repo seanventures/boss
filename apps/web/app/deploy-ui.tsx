@@ -12,16 +12,16 @@
  *   RecentDeployments, the last N DEPLOYMENTS (not every code task that opened a PR)
  */
 
+import { readDeliveryDefaults, readDeployment, readRefs } from "../lib/console-reads";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
 import { consoleHref } from "./console-href";
 import { changeHref } from "../lib/infra-view";
 import {
-  deployTargetAction, getDeliveryDefaultsAction, getDeploymentAction, listRefsAction,
-  redeployAction,
+  deployTargetAction, redeployAction,
 } from "./actions";
 
-import { callAction } from "../lib/call-action";
+import { callAction, callRead } from "../lib/call-action";
 import { detailText } from "../lib/api-error";
 import { GatedButton } from "../components/gated";
 type Step = {
@@ -157,7 +157,7 @@ export function LiveDeployment({ runId, onFinished }: {
     let ticks = 0;
     let lastStatus = "";
     const tick = async () => {
-      const d = await callAction(getDeploymentAction, undefined, "deployment:read")(runId);
+      const d = await callRead(readDeployment, "deployment:read")(runId);
       if (!live || !d || d.error) return;
       lastStatus = d.status;
       setRun(d);
@@ -391,7 +391,7 @@ export function DeployWizard({ targets }: { targets: WizardTarget[] }) {
   // Who owns the repo BOSS clones when a target does not say. Fetched once, on open.
   useEffect(() => {
     if (!open || defaultOwner) return;
-    callAction(getDeliveryDefaultsAction, undefined, "deployment:read")().then((d) => { if (d?.owner) setDefaultOwner(d.owner); });
+    callRead(readDeliveryDefaults, "deployment:read")().then((d) => { if (d?.owner) setDefaultOwner(d.owner); });
   }, [open, defaultOwner]);
 
   /** Branches for a target's repo.
@@ -408,7 +408,7 @@ export function DeployWizard({ targets }: { targets: WizardTarget[] }) {
       : [t.repo_owner || fallbackOwner, repo];
     if (!owner) { setRefsError("no repo owner configured for this app"); return; }
     setRefsError(null);
-    const d = await callAction(listRefsAction, undefined, "repository:read")(owner, name);
+    const d = await callRead(readRefs, "repository:read")(owner, name);
     if (d?.error || !d?.branches) {
       setRefsError(`could not list branches for ${owner}/${name}`);
       return;

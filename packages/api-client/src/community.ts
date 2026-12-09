@@ -6184,7 +6184,9 @@ export type RepoBlameResponse = RepoRead & {
   path: string;
   language: string;
   lines: RepoBlameLine[];
-  commits: Record<string, { author: string; date: string | null; message: string; boundary: boolean }>;
+  commits: Record<string, { author: string; date: string | null; message: string; boundary: boolean;
+    /** The commit's parent and the file's path there: "the file before this commit" (W3b ↺). */
+    previous_sha?: string | null; previous_path?: string | null }>;
   ranges: { sha: string; start: number; end: number }[];
 };
 

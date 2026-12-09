@@ -7,7 +7,7 @@
  *   All 6 · Running · Waiting · Done · Failed · Stopped     [workflow ▾] [Search runs] [Workflows ↗]
  *   status · title · Workflow #N · where it stopped · step lane · faces · started · took · cost
  *
- * The filters live in the address (`status=`, `flow=`, `rq=`), so Back from a run keeps them. A
+ * The filters live in the address (`status=`, `wf=` (old links: `flow=`), `rq=`), so Back from a run keeps them. A
  * row opens the run in place (`run=<id>`): ← Runs back to the list with its filters, ‹ › to the
  * neighbouring runs, and the run itself drawn by the Workflows area's own run page (embedded:
  * the step map, who did each step, Retry step), with the full Workflows page one press away.
@@ -15,18 +15,20 @@
 import React, { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
-  ArrowClockwise, ArrowCounterClockwise, ArrowLeft, ArrowSquareOut, CaretLeft, CaretRight, ChatCircleDots, ClockCounterClockwise, FunnelSimpleX, HandPalm, MagnifyingGlass, PencilSimple, TreeStructure,
+  ArrowClockwise, ArrowCounterClockwise, ArrowLeft, ArrowSquareOut, CaretLeft, CaretRight, ChatCircleDots, CircleNotch, ClockCounterClockwise, FunnelSimpleX, HandPalm, MagnifyingGlass, PencilSimple, Play, TreeStructure,
 } from "@phosphor-icons/react";
 
 import {
-  PX_PATHS, RUN_BUCKETS, RUN_BUCKET_WORDS, costWords, parseRuns, pxHref, runName, runStatus, tookWords, usePxRead, workWhen, writePxUrl,
+  PX_PATHS, RUN_BUCKETS, RUN_BUCKET_WORDS, costWords, navigateTo, parseRuns, pxHref, runName, runStatus, tookWords, usePxRead, workWhen, writePxUrl,
   type RunBucket, type RunRow, type RunRowAction, type Runs,
 } from "../../lib/project-experience";
 import { FX_RUNS } from "../../lib/project-experience-fixtures";
 import { Cost, Empty, Face, Flow, Ico, Loading, Failed, Tag } from "./kit";
-import { DeliveryWorkflows, inputForRerun } from "../delivery-workflows-ui";
+import { DeliveryWorkflows, inputForRerun, type Installed } from "../delivery-workflows-ui";
 import { get as dwGet, post as dwPost } from "../workflows/delivery-api";
-import { GatedButton } from "../../components/gated";
+import { GatedButton, useGate } from "../../components/gated";
+import { BoxPop } from "../../components/box-pop";
+import { startFormHref } from "../../lib/workflow-inputs";
 import type { PxCtx } from "./project-page";
 
 /** How long the Runs search waits after the last key before the list follows (P-11). */
@@ -51,8 +53,9 @@ export const BUCKET_TONE: Record<RunBucket, "green" | "amber" | "red" | "teal" |
   running: "teal", stalled: "amber", waiting: "amber", done: "green", failed: "red", stopped: "idle",
 };
 
-/** The address keys that belong to the Runs tab alone. */
-export const RUNS_URL_KEYS = ["status", "flow", "rq", "run"] as const;
+/** The address keys that belong to the Runs tab alone: the workflow filter is `wf` (W2a; `flow`
+ *  from older links is still read), and a run's open `step` never rides along to another tab. */
+export const RUNS_URL_KEYS = ["status", "wf", "flow", "rq", "run", "step"] as const;
 /** The patch that drops them, for a move to any other tab. */
 export function leaveRunsUrl(): Record<string, null> {
   return Object.fromEntries(RUNS_URL_KEYS.map((k) => [k, null]));
@@ -64,7 +67,7 @@ export function readRunsUrl(search = typeof window === "undefined" ? "" : window
   const p = new URLSearchParams(search);
   const st = p.get("status") ?? "";
   return { status: (RUN_BUCKETS as readonly string[]).includes(st) ? (st as RunBucket) : "all",
-           flow: p.get("flow") ?? "", q: p.get("rq") ?? "", run: p.get("run") ?? "" };
+           flow: p.get("wf") ?? p.get("flow") ?? "", q: p.get("rq") ?? "", run: p.get("run") ?? "" };
 }
 function useRunsUrl(): RunsUrl {
   // The first render reads the URL the server rendered (Next's search params), as usePxUrl does,
@@ -162,7 +165,7 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
           <label className="px-row" title="Only one workflow's runs" style={{ gap: 4 }}>
             <TreeStructure size={13} aria-hidden />
             <select className="px-input" style={{ width: "auto" }} value={u.flow} data-testid="px-runs-flow" aria-label="Workflow"
-                    onChange={(e) => set({ flow: e.target.value || null })}>
+                    onChange={(e) => set({ wf: e.target.value || null, flow: null })}>
               <option value="">All workflows</option>
               {(runs?.workflows ?? []).map((w) => <option key={w.key} value={w.key}>{w.name} · {w.count}</option>)}
             </select>
@@ -172,6 +175,7 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
             <input className="px-input" style={{ width: 160 }} placeholder="Search runs" value={typed} aria-label="Search runs" data-testid="px-runs-search"
                    title="Words in the run's name or workflow, or #N; the list follows as you type" onChange={(e) => setTyped(e.target.value)} />
           </form>
+          <RunWorkflowButton ctx={ctx} flow={u.flow} />
         </span>
       </div>
       {!runs ? (read.state === "error" ? <Failed what="Runs" error={read.error} onRetry={read.refresh} />
@@ -192,7 +196,7 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
           <Empty icon={ClockCounterClockwise} title={u.status !== "all" || u.flow || u.q ? "No runs match" : "No runs yet"} testid="px-runs-empty"
                  line={u.status !== "all" || u.flow || u.q ? "Try All, or another workflow." : "A run starts when you press Change, or when a workflow runs on this project."}>
             {u.status !== "all" || u.flow || u.q ? <button type="button" className="px-btn" data-testid="px-runs-clear" title="Clear the filters and the search"
-                                                            onClick={() => set({ status: null, flow: null, rq: null })}><FunnelSimpleX size={13} aria-hidden /> Show all runs</button>
+                                                            onClick={() => set({ status: null, wf: null, flow: null, rq: null })}><FunnelSimpleX size={13} aria-hidden /> Show all runs</button>
               : <button type="button" className="px-btn" data-kind="primary" title="Describe a change; BOSS builds it (N)" onClick={() => ctx.newWork?.()}><PencilSimple size={13} weight="bold" aria-hidden /> Change</button>}
           </Empty>
         )}
@@ -211,12 +215,51 @@ function say(message: string, type: "success" | "error"): void {
   try { window.dispatchEvent(new CustomEvent("boss:toast", { detail: { type, message } })); } catch { /* non-browser */ }
 }
 
-/** RERUN a finished run (the Workflows area's own: the same workflow, the same input, `rerun_of`)
- *  and RETRY its stopped step (`retry_step`), each only as the run itself offers it — disabled
- *  with the run's own reason otherwise — behind the same gates as in Workflows. */
-export function RunRowActions({ r, ctx, onActed }: { r: RunRow; ctx: PxCtx; onActed?: () => void }) {
+/** W2a: RUN A WORKFLOW — the Workflows area's own Start form (every start opens the form, with
+ *  its readiness), for one of this project's installed workflows. With a workflow picked in the
+ *  filter it opens that one's form at once; otherwise a short menu of the installed ones. */
+export function RunWorkflowButton({ ctx, flow }: { ctx: PxCtx; flow: string }) {
+  const gate = useGate("workflow_run:start", ctx.projectId);
+  const [open, setOpen] = useState(false);
+  const [list, setList] = useState<{ key: string; name: string }[] | null>(null);
+  const [error, setError] = useState("");
+  const startForm = (key: string) => navigateTo(pxHref(startFormHref(ctx.projectId, key)));
+  const press = async () => {
+    if (flow) { startForm(flow); return; }
+    setOpen((v) => !v);
+    if (list) return;
+    setError("");
+    const got = await dwGet<{ items: Installed[] }>("installed", ctx.projectId);
+    if ("error" in got) { setError(got.error); return; }
+    setList((got.items ?? []).filter((w) => w.workflow_key).map((w) => ({ key: w.workflow_key, name: w.name || w.workflow_key })));
+  };
+  return (
+    <span className="px-rc-more">
+      <GatedButton permission="workflow_run:start" projectId={ctx.projectId} className="px-btn" data-kind="primary" data-size="s" data-testid="px-runs-run"
+                   aria-haspopup={flow ? undefined : "menu"} aria-expanded={flow ? undefined : open}
+                   title={flow ? "Run this workflow: its Start form, with what it needs" : "Run one of this project's workflows: its Start form, with what it needs"}
+                   onClick={() => void press()}>
+        <Play size={12} weight="fill" aria-hidden /> Run a workflow</GatedButton>
+      {open && !flow ? (
+        <BoxPop className="px-menu" role="menu" aria-label="Run a workflow" data-testid="px-runs-run-menu" onEscape={() => setOpen(false)}>
+          {error ? <span className="px-faint" role="alert" style={{ padding: "6px 9px" }} data-testid="px-runs-run-error">{error}</span>
+            : !list ? <span className="px-faint" style={{ padding: "6px 9px" }}><CircleNotch size={12} className="px-spin" aria-hidden /> Reading the workflows…</span>
+            : !list.length ? <span className="px-faint" style={{ padding: "6px 9px" }}>No workflows here yet. Add one in Workflows.</span>
+            : list.map((w) => (
+              <button key={w.key} type="button" role="menuitem" className="px-menu-i" data-testid={`px-runs-run-${w.key}`}
+                      title={`Open ${w.name}'s Start form`} onClick={() => { setOpen(false); startForm(w.key); }}>
+                <TreeStructure size={12} aria-hidden /> {w.name}</button>))}
+        </BoxPop>
+      ) : null}
+    </span>
+  );
+}
+
+/** One run's Rerun / Retry step, as the Workflows area does it: the same POSTs, the same toasts. */
+export function useRunAction(r: RunRow | null, ctx: PxCtx, onActed?: () => void) {
   const [busy, setBusy] = useState<RunRowAction["key"] | null>(null);
   const act = async (a: RunRowAction) => {
+    if (!r) return;
     if (busy || !a.enabled) return;
     setBusy(a.key);
     try {
@@ -234,6 +277,14 @@ export function RunRowActions({ r, ctx, onActed }: { r: RunRow; ctx: PxCtx; onAc
       if (result.ok) { onActed?.(); ctx.refreshWork(); }
     } finally { setBusy(null); }
   };
+  return { busy, act };
+}
+
+/** RERUN a finished run (the Workflows area's own: the same workflow, the same input, `rerun_of`)
+ *  and RETRY its stopped step (`retry_step`), each only as the run itself offers it — disabled
+ *  with the run's own reason otherwise — behind the same gates as in Workflows. */
+export function RunRowActions({ r, ctx, onActed }: { r: RunRow; ctx: PxCtx; onActed?: () => void }) {
+  const { busy, act } = useRunAction(r, ctx, onActed);
   if (!r.actions.length) return null;
   return (
     <span className="px-row" style={{ gap: 4 }} onClick={(e) => e.stopPropagation()}>
@@ -266,7 +317,6 @@ function RunListRow({ r, ctx, onOpen, onActed }: { r: RunRow; ctx: PxCtx; onOpen
           {r.links.pr ? <span className="px-mono">PR #{r.links.pr.number}</span> : null}
           {stoppedWords(r) ? <span className="px-ell" title={stoppedWords(r)} data-testid={`px-runs-stopped-${r.id}`}>{stoppedWords(r)}</span> : null}
         </span>
-        <span className="px-hide-phone px-runs-lane"><RunLane r={r} testid={`px-runs-lane-${r.id}`} /></span>
       </span>
       <span className="px-row px-hide-phone" style={{ gap: 6 }}>
         <span className="px-faces">{r.agents.slice(0, 3).map((a, i) => <Face key={`${a.name}-${i}`} agent={a} size={20} />)}</span>
@@ -280,6 +330,9 @@ function RunListRow({ r, ctx, onOpen, onActed }: { r: RunRow; ctx: PxCtx; onOpen
                 title="It waits on you: open what it asks" onClick={(e) => { e.stopPropagation(); ctx.open("work", r.id); }}>
           <HandPalm size={12} aria-hidden /> You</button>
       ) : <CaretRight size={12} className="px-faint" aria-hidden />}
+      {/* THE LANE TAKES THE ROW (re-walk 3, Q-5): its own line under the name AND the meta, so it
+          is as wide as the row; it scrolled at 1866 while ~180 px of the row sat empty. */}
+      <span className="px-hide-phone px-runs-lane"><RunLane r={r} testid={`px-runs-lane-${r.id}`} /></span>
     </div>
   );
 }
@@ -295,7 +348,8 @@ function RunView({ ctx, runId, list }: { ctx: PxCtx; runId: string; list: RunRow
   const i = list.findIndex((x) => x.id === runId);
   const prev = i > 0 ? list[i - 1] : null;
   const next = i >= 0 && i < list.length - 1 ? list[i + 1] : null;
-  const go = (id: string | null) => writePxUrl({ run: id, drawer: null });
+  // A run's open step is that run's: moving to another run, or back to the list, drops it.
+  const go = (id: string | null) => writePxUrl({ run: id, step: null, drawer: null });
   const w = fromWork ?? shown;
   return (
     <div className="px-stack" data-testid="px-run-view">

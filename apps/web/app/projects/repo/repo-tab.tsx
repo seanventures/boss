@@ -24,14 +24,16 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowClockwise, ArrowsLeftRight, CaretDown, ClockCounterClockwise, Code, Copy, FileCode, FolderOpen, GearSix, GitBranch, Key, GitCommit, Hammer, Info, TestTube,
-  GitPullRequest, MagnifyingGlass, PencilSimple, Tag, UserList, X, CheckCircle, XCircle, CircleNotch, MinusCircle,
+  GitPullRequest, MagnifyingGlass, PencilSimple, Tag, User, UserList, X, CheckCircle, XCircle, CircleNotch, MinusCircle,
+  AppWindow, GitMerge,
 } from "@phosphor-icons/react";
+import { GatedButton } from "../../../components/gated";
 import type {
   RepoBlameResponse, RepoCommit, RepoCommitsResponse, RepoCompareResponse, RepoFileResponse, RepoRefsResponse, RepoSearchResponse, RepoTreeResponse,
 } from "@boss/api-client";
 
 import { useAreaKeydown } from "../../../lib/area-keys";
-import { idGet } from "../../../lib/identity/api";
+import { IdentityError, idGet } from "../../../lib/identity/api";
 import { formatDateTime } from "../../../lib/datetime";
 import { colourise, type Tok } from "../../../lib/local-review";
 import { changedFiles, totals } from "../../../lib/change-review";
@@ -52,7 +54,7 @@ import {
   type RepoView, changeLabel, headerComment, mergeCommits, prFromMessage, provenanceApi, relatedTests,
   type RepoAbout, type RepoChange, type RepoLink, type RepoLinks,
   commitSize, factsFor, pullsApi, shownLayout, NARROW_DIFF, type PullChecks, type RepoPulls, type SizedCommit,
-  branchWords, mergePrs, shared, liveCue, livePrPath, withinDeadline, repoWords,
+  branchWords, mergePrs, shared, liveCue, livePrPath, withinDeadline, repoWords, type OpenedPull,
 } from "./repo-state";
 
 const VIEWS: { key: RepoView; label: string; icon: typeof Code; tip: string }[] = [
@@ -377,10 +379,16 @@ function SearchView({ pid, st, go, refName }: { pid: string; st: RepoState; go: 
 
 // ── the branch and tag picker (W3a ①) ───────────────────────────────────────────────────────
 
-/** THE REPOSITORY PICKER (re-walk 2, M-13): the same styled pop-over as the branch picker, never
- *  a native select, and each repository in words (repoWords), its slug in the tooltip. */
-function RepoPicker({ repos, current, onPick }: {
-  repos: { id?: string | null; full_name: string; role?: string | null }[]; current: string; onPick: (v: string) => void;
+/** ONE STYLED PICKER FOR EVERY CHOICE ON THE REPO TAB (re-walk 2 M-13, re-walk 3 Q-12): the
+ *  branch picker's pop-over, never a native select — the repository, the commits' author. Each
+ *  option is in words with its raw value in the tooltip. A guard test keeps native selects off the tab. */
+type PickOption = { key: string; name: string; where?: string; tag?: string | null; tagTone?: string; tip?: string };
+function PickPop({ options, current, onPick, testid, icon: Icon, label, tip, listLabel }: {
+  options: PickOption[]; current: string; onPick: (key: string) => void;
+  /** Test ids: the button `testid`, its words `${testid}-name`, the pop-over `${testid}pop`, each option `${testid}-item`. */
+  testid: string; icon: React.ComponentType<{ size?: number; "aria-hidden"?: boolean }>;
+  /** The button's accessible name, before the current option's words ("Repository", "Author"). */
+  label: string; tip: string; listLabel: string;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -392,33 +400,50 @@ function RepoPicker({ repos, current, onPick }: {
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
   }, [open]);
-  const key = (x: { id?: string | null; full_name: string }) => x.id ?? x.full_name;
-  const now = repos.find((x) => key(x) === current || x.full_name === current) ?? repos[0];
-  const w = repoWords(now?.full_name ?? current, now?.role);
+  const now = options.find((x) => x.key === current) ?? options[0];
   return (
     <div className="rp-ref rp-repo" ref={box}>
-      <button type="button" className="lr-btn" data-kind="ghost" aria-expanded={open} aria-haspopup="dialog" data-testid="rp-repo"
-              aria-label={`Repository: ${w.name}`} title={`Which repository of this project · ${w.tip}`} onClick={() => setOpen((v) => !v)}>
-        <FolderOpen size={13} aria-hidden /><span className="rp-ref-n" data-testid="rp-repo-name">{w.name}</span><CaretDown size={11} aria-hidden /></button>
+      <button type="button" className="lr-btn" data-kind="ghost" aria-expanded={open} aria-haspopup="dialog" data-testid={testid} data-value={now?.key ?? ""}
+              aria-label={`${label}: ${now?.name ?? ""}`} title={now?.tip ? `${tip} · ${now.tip}` : tip} onClick={() => setOpen((v) => !v)}>
+        <Icon size={13} aria-hidden /><span className="rp-ref-n" data-testid={`${testid}-name`}>{now?.name ?? ""}</span><CaretDown size={11} aria-hidden /></button>
       {open ? (
-        <div className="gr-pop rp-refpop" role="dialog" aria-label="Switch repository" data-testid="rp-repopop">
-          <ul className="rp-reflist" role="listbox" aria-label="Repositories">
-            {repos.map((x) => {
-              const xw = repoWords(x.full_name, x.role);
-              return (
-                <li key={key(x)} role="option" aria-selected={x === now}>
-                  <button type="button" onClick={() => { setOpen(false); onPick(key(x)); }} data-testid="rp-repo-item" data-repo={key(x)} title={xw.tip}>
-                    <span className="cs-ell">{xw.name}</span>
-                    {xw.where ? <span className="cs-faint cs-small cs-ell">{xw.where}</span> : null}
-                    <span className="cs-spacer" />
-                    {x.role ? <span className="lr-tag" data-tone={x.role === "primary" ? "green" : "grey"}>{x.role}</span> : null}
-                  </button>
-                </li>);
-            })}
+        <div className="gr-pop rp-refpop" role="dialog" aria-label={listLabel} data-testid={`${testid}pop`}>
+          <ul className="rp-reflist" role="listbox" aria-label={listLabel}>
+            {options.map((x) => (
+              <li key={x.key} role="option" aria-selected={x === now}>
+                <button type="button" onClick={() => { setOpen(false); onPick(x.key); }} data-testid={`${testid}-item`} data-value={x.key} data-repo={x.key} title={x.tip ?? x.name}>
+                  <span className="cs-ell">{x.name}</span>
+                  {x.where ? <span className="cs-faint cs-small cs-ell">{x.where}</span> : null}
+                  <span className="cs-spacer" />
+                  {x.tag ? <span className="lr-tag" data-tone={x.tagTone ?? "grey"}>{x.tag}</span> : null}
+                </button>
+              </li>))}
           </ul>
         </div>) : null}
     </div>
   );
+}
+
+/** THE REPOSITORY PICKER (re-walk 2, M-13): each repository in words (repoWords), its slug in the tooltip. */
+function RepoPicker({ repos, current, onPick }: {
+  repos: { id?: string | null; full_name: string; role?: string | null }[]; current: string; onPick: (v: string) => void;
+}) {
+  const key = (x: { id?: string | null; full_name: string }) => x.id ?? x.full_name;
+  const now = repos.find((x) => key(x) === current || x.full_name === current) ?? repos[0];
+  const options = repos.map((x): PickOption => {
+    const w = repoWords(x.full_name, x.role);
+    return { key: key(x), name: w.name, where: w.where, tag: x.role ?? null, tagTone: x.role === "primary" ? "green" : "grey", tip: w.tip };
+  });
+  return <PickPop options={options} current={now ? key(now) : current} onPick={onPick} testid="rp-repo" icon={FolderOpen}
+                  label="Repository" tip="Which repository of this project" listLabel="Switch repository" />;
+}
+
+/** THE COMMITS' AUTHOR (re-walk 3, Q-12): Anyone, or one author — the same styled picker. */
+function AuthorPicker({ authors, current, onPick }: { authors: string[]; current: string; onPick: (v: string) => void }) {
+  const options: PickOption[] = [{ key: "", name: "Anyone", tip: "Every author's commits" },
+                                 ...authors.map((a) => ({ key: a, name: a, tip: `Only ${a}'s commits` }))];
+  return <PickPop options={options} current={current} onPick={onPick} testid="rp-author" icon={User}
+                  label="Author" tip="Only one author's commits" listLabel="Commits by" />;
 }
 
 function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = null, tip }: {
@@ -589,7 +614,7 @@ function FileOrBlame({ ctx, st, go, refName, path, blame, readme, onFolder, onCo
       {(blame ? bl.loading : file.loading) ? <div className="cs-loading" role="status" aria-label="Reading the file"><i /><i /></div> : null}
       {!blame && f && f.text == null ? <p className="cs-empty" data-testid="rp-file-note">{f.message ?? (f.binary ? "A binary file." : "Too large to show.")}</p> : null}
       {!blame && f && f.text != null ? <FileBody text={f.text} toks={toks} label={`${path} at ${refName ?? ""}`} line={readme ? null : st.line ?? null} /> : null}
-      {blame && bl.data ? <BlameBody b={bl.data} onCommit={onCommit} onBefore={(sha) => go({ repo: st.repo, view: "blame", ref: sha, path })} /> : null}
+      {blame && bl.data ? <BlameBody b={bl.data} onCommit={onCommit} onBefore={(before) => go({ repo: st.repo, view: "blame", ref: before.sha, path: before.path })} /> : null}
     </div>
   );
 }
@@ -617,7 +642,7 @@ function FileBody({ text, toks, label, line = null }: { text: string; toks: Tok[
   );
 }
 
-function BlameBody({ b, onCommit, onBefore }: { b: RepoBlameResponse; onCommit: (sha: string) => void; onBefore: (sha: string) => void }) {
+function BlameBody({ b, onCommit, onBefore }: { b: RepoBlameResponse; onCommit: (sha: string) => void; onBefore: (before: { sha: string; path: string }) => void }) {
   const age = useAge();
   const dates = useMemo(() => Object.values(b.commits).map((c) => c.date), [b.commits]);
   const firstOf = useMemo(() => new Set(b.ranges.map((r) => r.start)), [b.ranges]);
@@ -635,8 +660,13 @@ function BlameBody({ b, onCommit, onBefore }: { b: RepoBlameResponse; onCommit: 
                   <button type="button" className="lr-link cs-ell" onClick={() => onCommit(l.sha)} title={`${c.message} — open this commit's diff`}
                           data-testid="rp-blame-open">{c.message || l.sha.slice(0, 7)}</button>
                   <span className="cs-faint cs-small rp-hide-phone">{age(c.date)}</span>
-                  {!c.boundary ? <button type="button" className="lr-icon" onClick={() => onBefore(`${l.sha}`)} data-testid="rp-blame-at"
-                                         title="Blame at this commit" aria-label="Blame at this commit"><ClockCounterClockwise size={12} aria-hidden /></button> : null}
+                  {/* ↺ THE FILE BEFORE THIS COMMIT (W3b): blame at the commit's PARENT, at the
+                      file's path there (a rename keeps its old name) — never at the commit itself,
+                      which only repeats this blame. The first commit has no "before". */}
+                  {!c.boundary && c.previous_sha ? <button type="button" className="lr-icon" data-testid="rp-blame-at"
+                                         onClick={() => onBefore({ sha: c.previous_sha!, path: c.previous_path || b.path })}
+                                         title={`The file before this commit (blame at ${c.previous_sha.slice(0, 7)})`}
+                                         aria-label="The file before this commit"><ClockCounterClockwise size={12} aria-hidden /></button> : null}
                 </span>) : null}</td>
               <td className="cs-no">{l.line}</td>
               <td className="cs-code">{l.content}</td>
@@ -701,17 +731,16 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
         <label className="lr-goto rp-msg-find" title="Show the commits whose message holds these words (of the ones loaded)">
           <MagnifyingGlass size={13} aria-hidden />
           <input value={words} onChange={(e) => setWords(e.target.value)} placeholder="Search messages" aria-label="Search messages" data-testid="rp-msg-find" /></label>
-        <select className="gr-select" aria-label="Author" value={who} onChange={(e) => setWho(e.target.value)} data-testid="rp-author" title="Only one author's commits">
-          <option value="">Anyone</option>
-          {authors.map((a) => <option key={a} value={a}>{a}</option>)}
-        </select>
+        <AuthorPicker authors={authors} current={who} onPick={setWho} />
         {st.path ? <span className="cs-faint cs-small">follows renames</span> : null}
         {!st.path && roots.length ? (
           <span className="lr-seg" role="radiogroup" aria-label="Which commits" title={`This app: ${about?.scope.label ?? ""}`}>
             <button type="button" role="radio" aria-checked={appOnly} data-testid="rp-scope-app"
-                    onClick={() => go({ repo: st.repo, ref: st.ref, view: "commits" })}>This app</button>
+                    title={`Only commits that touch this app's own folders${about?.scope.label ? ` (${about.scope.label})` : ""}`}
+                    onClick={() => go({ repo: st.repo, ref: st.ref, view: "commits" })}><AppWindow size={13} aria-hidden />This app</button>
             <button type="button" role="radio" aria-checked={!appOnly} data-testid="rp-scope-repo"
-                    onClick={() => go({ repo: st.repo, ref: st.ref, view: "commits", scope: "repo" })}>Whole repo</button>
+                    title="Every commit in the repository, whichever app it touches"
+                    onClick={() => go({ repo: st.repo, ref: st.ref, view: "commits", scope: "repo" })}><FolderOpen size={13} aria-hidden />Whole repo</button>
           </span>) : null}
         {appOnly ? <span className="cs-faint cs-small cs-mono" data-testid="rp-scope-roots">{about?.scope.label}</span> : null}
       </div>
@@ -744,7 +773,8 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
       {!loading && !items.length && !err ? <p className="cs-empty">No commits{st.path ? " touch this file" : ""}.</p> : null}
       <div className="rp-more">
         <span className="cs-faint cs-small" data-testid="rp-commit-count">{shown.length} commit{shown.length === 1 ? "" : "s"}{next != null ? " so far" : ""}</span>
-        {next != null ? <button type="button" className="lr-btn" onClick={() => void load(false)} disabled={loading} data-testid="rp-older">Older</button> : null}
+        {next != null ? <button type="button" className="lr-btn" onClick={() => void load(false)} disabled={loading} data-testid="rp-older"
+                                title="Load the next page of older commits"><CaretDown size={13} aria-hidden />Older</button> : null}
       </div>
     </div>
   );
@@ -895,6 +925,9 @@ function ChecksChip({ checks, testid }: { checks: PullChecks; testid?: string })
       <I size={11} weight={checks.state === "none" ? "regular" : "fill"} aria-hidden />{word}</span>);
 }
 
+const PR_STATE_ICON = { open: GitPullRequest, merged: GitMerge, closed: XCircle } as const;
+const PR_STATE_TIP = { open: "Pull requests still open", merged: "Pull requests merged into their base", closed: "Pull requests closed without a merge" } as const;
+
 function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
   const age = useAge();
   // The rows, their counts and their facts (checks, agents, age: walk R-14) from one fast read;
@@ -909,7 +942,9 @@ function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
       <div className="rp-filters">
         <span className="lr-seg" role="radiogroup" aria-label="Which pull requests">
           {(["open", "merged", "closed"] as const).map((s) => (
-            <button key={s} type="button" role="radio" aria-checked={state === s} onClick={() => setState(s)} data-testid={`rp-pulls-${s}`}>
+            <button key={s} type="button" role="radio" aria-checked={state === s} onClick={() => setState(s)} data-testid={`rp-pulls-${s}`}
+                    title={PR_STATE_TIP[s]}>
+              {React.createElement(PR_STATE_ICON[s], { size: 13, "aria-hidden": true })}
               {s[0].toUpperCase() + s.slice(1)} {known ? n[s] : <span className="cs-faint" aria-label="counting" title="Counting…">…</span>}</button>))}
         </span>
         {known && cue.kind ? (
@@ -955,6 +990,45 @@ function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
 
 // ── Compare: two refs, or one commit (W3d) ───────────────────────────────────────────────────
 
+/** W3d-1: NO PR COVERS THIS COMPARE — "Open a PR" (repository:push), the repository host's own
+ *  create (a change set on a local repository); then its review is one press away. Only a branch
+ *  can be a PR's head: a tag or a commit says so instead. */
+function OpenPull({ ctx, repo, base, head, canOpen }: { ctx: PxCtx; repo: string | null; base: string | null; head: string | null; canOpen: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [opened, setOpened] = useState<OpenedPull | null>(null);
+  // An open PR for this head into ANOTHER base (409 pull_open_elsewhere): its link, never a refresh.
+  const [elsewhere, setElsewhere] = useState<{ href: string; number: number } | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => { setOpened(null); setError(""); setElsewhere(null); }, [repo, base, head]);
+  if (opened) {
+    return <a className="lr-btn" data-kind="primary" href={pxHref(opened.href)} data-testid="rp-opened-pr" title="Its review: conversation, checks, comments">
+      <GitPullRequest size={13} aria-hidden />Review PR #{opened.number}</a>;
+  }
+  if (!canOpen || !base || !head) {
+    return <span className="cs-faint cs-small" data-testid="rp-no-pr" title="A PR's head is a branch; pick a branch to compare">No open PR for this compare</span>;
+  }
+  const open = async () => {
+    setBusy(true); setError("");
+    try { setOpened(await repoApi.openPull(ctx.projectId, repo, base, head)); }
+    catch (e) {
+      setError(repoRefusal(e).sentence);
+      const b = e instanceof IdentityError ? (e.body ?? {}) as Record<string, unknown> : {};
+      if (b.error === "pull_open_elsewhere" && typeof b.href === "string") setElsewhere({ href: b.href, number: Number(b.number) });
+    }
+    finally { setBusy(false); }
+  };
+  return (
+    <>
+      {error ? <span className="cs-error cs-small" role="alert" data-testid="rp-open-pr-error">{error}</span> : null}
+      {elsewhere ? <a className="lr-btn" href={pxHref(elsewhere.href)} data-testid="rp-open-pr-elsewhere" title="The PR already open for this branch">
+        <GitPullRequest size={13} aria-hidden />Review PR #{elsewhere.number}</a> : null}
+      <GatedButton permission="repository:push" projectId={ctx.projectId} className="lr-btn" data-kind="primary" data-testid="rp-open-pr"
+                   disabled={busy} title={`No open PR for this compare: open one from ${head} into ${base}`} onClick={() => void open()}>
+        {busy ? <CircleNotch size={13} aria-hidden className="rp-spin" /> : <GitPullRequest size={13} aria-hidden />}{busy ? "Opening…" : "Open a PR"}</GatedButton>
+    </>
+  );
+}
+
 function CompareView({ ctx, refs, st, go, onCommit }: {
   ctx: PxCtx; refs: RepoRefsResponse; st: RepoState; go: (s: Partial<RepoState>, mode?: "push" | "replace") => void; onCommit: (sha: string) => void;
 }) {
@@ -969,7 +1043,7 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
   const b = st.sha ? (root ? EMPTY_TREE : parent.data ?? null) : st.base ?? dflt?.base ?? refs.default_branch ?? null;
   const h = st.sha ? st.sha : st.head ?? dflt?.head ?? null;
   const cmp = useRead<RepoCompareResponse>(b && h ? `cmp:${pid}:${st.repo ?? ""}:${b}:${h}` : null, () => repoApi.compare(pid, st.repo, b!, h!));
-  const { prs } = usePrs(ctx, st.repo);
+  const { prs, facts: prFacts } = usePrs(ctx, st.repo);
   const [picked, setLayout] = useLayoutPref();
   const narrow = useNarrow();
   const layout = shownLayout(picked, narrow);
@@ -1011,7 +1085,10 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
       <span className="cs-spacer" />
       {!st.sha && d ? (pr ? <a className="lr-btn" data-kind="primary" href={pr.href} data-testid="rp-review-pr" title="Its review: conversation, checks, comments">
         <GitPullRequest size={13} aria-hidden />Review PR #{pr.number}</a>
-        : <span className="cs-faint cs-small" data-testid="rp-no-pr" title="Open a PR from the branch's build or change; the Repo tab never rebuilds review">No open PR for this compare</span>) : null}
+        // OPEN A PR ONLY ONCE THE PR LIST HAS ANSWERED (#503 review): while it loads, or when it
+        // failed, "no PR found" is not known, so nothing is offered.
+        : !prFacts ? <span className="cs-faint cs-small" data-testid="rp-pr-checking" title="Reading this repository's pull requests">Checking for an open PR…</span>
+        : <OpenPull ctx={ctx} repo={st.repo} base={b} head={h} canOpen={!!h && !!b && h !== b && refs.branches.some((x) => x.name === h)} />) : null}
       {/* At 768 px and under the diff is unified (walk R-5): no Split to pick there. */}
       {narrow ? null : <LayoutToggle layout={picked} setLayout={setLayout} />}
       <FullScreenButton />

@@ -68,8 +68,11 @@ def route_ids(connection: Connection, project_id: str) -> dict[str, list[str]]:
 
 
 def view(connection: Connection, project_id: str) -> dict[str, Any]:
-    ids = route_ids(connection, project_id)
-    cps = _contact_points(connection, project_id)
+    from ..notify import as_seeded
+
+    with as_seeded(connection, project_id):     # a read: the default tree shown, never written
+        ids = route_ids(connection, project_id)
+        cps = _contact_points(connection, project_id)
     routes = []
     for key, label, icon in EVENTS:
         chosen = [cps[i] for i in ids[key] if i in cps]
@@ -95,6 +98,7 @@ def set_route(connection: Connection, project_id: str, event: str, contact_point
 
     if event not in EVENT_KEYS:
         raise ValueError(f"event must be one of {', '.join(EVENT_KEYS)}")
+    ensure_root(connection, project_id)         # the seeded contact points a read showed
     cps = _contact_points(connection, project_id)
     wanted = list(dict.fromkeys(str(i) for i in contact_point_ids or []))
     unknown = [i for i in wanted if i not in cps]

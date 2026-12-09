@@ -122,7 +122,8 @@ def test_http_alert_takes_a_source_token_and_the_project_comes_from_it(client):
     assert r3.status_code == 401 and "token" in r3.json()["detail"]
 
 
-def test_http_sources_roundtrip(client):
+def test_http_sources_roundtrip(client, monkeypatch):
+    monkeypatch.setenv("BOSS_CREDENTIAL_HOSTS", "prometheus=prom")
     r = client.post("/v1/reliability/sources", json={
         "project_id": PID, "actor": ACTOR, "kind": "prometheus", "name": "prom-main",
         "config": {"base_url": "http://prom:9090", "bearer_env": "PROM_TOKEN"}})

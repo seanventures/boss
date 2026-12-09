@@ -147,7 +147,9 @@ def _refused(error: Exception) -> JSONResponse:
 
 
 @router.post("/v1/delivery-workflows/runs/bulk/preview")
-@permit(P.WORKFLOW_RUN_READ, scope=Scope.project(body="project_id"))
+# A dry run: run_bulk.plan only SELECTs the runs the filter names; the act routes need their own
+# permissions.
+@permit(P.WORKFLOW_RUN_READ, scope=Scope.project(body="project_id"), readonly_post=True)
 def preview_bulk(payload: BulkBody) -> Any:
     """What `action` would do to the runs the filter selects: `run_ids`, `count`, `selection`
     (send it back to act), `matched`, `remaining`, and the runs left out with why."""

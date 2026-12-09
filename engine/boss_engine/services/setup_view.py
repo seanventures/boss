@@ -1423,6 +1423,13 @@ def build_basics(connection: Connection, settings: Any, project_id: str, *,
             "models": _models(connection, settings, project_id, now, False)}
 
 
+def build_models(connection: Connection, settings: Any, project_id: str, *,
+                 now: Optional[datetime] = None) -> list[dict[str, Any]]:
+    """Only the model rows, exactly `build_basics(...)["models"]` without the repository row —
+    what onboarding's "is a model connected" check reads for every Projects card."""
+    return _models(connection, settings, project_id, now or now_utc(), False)
+
+
 def build(connection: Connection, settings: Any, project_id: str, *,
           now: Optional[datetime] = None) -> dict[str, Any]:
     """The whole of Setup. No network, no decryption, NO SUBPROCESS: every CLI

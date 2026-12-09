@@ -208,6 +208,12 @@ It may also go to the endpoints the **operator** configured for that provider on
 BOSS_CREDENTIAL_HOSTS=github=ghe.example.com;linear=linear-proxy.corp.example;acme_sentry_token=sentry.corp.example
 ```
 
+**A request that names both a token's variable and its URL** — a telemetry source's `bearer_env` (or `token_env`, `api_key_env`, `app_key_env`) with its `base_url`, a Kubernetes graph walk's `bearer_env` with its API server — is held to the same rule before anything is sent. BOSS's own secrets (`DATABASE_URL`, the master key, BOSS's API keys) are never sent. `DD_API_KEY`, `DD_APP_KEY` and `PAGERDUTY_TOKEN` go only to Datadog's and PagerDuty's own hosts. Any other variable goes only to a host listed here, under the connector's name or the variable's:
+
+```bash
+BOSS_CREDENTIAL_HOSTS=grafana=grafana.corp.example;prometheus=prometheus;kubernetes=k8s-api.corp.example;LOKI_TOKEN=loki.corp.example
+```
+
 **An org-scoped reference** can carry its own hosts. An Owner or org Admin sets `metadata.allowed_hosts` on it, for example `{"allowed_hosts": ["llm-gateway.example.com"]}`. Those hosts must be reached over HTTPS.
 
 **BOSS's own sandbox service** (`BOSS_SANDBOX_AGENT_URL`, for microVM builds) receives a build's model key and git token in its request by design. Every host credential may go to that exact host and port.

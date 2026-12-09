@@ -53,7 +53,7 @@ What appears, and what does not:
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -702,7 +702,8 @@ def _iso(value: Any) -> Any:
 
 
 def load_runs(
-    connection: Connection, project_id: str, run_ids: Iterable[str],
+    connection: Connection, project_id: str, run_ids: Iterable[str], *,
+    prefetched: Optional[tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]] = None,
 ) -> dict[str, tuple[dict[str, Any], list[dict[str, Any]]]]:
     """`{run_id: (run, steps)}` for every named run in this project — the state `_verdicts`
     reads, in two queries however many runs are asked for.
@@ -718,20 +719,31 @@ def load_runs(
     wanted = sorted({str(i) for i in run_ids if i})
     if not wanted:
         return {}
-    runs = connection.execute(
-        text("SELECT r.id, r.status, r.input, r.code_hold, v.spec FROM workflow_runs r "
-             "JOIN workflow_versions v ON v.id = r.workflow_version_id "
-             "WHERE r.id = ANY(:ids) AND r.project_id = :p"),
-        {"ids": wanted, "p": project_id},
-    ).mappings().all()
-    if not runs:
-        return {}
-    rows = connection.execute(
-        text("SELECT id, workflow_run_id, step_id, step_kind, status, output, binding_snapshot, "
-             "iteration, created_at, completed_at, updated_at, last_error FROM workflow_step_runs "
-             "WHERE workflow_run_id = ANY(:ids) ORDER BY created_at, iteration"),
-        {"ids": [r["id"] for r in runs]},
-    ).mappings().all()
+    if prefetched is not None:
+        # A caller that already read these runs (with their spec and code_hold, in this project)
+        # and ALL their steps (these columns, ordered by created_at, iteration): read once
+        # (command_center.read). The rows are the same; only the second round trip goes.
+        keep = set(wanted)
+        runs = [r for r in prefetched[0] if str(r["id"]) in keep]
+        if not runs:
+            return {}
+        ids = {r["id"] for r in runs}
+        rows = [s for s in prefetched[1] if s["workflow_run_id"] in ids]
+    else:
+        runs = connection.execute(
+            text("SELECT r.id, r.status, r.input, r.code_hold, v.spec FROM workflow_runs r "
+                 "JOIN workflow_versions v ON v.id = r.workflow_version_id "
+                 "WHERE r.id = ANY(:ids) AND r.project_id = :p"),
+            {"ids": wanted, "p": project_id},
+        ).mappings().all()
+        if not runs:
+            return {}
+        rows = connection.execute(
+            text("SELECT id, workflow_run_id, step_id, step_kind, status, output, binding_snapshot, "
+                 "iteration, created_at, completed_at, updated_at, last_error FROM workflow_step_runs "
+                 "WHERE workflow_run_id = ANY(:ids) ORDER BY created_at, iteration"),
+            {"ids": [r["id"] for r in runs]},
+        ).mappings().all()
     templates = {r["id"]: _step_map(_json(r["spec"], {}) or {}) for r in runs}
     by_run: dict[str, list[dict[str, Any]]] = {r["id"]: [] for r in runs}
     for row in rows:
@@ -763,10 +775,12 @@ def load_runs(
 
 
 def actions_for(
-    connection: Connection, project_id: str, run_ids: Iterable[str],
+    connection: Connection, project_id: str, run_ids: Iterable[str], *,
+    prefetched: Optional[tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]] = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """`{run_id: actions}` for many runs, batched: the field every run serializer attaches."""
-    loaded = load_runs(connection, project_id, run_ids)
+    """`{run_id: actions}` for many runs, batched: the field every run serializer attaches.
+    `prefetched`: the runs and steps a caller already read (see `load_runs`)."""
+    loaded = load_runs(connection, project_id, run_ids, prefetched=prefetched)
     ids: set[str] = set()
     for run, steps in loaded.values():
         ids.update(research_discovery_ids(steps, run.get("input")))
