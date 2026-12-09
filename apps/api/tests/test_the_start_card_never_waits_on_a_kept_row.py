@@ -35,7 +35,7 @@ def slow_model(monkeypatch):
     judge.calls = calls
     monkeypatch.setattr(step_staffing, "_model_ready", lambda *a, **k: True)
     monkeypatch.setattr(step_staffing, "ask_model", judge)
-    monkeypatch.setattr(px, "_JUDGED_AT", {})
+    px.forget_judged()
     yield judge
     deadline = time.monotonic() + 10
     while step_staffing.judgments_in_flight() and time.monotonic() < deadline:
@@ -83,7 +83,7 @@ def test_a_card_read_never_waits_on_a_kept_judgment_another_transaction_holds(
         held, release = _hold_kept_rows(engine, pid)
         try:
             assert held.rows >= 1, "the judgment was kept, and is now held"
-            px._JUDGED_AT.clear()  # noqa: SLF001 — past the per-person window
+            px.forget_judged()  # past the per-person window
             again, took = _timed(lambda: client.post(path, json={"kind": "feature", "text": UI}))
         finally:
             release()

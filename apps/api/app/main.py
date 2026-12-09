@@ -16,7 +16,6 @@ import subprocess
 import threading
 from secrets import compare_digest
 import time
-from collections import OrderedDict, defaultdict, deque
 from typing import Any, Iterable, Literal, Optional
 from urllib.parse import parse_qs
 
@@ -1080,63 +1079,60 @@ current_mcp_human_attribution: ContextVar[Optional[tuple[str, str, str]]] = Cont
 )
 
 
-# --- In-process rate limiter for high-cost paths (per .ai/security-review.md) ---
+# --- Rate limit for high-cost paths (per .ai/security-review.md) ---
 # Protects e.g. /v1/metatron/query (Metatron), /v1/commands/propose (intake), provider
 # sync /v1/resources/sync (and similar costly like account-connect/marketplace syncs).
-# Implementation: pure stdlib (time + collections.deque). Redis is used for A2A streams
-# only — it is not half-wired as a rate-limit backend and is not required for Community.
+# Counted in Postgres (identity_rate_limits, identity/ratelimit.py), so every API process and
+# every restart sees the same window (BOSSAPP-1640: the API keeps no truth in memory).
 # Key strategy: per-IP+project+actor (allows per-actor or IP scoping).
 # Limit: sliding 60s window (configurable via BOSS_RATE_LIMIT_RPM / _ENABLED).
 # On exceed: raises 429 immediately + emits "rate_limit.exceeded" event (visible in audit/feed,
 # using same pattern as policy.denied / budget.*denied for "every failure visible").
-# Community / single-process: this in-proc limiter is the supported control (lost on
-# restart, not shared across replicas). Multi-replica or public-edge Enterprise should
-# front with Redis/LB/CDN and may set BOSS_RATE_LIMIT_ENABLED=false to avoid double-count.
 # No budget spend here (rate is separate from budget governor).
-class InMemoryRateLimiter:
-    """Sliding-window per-key rate limiter with bounded key capacity (BOSSAPP-1506)."""
+class DbRateLimiter:
+    """The high-cost paths' limit (BOSSAPP-1506), counted in Postgres (identity_rate_limits, the
+    sign-in throttle's own sliding window: identity/ratelimit.py), never in this process's memory.
 
-    def __init__(self, rpm: int = 10, *, max_keys: int = 10_000, window_seconds: float = 60.0):
+    In memory, each API process counted only what it served: N processes let N x the limit through,
+    and a restart forgot every window (BOSSAPP-1640: the API keeps no truth in memory). Keyed per
+    (client address, project, actor) as before; the key is HMAC'd before it is stored.
+
+    A database that cannot answer lets the request through and says so in the log: this limit
+    protects model spend, which the budget governor also holds, and a read error here must not
+    take the high-cost paths down with it."""
+
+    BUCKET = "api.high_cost"
+
+    def __init__(self, rpm: int = 10, *, window_seconds: int = 60):
         self.rpm = max(1, int(rpm))
-        self.max_keys = max(1, int(max_keys))
-        self.window_seconds = float(window_seconds)
-        self._hits: "OrderedDict[str, deque[float]]" = OrderedDict()
-        self._lock = threading.Lock()
-
-    def _prune_expired_locked(self, cutoff: float) -> None:
-        # Remove keys whose newest timestamp is already outside the sliding window.
-        expired = [k for k, dq in self._hits.items() if not dq or dq[-1] < cutoff]
-        for k in expired:
-            self._hits.pop(k, None)
+        self.window_seconds = int(window_seconds)
 
     def is_allowed(self, key: str) -> bool:
-        now = time.monotonic()
-        cutoff = now - self.window_seconds
-        with self._lock:
-            dq = self._hits.get(key)
-            if dq is None:
-                if len(self._hits) >= self.max_keys:
-                    self._prune_expired_locked(cutoff)
-                while len(self._hits) >= self.max_keys:
-                    self._hits.popitem(last=False)
-                dq = deque()
-                self._hits[key] = dq
-            else:
-                self._hits.move_to_end(key)
-            while dq and dq[0] < cutoff:
-                dq.popleft()
-            if len(dq) >= self.rpm:
-                return False
-            dq.append(now)
+        from boss_engine.identity import ratelimit as _ratelimit
+
+        try:
+            with begin(engine) as connection:
+                # Only allowed calls count, as the in-memory limiter did: a caller steadily
+                # over the limit still gets `rpm` through every minute.
+                return _ratelimit.hit(self.BUCKET, key, limit=self.rpm,
+                                      window_seconds=self.window_seconds, db=connection,
+                                      count_denied=False).allowed
+        except Exception as error:  # noqa: BLE001 — see the class note: never a 500 from the limiter
+            LOGGER.warning("high-cost rate limit not checked (%s); request allowed",
+                           type(error).__name__)
             return True
 
     def clear(self) -> None:
-        with self._lock:
-            self._hits.clear()
+        try:
+            with begin(engine) as connection:
+                connection.execute(text("DELETE FROM identity_rate_limits WHERE bucket = :b"),
+                                   {"b": self.BUCKET})
+        except Exception as error:  # noqa: BLE001 — test helper: nothing to clear without a database
+            LOGGER.warning("high-cost rate limit not cleared (%s)", type(error).__name__)
 
 
 # Global configured at import (after settings). Tests can reconfig via helpers.
-_rate_limiter = InMemoryRateLimiter(
+_rate_limiter = DbRateLimiter(
     rpm=(
         settings.rate_limit_requests_per_minute
         if getattr(settings, "rate_limit_enabled", True)
@@ -1156,7 +1152,7 @@ def configure_rate_limiter_for_testing(rpm: int) -> None:
 
 
 def reset_rate_limiter_hits() -> None:
-    """Test helper to clear hit deque (fresh window)."""
+    """Test helper: forget every counted hit (a fresh window)."""
     global _rate_limiter
     _rate_limiter.clear()
 
@@ -2559,9 +2555,13 @@ async def _identity_transport(request: Request, call_next):
         if not enforced:
             read_project_id = requested_get_project_id(request)
             if read_project_id:
-                try:
+                # On the threadpool, never on the event loop: a database read here stalled every
+                # other request of a console burst for as long as it took (API capacity, 12-09).
+                def _require_reader() -> None:
                     with begin(engine) as connection:
                         require_project_reader(connection, read_project_id)
+                try:
+                    await run_in_threadpool(_require_reader)
                 except HTTPException as error:
                     return JSONResponse(status_code=error.status_code,
                                         content={"detail": error.detail})
@@ -34463,6 +34463,11 @@ app.add_middleware(RequestMetricsMiddleware)
 from boss_engine.identity.request_memo import RequestMemoMiddleware  # noqa: E402
 
 app.add_middleware(RequestMemoMiddleware)
+# Org-wide facts (a project's org, the org's model settings and home) read once per GET, not once
+# per project card or per routing decision: boss_engine/read_memo.py. A write statement ends it.
+from boss_engine.read_memo import ReadMemoMiddleware  # noqa: E402
+
+app.add_middleware(ReadMemoMiddleware)
 from .routers.identity_access import declare_framework_routes  # noqa: E402  (identity S2)
 
 declare_framework_routes(app)

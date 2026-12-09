@@ -105,6 +105,55 @@ def _option(argv: list[str], name: str) -> str | None:
     return None
 
 
+#: May the API run more than one worker process? Not until every piece of state it keeps in
+#: memory as a source of truth has moved to the database (BOSSAPP-1640; the inventory and its
+#: guard: apps/api/tests/test_the_api_keeps_no_truth_in_memory.py, which fails if this turns True
+#: while any `truth` entry is left). Until then BOSS_API_WORKERS is read, resolved and reported,
+#: and the API serves with one.
+MULTI_WORKER_READY = False
+WORKERS_TICKET = "BOSSAPP-1640"
+
+
+def available_cores() -> int:
+    """Whole cores this process may use: its CPU affinity, capped by a cgroup CPU limit (a
+    container's `cpus`, a pod's limits.cpu) when one is set. At least 1."""
+    import math
+    import os
+
+    try:
+        cores = len(os.sched_getaffinity(0))  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        cores = os.cpu_count() or 1
+    try:
+        quota, period = open("/sys/fs/cgroup/cpu.max", encoding="ascii").read().split()[:2]
+        if quota != "max" and int(period) > 0:
+            cores = min(cores, max(1, math.ceil(int(quota) / int(period))))
+    except (OSError, ValueError):
+        pass
+    return max(1, cores)
+
+
+def resolve_workers(value: str | None, *, cores: int | None = None,
+                    ready: bool | None = None) -> tuple[int, int, str]:
+    """(requested, served, why) for BOSS_API_WORKERS: `auto` (the default, also empty or junk) is
+    the available cores; a number is that many, at least 1. Served is 1 while
+    MULTI_WORKER_READY is False."""
+    cores = available_cores() if cores is None else cores
+    ready = MULTI_WORKER_READY if ready is None else ready
+    raw = (value or "auto").strip().lower()
+    if raw in ("", "auto"):
+        requested, how = cores, f"auto: {cores} core(s)"
+    else:
+        try:
+            requested, how = max(1, int(raw)), "set"
+        except ValueError:
+            requested, how = cores, f"{raw!r} is not a number, so auto: {cores} core(s)"
+    if requested > 1 and not ready:
+        return requested, 1, (f"BOSS_API_WORKERS {how} -> {requested} requested; serving with 1 "
+                              f"until the API keeps no state in memory ({WORKERS_TICKET})")
+    return requested, requested, f"BOSS_API_WORKERS {how} -> {requested} worker(s)"
+
+
 def preview_listen_env(argv: list[str]) -> dict[str, str]:
     """Ask the API process to serve the preview origin too (apps/api/app/preview_origin.py), on
     the API's own host and BOSS_PREVIEW_PORT. Not with several workers: each would race for the
@@ -118,13 +167,50 @@ def preview_listen_env(argv: list[str]) -> dict[str, str]:
     return {"BOSS_PREVIEW_LISTEN": "1", "BOSS_PREVIEW_HOST": _option(argv, "--host") or "127.0.0.1"}
 
 
+def with_workers(argv: list[str], configured: str | None) -> list[str]:
+    """`argv` with the worker count this API serves with: BOSS_API_WORKERS, resolved and held to
+    1 until MULTI_WORKER_READY (a `--workers` on the command line is held the same way). One
+    line on stdout says what was asked and what runs."""
+    given = _option(argv, "--workers")
+    out: list[str] = []
+    skip = False
+    for arg in argv:
+        if skip:
+            skip = False
+            continue
+        if arg == "--workers":
+            skip = True
+            continue
+        if arg.startswith("--workers="):
+            continue
+        out.append(arg)
+    _requested, served, why = resolve_workers(given if given is not None else configured)
+    print(f"[serve] {why}", flush=True)
+    # ALWAYS explicit, 1 included: with no --workers uvicorn falls back to WEB_CONCURRENCY (a base
+    # image's or a platform's), and would start that many while this line says one.
+    return [*out, "--workers", str(served)]
+
+
+#: Environment uvicorn would read a worker count from instead of the command line.
+WORKER_COUNT_ENV = ("WEB_CONCURRENCY",)
+
+
+def drop_foreign_worker_counts(environ: dict) -> list[str]:
+    """Remove every variable uvicorn could take a worker count from (the count is BOSS_API_WORKERS,
+    on the command line); the names removed."""
+    return [name for name in WORKER_COUNT_ENV if environ.pop(name, None) is not None]
+
+
 def main(argv: list[str] | None = None) -> None:
     import os
 
     from boss_engine.config import get_settings
     import uvicorn.main
 
-    given = list(sys.argv[1:] if argv is None else argv)
+    for name in drop_foreign_worker_counts(os.environ):
+        print(f"[serve] {name} ignored: the worker count is BOSS_API_WORKERS", flush=True)
+    given = with_workers(list(sys.argv[1:] if argv is None else argv),
+                         os.environ.get("BOSS_API_WORKERS"))
     for key, value in preview_listen_env(given).items():
         os.environ.setdefault(key, value)
     args = uvicorn_argv(given, str(getattr(get_settings(), "trusted_proxies", "") or ""))

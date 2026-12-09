@@ -764,6 +764,10 @@ def summary(connection: Connection, project_ids: Iterable[str], *,
     if not ids:
         return []
     now = now or datetime.now(timezone.utc)
+    # Every card's org in one read (a GET keeps it: boss_engine/read_memo.py), not one per card.
+    from ..org_models import prime_orgs_of
+
+    prime_orgs_of(connection, ids)
     projects = {str(r["id"]): dict(r) for r in connection.execute(text(
         "SELECT id, name, created_at, archived_at FROM projects WHERE id = ANY(:ids)"),
         {"ids": ids}).mappings()}

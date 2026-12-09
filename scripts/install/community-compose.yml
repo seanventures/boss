@@ -601,6 +601,12 @@ services:
       # One database pool per process (stability spec §4a.10), sized per service.
       BOSS_DB_POOL_SIZE: ${BOSS_API_DB_POOL_SIZE:-10}
       BOSS_DB_MAX_OVERFLOW: ${BOSS_API_DB_MAX_OVERFLOW:-10}
+      # API WORKER PROCESSES (apps/api/serve.py): `auto` is this container's cores, or a number.
+      # Served with ONE until every piece of state the API keeps in memory has moved to the
+      # database (BOSSAPP-1640); serve.py says so at start. Each process holds its own pool above
+      # (~45 connections at peak with the advancer's), and its memory is inside the container's
+      # BOSS_API_MEM_LIMIT envelope.
+      BOSS_API_WORKERS: ${BOSS_API_WORKERS:-auto}
       BOSS_PREVIEW_IDLE_MINUTES: ${BOSS_PREVIEW_IDLE_MINUTES:-20}
       # PREVIEWS ON THEIR OWN ORIGIN (apps/api/app/preview_origin.py): a preview-only listener on
       # this port, never the console's origin. BOSS_PREVIEW_ORIGIN is the address a browser opens

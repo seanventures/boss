@@ -17,6 +17,8 @@ from typing import Any, Optional
 
 from sqlalchemy import text
 
+from ..read_memo import per_read
+
 logger = logging.getLogger(__name__)
 
 #: The knobs the console may set, with the settings attribute each one overrides and the
@@ -839,6 +841,7 @@ def coerce(key: str, value: Any) -> Any:
     return value
 
 
+@per_read("project_settings.get_own", tables=("project_settings",))
 def get_own(connection, project_id: str) -> dict[str, Any]:
     """Every knob THIS PROJECT has set itself (for a model knob: its override of the org's)."""
     rows = connection.execute(
