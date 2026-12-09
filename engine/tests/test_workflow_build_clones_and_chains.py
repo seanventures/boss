@@ -383,7 +383,7 @@ def test_a_header_secret_ref_resolves_at_run_time_and_is_never_in_the_result(cap
         before = json.dumps(spec_cases)
         asked = []
 
-        def resolver(ref):
+        def resolver(ref, _urls=()):
             asked.append(ref)
             return "s3cr3t-token-value"
 
@@ -397,7 +397,7 @@ def test_a_header_secret_ref_resolves_at_run_time_and_is_never_in_the_result(cap
         assert "s3cr3t-token-value" not in caplog.text
         # an unresolvable reference names the header and the ref, never a value
         _c, _h, bad, _n = ct.resolve_header_secrets(
-            spec_cases, None, lambda r: (_ for _ in ()).throw(RuntimeError("nope s3cr3t")))
+            spec_cases, None, lambda r, _u=(): (_ for _ in ()).throw(RuntimeError("nope s3cr3t")))
         assert bad and "sref_x" in bad and "Authorization" in bad and "s3cr3t" not in bad
     finally:
         server.shutdown()
@@ -409,7 +409,8 @@ def _ref(eng, project, ref_id, *, http_auth=True, kind="api_token"):  # noqa: F8
             "INSERT INTO secret_refs (id, project_id, scope_id, ref_key, secret_kind, created_by, "
             "metadata) VALUES (:i, :p, :p, :k, :kind, 'test', CAST(:m AS JSONB))"),
             {"i": ref_id, "p": project, "k": "X", "kind": kind,
-             "m": json.dumps({"http_auth": True} if http_auth else {})})
+             "m": json.dumps({"http_auth": True, "http_auth_origin": "http://127.0.0.1:9"}
+                             if http_auth else {})})
 
 
 def _tool(eng, monkeypatch):  # noqa: F811
@@ -503,7 +504,8 @@ def test_a_secret_header_is_not_sent_to_another_origin_on_a_redirect():
     try:
         cases = [{"name": "r", "url": f"http://127.0.0.1:{first.server_address[1]}/a",
                   "headers": {"X-Gateway-Key": {"secret_ref": "sref_k"}}, "expect_status": 200}]
-        cases, shared, error, names = ct.resolve_header_secrets(cases, None, lambda r: "very-secret")
+        cases, shared, error, names = ct.resolve_header_secrets(cases, None,
+                                                                lambda r, _u=(): "very-secret")
         out = ct.run_cases(cases, allowed_private=frozenset({"127.0.0.1", "localhost"}),
                            secret_headers=names)
         assert out["passed"] == 1
@@ -605,7 +607,8 @@ def test_the_http_auth_flag_is_set_on_save_and_kept_when_the_value_is_saved_agai
             ref = first["secret_ref_id"]
             assert ct.http_auth_problem(c, ref, project)           # not marked: refused
             secrets_service.put_secret(c, settings, project_id=project, name=name,
-                                       value="value-one-1234", backend="database", http_auth=True)
+                                       value="value-one-1234", backend="database", http_auth=True,
+                                       http_auth_origin="https://gw.example.test")
             assert ct.http_auth_problem(c, ref, project) is None   # marked: usable as a header
             # the rotated value is saved again WITHOUT the option: the flag stays
             secrets_service.put_secret(c, settings, project_id=project, name=name,

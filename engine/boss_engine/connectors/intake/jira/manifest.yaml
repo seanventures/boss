@@ -24,7 +24,7 @@ ack:
   retry_signal_headers: []
 dedupe: [delivery_id, body_sha256]
 auth_fields:
-  - {name: webhook_secret, label: Webhook secret, secret: true, help: "Shared secret for X-Hub-Signature (sha256=...) or ?token=... URL query auth."}
+  - {name: webhook_secret, label: Webhook secret, secret: true, inbound: true, help: "Shared secret for X-Hub-Signature (sha256=...) or ?token=... URL query auth."}
   - {name: base_url, label: Site URL, required: false, placeholder: "https://your-domain.atlassian.net", help: Optional Jira site URL for ticket enrichment.}
   - {name: email, label: Atlassian account email, required: false}
   - {name: api_token, label: API token, secret: true, required: false, help: Optional API token for ticket enrichment.}

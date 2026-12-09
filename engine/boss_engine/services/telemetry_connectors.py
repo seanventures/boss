@@ -35,6 +35,22 @@ def _http_json(url: str, *, headers: Optional[dict[str, str]] = None) -> dict[st
         return json.loads(r.read().decode())
 
 
+def _require_destination(connector: str, env_name: str, url: str) -> None:
+    """A STORED CREDENTIAL FOLLOWS ONLY ITS OWN SERVER: the request that names `bearer_env`
+    (or `token_env`, `api_key_env`, `app_key_env`) also names the `base_url` it is sent to, so
+    the pair is judged at construction, before any request is built
+    (env_refs.named_env_problem): BOSS's own secrets never; DD_API_KEY / DD_APP_KEY /
+    PAGERDUTY_TOKEN only to Datadog's / PagerDuty's own hosts; any other variable only to a host
+    the operator lists in BOSS_CREDENTIAL_HOSTS (``grafana=grafana.example.com``)."""
+    from .env_refs import named_env_problem
+
+    if not (env_name or "").strip():
+        return
+    problem = named_env_problem(env_name, url, connector=connector)
+    if problem:
+        raise ConnectorCredentialRefused(problem)
+
+
 def _auth_headers(bearer_env: str = "") -> dict[str, str]:
     """Resolve the token by env-var NAME at call time — creds never live in config/agent context."""
     if not bearer_env:
@@ -53,8 +69,9 @@ class PrometheusSource:
     kind = "prometheus"
 
     def __init__(self, base_url: str, *, bearer_env: str = "", step_seconds: int = 60,
-                 proxy_prefix: str = ""):
+                 proxy_prefix: str = "", connector: str = "prometheus"):
         self.base = base_url.rstrip("/") + proxy_prefix
+        _require_destination(connector, bearer_env, self.base)
         self.bearer_env = bearer_env
         self.step = step_seconds
 
@@ -97,8 +114,10 @@ class LokiSource:
     """LogQL log lines from Loki's query_range API, normalized to LogEvents."""
     kind = "loki"
 
-    def __init__(self, base_url: str, *, bearer_env: str = "", proxy_prefix: str = ""):
+    def __init__(self, base_url: str, *, bearer_env: str = "", proxy_prefix: str = "",
+                 connector: str = "loki"):
         self.base = base_url.rstrip("/") + proxy_prefix
+        _require_destination(connector, bearer_env, self.base)
         self.bearer_env = bearer_env
 
     def query_logs(self, q: str, window: TimeWindow, *, limit: int = 5000) -> list[LogEvent]:
@@ -138,11 +157,12 @@ class GrafanaSource:
     def __init__(self, base_url: str, *, prometheus_uid: str = "", loki_uid: str = "",
                  bearer_env: str = "", step_seconds: int = 60):
         base = base_url.rstrip("/")
+        _require_destination("grafana", bearer_env, base)
         self._prom = PrometheusSource(
-            base, bearer_env=bearer_env, step_seconds=step_seconds,
+            base, bearer_env=bearer_env, step_seconds=step_seconds, connector="grafana",
             proxy_prefix=f"/api/datasources/proxy/uid/{prometheus_uid}") if prometheus_uid else None
         self._loki = LokiSource(
-            base, bearer_env=bearer_env,
+            base, bearer_env=bearer_env, connector="grafana",
             proxy_prefix=f"/api/datasources/proxy/uid/{loki_uid}") if loki_uid else None
 
     def query_metrics(self, q: str, window: TimeWindow) -> list[MetricSeries]:
@@ -193,6 +213,7 @@ class SplunkSource:
 
     def __init__(self, base_url: str, *, bearer_env: str = "", index: str = ""):
         self.base = base_url.rstrip("/")
+        _require_destination("splunk", bearer_env, self.base)
         self.bearer_env = bearer_env
         self.index = index
 
@@ -238,6 +259,8 @@ class DatadogSource:
     def __init__(self, base_url: str = "https://api.datadoghq.com", *,
                  api_key_env: str = "DD_API_KEY", app_key_env: str = "DD_APP_KEY"):
         self.base = base_url.rstrip("/")
+        _require_destination("datadog", api_key_env, self.base)
+        _require_destination("datadog", app_key_env, self.base)
         self.api_key_env = api_key_env
         self.app_key_env = app_key_env
 
@@ -549,6 +572,7 @@ class PagerDutySource:
     def __init__(self, base_url: str = "https://api.pagerduty.com", *,
                  token_env: str = "PAGERDUTY_TOKEN"):
         self.base = base_url.rstrip("/")
+        _require_destination("pagerduty", token_env, self.base)
         self.token_env = token_env
 
     def list_alerts(self, window: TimeWindow) -> list[Alert]:
@@ -676,6 +700,44 @@ class ConnectorNotReady(Exception):
         self.message = message
 
 
+class ConnectorCredentialRefused(ConnectorNotReady, ValueError):
+    """The env credential a source names may not be sent to the base_url it names (422). A
+    ValueError too, so every caller that maps a bad source spec to 4xx maps this one."""
+
+
+#: Where each connector sends its named credential when the spec gives no base_url.
+_DEFAULT_BASE = {"datadog": "https://api.datadoghq.com", "pagerduty": "https://api.pagerduty.com"}
+#: The env-name fields each connector sends to its base_url, with their defaults.
+_ENV_FIELDS = {
+    "prometheus": {"bearer_env": ""}, "loki": {"bearer_env": ""}, "grafana": {"bearer_env": ""},
+    "splunk": {"bearer_env": ""},
+    "datadog": {"api_key_env": "DD_API_KEY", "app_key_env": "DD_APP_KEY"},
+    "pagerduty": {"token_env": "PAGERDUTY_TOKEN"},
+}
+
+
+def credential_destination_problem(spec: dict[str, Any]) -> Optional[str]:
+    """Why a source spec's named env credential may not go to its base_url, or None. The same
+    rule the source constructors enforce, for a spec that is only being SAVED
+    (POST /v1/reliability/sources) — refused at the save, not at the first query."""
+    from .env_refs import named_env_problem
+
+    if not isinstance(spec, dict):
+        return None
+    kind = str(spec.get("kind") or "").strip()
+    fields = _ENV_FIELDS.get(kind)
+    if not fields:
+        return None
+    url = str(spec.get("base_url") or _DEFAULT_BASE.get(kind, "")).strip()
+    for field, default in fields.items():
+        name = str(spec.get(field) or default or "").strip()
+        if name:
+            problem = named_env_problem(name, url, connector=kind)
+            if problem:
+                return problem
+    return None
+
+
 def list_connector_catalog() -> list[dict[str, Any]]:
     """Return the static catalog of connector kinds BOSS can construct."""
     return [dict(item) for item in CONNECTOR_CATALOG]
@@ -707,6 +769,10 @@ def ensure_connector_ready(spec: dict[str, Any]) -> None:
                 f"connector {kind!r} requires config field {field!r}",
                 status_code=422,
             )
+
+    misdirected = credential_destination_problem(spec)
+    if misdirected:
+        raise ConnectorCredentialRefused(misdirected)
 
     # Optional named env-var auth: if the operator declared the name, the value must resolve.
     for env_key in ("bearer_env", "token_env"):

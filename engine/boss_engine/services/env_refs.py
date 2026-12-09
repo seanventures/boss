@@ -42,6 +42,8 @@ KNOWN: frozenset[str] = frozenset({
     "ASANA_ACCESS_TOKEN", "BOSS_TRACKER_TOKEN",
     "BOSS_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN",
     "DIGITALOCEAN_TOKEN", "DO_API_TOKEN", "CLOUDFLARE_API_TOKEN",
+    # The telemetry connectors' default key names (Reliability › sources, /v1/telemetry/query).
+    "DD_API_KEY", "DD_APP_KEY", "DATADOG_API_KEY", "DATADOG_APP_KEY", "PAGERDUTY_TOKEN",
 })
 
 #: Provider families: every variable under one of these is a provider credential or setting.
@@ -218,6 +220,10 @@ PROVIDER_HOSTS: dict[str, tuple[str, ...]] = {
     "hetzner": ("api.hetzner.cloud", "api.hetzner.com"),
     "linode": ("api.linode.com",),
     "vultr": ("api.vultr.com",),
+    # Every Datadog site (US1/3/5, EU, AP1, US1-FED) and PagerDuty's REST and Events APIs (US, EU).
+    "datadog": ("api.datadoghq.com", "*.datadoghq.com", "api.datadoghq.eu", "*.datadoghq.eu",
+                "*.ddog-gov.com"),
+    "pagerduty": ("api.pagerduty.com", "events.pagerduty.com", "*.pagerduty.com"),
     # A key FILE: used to sign an SSH handshake, never sent over HTTP.
     "ssh": (),
     # BOSS_TRACKER_TOKEN names no provider: it goes where the operator says (BOSS_CREDENTIAL_HOSTS).
@@ -256,6 +262,8 @@ _NAME_PROVIDER: dict[str, str] = {
     "BOSS_GITHUB_TOKEN": "github", "GITHUB_TOKEN": "github", "GH_TOKEN": "github",
     "DIGITALOCEAN_TOKEN": "digitalocean", "DO_API_TOKEN": "digitalocean",
     "CLOUDFLARE_API_TOKEN": "cloudflare",
+    "DD_API_KEY": "datadog", "DD_APP_KEY": "datadog", "DATADOG_API_KEY": "datadog",
+    "DATADOG_APP_KEY": "datadog", "PAGERDUTY_TOKEN": "pagerduty",
 }
 _PREFIX_PROVIDER: dict[str, str] = {
     "BOSS_AWS_": "aws", "BOSS_AZURE_": "azure", "BOSS_GCP_": "gcp",
@@ -446,6 +454,56 @@ def moved_destinations(stored: dict, new: dict) -> list[str]:
         if old != now and not same_destination(old, now):
             out.append(key)
     return out
+
+
+class NamedCredentialRefused(ValueError):
+    """A request named a host env variable as the credential for a URL it also chose, and the
+    variable may not go there. The message names the variable and the host, never the value."""
+
+
+def named_env_problem(name: str, url: str, *, connector: str) -> Optional[str]:
+    """A REQUEST THAT NAMES BOTH AN ENV CREDENTIAL AND ITS URL (a telemetry source's
+    `bearer_env` + `base_url`, a Kubernetes walk's `bearer_env` + `base_url`): why the value of
+    env variable ``name`` may not be sent to ``url`` for ``connector``, or None when it may.
+
+    The person who writes the request chooses both, so neither may decide alone:
+      * BOSS's own secrets (NEVER, NEVER_SHAPED: the database URL, the master key, BOSS's
+        bearer keys) are never sent anywhere;
+      * a provider credential (`binding_for`: a model key, a GitHub token, DD_API_KEY,
+        PAGERDUTY_TOKEN, …) goes only to its provider's official hosts, or a host the operator
+        set for that provider (`destination_allowed`);
+      * any other variable goes only to a host the OPERATOR listed in BOSS_CREDENTIAL_HOSTS,
+        under the connector's name (``grafana=grafana.example.com``) or the variable's own
+        (``GRAFANA_TOKEN=grafana.example.com``)."""
+    name = (name or "").strip()
+    host = (urlsplit(url or "").hostname or "").lower().rstrip(".") or "that address"
+    if not _NAME.fullmatch(name) or name in (ALLOW_VAR, HOSTS_VAR) or name in NEVER \
+            or NEVER_SHAPED.search(name):
+        return (f"{connector}: {name!r} is not a credential BOSS sends to a server you name "
+                f"(BOSS's own secrets and settings never leave it).")
+    binding = binding_for(name)
+    if binding is not None and binding.provider != name.lower():
+        if destination_allowed(binding, url):
+            return None
+        where = ", ".join(_official_and_operator_hosts(binding)) or "nowhere over HTTP"
+        return (f"{connector}: {name} belongs to {binding.provider} and is sent only to {where}; "
+                f"refusing to send it to {host}. The operator lists another host in {HOSTS_VAR} "
+                f"({binding.provider}=<host>).")
+    for provider in (connector.strip().lower(), name.lower()):
+        if provider and destination_allowed(Binding(provider, ()), url):
+            return None
+    return (f"{connector}: the host credential {name} is sent only to a host the operator lists "
+            f"in {HOSTS_VAR} on the BOSS host ({connector.strip().lower()}=<host> or "
+            f"{name}=<host>); {host} is not listed.")
+
+
+def assert_named_env_may_go(name: str, url: str, *, connector: str) -> None:
+    """`named_env_problem`, raised as NamedCredentialRefused. An empty name sends nothing."""
+    if not (name or "").strip():
+        return
+    problem = named_env_problem(name, url, connector=connector)
+    if problem:
+        raise NamedCredentialRefused(problem)
 
 
 def assert_may_send(name: str, url: str) -> None:

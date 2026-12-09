@@ -448,9 +448,12 @@ def update_connection(connection: Connection, *, project_id: str, connection_id:
             else:
                 cfg[str(key)] = _keep_shown_secret(cfg.get(str(key)), value)
     refs = dict(_json(row.get("secret_refs"), {}) or {})
-    for fname, value in given_secrets.items():
+    for fname in given_secrets:
         if fname not in secret_fields:
             raise IntakeServiceError(f"{fname} is not a secret field of {row['kind']}.")
+    _secrets_follow_their_server(adapter.manifest, _json(row.get("config"), {}) or {}, cfg,
+                                 refs, given_secrets)
+    for fname, value in given_secrets.items():
         refs[fname] = _store_secret(connection, project_id, connection_id, fname, value, actor)
     connection.execute(text("""
         UPDATE intake_connections SET name = COALESCE(:n, name), config = CAST(:c AS JSONB),
@@ -463,6 +466,50 @@ def update_connection(connection: Connection, *, project_id: str, connection_id:
     emit_event(connection, project_id, "intake.connection_updated", actor, "intake_connection",
                connection_id, {"kind": row["kind"], "secret_fields_rotated": sorted(given_secrets)})
     return describe_connection(connection, get_connection(connection, connection_id) or {})
+
+
+def _servers(cfg: Mapping[str, Any]) -> dict[str, str]:
+    """The addresses in a connection's configuration a secret may be sent to: every http(s) URL
+    (api_base_url, base_url, instance_url, graph_base_url, …), and a `*_endpoint` given as a
+    bare host:port (Salesforce's pubsub_endpoint), read as the server it names."""
+    out: dict[str, str] = {}
+    for key, value in dict(cfg or {}).items():
+        if not isinstance(value, str) or not value.strip():
+            continue
+        raw = value.strip()
+        if raw.lower().startswith(("http://", "https://")):
+            out[str(key)] = raw
+        elif str(key).endswith("_endpoint") and "://" not in raw:
+            out[str(key)] = f"https://{raw}"
+    return out
+
+
+def _secrets_follow_their_server(manifest: Any, stored_cfg: Mapping[str, Any], new_cfg: dict,
+                                 refs: dict, given_secrets: Mapping[str, str]) -> None:
+    """A STORED SECRET GOES ONLY TO THE SERVER IT WAS SAVED FOR (#501's rule, for intake): an
+    edit that moves any of the connection's addresses to another server (scheme, host or port;
+    a new path on the same server is fine — env_refs.same_destination) must carry every stored
+    OUTBOUND secret again in the same save, or it is refused. A secret that only verifies what
+    the source sends BOSS (manifest `inbound: true`, a webhook signing secret) never leaves BOSS
+    and is kept. The retired values of retyped secrets (`<field>_previous`) are dropped."""
+    from .env_refs import moved_destinations
+
+    moved = moved_destinations(_servers(stored_cfg), _servers(new_cfg))
+    if not moved:
+        return
+    fields = {f["name"]: f for f in manifest.auth_fields if f.get("secret")}
+    outbound = {name for name, f in fields.items() if not f.get("inbound")}
+    kept = sorted(name for name in refs if name in outbound and name not in given_secrets)
+    if kept:
+        labels = ", ".join(str(fields[name].get("label") or name) for name in kept)
+        raise IntakeServiceError(
+            f"Changing {', '.join(moved)} moves this connection to another server. Its stored "
+            f"{labels} {'was' if len(kept) == 1 else 'were'} saved for the server it had, and "
+            "BOSS sends a stored secret nowhere else: type "
+            f"{'it' if len(kept) == 1 else 'them'} again in the same save, or keep the address "
+            "on the same server.", status=409, code="secret_must_be_retyped")
+    for name in outbound:
+        refs.pop(f"{name}_previous", None)
 
 
 #: The config key the SSO attestation lives under: written ONLY by `set_sso_attestation` (an

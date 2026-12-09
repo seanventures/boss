@@ -437,6 +437,8 @@ class SecretPutBody(OpenProjectBody):
     scope_type: SkipValidation[str | None] = None
     scope_id: SkipValidation[str | None] = None
     http_auth: SkipValidation[bool | None] = None
+    #: The one server (http(s) URL) a secret used as an HTTP auth header is sent to.
+    http_auth_origin: SkipValidation[str | None] = None
 
 
 class SecretProposalStoreBody(OpenRequestBody):

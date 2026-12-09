@@ -7,6 +7,7 @@
  * cleared the moment it is written through, and the only key material shown is a public half.
  */
 import { GatedButton } from "../../components/gated";
+import { Globe } from "@phosphor-icons/react";
 import React, { useCallback, useEffect, useState } from "react";
 
 import { showToast } from "../client-forms";
@@ -46,6 +47,9 @@ export function SecretsSheet({ projectId, actor, onClose, canWrite = true }: {
   const [backend, setBackend] = useState("platform_secret_store");
   const [value, setValue] = useState("");
   const [httpAuth, setHttpAuth] = useState(false);
+  // The one server an HTTP auth header secret is sent to, saved with its value (contract tests
+  // send it nowhere else — contract_tests.http_auth_problem).
+  const [httpAuthOrigin, setHttpAuthOrigin] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [publicKey, setPublicKey] = useState<string | null>(null);
@@ -63,8 +67,10 @@ export function SecretsSheet({ projectId, actor, onClose, canWrite = true }: {
 
   const upload = async () => {
     if (!name.trim() || !value) { setError("Name and value"); return; }
+    if (httpAuth && !/^https?:\/\/[^/\s]+/i.test(httpAuthOrigin.trim())) { setError("Server it is sent to (https://…)"); return; }
     setBusy("upload"); setError(null); setPublicKey(null);
-    const r = await putSecret(projectId, actor, { name: name.trim(), value, secret_kind: kind, backend, ...(httpAuth ? { http_auth: true } : {}) });
+    const r = await putSecret(projectId, actor, { name: name.trim(), value, secret_kind: kind, backend,
+      ...(httpAuth ? { http_auth: true, http_auth_origin: httpAuthOrigin.trim() } : {}) });
     setValue("");   // written through: never kept in the browser
     setBusy(null);
     if (!r.ok) { setError(r.error); return; }
@@ -115,6 +121,13 @@ export function SecretsSheet({ projectId, actor, onClose, canWrite = true }: {
             <span><input type="checkbox" checked={httpAuth} onChange={(e) => setHttpAuth(e.target.checked)}
                          data-testid="inf-secret-http-auth" /> Use as an HTTP auth header</span>
           </label>
+          {httpAuth ? (
+            <label className="inf-field" title="Sent only to this server (scheme, host and port). Another server needs the value typed again.">
+              <span><Globe size={14} weight="bold" aria-hidden /> Only sent to</span>
+              <input type="url" value={httpAuthOrigin} onChange={(e) => setHttpAuthOrigin(e.target.value)} autoComplete="off"
+                     spellCheck={false} required placeholder="https://api.example.com" data-testid="inf-secret-http-auth-origin" />
+            </label>
+          ) : null}
           <div className="inf-actions">
             <GatedButton permission="secret:manage" type="submit" className="ag-btn ag-btn-primary" disabled={busy !== null} data-testid="inf-secret-upload">
               {busy === "upload" ? "Uploading…" : "Upload"}

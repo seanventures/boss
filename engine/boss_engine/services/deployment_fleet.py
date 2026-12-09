@@ -185,6 +185,55 @@ def target_ref_for(host: dict) -> str:
     return f"{user}@{host['address']}:{port}"
 
 
+def target_ref_host(target_ref: str) -> str:
+    """The machine a target_ref names: the host of a URL, else of `user@host:port` (any of its
+    shorter forms, an [IPv6] literal unbracketed). Lower-case, no trailing dot."""
+    from urllib.parse import urlsplit
+
+    ref = str(target_ref or "").strip()
+    if "://" in ref:
+        return (urlsplit(ref).hostname or "").lower().rstrip(".")
+    if "@" in ref:
+        ref = ref.split("@", 1)[1]
+    ref = ref.split("/", 1)[0]
+    if ref.startswith("["):
+        return ref[1:].split("]", 1)[0].lower()
+    if ref.count(":") == 1:
+        ref = ref.split(":", 1)[0]
+    return ref.lower().rstrip(".")
+
+
+def secrets_follow_target_problem(stored_ref: str, new_ref: Optional[str],
+                                  bound: Any, *, rebound: bool) -> Optional[str]:
+    """A TARGET'S BOUND SECRETS STAY ON THE MACHINE THEY WERE BOUND FOR (#501's rule for
+    deployment targets): an edit that moves `target_ref` to another host while the target keeps
+    `secret_refs` would have the next deploy use and write those secrets on the new host. The
+    move is refused unless the same edit binds the secrets again (`rebound`: the request
+    carries `secret_refs`, the same ones, others, or none). Same host, another user or port:
+    allowed. None = allowed."""
+    from .env_refs import same_host
+
+    if new_ref is None or rebound:
+        return None
+    if isinstance(bound, str):
+        try:
+            bound = json.loads(bound)
+        except ValueError:
+            bound = [bound]
+    refs = [b for b in (bound or []) if (isinstance(b, str) and b.strip()) or isinstance(b, dict)]
+    if not refs:
+        return None
+    old_host, new_host = target_ref_host(stored_ref), target_ref_host(new_ref)
+    if not old_host or same_host(old_host, new_host):
+        return None
+    names = sorted({str(b.get("name") or "secret") if isinstance(b, dict) else "ssh_key"
+                    for b in refs})
+    return (f"Moving this target from {old_host} to {new_host or 'another host'} would send its "
+            f"bound secrets ({', '.join(names)}) to a machine they were not bound for. Send "
+            "secret_refs again in the same change (the same references to keep them, or [] to "
+            "unbind), or keep the target on the same host.")
+
+
 # The shell BOSS asks an operator to run, in the four situations a real onboarding hits.
 # Written once because the alternative is four drifting copies of an authorized_keys line.
 _APPEND = ("mkdir -p ~/.ssh && chmod 700 ~/.ssh && "

@@ -5292,6 +5292,7 @@ def reliability_graph_walk(payload: ReliabilityGraphWalkRequest) -> ReliabilityG
     """Run a topology walker: kubernetes (deterministic, read-only RBAC), infra (BOSS inventory),
     or cooccurrence (inferred correlates_with edges from overlapping incidents)."""
     from .services import graph_walkers
+    from .services.env_refs import NamedCredentialRefused
     walker = graph_walkers.WALKERS.get(payload.walker)
     if not walker:
         raise HTTPException(status_code=400, detail=f"unknown walker {payload.walker!r}")
@@ -5311,6 +5312,8 @@ def reliability_graph_walk(payload: ReliabilityGraphWalkRequest) -> ReliabilityG
                 counts = walker(connection, payload.project_id, reliability.kg)
         except KeyError as error:
             raise HTTPException(status_code=400, detail=f"missing walker config: {error}") from error
+        except NamedCredentialRefused as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
         except OSError as error:
             raise HTTPException(status_code=502, detail=f"walker target unreachable: {error}") from error
         return ReliabilityGraphWalkResponse(walker=payload.walker, counts=counts)
@@ -5322,10 +5325,15 @@ def reliability_register_source(payload: ReliabilitySourceRequest) -> Reliabilit
     """Register/enable a telemetry source (config only — creds stay indirect via env/SecretRef)."""
     with begin(engine) as connection:
         require_project_actor(connection, payload.project_id, payload.actor, "providerops_manage")
-        row = reliability.register_source(
-            connection, payload.project_id, payload.kind, payload.name,
-            config=payload.config, secret_ref=payload.secret_ref, enabled=payload.enabled,
-        )
+        from .services.telemetry_connectors import ConnectorCredentialRefused
+
+        try:
+            row = reliability.register_source(
+                connection, payload.project_id, payload.kind, payload.name,
+                config=payload.config, secret_ref=payload.secret_ref, enabled=payload.enabled,
+            )
+        except ConnectorCredentialRefused as error:
+            raise HTTPException(status_code=422, detail=error.message) from error
         return ReliabilitySourceSummary(**{k: row[k] for k in
                                            ("id", "kind", "name", "config", "enabled", "created_at")})
 
@@ -9757,14 +9765,23 @@ def update_deployment_target_endpoint(target_id: str, payload: DeploymentTargetU
 
     with begin(engine) as connection:
         target = connection.execute(
-            text("SELECT project_id, required_resources FROM deployment_targets "
-                 "WHERE id=:i FOR UPDATE"), {"i": target_id}
+            text("SELECT project_id, required_resources, target_ref, secret_refs "
+                 "FROM deployment_targets WHERE id=:i FOR UPDATE"), {"i": target_id}
         ).mappings().first()
         if not target:
             raise HTTPException(status_code=404, detail="no such deployment target")
         require_project_actor(
             connection, target["project_id"], actor, "providerops_manage"
         )
+        # A target's bound secrets stay on the machine they were bound for: a new host in
+        # target_ref needs secret_refs in the same change (deployment_fleet).
+        from .services.deployment_fleet import secrets_follow_target_problem
+
+        moved = secrets_follow_target_problem(
+            str(target["target_ref"] or ""), payload.get("target_ref"), target["secret_refs"],
+            rebound=payload.get("secret_refs") is not None)
+        if moved:
+            raise HTTPException(status_code=409, detail=moved)
         if updates_resources:
             base = explicit if explicit is not None else target["required_resources"]
             sets.append("required_resources = CAST(:rr AS JSONB)")
@@ -10089,9 +10106,13 @@ def put_secret_endpoint(payload: SecretPutBody):
                 # database-backed laptop install (2026-10-31).
                 backend=payload.get("backend") or durable_secret_backend(settings),
                 scope_type=scope_type, scope_id=scope_id, actor=actor,
-                http_auth=payload.get("http_auth"))
+                http_auth=payload.get("http_auth"),
+                http_auth_origin=payload.get("http_auth_origin"))
     except SecretUnavailable as exc:
         # A backend that cannot accept the write is a configuration problem, not a server bug.
+        raise HTTPException(status_code=422, detail=str(exc))
+    except ValueError as exc:
+        # The HTTP-auth option without the one server it is for (secrets_service.http_auth_metadata).
         raise HTTPException(status_code=422, detail=str(exc))
 
 

@@ -10851,7 +10851,7 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
                                                resolve_header_secrets)
         from ..services.secret_backends import resolve_secret_ref
 
-        def _resolve(ref_id: str) -> str:
+        def _resolve(ref_id: str, urls: tuple[str, ...] = ()) -> str:
             # A refused or failed resolution is audited by `resolve_secret_ref` inside the
             # transaction it raises from, which rolls back: so the refusal is written again,
             # in a transaction of its own, before the error leaves.
@@ -10860,7 +10860,9 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
 
             try:
                 with ctx.begin() as db:
-                    problem = http_auth_problem(db, ref_id, project_id)
+                    # Bound to its server: every request this header goes on must go to the
+                    # one server the person saved it for (`http_auth_origin`).
+                    problem = http_auth_problem(db, ref_id, project_id, urls)
                     if problem:
                         raise HeaderSecretRefused(problem)
                     return resolve_secret_ref(db, ref_id, ctx.settings, project_id)
@@ -10876,7 +10878,7 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
                 raise
 
         cases, shared_headers, bad, secret_headers = resolve_header_secrets(
-            parsed_cases, args.get("headers"), _resolve)
+            parsed_cases, args.get("headers"), _resolve, base_url=base_url)
         if bad:
             return {"ok": False, "error": bad}
         return run_cases(cases, base_url=base_url,

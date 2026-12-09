@@ -372,11 +372,18 @@ class HeaderSecretRefused(RuntimeError):
     """A secret reference refused for a header, with words that are safe to show (never a value)."""
 
 
-def http_auth_problem(db: Any, ref_id: str, project_id: str) -> Optional[str]:
+def http_auth_problem(db: Any, ref_id: str, project_id: str,
+                      urls: Iterable[str] = ()) -> Optional[str]:
     """Only a secret reference a person marked for HTTP auth (kind api_token, metadata
     `http_auth: true`) in this project (or shared with it) may become a request header: a
     provider's own key (an LLM or GitHub token) or a private key or another project's secret
-    is never something a test spec can read out into a request."""
+    is never something a test spec can read out into a request.
+
+    BOUND TO ITS SERVER (the stored-credential rule of #501): the person who marked it named
+    the one server it is for (`http_auth_origin`, written only with the value, by
+    secrets_service.put_secret). Every request in `urls` must go to that same scheme, host and
+    port (a path on it is fine); a spec cannot point the header anywhere else. A reference
+    marked before the server was recorded is refused until its value is saved again with it."""
     from sqlalchemy import text
 
     from .secret_backends import _shared_with
@@ -393,23 +400,49 @@ def http_auth_problem(db: Any, ref_id: str, project_id: str) -> Optional[str]:
     if str(row["secret_kind"] or "") != "api_token" or meta.get("http_auth") is not True:
         return (f"secret reference {ref_id} is not marked for HTTP auth (api_token with "
                 "metadata http_auth: true), so it cannot be sent as a request header")
+    from .env_refs import same_destination
+
+    bound = str(meta.get("http_auth_origin") or "").strip()
+    if not bound:
+        return (f"secret reference {ref_id} is marked for HTTP auth but not bound to a server; "
+                "save its value again with the server it is for (Infra › Secrets, "
+                "\"Only sent to\") before a contract test may send it")
+    for url in urls or ():
+        if not same_destination(bound, str(url or "")):
+            origin = origin_of(str(url or ""))
+            where = f"{origin[0]}://{origin[1]}:{origin[2]}" if origin else "that address"
+            return (f"secret reference {ref_id} is sent only to {bound}, the server it was "
+                    f"saved for; refusing to send it to {where}")
     return None
 
 
-def resolve_header_secrets(cases: Any, headers: Any, resolver: Any
+def _case_url(case: Any, base_url: str) -> str:
+    """Where a case is sent, as `_one_case` builds it (url, else base_url + path)."""
+    if not isinstance(case, Mapping):
+        return ""
+    url = str(case.get("url") or "").strip()
+    path = str(case.get("path") or "").strip()
+    if not url and path and base_url:
+        url = str(base_url).strip().rstrip("/") + "/" + path.lstrip("/")
+    return url
+
+
+def resolve_header_secrets(cases: Any, headers: Any, resolver: Any, *, base_url: str = ""
                            ) -> tuple[Any, Any, Optional[str], frozenset[str]]:
     """Header values that are SECRET REFERENCES, resolved at run time (never a raw token in a spec).
 
     A header value is a string, or {"secret_ref": "<secret ref id>", "prefix": "Bearer "}: the
     reference is what the workflow spec, the step's recorded input and the logs hold; the value
     exists only in the request this step sends (and, once resolved, is registered for redaction
-    by the resolver). `resolver(ref_id) -> str`. Returns (cases, headers, error): `error` names
+    by the resolver). `resolver(ref_id, urls) -> str`: `urls` are the addresses the header is
+    sent to (every case's for a shared header, its own case's otherwise), so the resolver can
+    hold the reference to its server (`http_auth_problem`). Returns (cases, headers, error): `error` names
     the header and the reference id, never a value. The fourth item is the (lower-case) names of
     the headers that held a secret: `run_cases(secret_headers=…)` never sends them to another
     origin on a redirect."""
     secret_names: set[str] = set()
 
-    def one(where: str, mapping: Any) -> tuple[Any, Optional[str]]:
+    def one(where: str, mapping: Any, urls: tuple[str, ...]) -> tuple[Any, Optional[str]]:
         if not isinstance(mapping, Mapping):
             return mapping, None
         out: dict[str, Any] = {}
@@ -419,7 +452,7 @@ def resolve_header_secrets(cases: Any, headers: Any, resolver: Any
                 if not ref:
                     return mapping, f"{where}header {name!r}: secret_ref is empty."
                 try:
-                    out[name] = f"{value.get('prefix') or ''}{resolver(ref)}"
+                    out[name] = f"{value.get('prefix') or ''}{resolver(ref, urls)}"
                     secret_names.add(str(name).lower())
                 except Exception as exc:  # noqa: BLE001 — say which reference, never what it held
                     why = (str(exc)[:200] if isinstance(exc, HeaderSecretRefused)
@@ -431,7 +464,9 @@ def resolve_header_secrets(cases: Any, headers: Any, resolver: Any
         return out, None
 
     none: frozenset[str] = frozenset()
-    shared, error = one("", headers)
+    every = tuple(u for u in (_case_url(c, base_url) for c in
+                              (cases if isinstance(cases, (list, tuple)) else ())) if u)
+    shared, error = one("", headers, every)
     if error:
         return cases, headers, error, none
     if not isinstance(cases, (list, tuple)):
@@ -439,7 +474,8 @@ def resolve_header_secrets(cases: Any, headers: Any, resolver: Any
     resolved = []
     for i, case in enumerate(cases):
         if isinstance(case, Mapping) and isinstance(case.get("headers"), Mapping):
-            own, error = one(f"case {i + 1}: ", case["headers"])
+            own, error = one(f"case {i + 1}: ", case["headers"],
+                             tuple(u for u in (_case_url(case, base_url),) if u))
             if error:
                 return cases, headers, error, none
             case = {**case, "headers": own}

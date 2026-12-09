@@ -44,6 +44,13 @@ def walk_kubernetes(connection: Connection, project_id: str, kg: KnowledgeGraphS
     """Walk services + pods + nodes into the deterministic layer. An anomaly's service then
     resolves to a named graph node with the hosts it runs on."""
     base = base_url.rstrip("/")
+    # The request names both the token's env variable and the API server it goes to: the pair
+    # is held to the operator's list before anything is sent (env_refs.named_env_problem) —
+    # BOSS's own secrets never, a provider's key only to its provider, any other token only to a
+    # host the operator lists in BOSS_CREDENTIAL_HOSTS (kubernetes=<api server host>).
+    from .env_refs import assert_named_env_may_go
+
+    assert_named_env_may_go(bearer_env, base, connector="kubernetes")
     ns = f"/namespaces/{namespace}" if namespace else ""
     headers = _auth(bearer_env)
     services = _http_json(f"{base}/api/v1{ns}/services", headers=headers).get("items", [])
